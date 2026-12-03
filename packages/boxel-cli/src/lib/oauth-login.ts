@@ -407,11 +407,13 @@ export async function exchangeCode(
 // paste attack, that is someone else's computer; for the user it is usually a
 // VPN or proxy covering only the browser, or boxel-cli running on another
 // machine than the browser. Retrying the same way fails the same way, so the
-// message names what to change, and the sign-in that has no such check.
+// message names what to change, and the sign-in that has no such check. It
+// asks for the same command with `--no-browser` rather than spelling one out,
+// which would drop the user's environment and `--allow-ai-credits` flags.
 export const NETWORK_REFUSAL_MESSAGE =
   "The realm server refused this sign-in: it was allowed in a browser on another network than this computer's. " +
   'A VPN or proxy that covers only the browser is the likely cause, or boxel-cli running on another machine than the browser. ' +
-  'Turn the VPN or proxy off and sign in again, or sign in with a code instead: boxel profile add --no-browser';
+  'Turn the VPN or proxy off and sign in again, or sign in with a code instead: run the same boxel profile add command again with --no-browser.';
 
 // The tokens a sign-in's token response issued. A connection that renews
 // ends 30 days after consent, which came after `startedAt`, so counting from

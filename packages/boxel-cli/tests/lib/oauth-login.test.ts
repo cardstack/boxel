@@ -392,7 +392,9 @@ describe('exchangeCode', () => {
       startedAt: Date.now(),
     });
     await expect(refused).rejects.toThrow(NETWORK_REFUSAL_MESSAGE);
-    await expect(refused).rejects.toThrow(/boxel profile add --no-browser/);
+    await expect(refused).rejects.toThrow(
+      /the same boxel profile add command again with --no-browser/,
+    );
   });
 
   it('reports any other refused code as the realm server said it', async () => {
