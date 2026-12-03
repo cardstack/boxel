@@ -68,8 +68,11 @@ realm may read (`runtime-common/render-read-scope.ts`), where the writers are:
 - anyone, when its `*` row grants `write` or its `realm.json` names a policy,
   since a policy can admit writers by a rule that names no one.
 
-A realm and `multiRealmAuthorization` MUST enforce this on each read. A render
-SHOULD be handed sessions only for the realms in this scope.
+A realm and `multiRealmAuthorization` MUST enforce this on each read. A realm
+MUST refuse a read outside the scope outright, before it asks whether the user
+may read it, and MUST NOT hand that refusal to its policy: a policy judging it
+would admit what the policy grants the user, which those writers may not have.
+A render SHOULD be handed sessions only for the realms in this scope.
 
 ## 2. Rationale
 

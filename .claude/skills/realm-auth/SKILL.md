@@ -75,7 +75,9 @@ writer of the rendered realm may read too, worked out on each read by
 `renderReadScope` (`runtime-common/render-read-scope.ts`, ADR 051 §1.3). The
 writers are the people whose row grants `write` (service accounts left out),
 every signed-in user when the `users` row grants `write`, and anyone when the
-`*` row does or `realm.json` names a policy. The mint sites hand a render
+`*` row does or `realm.json` names a policy. A realm judges the scope before
+its user's own read and refuses a read outside it with a plain 403, never a
+coarse refusal its policy would go on to judge as the user. The mint sites hand a render
 sessions only for that scope (`narrowToRenderReadScope`). It lasts as
 long as the longest index job (`renderSessionLifetimeSeconds` in
 `prerender/auth.ts`). The tab that holds it never moves to another affinity
