@@ -131,6 +131,42 @@ module('Integration | tools | delete-workspace', function (hooks) {
     );
   });
 
+  test('forgets the deleted workspace as the one last opened when it is not on screen', async function (assert) {
+    const otherRealmURL = 'http://test-realm/test2/';
+    await setupIntegrationTestRealm({
+      mockMatrixUtils,
+      realmURL: otherRealmURL,
+      contents: {},
+      permissions: {
+        '@testuser:localhost': ['read', 'write', 'realm-owner'],
+      },
+    });
+    await getService('realm').login(otherRealmURL);
+    let toolService = getService('tool-service');
+    let operatorModeStateService = getService('operator-mode-state-service');
+    await operatorModeStateService.openWorkspace(testRealmURL);
+    // As switching from code mode back to interact mode does.
+    await operatorModeStateService.updateCodePath(null);
+    operatorModeStateService.openCardInInteractMode(`${otherRealmURL}Person/1`);
+    assert.strictEqual(operatorModeStateService.realmURL, otherRealmURL);
+
+    let tool = new DeleteWorkspaceTool(toolService.toolContext);
+    await tool.execute({ realmIdentifier: testRealmURL });
+
+    assert.deepEqual(deleteRealmCalls, [testRealmURL]);
+    assert.deepEqual(
+      operatorModeStateService.getOpenCardIds(),
+      [`${otherRealmURL}Person/1`],
+      'the other workspace’s card stays open',
+    );
+    operatorModeStateService.clearStacks();
+    assert.strictEqual(
+      operatorModeStateService.openRealmURL,
+      undefined,
+      'once nothing is open, no realm is',
+    );
+  });
+
   test('always waits for the user before running', function (assert) {
     assert.true(
       DeleteWorkspaceTool.neverAutoExecutes,

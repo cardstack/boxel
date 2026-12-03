@@ -1149,5 +1149,36 @@ module('Acceptance | dashboard', function (hooks) {
 
       await assertRemovedWorkspaceIsNotCurrent(assert);
     });
+
+    test('deleting it off screen after opening it from the dashboard leaves no current realm', async function (assert) {
+      await visitOperatorMode({ workspaceChooserOpened: true });
+      await operatorModeState().openWorkspace(removedRealmURL);
+      // As switching from code mode back to interact mode does.
+      await operatorModeState().updateCodePath(null);
+      // As opening a card from the dashboard's catalog shelf does.
+      operatorModeState().openCardInInteractMode(`${keptRealmURL}Person/1`);
+      operatorModeState().openWorkspaceChooser();
+      await settled();
+      assert.strictEqual(operatorModeState().realmURL, keptRealmURL);
+
+      await deleteRemovedWorkspace();
+      await settled();
+      assert.deepEqual(
+        operatorModeState().getOpenCardIds(),
+        [`${keptRealmURL}Person/1`],
+        'the other workspace’s card stays open',
+      );
+
+      operatorModeState().clearStacks();
+      await settled();
+      let state = operatorModeState();
+      assert.strictEqual(state.openRealmURL, undefined, 'no realm is open');
+      assert.notStrictEqual(state.realmURL, removedRealmURL);
+      assert.notStrictEqual(
+        state.getWritableRealmURL()?.href,
+        removedRealmURL,
+        'it is not the writable realm',
+      );
+    });
   });
 });
