@@ -11,6 +11,7 @@ import type {
 import {
   creditHoldOfRunsInFlight,
   creditHoldOfUnsettledAIBatches,
+  type BatchCreditHold,
   creditsHeldByRunsInFlight,
   creditsHeldByUnsettledAIBatches,
   holdAutomationRunCredits,
@@ -346,13 +347,17 @@ const MONTHLY_CAP: CapPeriod = {
 //
 // Holds are what stop a run while nothing has been spent, so the refusal
 // names them: runs in flight hold the most each can cost until Boxel charges
-// them, and runs waiting for batched AI reserve twice the most their batches
-// can cost until the batches are answered (`BATCHED_AI_RESERVE_FACTOR`). When the
-// batches' reservations alone reach the limit, waiting for the next day or
-// month doesn't help, since a batch holds across them, so the refusal says
-// the limit is below what batched AI reserves and suggests a limit that fits
-// what was spent, what is held, and one more run (`ceiling`, the most one
-// run can cost).
+// them, and unsettled batches of AI requests reserve twice the most they can
+// cost (`BATCHED_AI_RESERVE_FACTOR`) until Boxel bills them. A hold that
+// clears turns into a charge, which can itself use up the rest of the limit,
+// so the refusal says runs start again then only if the charge leaves room.
+//
+// When the batches' reservations alone reach the limit, waiting for the next
+// day or month doesn't help, since a batch holds across them, so the refusal
+// says the limit is below what the batches reserve and suggests a limit that
+// fits what was spent, what is held, and one more run (`ceiling`, the most
+// one run can cost). A limit of 0 lets no run start, so its refusal says only
+// that.
 function capRefusalMessage({
   period,
   cap,
@@ -365,9 +370,14 @@ function capRefusalMessage({
   cap: number;
   spent: number;
   runs: CreditHold;
-  batches: CreditHold;
+  batches: BatchCreditHold;
   ceiling: number;
 }): string {
+  let raise =
+    'A realm administrator raises the limit in the edit view and resumes the automation.';
+  if (cap <= 0) {
+    return `This automation’s ${period.limit} is ${creditsText(0)}, so no run starts. ${raise}`;
+  }
   let sentences = [
     `This automation’s runs ${period.when} would reach its ${period.limit} of ${creditsText(cap)}.`,
   ];
@@ -384,10 +394,8 @@ function capRefusalMessage({
   if (batchesHold) {
     holds.push(
       `${
-        batches.runs === 1
-          ? `1 run waiting for batched AI reserves ${creditsText(batches.credits)} until its batches are answered`
-          : `${batches.runs} runs waiting for batched AI reserve ${creditsText(batches.credits)} until their batches are answered`
-      } (a batch reserves twice the most its requests could cost)`,
+        batches.runs === 1 ? '1 run’s' : `${batches.runs} runs’`
+      } unsettled batches of AI requests reserve ${creditsText(batches.credits)} until Boxel bills them (a batch reserves twice the most its requests could cost)`,
     );
   }
   sentences.push(
@@ -396,30 +404,32 @@ function capRefusalMessage({
       : `They have spent ${creditsText(spent)}.`,
   );
   if (batchesHold && batches.credits >= cap) {
-    let perRun = batches.credits / batches.runs;
     // Rounded up to a hundred credits: a limit to type in, not an exact sum.
     let fits =
       Math.ceil((spent + runs.credits + batches.credits + ceiling) / 100) * 100;
     sentences.push(
       `${
-        perRun >= cap
-          ? `The ${period.limit} is below what one run’s batched AI reserves (about ${creditsText(perRun)})`
-          : `The ${period.limit} is below what the waiting batches reserve`
-      }, so no run starts until the batches settle. A ${period.limit} of about ${creditsText(fits)} fits them and one more run. A realm administrator raises the limit in the edit view and resumes the automation.`,
+        batches.largestRun >= cap
+          ? `The ${period.limit} is below what one run’s batches reserve (about ${creditsText(batches.largestRun)})`
+          : `The ${period.limit} is below what the batches reserve`
+      }, so no run starts while Boxel hasn’t billed them. A ${period.limit} of about ${creditsText(fits)} fits them and one more run. ${raise}`,
+    );
+  } else if (spent >= cap || (!runsHold && !batchesHold)) {
+    // What was spent clears only in a new period.
+    sentences.push(
+      `Runs start again once ${period.next} begins, or once a realm administrator raises the limit in the edit view and resumes the automation.`,
     );
   } else {
-    // What was spent clears only in a new period; holds clear once Boxel
-    // charges their runs and their batches settle.
-    let startsAgain =
-      spent >= cap || (!runsHold && !batchesHold)
-        ? `once ${period.next} begins`
-        : runsHold && batchesHold
-          ? 'once Boxel charges those runs and the batches settle'
-          : runsHold
-            ? `once Boxel charges ${runs.runs === 1 ? 'that run' : 'those runs'}`
-            : 'once the batches settle';
+    // A hold clears into a charge, which may leave no room either.
+    let one = runsHold && !batchesHold && runs.runs === 1;
+    let clears =
+      runsHold && batchesHold
+        ? 'charges those runs and bills the batches'
+        : runsHold
+          ? `charges ${one ? 'that run' : 'those runs'}`
+          : 'bills the batches';
     sentences.push(
-      `Runs start again ${startsAgain}, or once a realm administrator raises the limit in the edit view and resumes the automation.`,
+      `Runs start again once Boxel ${clears}, if what ${one ? 'it costs' : 'they cost'} leaves room under the limit, or else once ${period.next} begins. ${raise}`,
     );
   }
   return sentences.join(' ');

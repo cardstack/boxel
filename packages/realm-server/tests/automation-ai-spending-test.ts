@@ -198,6 +198,13 @@ module(basename(import.meta.filename), function () {
         'over-cap',
         'two reservations in flight leave no room for a third worst case',
       );
+      let thirdMessage = third.kind === 'refused' ? third.message : '';
+      assert.true(
+        thirdMessage.includes(
+          `that could bring its AI spending to ${Math.ceil(each * 3).toLocaleString('en-US')} credits, over its AI spending cap of ${cap.toLocaleString('en-US')} credits`,
+        ),
+        `the refusal compares the total the request would bring the run to with the cap, in whole credits: ${thirdMessage}`,
+      );
 
       // The first request cost a tenth of its worst case.
       await settleAutomationRunAIRequest(dbAdapter, {

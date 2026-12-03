@@ -106,9 +106,9 @@ export async function admitAutomationRunAIRequest(
         reason: 'over-cap',
         message:
           `This AI request could cost up to ${creditsText(credits, { roundUp: true })}${batched ? ' (twice its most, since it is batched)' : ''}. ` +
-          `The run has spent ${creditsText(aiCreditsSpent)} and holds ` +
-          `${creditsText(aiCreditsReserved)} for requests in flight, ` +
-          `against an AI spending cap of ${creditsText(aiCreditsCap)}`,
+          `With what the run has spent on AI and holds for requests in flight, ` +
+          `that could bring its AI spending to ${creditsText(aiCreditsSpent + aiCreditsReserved + credits, { roundUp: true })}, ` +
+          `over its AI spending cap of ${creditsText(aiCreditsCap)}`,
       };
     }
     case 'not-running':

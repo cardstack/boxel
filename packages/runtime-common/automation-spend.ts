@@ -128,7 +128,9 @@ export function creditsText(
 ): string {
   // The epsilon keeps a float sum such as 2.0000000000000004 from rounding
   // up to the next credit.
-  let whole = roundUp ? Math.ceil(credits - 1e-9) : Math.round(credits);
+  // `|| 0` turns -0 (from a total of 0 rounded up, or a slightly negative
+  // one rounded) into 0.
+  let whole = (roundUp ? Math.ceil(credits - 1e-9) : Math.round(credits)) || 0;
   return `${whole.toLocaleString('en-US')} ${whole === 1 ? 'credit' : 'credits'}`;
 }
 

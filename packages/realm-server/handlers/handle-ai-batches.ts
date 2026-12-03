@@ -915,8 +915,9 @@ async function reserveBatch(
       await sendResponseForForbiddenRequest(
         ctxt,
         `This batch of ${requestCount} requests could cost up to ${creditsText(credits, { roundUp: true })} (twice its most at the listed price, since it is batched). ` +
-          `The run has spent ${creditsText(aiCreditsSpent)} and holds ${creditsText(aiCreditsReserved)} for requests in flight, ` +
-          `against an AI spending cap of ${creditsText(aiCreditsCap)}`,
+          `With what the run has spent on AI and holds for requests in flight, ` +
+          `that could bring its AI spending to ${creditsText(aiCreditsSpent + aiCreditsReserved + credits, { roundUp: true })}, ` +
+          `over its AI spending cap of ${creditsText(aiCreditsCap)}`,
       );
       return undefined;
     }

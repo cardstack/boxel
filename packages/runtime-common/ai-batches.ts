@@ -230,17 +230,23 @@ export async function creditsHeldByUnsettledAIBatches(
 }
 
 // What `creditsHeldByUnsettledAIBatches` counts, with how many runs
-// submitted the batches that hold, so a refusal can say what holds.
+// submitted the batches that hold and the most any one of those runs' batches
+// hold, so a refusal can say what holds.
+export interface BatchCreditHold extends CreditHold {
+  largestRun: number;
+}
+
 export async function creditHoldOfUnsettledAIBatches(
   querier: Querier,
   filter:
     | { actsAs: string; automationId?: undefined }
     | { automationId: RealmResourceIdentifier; actsAs?: undefined },
-): Promise<CreditHold> {
+): Promise<BatchCreditHold> {
   let [row] = await querier([
-    'SELECT COALESCE(SUM(COALESCE(b.reserved_credits, CAST(r.ai_reservations ->> b.run_ai_reservation AS numeric), b.estimated_usd *',
+    'SELECT COALESCE(SUM(held), 0) AS held, COUNT(run_id) AS runs, COALESCE(MAX(held), 0) AS largest FROM (',
+    'SELECT b.run_id, SUM(COALESCE(b.reserved_credits, CAST(r.ai_reservations ->> b.run_ai_reservation AS numeric), b.estimated_usd *',
     param(2 * CREDITS_PER_USD),
-    ')), 0) AS held, COUNT(DISTINCT b.run_id) AS runs FROM ai_batches b LEFT JOIN automation_runs r ON r.id = b.run_id',
+    ')) AS held FROM ai_batches b LEFT JOIN automation_runs r ON r.id = b.run_id',
     'WHERE b.settled_at IS NULL',
     'AND b.submitted_at > now() - make_interval(secs =>',
     param(AI_BATCH_HOLD_SECONDS),
@@ -255,8 +261,13 @@ export async function creditHoldOfUnsettledAIBatches(
         ]) as Expression),
     'AND NOT',
     ...runCreditHoldCounts('r'),
+    'GROUP BY b.run_id) per_run',
   ] as Expression);
-  return { credits: Number(row?.held ?? 0), runs: Number(row?.runs ?? 0) };
+  return {
+    credits: Number(row?.held ?? 0),
+    runs: Number(row?.runs ?? 0),
+    largestRun: Number(row?.largest ?? 0),
+  };
 }
 
 export function isFinalAIBatchState(state: string): boolean {

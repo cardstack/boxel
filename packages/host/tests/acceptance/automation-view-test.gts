@@ -2711,6 +2711,11 @@ module('Acceptance | automation view', function (hooks) {
           'daily-credit-cap-reached',
           'This automation’s runs today (UTC) would reach its daily limit of 3,000 credits.',
         ),
+        refused(
+          'logged',
+          'daily-credit-cap-reached',
+          'The automation was charged 0 credits today (UTC), and its other runs in flight and its unsettled AI batches hold 3828.1679999999997, which reaches its cap of 3000',
+        ),
         refused('access', 'not-a-direct-writer', 'not a direct writer'),
         refused(
           'operation',
@@ -2725,6 +2730,7 @@ module('Acceptance | automation view', function (hooks) {
           el.getAttribute('data-test-automation-run-state'),
         ),
         [
+          'Didn’t start',
           'Didn’t start',
           'Didn’t start',
           'Didn’t start',
@@ -2761,6 +2767,22 @@ module('Acceptance | automation view', function (hooks) {
           'Boxel didn’t start the run because the automation reached the daily credit limit.',
         ),
       );
+      assert.ok(
+        runText('logged').includes(
+          'Boxel didn’t start the run because the automation reached the daily credit limit. Boxel starts runs again the next day, or once a realm administrator raises the limit and resumes the automation.',
+        ),
+        'a refusal in the server’s log-line wording keeps the sentence that says what lets runs start again',
+      );
+      assert
+        .dom(
+          '[data-test-automation-run="logged"] [data-test-automation-run-detail]',
+        )
+        .exists('with the log line in a code box');
+      assert
+        .dom(
+          '[data-test-automation-run="logged"] [data-test-automation-run-explanation]',
+        )
+        .doesNotExist();
       assert.ok(
         runText('access').includes(
           'Boxel didn’t start the run because the person the run acts as is no longer a realm administrator.',
