@@ -26,6 +26,7 @@ export function createDbCallApiIdempotencyStore(
       let nowMs = Date.now();
       let nowIso = new Date(nowMs).toISOString();
       let expiresIso = new Date(nowMs + ttlSeconds * 1000).toISOString();
+      let credentialScope = key.credentialScope ?? '';
 
       for (let attempt = 0; attempt < 2; attempt++) {
         // Evict an expired row for this exact composite key so a stale TTL
@@ -37,6 +38,8 @@ export function createDbCallApiIdempotencyStore(
           param(key.operationRef),
           ` AND target_url = `,
           param(key.targetURL),
+          ` AND credential_scope = `,
+          param(credentialScope),
           ` AND idempotency_key = `,
           param(key.idempotencyKey),
           ` AND expires_at <= `,
@@ -44,19 +47,21 @@ export function createDbCallApiIdempotencyStore(
         ]);
 
         let inserted = await query(dbAdapter, [
-          `INSERT INTO call_api_idempotency (realm_url, operation_ref, target_url, idempotency_key, request_hash, status, expires_at) VALUES (`,
+          `INSERT INTO call_api_idempotency (realm_url, operation_ref, target_url, credential_scope, idempotency_key, request_hash, status, expires_at) VALUES (`,
           param(key.realmURL),
           `, `,
           param(key.operationRef),
           `, `,
           param(key.targetURL),
           `, `,
+          param(credentialScope),
+          `, `,
           param(key.idempotencyKey),
           `, `,
           param(requestHash),
           `, 'in_flight', `,
           param(expiresIso),
-          `) ON CONFLICT (realm_url, operation_ref, target_url, idempotency_key) DO NOTHING RETURNING idempotency_key`,
+          `) ON CONFLICT (realm_url, operation_ref, target_url, credential_scope, idempotency_key) DO NOTHING RETURNING idempotency_key`,
         ]);
         if (inserted.length > 0) {
           return { status: 'claimed' };
@@ -69,6 +74,8 @@ export function createDbCallApiIdempotencyStore(
           param(key.operationRef),
           ` AND target_url = `,
           param(key.targetURL),
+          ` AND credential_scope = `,
+          param(credentialScope),
           ` AND idempotency_key = `,
           param(key.idempotencyKey),
         ]);
@@ -103,6 +110,7 @@ export function createDbCallApiIdempotencyStore(
       key: CallApiIdempotencyKey,
       response: CallApiResponse,
     ): Promise<void> {
+      let credentialScope = key.credentialScope ?? '';
       await query(dbAdapter, [
         `UPDATE call_api_idempotency SET status = 'completed', response_status = `,
         param(response.status),
@@ -116,12 +124,15 @@ export function createDbCallApiIdempotencyStore(
         param(key.operationRef),
         ` AND target_url = `,
         param(key.targetURL),
+        ` AND credential_scope = `,
+        param(credentialScope),
         ` AND idempotency_key = `,
         param(key.idempotencyKey),
       ]);
     },
 
     async markUncertain(key: CallApiIdempotencyKey): Promise<void> {
+      let credentialScope = key.credentialScope ?? '';
       await query(dbAdapter, [
         `UPDATE call_api_idempotency SET status = 'uncertain' WHERE realm_url = `,
         param(key.realmURL),
@@ -129,12 +140,15 @@ export function createDbCallApiIdempotencyStore(
         param(key.operationRef),
         ` AND target_url = `,
         param(key.targetURL),
+        ` AND credential_scope = `,
+        param(credentialScope),
         ` AND idempotency_key = `,
         param(key.idempotencyKey),
       ]);
     },
 
     async release(key: CallApiIdempotencyKey): Promise<void> {
+      let credentialScope = key.credentialScope ?? '';
       await query(dbAdapter, [
         `DELETE FROM call_api_idempotency WHERE realm_url = `,
         param(key.realmURL),
@@ -142,6 +156,8 @@ export function createDbCallApiIdempotencyStore(
         param(key.operationRef),
         ` AND target_url = `,
         param(key.targetURL),
+        ` AND credential_scope = `,
+        param(credentialScope),
         ` AND idempotency_key = `,
         param(key.idempotencyKey),
         ` AND status = 'in_flight'`,

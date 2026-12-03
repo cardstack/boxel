@@ -51,7 +51,7 @@ function createMemoryIdempotencyStore(): {
     }
   >();
   let keyOf = (key: CallApiIdempotencyKey) =>
-    `${key.realmURL}|${key.operationRef}|${key.targetURL}|${key.idempotencyKey}`;
+    `${key.realmURL}|${key.operationRef}|${key.targetURL}|${key.credentialScope ?? ''}|${key.idempotencyKey}`;
 
   let store: CallApiIdempotencyStore = {
     async claim(key, { requestHash }): Promise<CallApiIdempotencyClaimResult> {
@@ -615,6 +615,431 @@ module(basename(import.meta.filename), function () {
       }
       assert.strictEqual(calls, 1);
     });
+
+    test('marks post-dispatch failures uncertain (transport errors, plain errors, run byte caps, redirect refusals) while releasing pre-dispatch refusals', async function (assert) {
+      let { lowered, issues } = lower(
+        {
+          method: 'POST',
+          url: 'https://api.example.invalid/v1/transfers',
+          json: { amount: { $ref: 'params', key: 'amount' } },
+          idempotency: {
+            key: { $ref: 'params', key: 'reqId' },
+            header: 'X-Idempotency-Key',
+          },
+        },
+        ['amount', 'reqId'],
+      );
+      assert.deepEqual(issues, []);
+
+      let definition: OperationDefinition = {
+        base: 'callApi',
+        deterministic: true,
+        callApi: lowered!,
+      };
+
+      let { store } = createMemoryIdempotencyStore();
+      let vendorCalls = 0;
+      let mode:
+        | 'ok'
+        | 'internal-error'
+        | 'plain-error'
+        | 'byte-cap'
+        | 'too-many-redirects'
+        | 'admit-refused' = 'ok';
+
+      let sender: CallApiSender = {
+        idempotency: store,
+        async fill() {
+          return [];
+        },
+        async send(_req, _creds, options) {
+          vendorCalls++;
+          if (mode === 'internal-error') {
+            throw new OperationFailure({
+              status: 502,
+              code: 'internal-error',
+              title: 'Upstream failed',
+              detail: 'connection reset after request was sent',
+            });
+          }
+          if (mode === 'plain-error') {
+            throw new Error('socket hang up after write');
+          }
+          if (mode === 'byte-cap') {
+            options?.onResponseBytes?.(4096, true);
+            throw new OperationFailure({
+              status: 502,
+              code: 'response-too-large',
+              title: 'Response too large',
+              detail: 'run byte budget reached',
+            });
+          }
+          if (mode === 'too-many-redirects') {
+            throw new OperationFailure({
+              status: 502,
+              code: 'guard-refused',
+              title: 'Destination refused',
+              detail: 'too many redirects',
+              meta: { reason: 'too-many-redirects' },
+            });
+          }
+          return {
+            status: 201,
+            headers: { 'content-type': 'application/json' },
+            body: { call: vendorCalls },
+          };
+        },
+      };
+
+      let invoke = (reqId: string, withRunMeter = false) =>
+        callApiOperation(
+          {
+            name: 'transfer',
+            target: { kind: 'instance', url: `${REALM}Account/1` },
+            params: { reqId, amount: 10 },
+            actor: ACTOR,
+            clientRequestId: 'test-client-request-id',
+          },
+          definition,
+          {
+            realmURL: REALM,
+            duringPrerender: false,
+            mode: withRunMeter ? 'automation' : 'interactive',
+            sender,
+            ...(withRunMeter
+              ? {
+                  runMeter: {
+                    async checkDeclared() {},
+                    async admitCall() {
+                      if (mode === 'admit-refused') {
+                        throw new OperationFailure({
+                          status: 429,
+                          code: 'run-cap-reached',
+                          title: 'Run call cap reached',
+                          detail: 'no calls left in this run',
+                        });
+                      }
+                      return { responseByteBudget: 1024 };
+                    },
+                    async recordResponse(_bytes, budgetReached) {
+                      if (budgetReached) {
+                        return {
+                          status: 429,
+                          code: 'run-cap-reached',
+                          title: 'Run byte cap reached',
+                          detail: 'response exceeded remaining run byte budget',
+                        };
+                      }
+                      return undefined;
+                    },
+                    async isRunning() {
+                      return true;
+                    },
+                    async credentialRetryDelay() {
+                      return undefined;
+                    },
+                    async endOnCredential() {},
+                    async endOnKeyApproval() {},
+                    async logCall() {},
+                  },
+                }
+              : {}),
+            type: async () => ({
+              module: `${REALM}account`,
+              name: 'Account',
+            }),
+            realmConfig: async () => ({}),
+          },
+        );
+
+      let assertUncertainBlocked = async (reqId: string, label: string) => {
+        mode = 'ok';
+        let callsBefore = vendorCalls;
+        let retryErr: unknown;
+        try {
+          await invoke(reqId);
+        } catch (error) {
+          retryErr = error;
+        }
+        assert.true(
+          isOperationFailure(retryErr),
+          `${label}: retry throws OperationFailure`,
+        );
+        if (isOperationFailure(retryErr)) {
+          assert.strictEqual(retryErr.error.status, 409, `${label}: 409`);
+          assert.strictEqual(
+            retryErr.error.code,
+            'idempotency-in-flight',
+            `${label}: code`,
+          );
+          assert.strictEqual(
+            retryErr.error.meta?.reason,
+            'uncertain',
+            `${label}: uncertain reason`,
+          );
+        }
+        assert.strictEqual(
+          vendorCalls,
+          callsBefore,
+          `${label}: vendor not called again`,
+        );
+      };
+
+      // 1. Transport error (`internal-error`) after dispatch -> uncertain.
+      mode = 'internal-error';
+      try {
+        await invoke('req-internal');
+      } catch {
+        // expected
+      }
+      await assertUncertainBlocked('req-internal', 'internal-error');
+
+      // 2. Plain Error thrown inside `send` -> uncertain.
+      mode = 'plain-error';
+      try {
+        await invoke('req-plain');
+      } catch {
+        // expected
+      }
+      await assertUncertainBlocked('req-plain', 'plain-error');
+
+      // 3. Automation run response-byte cap (`capReached`) after vendor answered -> uncertain.
+      mode = 'byte-cap';
+      try {
+        await invoke('req-byte-cap', true);
+      } catch {
+        // expected
+      }
+      await assertUncertainBlocked('req-byte-cap', 'byte-cap');
+
+      // 4. Redirect-loop refusal after dispatch -> uncertain.
+      mode = 'too-many-redirects';
+      try {
+        await invoke('req-redirects');
+      } catch {
+        // expected
+      }
+      await assertUncertainBlocked('req-redirects', 'too-many-redirects');
+
+      // 5. Pre-dispatch admission refusal (`dispatched === false`) -> released, retry succeeds.
+      mode = 'admit-refused';
+      let callsBeforeAdmitRefusal = vendorCalls;
+      try {
+        await invoke('req-pre-dispatch', true);
+      } catch {
+        // expected
+      }
+      assert.strictEqual(vendorCalls, callsBeforeAdmitRefusal);
+
+      mode = 'ok';
+      let recovered = await invoke('req-pre-dispatch', true);
+      assert.strictEqual((recovered.callApi as CallApiResponse).status, 201);
+      assert.strictEqual(vendorCalls, callsBeforeAdmitRefusal + 1);
+    });
+
+    test('isolates idempotency claims across actors on userKey operations and across distinct shares while sharing claims for the same apiKey share', async function (assert) {
+      let alice = '@alice:example.invalid';
+      let bob = '@bob:example.invalid';
+
+      // A. userKey operation whose key does NOT read actor().
+      let { lowered: userKeyLowered, issues: userKeyIssues } = lower(
+        {
+          method: 'POST',
+          url: 'https://api.example.invalid/v1/transfers',
+          headers: { authorization: 'Bearer {{userKey}}' },
+          json: { amount: { $ref: 'params', key: 'amount' } },
+          idempotency: {
+            key: { $ref: 'params', key: 'ref' },
+          },
+        },
+        ['amount', 'ref'],
+      );
+      assert.deepEqual(userKeyIssues, []);
+
+      let { store } = createMemoryIdempotencyStore();
+      let sentByCaller: string[] = [];
+      let releaseAlice!: () => void;
+      let aliceInFlight!: () => void;
+      let aliceStarted = new Promise<void>((resolve) => {
+        aliceInFlight = resolve;
+      });
+      let aliceGate = new Promise<void>((resolve) => {
+        releaseAlice = resolve;
+      });
+      let holdAlice = false;
+
+      let userKeySender: CallApiSender = {
+        idempotency: store,
+        async fill(lookup) {
+          return [
+            {
+              name: 'userKey',
+              value: `secret-for-${lookup.caller}`,
+              destination: 'https://api.example.invalid/v1/',
+              countsAgainst: {
+                kind: 'key',
+                id: lookup.caller === alice ? 'key-alice' : 'key-bob',
+              },
+            },
+          ];
+        },
+        async send(_req, creds) {
+          let value = creds[0]?.value ?? 'none';
+          sentByCaller.push(value);
+          let callNumber = sentByCaller.length;
+          if (holdAlice && value === `secret-for-${alice}`) {
+            aliceInFlight();
+            await aliceGate;
+          }
+          return {
+            status: 201,
+            headers: { 'content-type': 'application/json' },
+            body: { ownerKey: value, call: callNumber },
+          };
+        },
+      };
+
+      let invokeUserKey = (actor: string, ref: string) =>
+        callApiOperation(
+          {
+            name: 'transfer',
+            target: { kind: 'instance', url: `${REALM}Account/1` },
+            params: { ref, amount: 42 },
+            actor,
+            clientRequestId: 'test-client-request-id',
+          },
+          { base: 'callApi', deterministic: true, callApi: userKeyLowered! },
+          {
+            realmURL: REALM,
+            duringPrerender: false,
+            mode: 'interactive',
+            sender: userKeySender,
+            type: async () => ({
+              module: `${REALM}account`,
+              name: 'Account',
+            }),
+            realmConfig: async () => ({}),
+          },
+        );
+
+      // Alice completes ref='shared-1'.
+      let aliceFirst = await invokeUserKey(alice, 'shared-1');
+      assert.deepEqual((aliceFirst.callApi as CallApiResponse).body, {
+        ownerKey: `secret-for-${alice}`,
+        call: 1,
+      });
+
+      // Bob invokes with the exact same ref='shared-1': must NOT replay Alice's response.
+      let bobFirst = await invokeUserKey(bob, 'shared-1');
+      assert.deepEqual((bobFirst.callApi as CallApiResponse).body, {
+        ownerKey: `secret-for-${bob}`,
+        call: 2,
+      });
+
+      // Alice retrying still replays Alice's cached response without a third vendor call.
+      let aliceReplay = await invokeUserKey(alice, 'shared-1');
+      assert.deepEqual((aliceReplay.callApi as CallApiResponse).body, {
+        ownerKey: `secret-for-${alice}`,
+        call: 1,
+      });
+      assert.strictEqual(sentByCaller.length, 2);
+
+      // While Alice has ref='shared-2' in flight, Bob is not blocked with 409.
+      holdAlice = true;
+      let alicePending = invokeUserKey(alice, 'shared-2');
+      await aliceStarted;
+      let bobConcurrent = await invokeUserKey(bob, 'shared-2');
+      assert.deepEqual((bobConcurrent.callApi as CallApiResponse).body, {
+        ownerKey: `secret-for-${bob}`,
+        call: 4,
+      });
+      releaseAlice();
+      let aliceDone = await alicePending;
+      assert.deepEqual((aliceDone.callApi as CallApiResponse).body, {
+        ownerKey: `secret-for-${alice}`,
+        call: 3,
+      });
+
+      // B. Shared apiKey operation: same share deduplicates across callers,
+      //    while a different share gets its own claim scope.
+      let { lowered: apiKeyLowered, issues: apiKeyIssues } = lower(
+        {
+          method: 'POST',
+          url: 'https://api.example.invalid/v1/transfers',
+          headers: { authorization: 'Bearer {{apiKey}}' },
+          json: { amount: { $ref: 'params', key: 'amount' } },
+          idempotency: {
+            key: { $ref: 'params', key: 'ref' },
+          },
+        },
+        ['amount', 'ref'],
+      );
+      assert.deepEqual(apiKeyIssues, []);
+
+      let activeShareId = 'share-1';
+      let sharedCalls = 0;
+      let apiKeySender: CallApiSender = {
+        idempotency: store,
+        async fill() {
+          return [
+            {
+              name: 'apiKey',
+              value: `secret-for-${activeShareId}`,
+              destination: 'https://api.example.invalid/v1/',
+              countsAgainst: { kind: 'share', id: activeShareId },
+            },
+          ];
+        },
+        async send() {
+          sharedCalls++;
+          return {
+            status: 201,
+            headers: { 'content-type': 'application/json' },
+            body: { share: activeShareId, call: sharedCalls },
+          };
+        },
+      };
+
+      let invokeApiKey = (actor: string, ref: string) =>
+        callApiOperation(
+          {
+            name: 'sharedTransfer',
+            target: { kind: 'instance', url: `${REALM}Account/1` },
+            params: { ref, amount: 42 },
+            actor,
+            clientRequestId: 'test-client-request-id',
+          },
+          { base: 'callApi', deterministic: true, callApi: apiKeyLowered! },
+          {
+            realmURL: REALM,
+            duringPrerender: false,
+            mode: 'interactive',
+            sender: apiKeySender,
+            type: async () => ({
+              module: `${REALM}account`,
+              name: 'Account',
+            }),
+            realmConfig: async () => ({}),
+          },
+        );
+
+      let s1Alice = await invokeApiKey(alice, 'invoice-1');
+      let s1Bob = await invokeApiKey(bob, 'invoice-1');
+      assert.deepEqual(
+        (s1Bob.callApi as CallApiResponse).body,
+        (s1Alice.callApi as CallApiResponse).body,
+        'two callers using the same shared apiKey share the idempotency claim',
+      );
+      assert.strictEqual(sharedCalls, 1);
+
+      activeShareId = 'share-2';
+      let s2Alice = await invokeApiKey(alice, 'invoice-1');
+      assert.deepEqual((s2Alice.callApi as CallApiResponse).body, {
+        share: 'share-2',
+        call: 2,
+      });
+      assert.strictEqual(sharedCalls, 2);
+    });
   });
 
   module('createDbCallApiIdempotencyStore (Postgres)', function (hooks) {
@@ -732,6 +1157,56 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(
         await store.claim(nullKey, { requestHash: 'hash-n', ttlSeconds: 60 }),
         { status: 'replay', response: nullResponse },
+      );
+
+      // Distinct credential scopes with the same idempotencyKey never collide or cross-replay.
+      let scopeA: CallApiIdempotencyKey = {
+        ...key,
+        credentialScope: JSON.stringify({
+          actor: '@alice:example.invalid',
+          slots: [['userKey', 'key', 'key-a']],
+        }),
+        idempotencyKey: 'pg-req-scoped',
+      };
+      let scopeB: CallApiIdempotencyKey = {
+        ...key,
+        credentialScope: JSON.stringify({
+          actor: '@bob:example.invalid',
+          slots: [['userKey', 'key', 'key-b']],
+        }),
+        idempotencyKey: 'pg-req-scoped',
+      };
+      assert.deepEqual(
+        await store.claim(scopeA, { requestHash: 'hash-same', ttlSeconds: 60 }),
+        { status: 'claimed' },
+      );
+      assert.deepEqual(
+        await store.claim(scopeB, { requestHash: 'hash-same', ttlSeconds: 60 }),
+        { status: 'claimed' },
+      );
+      await store.complete(scopeA, {
+        status: 200,
+        headers: {},
+        body: { owner: 'alice' },
+      });
+      await store.complete(scopeB, {
+        status: 200,
+        headers: {},
+        body: { owner: 'bob' },
+      });
+      assert.deepEqual(
+        await store.claim(scopeA, { requestHash: 'hash-same', ttlSeconds: 60 }),
+        {
+          status: 'replay',
+          response: { status: 200, headers: {}, body: { owner: 'alice' } },
+        },
+      );
+      assert.deepEqual(
+        await store.claim(scopeB, { requestHash: 'hash-same', ttlSeconds: 60 }),
+        {
+          status: 'replay',
+          response: { status: 200, headers: {}, body: { owner: 'bob' } },
+        },
       );
     });
   });

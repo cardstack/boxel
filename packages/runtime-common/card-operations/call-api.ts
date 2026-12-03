@@ -1258,6 +1258,10 @@ export interface CallApiIdempotencyKey {
   realmURL: string;
   operationRef: string;
   targetURL: string;
+  // Distinguishes credentials filling the request's slots (and the actor for
+  // `userKey` operations) so callers using different keys never cross-replay
+  // or block each other on the same declared idempotency key.
+  credentialScope?: string;
   idempotencyKey: string;
 }
 
@@ -2104,6 +2108,11 @@ export async function callApiOperation(
         realmURL: invocation.realmURL,
         operationRef,
         targetURL: id ?? invocation.realmURL,
+        credentialScope: computeCallApiCredentialScope(
+          declared,
+          filled,
+          request.actor,
+        ),
         idempotencyKey: keyValue,
       };
       let requestHash = await computeCallApiRequestHash(built);
@@ -2144,7 +2153,7 @@ export async function callApiOperation(
             status: 409,
             code: 'idempotency-in-flight',
             title: 'Previous request outcome uncertain',
-            detail: `a prior invocation of operation "${request.name}" with idempotency key "${keyValue}" timed out before the vendor answered; reconcile before retrying`,
+            detail: `a prior invocation of operation "${request.name}" with idempotency key "${keyValue}" failed after dispatch with an uncertain outcome; reconcile before retrying`,
             meta: { idempotencyKey: keyValue, reason: 'uncertain' },
           },
           built.url,
@@ -2201,6 +2210,7 @@ export async function callApiOperation(
   let credentials: CallApiCredential[];
   let sendOptions: CallApiSendOptions | undefined;
   let responseBytes: { bytes: number; budgetReached: boolean } | undefined;
+  let dispatched = false;
   let admit = async (): Promise<void> => {
     if (!runMeter) {
       return;
@@ -2231,6 +2241,7 @@ export async function callApiOperation(
       : undefined;
   let send = async (): Promise<CallApiResponse> => {
     let response: CallApiResponse;
+    dispatched = true;
     try {
       response = await sender.send(built, credentials, sendOptions);
     } catch (error) {
@@ -2288,14 +2299,10 @@ export async function callApiOperation(
     }
   } catch (error) {
     if (claimedIdempotencyKey && sender.idempotency) {
-      if (
-        error instanceof OperationFailure &&
-        (error.error.code === 'upstream-timeout' ||
-          error.error.code === 'response-too-large')
-      ) {
-        await sender.idempotency.markUncertain(claimedIdempotencyKey);
-      } else {
+      if (!dispatched || isPreDispatchRefusal(error)) {
         await sender.idempotency.release(claimedIdempotencyKey);
+      } else {
+        await sender.idempotency.markUncertain(claimedIdempotencyKey);
       }
     }
     throw error;
@@ -2304,6 +2311,38 @@ export async function callApiOperation(
     await sender.idempotency.complete(claimedIdempotencyKey, response);
   }
   return { callApi: response };
+}
+
+function isPreDispatchRefusal(error: unknown): boolean {
+  return (
+    error instanceof OperationFailure &&
+    error.error.code === 'guard-refused' &&
+    error.error.meta?.reason !== 'too-many-redirects'
+  );
+}
+
+function computeCallApiCredentialScope(
+  declared: OperationCallApi,
+  filled: CallApiFilledSlot[],
+  actor: string | undefined,
+): string {
+  let hasUserKey = declared.slots.some(({ key }) => key === 'userKey');
+  let subjects = filled
+    .filter(
+      (
+        slot,
+      ): slot is CallApiFilledSlot & { countsAgainst: CallApiUseSubject } =>
+        slot.countsAgainst !== undefined,
+    )
+    .map((slot) => [slot.name, slot.countsAgainst.kind, slot.countsAgainst.id])
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  if (!hasUserKey && subjects.length === 0) {
+    return '';
+  }
+  return JSON.stringify({
+    ...(hasUserKey ? { actor: actor ?? ANONYMOUS_ACTOR } : {}),
+    ...(subjects.length > 0 ? { slots: subjects } : {}),
+  });
 }
 
 async function resolveIdempotencyKey(
