@@ -497,6 +497,69 @@ module('Acceptance | realm config | Automations', function (hooks) {
       );
     });
 
+    test('in the edit view, a failed re-read keeps the rows and the notices listed under the error, and Show marks the automation', async function (assert) {
+      answer = {
+        status: 200,
+        data: [
+          summary(NIGHTLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            state: 'waiting-for-credits',
+            notice: {
+              reason: 'waiting-for-credits',
+              audience: 'payer',
+              forViewer: true,
+              run: null,
+              operation: null,
+              shareId: null,
+              credential: null,
+            },
+          }),
+          PAUSED,
+        ],
+      };
+      await visitOperatorMode({
+        stacks: [[{ id: `${testRealmURL}realm`, format: 'edit' }]],
+      });
+      let section =
+        '[data-test-realm-config-edit] [data-test-realm-automations]';
+      await waitFor(`${section} [data-test-realm-automation]`);
+      await waitFor('[data-test-realm-config-automation-notices]');
+
+      answer = { status: 500 };
+      sendRealmEvent({ eventName: 'automation', automation: NIGHTLY });
+      await waitFor(`${section} [data-test-realm-automations-error]`);
+
+      assert.deepEqual(
+        [
+          ...document.querySelectorAll(
+            `${section} [data-test-realm-automation]`,
+          ),
+        ].map((el) => el.getAttribute('data-test-realm-automation')),
+        [NIGHTLY, WEEKLY],
+        'the last rows stay listed under the error',
+      );
+      assert
+        .dom(`${section} [data-test-realm-automations-empty]`)
+        .doesNotExist('the error is not read as an empty realm');
+      assert
+        .dom(`[data-test-realm-config-automation-notice="${NIGHTLY}"]`)
+        .exists('the notices keep the same read as the rows');
+
+      await click(
+        `[data-test-realm-config-automation-notice-show="${NIGHTLY}"]`,
+      );
+      await waitFor(
+        `${section} [data-test-automation-slot="${NIGHTLY}"][data-test-automation-slot-focused="true"]`,
+      );
+      assert
+        .dom(`${section} [data-test-automation-slot="${NIGHTLY}"]`)
+        .hasAttribute(
+          'aria-current',
+          'true',
+          'Show marks the automation the notice names',
+        );
+    });
+
     test('a notice about a workspace the automation reads names that workspace', async function (assert) {
       let calendar = 'http://localhost:4202/test/calendar/';
       answer = {

@@ -18,12 +18,12 @@ import type {
   AutomationReaderListDocument,
   AutomationReaderResource,
 } from '@cardstack/runtime-common/automation-reader-list';
-import { FieldContainer } from '@cardstack/boxel-ui/components';
 import { cn, eq } from '@cardstack/boxel-ui/helpers';
 import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
 import { Chip } from '@cardstack/pretui/components/chip';
 import { EmptyState } from '@cardstack/pretui/components/empty-state';
+import { Field } from '@cardstack/pretui/components/field';
 import { FormatDate } from '@cardstack/pretui/components/format-date';
 import { Item } from '@cardstack/pretui/components/item';
 import { List } from '@cardstack/pretui/components/list';
@@ -535,16 +535,25 @@ interface AutomationsFrameSignature {
 class AutomationsFrame extends GlimmerComponent<AutomationsFrameSignature> {
   <template>
     {{#if (eq @format 'edit')}}
-      <FieldContainer
+      {{! The body is a list rather than one control, so the label is a span
+          the body names itself by, and sits level with the body's first
+          line. }}
+      <Field
+        class='field'
         @label='Automations'
         @icon={{CalendarClockIcon}}
+        @orientation='horizontal'
+        @labelTag='span'
+        @reserveMessage={{false}}
         data-test-field='automations'
       >
-        <div class='field-body'>
-          <div class='field-action'>{{yield to='action'}}</div>
-          {{yield}}
-        </div>
-      </FieldContainer>
+        <:default as |_controlId _messageId labelId|>
+          <div class='field-body' role='group' aria-labelledby={{labelId}}>
+            <div class='field-action'>{{yield to='action'}}</div>
+            {{yield}}
+          </div>
+        </:default>
+      </Field>
     {{else}}
       <header class='header'>
         <h2 class='section-title'>Automations</h2>
@@ -553,11 +562,16 @@ class AutomationsFrame extends GlimmerComponent<AutomationsFrameSignature> {
       {{yield}}
     {{/if}}
     <style scoped>
+      .field {
+        --pretui-field-label-offset: 0;
+      }
       .field-body {
         display: grid;
         gap: var(--boxel-sp-xs);
       }
-      .field-action:empty {
+      /* Whitespace-only text never counts as empty, so "holds no element"
+         is the test for an action cell with no action in it. */
+      .field-action:not(:has(*)) {
         display: none;
       }
       .header {
@@ -784,6 +798,12 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
     return this.noticed.length > 0 && !this.args.onNotices;
   }
 
+  // Whether the section says the realm has no automations: only once a read
+  // answered with none, never in place of a failed read's error.
+  private get listsEmptyState(): boolean {
+    return !this.loadFailed && this.automations.length === 0;
+  }
+
   private noticeHappened = (automation: Automation) => {
     let notice = automation.attributes.notice;
     return notice
@@ -949,7 +969,11 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                   </Button>
                 </:action>
               </Alert>
-            {{else if this.automations.length}}
+            {{/if}}
+            {{! A failed re-read keeps the last rows listed under the error, so
+                the rows agree with the notices a view lists from the
+                same reads. }}
+            {{#if this.automations.length}}
               <List
                 @items={{this.automations}}
                 @label='Automations'
@@ -967,7 +991,7 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                   />
                 </:item>
               </List>
-            {{else}}
+            {{else if this.listsEmptyState}}
               <EmptyState
                 @title='No automations'
                 @size='s'
@@ -1054,7 +1078,7 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
         display: grid;
         gap: var(--boxel-sp-xs);
       }
-      .realm-automations:empty {
+      .realm-automations:not(:has(*)) {
         display: none;
       }
       .readers {
