@@ -12,6 +12,12 @@ import {
 describe('playwrightChromeLaunchOptions', () => {
   let installed = installedChromePath();
 
+  // CI's runners ship Chrome and its jobs download no Playwright browser, so a
+  // run there without Chrome has lost the browser `boxel test` launches.
+  it.runIf(process.env.CI)('finds the installed Chrome on CI', () => {
+    expect(installed, 'no installed Chrome on this CI runner').toBeTruthy();
+  });
+
   // `chrome.exe --version` prints nothing on Windows, so there is no version
   // to compare against.
   it.runIf(installed && process.platform !== 'win32')(
