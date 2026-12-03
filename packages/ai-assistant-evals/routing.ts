@@ -200,3 +200,96 @@ export function routingLines(result: RoutingResult): string[] {
     return parts.join('; ');
   });
 }
+
+// Read before the first write: for each group of an evaluation's
+// `readBeforeFirstWrite`, whether one of its files was in the model's context
+// when it first wrote. A group is a list of skills-realm paths, any one of
+// which meets it; every group must be met.
+export type ReadBeforeWriteOutcome =
+  // Read on a turn before the first write.
+  | 'before'
+  // Read, but only on the turn of the first write or later.
+  | 'after'
+  // Never read.
+  | 'missed'
+  // None of the group's paths can be checked (missing from the served
+  // skills, or its feature is off).
+  | 'unchecked';
+
+export interface ReadBeforeWriteGroup {
+  expected: string[];
+  outcome: ReadBeforeWriteOutcome;
+}
+
+export interface ReadBeforeWriteResult {
+  met: number;
+  checked: number;
+  firstWriteTurn: number | undefined;
+  groups: ReadBeforeWriteGroup[];
+}
+
+export function scoreReadBeforeWrite(
+  groups: ExpectedReads[],
+  readsBeforeFirstWrite: string[],
+  filesRead: string[],
+  firstWriteTurn: number | undefined,
+  {
+    skillsRealmURL,
+    exists = () => true,
+    featuresOff = [],
+  }: RoutingOptions = {},
+): ReadBeforeWriteResult {
+  let toPaths = (reads: string[]) =>
+    reads
+      .map((read) => skillsPath(read, skillsRealmURL))
+      .filter((path): path is string => path !== undefined);
+  let before = toPaths(readsBeforeFirstWrite);
+  let all = toPaths(filesRead);
+  let rows = groups.map((group): ReadBeforeWriteGroup => {
+    let expected = group.map(normalizeExpected).filter(Boolean);
+    let checkable = expected.filter(
+      (path) =>
+        exists(path) &&
+        !featuresOff.some((feature) => underFeature(path, feature)),
+    );
+    let outcome: ReadBeforeWriteOutcome;
+    if (checkable.length === 0) {
+      outcome = 'unchecked';
+    } else if (checkable.some((path) => before.some((r) => covers(path, r)))) {
+      outcome = 'before';
+    } else if (checkable.some((path) => all.some((r) => covers(path, r)))) {
+      outcome = 'after';
+    } else {
+      outcome = 'missed';
+    }
+    return { expected, outcome };
+  });
+  let checked = rows.filter((row) => row.outcome !== 'unchecked');
+  return {
+    met: checked.filter((row) => row.outcome === 'before').length,
+    checked: checked.length,
+    firstWriteTurn,
+    groups: rows,
+  };
+}
+
+const READ_BEFORE_WRITE_TEXT: Record<ReadBeforeWriteOutcome, string> = {
+  before: 'read before the first write',
+  after: 'read only on or after the first write',
+  missed: 'never read',
+  unchecked: 'unchecked: not in the served skills',
+};
+
+export function readBeforeWriteLines(result: ReadBeforeWriteResult): string[] {
+  let write =
+    result.firstWriteTurn === undefined
+      ? 'no write'
+      : `first write on turn ${result.firstWriteTurn}`;
+  return [
+    `read before first write: ${result.met} of ${result.checked} groups (${write})`,
+    ...result.groups.map(
+      (group) =>
+        `  ${group.expected.join(' or ')}: ${READ_BEFORE_WRITE_TEXT[group.outcome]}`,
+    ),
+  ];
+}

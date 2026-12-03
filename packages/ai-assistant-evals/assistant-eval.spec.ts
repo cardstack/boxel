@@ -19,8 +19,10 @@ import {
 import { analyzeRoom } from './room-analysis.ts';
 import { REALM_SERVER_URL } from './eval-config.ts';
 import {
+  readBeforeWriteLines,
   routingLines,
   routingSummary,
+  scoreReadBeforeWrite,
   scoreRouting,
   skillsPath,
   underFeature,
@@ -1593,8 +1595,11 @@ async function runModel(
           paths.some((path) => underFeature(path, feature)),
         ),
     );
+    let readBeforeFirstWrite = evaluation?.readBeforeFirstWrite ?? [];
     let skillsRealmURL =
-      expectedReads.length || featureSkills.length
+      expectedReads.length ||
+      featureSkills.length ||
+      readBeforeFirstWrite.length
         ? await skillsRealmURLFor(result.reasons)
         : undefined;
     if (evaluation && expectedReads.length) {
@@ -1618,6 +1623,21 @@ async function runModel(
           `routing may credit reads to the wrong question: ${result.routing.mismatch}`,
         );
       }
+    }
+    if (readBeforeFirstWrite.length) {
+      let skillsCloned = existsSync(SKILLS_DIR);
+      result.readBeforeWrite = scoreReadBeforeWrite(
+        readBeforeFirstWrite,
+        result.analysis.readsBeforeFirstWrite,
+        result.analysis.filesRead,
+        result.analysis.firstWriteTurn,
+        {
+          skillsRealmURL,
+          exists: (path) => !skillsCloned || existsSync(join(SKILLS_DIR, path)),
+          featuresOff: SKILL_FEATURES_OFF,
+        },
+      );
+      result.reasons.push(...readBeforeWriteLines(result.readBeforeWrite));
     }
     for (let feature of featureSkills) {
       let read = result.analysis.filesRead.some(

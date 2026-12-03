@@ -57,6 +57,12 @@ export interface RoomAnalysis {
   // what was read after the nth prompt and before the next. The runner's
   // `boxel-debug:` commands and edits of earlier messages are not prompts.
   readsByPrompt: string[][];
+  // The same reads, kept only when they came on a turn before the turn of
+  // the first applied write, so the model had the file in front of it when
+  // it wrote. A read asked for in the same reply as the write doesn't count:
+  // the model sent both at once, without the file. With no write at all,
+  // every read counts.
+  readsBeforeFirstWrite: string[];
   filesWritten: string[];
   showCardIds: string[];
   lastBotBody: string;
@@ -139,11 +145,15 @@ export function analyzeRoom(
     coldPromptTokens: undefined,
     filesRead: [],
     readsByPrompt: [],
+    readsBeforeFirstWrite: [],
     filesWritten: [],
     showCardIds: [],
     lastBotBody: '',
   };
 
+  // Each applied read with the turn that asked for it, to compare with
+  // `firstWriteTurn` once every turn is counted.
+  let readTurnsByUrl: { url: string; turn: number }[] = [];
   // Tool results are keyed by the request id they answer.
   let firstSkillReadTurn: number | undefined;
   // Turns that read files: a read can add a skill's tools, and tools lead the
@@ -277,6 +287,9 @@ export function analyzeRoom(
             (u: unknown): u is string => typeof u === 'string',
           );
           result.filesRead.push(...read);
+          readTurnsByUrl.push(
+            ...read.map((url: string) => ({ url, turn: result.turns })),
+          );
           result.readsByPrompt[result.readsByPrompt.length - 1]?.push(...read);
         }
       }
@@ -356,6 +369,16 @@ export function analyzeRoom(
     }
   }
 
+  let firstWriteTurn = result.firstWriteTurn;
+  result.readsBeforeFirstWrite = [
+    ...new Set(
+      readTurnsByUrl
+        .filter(
+          ({ turn }) => firstWriteTurn === undefined || turn < firstWriteTurn,
+        )
+        .map(({ url }) => url),
+    ),
+  ];
   result.filesWritten = [...new Set(result.filesWritten)];
   result.filesRead = [...new Set(result.filesRead)];
   return result;

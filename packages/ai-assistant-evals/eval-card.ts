@@ -61,6 +61,9 @@ export interface Evaluation {
   // Per prompt, the skill files any one of which covers it (routing.ts).
   // Empty when the evaluation sets no expectations.
   expectedReads: ExpectedReads[];
+  // Groups of skill files, each met by any one of its files, that must all be
+  // read before the run's first write. Empty means no such check.
+  readBeforeFirstWrite: ExpectedReads[];
   adoptsFrom: { module: string; name: string };
 }
 
@@ -209,6 +212,7 @@ export async function loadEvaluation(
     expectsNoWrites: attributes.expectsNoWrites === true,
     seedScript,
     expectedReads,
+    readBeforeFirstWrite: expectedReadsOf(attributes.readBeforeFirstWrite),
     adoptsFrom: doc.data.meta.adoptsFrom,
   };
 }

@@ -158,6 +158,17 @@ skill feature's `SKILL.md` was never read is left out for a feature whose
 skill an expected read names, since the routing rows cover it. `pnpm test`
 runs the check's unit tests.
 
+An evaluation's `readBeforeFirstWrite` turns on a second check: a list of
+groups of skill files, each met by any one of its files (the same paths as
+`expectedReads`), that must all have been read before the run's first applied
+write. A read counts only on a turn before the turn of that write: a read the
+model asks for in the same reply as the write was not in front of it when it
+wrote. With no write, every read counts. A group read only on or after the
+first write, or never read, is not met; a group whose files the skills don't
+have is unchecked. The run's notes give one line per group, and the result
+JSON carries the outcome as `readBeforeWrite`. Like the routing check, it does
+not change the verdict.
+
 Add one by adding a JSON file under `eval-realm/Evaluation/` and running setup
 again. An evaluation that wants a card or a file already in the test workspace
 puts it in `initialCards` / `initialFiles`; the runner copies those in before

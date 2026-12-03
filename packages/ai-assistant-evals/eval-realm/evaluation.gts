@@ -235,6 +235,9 @@ export class EvaluationCard extends CardDef {
   // Per prompt, in order: the skill files that cover it. The runner checks
   // each prompt's reads against them. Empty means no routing check.
   @field expectedReads = containsMany(PromptReads);
+  // Groups of skill files that must all be read before the run's first
+  // write; any one file of a group meets it. Empty means no such check.
+  @field readBeforeFirstWrite = containsMany(PromptReads);
 
   @field sessionReports = linksToMany(() => EvaluationReportCard, {
     query: {
@@ -285,6 +288,19 @@ export class EvaluationCard extends CardDef {
                 <li><Reads /></li>
               {{/each}}
             </ol>
+          </section>
+        {{/if}}
+
+        {{#if (gt @model.readBeforeFirstWrite.length 0)}}
+          <section>
+            <h2>Read before the first write</h2>
+            <p class='hint'>Each group must be read before the assistant writes
+              anything.</p>
+            <ul class='follow-ups'>
+              {{#each @fields.readBeforeFirstWrite as |Reads|}}
+                <li><Reads /></li>
+              {{/each}}
+            </ul>
           </section>
         {{/if}}
 
