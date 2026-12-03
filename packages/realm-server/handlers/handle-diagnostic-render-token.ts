@@ -31,8 +31,10 @@ import type { OperatorTokenClaim } from '../utils/operator-token.ts';
 //
 // The sessions read as the realm owner, with realm authority, in the realm
 // that holds the card and — unless the request asks for that realm alone —
-// in every realm the owner may read, which is the set the indexer's render
-// carries. One session is minted per realm, keyed as the render tab looks
+// in every realm the owner may read. That is wider than the indexer's render,
+// which reads only what every writer of the realm could (ADR 051 §1.3), so a
+// cross-realm read the indexer refuses can still resolve here; `realmOnly`
+// is the narrower view. One session is minted per realm, keyed as the render tab looks
 // them up, and each names its scope rather than listing the realms, so its
 // size does not grow with the owner's read set. Each is read-only and lives
 // for minutes. Every session of one mint shares an id, and the mint and each
@@ -111,8 +113,9 @@ export function handleDiagnosticRenderToken({
       return;
     }
 
-    // The indexer's render carries a session for every realm the owner may
-    // read, and is always given read on the realm it renders.
+    // Every realm the owner may read, plus read on the realm being rendered.
+    // Deliberately not narrowed to the indexer's render read scope: the
+    // sessions are operator-only, logged, read-only and live for minutes.
     let owner = await realm.getRealmOwnerUserId();
     let ownerPermissions: RealmPermissions = realmOnly
       ? { [realm.url]: ['read'] }

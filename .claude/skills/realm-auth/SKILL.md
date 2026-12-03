@@ -48,7 +48,8 @@ and mints one session per realm the card's render reads — the owner's read set
 or the card's realm alone with `realmOnly` — each reading as the realm owner
 with `realmAuthority`. `diagnostic.scope` is `realm` (the card's realm,
 `diagnostic.realm`, alone) or `owner-read-set` (any realm the owner may read
-when the session is used). The claim names the scope rather than listing the
+when the session is used, which is wider than a render session's read scope:
+the operator's view is not narrowed to what every writer could read). The claim names the scope rather than listing the
 realms, so a session's size does not grow with the owner's read set; a list
 there would push a large read set past the request-header limit.
 `diagnostic.id` is shared by a mint's sessions. The mint and every use log on the

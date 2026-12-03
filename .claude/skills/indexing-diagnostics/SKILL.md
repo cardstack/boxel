@@ -2618,7 +2618,7 @@ Options:
 
 - `--note <text>` (required, at most 300 characters): who is asking and why. The server logs it with the mint and with every request the session is used on. A name in it is recorded as given; nothing verifies it.
 - `--realm-server <url>`: the realm server that holds the card. It defaults to the card URL's origin, which is right for a card on the environment's own realm server (`https://realms-staging.stack.cards`, `https://localhost:4201`). Pass it for a card on a published realm's domain. Its origin must be the one the server knows itself by (its `--serverURL`), because the operator token is signed for that origin alone.
-- `--realm-only`: cover only the card's own realm. Without it, the mint covers every realm the realm owner may read — the same set the indexer's render carries — so private cross-realm `linksTo` and query fields resolve as they do in indexing.
+- `--realm-only`: cover only the card's own realm. Without it, the mint covers every realm the realm owner may read, so private cross-realm `linksTo` and query fields resolve. That is wider than the indexer's render, which reads another realm only if every writer of the rendered realm could read it (ADR 051 §1.3): a cross-realm link that resolves here but is missing or errors in the index may be one the indexer's render was refused (a 403 logged on the target realm).
 - `--format isolated|embedded|fitted|atom` (default `isolated`) and `--clear-cache` (drop the loader cache before the render) shape the render URL.
 - `--output <path>` / `--no-output`, and `--json` to print everything the file holds, the session included.
 
@@ -2707,7 +2707,7 @@ If step 4 returns `null` (no `[data-prerender]` element) and the body shows a JS
 
 #### What the session can and can't do
 
-Each session reads as the realm owner with realm authority, exactly as the indexer's render does, so searches find what the realm ACL grants the owner and policy doesn't scope them. Beyond that it is narrow (`packages/runtime-common/diagnostic-session.ts`; the `realm-auth` skill has the verification detail):
+Each session reads as the realm owner with realm authority, as the indexer's render does (though across realms it reaches further, see `--realm-only` above), so searches find what the realm ACL grants the owner and policy doesn't scope them. Beyond that it is narrow (`packages/runtime-common/diagnostic-session.ts`; the `realm-auth` skill has the verification detail):
 
 - **Read-only.** A realm refuses any request needing write or administration (403), including on a world-writable realm, where a write presented with an expired diagnostic session is refused too.
 - **Captures are drawn as no one.** A `_capture/` request with the session is served what an anonymous reader would be, and `_sign-capture-urls` hands its URLs back unsigned, so nothing outlives the session carrying the owner's identity.

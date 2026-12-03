@@ -13,8 +13,9 @@
  * its scope.
  *
  * The scope is either the card's realm alone, or the owner's read set: every
- * realm the owner may read when the session is used, which is the set the
- * indexer's render carries. The claim names the scope rather than listing the
+ * realm the owner may read when the session is used. That is wider than the
+ * indexer's render, which reads only what every writer of the rendered realm
+ * could (ADR 051 §1.3). The claim names the scope rather than listing the
  * realms, so a session's size does not grow with the owner's read set, and
  * the realm and the federated endpoints check the owner's read where they
  * already do for every session.
