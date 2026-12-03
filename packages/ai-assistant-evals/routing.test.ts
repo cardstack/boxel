@@ -451,3 +451,53 @@ test('a write script that throws after writing is still the first write', () => 
     '  boxel-design/ or boxel/references/design-playbook.md: read only on or after the first write',
   ]);
 });
+
+test('switch-submode with createFile is the first write', () => {
+  let id = `switch-${++clock}`;
+  let switchTurn = [
+    {
+      type: 'm.room.message',
+      sender: BOT,
+      origin_server_ts: clock,
+      content: {
+        msgtype: 'app.boxel.message',
+        isStreamingFinished: true,
+        body: 'opening code mode',
+        data: { usage: { promptTokens: 100, completionTokens: 10 } },
+        'app.boxel.toolRequests': [
+          {
+            id,
+            name: 'switch-submode_dd88',
+            arguments: {
+              attributes: {
+                submode: 'code',
+                codePath: 'card.gts',
+                createFile: true,
+              },
+            },
+          },
+        ],
+      },
+    },
+    {
+      type: 'app.boxel.toolResult',
+      sender: USER,
+      origin_server_ts: ++clock,
+      content: {
+        commandRequestId: id,
+        'm.relates_to': { rel_type: 'app.boxel.toolResult', key: 'applied' },
+      },
+    },
+  ] as unknown as MatrixEvent[];
+  let analysis = analyzeRoom(
+    [
+      userMessage('Make me a card'),
+      ...switchTurn,
+      ...botTurn([`${SKILLS}boxel-design/SKILL.md`]),
+      ...botWriteTurn(),
+    ],
+    BOT,
+  );
+  assert.equal(analysis.firstWriteRequestTurn, 1);
+  assert.deepEqual(analysis.readsBeforeFirstWrite, []);
+});

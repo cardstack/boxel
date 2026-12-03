@@ -92,6 +92,17 @@ const REALM_SEARCH = /realm\.(cards|entries)\.search\(/g;
 // A realm.* call such as `realm.fs.readText(` or `realm.cards.update(`.
 const REALM_ACTION = /\brealm((?:\.[A-Za-z_$][\w$]*)+)\s*\(/g;
 
+// switch-submode with `createFile` writes an empty file at the code path
+// before it opens code mode, so it is the run's first write when it comes
+// first.
+function createsFile(name: string, rawArguments: unknown): boolean {
+  if (!name.startsWith('switch-submode')) {
+    return false;
+  }
+  let args = parseArguments(rawArguments);
+  return (args.attributes?.createFile ?? args.createFile) === true;
+}
+
 function searchRealmLabel(realm: unknown): string {
   if (typeof realm !== 'string' || realm === '') {
     return 'workspace';
@@ -300,7 +311,7 @@ export function analyzeRoom(
           result.readsByPrompt[result.readsByPrompt.length - 1]?.push(...read);
         }
       }
-      if (WRITE_TOOL.test(name)) {
+      if (WRITE_TOOL.test(name) || createsFile(name, request.arguments)) {
         result.firstWriteRequestTurn ??= result.turns;
       }
       if (WRITE_TOOL.test(name) && outcome?.key === 'applied') {
