@@ -572,7 +572,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
         );
     });
 
-    test('a notice about a workspace the automation reads names that workspace', async function (assert) {
+    test('a notice about a workspace the automation reads or writes names that workspace', async function (assert) {
       let calendar = 'http://localhost:4202/test/calendar/';
       answer = {
         status: 200,
@@ -601,7 +601,37 @@ module('Acceptance | realm config | Automations', function (hooks) {
           `[data-test-realm-automations-notices] [data-test-automation-notice="${WEEKLY}"]`,
         )
         .containsText(
-          `because someone archived ${calendar}, which the automation reads.`,
+          `because someone archived ${calendar}, which the automation reads or writes.`,
+        );
+    });
+
+    test('a notice about a workspace the payer didn’t agree to covers a workspace set to Read and write', async function (assert) {
+      answer = {
+        status: 200,
+        data: [
+          summary(WEEKLY, {
+            ...(PAUSED.attributes as Record<string, unknown>),
+            pauseReason: 'realms-changed',
+            notice: {
+              reason: 'realms-changed',
+              audience: 'payer',
+              forViewer: true,
+              run: null,
+              operation: null,
+              shareId: null,
+              credential: null,
+            },
+          }),
+        ],
+      };
+      await visitConfig();
+      await waitFor('[data-test-realm-automations-notices]');
+      assert
+        .dom(
+          `[data-test-realm-automations-notices] [data-test-automation-notice="${WEEKLY}"]`,
+        )
+        .containsText(
+          'because someone added a workspace to the automation, or set a workspace to Read and write, without the payer’s agreement.',
         );
     });
 
