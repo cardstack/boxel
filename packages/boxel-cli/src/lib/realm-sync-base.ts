@@ -304,7 +304,7 @@ export abstract class RealmSyncBase {
       if (!response.ok) {
         if (response.status === 404) {
           console.log(
-            'Note: _mtimes endpoint not available, will upload all files',
+            "Note: the realm has no _mtimes endpoint, so changes made on the realm can't be detected",
           );
           return mtimes;
         }
@@ -362,7 +362,7 @@ export abstract class RealmSyncBase {
       }
     } catch (error) {
       console.warn(
-        'Could not fetch remote mtimes, will upload all files:',
+        "Could not fetch remote mtimes, so changes made on the realm can't be detected:",
         error,
       );
     }

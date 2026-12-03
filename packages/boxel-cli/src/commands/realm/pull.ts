@@ -10,6 +10,12 @@ import { resolveRealmAuthenticator } from '../../lib/auth-resolver.ts';
 import { resolveRealmIdentifier } from '../../lib/resolve-realm-identifier.ts';
 import { resolveRealmSecretSeed } from '../../lib/prompt.ts';
 import { reconcileSkillsMirror } from '../../lib/claude-skills-mirror.ts';
+import {
+  type SyncManifest,
+  computeFileHash,
+  loadManifest,
+  saveManifest,
+} from '../../lib/sync-manifest.ts';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 
@@ -46,10 +52,16 @@ class RealmPuller extends RealmSyncBase {
     }
     console.log('Realm access verified');
 
-    const [remoteFiles, localFiles] = await Promise.all([
-      this.getRemoteFileList(),
-      this.getLocalFileList(),
-    ]);
+    // The realm's mtimes are read before anything downloads, so a file that
+    // changes on the realm mid-pull is recorded with its older mtime and the
+    // next push sees it as changed there.
+    const [remoteFiles, localFiles, remoteMtimes, previousManifest] =
+      await Promise.all([
+        this.getRemoteFileList(),
+        this.getLocalFileList(),
+        this.getRemoteMtimes(),
+        loadManifest(this.options.localDir),
+      ]);
     console.log(`Found ${remoteFiles.size} files in remote realm`);
     console.log(`Found ${localFiles.size} files in local directory`);
 
@@ -140,6 +152,15 @@ class RealmPuller extends RealmSyncBase {
       deletedFiles = deleteResults.filter((f): f is string => f !== null);
     }
 
+    if (!this.options.dryRun) {
+      await this.writeManifest(
+        previousManifest,
+        remoteMtimes,
+        localFiles,
+        new Set(deletedFiles),
+      );
+    }
+
     if (
       !this.options.dryRun &&
       this.downloadedFiles.length + deletedFiles.length > 0
@@ -174,6 +195,54 @@ class RealmPuller extends RealmSyncBase {
     });
 
     console.log('Pull completed');
+  }
+
+  // Record what the realm held, so a later push can tell a file changed on
+  // the realm since this pull from one changed only locally. The previous
+  // manifest's entry carries over for a local file this pull didn't download:
+  // one whose download failed keeps the last sync's record of it, and one the
+  // realm no longer has keeps an entry so push sees the realm deleted it.
+  private async writeManifest(
+    previousManifest: SyncManifest | null,
+    remoteMtimes: Map<string, number>,
+    localFilesBefore: Map<string, string>,
+    deletedFiles: Set<string>,
+  ): Promise<void> {
+    const manifest: SyncManifest = {
+      realmUrl: this.normalizedRealmUrl,
+      files: {},
+      remoteMtimes: {},
+    };
+
+    if (previousManifest?.realmUrl === this.normalizedRealmUrl) {
+      for (const [rel, hash] of Object.entries(previousManifest.files)) {
+        if (!localFilesBefore.has(rel) || deletedFiles.has(rel)) continue;
+        manifest.files[rel] = hash;
+        const mtime = previousManifest.remoteMtimes?.[rel];
+        if (mtime !== undefined) {
+          manifest.remoteMtimes![rel] = mtime;
+        }
+      }
+    }
+
+    await Promise.all(
+      this.downloadedFiles.map(async (rel) => {
+        manifest.files[rel] = await computeFileHash(
+          path.join(this.options.localDir, rel),
+        );
+        const mtime = remoteMtimes.get(rel);
+        if (mtime !== undefined) {
+          manifest.remoteMtimes![rel] = mtime;
+        } else {
+          delete manifest.remoteMtimes![rel];
+        }
+      }),
+    );
+
+    if (Object.keys(manifest.remoteMtimes!).length === 0) {
+      delete manifest.remoteMtimes;
+    }
+    await saveManifest(this.options.localDir, manifest);
   }
 }
 

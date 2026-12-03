@@ -61,6 +61,18 @@ function runPush(
   return runBoxel(['realm', 'push', localDir, realmUrl, ...flags], { home });
 }
 
+function runPull(realmUrl: string, localDir: string) {
+  return runBoxel(['realm', 'pull', realmUrl, localDir, '--no-claude-skills'], {
+    home,
+  });
+}
+
+// The server records mtimes with second resolution, so an edit made on the
+// realm right after a sync waits > 1s to get a strictly newer mtime.
+function waitForNewerRealmMtime(): Promise<void> {
+  return new Promise((r) => setTimeout(r, 1100));
+}
+
 async function fetchRemoteBytes(
   realmUrl: string,
   relPath: string,
@@ -1077,7 +1089,7 @@ describe('realm push (integration)', () => {
     expect(await remoteFileExists(realmUrl, 'a.gts')).toBe(false);
   });
 
-  it('re-pushes a file that was deleted on the realm out-of-band', async () => {
+  it('leaves a file deleted on the realm deleted when the local copy is unchanged, and --force re-creates it', async () => {
     let realmUrl = await createTestRealm();
     let localDir = makeLocalDir();
 
@@ -1086,53 +1098,162 @@ describe('realm push (integration)', () => {
     expect(res1.ok, res1.stderr).toBe(true);
 
     await deleteRemoteFile(realmUrl, 'f.gts');
-    expect(await remoteFileExists(realmUrl, 'f.gts')).toBe(false);
-
-    let cm = new CheckpointManager(localDir);
-    let baseline = (await cm.getCheckpoints()).length;
 
     let res2 = await runPush(localDir, realmUrl);
     expect(res2.ok, res2.stderr).toBe(true);
-
-    // Drift detection re-uploads the file.
-    expect(await remoteFileExists(realmUrl, 'f.gts')).toBe(true);
-    expect(await fetchRemoteFile(realmUrl, 'f.gts')).toContain('f = 1');
-
-    // Local workspace state is unchanged, so CheckpointManager does not
-    // record a new git commit.
-    expect((await cm.getCheckpoints()).length).toBe(baseline);
-
-    // The user sees a warning naming the drifted file (on stderr).
+    expect(await remoteFileExists(realmUrl, 'f.gts')).toBe(false);
     expect(res2.stderr).toContain('f.gts');
+
+    let forced = await runPush(localDir, realmUrl, ['--force']);
+    expect(forced.ok, forced.stderr).toBe(true);
+    expect(await fetchRemoteFile(realmUrl, 'f.gts')).toContain('f = 1');
   });
 
-  it('re-pushes a file that was edited on the realm out-of-band', async () => {
+  it('keeps a file edited on the realm when the local copy is unchanged, still pushing other local changes, and --force replaces it', async () => {
     let realmUrl = await createTestRealm();
     let localDir = makeLocalDir();
 
     writeLocalFile(localDir, 'f.gts', 'export const f = "local";\n');
+    writeLocalFile(localDir, 'g.gts', 'export const g = 1;\n');
     let res1 = await runPush(localDir, realmUrl);
     expect(res1.ok, res1.stderr).toBe(true);
 
-    // Overwrite the realm copy directly. The server records mtimes with
-    // second resolution, so wait > 1s to guarantee a strictly newer mtime.
-    await new Promise((r) => setTimeout(r, 1100));
+    await waitForNewerRealmMtime();
     await writeRemoteFile(realmUrl, 'f.gts', 'export const f = "rival";\n');
-    expect(await fetchRemoteFile(realmUrl, 'f.gts')).toContain('"rival"');
-
-    let cm = new CheckpointManager(localDir);
-    let baseline = (await cm.getCheckpoints()).length;
+    writeLocalFile(localDir, 'g.gts', 'export const g = 2;\n');
 
     let res2 = await runPush(localDir, realmUrl);
     expect(res2.ok, res2.stderr).toBe(true);
+    expect(await fetchRemoteFile(realmUrl, 'f.gts')).toContain('"rival"');
+    expect(await fetchRemoteFile(realmUrl, 'g.gts')).toContain('g = 2');
+    expect(res2.stderr).toContain('f.gts');
 
-    // Drift detection re-asserted local content.
+    // The realm's edit is still told apart on the next push.
+    let res3 = await runPush(localDir, realmUrl);
+    expect(res3.ok, res3.stderr).toBe(true);
+    expect(await fetchRemoteFile(realmUrl, 'f.gts')).toContain('"rival"');
+    expect(res3.stderr).toContain('f.gts');
+
+    let forced = await runPush(localDir, realmUrl, ['--force']);
+    expect(forced.ok, forced.stderr).toBe(true);
     expect(await fetchRemoteFile(realmUrl, 'f.gts')).toContain('"local"');
 
-    // Local workspace is unchanged, so no new checkpoint.
-    expect((await cm.getCheckpoints()).length).toBe(baseline);
+    // After --force the two sides match, so a plain push has nothing to say.
+    let res4 = await runPush(localDir, realmUrl);
+    expect(res4.ok, res4.stderr).toBe(true);
+    expect(res4.stderr).not.toContain('f.gts');
+  });
 
-    expect(res2.stderr).toContain('f.gts');
+  it('after a pull, stops without uploading anything when a file changed both locally and on the realm, and --force replaces it', async () => {
+    let realmUrl = await createTestRealm();
+    let seedDir = makeLocalDir();
+    writeLocalFile(
+      seedDir,
+      'claim.gts',
+      'export const status = "submitted";\n',
+    );
+    writeLocalFile(seedDir, 'card.gts', 'export const v = 1;\n');
+    let seeded = await runPush(seedDir, realmUrl);
+    expect(seeded.ok, seeded.stderr).toBe(true);
+
+    let localDir = makeLocalDir();
+    let pull = await runPull(realmUrl, localDir);
+    expect(pull.ok, pull.stderr).toBe(true);
+
+    // An approval made in the app, then local edits to the same file and
+    // another one.
+    await waitForNewerRealmMtime();
+    await writeRemoteFile(
+      realmUrl,
+      'claim.gts',
+      'export const status = "approved";\n',
+    );
+    writeLocalFile(
+      localDir,
+      'claim.gts',
+      'export const status = "submitted";\nexport const note = "local";\n',
+    );
+    writeLocalFile(localDir, 'card.gts', 'export const v = 2;\n');
+    let manifestBefore = fs.readFileSync(
+      path.join(localDir, '.boxel-sync.json'),
+      'utf8',
+    );
+
+    let res = await runPush(localDir, realmUrl);
+    expect(res.exitCode).toBe(1);
+    expect(res.stderr).toContain('claim.gts (changed on the realm)');
+    expect(await fetchRemoteFile(realmUrl, 'claim.gts')).toContain(
+      '"approved"',
+    );
+    expect(await fetchRemoteFile(realmUrl, 'card.gts')).toContain('v = 1');
+    expect(
+      fs.readFileSync(path.join(localDir, '.boxel-sync.json'), 'utf8'),
+    ).toBe(manifestBefore);
+
+    let forced = await runPush(localDir, realmUrl, ['--force']);
+    expect(forced.ok, forced.stderr).toBe(true);
+    expect(await fetchRemoteFile(realmUrl, 'claim.gts')).toContain(
+      'note = "local"',
+    );
+    expect(await fetchRemoteFile(realmUrl, 'card.gts')).toContain('v = 2');
+  });
+
+  it('after a pull, pushes only the files changed locally', async () => {
+    let realmUrl = await createTestRealm();
+    let seedDir = makeLocalDir();
+    writeLocalFile(seedDir, 'a.gts', 'export const a = 1;\n');
+    writeLocalFile(seedDir, 'b.gts', 'export const b = 1;\n');
+    let seeded = await runPush(seedDir, realmUrl);
+    expect(seeded.ok, seeded.stderr).toBe(true);
+
+    let localDir = makeLocalDir();
+    let pull = await runPull(realmUrl, localDir);
+    expect(pull.ok, pull.stderr).toBe(true);
+
+    writeLocalFile(localDir, 'a.gts', 'export const a = 2;\n');
+
+    let res = await runPush(localDir, realmUrl);
+    expect(res.ok, res.stderr).toBe(true);
+    expect(res.stdout).toContain('Uploaded: a.gts');
+    expect(res.stdout).not.toContain('Uploaded: b.gts');
+    expect(await fetchRemoteFile(realmUrl, 'a.gts')).toContain('a = 2');
+  });
+
+  it('after pulling again, leaves a file the realm deleted deleted', async () => {
+    let realmUrl = await createTestRealm();
+    let seedDir = makeLocalDir();
+    writeLocalFile(seedDir, 'f.gts', 'export const f = 1;\n');
+    let seeded = await runPush(seedDir, realmUrl);
+    expect(seeded.ok, seeded.stderr).toBe(true);
+
+    let localDir = makeLocalDir();
+    expect((await runPull(realmUrl, localDir)).ok).toBe(true);
+    await deleteRemoteFile(realmUrl, 'f.gts');
+    // Without --delete the pull keeps the local copy.
+    expect((await runPull(realmUrl, localDir)).ok).toBe(true);
+    expect(fs.existsSync(path.join(localDir, 'f.gts'))).toBe(true);
+
+    let res = await runPush(localDir, realmUrl);
+    expect(res.ok, res.stderr).toBe(true);
+    expect(await remoteFileExists(realmUrl, 'f.gts')).toBe(false);
+    expect(res.stderr).toContain('f.gts');
+  });
+
+  it('stops without uploading anything when a file changed locally was deleted on the realm', async () => {
+    let realmUrl = await createTestRealm();
+    let localDir = makeLocalDir();
+
+    writeLocalFile(localDir, 'f.gts', 'export const f = 1;\n');
+    let res1 = await runPush(localDir, realmUrl);
+    expect(res1.ok, res1.stderr).toBe(true);
+
+    await deleteRemoteFile(realmUrl, 'f.gts');
+    writeLocalFile(localDir, 'f.gts', 'export const f = 2;\n');
+
+    let res2 = await runPush(localDir, realmUrl);
+    expect(res2.exitCode).toBe(1);
+    expect(res2.stderr).toContain('f.gts (deleted on the realm)');
+    expect(await remoteFileExists(realmUrl, 'f.gts')).toBe(false);
   });
 
   it('recovers from a malformed .boxel-sync.json instead of crashing', async () => {
@@ -1321,12 +1442,12 @@ describe('realm push (integration)', () => {
     expect(await fetchRemoteFile(realmUrl, 'icon.svg')).toBe(svg);
   });
 
-  it('fails cleanly when an out-of-band create causes an atomic 409', async () => {
+  it('stops without uploading anything when a new local file was also created on the realm', async () => {
     let realmUrl = await createTestRealm();
     let localDir = makeLocalDir();
 
-    // Establish a manifest first so the incremental/intent-based path
-    // kicks in on the next push.
+    // Establish a manifest first so the incremental path kicks in on the
+    // next push.
     writeLocalFile(localDir, 'baseline.gts', 'export const b = 1;\n');
     let res1 = await runPush(localDir, realmUrl);
     expect(res1.ok, res1.stderr).toBe(true);
@@ -1335,30 +1456,22 @@ describe('realm push (integration)', () => {
       'utf8',
     );
 
-    // Stage a brand-new local file that is NOT in our manifest, and
-    // plant a rival copy on the realm so our `op: add` will collide.
+    // Two brand-new local files; a rival copy of one is created on the realm.
     writeLocalFile(localDir, 'rival.gts', 'export const n = "local";\n');
+    writeLocalFile(localDir, 'other.gts', 'export const o = 1;\n');
     await writeRemoteFile(realmUrl, 'rival.gts', 'export const n = "rival";\n');
 
     let res2 = await runPush(localDir, realmUrl);
-    // pushCommand exits 2 on any upload error.
-    expect(res2.exitCode).toBe(2);
+    expect(res2.exitCode).toBe(1);
+    expect(res2.stderr).toContain('rival.gts (created on the realm)');
 
-    // Realm still has the rival content — atomic batch was rejected
-    // with 409 before any write happened.
     expect(await fetchRemoteFile(realmUrl, 'rival.gts')).toContain('"rival"');
-
-    // Manifest was NOT overwritten (still reflects the pre-conflict state)
+    expect(await remoteFileExists(realmUrl, 'other.gts')).toBe(false);
     let manifestAfter = fs.readFileSync(
       path.join(localDir, '.boxel-sync.json'),
       'utf8',
     );
     expect(manifestAfter).toBe(manifestBefore);
-
-    // Error output mentions the conflict with a useful hint (on stderr)
-    expect(res2.stderr).toMatch(
-      /rival\.gts.*concurrently|Atomic upload failed/,
-    );
   });
 
   it('records text successes in manifest when binary partially fails', async () => {
