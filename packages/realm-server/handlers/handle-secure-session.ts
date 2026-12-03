@@ -407,9 +407,8 @@ export function handleMintLoginToken(args: CreateRoutesArgs): Handler {
 // could trade for a longer session. Only an OAuth token is answered: a session
 // token is refused `oauth-only`, since a session's user has its own ways to
 // sign in. A login token is limited by the Matrix server to one a minute per
-// user, answered 429 `rate-limited` with when to try again. A user who has
-// never signed in to Boxel, or whose Matrix account is gone, is answered 401
-// `signed-out`.
+// user, answered 429 `rate-limited` with when to try again. A login token for
+// a user whose Matrix account is gone is answered 401 `signed-out`.
 export function handleOAuthSignInToken(args: CreateRoutesArgs): Handler {
   return secureSessionHandler(async (ctxt) => {
     let user = requestUser(ctxt);
@@ -434,9 +433,6 @@ export function handleOAuthSignInToken(args: CreateRoutesArgs): Handler {
     }
     if (purpose === 'session') {
       let minted = await mintRealmServerSessionFor(deps(args), user);
-      if (!minted) {
-        throw noMatrixAccount();
-      }
       await sendJSON(ctxt, 201, {
         data: { type: 'realm-server-session', attributes: minted },
       });
@@ -450,8 +446,8 @@ export function handleOAuthSignInToken(args: CreateRoutesArgs): Handler {
   });
 }
 
-// The grant's user has no Matrix account, deleted after the grant was made, or
-// no Boxel account to give a session for.
+// The grant's user has no Matrix account: it was deleted after the grant was
+// made.
 function noMatrixAccount() {
   return new SecureSessionError(
     401,

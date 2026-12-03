@@ -9,6 +9,7 @@ const { copySync, ensureDirSync } = fsExtra;
 import supertest from 'supertest';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
+  fetchSessionRoom,
   SupportedMimeType,
   type QueuePublisher,
   type QueueRunner,
@@ -1498,10 +1499,16 @@ module(basename(import.meta.filename), function (hooks) {
       );
       let claims = jwt.verify(attributes.token, realmSecretSeed) as {
         user: string;
+        sessionRoom: string;
         iat: number;
         exp: number;
       };
       assert.strictEqual(claims.user, matrixUser, 'for the grant’s user');
+      assert.strictEqual(
+        claims.sessionRoom,
+        await fetchSessionRoom(dbAdapter, matrixUser),
+        'naming the user’s session room, made if they had none',
+      );
       assert.true(
         claims.exp - claims.iat <= 24 * 60 * 60,
         'it lasts no more than a day',

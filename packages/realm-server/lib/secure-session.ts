@@ -1586,16 +1586,14 @@ export async function mintLoginTokenFor(
 // A realm-server session for `user`, minted here rather than from a Matrix
 // sign-in, at the default lifetime (`SESSION_TOKEN_TTL`): an OAuth app that
 // may sign in as its user gets this, never a Matrix access token, so nothing
-// it holds can be traded for a longer session (ADR 021 §1.6). Undefined when
-// the user has never signed in to Boxel, so has no session room.
+// it holds can be traded for a longer session (ADR 021 §1.6). Its session room
+// is made, as `/_server-session` makes it, when the user has none yet.
 export async function mintRealmServerSessionFor(
   deps: SecureSessionDeps,
   user: string,
-): Promise<RealmServerSession | undefined> {
-  let sessionRoom = await fetchSessionRoom(deps.dbAdapter, user);
-  if (!sessionRoom) {
-    return undefined;
-  }
+): Promise<RealmServerSession> {
+  await ensureLoggedIn(deps.matrixClient);
+  let sessionRoom = await ensureSessionRoom(deps, user);
   let token = createJWT({ user, sessionRoom }, deps.realmSecretSeed);
   let { exp } = retrieveTokenClaim(token, deps.realmSecretSeed);
   return { token, expiresAt: new Date(exp * 1000).toISOString() };
