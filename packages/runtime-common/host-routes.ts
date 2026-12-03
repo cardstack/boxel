@@ -123,6 +123,16 @@ export function hostRoutesReadURL(realmURL: URL | string): string {
   return `${typeof realmURL === 'string' ? realmURL : realmURL.href}_host-routes`;
 }
 
+// What every HTML visit of a card records as a dependency of the row it
+// renders, whether or not a link read the routes: the render is one that
+// records such a read (`hostRoutesReadURL`). A row that holds this and not
+// the read has no address from the realm's routes in its stored HTML. A row
+// that holds neither was stored by a render that records no read, so nothing
+// says whether its HTML has such an address. Nothing serves this URL.
+export function hostRouteReadsRecordedURL(realmURL: URL | string): string {
+  return `${hostRoutesReadURL(realmURL)}/recorded`;
+}
+
 // The most dynamic routes a realm may have. Routes after the limit, in
 // depth-first authored order, are dropped.
 export const MAX_DYNAMIC_HOST_ROUTES = 20;

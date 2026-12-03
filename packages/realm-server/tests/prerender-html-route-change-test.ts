@@ -162,6 +162,10 @@ module(basename(import.meta.filename), function (hooks) {
       )})`,
     );
 
+    // The stored HTML of each card says that its render records a read of
+    // the routes: the shelf made one, the post did not. So the change renders
+    // only the shelf.
+    let postBefore = await prerenderedHtmlRowFor(testDbAdapter, postURL);
     let indexBaseline = (await newestIndexJob())?.id ?? 0;
     await realm.write(
       'realm.json',
@@ -183,9 +187,14 @@ module(basename(import.meta.filename), function (hooks) {
       `the index pass did not visit the shelf (job ${indexJob?.id})`,
     );
 
-    // The realm's stored HTML now records which rows read the routes: the
-    // shelf did, the post did not. The next change renders only the shelf.
-    let postBefore = await prerenderedHtmlRowFor(testDbAdapter, postURL);
+    assert.strictEqual(
+      (await prerenderedHtmlRowFor(testDbAdapter, postURL))?.generation,
+      postBefore?.generation,
+      'the post, which has no link, was not rendered again',
+    );
+
+    // The shelf's new HTML holds the record too, so the next change finds it
+    // again.
     await realm.write(
       'realm.json',
       JSON.stringify(realmConfig('/stories/:id')),
@@ -200,7 +209,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(
       postAfter?.generation,
       postBefore?.generation,
-      'the post, which has no link, was not rendered again',
+      'the post was not rendered again by the second change',
     );
   });
 });

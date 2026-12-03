@@ -413,7 +413,7 @@ export default class HostRouteLinksService
     // The row this visit renders depends on the realm's routes from here
     // on, whether or not they give this link an address: a route added
     // later can give it one. The index that stores other routes renders
-    // again the rows that hold this dependency, and no others.
+    // again the rows that hold this dependency.
     trackRuntimeFileDependency(
       hostRoutesReadURL(realmURL),
       runtimeNonQueryDependencyContext({ source: 'host-route-links:routes' }),

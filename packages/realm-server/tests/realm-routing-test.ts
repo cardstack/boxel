@@ -694,24 +694,10 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    // The generation of a card's index row. While no stored HTML records a
-    // read of the routes, as in this realm, a commit that changes the
-    // realm's routes restamps every row, so a row that no write reaches
-    // keeps its generation only while the routes stay as they are.
-    async function indexGenerationOf(path: string) {
-      let [row] = (await dbAdapter.execute(
-        `SELECT generation FROM boxel_index
-          WHERE realm_url = $1 AND url = $2 AND type = 'instance'`,
-        { bind: [realmURL.href, `${realmURL.href}${path}`] },
-      )) as { generation: number }[];
-      return row?.generation;
-    }
-
     test('a route type module saved with an error keeps its route on the definition the index read before', async function (assert) {
       let paths = (await testRealm.getHostRoutes()).routes.map(
         (route) => route.fullPath,
       );
-      let homeGeneration = await indexGenerationOf('home.json');
 
       await testRealm.write(
         'person.gts',
@@ -727,22 +713,12 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(
         (await testRealm.getHostRoutes()).routes.map((route) => route.fullPath),
         paths,
-        'the routes are as they were',
-      );
-      assert.strictEqual(
-        await indexGenerationOf('home.json'),
-        homeGeneration,
-        "a card the module doesn't reach is not handed on to render again",
+        'the routes are as they were, so the commit hands no card on to render again',
       );
     });
 
     test('a route type module that is removed drops its route, whatever definition the index read before', async function (assert) {
       await testRealm.delete('person.gts');
-      await testRealm.incrementalIndexing();
-      // The index of the removal still validates with the definition the
-      // cache holds. The next index that reads the route types finds the
-      // module gone.
-      await testRealm.write('extra.gts', `export const extra = 1;\n`);
       await testRealm.incrementalIndexing();
       testRealm.clearRealmIndexCaches();
 

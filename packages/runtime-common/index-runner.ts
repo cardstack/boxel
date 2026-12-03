@@ -1790,6 +1790,12 @@ export class IndexRunner {
       if (context === 'not-found') {
         return fail(`${moduleURL} was not found`, 'unavailable');
       }
+      // The definition cache holds a module this pass removed until the pass
+      // commits, so a read through it would still find the definition. The
+      // module's file says that it is gone.
+      if (!(await this.#moduleFileIsThere(moduleURL))) {
+        return fail(`${moduleURL} was not found`, 'unavailable');
+      }
       entry = await this.#definitionLookup.populateDefinitionCacheEntry({
         moduleURL,
         ...context,
@@ -1801,19 +1807,17 @@ export class IndexRunner {
       // 5xx.
       return fail(e, 'transient');
     }
-    // A read with no definitions, or with an error that won't pass on its
-    // own, doesn't say whether the module is gone or is there and can't be
-    // evaluated, as while its author is editing it. The module's file does.
-    let unreadable = async () =>
-      (await this.#moduleFileIsThere(moduleURL)) ? 'errored' : 'unavailable';
+    // The module's file is there. A read with no definitions, or with an
+    // error that won't pass on its own, is then a module that can't be
+    // evaluated, as while its author is editing it.
     if (!entry) {
-      return fail('the module has no definitions', await unreadable());
+      return fail('the module has no definitions', 'errored');
     }
     if (entry.error) {
       let error = entry.error.error;
       return fail(
         error.message,
-        isTransientRenderError(error) ? 'transient' : await unreadable(),
+        isTransientRenderError(error) ? 'transient' : 'errored',
       );
     }
     let found =
