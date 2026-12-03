@@ -143,7 +143,7 @@ export async function unadministeredRealmProblems(
       'AND archived_at IS NOT NULL',
     ]);
     if (archived) {
-      problems.push(archivedRealm(index, realm));
+      problems.push(archivedRealmProblem(`realms.${index}.realm`, realm));
       continue;
     }
     if (
@@ -189,7 +189,7 @@ export async function unreadableRealms(
     try {
       realmURL = virtualNetwork.toURL(realm);
     } catch {
-      found.deleted.push(deletedRealm(index, realm));
+      found.deleted.push(deletedRealmProblem(`realms.${index}.realm`, realm));
       continue;
     }
     let [served] = await querier([
@@ -197,9 +197,9 @@ export async function unreadableRealms(
       param(realmURL.href),
     ]);
     if (!served) {
-      found.deleted.push(deletedRealm(index, realm));
+      found.deleted.push(deletedRealmProblem(`realms.${index}.realm`, realm));
     } else if (await isRealmArchived(dbAdapter, realmURL)) {
-      found.archived.push(archivedRealm(index, realm));
+      found.archived.push(archivedRealmProblem(`realms.${index}.realm`, realm));
     } else if (
       !(await isDirectWriter(dbAdapter, realmURL, user, matrixServerName))
     ) {
@@ -218,19 +218,29 @@ function unknownRealm(index: number, realm: string): AutomationProblem {
   };
 }
 
-function deletedRealm(index: number, realm: string): AutomationProblem {
+// The problem a deleted workspace raises for an automation that names it, at
+// `path` in the automation's declaration.
+export function deletedRealmProblem(
+  path: string,
+  realm: string,
+): AutomationProblem {
   return {
     code: 'unknown-realm',
-    path: `realms.${index}.realm`,
+    path,
     realm,
     message: `Someone deleted the workspace ${realm}, so the runs can’t read or write ${realm}`,
   };
 }
 
-function archivedRealm(index: number, realm: string): AutomationProblem {
+// The problem an archived workspace raises for an automation that names it,
+// at `path` in the automation's declaration.
+export function archivedRealmProblem(
+  path: string,
+  realm: string,
+): AutomationProblem {
   return {
     code: 'archived-realm',
-    path: `realms.${index}.realm`,
+    path,
     realm,
     message: `Someone archived the workspace ${realm}, so the runs can’t read or write ${realm}`,
   };
