@@ -17,7 +17,10 @@ import {
   type MatrixEvent,
 } from './matrix-api.ts';
 import { analyzeRoom } from './room-analysis.ts';
-import { REALM_SERVER_URL } from './eval-config.ts';
+import {
+  REALM_SERVER_URL,
+  RELAX_BROWSER_CERTIFICATE_CHECKS,
+} from './eval-config.ts';
 import {
   readBeforeWriteLines,
   readBeforeWriteVerdict,
@@ -1770,7 +1773,7 @@ if (TABS_MODE) {
         // browser): the login lives in localStorage, so one context can only
         // be one user.
         let context = await browser.newContext({
-          ignoreHTTPSErrors: true,
+          ignoreHTTPSErrors: RELAX_BROWSER_CERTIFICATE_CHECKS,
           viewport: { width: 1600, height: 1000 },
           baseURL: baseURL ?? undefined,
         });
