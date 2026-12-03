@@ -744,8 +744,8 @@ async function addProfileViaBrowser(
 // the account is replaced, since the browser has just proven it is that
 // account, and signing in again is how a profile whose sign-in ended is
 // renewed. The "Signed in as" line names the account before anything is
-// written, and `announceAdded` names the profile that was active before and
-// how to go back to it, so an unexpected account is visible.
+// written, so an unexpected account is visible, and `announceAdded` leaves
+// which profile is active to the person.
 //
 // The display name is `--name`, else the one the profile already has;
 // undefined for a new profile, which the profile manager names
@@ -976,7 +976,6 @@ async function signInWithMatrix(
       )
     : { status: 'usePassword' };
 
-  const viaPassword = outcome.status === 'usePassword';
   if (outcome.status === 'usePassword') {
     // The terminal password sign-in is a run of questions, so without a TTY
     // it would wait on an answer that never comes.
@@ -1001,11 +1000,7 @@ async function signInWithMatrix(
   if (outcome.status !== 'added') {
     return;
   }
-  // The password sign-in asks its questions, the switch among them; a browser
-  // sign-in asks none (see `displayNameAfterSignIn`).
-  await announceAdded(manager, outcome, ctx, {
-    switchTo: viaPassword ? 'ask' : 'always',
-  });
+  await announceAdded(manager, outcome, ctx);
 }
 
 // Whether there is no browser in front of the user here: a terminal reached
@@ -1054,7 +1049,7 @@ export async function addOAuthProfile(
   if (outcome.status !== 'added') {
     return;
   }
-  await announceAdded(manager, outcome, ctx, { switchTo: 'always' });
+  await announceAdded(manager, outcome, ctx);
 }
 
 async function addProfileViaOAuth(
@@ -1212,16 +1207,10 @@ export async function suggestOAuthSignIn(
   );
 }
 
-// `switchTo: 'always'` makes the new profile the active one, as a browser
-// sign-in does, and says which profile was active before and how to go back to
-// it: the active profile is what every boxel command in every terminal acts
-// as, so changing it is never silent, and is said on stderr, which `--quiet`
-// leaves alone. `'ask'` asks first, as the terminal password sign-in does.
 async function announceAdded(
   manager: ProfileManager,
   { matrixId, replaced }: { matrixId: string; replaced: boolean },
   ctx: AddProfileContext,
-  { switchTo }: { switchTo: 'always' | 'ask' },
 ): Promise<void> {
   console.log(
     `\n${FG_GREEN}\u2713${RESET} Profile ${replaced ? 'updated' : 'created'}: ${formatProfileBadge(matrixId)}`,
@@ -1231,31 +1220,24 @@ async function announceAdded(
     console.log(matrixTokenWarning(manager, matrixId));
   }
 
-  const wasActive = manager.getActiveProfileId();
-  if (wasActive === matrixId) {
+  if (manager.getActiveProfileId() === matrixId) {
     console.log(`${DIM}This profile is now active.${RESET}`);
-    return;
-  }
-  if (switchTo === 'always') {
-    manager.switchProfile(matrixId);
-    console.warn(
-      `${FG_GREEN}\u2713${RESET} ${formatProfileBadge(matrixId)} is now the active profile: boxel commands act as it from now on.`,
+  } else if (!ctx.interactive) {
+    // The browser can sign in as an account nobody meant — a Google identity
+    // with no matching account gets a new one — and without a TTY nobody has
+    // confirmed this one. The profile that was active stays active until
+    // someone chooses this one.
+    console.log(
+      `${DIM}Use 'boxel profile switch ${matrixId}' to switch to this profile.${RESET}`,
     );
-    // The profiles file can name an active profile it doesn't hold (edited by
-    // hand, or by another version), and switching back to it would fail.
-    if (wasActive && manager.getProfile(wasActive)) {
-      console.warn(
-        `${DIM}  ${wasActive} was active before. To go back: boxel profile switch ${wasActive}${RESET}`,
+  } else {
+    const switchNow = await ctx.prompt('Switch to this profile now? [Y/n]: ');
+    if (switchNow.toLowerCase() !== 'n') {
+      manager.switchProfile(matrixId);
+      console.log(
+        `${FG_GREEN}\u2713${RESET} Switched to ${formatProfileBadge(matrixId)}`,
       );
     }
-    return;
-  }
-  const switchNow = await ctx.prompt('Switch to this profile now? [Y/n]: ');
-  if (switchNow.toLowerCase() !== 'n') {
-    manager.switchProfile(matrixId);
-    console.log(
-      `${FG_GREEN}\u2713${RESET} Switched to ${formatProfileBadge(matrixId)}`,
-    );
   }
 }
 

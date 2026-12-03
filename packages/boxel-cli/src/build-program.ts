@@ -167,8 +167,9 @@ Sign-in (for 'add'):
 
   Once you sign in, in the browser, with a code, or on the --host-url page
   below, the profile is saved without further questions, replacing one
-  already saved for that account, and becomes the active profile. The
-  terminal says which profile was active before and how to switch back to it.
+  already saved for that account. It becomes the active profile only when
+  no profile is active; otherwise the terminal asks whether to switch to it,
+  and without a terminal it prints the 'boxel profile switch' command.
 
   -u with a password (or BOXEL_PASSWORD) and --host-url sign in with Matrix
   instead. The profile then keeps a Matrix token, which never expires and

@@ -322,7 +322,7 @@ describe('boxel profile add --oauth', () => {
     expect(manager.getProfile(matrixId)!.displayName).toBe('New Name');
   });
 
-  it('makes the new profile active in a terminal without asking, and names the one that was active', async () => {
+  it('asks in a terminal only whether to switch to the new profile', async () => {
     let otherId = '@other-example-user:stack.cards';
     await manager.addProfileWithAuth(
       otherId,
@@ -330,16 +330,15 @@ describe('boxel profile add --oauth', () => {
       undefined,
       environment.realmServerUrl,
     );
-    let { prompt, deps: d } = deps({ tty: true });
-    let warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let { prompt, deps: d } = deps({
+      tty: true,
+      answers: { 'Switch to this profile now? [Y/n]: ': '' },
+    });
 
     await addOAuthProfile(manager, environment, d);
 
-    expect(prompt).not.toHaveBeenCalled();
+    expect(prompt).toHaveBeenCalledOnce();
     expect(manager.getActiveProfileId()).toBe(matrixId);
-    expect(warn.mock.calls.flat().join('\n')).toContain(
-      `${otherId} was active before. To go back: boxel profile switch ${otherId}`,
-    );
   });
 
   it('replaces a Matrix profile, signing out its Matrix token and ending its secure session', async () => {

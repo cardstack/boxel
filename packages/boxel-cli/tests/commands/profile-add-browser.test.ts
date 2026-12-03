@@ -71,7 +71,6 @@ describe('boxel profile add through the browser', () => {
     manager = new ProfileManager(tmpDir);
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
   });
 
   afterEach(() => {
@@ -110,7 +109,7 @@ describe('boxel profile add through the browser', () => {
       expect(profile.displayName).toBe('Example Name');
     });
 
-    it('makes the new profile active, and names the one that was active and how to go back', async () => {
+    it('leaves a different active profile active, and names the switch command', async () => {
       let otherId = '@other-example-user:stack.cards';
       await manager.addProfileWithAuth(
         otherId,
@@ -123,40 +122,35 @@ describe('boxel profile add through the browser', () => {
       await addProfile(manager, environment, true, d);
 
       expect(prompt).not.toHaveBeenCalled();
-      expect(manager.getActiveProfileId()).toBe(matrixId);
-      // On stderr, so `--quiet` can't hide that the active profile moved.
-      expect(console.warn).toHaveBeenCalledWith(
-        expect.stringContaining('is now the active profile'),
-      );
-      expect(console.warn).toHaveBeenCalledWith(
-        expect.stringContaining(
-          `${otherId} was active before. To go back: boxel profile switch ${otherId}`,
-        ),
+      expect(manager.getProfile(matrixId)).toBeDefined();
+      expect(manager.getActiveProfileId()).toBe(otherId);
+      expect(console.log).toHaveBeenCalledWith(
+        expect.stringContaining(`boxel profile switch ${matrixId}`),
       );
     });
 
-    it("doesn't name a way back to an active profile the profiles file doesn't hold", async () => {
-      let goneId = '@gone-example-user:stack.cards';
+    it('leaves a different active profile active when a saved profile signs in again', async () => {
+      let otherId = '@other-example-user:stack.cards';
       await manager.addProfileWithAuth(
-        goneId,
-        authFor(goneId),
+        otherId,
+        authFor(otherId),
         undefined,
         environment.realmServerUrl,
       );
-      // Another process removes the profile but leaves it named active.
-      let profilesFile = path.join(tmpDir, 'profiles.json');
-      let onDisk = JSON.parse(fs.readFileSync(profilesFile, 'utf8'));
-      delete onDisk.profiles[goneId];
-      fs.writeFileSync(profilesFile, JSON.stringify(onDisk));
-      let stale = new ProfileManager(tmpDir);
+      await manager.addProfileWithAuth(
+        matrixId,
+        authFor(matrixId, 'old-token'),
+        undefined,
+        environment.realmServerUrl,
+      );
 
       let { deps: d } = deps({ tty: false });
-      await addProfile(stale, environment, true, d);
+      await addProfile(manager, environment, true, d);
 
-      expect(stale.getActiveProfileId()).toBe(matrixId);
-      expect(console.warn).not.toHaveBeenCalledWith(
-        expect.stringContaining('was active before'),
+      expect(manager.getProfile(matrixId)!.matrixAccessToken).toBe(
+        'browser-token',
       );
+      expect(manager.getActiveProfileId()).toBe(otherId);
     });
 
     it('names a new profile with --name', async () => {
@@ -435,7 +429,7 @@ describe('boxel profile add through the browser', () => {
       );
     });
 
-    it('makes the new profile active without asking', async () => {
+    it('asks only whether to switch to the new profile, and leaves the active one when told no', async () => {
       let otherId = '@other-example-user:stack.cards';
       await manager.addProfileWithAuth(
         otherId,
@@ -444,11 +438,15 @@ describe('boxel profile add through the browser', () => {
         environment.realmServerUrl,
       );
 
-      let { prompt, deps: d } = deps({ tty: true });
+      let { prompt, deps: d } = deps({
+        tty: true,
+        answers: { 'Switch to this profile now? [Y/n]: ': 'n' },
+      });
       await addProfile(manager, environment, true, d);
 
-      expect(prompt).not.toHaveBeenCalled();
-      expect(manager.getActiveProfileId()).toBe(matrixId);
+      expect(prompt).toHaveBeenCalledOnce();
+      expect(manager.getProfile(matrixId)).toBeDefined();
+      expect(manager.getActiveProfileId()).toBe(otherId);
     });
 
     it('asks before making a profile signed in with a password active', async () => {
