@@ -2709,7 +2709,7 @@ module('Acceptance | automation view', function (hooks) {
         refused(
           'day',
           'daily-credit-cap-reached',
-          'This automation’s runs today (UTC) would reach its daily limit of 3,000 credits.',
+          'This automation will reach its daily limit of 3,000 Boxel credits.',
         ),
         refused(
           'logged',
@@ -2754,7 +2754,7 @@ module('Acceptance | automation view', function (hooks) {
           '[data-test-automation-run="day"] [data-test-automation-run-explanation]',
         )
         .hasText(
-          'This automation’s runs today (UTC) would reach its daily limit of 3,000 credits.',
+          'This automation will reach its daily limit of 3,000 Boxel credits.',
           'a credit limit’s refusal says what holds the limit in plain words',
         );
       assert

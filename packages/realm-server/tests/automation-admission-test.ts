@@ -2735,7 +2735,7 @@ module(basename(import.meta.filename), function (hooks) {
       );
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, capped.id))?.errorMessage,
-        'This automation’s runs this month (UTC) would reach its monthly limit of 2,000 credits. They have spent 1,700 credits so far, but 1 run in flight holds 505 credits, the most it can cost, until Boxel charges it. Runs start again once Boxel charges that run, if what it costs leaves room under the limit, or else once the next UTC month begins. A realm administrator raises the limit in the edit view and resumes the automation.',
+        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent 1,700 credits this month, but 1 run in flight has reserved 505 credits, the most it can cost. Runs start again once Boxel charges that run, if what it costs leaves room under the limit, or else once the next UTC month begins. A realm administrator can also raise the limit in this automation and then resume the automation.',
         'the refusal says what was spent and what holds the rest',
       );
       assert.strictEqual(
@@ -2776,7 +2776,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(result.reason, 'daily-credit-cap-reached');
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, capped.id))?.errorMessage,
-        'This automation’s runs today (UTC) would reach its daily limit of 600 credits. They have spent 600 credits. Runs start again once the next UTC day begins, or once a realm administrator raises the limit in the edit view and resumes the automation.',
+        'This automation will reach its daily limit of 600 Boxel credits. Its runs have spent 600 credits today. Runs start again once the next UTC day begins, or once a realm administrator raises the limit in this automation and then resumes the automation.',
       );
 
       let tomorrow = Date.UTC(2026, 10, 17, 0, 5) / 1000;
@@ -2795,7 +2795,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(result.reason, 'daily-credit-cap-reached');
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, capped.id))?.errorMessage,
-        'This automation’s daily limit is 0 credits, so no run starts. A realm administrator raises the limit in the edit view and resumes the automation.',
+        'This automation’s daily limit is 0 Boxel credits, so no run starts. A realm administrator should raise the limit in this automation and then resume the automation.',
       );
     });
 
@@ -3030,7 +3030,7 @@ module(basename(import.meta.filename), function (hooks) {
       );
       assert.true(
         (await getAutomationRun(dbAdapter, over.id))?.errorMessage?.includes(
-          '1 run’s unsettled batches of AI requests reserve 1,500 credits until Boxel bills them',
+          '1 run waiting for batched AI has reserved 1,500 credits',
         ),
         (await getAutomationRun(dbAdapter, over.id))?.errorMessage ?? '',
       );
@@ -3053,7 +3053,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(result.reason, 'monthly-credit-cap-reached');
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, refused.id))?.errorMessage,
-        'This automation’s runs this month (UTC) would reach its monthly limit of 2,000 credits. They have spent 0 credits so far, but 2 runs’ unsettled batches of AI requests reserve 3,828 credits until Boxel bills them (a batch reserves twice the most its requests could cost). The monthly limit is below what the batches reserve, so no run starts while Boxel hasn’t billed them. A monthly limit of about 4,900 credits fits them and one more run. A realm administrator raises the limit in the edit view and resumes the automation.',
+        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent no credits yet this month, but 2 runs waiting for batched AI have reserved 3,828 credits (a batch reserves twice the most its requests could cost). The monthly limit is below what the waiting batches reserve, so no run starts until the batches settle. A monthly limit of about 4,900 credits would probably fit better. A realm administrator should raise the limit in this automation and then resume the automation.',
         'whole credits, what reserves them and why, and a limit that fits: 3,828 reserved and one 1,005-credit run, rounded up to a hundred',
       );
 
@@ -3074,7 +3074,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(result.reason, 'monthly-credit-cap-reached');
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, again.id))?.errorMessage,
-        'This automation’s runs this month (UTC) would reach its monthly limit of 2,000 credits. They have spent 0 credits so far, but 2 runs’ unsettled batches of AI requests reserve 2,400 credits until Boxel bills them (a batch reserves twice the most its requests could cost). The monthly limit is below what one run’s batches reserve (about 2,100 credits), so no run starts while Boxel hasn’t billed them. A monthly limit of about 3,500 credits fits them and one more run. A realm administrator raises the limit in the edit view and resumes the automation.',
+        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent no credits yet this month, but 2 runs waiting for batched AI have reserved 2,400 credits (a batch reserves twice the most its requests could cost). The monthly limit is below what one waiting run’s batches reserve (about 2,100 credits), so no run starts until the batches settle. A monthly limit of about 3,500 credits would probably fit better. A realm administrator should raise the limit in this automation and then resume the automation.',
       );
     });
 
