@@ -531,7 +531,21 @@ interface RealmAutomationsSignature {
     // in the stack the realm config is in. Without one, there's no New
     // automation button.
     createCard?: CreateCardFn;
+    // Whether the view around the section lists the automation notices for
+    // the viewer itself, above the section. The section then leaves its own
+    // list of those notices out, and still marks each such automation's row.
+    noticesListedAbove?: boolean;
+    // A request from the view around the section to reveal an automation:
+    // the section scrolls the automation's row into view, moves the list's
+    // focus to the row, and marks the row. Each request is a fresh object, so
+    // asking twice for the same automation reveals the automation twice.
+    revealRequest?: RevealRequest;
   };
+}
+
+export interface RevealRequest {
+  // The automation card's id.
+  automation: string;
 }
 
 // The realm config's Automations section, the automations console: each
@@ -560,6 +574,10 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
   // automation card opened the console on, or the one a notice's Show asked
   // for.
   @tracked private toReveal: string | undefined;
+
+  // The last reveal request the section took, so a re-render never takes
+  // the same request again.
+  private takenRevealRequest: RevealRequest | undefined;
 
   constructor(owner: Owner, args: RealmAutomationsSignature['Args']) {
     super(owner, args);
@@ -699,6 +717,13 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
     );
   }
 
+  // Whether the section lists the notices for the viewer itself: only when
+  // some automation needs the viewer and the view around the section doesn't
+  // list those notices above it.
+  private get listsNotices(): boolean {
+    return this.noticed.length > 0 && !this.args.noticesListedAbove;
+  }
+
   private noticeHappened = (automation: Automation) => {
     let notice = automation.attributes.notice;
     return notice
@@ -711,6 +736,21 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
   private showNoticed = (automation: Automation) => {
     this.toReveal = automation.id;
   };
+
+  // Takes each reveal request from the view around the section once, after
+  // the render that passed the request, so taking a request never updates
+  // state that render read.
+  private takeRevealRequest = modifier(
+    (_element: HTMLElement, [request]: [RevealRequest | undefined]) => {
+      if (!request || request === this.takenRevealRequest) {
+        return;
+      }
+      this.takenRevealRequest = request;
+      schedule('afterRender', () => {
+        this.toReveal = request.automation;
+      });
+    },
+  );
 
   // When this console opened for one of the listed automations, scrolls that
   // automation's row into view, moves the list's focus to the row, and marks
@@ -759,6 +799,7 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
       class='realm-automations'
       data-test-realm-automations
       {{this.follow @realm}}
+      {{this.takeRevealRequest @revealRequest}}
     >
       {{#if this.visible}}
         <header class='header'>
@@ -798,7 +839,7 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
             </:action>
           </Alert>
         {{/if}}
-        {{#if this.noticed.length}}
+        {{#if this.listsNotices}}
           <Alert
             @tone='warning'
             @title={{if
@@ -997,16 +1038,20 @@ interface RealmAutomationNoticesSignature {
     // The realm's URL.
     realm: string | undefined;
     context: CardContext | undefined;
+    // Reveals the automation, by the automation card's id, in the
+    // Automations console of the view the notices lead.
+    onShow: (automation: string) => void;
   };
 }
 
-// The realm's automation notices for the viewer, on a view of the realm
-// config that has no Automations console (the edit view, which the
-// dashboard's Realm Settings opens): a call to action listing each automation
-// that needs the viewer, with Show, which opens the realm config on its
-// Automations console with that automation in view and marked. Renders
-// nothing while no automation needs the viewer. It reads the same route the
-// console reads, again on each realm event that can change a notice.
+// The realm's automation notices for the viewer, leading the realm config's
+// edit view (the view the dashboard's Realm Settings opens): a call to action
+// listing each automation that needs the viewer, with Show, which brings that
+// automation into view and marks the automation in the view's own Automations
+// console.
+// Renders nothing while no automation needs the viewer. It reads the same
+// route the console reads, again on each realm event that can change a
+// notice.
 export class RealmAutomationNotices extends GlimmerComponent<RealmAutomationNoticesSignature> {
   @tracked private noticed: Automation[] = [];
 
@@ -1066,17 +1111,8 @@ export class RealmAutomationNotices extends GlimmerComponent<RealmAutomationNoti
       : undefined;
   };
 
-  private show = task(async (automation: Automation) => {
-    let realm = this.args.realm;
-    let toolContext = this.args.context?.toolContext;
-    if (!realm || !toolContext) {
-      return;
-    }
-    await showAutomationInConsole(toolContext, realm, automation.id);
-  });
-
   private showAutomation = (automation: Automation) => {
-    this.show.perform(automation);
+    this.args.onShow(automation.id);
   };
 
   <template>

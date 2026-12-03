@@ -93,7 +93,10 @@ import { startCase } from 'lodash-es';
 import type { FieldsTypeFor } from './card-api';
 import { isLiveRender } from './render-context';
 import RealmApiKeys from './realm-api-keys';
-import RealmAutomations, { RealmAutomationNotices } from './realm-automations';
+import RealmAutomations, {
+  RealmAutomationNotices,
+  type RevealRequest,
+} from './realm-automations';
 
 class RoutingRuleAtom extends Component<typeof RoutingRuleField> {
   <template>
@@ -1875,12 +1878,26 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
   // its row carries the policy card's icon rather than a string's.
   policyIcon = ShieldCheckIcon;
 
+  // The automation a notice's Show last asked the Automations section of this
+  // view to reveal.
+  @tracked private revealRequest: RevealRequest | undefined;
+
+  // A notice's Show reveals the automation in this view's own Automations
+  // section rather than opening another view of the realm config.
+  private revealAutomation = (automation: string) => {
+    this.revealRequest = { automation };
+  };
+
   <template>
     <div class='realm-config-edit' data-test-realm-config-edit>
       <Header @hasBottomBorder={{true}} class='card-info-header'>
         <CardInfoTemplates.edit @fields={{@fields}} @model={{this.baseModel}} />
       </Header>
-      <RealmAutomationNotices @realm={{this.realm}} @context={{@context}} />
+      <RealmAutomationNotices
+        @realm={{this.realm}}
+        @context={{@context}}
+        @onShow={{this.revealAutomation}}
+      />
       {{#if this.displayFields}}
         <section class='own-display-fields'>
           {{#each-in this.displayFields as |key Field|}}
@@ -1946,6 +1963,13 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
             @realm={{this.realm}}
             @context={{@context}}
             @format='edit'
+          />
+          <RealmAutomations
+            @realm={{this.realm}}
+            @context={{@context}}
+            @createCard={{@createCard}}
+            @noticesListedAbove={{true}}
+            @revealRequest={{this.revealRequest}}
           />
         </section>
       {{/if}}

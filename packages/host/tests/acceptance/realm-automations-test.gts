@@ -371,7 +371,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
         .doesNotExist('the notice ends once the automation runs again');
     });
 
-    test('the realm config edit view leads with the notices for the viewer, whose Show opens the console on the automation', async function (assert) {
+    test('the realm config edit view has the Automations section, led by the notices for the viewer, whose Show marks the automation in that section', async function (assert) {
       answer = {
         status: 200,
         data: [
@@ -394,6 +394,30 @@ module('Acceptance | realm config | Automations', function (hooks) {
       await visitOperatorMode({
         stacks: [[{ id: `${testRealmURL}realm`, format: 'edit' }]],
       });
+      await waitFor(
+        '[data-test-realm-config-edit] [data-test-realm-automation]',
+      );
+      let section =
+        '[data-test-realm-config-edit] [data-test-realm-automations]';
+      assert
+        .dom(`${section} h2`)
+        .hasText('Automations', 'the edit view has the Automations section');
+      assert.deepEqual(
+        [
+          ...document.querySelectorAll(
+            `${section} [data-test-realm-automation]`,
+          ),
+        ].map((el) => el.getAttribute('data-test-realm-automation')),
+        [NIGHTLY, WEEKLY],
+        'the section lists every automation of the realm',
+      );
+      assert
+        .dom(`${section} [data-test-realm-automation-readers]`)
+        .exists('the section lists the automations in other workspaces');
+      assert
+        .dom(`${section} [data-test-new-automation]`)
+        .exists('the section has New automation');
+
       await waitFor('[data-test-realm-config-automation-notices]');
       assert
         .dom('[data-test-realm-config-automation-notices]')
@@ -406,20 +430,38 @@ module('Acceptance | realm config | Automations', function (hooks) {
       assert
         .dom('[data-test-realm-config-automation-notice]')
         .exists({ count: 1 });
+      assert
+        .dom('[data-test-realm-automations-notices]')
+        .doesNotExist(
+          'the section leaves out the notices the edit view leads with',
+        );
+      assert
+        .dom(
+          `${section} [data-test-realm-automation="${NIGHTLY}"] [data-test-realm-automation-needs-attention]`,
+        )
+        .exists('the section marks the automation that needs the viewer');
 
       await click(
         `[data-test-realm-config-automation-notice-show="${NIGHTLY}"]`,
       );
       await waitFor(
-        `[data-test-automation-slot="${NIGHTLY}"][data-test-automation-slot-focused="true"]`,
+        `${section} [data-test-automation-slot="${NIGHTLY}"][data-test-automation-slot-focused="true"]`,
       );
       assert
-        .dom(`[data-test-automation-slot="${NIGHTLY}"]`)
+        .dom(`${section} [data-test-automation-slot="${NIGHTLY}"]`)
         .hasAttribute(
           'aria-current',
           'true',
-          'the console opens with the automation marked',
+          'Show marks the automation in the section of the edit view',
         );
+      assert
+        .dom(
+          '[data-test-operator-mode-stack="0"] [data-test-stack-card-index="1"]',
+        )
+        .doesNotExist('Show opens no other card');
+      assert
+        .dom('[data-test-realm-config-edit]')
+        .exists('the edit view stays open');
     });
 
     test('a notice about a workspace the automation reads names that workspace', async function (assert) {
