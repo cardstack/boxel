@@ -1256,8 +1256,8 @@ async function visitForPrerenderedHtml({
             })
           : undefined;
       let captureTimingsMs = declaredCaptureTimingsMs(card.captures);
-      // The card's links that didn't resolve belong to its instance row,
-      // and the file rendering's to the file row (ADR 036 §1.8).
+      // The card's links that didn't resolve belong to its instance row
+      // alone (ADR 036 §1.8).
       let unresolvedHostRouteLinks = card.unresolvedHostRouteLinks?.length
         ? card.unresolvedHostRouteLinks
         : undefined;
@@ -1334,19 +1334,11 @@ async function visitForPrerenderedHtml({
           })
         : undefined;
     let fileCaptureTimingsMs = declaredCaptureTimingsMs(fileRender.captures);
-    let fileUnresolvedHostRouteLinks = fileRender.unresolvedHostRouteLinks
-      ?.length
-      ? fileRender.unresolvedHostRouteLinks
-      : undefined;
     let fileDiagnostics: Diagnostics | undefined =
       (fileCaptureOutcome && fileCaptureOutcome.errors.length > 0) ||
-      fileCaptureTimingsMs ||
-      fileUnresolvedHostRouteLinks
+      fileCaptureTimingsMs
         ? {
             ...(diagnostics ?? {}),
-            ...(fileUnresolvedHostRouteLinks
-              ? { unresolvedHostRouteLinks: fileUnresolvedHostRouteLinks }
-              : {}),
             ...(fileCaptureOutcome && fileCaptureOutcome.errors.length > 0
               ? {
                   captureErrors: fileCaptureOutcome.errors,

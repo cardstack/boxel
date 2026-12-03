@@ -2817,17 +2817,6 @@ export class RenderRunner {
             }
           }
 
-          // The `hrefTo` links that didn't resolve in the file's format
-          // renders, as for the card above.
-          let fileUnresolvedHostRouteLinks:
-            | UnresolvedHostRouteLinkRecord[]
-            | null = null;
-          if (!fileShortCircuit && visitType === 'prerender-html') {
-            fileUnresolvedHostRouteLinks = await abortable(signal, () =>
-              this.#readUnresolvedHostRouteLinks(page),
-            );
-          }
-
           // The file rendering's declared captures, mirroring the card
           // pass's capture step above: same warm tab, after the file's format
           // renders, and only when the caller can persist the bytes. The
@@ -2868,9 +2857,6 @@ export class RenderRunner {
           let fileResponse: FileRenderResponse = {
             ...(fileError ? { error: fileError } : {}),
             ...(fileCaptures ? { captures: fileCaptures } : {}),
-            ...(fileUnresolvedHostRouteLinks?.length
-              ? { unresolvedHostRouteLinks: fileUnresolvedHostRouteLinks }
-              : {}),
             iconHTML,
             isolatedHTML,
             headHTML,

@@ -51,9 +51,9 @@ export interface UnresolvedHostRouteLink {
 
 // A link that doesn't resolve, as an HTML visit stores it in the
 // `unresolvedHostRouteLinks` list of the `diagnostics` of the
-// `prerendered_html` row whose format renders had it: a card's `instance`
-// row, or a file's `file` row. The row's type comes from its index entry, and
-// the link may be in the template of a card the card or file shows.
+// `prerendered_html` row of the card it renders. The row is the card's
+// `instance` row, so the card's type comes from that row's index entry, and
+// the link may be in the template of a card the card shows.
 export interface UnresolvedHostRouteLinkRecord extends UnresolvedHostRouteLink {
   // The format whose render had the link: `isolated`, `embedded`, `fitted`,
   // `atom`, `head` or `markdown`. Absent when no format render had it.
@@ -61,12 +61,12 @@ export interface UnresolvedHostRouteLinkRecord extends UnresolvedHostRouteLink {
 }
 
 // An HTML visit keeps at most this many links that don't resolve for one
-// row, so a row that lists many such links stays small.
+// card, so a card that lists many such links keeps a small row.
 export const MAX_UNRESOLVED_HOST_ROUTE_LINK_RECORDS = 50;
 
 // The page global an HTML visit keeps its links that don't resolve on, for
-// the prerender server to read after the format renders of a card or a file.
-// Absent outside an HTML visit.
+// the prerender server to read after the card's format renders. Absent
+// outside an HTML visit.
 export const UNRESOLVED_HOST_ROUTE_LINKS_GLOBAL =
   '__boxelUnresolvedHostRouteLinks';
 

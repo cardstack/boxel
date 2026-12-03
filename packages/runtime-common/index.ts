@@ -926,10 +926,6 @@ export interface FileRenderResponse {
   // The FileDef family's declared captures — see
   // RenderResponse.captures for the presence semantics.
   captures?: DeclaredCaptureVisitResult;
-  // The `hrefTo` links that didn't resolve in the file's format renders, such
-  // as those in the cards a markdown file shows. See
-  // RenderResponse.unresolvedHostRouteLinks.
-  unresolvedHostRouteLinks?: UnresolvedHostRouteLinkRecord[];
 }
 
 export type FileRenderArgs = ModulePrerenderArgs & {
@@ -1069,8 +1065,8 @@ export interface IndexVisitClientTimings {
 // `PrerenderMetaDiagnostics` (computed-field counters plus `brokenLinks`).
 export interface Diagnostics
   extends RenderTimeoutDiagnostics, PrerenderMetaDiagnostics {
-  // On a `prerendered_html` row: the `hrefTo` links in the row's format
-  // renders that got no routed address, each with the reason from the
+  // On a `prerendered_html` instance row: the `hrefTo` links in the card's
+  // format renders that got no routed address, each with the reason from the
   // reverse lookup (`HostRouteNoAddressReason`) and the format that had it.
   // A link still waiting for a load, a link into another realm and a card
   // link in a realm with no routes are not recorded. At most

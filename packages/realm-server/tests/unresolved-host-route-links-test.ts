@@ -15,8 +15,7 @@ const testRealm = new URL('http://127.0.0.1:4445/test/');
 
 // A realm with a route for tags and none for authors. Each post's isolated
 // template links to a tag by type and field values; the linking post also
-// links to an author, for which the realm has no route. A markdown file
-// shows an author badge, whose embedded template links to an author too.
+// links to an author, for which the realm has no route.
 const CARDS_GTS = `
   import { CardDef, Component, field, contains } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
@@ -46,14 +45,6 @@ const CARDS_GTS = `
       </template>
     };
   }
-
-  export class AuthorBadge extends CardDef {
-    static embedded = class Embedded extends Component<typeof this> {
-      <template>
-        <a data-badge-link href={{hrefTo Author slug="sam"}}>Badge for sam</a>
-      </template>
-    };
-  }
 `;
 
 function post(name: string): LooseSingleCardDocument {
@@ -71,8 +62,6 @@ function makeFileSystem(): Record<string, string | LooseSingleCardDocument> {
     'cards.gts': CARDS_GTS,
     'routed-post.json': post('RoutedPost'),
     'linking-post.json': post('LinkingPost'),
-    'author-badge.json': post('AuthorBadge'),
-    'notes.md': '# Notes\n\n::card[./author-badge]\n',
     'realm.json': {
       data: {
         type: 'card',
@@ -148,39 +137,6 @@ module(basename(import.meta.filename), function (hooks) {
       records.filter((record) => record.target !== 'Author (slug)'),
       [],
       `only the author link is stored (records: ${JSON.stringify(records)})`,
-    );
-  });
-
-  test("a link that doesn't resolve in a card a markdown file shows is stored on the file's row", async function (assert) {
-    let row = await prerenderedHtmlRowFor(
-      dbAdapter,
-      `${testRealm}notes.md`,
-      'file',
-    );
-    assert.ok(row, 'the markdown file has a prerendered file row');
-    assert.ok(
-      row?.isolated_html?.includes('Badge for sam'),
-      `the file's HTML shows the badge (html: ${compactHTML(
-        row?.isolated_html,
-      )})`,
-    );
-    let diagnostics = (row?.diagnostics ?? {}) as Record<string, unknown>;
-    let records = (diagnostics.unresolvedHostRouteLinks ??
-      []) as UnresolvedHostRouteLinkRecord[];
-    assert.deepEqual(
-      records.filter((record) => record.format === 'isolated'),
-      [
-        {
-          form: 'type',
-          target: 'Author (slug)',
-          reason: 'no-route',
-          realmURL: testRealm.href,
-          format: 'isolated',
-        },
-      ],
-      `the badge's author link is stored for the isolated format (records: ${JSON.stringify(
-        records,
-      )})`,
     );
   });
 
