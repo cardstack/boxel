@@ -119,8 +119,8 @@ const TYPES = new Map<string, { definition: Definition; types: string[] }>([
   ],
 ]);
 
-type Grant = { operation: string; where?: string };
-type Rule = { on: ResolvedCodeRef; grants: Grant[] };
+type Grant = { operation: string; where?: string; paths?: string[] };
+type Rule = { on: ResolvedCodeRef; paths?: string[]; grants: Grant[] };
 
 // The types the governed realm holds cards of, as the first key of each
 // card's adoption chain.
@@ -143,8 +143,9 @@ function setup(rules: Rule[], held: Held = [NOTE]) {
         id: rri(POLICY_CARD),
         type: 'card',
         attributes: {
-          rules: rules.map(({ on, grants }) => ({
+          rules: rules.map(({ on, paths, grants }) => ({
             targetType: { module: on.module, name: on.name },
+            ...(paths ? { paths } : {}),
             grants,
           })),
         },
@@ -368,6 +369,89 @@ module(basename(import.meta.filename), function () {
       },
     ]);
     assert.deepEqual(moduleIssues(policy), []);
+  });
+
+  module('paths', function () {
+    const READ_NOTES: Rule = {
+      on: NOTE,
+      grants: [{ operation: 'read', where: READERS }],
+    };
+
+    test('a code rule limited to paths clears the warning only for the modules under them', async function (assert) {
+      let outside = await compile([
+        READ_NOTES,
+        {
+          on: TS_FILE_DEF,
+          paths: ['lib/'],
+          grants: [{ operation: 'readSource' }],
+        },
+      ]);
+      let [issue, ...rest] = moduleIssues(outside);
+      assert.strictEqual(rest.length, 0, 'one issue');
+      assert.strictEqual(issue?.path, 'rules[0].grants[0]');
+      assert.ok(
+        issue?.message.includes('`notes/note`'),
+        'names the module outside the code rule’s paths',
+      );
+
+      let inside = await compile([
+        READ_NOTES,
+        {
+          on: TS_FILE_DEF,
+          paths: ['notes/'],
+          grants: [{ operation: 'readSource' }],
+        },
+      ]);
+      assert.deepEqual(
+        moduleIssues(inside),
+        [],
+        'a code rule on the module’s directory clears it',
+      );
+    });
+
+    test('so does a code grant limited to paths', async function (assert) {
+      let outside = await compile([
+        READ_NOTES,
+        {
+          on: TS_FILE_DEF,
+          grants: [{ operation: 'readSource', paths: ['lib/'] }],
+        },
+      ]);
+      assert.deepEqual(
+        moduleIssues(outside).map(({ path }) => path),
+        ['rules[0].grants[0]'],
+        'the module is outside the code grant’s paths',
+      );
+
+      let inside = await compile([
+        READ_NOTES,
+        {
+          on: TS_FILE_DEF,
+          grants: [{ operation: 'readSource', paths: ['notes/'] }],
+        },
+      ]);
+      assert.deepEqual(moduleIssues(inside), []);
+    });
+
+    test('a read grant whose paths share none with its rule’s hands over no card, so it records nothing about their code', async function (assert) {
+      let policy = await compile([
+        {
+          on: NOTE,
+          paths: ['blog/'],
+          grants: [{ operation: 'read', where: READERS, paths: ['news/'] }],
+        },
+      ]);
+      assert.deepEqual(
+        policy.issues.map(({ code, path }) => ({ code, path })),
+        [
+          {
+            code: 'grant-paths-outside-rule',
+            path: 'rules[0].grants[0].paths',
+          },
+        ],
+        'only that its paths are outside its rule’s',
+      );
+    });
   });
 
   module("callers who aren't signed in", function () {
