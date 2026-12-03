@@ -28,6 +28,10 @@ import {
   indexURLCandidates,
 } from './index-url-utils.ts';
 import type { RealmRegistryReconciler } from './realm-registry-reconciler.ts';
+import {
+  noteFixedHostRoute,
+  startHostRouteResolution,
+} from './host-route-telemetry.ts';
 
 const federatedLog = logger('realm-server:federated');
 
@@ -202,6 +206,7 @@ export async function matchHostRoutingRule(
   if (!rule) {
     return undefined;
   }
+  noteFixedHostRoute(realm.url, pathInRealm, rule);
   return {
     realm,
     rule,
@@ -277,13 +282,16 @@ export async function resolveDynamicHostRoute(
     return undefined;
   }
   let mountPathname = new URL(realm.url).pathname;
+  let timing = startHostRouteResolution(realm.url, path, routes);
+  let { load, search } = timing?.time(lookups) ?? lookups;
   let resolution = await resolveHostRoute({
     path,
     routes,
     realmURL: new URL(realm.url),
-    load: lookups.load,
-    search: lookups.search,
+    load,
+    search,
   });
+  timing?.finish(resolution);
   let stripped =
     path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path;
   return {

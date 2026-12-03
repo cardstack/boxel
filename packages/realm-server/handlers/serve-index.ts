@@ -63,6 +63,7 @@ import {
   visitorHostRouteLookups,
 } from '../lib/host-route-lookups.ts';
 import type { RealmRegistryReconciler } from '../lib/realm-registry-reconciler.ts';
+import { withHostRouteTelemetry } from '../lib/host-route-telemetry.ts';
 import { requestHostURL } from '../lib/realm-host-urls.ts';
 import { anonymousStatus } from '../lib/anonymous-home-page.ts';
 import {
@@ -1417,7 +1418,11 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     );
   };
 
-  return { serveIndex, serveHostApp, retrieveIndexHTML };
+  return {
+    serveIndex: withHostRouteTelemetry(serveIndex),
+    serveHostApp,
+    retrieveIndexHTML,
+  };
 }
 
 // Where a redirect route sends the request: the route's target, resolved
