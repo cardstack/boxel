@@ -47,7 +47,12 @@ type Writers =
 // Long enough that the many reads one render makes of another realm cost one
 // lookup, short enough that a permission change reaches renders in seconds.
 const SCOPE_TTL_MS = 5_000;
-const scopeCache = new Map<string, { at: number; scope: RenderReadScope }>();
+// Kept per database adapter: a scope reads through the adapter it was built
+// with, so it must never outlive that adapter or serve another one.
+const scopeCaches = new WeakMap<
+  DBAdapter,
+  Map<string, { at: number; scope: RenderReadScope }>
+>();
 
 function sameRealm(a: string, b: string): boolean {
   let slash = (s: string) => (s.endsWith('/') ? s : `${s}/`);
@@ -135,6 +140,11 @@ export async function renderReadScope(
   renderedRealm: string,
   matrixServerName: string,
 ): Promise<RenderReadScope> {
+  let scopeCache = scopeCaches.get(dbAdapter);
+  if (!scopeCache) {
+    scopeCache = new Map();
+    scopeCaches.set(dbAdapter, scopeCache);
+  }
   let key = `${matrixServerName}\n${renderedRealm}`;
   let cached = scopeCache.get(key);
   if (cached && Date.now() - cached.at < SCOPE_TTL_MS) {
