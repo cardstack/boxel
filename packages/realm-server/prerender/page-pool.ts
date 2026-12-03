@@ -23,6 +23,11 @@ import { AsyncSemaphore } from './async-semaphore.ts';
 import { attachRuntimeExceptionCapture } from './runtime-exception-capture.ts';
 import { attachNetworkInflightTracker } from './network-inflight-tracker.ts';
 import {
+  isRendererCrashed,
+  RendererCrashedTabError,
+  watchRendererCrash,
+} from './renderer-crash.ts';
+import {
   probePageResponsive,
   type ResponsivenessProbe,
 } from './page-responsiveness.ts';
@@ -529,6 +534,13 @@ export class PagePool {
   // from pool state: waiting callers' kicks keep a failing refill running
   // pass after pass, so "no refill running" may never be observed.
   #refillFailures = 0;
+  // When the refill last gave up without making a standby, if no standby has
+  // been made since. While set, the browser is not producing pages: every
+  // caller that needs a fresh tab fails, so the server reports it in its
+  // heartbeat and the manager sends new work elsewhere. Cleared by the next
+  // standby that joins the pool, on this browser or on one a restart brings
+  // up.
+  #pageCreationFailingSince: number | undefined;
   #creatingStandbys = 0;
   // One entry per standby creation in flight. `closeAll` calls each to
   // abandon its creation; see `#createStandby`.
@@ -1207,6 +1219,29 @@ export class PagePool {
     await this.#ensureStandbyPool();
   }
 
+  // True while the pool cannot make pages: its last refill gave up and no
+  // standby has joined the pool since. See `#pageCreationFailingSince`.
+  get pageCreationFailing(): boolean {
+    return this.#pageCreationFailingSince !== undefined;
+  }
+
+  // When the current failure began, or undefined while the pool makes pages.
+  get pageCreationFailingSince(): number | undefined {
+    return this.#pageCreationFailingSince;
+  }
+
+  // Starts a refill when page creation is failing and none is running. A
+  // server whose pool is failing gets no new work from the manager, so no
+  // request arrives to kick the refill that would show it has recovered.
+  // Returns whether it started one.
+  retryFailedPageCreation(): boolean {
+    if (!this.pageCreationFailing || this.#ensuringStandbys) {
+      return false;
+    }
+    this.#kickStandbyRefill('page creation failing');
+    return true;
+  }
+
   async evictIdleAffinities(maxIdleMs: number): Promise<string[]> {
     if (!Number.isFinite(maxIdleMs) || maxIdleMs <= 0) {
       return [];
@@ -1845,6 +1880,12 @@ export class PagePool {
       if (!standby) {
         if (this.#closeGeneration === generation) {
           this.#refillFailures++;
+          if (this.#pageCreationFailingSince === undefined) {
+            this.#pageCreationFailingSince = Date.now();
+            log.warn(
+              `page creation failing: the standby refill gave up (page pool capacity ${this.#totalContextCount()}/${this.#maxPages + 1}); reporting it to the prerender manager until a standby is made`,
+            );
+          }
           // Waiting callers act on the failure now, rather than at the
           // settle, which their own kicks can postpone indefinitely.
           this.#wakeTabWaiters();
@@ -2199,6 +2240,12 @@ export class PagePool {
         return undefined;
       }
       this.#standbys.add(entry);
+      if (this.#pageCreationFailingSince !== undefined) {
+        log.info(
+          `page creation recovered after ${Date.now() - this.#pageCreationFailingSince}ms`,
+        );
+        this.#pageCreationFailingSince = undefined;
+      }
       this.#wakeTabWaiters();
       return entry;
     } catch (e) {
@@ -2240,6 +2287,7 @@ export class PagePool {
       let browser = await this.#browserManager.getBrowser();
       context = await browser.createBrowserContext();
       let page = await context.newPage();
+      watchRendererCrash(page);
       if (page.browserContext() !== context) {
         throw new Error(
           'Expected each prerender page to use its own browser context for localStorage isolation',
@@ -2909,6 +2957,20 @@ export class PagePool {
     affinityKey: string,
     signal?: AbortSignal,
   ): Promise<ResponsivenessProbe | undefined> {
+    // A tab whose renderer has exited answers nothing: its probe would spend
+    // the whole budget, and with the probe off the visit's setup calls would
+    // wait out the protocol timeout. Its crash is already known, so it fails
+    // here without asking Chrome, whether or not the probe is on.
+    if (isRendererCrashed(entry.page)) {
+      log.warn(
+        `warm tab for ${affinityKey}: pageId=${entry.pageId} lost its renderer process; retiring it`,
+      );
+      return {
+        responsive: false,
+        elapsedMs: 0,
+        error: 'renderer process exited',
+      };
+    }
     if (this.#tabHealthProbeMs <= 0) {
       return undefined;
     }
@@ -3191,7 +3253,32 @@ export class PagePool {
             // from a visit by restarting the whole browser — so one realm's
             // wedged tab would cost every affinity on this server its warm
             // state.
-            if (
+            if (isRendererCrashed(result.entry.page)) {
+              // A tab whose renderer has exited is never worth handing back:
+              // it fails every call, and only after the protocol timeout. So
+              // it is retired whether or not the pool has a replacement, and
+              // when this is the last attempt the caller gets a typed error
+              // instead of the tab (`RendererCrashedTabError`).
+              this.#unresponsiveTabSwaps.set(
+                owningKey,
+                (this.#unresponsiveTabSwaps.get(owningKey) ?? 0) + 1,
+              );
+              await this.#retireWedgedTab(result.entry, owningKey);
+              if (
+                lastAttempt ||
+                !this.#canReplaceRetiredTab(owningKey, priority)
+              ) {
+                result.entry.transitioning = false;
+                try {
+                  result.releaseTab();
+                } catch (_e) {
+                  // best-effort — the retirement's own close cleans up.
+                }
+                throw new RendererCrashedTabError(
+                  `the tab selected for ${affinityKey} lost its renderer process and the pool had no other tab to give`,
+                );
+              }
+            } else if (
               !lastAttempt &&
               this.#canReplaceRetiredTab(owningKey, priority)
             ) {
@@ -3689,6 +3776,7 @@ export class PagePool {
     let page: Page | undefined;
     try {
       page = await shared.context.newPage();
+      watchRendererCrash(page);
       await this.#markPageAsInPrerender(page);
       let pageId = uuidv4();
       await this.#attachPageObservability(page, affinityKey, pageId);

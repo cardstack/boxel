@@ -1906,6 +1906,7 @@ export async function runTestRealmServer({
   oauthAuthorizationLimit,
   oauthTokenLimit,
   oauthDeviceCodeLimit,
+  oauthLoopbackNetworkCheck,
   secureOriginAppOrigins,
   clientAddress,
   cardDocumentCache,
@@ -1976,6 +1977,11 @@ export async function runTestRealmServer({
   oauthDeviceCodeLimit?: ConstructorParameters<
     typeof RealmServer
   >[0]['oauthDeviceCodeLimit'];
+  // Whether a boxel-cli code exchange from another network is refused; omit
+  // for the production default, `log`.
+  oauthLoopbackNetworkCheck?: ConstructorParameters<
+    typeof RealmServer
+  >[0]['oauthLoopbackNetworkCheck'];
   // App origins listed for the secure origin, as `--secureOriginAppOrigin`.
   secureOriginAppOrigins?: string[];
   // How the server works out a caller's address. Omit for none in front of
@@ -2131,6 +2137,7 @@ export async function runTestRealmServer({
     ...(oauthAuthorizationLimit ? { oauthAuthorizationLimit } : {}),
     ...(oauthTokenLimit ? { oauthTokenLimit } : {}),
     ...(oauthDeviceCodeLimit ? { oauthDeviceCodeLimit } : {}),
+    ...(oauthLoopbackNetworkCheck ? { oauthLoopbackNetworkCheck } : {}),
     ...(secureOriginAppOrigins ? { secureOriginAppOrigins } : {}),
     ...(clientAddress ? { clientAddress } : {}),
     ...(matrixAdmin
