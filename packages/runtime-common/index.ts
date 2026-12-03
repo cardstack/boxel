@@ -2099,6 +2099,7 @@ export * from './host-route-address.ts';
 export * from './host-route-link.ts';
 export * from './host-route-lookups.ts';
 export * from './host-route-canonical-address.ts';
+export * from './host-route-sitemap.ts';
 export * from './route-pattern.ts';
 export * from './path-specifier.ts';
 

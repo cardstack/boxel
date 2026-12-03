@@ -214,7 +214,7 @@ const hostRoutesLog = logger('realm-server:host-routes');
 const hostURLCacheLog = logger('realm-server:host-url-cache');
 
 // Whether an `If-None-Match` header names `etag`, weak or strong.
-function ifNoneMatchMatches(ifNoneMatch: string, etag: string): boolean {
+export function ifNoneMatchMatches(ifNoneMatch: string, etag: string): boolean {
   return (
     ifNoneMatch === '*' ||
     ifNoneMatch

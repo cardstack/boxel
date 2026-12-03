@@ -18,6 +18,10 @@
 // URL the resolver compares (`HostRouteCard`).
 
 import type { HostRouteFindCard } from './host-route-canonical-address.ts';
+import type {
+  HostRouteListCards,
+  HostRouteListedCard,
+} from './host-route-sitemap.ts';
 import type { Filter } from './query.ts';
 import type {
   HostRouteCard,
@@ -46,10 +50,14 @@ export interface HostRouteLookupTransport {
   lookupError: (message: string, response?: Response) => Error;
 }
 
+// How many cards one search of `listCards` asks for.
+const LIST_CARDS_PAGE_SIZE = 200;
+
 export function hostRouteLookups(transport: HostRouteLookupTransport): {
   load: HostRouteLoad;
   search: HostRouteSearch;
   findCard: HostRouteFindCard;
+  listCards: HostRouteListCards;
 } {
   let { realmURL, virtualNetwork, lookupError } = transport;
   let href = (reference: string, relativeTo = realmURL) =>
@@ -160,6 +168,7 @@ export function hostRouteLookups(transport: HostRouteLookupTransport): {
       }
     }
     let items: CardResourceLike[] = [];
+    let entries = doc.data.length;
     for (let entry of doc.data) {
       let ref = entry.relationships?.item?.data;
       if (!ref || ref.type !== 'card') {
@@ -170,7 +179,7 @@ export function hostRouteLookups(transport: HostRouteLookupTransport): {
         items.push(item);
       }
     }
-    return { items, included };
+    return { items, included, entries };
   };
 
   let search: HostRouteSearch = async ({ filter, linkFields }) => {
@@ -222,13 +231,62 @@ export function hostRouteLookups(transport: HostRouteLookupTransport): {
     };
   };
 
-  return { load, search, findCard };
+  // Every card the visitor can read that matches `filter`, or every card in
+  // the realm when there is none, in the order the searches return them, a
+  // page at a time. Stops at `limit` cards, and says whether more were
+  // left.
+  let listCards: HostRouteListCards = async ({
+    filter,
+    valueFields,
+    linkFields,
+    limit,
+  }) => {
+    let cards: HostRouteListedCard[] = [];
+    for (let number = 0; ; number++) {
+      let { items, included, entries } = await runSearch({
+        ...searchEntryWireQueryFromQuery(
+          {
+            ...(filter ? { filter } : {}),
+            page: { size: LIST_CARDS_PAGE_SIZE, number },
+          },
+          { fields: ['item'] },
+        ),
+        scope: 'cards',
+      });
+      for (let item of items) {
+        if (cards.length >= limit) {
+          return { cards, complete: false };
+        }
+        let values: Record<string, unknown> = {};
+        for (let field of valueFields) {
+          values[field] = await readIndexedPath(item, field, {
+            realmURL,
+            href,
+            included,
+            loadResource,
+          });
+        }
+        let lastModified = item.meta?.lastModified;
+        cards.push({
+          ...toHostRouteCard(virtualNetwork, realmURL, item, linkFields),
+          values,
+          ...(typeof lastModified === 'number' ? { lastModified } : {}),
+        });
+      }
+      if (entries < LIST_CARDS_PAGE_SIZE) {
+        return { cards, complete: true };
+      }
+    }
+  };
+
+  return { load, search, findCard, listCards };
 }
 
 interface CardResourceLike {
   type: string;
   id: string;
   attributes?: Record<string, unknown>;
+  meta?: { lastModified?: unknown };
   relationships?: Record<string, { links?: { self?: string | null } }>;
 }
 
@@ -238,6 +296,9 @@ interface SearchResults {
   // Every card resource in the document, the linked cards included, by
   // served URL.
   included: Map<string, CardResourceLike>;
+  // How many results the search returned, whether or not each one's `item`
+  // is in the document.
+  entries: number;
 }
 
 // Reads a field, or a dotted path through contained fields and links, from

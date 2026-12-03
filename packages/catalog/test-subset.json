@@ -53,6 +53,7 @@
       "google-service-account-rejection-test",
       "host-url-endpoints-policy-test",
       "host-url-pages-test",
+      "host-url-sitemap-test",
       "interactive-bindings-test",
       "key-bindings-test",
       "key-grant-rejection-test",

@@ -185,7 +185,7 @@ class CanonicalWalk {
         ? matchCardIdPattern(level.card, url, this.options.realmURL)
         : undefined;
     }
-    let link = childLinkField(level);
+    let link = hostRouteChildLinkField(level);
     let card = await this.options.findCard({
       cardHref,
       type: level.type,
@@ -217,7 +217,7 @@ class CanonicalWalk {
     childLevel: HostRouteDynamicRoute,
     childHref: string | undefined,
   ): Promise<string | undefined> {
-    let field = childLinkField(childLevel);
+    let field = hostRouteChildLinkField(childLevel);
     if (!field || childHref === undefined) {
       return undefined;
     }
@@ -235,7 +235,9 @@ class CanonicalWalk {
 
 // The field of a route's link to its parent, when the route's own card may
 // hold it.
-function childLinkField(level: HostRouteDynamicRoute): string | undefined {
+export function hostRouteChildLinkField(
+  level: HostRouteDynamicRoute,
+): string | undefined {
   let link = level.parentLink;
   return link && link.side !== 'parent' ? link.field : undefined;
 }

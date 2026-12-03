@@ -3119,7 +3119,12 @@ export interface RealmAdapter {
   ): Promise<LintResult>;
 }
 
-const DEFAULT_PUBLISHED_ROBOTS_TXT = 'User-agent: *\nAllow: /\n';
+// The robots.txt a site answers when its realm holds none: rules allowing
+// every crawler, which is what a crawler assumes of a 404 anyway, and, when
+// the site has a sitemap, a line that names it.
+export function defaultRobotsTxt(sitemapURL?: string): string {
+  return `User-agent: *\nAllow: /\n${sitemapURL ? `Sitemap: ${sitemapURL}\n` : ''}`;
+}
 
 interface Options {
   // The rate limit a realm's anonymous callers get when its `realm.json` sets
@@ -11667,7 +11672,7 @@ export class Realm {
             localPath === 'robots.txt' &&
             new URL(this.url).pathname === '/'
               ? createResponse({
-                  body: DEFAULT_PUBLISHED_ROBOTS_TXT,
+                  body: defaultRobotsTxt(),
                   init: {
                     status: 200,
                     headers: { 'content-type': 'text/plain; charset=utf-8' },

@@ -78,6 +78,7 @@ import {
   hostURLDomainFilter,
 } from './lib/realm-host-urls-domains.ts';
 import { translateAtHostURLs } from './lib/realm-host-urls-boundary.ts';
+import { createServeHostURLSiteFiles } from './handlers/serve-host-url-site-files.ts';
 import { GrafanaIdentityVerifier } from './lib/grafana-identity.ts';
 import { matrixAccountStanding } from './lib/automation-admission-checks.ts';
 import type { AccountStanding } from '@cardstack/runtime-common/automation-admission';
@@ -1061,6 +1062,11 @@ export class RealmServer {
       dbAdapter: this.dbAdapter,
       virtualNetwork: this.virtualNetwork,
     });
+    let serveHostURLSiteFiles = createServeHostURLSiteFiles({
+      realms: this.realms,
+      reconciler: this.reconciler,
+      dbAdapter: this.dbAdapter,
+    });
     let sendEvent = createSendEvent({
       matrixClient: this.matrixClient,
       dbAdapter: this.dbAdapter,
@@ -1227,6 +1233,10 @@ export class RealmServer {
           },
         }),
       )
+      // Ahead of the page and the realm, so that a dynamic route that would
+      // match `sitemap.xml` or `robots.txt` doesn't answer them on a host
+      // URL.
+      .use(serveHostURLSiteFiles)
       .use(serveIndex)
       .use(serveFromRealm);
 

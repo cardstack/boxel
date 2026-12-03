@@ -1,5 +1,6 @@
 import type {
   HostRouteFindCard,
+  HostRouteListCards,
   HostRouteLoad,
   HostRouteSearch,
   Realm,
@@ -31,7 +32,9 @@ export class HostRouteLookupError extends Error {
   }
 }
 
-// The `load` and `search` the host route resolver runs for a page request.
+// The `load` and `search` the host route resolver runs for a page request,
+// and the `findCard` and `listCards` the canonical address and the sitemap
+// read the index with.
 // Each one is a request to the realm's own handler, built as the visitor's
 // request would be: no credentials of its own, and the visitor's address
 // headers, so the realm admits, limits and refuses it exactly as it would the
@@ -62,6 +65,7 @@ export function visitorHostRouteLookups({
   load: HostRouteLoad;
   search: HostRouteSearch;
   findCard: HostRouteFindCard;
+  listCards: HostRouteListCards;
 } {
   let headers: Record<string, string> = {};
   for (let name of [CLIENT_IP_HEADER, CLIENT_CLASS_HEADER]) {
