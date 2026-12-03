@@ -1169,7 +1169,9 @@ export function buildPrerenderApp(options: {
       infoLabel: 'command-runner',
       warnTimeoutMessage: (target) => `command run of ${target} timed out`,
       errorContext: '/run-command',
-      errorMessage: 'Error running command',
+      // The caller's run reports this text, so it carries what failed.
+      errorMessage: (err) =>
+        `Error running command: ${err?.message ?? 'Unknown error'}`,
       parseAttributes: parseRunCommandAttributes,
       execute: (args, { signal }) =>
         prerenderer.runCommand({
@@ -1969,7 +1971,11 @@ export function createPrerenderHttpServer(options?: {
       const capacity = prerenderer.currentPoolCapacity;
       const pageCreationFailing = prerenderer.pageCreationFailing;
       if (pageCreationFailing) {
-        prerenderer.retryFailedPageCreation();
+        // Not awaited: a restart can take a while, and the heartbeat must
+        // keep reporting meanwhile.
+        void prerenderer.retryFailedPageCreation().catch((e) => {
+          log.error('Failed to recover page creation:', e);
+        });
       }
       let body = {
         data: {

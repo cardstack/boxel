@@ -709,6 +709,41 @@ module(basename(import.meta.filename), function () {
         );
       });
 
+      test('a command that fails on the server answers with what failed', async function (assert) {
+        let original = prerenderer.runCommand;
+        prerenderer.runCommand = (async () => {
+          throw new Error('No standby page available for prerender');
+        }) as any;
+        try {
+          let auth = testCreatePrerenderAuth(testUserId, {
+            [realmURL.href]: ['read', 'write', 'realm-owner'],
+          });
+          let res = await request
+            .post('/run-command')
+            .set('Accept', 'application/vnd.api+json')
+            .set('Content-Type', 'application/json')
+            .send({
+              data: {
+                type: 'command-request',
+                attributes: {
+                  realm: realmURL.href,
+                  auth,
+                  command: `${realmURL.href}command-runner-test/SayHelloCommand`,
+                  affinityType: 'user',
+                  affinityValue: testUserId,
+                },
+              },
+            });
+          assert.strictEqual(res.status, 500, 'HTTP 500');
+          assert.strictEqual(
+            res.body?.errors?.[0]?.message,
+            'Error running command: No standby page available for prerender',
+          );
+        } finally {
+          prerenderer.runCommand = original;
+        }
+      });
+
       test('it captures run-command error state', async function (assert) {
         let permissions = {
           [realmURL.href]: ['read', 'write', 'realm-owner'] as (

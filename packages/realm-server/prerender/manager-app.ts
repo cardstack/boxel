@@ -32,6 +32,7 @@ import { dispatcherForRequestTimeout } from './command-request-dispatcher.ts';
 import { fromAffinityKey, toAffinityKey } from './affinity.ts';
 import type { AffinityType } from '@cardstack/runtime-common';
 import { withCredentialHeadersMasked } from '../lib/request-telemetry.ts';
+import { raceNodeTimeout, TIMED_OUT } from './node-race.ts';
 
 // Per-affinity vacancy reported by a prerender server in its heartbeat.
 // Consumed by warm-vacancy-first routing (CS-10758): `idle: true` means
@@ -149,6 +150,33 @@ function respondNoServersHere(ctxt: Koa.Context) {
 // manager's own answer. Enough for an error message and its first frames; a
 // server answering with a page of HTML doesn't flood the caller's error.
 const TARGET_FAILURE_DETAIL_MAX_CHARS = 500;
+// How much of a failed server's answer the manager reads, and for how long,
+// to find that error text. The proxy's own timeout has stopped by then, so
+// these bound a server that answers a status and then stalls or streams.
+const TARGET_FAILURE_BODY_MAX_CHARS = 64 * 1024;
+const TARGET_FAILURE_BODY_READ_MS = 2000;
+
+async function readFailureBody(res: Response): Promise<string> {
+  let reader = res.body?.getReader();
+  if (!reader) {
+    return '';
+  }
+  let decoder = new TextDecoder();
+  let text = '';
+  let deadline = Date.now() + TARGET_FAILURE_BODY_READ_MS;
+  try {
+    while (text.length < TARGET_FAILURE_BODY_MAX_CHARS) {
+      let chunk = await raceNodeTimeout(reader.read(), deadline - Date.now());
+      if (chunk === TIMED_OUT || chunk.done) {
+        break;
+      }
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+  return text;
+}
 
 // Says which prerender server failed a request the manager won't send to
 // another server, and how: the status and error it answered with, or the
@@ -174,7 +202,7 @@ async function describeTargetFailure(
   }
   let detail = '';
   try {
-    let text = await res.text();
+    let text = await readFailureBody(res);
     try {
       let message = JSON.parse(text)?.errors?.[0]?.message;
       detail = typeof message === 'string' ? message : text;

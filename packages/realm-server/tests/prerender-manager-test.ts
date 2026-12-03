@@ -2832,6 +2832,52 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('does not wait on a failed server that stalls while sending its error', async function (assert) {
+      let { app } = buildPrerenderManagerApp();
+      let request: SuperTest<Test> = supertest(app.callback());
+      await request.post('/prerender-servers').send({
+        data: {
+          type: 'prerender-server',
+          attributes: { capacity: 1, url: serverUrlA },
+        },
+      });
+      // Answers 500 and starts its error text, then sends nothing more and
+      // never ends the response.
+      let stalled: Koa.Context[] = [];
+      mockPrerenderA?.setResponder((ctxt: Koa.Context) => {
+        ctxt.respond = false;
+        ctxt.res.writeHead(500, { 'content-type': 'text/plain' });
+        ctxt.res.write('Protocol error (Target closed)');
+        stalled.push(ctxt);
+      });
+
+      try {
+        let started = Date.now();
+        let res = await request
+          .post('/run-command')
+          .send(makeCommandBody('https://realm.example/cmd', 'create-card'));
+
+        assert.strictEqual(
+          res.status,
+          503,
+          'reports the failure to the caller',
+        );
+        assert.ok(
+          Date.now() - started < 10_000,
+          'answers without waiting for the stalled response to end',
+        );
+        assert.strictEqual(
+          res.body?.errors?.[0]?.message,
+          `Prerender server ${serverUrlA} answered 500: Protocol error (Target closed); the request may already have run there, so it was not sent to another server`,
+          'carries the error text the server sent before it stalled',
+        );
+      } finally {
+        for (let ctxt of stalled) {
+          ctxt.req.socket.destroy();
+        }
+      }
+    });
+
     module('a server reporting page creation failing', function () {
       async function heartbeat(
         request: SuperTest<Test>,
@@ -2910,6 +2956,54 @@ module(basename(import.meta.filename), function () {
           chooseServerForAffinity('realm', realm),
           serverUrlA,
           'routes to the recovered server, where the affinity is warm',
+        );
+      });
+
+      test('when every server is full, frees a slot on a server making pages and keeps the failing one’s affinity', async function (assert) {
+        process.env.PRERENDER_MULTIPLEX = '1';
+        let { app, registry, chooseServerForAffinity } =
+          buildPrerenderManagerApp();
+        let request: SuperTest<Test> = supertest(app.callback());
+        let onFailing = 'https://realm.example/on-failing';
+        let onHealthy = 'https://realm.example/on-healthy';
+        let incoming = 'https://realm.example/incoming';
+        await heartbeat(request, serverUrlA, { capacity: 1 });
+        assert.strictEqual(
+          chooseServerForAffinity('realm', onFailing),
+          serverUrlA,
+        );
+        await heartbeat(request, serverUrlB, { capacity: 1 });
+        assert.strictEqual(
+          chooseServerForAffinity('realm', onHealthy),
+          serverUrlB,
+        );
+        await heartbeat(request, serverUrlA, {
+          capacity: 1,
+          warmedAffinities: [realmAffinityKey(onFailing)],
+          pageCreationFailing: true,
+        });
+        // The failing server's affinity is the least recently used, so a
+        // plain LRU walk would free its slot first.
+        registry.lastAccessByAffinity.set(realmAffinityKey(onFailing), 1);
+        registry.lastAccessByAffinity.set(realmAffinityKey(onHealthy), 2);
+
+        assert.strictEqual(
+          chooseServerForAffinity('realm', incoming),
+          serverUrlB,
+          'evicts on the server that is making pages',
+        );
+        assert.deepEqual(
+          registry.affinities.get(realmAffinityKey(onFailing)),
+          [serverUrlA],
+          'the failing server keeps its affinity',
+        );
+        assert.true(
+          registry.lastAccessByAffinity.has(realmAffinityKey(onFailing)),
+          'and its access time, for a later pass that may route there',
+        );
+        assert.false(
+          registry.affinities.has(realmAffinityKey(onHealthy)),
+          'the healthy server’s least recently used affinity made room',
         );
       });
 

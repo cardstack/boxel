@@ -46,6 +46,7 @@ import {
   type VisitMemory,
 } from './chrome-memory.ts';
 import { RendererMemoryGuard } from './renderer-memory-guard.ts';
+import { PageCreationRecovery } from './page-creation-recovery.ts';
 import { RendererCrashedTabError } from './renderer-crash.ts';
 import { raceNodeTimeout, TIMED_OUT } from './node-race.ts';
 import { maybeAutoCaptureHeapSnapshot } from './heap-snapshot.ts';
@@ -94,6 +95,14 @@ export class Prerenderer {
   #affinityIdleEvictMs: number;
   #semaphore: AsyncSemaphore;
   #restartInFlight: Promise<void> | null = null;
+  #pageCreationRecovery = new PageCreationRecovery({
+    isFailing: () => this.#pagePool.pageCreationFailing,
+    isBlocked: () => this.#stopped || this.#restartInFlight !== null,
+    browserAnswers: () =>
+      this.#browserManager.answersWithin(BROWSER_RESTART_PROBE_TIMEOUT_MS),
+    refill: () => this.#pagePool.retryFailedPageCreation(),
+    restart: () => this.#restartBrowser(),
+  });
   // Count of actual browser restarts performed (coalesced callers share
   // one). Read by tests to assert a flow did NOT pay a restart — e.g. a
   // visit following a cancelled render must acquire a fresh page rather
@@ -281,8 +290,9 @@ export class Prerenderer {
     return this.#pagePool.pageCreationFailing;
   }
 
-  retryFailedPageCreation(): void {
-    this.#pagePool.retryFailedPageCreation();
+  // Called on every manager heartbeat. See `PageCreationRecovery`.
+  async retryFailedPageCreation(): Promise<void> {
+    await this.#pageCreationRecovery.run();
   }
 
   // Test-only seam — see PagePool.__test_seedRevokedException.
