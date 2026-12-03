@@ -71,7 +71,7 @@ export function orderedCatalogRealmURLs<T extends string>(
 ): T[] {
   return leadWith(
     sortByCreatedAtDesc(listedCatalogRealmURLs(urls), infoFor),
-    catalogRealmURL,
+    catalogRealmURL(),
   );
 }
 

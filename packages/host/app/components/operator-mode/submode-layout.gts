@@ -650,7 +650,7 @@ export default class SubmodeLayout extends Component<Signature> {
           <div class='workspace-overlay'>
             <Dashboard
               @sections={{this.dashboardSections}}
-              @catalogRealmURL={{catalogRealmURL}}
+              @catalogRealmURL={{(catalogRealmURL)}}
             />
           </div>
         {{/if}}
