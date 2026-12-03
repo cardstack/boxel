@@ -199,8 +199,10 @@ single-use Matrix login token for the grant's user (one a minute per user, the
 Matrix server's limit, refused as 429 `rate-limited`), `{"for": "cli"}` a
 Matrix access token from Synapse's admin API that expires within 10 minutes.
 Either signs in as the user with everything the user can do, so consent marks
-the scope with caution, and a browser it signed in stays signed in after the
-grant ends (ADR 021 §1.6). boxel-cli asks for it on every sign-in where
+the scope with caution. What it signs in outlives the grant: a browser stays
+signed in until signed out there, and a realm-server session the app mints
+from the Matrix access token lasts until it expires; boxel-cli takes the
+default lifetime, a day, even from `getServerToken()` (ADR 021 §1.6). boxel-cli asks for it on every sign-in where
 discovery lists it. The `realm-auth` skill covers how those controllers judge
 the caller, tab tokens included.
 

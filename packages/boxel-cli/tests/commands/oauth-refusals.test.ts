@@ -25,6 +25,7 @@ describe('commands an OAuth profile runs by signing in as its user', () => {
   let dir: string;
   let pm: ProfileManager;
   let requests: { method: string; url: string; authorization: string | null }[];
+  let serverSessionBodies: Record<string, unknown>[];
   let signInAsYou: () => Response;
 
   function addProfile(scope: string) {
@@ -55,6 +56,7 @@ describe('commands an OAuth profile runs by signing in as its user', () => {
     pm = new ProfileManager(dir);
     addProfile('boxel:read boxel:write boxel:sign-in-as-you');
     requests = [];
+    serverSessionBodies = [];
     signInAsYou = () =>
       jsonApi(201, {
         data: {
@@ -106,6 +108,7 @@ describe('commands an OAuth profile runs by signing in as its user', () => {
           );
         }
         if (url === `${REALM_SERVER_URL}_server-session`) {
+          serverSessionBodies.push(JSON.parse(String(init?.body)));
           return new Response('{}', {
             status: 201,
             headers: { Authorization: 'Bearer server-session' },
@@ -163,6 +166,10 @@ describe('commands an OAuth profile runs by signing in as its user', () => {
         'Bearer short-lived-matrix-token',
       ],
     ]);
+    // A session the grant can't end lasts the default day, not the long
+    // lifetime a password profile's getServerToken takes (ADR 021 §1.6).
+    expect(serverSessionBodies).toHaveLength(1);
+    expect(serverSessionBodies[0]).not.toHaveProperty('lifetime');
     // Nothing it minted is kept in the profiles file.
     let saved = fs.readFileSync(path.join(dir, 'profiles.json'), 'utf8');
     expect(saved).not.toContain('short-lived-matrix-token');

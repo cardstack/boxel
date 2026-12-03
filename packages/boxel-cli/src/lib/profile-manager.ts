@@ -1019,10 +1019,13 @@ export class ProfileManager implements RealmAuthenticator {
   // string and cannot re-mint when it lapses. Deliberately not cached: the
   // cached slot feeds the CLI's own fetch wrappers, which recover from a 401 and
   // so should keep taking the shorter default rather than inherit this one's
-  // lifetime. The token outlives the Matrix sign-in it was minted from, and on
-  // an OAuth profile the OAuth connection too.
+  // lifetime. The token outlives the Matrix sign-in it was minted from. On an
+  // OAuth profile it outlives the OAuth connection too, so there it gets the
+  // default lifetime, a day, the longest ADR 021 §1.6 lets a session minted
+  // under `boxel:sign-in-as-you` outlive a disconnect.
   async mintExtendedServerToken(): Promise<string> {
-    return await this.mintServerTokenFromMatrix({ extendedLifetime: true });
+    let oauth = Boolean(this.getActiveProfile()?.profile.oauth);
+    return await this.mintServerTokenFromMatrix({ extendedLifetime: !oauth });
   }
 
   // The command that signs the active profile in again with OAuth, on its own

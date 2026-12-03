@@ -349,7 +349,10 @@ Matrix token. A password profile signs in with `BOXEL_PASSWORD` (or
 OAuth gets a Matrix access token that expires within 10 minutes from
 `POST /_oauth-sign-in-token`, which needs `boxel:sign-in-as-you`, and signs it
 out after use (`ProfileManager.withMatrixAuth`). An OAuth profile's own calls
-send its access token and need no realm-server session at all.
+send its access token and need no realm-server session at all; the sessions it
+mints this way (`capture --url-only`, `realm list --hidden`, `getServerToken()`)
+take the 24h default, never `extended`, since disconnecting the app doesn't end
+them (ADR 021 §1.6).
 
 ## Client-side token storage
 

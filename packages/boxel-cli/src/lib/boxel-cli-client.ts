@@ -562,8 +562,9 @@ export class BoxelCLIClient {
    *
    * On a profile signed in with OAuth it is minted from a short-lived Matrix
    * sign-in, which needs the profile's connection to hold
-   * `boxel:sign-in-as-you`. The token outlives that sign-in, and the OAuth
-   * connection too: disconnecting the CLI doesn't end it.
+   * `boxel:sign-in-as-you`, and it lasts a day rather than the long lifetime.
+   * It outlives that sign-in, and the OAuth connection too: disconnecting the
+   * CLI doesn't end it.
    */
   async getServerToken(): Promise<string> {
     return this.pm.mintExtendedServerToken();

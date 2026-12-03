@@ -218,7 +218,8 @@ token's scopes MUST only narrow what its caller may do: the
 user's current realm permissions MUST still decide each call, and a scope MUST
 NOT grant what they don't (ADR 006). An OAuth token MUST NOT be exchanged for a
 realm-server session, a realm session, a delegated session or a Matrix login,
-except for a Matrix login under `boxel:sign-in-as-you` (§1.6).
+except for a Matrix login under `boxel:sign-in-as-you`, and the sessions that
+login can itself mint (§1.6).
 A session the realm server mints in process for work a route starts, such as
 publishing a realm, is not an exchange when it never reaches the caller, nor
 any code the caller chose, and acts only for that work. A route that runs code
@@ -269,7 +270,10 @@ token. It MUST hand out either a single-use Matrix login token, which reaches a
 browser only as ADR 005 §1.7 allows, or a Matrix access token the Matrix server
 itself expires within ten minutes. It MUST NOT hand out a secure session
 (ADR 005 §1.3). A browser that redeems such a login token keeps its session
-when the grant ends.
+when the grant ends. An app MAY trade such a Matrix access token for a
+realm-server session, which also outlives the grant; Boxel's own apps SHOULD
+take only the default lifetime, a day, for one. Consent MUST say on the scope's
+line that what it signs in outlives disconnecting the app.
 
 A route that spends the user's AI credits MUST be mapped only by a scope of its
 own, which no other scope implies and which admits nothing else, and only by an
@@ -447,7 +451,12 @@ sign-in in a URL, which outlives the navigation in history and logs, so it gets
 a login token that works once; the app's own calls get an access token that
 dies on its own if the app is killed before logging it out. Ending the grant
 can't end the browser's session, which has its own Matrix device, so a user
-who disconnects the app signs that browser out themselves.
+who disconnects the app signs that browser out themselves. Nor can it end a
+realm-server session the app minted from its Matrix login, since anyone with a
+Matrix login can mint one; capping Boxel's own apps at a day bounds how long
+that lasts. A grant with this scope holds what the user's own sessions hold,
+so the reasons below for keeping those sessions out of a prerender tab don't
+protect it: a capture its app asks for with such a session renders with it.
 
 Running a command or capturing a card renders in a prerender tab, which runs
 code the caller may have written, so whatever the tab holds can reach the
@@ -571,7 +580,10 @@ it, and the provider warns before it does.
   the proxy.
 - **Exchanging the OAuth token for a realm session.** A realm session is
   stateless and outlives the grant, so revoking one grant would mean revoking
-  every session the user has.
+  every session the user has. This is about the OAuth token itself buying a
+  session: under `boxel:sign-in-as-you` the app gets a Matrix login instead,
+  and the consent line says what that login can mint outlives the grant
+  (§1.6).
 - **Handing the tab the OAuth access token.** It may outlive the work, it
   identifies the caller's token, and code in the tab could present it at the
   token and revocation endpoints.

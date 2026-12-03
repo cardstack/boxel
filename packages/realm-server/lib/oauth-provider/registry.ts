@@ -307,7 +307,7 @@ const BOXEL_API: OAuthResourceDefinition = {
     {
       name: SIGN_IN_AS_YOU_SCOPE,
       description:
-        'Sign in to Boxel as you, in a browser or in this app. While signed in this way it can do anything you can do in Boxel, beyond the permissions above.',
+        "Sign in to Boxel as you, in a browser or in this app. While signed in this way it can do anything you can do in Boxel, beyond the permissions above. Disconnecting the app doesn't end that: a browser it signed in stays signed in until you sign out there, and anything else for up to a day.",
       label: 'Sign in as you',
       caution: true,
       routes: BOXEL_API_SIGN_IN_AS_YOU_ROUTES,
