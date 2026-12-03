@@ -518,12 +518,22 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     // directory are not enough: a path counts only where a visitor who isn't
     // signed in may read the card or file there, so that a realm without
     // public read answers a path that holds something the visitor can't read
-    // as it answers a path that holds nothing.
+    // as it answers a path that holds nothing. Each path is checked at most
+    // once per request, whatever its query string.
     let visitorMayRead = (read: PageRead) =>
       visitorMayReadPage(read, undefined, routingDeps, ctxt.req.headers);
-    let isCardPath = async (url: URL) =>
-      (await isIndexedCardInstance(url, routingDeps)) &&
-      (!hostURL || (await visitorMayRead({ url, isCard: true })));
+    let cardPathChecks = new Map<string, Promise<boolean>>();
+    let isCardPath = (url: URL) => {
+      let key = new URL(url.pathname, url).href;
+      let check = cardPathChecks.get(key);
+      if (!check) {
+        check = (async () =>
+          (await isIndexedCardInstance(url, routingDeps)) &&
+          (!hostURL || (await visitorMayRead({ url, isCard: true }))))();
+        cardPathChecks.set(key, check);
+      }
+      return check;
+    };
     let isFilePath = async (url: URL) =>
       (await isRealmFilePath(url, routingDeps)) &&
       (!hostURL || (await visitorMayRead({ url, isCard: false })));
@@ -973,7 +983,8 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     // address that no longer serves the card. A card no route fits is served
     // at its own path, as is every card off a host URL. The reverse lookup of a card id template or a
     // fixed card route reads only the path; a field match searches for the
-    // card only once the path is known to be a card's own. While a route is
+    // card only once the path is known to be a card's own, and an address is
+    // checked against the card it serves only then too. While a route is
     // dropped because its type couldn't be read, the card is served at its
     // own path, as an alias serves it.
     if (
@@ -987,8 +998,7 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       !hasUnavailableRoutes(hostRoutesValidation)
     ) {
       let ownCardURL = new URL(cardURL.pathname, cardURL);
-      let isOwnCardPath: Promise<boolean> | undefined;
-      let cardPathOnce = () => (isOwnCardPath ??= isCardPath(ownCardURL));
+      let isOwnCardPath = () => isCardPath(ownCardURL);
       let lookups = visitorHostRouteLookups({
         realm: routedRealm,
         visitorHeaders: ctxt.req.headers,
@@ -1003,10 +1013,11 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
         lookups: {
           ...lookups,
           findCard: async (request) =>
-            (await cardPathOnce()) ? lookups.findCard(request) : undefined,
+            (await isOwnCardPath()) ? lookups.findCard(request) : undefined,
         },
+        mayRedirect: isOwnCardPath,
       });
-      if (target && (await cardPathOnce())) {
+      if (target) {
         ctxt.redirect(target.href);
         ctxt.status = 302;
         return;
@@ -1439,6 +1450,8 @@ function routeRedirectTarget(
 // instead, which it is whenever the redirect could be wrong or can't be
 // worked out:
 // - the card has no canonical address, or it is `servedPathname`;
+// - `mayRedirect` says no, which it is asked before the address is checked
+//   against the card it serves;
 // - the address resolves to another card, which has the same value;
 // - a lookup fails or is refused.
 async function canonicalRedirectTarget({
@@ -1449,6 +1462,7 @@ async function canonicalRedirectTarget({
   cardHref,
   servedPathname,
   lookups,
+  mayRedirect,
 }: {
   // Names the request in the log.
   from: 'alias' | 'card path';
@@ -1458,6 +1472,7 @@ async function canonicalRedirectTarget({
   cardHref: string;
   servedPathname: string;
   lookups: ReturnType<typeof visitorHostRouteLookups>;
+  mayRedirect?: () => Promise<boolean>;
 }): Promise<URL | undefined> {
   let label = `${from} ${requestURL.pathname}`;
   try {
@@ -1472,6 +1487,9 @@ async function canonicalRedirectTarget({
     let target = routeRedirectTarget(canonical.address, realm.url, requestURL);
     // Two dynamic routes can give the same path.
     if (target.pathname === servedPathname) {
+      return undefined;
+    }
+    if (mayRedirect && !(await mayRedirect())) {
       return undefined;
     }
     if (canonical.route.kind !== 'fixed-card') {

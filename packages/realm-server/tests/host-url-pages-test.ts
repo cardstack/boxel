@@ -32,8 +32,9 @@ import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 //   serves the cards under `docs/` at `/docs/:id`, and another serves the
 //   cards under `team/` at `/people/:id`. It is served at the root of one
 //   host.
-// - Open: everyone may read it. It is served at the root of its canonical
-//   host, and under a path prefix on another host.
+// - Open: everyone may read it. A field match serves its Member cards at
+//   `/people/:slug`. It is served at the root of its canonical host, and
+//   under a path prefix on another host.
 const GOVERNED = 'http://127.0.0.1:4444/governed-site/';
 const OPEN = 'http://127.0.0.1:4444/open-site/';
 const ORG = 'http://127.0.0.1:4444/org/';
@@ -75,6 +76,33 @@ const SECRET_MODULE = `
     };
   }
 `;
+
+const MEMBER_MODULE = `
+  import { contains, field, CardDef, Component } from "@cardstack/base/card-api";
+  import StringField from "@cardstack/base/string";
+  export class Member extends CardDef {
+    @field slug = contains(StringField);
+    @field name = contains(StringField);
+    static isolated = class Isolated extends Component<typeof this> {
+      <template>
+        <p data-member><@fields.name /></p>
+      </template>
+    };
+  }
+`;
+
+// The open site's config: a field match for its Member cards.
+function openRealmConfig() {
+  let doc = JSON.parse(realmConfigCardJSON({ name: 'Open' }));
+  doc.data.attributes.hostRoutingRules = [
+    {
+      path: '/people/:slug',
+      type: { module: './member', name: 'Member' },
+      match: { slug: ':slug' },
+    },
+  ];
+  return JSON.stringify(doc);
+}
 
 function card(module: string, name: string, attributes: object) {
   return JSON.stringify({
@@ -184,8 +212,13 @@ module(basename(import.meta.filename), function (hooks) {
         {
           realmURL: new URL(OPEN),
           fileSystem: {
-            'realm.json': realmConfigCardJSON({ name: 'Open' }),
+            'realm.json': openRealmConfig(),
             'home.gts': HOME_MODULE,
+            'member.gts': MEMBER_MODULE,
+            'staff/ada.json': card('../member', 'Member', {
+              slug: 'ada-lovelace',
+              name: 'Ada Lovelace',
+            }),
             'index.json': card('./home', 'Home', { headline: 'Open home' }),
             'landing.json': card('./home', 'Home', {
               headline: 'Open landing',
@@ -438,13 +471,36 @@ module(basename(import.meta.filename), function (hooks) {
       'a card no route fits is served at its own path',
     );
 
-    let offHostURL = await request
-      .get(`${new URL(GOVERNED).pathname}team/ada`)
-      .set('Accept', 'text/html');
+    let missing = await page('/team/missing', GOVERNED_HOST);
     assert.strictEqual(
-      offHostURL.status,
-      200,
-      "off a host URL the card's own path is served",
+      missing.status,
+      404,
+      'a path the pattern fits that holds no card is not redirected',
+    );
+  });
+
+  test("a field-match card's own path on a host URL answers 302 to its address, and off a host URL serves the card", async function (assert) {
+    let ownPath = await page('/staff/ada', OPEN_HOST);
+    assert.strictEqual(ownPath.status, 302, ownPath.text.slice(0, 300));
+    assert.strictEqual(
+      ownPath.headers.location,
+      `http://${OPEN_HOST}/people/ada-lovelace`,
+    );
+
+    let address = await page('/people/ada-lovelace', OPEN_HOST);
+    assert.strictEqual(address.status, 200, address.text.slice(0, 300));
+    assert.true(
+      address.text.includes('Ada Lovelace'),
+      'the address serves the card',
+    );
+
+    let offHostURL = await request
+      .get(`${new URL(OPEN).pathname}staff/ada`)
+      .set('Accept', 'text/html');
+    assert.strictEqual(offHostURL.status, 200, offHostURL.text.slice(0, 300));
+    assert.true(
+      offHostURL.text.includes('Ada Lovelace'),
+      "off a host URL the card's own path serves the card",
     );
   });
 
