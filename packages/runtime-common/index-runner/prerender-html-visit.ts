@@ -1256,10 +1256,18 @@ async function visitForPrerenderedHtml({
             })
           : undefined;
       let captureTimingsMs = declaredCaptureTimingsMs(card.captures);
+      // The card's links that didn't resolve belong to its instance row
+      // alone (ADR 036 §1.8).
+      let unresolvedHostRouteLinks = card.unresolvedHostRouteLinks?.length
+        ? card.unresolvedHostRouteLinks
+        : undefined;
       let instanceDiagnostics: Diagnostics | undefined =
-        (captureOutcome && captureOutcome.errors.length > 0) || captureTimingsMs
+        (captureOutcome && captureOutcome.errors.length > 0) ||
+        captureTimingsMs ||
+        unresolvedHostRouteLinks
           ? {
               ...(diagnostics ?? {}),
+              ...(unresolvedHostRouteLinks ? { unresolvedHostRouteLinks } : {}),
               ...(captureOutcome && captureOutcome.errors.length > 0
                 ? {
                     captureErrors: captureOutcome.errors,

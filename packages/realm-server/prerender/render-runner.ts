@@ -19,6 +19,9 @@ import {
   type PrerenderQueue,
   type RenderVisitResponse,
   type PrerenderVisitArgs,
+  type UnresolvedHostRouteLinkRecord,
+  MAX_UNRESOLVED_HOST_ROUTE_LINK_RECORDS,
+  UNRESOLVED_HOST_ROUTE_LINKS_GLOBAL,
   VISIT_PASS_ORDER,
   serializeRenderRouteOptions,
   logger,
@@ -2328,6 +2331,17 @@ export class RenderRunner {
           }
         }
 
+        // The `hrefTo` links that didn't resolve in the format renders
+        // above, which the prerender-html visit stores on the card's row.
+        // Read before the captures, whose renders store no HTML.
+        let unresolvedHostRouteLinks: UnresolvedHostRouteLinkRecord[] | null =
+          null;
+        if (!cardShortCircuit && visitType === 'prerender-html') {
+          unresolvedHostRouteLinks = await abortable(signal, () =>
+            this.#readUnresolvedHostRouteLinks(page),
+          );
+        }
+
         // Declared captures capture on the same warm tab, after the
         // format renders (the hydrated card and its images are already
         // settled and cached). Only the prerender-html half captures — the
@@ -2391,6 +2405,9 @@ export class RenderRunner {
           ...(capturedDeps ? { deps: capturedDeps } : {}),
           ...(cardError ? { error: cardError } : {}),
           ...(cardCaptures ? { captures: cardCaptures } : {}),
+          ...(unresolvedHostRouteLinks?.length
+            ? { unresolvedHostRouteLinks }
+            : {}),
           iconHTML,
           isolatedHTML,
           headHTML,
@@ -3056,6 +3073,38 @@ export class RenderRunner {
         return null;
       }
       return deps.filter((dep): dep is string => typeof dep === 'string');
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  // The links that didn't resolve, which the host's link service records on
+  // a page global while the card renders. Best-effort like
+  // #readCapturedDeps: a page that died mid-read, or a host build that
+  // predates the record, reports null. Only well-formed entries are kept,
+  // and no more than the host keeps.
+  async #readUnresolvedHostRouteLinks(
+    page: Page,
+  ): Promise<UnresolvedHostRouteLinkRecord[] | null> {
+    try {
+      let record = await page.evaluate(
+        (name: string) => (globalThis as Record<string, unknown>)[name] ?? null,
+        UNRESOLVED_HOST_ROUTE_LINKS_GLOBAL,
+      );
+      if (!Array.isArray(record)) {
+        return null;
+      }
+      return record
+        .filter(
+          (entry): entry is UnresolvedHostRouteLinkRecord =>
+            entry !== null &&
+            typeof entry === 'object' &&
+            typeof entry.form === 'string' &&
+            typeof entry.target === 'string' &&
+            typeof entry.reason === 'string' &&
+            typeof entry.realmURL === 'string',
+        )
+        .slice(0, MAX_UNRESOLVED_HOST_ROUTE_LINK_RECORDS);
     } catch (_e) {
       return null;
     }

@@ -83,6 +83,7 @@ import {
 } from '../utils/render-timer-stub';
 
 import type CardService from '../services/card-service';
+import type HostRouteLinksService from '../services/host-route-links';
 import type LoaderService from '../services/loader-service';
 import type NetworkService from '../services/network';
 import type RealmService from '../services/realm';
@@ -156,6 +157,7 @@ export default class RenderRoute extends Route<Model> {
   @service('store') declare private cardContextStore: StoreService;
   @service declare router: RouterService;
   @service declare private cardService: CardService;
+  @service declare private hostRouteLinks: HostRouteLinksService;
   @service declare loaderService: LoaderService;
   @service declare realm: RealmService;
   @service declare realmServer: RealmServerService;
@@ -504,6 +506,9 @@ export default class RenderRoute extends Route<Model> {
     // settle-time snapshot; #settleModelAfterRender repopulates it.
     (globalThis as any).__boxelRenderCapturedDeps = undefined;
     (globalThis as any).__boxelRenderRefreshCapturedDeps = undefined;
+    // Same reason for the links that don't resolve: the record the visit
+    // reads after the format renders holds this card's links alone.
+    this.hostRouteLinks.startUnresolvedLinkRecord();
     // Same reason: a stale bucket set from the previous card must not be
     // readable as this build's. The trivial file branches below return
     // before any stage runs, so they leave this empty.
