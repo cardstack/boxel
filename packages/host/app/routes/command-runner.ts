@@ -144,8 +144,31 @@ export default class CommandRunnerRoute extends Route<CommandRunnerModel> {
       return model;
     }
 
+    this.#startFromCurrentModules();
     void this.#runCommand(model, command, toolInput);
     return model;
+  }
+
+  // A pooled tab serves one command after another, and nothing tells it that
+  // a realm's modules changed in between: render visits reset on the realm's
+  // loader epoch, which commands don't carry, and no realm events reach a
+  // prerender tab. A loader kept from an earlier command answers with the
+  // modules it evaluated then — one whose evaluation threw stays `broken`, and
+  // an edited one keeps its old code — so every command gets a fresh loader,
+  // and a store emptied of instances built from the old loader's classes.
+  // Clearing the fetch cache is what makes the reset unconditional:
+  // `resetLoader` skips a reset that comes within 250 ms of the last one
+  // unless it is asked to clear it.
+  //
+  // This relies on the pool leasing a tab to one command at a time, until it
+  // answers. Running several commands in one tab at once would replace the
+  // loader under the ones already running.
+  #startFromCurrentModules() {
+    this.loaderService.resetLoader({
+      clearFetchCache: true,
+      reason: 'command-runner: each command loads current modules',
+    });
+    this.store.resetCache();
   }
 
   get toolContext(): ToolContext {
