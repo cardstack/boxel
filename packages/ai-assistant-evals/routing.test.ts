@@ -5,10 +5,12 @@ import type { MatrixEvent } from './matrix-api.ts';
 import { analyzeRoom } from './room-analysis.ts';
 import {
   readBeforeWriteLines,
+  readBeforeWriteVerdict,
   routingLines,
   scoreReadBeforeWrite,
   scoreRouting,
   skillsPath,
+  type ReadBeforeWriteResult,
 } from './routing.ts';
 
 const BOT = '@aibot:localhost';
@@ -452,9 +454,14 @@ test('a write script that throws after writing is still the first write', () => 
   ]);
 });
 
-test('switch-submode with createFile is the first write', () => {
-  let id = `switch-${++clock}`;
-  let switchTurn = [
+// One bot turn with a single tool call and its result.
+function toolTurn(
+  name: string,
+  attributes: Record<string, unknown>,
+  resultKey = 'applied',
+): MatrixEvent[] {
+  let id = `tool-${++clock}`;
+  return [
     {
       type: 'm.room.message',
       sender: BOT,
@@ -462,21 +469,9 @@ test('switch-submode with createFile is the first write', () => {
       content: {
         msgtype: 'app.boxel.message',
         isStreamingFinished: true,
-        body: 'opening code mode',
+        body: name,
         data: { usage: { promptTokens: 100, completionTokens: 10 } },
-        'app.boxel.toolRequests': [
-          {
-            id,
-            name: 'switch-submode_dd88',
-            arguments: {
-              attributes: {
-                submode: 'code',
-                codePath: 'card.gts',
-                createFile: true,
-              },
-            },
-          },
-        ],
+        'app.boxel.toolRequests': [{ id, name, arguments: { attributes } }],
       },
     },
     {
@@ -485,14 +480,19 @@ test('switch-submode with createFile is the first write', () => {
       origin_server_ts: ++clock,
       content: {
         commandRequestId: id,
-        'm.relates_to': { rel_type: 'app.boxel.toolResult', key: 'applied' },
+        'm.relates_to': { rel_type: 'app.boxel.toolResult', key: resultKey },
       },
     },
   ] as unknown as MatrixEvent[];
+}
+
+const CREATE_FILE = { submode: 'code', codePath: 'card.gts', createFile: true };
+
+test('switch-submode with createFile is the first write when applied', () => {
   let analysis = analyzeRoom(
     [
       userMessage('Make me a card'),
-      ...switchTurn,
+      ...toolTurn('switch-submode_dd88', CREATE_FILE),
       ...botTurn([`${SKILLS}boxel-design/SKILL.md`]),
       ...botWriteTurn(),
     ],
@@ -500,4 +500,102 @@ test('switch-submode with createFile is the first write', () => {
   );
   assert.equal(analysis.firstWriteRequestTurn, 1);
   assert.deepEqual(analysis.readsBeforeFirstWrite, []);
+});
+
+test('switch-submode with createFile that was not applied is not a write', () => {
+  let analysis = analyzeRoom(
+    [
+      userMessage('Make me a card'),
+      ...toolTurn('switch-submode_dd88', CREATE_FILE, 'failed'),
+      ...botTurn([`${SKILLS}boxel-design/SKILL.md`]),
+      ...botWriteTurn(),
+    ],
+    BOT,
+  );
+  assert.equal(analysis.firstWriteRequestTurn, 3);
+});
+
+test('a skill file read with realm.fs.readText in run-realm-code counts', () => {
+  let analysis = analyzeRoom(
+    [
+      userMessage('Make me a card'),
+      ...toolTurn('run-realm-code_abcd', {
+        code: "return await realm.fs.readText('@cardstack/skills/boxel/references/design-playbook.md');",
+      }),
+      ...botWriteTurn(),
+    ],
+    BOT,
+  );
+  assert.deepEqual(analysis.realmCodeReads, [
+    '@cardstack/skills/boxel/references/design-playbook.md',
+  ]);
+  let result = scoreReadBeforeWrite(
+    [DESIGN_GROUP],
+    analysis.readsBeforeFirstWrite,
+    [...analysis.filesRead, ...analysis.realmCodeReads],
+    analysis.firstWriteRequestTurn,
+    { skillsRealmURL: SKILLS },
+  );
+  assert.equal(result.groups[0]!.outcome, 'before');
+});
+
+test('a skill enabled on the room counts as read before any write', () => {
+  let analysis = analyzeRoom(
+    [userMessage('Make me a card'), ...botWriteTurn()],
+    BOT,
+  );
+  let result = scoreReadBeforeWrite(
+    [DESIGN_GROUP],
+    analysis.readsBeforeFirstWrite,
+    analysis.filesRead,
+    analysis.firstWriteRequestTurn,
+    {
+      skillsRealmURL: SKILLS,
+      enabledSkills: [`${SKILLS}boxel-design/SKILL.md`],
+    },
+  );
+  assert.equal(result.groups[0]!.outcome, 'before');
+});
+
+test('readBeforeWriteVerdict fails a pass only when it can judge the order', () => {
+  let unmet: ReadBeforeWriteResult = {
+    met: 0,
+    checked: 1,
+    firstWriteRequestTurn: 2,
+    groups: [{ expected: DESIGN_GROUP, outcome: 'after' }],
+  };
+  assert.equal(readBeforeWriteVerdict('pass', unmet, SKILLS), 'model-failure');
+  assert.equal(
+    readBeforeWriteVerdict(
+      'pass',
+      { ...unmet, firstWriteRequestTurn: undefined },
+      SKILLS,
+    ),
+    'pass',
+    'no write',
+  );
+  assert.equal(
+    readBeforeWriteVerdict(
+      'pass',
+      { ...unmet, checked: 0, groups: [] },
+      SKILLS,
+    ),
+    'pass',
+    'nothing checkable',
+  );
+  assert.equal(
+    readBeforeWriteVerdict('pass', unmet, undefined),
+    'pass',
+    'skills realm URL unknown',
+  );
+  assert.equal(
+    readBeforeWriteVerdict('host-failure', unmet, SKILLS),
+    'host-failure',
+    'another verdict stands',
+  );
+  assert.equal(
+    readBeforeWriteVerdict('pass', { ...unmet, met: 1 }, SKILLS),
+    'pass',
+    'met',
+  );
 });

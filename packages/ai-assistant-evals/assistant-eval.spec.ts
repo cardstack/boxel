@@ -20,6 +20,7 @@ import { analyzeRoom } from './room-analysis.ts';
 import { REALM_SERVER_URL } from './eval-config.ts';
 import {
   readBeforeWriteLines,
+  readBeforeWriteVerdict,
   routingLines,
   routingSummary,
   scoreReadBeforeWrite,
@@ -1630,21 +1631,23 @@ async function runModel(
       result.readBeforeWrite = scoreReadBeforeWrite(
         readBeforeFirstWrite,
         result.analysis.readsBeforeFirstWrite,
-        result.analysis.filesRead,
+        [...result.analysis.filesRead, ...result.analysis.realmCodeReads],
         result.analysis.firstWriteRequestTurn,
-        routingOptions,
+        { ...routingOptions, enabledSkills: result.skillsUsed },
       );
       result.reasons.push(...readBeforeWriteLines(result.readBeforeWrite));
-      // The evaluation exists to test this order, so a run that wrote before
-      // reading a group fails it. Any other failure keeps its own verdict.
-      let { met, checked, firstWriteTurn } = result.readBeforeWrite;
-      if (
-        result.verdict === 'pass' &&
-        firstWriteTurn !== undefined &&
-        met < checked
-      ) {
-        result.verdict = 'model-failure';
+      if (skillsRealmURL === undefined) {
+        result.reasons.push(
+          'read before first write left out of the verdict: the skills realm URL is unknown, so reads by URL cannot be matched',
+        );
       }
+      // The evaluation exists to test this order, so a run that wrote before
+      // reading a group fails it.
+      result.verdict = readBeforeWriteVerdict(
+        result.verdict,
+        result.readBeforeWrite,
+        skillsRealmURL,
+      );
     }
     for (let feature of featureSkills) {
       let read = result.analysis.filesRead.some(

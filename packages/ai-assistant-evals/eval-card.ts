@@ -212,7 +212,10 @@ export async function loadEvaluation(
     expectsNoWrites: attributes.expectsNoWrites === true,
     seedScript,
     expectedReads,
-    readBeforeFirstWrite: expectedReadsOf(attributes.readBeforeFirstWrite),
+    // An empty group can't be met or missed, so it is dropped.
+    readBeforeFirstWrite: expectedReadsOf(
+      attributes.readBeforeFirstWrite,
+    ).filter((group) => group.length > 0),
     adoptsFrom: doc.data.meta.adoptsFrom,
   };
 }

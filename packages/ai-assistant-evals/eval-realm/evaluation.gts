@@ -297,8 +297,14 @@ export class EvaluationCard extends CardDef {
             <p class='hint'>Each group must be read before the assistant writes
               anything.</p>
             <ul class='follow-ups'>
-              {{#each @fields.readBeforeFirstWrite as |Reads|}}
-                <li><Reads /></li>
+              {{#each @model.readBeforeFirstWrite as |group|}}
+                {{#if (gt group.files.length 0)}}
+                  <li>
+                    {{#each group.files as |file index|}}
+                      {{#if (gt index 0)}} or {{/if}}<code>{{file}}</code>
+                    {{/each}}
+                  </li>
+                {{/if}}
               {{/each}}
             </ul>
           </section>

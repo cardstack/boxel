@@ -225,7 +225,7 @@ export interface ReadBeforeWriteResult {
   met: number;
   checked: number;
   // The first turn that asked for a write, applied or not.
-  firstWriteTurn: number | undefined;
+  firstWriteRequestTurn: number | undefined;
   groups: ReadBeforeWriteGroup[];
 }
 
@@ -233,19 +233,25 @@ export function scoreReadBeforeWrite(
   groups: ExpectedReads[],
   readsBeforeFirstWrite: string[],
   filesRead: string[],
-  firstWriteTurn: number | undefined,
+  firstWriteRequestTurn: number | undefined,
   {
     skillsRealmURL,
     exists = () => true,
     featuresOff = [],
-  }: RoutingOptions = {},
+    enabledSkills = [],
+  }: RoutingOptions & {
+    // Skill files enabled on the room: in the model's context from its
+    // first turn, so they count as read before any write.
+    enabledSkills?: string[];
+  } = {},
 ): ReadBeforeWriteResult {
   let toPaths = (reads: string[]) =>
     reads
       .map((read) => skillsPath(read, skillsRealmURL))
       .filter((path): path is string => path !== undefined);
-  let before = toPaths(readsBeforeFirstWrite);
-  let all = toPaths(filesRead);
+  let enabled = toPaths(enabledSkills);
+  let before = [...enabled, ...toPaths(readsBeforeFirstWrite)];
+  let all = [...before, ...toPaths(filesRead)];
   let rows = groups.map((group): ReadBeforeWriteGroup => {
     let expected = group.map(normalizeExpected).filter(Boolean);
     let checkable = expected.filter(
@@ -269,9 +275,30 @@ export function scoreReadBeforeWrite(
   return {
     met: checked.filter((row) => row.outcome === 'before').length,
     checked: checked.length,
-    firstWriteTurn,
+    firstWriteRequestTurn,
     groups: rows,
   };
+}
+
+// The verdict once the read-before-write check is applied. A run that would
+// pass but wrote before a group was met fails. The check can't overturn a
+// pass when the skills realm's URL is unknown, since reads made by URL can't
+// be matched then, nor when the run wrote nothing or no group was checkable.
+// Any other verdict stands.
+export function readBeforeWriteVerdict<V extends string>(
+  verdict: V | 'pass',
+  result: ReadBeforeWriteResult,
+  skillsRealmURL: string | undefined,
+): V | 'pass' | 'model-failure' {
+  if (
+    verdict !== 'pass' ||
+    skillsRealmURL === undefined ||
+    result.firstWriteRequestTurn === undefined ||
+    result.met >= result.checked
+  ) {
+    return verdict;
+  }
+  return 'model-failure';
 }
 
 const READ_BEFORE_WRITE_TEXT: Record<ReadBeforeWriteOutcome, string> = {
@@ -283,9 +310,9 @@ const READ_BEFORE_WRITE_TEXT: Record<ReadBeforeWriteOutcome, string> = {
 
 export function readBeforeWriteLines(result: ReadBeforeWriteResult): string[] {
   let summary =
-    result.firstWriteTurn === undefined
+    result.firstWriteRequestTurn === undefined
       ? 'read before first write: n/a (no write)'
-      : `read before first write: ${result.met} of ${result.checked} groups (first write on turn ${result.firstWriteTurn})`;
+      : `read before first write: ${result.met} of ${result.checked} groups (first write on turn ${result.firstWriteRequestTurn})`;
   return [
     summary,
     ...result.groups.map(
