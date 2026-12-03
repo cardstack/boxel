@@ -22,6 +22,7 @@ import {
 import type { CallerLimit } from '../../lib/oauth-provider/caller-limit.ts';
 import type { OAuthProviderMode } from '../../lib/oauth-provider/config.ts';
 import type { DeviceCodeLimit } from '../../lib/oauth-provider/device.ts';
+import type { LoopbackNetworkCheck } from '../../lib/oauth-provider/network-binding.ts';
 import { CONFIRMATION_CODE_PARAM } from '@cardstack/secure-origin/security/confirmation-code.js';
 import type { OAuthResourceDefinition } from '../../lib/oauth-provider/registry.ts';
 import type { TokenLimit } from '../../lib/oauth-provider/token-limit.ts';
@@ -91,6 +92,7 @@ export async function startOAuthProviderServer(
     documentOrigins,
     trustedProxyHops = 0,
     mode,
+    loopbackNetworkCheck,
   }: {
     tokenLimit?: TokenLimit;
     authorizationLimit?: CallerLimit;
@@ -106,6 +108,9 @@ export async function startOAuthProviderServer(
     // What the provider serves: everything unless a test names
     // `pre-registered`.
     mode?: OAuthProviderMode;
+    // Whether a boxel-cli code exchange from another network is refused:
+    // `log`, the default, unless a test names `enforce`.
+    loopbackNetworkCheck?: LoopbackNetworkCheck;
   } = {},
 ): Promise<Server> {
   let realmsRootPath = join(dirSync().name, name);
@@ -128,6 +133,9 @@ export async function startOAuthProviderServer(
     oauthAuthorizationLimit: authorizationLimit ?? ROOMY_LIMIT,
     oauthTokenLimit: tokenLimit ?? ROOMY_TOKEN_LIMIT,
     oauthDeviceCodeLimit: deviceCodeLimit ?? ROOMY_DEVICE_CODE_LIMIT,
+    ...(loopbackNetworkCheck
+      ? { oauthLoopbackNetworkCheck: loopbackNetworkCheck }
+      : {}),
     ...(testResources ? { oauthTestResources: testResources } : {}),
     ...(documentOrigins ? { oauthTestDocumentOrigins: documentOrigins } : {}),
   });

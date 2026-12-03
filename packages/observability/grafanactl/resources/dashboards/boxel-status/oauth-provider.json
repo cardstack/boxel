@@ -232,7 +232,7 @@
           "type": "loki",
           "uid": "loki"
         },
-        "description": "Code exchanges by boxel-cli from another network than the browser that finished the flow (networkMatch other). Honest causes exist: the CLI in a dev container, cloud workspace or SSH session, or a VPN on the browser alone. Alert: 3 in 30 minutes.",
+        "description": "Code exchange attempts by boxel-cli from another network than the browser that finished the flow (networkMatch other), issued or, where BOXEL_OAUTH_LOOPBACK_NETWORK_CHECK is enforce, refused (each retry of a refused code counts again). Honest causes exist: the CLI in a dev container, cloud workspace or SSH session, or a VPN on the browser alone. Alert: 3 in 30 minutes.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -285,7 +285,7 @@
               "uid": "loki"
             },
             "editorMode": "code",
-            "expr": "sum (count_over_time({service=\"realm-server\", env=\"$env\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"token-issued\" | networkMatch=\"other\" [$__range])) or vector(0)",
+            "expr": "sum (count_over_time({service=\"realm-server\", env=\"$env\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=~\"token-issued|token-refused\" | networkMatch=\"other\" [$__range])) or vector(0)",
             "legendFormat": "",
             "refId": "A",
             "queryType": "instant"
@@ -446,7 +446,7 @@
           "type": "loki",
           "uid": "loki"
         },
-        "description": "Made: code and device-code exchanges (token-issued). Ended: grants ended, by reason (user disconnected it, client revoked a token, reuse, sessions-revoked). A session revocation that ends several of a user's grants counts each.",
+        "description": "Made: code and device-code exchanges (token-issued). Ended: grants ended, by reason (user disconnected it, client revoked a token, reuse, sessions-revoked, network: a boxel-cli code exchanged from another network under enforce). A session revocation that ends several of a user's grants counts each.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -716,12 +716,78 @@
         "type": "timeseries"
       },
       {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "description": "Code exchange attempts by boxel-cli over the time range, by how the exchange's network compared with the browser's that finished the flow: same, other (another network of the same address family), other-family (IPv4 against IPv6) or unknown (nothing recorded). Issued and, where BOXEL_OAUTH_LOOPBACK_NETWORK_CHECK is enforce, refused. Read other's share before enforcing: about 1% or less. Over hours only: for two weeks, count with Logs Insights (the oauth-provider skill).",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "unit": "short"
+          },
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 22
+        },
+        "id": 22,
+        "options": {
+          "displayLabels": [
+            "name",
+            "percent"
+          ],
+          "legend": {
+            "displayMode": "table",
+            "placement": "right",
+            "showLegend": true,
+            "values": [
+              "value",
+              "percent"
+            ]
+          },
+          "pieType": "pie",
+          "reduceOptions": {
+            "calcs": [
+              "lastNotNull"
+            ],
+            "fields": "",
+            "values": false
+          },
+          "tooltip": {
+            "mode": "single",
+            "sort": "none"
+          }
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "editorMode": "code",
+            "expr": "sum by (networkMatch) (count_over_time({service=\"realm-server\", env=\"$env\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=~\"token-issued|token-refused\" | networkMatch!=\"\" [$__range]))",
+            "legendFormat": "{{networkMatch}}",
+            "refId": "A",
+            "queryType": "instant"
+          }
+        ],
+        "title": "boxel-cli code exchanges, by network",
+        "type": "piechart"
+      },
+      {
         "collapsed": false,
         "gridPos": {
           "h": 1,
           "w": 24,
           "x": 0,
-          "y": 22
+          "y": 30
         },
         "id": 13,
         "panels": [],
@@ -757,7 +823,7 @@
           "h": 8,
           "w": 8,
           "x": 0,
-          "y": 23
+          "y": 31
         },
         "id": 14,
         "options": {
@@ -831,7 +897,7 @@
           "h": 8,
           "w": 8,
           "x": 8,
-          "y": 23
+          "y": 31
         },
         "id": 15,
         "options": {
@@ -894,7 +960,7 @@
           "h": 8,
           "w": 8,
           "x": 16,
-          "y": 23
+          "y": 31
         },
         "id": 16,
         "options": {
@@ -942,7 +1008,7 @@
           "h": 8,
           "w": 12,
           "x": 0,
-          "y": 31
+          "y": 39
         },
         "id": 17,
         "options": {
@@ -1006,7 +1072,7 @@
           "h": 8,
           "w": 12,
           "x": 12,
-          "y": 31
+          "y": 39
         },
         "id": 18,
         "options": {
@@ -1062,7 +1128,7 @@
           "h": 1,
           "w": 24,
           "x": 0,
-          "y": 39
+          "y": 47
         },
         "id": 19,
         "panels": [],
@@ -1083,7 +1149,7 @@
           "h": 8,
           "w": 12,
           "x": 0,
-          "y": 40
+          "y": 48
         },
         "id": 20,
         "options": {
@@ -1138,7 +1204,7 @@
           "h": 8,
           "w": 12,
           "x": 12,
-          "y": 40
+          "y": 48
         },
         "id": 21,
         "options": {

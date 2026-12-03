@@ -17,7 +17,9 @@
 // either way.
 //
 // The outcome is logged with the exchange (`token issued`), never the
-// address or network themselves; nothing is refused by it.
+// address or network themselves (ADR 021 §1.7). Under `enforce` (`LoopbackNetworkCheck`),
+// an exchange from another network of the same family is refused and its
+// grant ended (`token-limit.ts`); under `log`, the default, nothing is.
 
 import type { IncomingMessage } from 'http';
 import { networkRateLimitKey, parseIP } from '@cardstack/runtime-common';
@@ -27,6 +29,25 @@ import { networkRateLimitKey, parseIP } from '@cardstack/runtime-common';
 // one is IPv4 and the other IPv6. `unknown`: the finish recorded no network,
 // or either address couldn't be read.
 export type NetworkMatch = 'same' | 'other' | 'other-family' | 'unknown';
+
+export const OAUTH_LOOPBACK_NETWORK_CHECK_VAR =
+  'BOXEL_OAUTH_LOOPBACK_NETWORK_CHECK';
+
+// What the comparison does with `other`: `log` only logs it, `enforce` also
+// refuses the exchange. `other-family` and `unknown` are never refused: the
+// first says nothing either way, and the second comes from a record the
+// finish couldn't write or an address that couldn't be read.
+export type LoopbackNetworkCheck = 'log' | 'enforce';
+
+export const DEFAULT_LOOPBACK_NETWORK_CHECK: LoopbackNetworkCheck = 'log';
+
+// Whether an exchange with this outcome is refused under this check.
+export function refusesNetworkMatch(
+  check: LoopbackNetworkCheck,
+  match: NetworkMatch,
+): boolean {
+  return check === 'enforce' && match === 'other';
+}
 
 export interface CallerNetwork {
   family: 4 | 6;
