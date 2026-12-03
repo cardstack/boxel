@@ -214,7 +214,7 @@ function unknownRealm(index: number, realm: string): AutomationProblem {
     code: 'unknown-realm',
     path: `realms.${index}.realm`,
     realm,
-    message: `Boxel serves no workspace at ${realm} here, so the runs can’t read ${realm}`,
+    message: `Boxel serves no workspace at ${realm} here, so the runs can’t read or write ${realm}`,
   };
 }
 
@@ -223,7 +223,7 @@ function deletedRealm(index: number, realm: string): AutomationProblem {
     code: 'unknown-realm',
     path: `realms.${index}.realm`,
     realm,
-    message: `Someone deleted the workspace ${realm}, so the runs can’t read ${realm}`,
+    message: `Someone deleted the workspace ${realm}, so the runs can’t read or write ${realm}`,
   };
 }
 
@@ -232,7 +232,7 @@ function archivedRealm(index: number, realm: string): AutomationProblem {
     code: 'archived-realm',
     path: `realms.${index}.realm`,
     realm,
-    message: `Someone archived the workspace ${realm}, so the runs can’t read ${realm}`,
+    message: `Someone archived the workspace ${realm}, so the runs can’t read or write ${realm}`,
   };
 }
 

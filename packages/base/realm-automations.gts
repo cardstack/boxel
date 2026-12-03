@@ -217,7 +217,7 @@ const PAUSED_SHORT: Record<string, string> = {
     'Paused: the maker of a trigger’s webhook is no longer a realm administrator',
   'payer-lost-access': 'Paused: the payer’s account can no longer pay for runs',
   'realms-changed':
-    'Paused: the automation reads or writes a workspace the payer didn’t agree to',
+    'Paused: the payer didn’t agree to the workspaces the automation reads and writes',
   'realm-access-lost':
     'Paused: the payer no longer administers a workspace the automation reads or writes',
   'read-realm-archived':

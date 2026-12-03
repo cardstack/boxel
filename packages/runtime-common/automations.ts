@@ -1120,13 +1120,13 @@ export async function pauseReadersOfRealm(
             code: 'archived-realm',
             path: 'realms',
             realm,
-            message: `Someone archived the workspace ${realm}, so the runs can’t read ${realm}`,
+            message: `Someone archived the workspace ${realm}, so the runs can’t read or write ${realm}`,
           }
         : {
             code: 'unknown-realm',
             path: 'realms',
             realm,
-            message: `Someone deleted the workspace ${realm}, so the runs can’t read ${realm}`,
+            message: `Someone deleted the workspace ${realm}, so the runs can’t read or write ${realm}`,
           };
     let paused: AutomationRow[] = [];
     for (let row of rows) {
