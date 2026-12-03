@@ -160,9 +160,12 @@ export default class CommandRunnerRoute extends Route<CommandRunnerModel> {
   // `resetLoader` skips a reset that comes within 250 ms of the last one
   // unless it is asked to clear it.
   //
-  // This relies on the pool leasing a tab to one command at a time, until it
-  // answers. Running several commands in one tab at once would replace the
-  // loader under the ones already running.
+  // This relies on the pool leasing a tab to one command at a time. Running
+  // several commands in one tab at once would replace the loader under the
+  // ones already running. A command that times out is the exception: the pool
+  // takes its tab back without waiting for it, and only a command whose
+  // sessions are held in memory loses the tab. Any other keeps running into
+  // the next command on that tab, which resets the loader and store under it.
   #startFromCurrentModules() {
     this.loaderService.resetLoader({
       clearFetchCache: true,
