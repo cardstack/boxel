@@ -331,6 +331,40 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('an ordinary session carrying realm authority is refused everywhere', async function (assert) {
+      // Only a render session or a diagnostic session may carry the claim, so
+      // an ordinary session signed under the bare seed never acts as the realm.
+      let ordinary = jsonwebtoken.sign(
+        {
+          user: OWNER,
+          realm: REALM_URL,
+          permissions: ['read', 'write', 'realm-owner'],
+          sessionRoom: '',
+          realmServerURL: `${SERVER_ORIGIN}/`,
+          realmAuthority: true,
+        },
+        realmSecretSeed,
+        { expiresIn: '1h' },
+      );
+      assert.strictEqual((await readCard(ordinary)).status, 401, 'a read');
+      assert.strictEqual((await writeSource(ordinary)).status, 401, 'a write');
+      assert.strictEqual(
+        (await federatedInfo(ordinary)).status,
+        401,
+        'the federated endpoints',
+      );
+      let user = await request
+        .get('/_user')
+        .set('Accept', SupportedMimeType.JSON)
+        .set('Authorization', `Bearer ${ordinary}`);
+      assert.strictEqual(user.status, 401, 'a realm-server route');
+      assert.strictEqual(
+        (await readCard(renderSession())).status,
+        200,
+        'while a render session for the same user reads',
+      );
+    });
+
     test('an expired render session is refused', async function (assert) {
       let now = Math.floor(Date.now() / 1000);
       let expired = jsonwebtoken.sign(

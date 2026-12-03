@@ -3,6 +3,7 @@ import {
   AuthenticationErrorMessages,
 } from '@cardstack/runtime-common/router';
 import {
+  carriesRealmAuthorityOutOfPlace,
   diagnosticSessionSecret,
   isSessionRevoked,
   renderSessionSecret,
@@ -97,6 +98,10 @@ export function retrieveTokenClaim(
     };
     // An operator token authorizes its operator endpoints and nothing else.
     if (isOperatorToken(claims)) {
+      throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
+    }
+    // Only a render session and a diagnostic session carry realm authority.
+    if (carriesRealmAuthorityOutOfPlace(claims)) {
       throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
     }
     return claims;

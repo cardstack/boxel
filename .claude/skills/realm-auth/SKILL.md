@@ -72,7 +72,10 @@ it can't be exchanged at `/_realm-auth`. `renderSession.scope` is
 `owner-read-set` (any realm the user may read when it is used). It lasts as
 long as the longest index job (`renderSessionLifetimeSeconds` in
 `prerender/auth.ts`). The tab that holds it never moves to another affinity
-(ADR 051 §1.2). The
+(ADR 051 §1.2). Only a render session and a diagnostic session carry
+`realmAuthority`: any other session carrying it is refused as an invalid token
+(401), by a realm (`#verifySession`) and by every realm-server route
+(`retrieveTokenClaim`), through `carriesRealmAuthorityOutOfPlace`. The
 search routes read a request as a realm-authority principal only when its
 session carries that claim. `x-boxel-during-prerender`, which a render tab
 marks every request with whatever session it holds, never makes one: it changes

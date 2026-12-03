@@ -213,6 +213,7 @@ import {
 } from './diagnostic-session.ts';
 import {
   acceptedRenderSessionClaim,
+  carriesRealmAuthorityOutOfPlace,
   presentsAsRenderSession,
   renderSessionSecret,
   type RenderSessionClaim,
@@ -9025,9 +9026,10 @@ export class Realm {
   }
 
   // Whether a request is part of a render: one marked as a prerender's own
-  // fetch, or one made on a realm-authority session, which only a realm
-  // rendering its own cards holds. A render's operations batches carry the
-  // session and not always the mark.
+  // fetch, or one made on a realm-authority session, which only a render
+  // session or a diagnostic session carries (`carriesRealmAuthorityOutOfPlace`).
+  // A render's `QUERY _operations` batches carry the session and not always
+  // the mark, and a `callApi` among them is refused for it.
   #duringRender(request: Request, requestContext: RequestContext): boolean {
     return (
       isDuringPrerenderRequest(request) ||
@@ -15013,11 +15015,13 @@ export class Realm {
   // Verifies a session presented to this realm: a diagnostic session or a
   // render session under its family's own key, any other under the realm
   // secret seed. The token's own claim picks the key, so one that claims to be
-  // of a family and is not fails verification.
+  // of a family and is not fails verification. A session of neither family
+  // that carries `realmAuthority` is refused as an invalid token
+  // (`carriesRealmAuthorityOutOfPlace`).
   #verifySession(
     tokenString: string,
   ): TokenClaims & { iat: number; exp: number } {
-    return this.#adapter.verifyJWT(
+    let claims = this.#adapter.verifyJWT(
       tokenString,
       presentsAsDiagnosticSession(tokenString)
         ? diagnosticSessionSecret(this.#realmSecretSeed)
@@ -15025,6 +15029,13 @@ export class Realm {
           ? renderSessionSecret(this.#realmSecretSeed)
           : this.#realmSecretSeed,
     );
+    if (carriesRealmAuthorityOutOfPlace(claims)) {
+      this.#log.warn(
+        `refused a session for user ${claims.user} that carries realmAuthority but is neither a render session nor a diagnostic session`,
+      );
+      throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
+    }
+    return claims;
   }
 
   // Admits a verified diagnostic session to a read: the caller is the realm
