@@ -74,14 +74,19 @@ const MCP: OAuthResourceDefinition = {
       label: 'Read',
       caution: false,
       routes: MCP_ROUTES,
+      realmPermission: 'read',
     },
     {
       name: 'boxel:write',
+      // A tool that names this scope may do only what this sentence tells
+      // the user, which leaves out archiving, publishing and deleting a
+      // workspace.
       description:
-        'Create and change cards and files, create workspaces, and archive the ones you own.',
+        'Create, change and delete cards and files, upload files, and create workspaces.',
       label: 'Change',
       caution: true,
       routes: MCP_ROUTES,
+      realmPermission: 'write',
     },
   ],
   clients: 'open',

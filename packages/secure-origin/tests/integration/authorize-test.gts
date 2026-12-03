@@ -61,7 +61,7 @@ const READ = {
 const WRITE = {
   name: 'boxel:write',
   description:
-    'Create and change cards and files, create workspaces, and archive the ones you own.',
+    'Create, change and delete cards and files, upload files, and create workspaces.',
   label: 'Change',
   caution: true,
 };
