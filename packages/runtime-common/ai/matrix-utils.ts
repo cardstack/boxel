@@ -275,12 +275,13 @@ function notMatrixMediaError(url: string) {
 }
 
 // Fetches a Matrix media item from the homeserver's authenticated media
-// endpoint. The request carries the bot's Matrix access token, so the URL is
-// never fetched as given: it must name a Matrix media item, and only the
+// endpoint. The request carries the client's Matrix access token, so the URL
+// is never fetched as given: it must name a Matrix media item, and only the
 // homeserver URL that `mxcUrlToHttp` builds for that item is requested. A URL
-// that names no media item is refused without any request.
-async function fetchMatrixMedia(
-  client: MatrixClient,
+// that names no media item is refused without any request. Every download of
+// a file that room content names goes through here, in ai-bot and the host.
+export async function fetchMatrixMedia(
+  client: Pick<MatrixClient, 'mxcUrlToHttp' | 'getAccessToken'>,
   url: string,
 ): Promise<Response> {
   let key = matrixMediaKey(url);
