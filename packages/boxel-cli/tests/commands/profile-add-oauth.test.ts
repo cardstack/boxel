@@ -133,6 +133,16 @@ describe('boxel profile add --oauth, signing in with a code', () => {
     );
   });
 
+  it('asks nothing in a terminal either', async () => {
+    let { prompt, deps: d } = deps({ tty: true });
+    await addOAuthProfile(manager, environment, d, { browser: false });
+
+    expect(prompt).not.toHaveBeenCalled();
+    expect(manager.getProfile(matrixId)?.oauth?.accessToken).toBe(
+      'access-token-placeholder',
+    );
+  });
+
   it('finds no browser over SSH, or on Linux with no display', () => {
     expect(noBrowserHere({ SSH_CONNECTION: '1 2 3 4' }, 'darwin')).toBe(true);
     expect(noBrowserHere({ SSH_TTY: '/dev/pts/0' }, 'linux')).toBe(true);
@@ -300,6 +310,18 @@ describe('boxel profile add --oauth', () => {
     expect(log.mock.calls.flat().join('\n')).toContain('Profile updated:');
   });
 
+  it('renames a profile signed in again in a terminal with --name', async () => {
+    await addOAuthProfile(manager, environment, deps({ tty: false }).deps, {
+      name: 'Example Name',
+    });
+    let { prompt, deps: d } = deps({ tty: true });
+
+    await addOAuthProfile(manager, environment, d, { name: 'New Name' });
+
+    expect(prompt).not.toHaveBeenCalled();
+    expect(manager.getProfile(matrixId)!.displayName).toBe('New Name');
+  });
+
   it('makes the new profile active in a terminal without asking, and names the one that was active', async () => {
     let otherId = '@other-example-user:stack.cards';
     await manager.addProfileWithAuth(
@@ -309,13 +331,13 @@ describe('boxel profile add --oauth', () => {
       environment.realmServerUrl,
     );
     let { prompt, deps: d } = deps({ tty: true });
-    let log = vi.spyOn(console, 'log');
+    let warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     await addOAuthProfile(manager, environment, d);
 
     expect(prompt).not.toHaveBeenCalled();
     expect(manager.getActiveProfileId()).toBe(matrixId);
-    expect(log.mock.calls.flat().join('\n')).toContain(
+    expect(warn.mock.calls.flat().join('\n')).toContain(
       `${otherId} was active before. To go back: boxel profile switch ${otherId}`,
     );
   });

@@ -76,7 +76,7 @@ What a profile signed in with OAuth can't do, and what to tell the user instead:
 - Run it once, in the background or with the longest timeout your shell tool allows, so the tool doesn't kill it while the user is signing in. Read its output when it exits.
 - Don't re-run it while it's waiting, and don't re-run it after the user reports "You're signed in" in the browser. Each run opens another sign-in. `Profile created` (or `Profile updated`) in its output means it is done. If it was killed before printing that, the sign-in did not complete.
 - It asks nothing after the sign-in, with a terminal or without one. It saves the account the user signed in as, replaces a profile already stored for that account (keeping its display name unless `-n` gives one), and makes it the active profile. The active profile is shared by every terminal and session on the computer, so the output names the profile that was active before and the `boxel profile switch` command that goes back to it. To act as one profile without changing the active one, pass `--profile <id>` to each command instead.
-- Check the `Signed in as` line against the account the user meant. A Google sign-in whose email matches no account creates a new one. If it isn't the account they meant, tell the user, and give them the `boxel profile switch` command the output printed to go back.
+- Check the `Signed in as` line against the account the user meant. A Google sign-in whose email matches no account creates a new one. If it isn't the account they meant, tell the user, and give them the `boxel profile switch` command the output printed to go back, and `boxel profile remove <id>` to delete the unwanted profile and end its sign-in.
 - If the browser wait runs out with no terminal attached, it exits with an error rather than falling back to asking for a username and password. A Matrix `--no-browser` sign-in does the same. Those sign-ins need `BOXEL_PASSWORD` and `-u`, below.
 
 ## Adding profiles non-interactively
@@ -120,7 +120,7 @@ Manage saved profiles for different users/environments
 
 - `-u, --user <matrixId>` — Matrix user ID (e.g., @user:boxel.ai)
 - `-p, --password <password>` — Password (for add command)
-- `-n, --name <displayName>` — Display name for the profile; defaults to "<username> · <domain>", or the name the profile already has (for add command)
+- `-n, --name <displayName>` — Display name for the profile; defaults to "<username> · <domain>", or the name the profile already has (for add command, except the terminal password sign-in, which asks for it)
 - `-m, --matrix-url <url>` — Matrix server URL (for add command with non-standard domains)
 - `-r, --realm-server-url <url>` — Realm server URL (for add command with non-standard domains)
 - `--no-browser` — Sign in without opening a browser here: with OAuth, with a code on any device; with Matrix, with a username and password in the terminal (for add command)

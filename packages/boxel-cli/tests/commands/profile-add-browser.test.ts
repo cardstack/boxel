@@ -71,6 +71,7 @@ describe('boxel profile add through the browser', () => {
     manager = new ProfileManager(tmpDir);
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
   });
 
   afterEach(() => {
@@ -123,13 +124,38 @@ describe('boxel profile add through the browser', () => {
 
       expect(prompt).not.toHaveBeenCalled();
       expect(manager.getActiveProfileId()).toBe(matrixId);
-      expect(console.log).toHaveBeenCalledWith(
+      // On stderr, so `--quiet` can't hide that the active profile moved.
+      expect(console.warn).toHaveBeenCalledWith(
         expect.stringContaining('is now the active profile'),
       );
-      expect(console.log).toHaveBeenCalledWith(
+      expect(console.warn).toHaveBeenCalledWith(
         expect.stringContaining(
           `${otherId} was active before. To go back: boxel profile switch ${otherId}`,
         ),
+      );
+    });
+
+    it("doesn't name a way back to an active profile the profiles file doesn't hold", async () => {
+      let goneId = '@gone-example-user:stack.cards';
+      await manager.addProfileWithAuth(
+        goneId,
+        authFor(goneId),
+        undefined,
+        environment.realmServerUrl,
+      );
+      // Another process removes the profile but leaves it named active.
+      let profilesFile = path.join(tmpDir, 'profiles.json');
+      let onDisk = JSON.parse(fs.readFileSync(profilesFile, 'utf8'));
+      delete onDisk.profiles[goneId];
+      fs.writeFileSync(profilesFile, JSON.stringify(onDisk));
+      let stale = new ProfileManager(tmpDir);
+
+      let { deps: d } = deps({ tty: false });
+      await addProfile(stale, environment, true, d);
+
+      expect(stale.getActiveProfileId()).toBe(matrixId);
+      expect(console.warn).not.toHaveBeenCalledWith(
+        expect.stringContaining('was active before'),
       );
     });
 

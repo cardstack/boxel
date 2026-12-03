@@ -636,7 +636,8 @@ async function promptDisplayName(
 
 // `usePassword` is distinct from `cancelled`: the first means the browser path
 // couldn't finish and the caller should ask for a password instead, the second
-// means the user chose to stop and nothing more should be asked.
+// means nothing more should be asked, because the user chose to stop or the
+// sign-in or save failed and said so.
 // `replaced` is whether a profile was already saved for the account.
 type AddProfileOutcome =
   | { status: 'added'; matrixId: string; replaced: boolean }
@@ -1214,8 +1215,8 @@ export async function suggestOAuthSignIn(
 // `switchTo: 'always'` makes the new profile the active one, as a browser
 // sign-in does, and says which profile was active before and how to go back to
 // it: the active profile is what every boxel command in every terminal acts
-// as, so changing it is never silent. `'ask'` asks first, as the terminal
-// password sign-in does.
+// as, so changing it is never silent, and is said on stderr, which `--quiet`
+// leaves alone. `'ask'` asks first, as the terminal password sign-in does.
 async function announceAdded(
   manager: ProfileManager,
   { matrixId, replaced }: { matrixId: string; replaced: boolean },
@@ -1237,11 +1238,13 @@ async function announceAdded(
   }
   if (switchTo === 'always') {
     manager.switchProfile(matrixId);
-    console.log(
+    console.warn(
       `${FG_GREEN}\u2713${RESET} ${formatProfileBadge(matrixId)} is now the active profile: boxel commands act as it from now on.`,
     );
-    if (wasActive) {
-      console.log(
+    // The profiles file can name an active profile it doesn't hold (edited by
+    // hand, or by another version), and switching back to it would fail.
+    if (wasActive && manager.getProfile(wasActive)) {
+      console.warn(
         `${DIM}  ${wasActive} was active before. To go back: boxel profile switch ${wasActive}${RESET}`,
       );
     }
