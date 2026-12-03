@@ -507,7 +507,8 @@ export default class RenderRoute extends Route<Model> {
     (globalThis as any).__boxelRenderCapturedDeps = undefined;
     (globalThis as any).__boxelRenderRefreshCapturedDeps = undefined;
     // Same reason for the links that don't resolve: the record the visit
-    // reads after the format renders holds this card's links alone.
+    // reads after the format renders holds this card's or file's links
+    // alone.
     this.hostRouteLinks.startUnresolvedLinkRecord();
     // Same reason: a stale bucket set from the previous card must not be
     // readable as this build's. The trivial file branches below return

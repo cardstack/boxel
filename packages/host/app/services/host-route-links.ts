@@ -106,9 +106,9 @@ type RenderGlobals = {
 //
 // An HTML visit records each link that doesn't resolve, with the format
 // whose render had it, on a page global the prerender server reads after
-// the card's format renders (`startUnresolvedLinkRecord`). The visit stores
-// them in the `diagnostics` of the card's `prerendered_html` row (ADR 036
-// §1.8).
+// the format renders of a card or a file (`startUnresolvedLinkRecord`). The
+// visit stores them in the `diagnostics` of that `prerendered_html` row (ADR
+// 036 §1.8).
 //
 // The endpoint serves the routes the realm's last index validated and
 // stored, so nothing here validates them again. That tree can lack routes
@@ -815,9 +815,9 @@ export default class HostRouteLinksService
     asked.cards.set(id, card);
   }
 
-  // Starts an empty record of the links that don't resolve, for the card an
-  // HTML visit is about to render. Called once for each card the visit
-  // renders, before anything of it renders.
+  // Starts an empty record of the links that don't resolve, for the card or
+  // file an HTML visit is about to render. Called once for each card or file
+  // the visit renders, before anything of it renders.
   startUnresolvedLinkRecord(): void {
     this.renderFormat = undefined;
     (globalThis as Record<string, unknown>)[
