@@ -1,6 +1,7 @@
 import type { Command } from 'commander';
 import {
   RealmSyncBase,
+  SupportedMimeType,
   isProtectedFile,
   type SyncOptions,
 } from '../../lib/realm-sync-base.ts';
@@ -15,6 +16,7 @@ import { resolveRealmIdentifier } from '../../lib/resolve-realm-identifier.ts';
 import { resolveRealmSecretSeed } from '../../lib/prompt.ts';
 import {
   type SyncManifest,
+  computeContentHash,
   computeFileHash,
   loadManifest,
   saveManifest,
@@ -84,6 +86,25 @@ class RealmPusher extends RealmSyncBase {
   constructor(pushOptions: PushOptions, authenticator: RealmAuthenticator) {
     super(pushOptions, authenticator);
     this.pushOptions = pushOptions;
+  }
+
+  // The md5 of the realm's copy of a file, comparable with `computeFileHash`
+  // of a local copy, or undefined when the realm doesn't serve it.
+  private async realmFileHash(
+    relativePath: string,
+  ): Promise<string | undefined> {
+    try {
+      const response = await this.authenticator.authedRealmFetch(
+        this.buildFileUrl(relativePath),
+        { headers: { Accept: SupportedMimeType.CardSource } },
+      );
+      if (!response.ok) {
+        return undefined;
+      }
+      return computeContentHash(Buffer.from(await response.arrayBuffer()));
+    } catch {
+      return undefined;
+    }
   }
 
   async sync(): Promise<void> {
@@ -260,6 +281,36 @@ class RealmPusher extends RealmSyncBase {
           }
         }
       }
+
+      // A file can read as changed on both sides while holding the same bytes
+      // on each: a push that wrote it but never heard back, or the same edit
+      // made in both places. Such a file is in sync rather than a conflict,
+      // and its record takes the realm's current mtime.
+      const localHashes = new Map(
+        hashResults.map((entry) => [entry.relativePath, entry.currentHash]),
+      );
+      await Promise.all(
+        Array.from(conflicts)
+          .filter(([, change]) => change !== 'deleted')
+          .map(([relativePath]) =>
+            this.remoteLimit(async () => {
+              const realmHash = await this.realmFileHash(relativePath);
+              if (
+                realmHash === undefined ||
+                realmHash !== localHashes.get(relativePath)
+              ) {
+                return;
+              }
+              conflicts.delete(relativePath);
+              skipped++;
+              newManifest.files[relativePath] = realmHash;
+              const mtime = remoteMtimes.get(relativePath);
+              if (mtime !== undefined) {
+                newManifest.remoteMtimes![relativePath] = mtime;
+              }
+            }),
+          ),
+      );
 
       if (conflicts.size > 0) {
         this.refused = true;
