@@ -1,6 +1,15 @@
-import { click, findAll, waitFor } from '@ember/test-helpers';
+import {
+  click,
+  findAll,
+  settled,
+  waitFor,
+  waitUntil,
+} from '@ember/test-helpers';
 
+import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
+
+import { getMenuItems, type Realm } from '@cardstack/runtime-common';
 
 import {
   realmConfigCardJSON,
@@ -18,6 +27,8 @@ import { setupMockMatrix } from '../helpers/mock-matrix';
 import { setupApplicationTest } from '../helpers/setup';
 
 module('Acceptance | realm extensions', function (hooks) {
+  let realm: Realm;
+
   setupApplicationTest(hooks);
   setupLocalIndexing(hooks);
   setupRealmCacheTeardown(hooks);
@@ -28,6 +39,7 @@ module('Acceptance | realm extensions', function (hooks) {
   });
 
   const roadmapId = `${testRealmURL}roadmap`;
+  const notesId = `${testRealmURL}notes.txt`;
 
   hooks.beforeEach(async function () {
     mockMatrixUtils.createAndJoinRoom({
@@ -37,7 +49,7 @@ module('Acceptance | realm extensions', function (hooks) {
     setupUserSubscription();
     setupAuthEndpoints();
 
-    await withCachedRealmSetup(async () =>
+    ({ realm } = await withCachedRealmSetup(async () =>
       setupAcceptanceTestRealm({
         mockMatrixUtils,
         contents: {
@@ -47,6 +59,8 @@ module('Acceptance | realm extensions', function (hooks) {
             realmExtensionModules: [
               // Relative to realm.json, and not a card.
               { module: './menu-extension', name: 'MenuExtension' },
+              { module: './throwing-extension', name: 'ThrowingExtension' },
+              { module: './malformed-extension', name: 'MalformedExtension' },
             ],
           }),
           'menu-extension.gts': `
@@ -57,8 +71,35 @@ module('Acceptance | realm extensions', function (hooks) {
                 }
                 return [{ label: 'Realm Extension Item', action: () => {} }];
               }
+              static provideFileMenuItems(file, params) {
+                return [{ label: 'Realm File Item', action: () => {} }];
+              }
             }
           `,
+          'throwing-extension.gts': `
+            export class ThrowingExtension {
+              static provideMenuItems() {
+                throw new Error('this extension is broken');
+              }
+              static provideFileMenuItems() {
+                throw new Error('this extension is broken');
+              }
+            }
+          `,
+          'malformed-extension.gts': `
+            export class MalformedExtension {
+              static provideMenuItems() {
+                return [
+                  { label: 'Well-formed Item', action: () => {} },
+                  { label: 7, action: () => {} },
+                  { label: 'Item Without An Action' },
+                  null,
+                  'Not An Item',
+                ];
+              }
+            }
+          `,
+          'notes.txt': 'Some notes.',
           'roadmap.json': {
             data: {
               attributes: { cardInfo: { name: 'Roadmap' } },
@@ -72,25 +113,119 @@ module('Acceptance | realm extensions', function (hooks) {
           },
         },
       }),
-    );
+    ));
   });
+
+  function menuLabels() {
+    return findAll('[data-test-boxel-menu-item-text]').map((el) =>
+      el.getAttribute('data-test-boxel-menu-item-text'),
+    );
+  }
+
+  async function openRoadmapMenu() {
+    await click(
+      `[data-test-stack-card="${roadmapId}"] [data-test-more-options-button]`,
+    );
+  }
 
   test("a card's menu has its realm's extension items, after the card's own items and before Delete", async function (assert) {
     await visitOperatorMode({
       stacks: [[{ id: roadmapId, format: 'isolated' }]],
     });
-    await click(
-      `[data-test-stack-card="${roadmapId}"] [data-test-more-options-button]`,
-    );
-    await waitFor('[data-test-boxel-menu-item-text="Realm Extension Item"]');
+    await openRoadmapMenu();
+    await waitFor('[data-test-boxel-menu-item-text="Well-formed Item"]');
 
-    let labels = findAll('[data-test-boxel-menu-item-text]').map((el) =>
-      el.getAttribute('data-test-boxel-menu-item-text'),
-    );
-    assert.strictEqual(
-      labels[labels.indexOf('Delete') - 1],
-      'Realm Extension Item',
+    let labels = menuLabels();
+    let deleteIndex = labels.indexOf('Delete');
+    assert.deepEqual(
+      labels.slice(deleteIndex - 2, deleteIndex + 1),
+      ['Realm Extension Item', 'Well-formed Item', 'Delete'],
       labels.join(', '),
     );
+  });
+
+  test('a hook that throws or returns entries that are not menu items costs only those entries', async function (assert) {
+    await visitOperatorMode({
+      stacks: [[{ id: roadmapId, format: 'isolated' }]],
+    });
+    await openRoadmapMenu();
+    await waitFor('[data-test-boxel-menu-item-text="Well-formed Item"]');
+
+    let labels = menuLabels();
+    assert.true(labels.includes('Realm Extension Item'), labels.join(', '));
+    assert.true(labels.includes('Copy Card URL'), labels.join(', '));
+    assert.false(labels.includes('Item Without An Action'), labels.join(', '));
+    assert.false(labels.includes('Not An Item'), labels.join(', '));
+    assert.false(labels.includes('7'), labels.join(', '));
+  });
+
+  test("a file's menu has the items of its realm's file hooks, and no card hook's", async function (assert) {
+    await visitOperatorMode({
+      stacks: [[{ id: notesId, format: 'isolated', type: 'file' }]],
+    });
+    await click(
+      `[data-test-stack-card="${notesId}"] [data-test-more-options-button]`,
+    );
+    await waitFor('[data-test-boxel-menu-item-text="Realm File Item"]');
+
+    let labels = menuLabels();
+    assert.false(labels.includes('Realm Extension Item'), labels.join(', '));
+    assert.false(labels.includes('Well-formed Item'), labels.join(', '));
+  });
+
+  test('a card that has no id yet gets no extension items', async function (assert) {
+    await visitOperatorMode({
+      stacks: [[{ id: roadmapId, format: 'isolated' }]],
+    });
+    // Opening a menu in the realm loads its extensions.
+    await openRoadmapMenu();
+    await waitFor('[data-test-boxel-menu-item-text="Well-formed Item"]');
+
+    let loader = getService('loader-service').loader;
+    let cardApi: typeof import('@cardstack/base/card-api') =
+      await loader.import('@cardstack/base/card-api');
+    let card = new cardApi.CardDef();
+    let params = {
+      canEdit: true,
+      cardCrudFunctions: {},
+      menuContext: 'interact' as const,
+      toolContext: {} as never,
+    };
+
+    let labels = getService('realm-extensions')
+      .menuItems(card, params)
+      .map((item) => item.label);
+    assert.deepEqual(
+      labels,
+      card[getMenuItems](params).map((item) => item.label),
+      labels.join(', '),
+    );
+  });
+
+  test("removing a realm's extensions from its realm.json takes their items out of menus without a reload", async function (assert) {
+    await visitOperatorMode({
+      stacks: [[{ id: roadmapId, format: 'isolated' }]],
+    });
+    await openRoadmapMenu();
+    await waitFor('[data-test-boxel-menu-item-text="Realm Extension Item"]');
+    // Close the menu.
+    await openRoadmapMenu();
+
+    await realm.write(
+      'realm.json',
+      realmConfigCardJSON({ name: 'Extended Realm' }),
+    );
+    let realmService = getService('realm');
+    await waitUntil(
+      () => realmService.info(roadmapId).realmExtensionModules === null,
+      { timeoutMessage: 'the realm info kept its extensions' },
+    );
+    await settled();
+
+    await openRoadmapMenu();
+    await waitFor('[data-test-boxel-menu-item-text="Delete"]');
+    let labels = menuLabels();
+    assert.false(labels.includes('Realm Extension Item'), labels.join(', '));
+    assert.false(labels.includes('Well-formed Item'), labels.join(', '));
   });
 });

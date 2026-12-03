@@ -843,14 +843,16 @@ function assignRealmConfig(
 // The RealmConfig card's `realmExtensionModules`, as data. Each entry that is
 // a code ref keeps its name and has its module resolved against the card, so
 // the host can load it from any page. Anything else is dropped with a warning,
-// and the realm server never loads what remains (ADR 050).
+// and the realm server never loads what remains (ADR 050). A realm that lists
+// none gets null rather than no key, so the host's refresh, which assigns onto
+// the info it holds, drops a list the realm no longer has.
 function assignRealmExtensionModules(
   realmInfo: RealmInfo,
   value: unknown,
   relativeTo: RealmResourceIdentifier,
   log: { warn: (message: string) => void },
 ): void {
-  delete realmInfo.realmExtensionModules;
+  realmInfo.realmExtensionModules = null;
   if (value == null) {
     return;
   }
@@ -1076,8 +1078,9 @@ export type RealmInfo = {
   includePrerenderedDefaultRealmIndex?: boolean | null;
   // The RealmConfig card's `realmExtensionModules`, with each module resolved
   // to an absolute RRI. The host loads them; the realm server only reads them
-  // as data (ADR 050). Absent when the realm lists none.
-  realmExtensionModules?: ResolvedCodeRef[];
+  // as data (ADR 050). Null when the realm lists none. Optional to avoid
+  // forcing every RealmInfo fixture to update.
+  realmExtensionModules?: ResolvedCodeRef[] | null;
 };
 
 // Counts behind a favorite workspace tile's Cards / Files / Definitions row.
@@ -24914,6 +24917,7 @@ export class Realm {
       publishable: metadata.publishable,
       lastPublishedAt,
       includePrerenderedDefaultRealmIndex: null,
+      realmExtensionModules: null,
       anonymousRateLimitDefault: { ...this.#platformAnonymousRateLimit },
     };
 

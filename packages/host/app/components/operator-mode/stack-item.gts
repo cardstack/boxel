@@ -632,7 +632,7 @@ export default class OperatorModeStackItem extends Component<Signature> {
 
     const items = this.actionFailures.menuItems(
       this.card
-        ? this.realmExtensions.cardMenuItems(this.card, {
+        ? this.realmExtensions.menuItems(this.card, {
             canEdit: this.url ? this.realm.canWrite(this.url as string) : false,
             canDelete: this.url
               ? this.operatorModeStateService.canDeleteCard(this.url as string)
