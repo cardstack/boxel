@@ -51,7 +51,7 @@ export class GateTrace {
   // Every rule whose type is in the target's adoption chain, in policy order,
   // each with the grants in it that name the operation.
   readonly rules: {
-    rule: CompiledPolicyRule;
+    policyRule: CompiledPolicyRule;
     grants: CompiledOperationGrant[];
   }[] = [];
   readonly outcomes = new Map<CompiledOperationGrant, GateTraceOutcome>();
@@ -80,8 +80,11 @@ export class GateTrace {
     this.resolutionFailure ??= failure;
   }
 
-  ruleMatched(rule: CompiledPolicyRule, grants: CompiledOperationGrant[]) {
-    this.rules.push({ rule, grants });
+  policyRuleMatched(
+    policyRule: CompiledPolicyRule,
+    grants: CompiledOperationGrant[],
+  ) {
+    this.rules.push({ policyRule, grants });
   }
 
   evaluated(grant: CompiledOperationGrant, outcome: GateTraceOutcome) {

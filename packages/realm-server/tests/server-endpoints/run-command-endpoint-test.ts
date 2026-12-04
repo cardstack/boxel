@@ -115,6 +115,20 @@ const leakCredentialsCommandSource = `
   }
 `;
 
+// A card module that throws as it evaluates, and the working module that
+// replaces it at the same path, with one field whose name a test can change.
+const brokenProbeSource = `
+  import { CardDef } from '@cardstack/base/card-api';
+  export class Probe extends CardDef {}
+  throw new Error('probe module failed to evaluate');
+`;
+const probeSource = (fieldName: string) => `
+  import { CardDef, field, contains, StringField } from '@cardstack/base/card-api';
+  export class Probe extends CardDef {
+    @field ${fieldName} = contains(StringField);
+  }
+`;
+
 // Writes cards in the test realm. Distinct from the realm's own matrix user,
 // whose requests bypass the permission comparison entirely.
 const commandWriterUserId = '@cmd-writer:localhost';
@@ -359,6 +373,133 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           'deliberate failure from the command body',
         ),
         `error carries the command's message: ${attrs?.error}`,
+      );
+    });
+
+    // Runs a command as `commandWriterUserId`. One user's commands run one
+    // after another in a tab the pool keeps for that user, so the commands a
+    // test sends this way share that tab.
+    async function runAsWriter(command: string, commandInput: unknown) {
+      let response = await context.request
+        .post('/_run-command')
+        .set('Accept', 'application/vnd.api+json')
+        .set('Content-Type', 'application/vnd.api+json')
+        .set(
+          'Authorization',
+          `Bearer ${createRealmServerJWT(
+            { user: commandWriterUserId, sessionRoom: 'session-room-test' },
+            realmSecretSeed,
+          )}`,
+        )
+        .send({
+          data: {
+            type: 'run-command',
+            attributes: { realmURL: testRealmURL.href, command, commandInput },
+          },
+        });
+      return {
+        httpStatus: response.status,
+        ...response.body?.data?.attributes,
+      } as {
+        httpStatus: number;
+        status?: string;
+        error?: string;
+        cardResultString?: string;
+      };
+    }
+
+    // A module an earlier command loaded must not outlive a change to its
+    // source: neither one whose evaluation threw nor one that evaluated and
+    // was then edited.
+    test('a command loads a module as it is now, not as an earlier command loaded it', async function (assert) {
+      let getProbeSchema = async () => {
+        let attrs = await runAsWriter(
+          '@cardstack/boxel-host/commands/get-card-type-schema/default',
+          { codeRef: { module: `${testRealmURL.href}probe`, name: 'Probe' } },
+        );
+        assert.strictEqual(attrs.httpStatus, 201, 'HTTP 201 status');
+        return attrs;
+      };
+      let fieldNames = (attrs: { cardResultString?: string }) =>
+        Object.keys(
+          JSON.parse(attrs.cardResultString ?? '{}')?.data?.attributes?.json
+            ?.attributes?.properties ?? {},
+        );
+
+      await context.testRealm.write('probe.gts', brokenProbeSource);
+      let attrs = await getProbeSchema();
+      assert.strictEqual(attrs?.status, 'error', 'the broken module fails');
+      assert.ok(
+        String(attrs?.error ?? '').includes('probe module failed to evaluate'),
+        `the error is the module's own: ${attrs?.error}`,
+      );
+
+      await context.testRealm.write('probe.gts', probeSource('greeting'));
+      attrs = await getProbeSchema();
+      assert.strictEqual(
+        attrs?.status,
+        'ready',
+        `the fixed module loads (error: ${attrs?.error ?? 'none'})`,
+      );
+      assert.ok(
+        fieldNames(attrs).includes('greeting'),
+        `the schema has the fixed module's field: ${fieldNames(attrs)}`,
+      );
+
+      await context.testRealm.write('probe.gts', probeSource('farewell'));
+      attrs = await getProbeSchema();
+      assert.strictEqual(
+        attrs?.status,
+        'ready',
+        `the edited module loads (error: ${attrs?.error ?? 'none'})`,
+      );
+      assert.deepEqual(
+        fieldNames(attrs).filter((name) =>
+          ['greeting', 'farewell'].includes(name),
+        ),
+        ['farewell'],
+        'the schema has the edited field, not the one it replaced',
+      );
+    });
+
+    // A card an earlier command loaded must not hide a later write to it,
+    // even when no module changed.
+    test('a command reads a card as it is now, not as an earlier command loaded it', async function (assert) {
+      let probeCard = (greeting: string) =>
+        JSON.stringify({
+          data: {
+            attributes: { greeting },
+            meta: { adoptsFrom: { module: './probe', name: 'Probe' } },
+          },
+        });
+      let readGreeting = async () => {
+        let attrs = await runAsWriter(
+          '@cardstack/boxel-host/commands/serialize-card/default',
+          { cardId: `${testRealmURL.href}probe-card` },
+        );
+        assert.strictEqual(attrs.httpStatus, 201, 'HTTP 201 status');
+        assert.strictEqual(
+          attrs.status,
+          'ready',
+          `the card serializes (error: ${attrs.error ?? 'none'})`,
+        );
+        return JSON.parse(attrs.cardResultString ?? '{}')?.data?.attributes
+          ?.json?.data?.attributes?.greeting;
+      };
+
+      await context.testRealm.write('probe.gts', probeSource('greeting'));
+      await context.testRealm.write('probe-card.json', probeCard('hello'));
+      assert.strictEqual(
+        await readGreeting(),
+        'hello',
+        'the first command reads the card',
+      );
+
+      await context.testRealm.write('probe-card.json', probeCard('goodbye'));
+      assert.strictEqual(
+        await readGreeting(),
+        'goodbye',
+        'the next command reads what was written since',
       );
     });
 

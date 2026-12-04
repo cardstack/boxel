@@ -26,6 +26,8 @@ import type { LoopbackNetworkCheck } from '../../lib/oauth-provider/network-bind
 import { CONFIRMATION_CODE_PARAM } from '@cardstack/secure-origin/security/confirmation-code.js';
 import type { OAuthResourceDefinition } from '../../lib/oauth-provider/registry.ts';
 import type { TokenLimit } from '../../lib/oauth-provider/token-limit.ts';
+import { sha256Hex } from '../../lib/oauth-provider/objects.ts';
+import type { McpTool } from '@cardstack/mcp-server/src/types';
 import type { ProviderTransport } from '../support/mock-oauth-client/client.ts';
 import type { RealmHttpServer as Server } from '../../server.ts';
 
@@ -93,6 +95,7 @@ export async function startOAuthProviderServer(
     trustedProxyHops = 0,
     mode,
     loopbackNetworkCheck,
+    mcpTools,
   }: {
     tokenLimit?: TokenLimit;
     authorizationLimit?: CallerLimit;
@@ -111,6 +114,8 @@ export async function startOAuthProviderServer(
     // Whether a boxel-cli code exchange from another network is refused:
     // `log`, the default, unless a test names `enforce`.
     loopbackNetworkCheck?: LoopbackNetworkCheck;
+    // Tools added to the MCP server at `/mcp`.
+    mcpTools?: readonly McpTool[];
   } = {},
 ): Promise<Server> {
   let realmsRootPath = join(dirSync().name, name);
@@ -138,8 +143,49 @@ export async function startOAuthProviderServer(
       : {}),
     ...(testResources ? { oauthTestResources: testResources } : {}),
     ...(documentOrigins ? { oauthTestDocumentOrigins: documentOrigins } : {}),
+    ...(mcpTools ? { mcpTestTools: mcpTools } : {}),
   });
   return testRealmHttpServer;
+}
+
+// An access token as the provider stores one, without running a flow: its
+// hash, bound to one resource, on a grant of its own that holds `scope` at
+// that resource. A negative `expiresInSeconds` gives a token already
+// expired.
+export async function mintOAuthToken(
+  dbAdapter: PgAdapter,
+  {
+    userId,
+    resource,
+    scope = 'boxel:read boxel:write',
+    expiresInSeconds = 600,
+  }: {
+    // The user's internal ID (`users.id`).
+    userId: string;
+    resource: string;
+    scope?: string;
+    expiresInSeconds?: number;
+  },
+): Promise<{ token: string; grantId: string }> {
+  let grantId = randomBytes(16).toString('base64url');
+  let token = randomBytes(32).toString('base64url');
+  await dbAdapter.execute(
+    `INSERT INTO oauth_provider_grants
+       (id, user_id, client_id, resources, renewing, expires_at)
+       VALUES ($1, $2::uuid, 'boxel-cli', $3::jsonb, false,
+               now() + interval '1 hour')`,
+    {
+      bind: [grantId, userId, JSON.stringify({ [resource]: scope.split(' ') })],
+    },
+  );
+  await dbAdapter.execute(
+    `INSERT INTO oauth_provider_tokens
+       (id_hash, kind, grant_id, resource, scope, payload, expires_at)
+       VALUES (decode($1, 'hex'), 'AccessToken', $2, $3, $4, '{}'::jsonb,
+               now() + make_interval(secs => $5))`,
+    { bind: [sha256Hex(token), grantId, resource, scope, expiresInSeconds] },
+  );
+  return { token, grantId };
 }
 
 // Registers a client by dynamic client registration, and answers its ID.
