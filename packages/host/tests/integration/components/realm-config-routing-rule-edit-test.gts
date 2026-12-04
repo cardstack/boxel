@@ -757,11 +757,9 @@ module(
         .exists({ count: 3 }, 'the filter shows its examples');
       assert
         .dom('[data-test-route-where-example="Every card but drafts"]')
-        .containsText('{ "not": { "eq": { "status": "draft" } } }');
+        .hasAttribute('title', '{ "not": { "eq": { "status": "draft" } } }');
 
-      await click(
-        '[data-test-route-where-example="Only published cards"] [data-test-route-where-use]',
-      );
+      await click('[data-test-route-where-example="Only published cards"]');
       assert
         .dom('[data-test-route-where-input]')
         .hasValue(JSON.stringify({ eq: { status: 'published' } }, null, 2));
@@ -1010,13 +1008,24 @@ module(
         .containsText(
           'A visitor to /posts/hello sees the card in Post/hello.json',
         );
-      assert.dom('[data-test-route-card-needs-name]').doesNotExist();
+      assert
+        .dom('[data-test-route-card-param]')
+        .hasText('The :id part of the address');
+      assert.dom('[data-test-route-card-no-name]').doesNotExist();
 
       await fillIn('[data-test-path-input] input', 'pets');
       assert.dom('[data-test-route-card-example]').doesNotExist();
       assert
-        .dom('[data-test-route-card-needs-name]')
+        .dom('[data-test-route-card-no-name]')
         .containsText('The address has no :name part');
+
+      await click('[data-test-route-card-add-name]');
+      assert.dom('[data-test-path-input] input').hasValue('pets/:id');
+      assert
+        .dom('[data-test-route-card-example]')
+        .hasText(
+          'With these settings, a visitor to /pets/example-id sees the card in Pet/example-id.json.',
+        );
     });
 
     test('a card by field value route shows how it works and an example', async function (assert) {
