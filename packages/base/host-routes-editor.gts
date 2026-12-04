@@ -75,7 +75,7 @@ import {
   BoxelSelect,
   RadioInput,
 } from '@cardstack/boxel-ui/components';
-import { eq } from '@cardstack/boxel-ui/helpers';
+import { eq, gt } from '@cardstack/boxel-ui/helpers';
 import ArrowDownIcon from '@cardstack/boxel-icons/arrow-down';
 import ArrowUpIcon from '@cardstack/boxel-icons/arrow-up';
 import PlusIcon from '@cardstack/boxel-icons/plus';
@@ -1332,7 +1332,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       where: { not: { eq: { status: 'draft' } } },
     },
     {
-      label: 'Cards that are published and featured',
+      label: 'Published and featured',
       where: {
         every: [{ eq: { status: 'published' } }, { eq: { featured: true } }],
       },
@@ -1731,6 +1731,14 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     this.writeCardPath();
   }
 
+  // Gives the address a :id part, which is then the file name.
+  @action
+  addIdToAddress() {
+    let path = (this.rule.path ?? '/').replace(/\/+$/, '');
+    this.args.model.path = `${path}/:id`;
+    this.writeCardPath();
+  }
+
   // Saves the file path once both the folder and the :name are picked.
   private writeCardPath() {
     let folder = this.selectedCardFolder;
@@ -1830,12 +1838,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         ? read.displayName
         : (type?.name ?? 'matching');
     return { address, typeName, conditions: conditions.join(' and ') };
-  }
-
-  // A file path template with no :name shows the same card at every
-  // address, which is what a "One card" route is for.
-  private get cardIdNeedsName(): boolean {
-    return !isBlank(this.rule.card) && this.addressNames.length === 0;
   }
 
   get isAlias(): boolean {
@@ -2404,68 +2406,81 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
           </div>
         {{else if (eq this.kind 'card-id')}}
           <div class='field-row'>
-            <span class='form-label'>Card file path</span>
+            <span class='form-label'>Card folder</span>
             <div class='form-value'>
               {{#if this.customCardPath}}
                 <code class='custom-value' data-test-route-card-custom>
                   {{this.customCardPath}}
                 </code>
                 <span class='hint'>This file path was written by hand. Choose a
-                  folder below to replace it.</span>
+                  folder to replace it.</span>
               {{/if}}
-              <div
-                class='card-path-pickers'
-                role='group'
-                aria-label='Card file path'
+              <BoxelSelect
+                @options={{this.cardFolderOptions}}
+                @selected={{this.selectedCardFolderOption}}
+                @onChange={{this.setCardFolder}}
+                @placeholder='Choose a folder'
+                @searchEnabled={{true}}
+                @searchField='label'
+                @disabled={{this.readOnly}}
+                aria-label='Card folder'
+                class='route-select'
+                data-test-route-card-folder
+                as |option|
               >
-                <BoxelSelect
-                  @options={{this.cardFolderOptions}}
-                  @selected={{this.selectedCardFolderOption}}
-                  @onChange={{this.setCardFolder}}
-                  @placeholder='Choose a folder'
-                  @searchEnabled={{true}}
-                  @searchField='label'
-                  @disabled={{this.readOnly}}
-                  aria-label='Folder of the card files'
-                  data-test-route-card-folder
-                  as |option|
-                >
-                  {{option.label}}
-                </BoxelSelect>
-                <span class='match-text'>/</span>
+                {{option.label}}
+              </BoxelSelect>
+              <span class='hint'>The folder of the cards that this route shows.</span>
+            </div>
+          </div>
+          <div class='field-row'>
+            <span class='form-label'>File name</span>
+            <div class='form-value'>
+              {{#if (gt this.addressNames.length 1)}}
                 <BoxelSelect
                   @options={{this.addressNames}}
                   @selected={{this.selectedCardParam}}
                   @onChange={{this.setCardParam}}
-                  @placeholder='Choose a :name'
-                  @disabled={{if
-                    this.readOnly
-                    true
-                    (if this.addressNames.length false true)
-                  }}
-                  aria-label='Address part that names the file'
+                  @placeholder='Choose a part of the address'
+                  @disabled={{this.readOnly}}
+                  aria-label='Part of the address that is the file name'
+                  class='route-select'
                   data-test-route-card-param
                   as |name|
                 >
-                  :{{name}}
+                  The :{{name}}
+                  part of the address
                 </BoxelSelect>
-                <span class='match-text'>.json</span>
-              </div>
-              <span class='hint'>The folder that holds the card files, and the
-                :name part of the address that is the file name.</span>
+                <span class='hint'>The part of the address that is the card's
+                  file name.</span>
+              {{else if this.addressNames.length}}
+                <span data-test-route-card-param>The
+                  <code class='param'>:{{this.selectedCardParam}}</code>
+                  part of the address</span>
+                <span class='hint'>Whatever a visitor puts in this part of the
+                  address is the card's file name.</span>
+              {{else}}
+                <span class='hint bad' data-test-route-card-no-name>The address
+                  has no :name part to hold the file name, so this route can't
+                  tell the cards apart.</span>
+                {{#unless this.readOnly}}
+                  <Button
+                    @tone='neutral'
+                    @appearance='outlined'
+                    @size='s'
+                    {{on 'click' this.addIdToAddress}}
+                    data-test-route-card-add-name
+                  >
+                    Add /:id to the address
+                  </Button>
+                {{/unless}}
+              {{/if}}
               {{#if this.cardIdExample}}
                 <span class='example' data-test-route-card-example>
                   With these settings, a visitor to
                   <code>{{this.cardIdExample.address}}</code>
                   sees the card in
                   <code>{{this.cardIdExample.file}}</code>.
-                </span>
-              {{else if this.cardIdNeedsName}}
-                <span class='hint bad' data-test-route-card-needs-name>
-                  The address has no :name part, so every visitor sees the same
-                  card. Add one to the address, such as /posts/:id, and use it
-                  in the file path, such as
-                  {{this.cardPlaceholder}}. For one card, use “One card”.
                 </span>
               {{/if}}
             </div>
@@ -2591,33 +2606,25 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                   address. Leave it empty to give every card of the type an
                   address.</span>
               {{/if}}
-              <div class='how-it-works' data-test-route-where-examples>
-                <span class='how-title'>Examples</span>
-                <ul class='where-examples'>
+              {{#unless this.readOnly}}
+                <div class='where-examples' data-test-route-where-examples>
+                  <span class='where-examples-label'>Start from an example:</span>
                   {{#each this.whereExamples as |example|}}
-                    <li data-test-route-where-example={{example.label}}>
-                      <span>{{example.label}}</span>
-                      <code>{{example.text}}</code>
-                      {{#unless this.readOnly}}
-                        <Button
-                          @tone='neutral'
-                          @appearance='outlined'
-                          @size='s'
-                          {{on 'click' (fn this.useWhereExample example.where)}}
-                          data-test-route-where-use
-                        >
-                          Use
-                        </Button>
-                      {{/unless}}
-                    </li>
+                    <Button
+                      @tone='neutral'
+                      @appearance='outlined'
+                      @size='s'
+                      title={{example.text}}
+                      {{on 'click' (fn this.useWhereExample example.where)}}
+                      data-test-route-where-example={{example.label}}
+                    >
+                      {{example.label}}
+                    </Button>
                   {{/each}}
-                </ul>
-                <p>Change
-                  <code>status</code>
-                  and
-                  <code>featured</code>
-                  to fields of your card type.</p>
-              </div>
+                </div>
+                <span class='hint'>The example goes into the filter. Then change
+                  status and featured to fields of your card type.</span>
+              {{/unless}}
             </div>
           </div>
           <div class='field-row'>
@@ -2973,13 +2980,9 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       .how-it-works p {
         margin: 0;
       }
-      .card-path-pickers {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--boxel-sp-xxs);
+      .route-select {
+        max-width: 24rem;
       }
-      .card-path-pickers > :deep(.boxel-select),
       .match-field {
         min-width: 12rem;
       }
@@ -2988,24 +2991,15 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         overflow-wrap: anywhere;
       }
       .where-examples {
-        display: grid;
-        gap: var(--boxel-sp-xxs);
-        margin: 0;
-        padding: 0;
-        list-style: none;
-      }
-      .where-examples li {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
-        gap: 0 var(--boxel-sp-xs);
+        display: flex;
+        flex-wrap: wrap;
         align-items: center;
+        gap: var(--boxel-sp-xxs);
       }
-      .where-examples li > code {
-        grid-column: 1;
-      }
-      .where-examples li > :deep(button) {
-        grid-column: 2;
-        grid-row: 1 / span 2;
+      .where-examples-label {
+        font-size: var(--boxel-font-size-xs);
+        line-height: var(--boxel-line-height-xs);
+        color: var(--muted-foreground, var(--boxel-450));
       }
       .how-title {
         font-weight: 600;
