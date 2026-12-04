@@ -229,6 +229,61 @@ module(basename(import.meta.filename), function (hooks) {
     return page;
   }
 
+  // Each affinity holds a busy tab and an idle one, and the budget is spent.
+  // The busy renders model ones waiting on the sub-render below, as a render
+  // waits on a definition from another realm's module, so none of them will
+  // leave its affinity idle for `#trimToCap`.
+  async function fillWithBusyAndIdleTabs(pool: PagePool) {
+    await pool.warmStandbys();
+    let idleTabs: string[] = [];
+    for (let key of ['A', 'B']) {
+      await hold(pool, key);
+      let idle = await pool.getPage(key);
+      idleTabs.push(idle.pageId);
+      idle.release();
+    }
+    await pool.warmStandbys();
+    return idleTabs;
+  }
+
+  test("a module sub-render at the pool's ceiling closes another affinity's idle tab rather than wait on that affinity's renders", async function (assert) {
+    let pool = makePool({
+      maxPages: 4,
+      browserManager: makeBrowserStub().browserManager,
+    });
+    let idleTabs = await fillWithBusyAndIdleTabs(pool);
+    await hold(pool, 'C');
+
+    let sub = await within(pool.getPage('C', 'module'), 5000);
+    assert.notStrictEqual(sub, 'timeout', 'the sub-render got a tab');
+    if (sub !== 'timeout') {
+      assert.false(
+        idleTabs.includes(sub.pageId),
+        'a fresh tab, not the idle tab of another affinity',
+      );
+      sub.release();
+    }
+  });
+
+  test("a module sub-render of an affinity with no tab, at the pool's ceiling, closes another affinity's idle tab rather than wait", async function (assert) {
+    let pool = makePool({
+      maxPages: 4,
+      browserManager: makeBrowserStub().browserManager,
+    });
+    let idleTabs = await fillWithBusyAndIdleTabs(pool);
+    await hold(pool, 'C');
+
+    let sub = await within(pool.getPage('D', 'module'), 5000);
+    assert.notStrictEqual(sub, 'timeout', 'the sub-render got a tab');
+    if (sub !== 'timeout') {
+      assert.false(
+        idleTabs.includes(sub.pageId),
+        'a fresh tab, not the idle tab of another affinity',
+      );
+      sub.release();
+    }
+  });
+
   test('a brand-new affinity gets a tab while the LRU affinity is mid-render', async function (assert) {
     let { browserManager, contexts } = makeBrowserStub();
     let pool = makePool({ maxPages: 2, browserManager });

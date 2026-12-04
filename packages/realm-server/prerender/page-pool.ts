@@ -1950,6 +1950,9 @@ export class PagePool {
     tabStartupMs: number;
   }> {
     let startedAt = Date.now();
+    if (queue !== 'file') {
+      this.#reclaimIdleTabFor(affinityKey);
+    }
     await this.#waitForFreedTab(signal, until);
     // Only this park: a re-selection that parks again reports its own park
     // in `result.tabStartupMs`.
@@ -3096,23 +3099,87 @@ export class PagePool {
       }
       return;
     }
+    this.#closeOneTab(entry, 'unresponsive tab');
+    this.#kickStandbyRefill('unresponsive tab retirement');
+  }
+
+  // Closes one tab of an affinity that keeps others.
+  //
+  // Keep the entry in `#affinityPages` until Chrome has actually let go:
+  // `closing` filters it from routing, while still counting toward
+  // `#poolEntryCount` so the standby refill can't oversubscribe the pool
+  // against a page that is still resident. `#detachAffinityEntry` does the
+  // rest of the unhooking — LRU key, affinity set, shared-context accounting
+  // — so a closed tab can't strand an affinity key in the LRU, which would
+  // pin `#evictLRUAffinity` on a dead entry forever. The close landing kicks
+  // the refill to fill the budget it frees.
+  #closeOneTab(entry: PoolEntry, what: string): void {
     entry.closing = true;
-    // Keep the entry in `#affinityPages` until Chrome has actually let go:
-    // `closing` filters it from routing, while still counting toward
-    // `#poolEntryCount` so the standby refill can't oversubscribe the pool
-    // against a page that is still resident. `#detachAffinityEntry` does
-    // the rest of the unhooking — LRU key, affinity set, shared-context
-    // accounting — so a retired tab can't strand an affinity key in the
-    // LRU, which would pin `#evictLRUAffinity` on a dead entry forever.
     void this.#closeEntry(entry)
       .catch((e) => {
-        log.warn(`Error closing unresponsive tab ${entry.pageId}:`, e);
+        log.warn(`Error closing ${what} ${entry.pageId}:`, e);
       })
       .finally(() => {
         this.#detachAffinityEntry(entry);
-        this.#kickStandbyRefill('unresponsive tab closed');
+        this.#kickStandbyRefill(`${what} closed`);
       });
-    this.#kickStandbyRefill('unresponsive tab retirement');
+  }
+
+  // A module or command sub-render can be what another affinity's render is
+  // waiting on (a definition its module holds), so it can't wait for that
+  // render to finish and leave its affinity idle for `#trimToCap`. When the
+  // budget is spent and nothing already under way will free it — no standby
+  // being created, no close in flight — this closes the least-recently-used
+  // idle tab of another affinity: the tab of a wholly idle affinity first,
+  // as `#trimToCap` would, otherwise an idle tab of an affinity whose other
+  // tabs are busy. The tab is closed, never handed to the caller, so no tab
+  // changes hands (ADR 051 §1.2); its close landing kicks the refill that
+  // makes the caller a fresh tab. Returns whether it closed anything.
+  #reclaimIdleTabFor(affinityKey: string): boolean {
+    if (
+      this.#disableStandbyRefill ||
+      this.#totalContextCount() < this.#maxPages + 1 ||
+      this.#creatingStandbys > 0 ||
+      this.#detachedClosingCount > 0
+    ) {
+      return false;
+    }
+    for (let entries of this.#affinityPages.values()) {
+      for (let entry of entries) {
+        if (entry.closing) {
+          return false;
+        }
+      }
+    }
+    let idleAffinity = this.#lruIdleAffinity();
+    if (idleAffinity !== undefined && idleAffinity !== affinityKey) {
+      void this.disposeAffinity(idleAffinity).catch((e) => {
+        log.warn(
+          `Error evicting ${idleAffinity} to make a tab for a sub-render:`,
+          e,
+        );
+      });
+      this.#kickStandbyRefill('idle affinity evicted for a sub-render');
+      return true;
+    }
+    for (let key of this.#lru) {
+      if (key === affinityKey) {
+        continue;
+      }
+      let entries = this.#affinityPages.get(key);
+      if (!entries || entries.size < 2) {
+        continue;
+      }
+      let idle = [...entries].filter((entry) => entry.queue.pendingCount === 0);
+      if (idle.length > 0) {
+        this.#closeOneTab(
+          this.#selectLRUTab(idle),
+          'idle tab reclaimed for a sub-render',
+        );
+        return true;
+      }
+    }
+    return false;
   }
 
   // `#selectEntryForAffinityOnce` filters `entry.closing` at selection
@@ -3419,7 +3486,9 @@ export class PagePool {
       // Under the affinity cap the sub-render parks for a tab whether or
       // not a standby is on its way. A spent budget frees when a release
       // leaves an affinity idle for `#trimToCap`, or a close lands, and
-      // either kicks the refill.
+      // either kicks the refill. A parked sub-render doesn't wait on other
+      // affinities' renders for that: it closes another affinity's idle tab
+      // (`#reclaimIdleTabFor`), since that render may be waiting on it.
       //
       // At the affinity cap (every tab held by file renders) it got here
       // through the dynamic-expansion escape hatch, and parks only while a
