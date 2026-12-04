@@ -115,10 +115,10 @@ export function realmConfigCardURL(realmURL: URL): URL {
 }
 
 // The URL of a realm's routes endpoint. An HTML visit reads the routes from
-// it, and a render that gives a link its address records this URL as a
-// dependency of the row it renders. No file is behind it, so no change to a
-// file reaches the row through it: the commit that stores other routes looks
-// the rows up by it.
+// it, and a render that works out a link's address records this URL as a
+// dependency of the row it renders, whether or not the routes give the link
+// an address. No file is behind it, so no change to a file reaches the row
+// through it: the commit that stores other routes looks the rows up by it.
 export function hostRoutesReadURL(realmURL: URL | string): string {
   return `${typeof realmURL === 'string' ? realmURL : realmURL.href}_host-routes`;
 }

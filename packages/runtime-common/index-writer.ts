@@ -3696,9 +3696,11 @@ export class Batch {
   // the stored HTML carries it. The index rows read nothing from the routes,
   // so none is visited again.
   //
-  // A render that gives a link its address records its read of the routes as
-  // a dependency of its row (`hostRoutesReadURL`), so the rows to render are
-  // the ones that hold it. A row whose stored HTML is behind its index row
+  // A render that works out a link's address records its read of the routes
+  // as a dependency of its row (`hostRoutesReadURL`), whether or not the
+  // routes give the link an address, so the rows to render are the ones that
+  // hold it. The default head template's `og:url` is such a link, so in a
+  // realm on the default head that is about every card. A row whose stored HTML is behind its index row
   // is rendered too: an HTML job is still to render it, and may have read the
   // routes before this commit. Its dependencies are not stored yet, so
   // nothing says whether it has a link.

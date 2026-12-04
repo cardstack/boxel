@@ -268,12 +268,18 @@ readable realm's routes at the realm's URL too, as it does for a published
 realm, which has no host URL [17]. So the stored path depends only on the
 realm's routes, whose change already runs the HTML visits again, and not on
 whether a host URL exists [17]. Only the cards that read the routes have a
-visit run again, because only their stored HTML can hold a routed address,
-and a realm of thousands of cards has few with links [19]. The record is
+visit run again, because only their stored HTML can hold a routed address
+[19]. That skips file rows, and cards whose own head and templates have no
+link. It does not make a route change cheap: the default head template
+gives `og:url` through `hrefTo`, so in a realm on the default head every
+card reads the routes, and a route change runs again the visit of about
+every card of the realm. The record is
 made for a link that gets no routed address too, because a route added later
 can give it one. HTML stored by a render that made no record keeps its
-addresses until its card next renders: when renders began to make the
-record, only test cards had links [20]. A change to a realm's host URLs that changes
+addresses until its card next renders. When [20] was chosen, only test cards
+had links in their templates. The default head's `og:url` began to use
+`hrefTo` before renders made the record, so HTML stored between the two
+also holds an `og:url` with no record. A change to a realm's host URLs that changes
 the URL its stored HTML is on runs the HTML visits again too (ADR 033 §1.8),
 but it changes only that URL, never a path.
 
@@ -313,12 +319,14 @@ A hand-written redirect is explicit [10].
   save of a route type's module with an error would run HTML visits twice;
   see Rationale [18].
 - **Every HTML visit of the realm runs again on a route change.** It needs
-  no record of which cards read the routes, but it renders every card of
-  the realm for a change that reaches the few with links [19].
+  no record of which cards read the routes, but it also renders file rows,
+  and cards whose own head and templates have no link [19].
 - **A way to find stored HTML that holds a link and no record** (a flag on
   the realm, set once a card holds the record, or a second record that every
   HTML visit makes). It would run again the visits of HTML stored before
-  renders made the record, and only test cards had links then [20].
+  renders made the record. When it was rejected, only test cards had links
+  in their templates [20]; the default head's `og:url` link, stored before
+  the record, is not found either (see Rationale).
 - **A realm with no host URL keeps card URLs [16].** The realm's URL serves
   its routes when the realm is publicly readable, so this would take the
   `href` from links to pages that work. A realm gaining its first host URL
