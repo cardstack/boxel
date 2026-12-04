@@ -50,8 +50,8 @@ export function createMcpHandler(options: McpHandlerOptions): McpHandler {
     let message = await parsedBody(request);
     // The SDK's transport answers a batch's messages one by one, and checks
     // the whole batch again after each answer, so one batch the size of the
-    // body cap would hold the process for minutes. MCP no longer has batches,
-    // and no client we serve sends one.
+    // body cap would hold the process for minutes. MCP has had no batches
+    // since protocol version 2025-06-18, and no client we serve sends one.
     if (Array.isArray(message)) {
       return batchRefused();
     }
@@ -68,7 +68,10 @@ export function createMcpHandler(options: McpHandlerOptions): McpHandler {
     });
     try {
       await server.connect(transport);
-      return await transport.handleRequest(request);
+      // The transport is handed the message already parsed, so a body is
+      // parsed once. A body that isn't JSON comes as `undefined`, and the
+      // transport parses it itself, answering `-32700`.
+      return await transport.handleRequest(request, { parsedBody: message });
     } finally {
       // Closing the server closes its transport. The response is already
       // built by then, so a failure to close is logged rather than replacing
