@@ -928,7 +928,7 @@ module(
       await click(cardIdRadio);
       assert
         .dom('[data-test-route-card-folder]')
-        .containsText('Choose a folder');
+        .containsText('Choose where the cards are');
       assert
         .dom('[data-test-route-form]')
         .hasText('Card by file path', 'the header shows the picked type');
@@ -992,13 +992,16 @@ module(
           .querySelector('[data-test-route-card-folder]')
           ?.textContent?.includes('Pet (1 card)'),
       );
+      assert
+        .dom('[data-test-route-card-folder]')
+        .containsText('mango', 'the choice names cards of the folder');
       assert.dom('[data-test-route-card-param]').containsText(':id');
       assert.dom('[data-test-route-card-custom]').doesNotExist();
 
       assert
         .dom('[data-test-route-card-example]')
         .hasText(
-          'With these settings, a visitor to /p/example-id sees the card in Pet/example-id.json.',
+          'With these settings, a visitor to /p/mango sees the card in Pet/mango.json.',
         );
       assert
         .dom('[data-test-route-kind-description]')
@@ -1024,7 +1027,7 @@ module(
       assert
         .dom('[data-test-route-card-example]')
         .hasText(
-          'With these settings, a visitor to /pets/example-id sees the card in Pet/example-id.json.',
+          'With these settings, a visitor to /pets/mango sees the card in Pet/mango.json.',
         );
     });
 
@@ -1055,7 +1058,7 @@ module(
       assert.dom('[data-test-route-card-custom]').hasText('Pet/:id');
       assert
         .dom('[data-test-route-card-folder]')
-        .containsText('Choose a folder');
+        .containsText('Choose where the cards are');
     });
 
     test('the file path example is shown only for a card by file path route', async function (assert) {
