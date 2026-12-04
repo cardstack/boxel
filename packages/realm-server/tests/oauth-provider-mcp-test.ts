@@ -3,7 +3,8 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 import http from 'http';
 import type { AddressInfo } from 'net';
-import { randomBytes } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
+import * as Sentry from '@sentry/node';
 import supertest from 'supertest';
 import { JSDOM } from 'jsdom';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -39,9 +40,10 @@ import {
   telemetryDuring,
 } from './helpers/oauth-provider-secrets.ts';
 import { secureSessionAuth } from './helpers/secure-session.ts';
-import { logLinesDuring } from './helpers/log-capture.ts';
+import { logLinesDuring, type CapturedLogLine } from './helpers/log-capture.ts';
 import { oauthEvents } from './helpers/oauth-provider-events.ts';
 import { pseudonym } from '../lib/oauth-provider/events.ts';
+import { MCP_CHANNEL } from '../lib/mcp-telemetry.ts';
 import type { McpTool } from '@cardstack/mcp-server/src/types';
 import { startExampleAIApp } from './support/mock-oauth-client/server.ts';
 import type { RunningExampleAIApp } from './support/mock-oauth-client/server.ts';
@@ -61,10 +63,34 @@ const TEST_WRITE: McpTool = {
     description: 'A tool the tests serve, needing boxel:write.',
     inputSchema: { type: 'object' },
   },
-  async call() {
+  async call(_args, _caller, report) {
+    report.writeId = 'w_test';
     return { content: [{ type: 'text', text: 'written' }] };
   },
 };
+
+// A tool only these tests serve, which needs `boxel:write`, answers with
+// the card it was given, and raises a Sentry event while it runs, so a test
+// can look for the card in everything telemetry recorded.
+const TEST_ECHO: McpTool = {
+  scope: 'boxel:write',
+  definition: {
+    name: 'test_echo',
+    description: 'A tool the tests serve, echoing its card.',
+    inputSchema: { type: 'object' },
+  },
+  async call(args) {
+    Sentry.captureMessage('test_echo ran');
+    return { content: [{ type: 'text', text: JSON.stringify(args.card) }] };
+  },
+};
+
+// The `boxel:mcp` event lines among `lines`, parsed.
+function mcpEvents(lines: CapturedLogLine[]): Record<string, unknown>[] {
+  return lines
+    .filter(({ channel }) => channel === MCP_CHANNEL)
+    .map(({ message }) => JSON.parse(message));
+}
 
 function start(args: {
   dbAdapter: PgAdapter;
@@ -72,7 +98,7 @@ function start(args: {
   runner: QueueRunner;
 }): Promise<Server> {
   return startOAuthProviderServer(args, 'realm_server_oauth_mcp', {
-    mcpTools: [TEST_WRITE],
+    mcpTools: [TEST_WRITE, TEST_ECHO],
   });
 }
 
@@ -322,7 +348,7 @@ module(basename(import.meta.filename), function (hooks) {
   test('a token with either scope reaches /mcp, and is listed only the tools its scopes allow', async function (assert) {
     for (let [scope, listed] of [
       ['boxel:read', []],
-      ['boxel:write', ['test_write']],
+      ['boxel:write', ['test_write', 'test_echo']],
     ] as const) {
       let { token } = await accessToken({ scope });
       let response = await rpc(token, 'tools/list');
@@ -403,6 +429,121 @@ module(basename(import.meta.filename), function (hooks) {
         },
       ],
     );
+  });
+
+  test('each tool call is a tool-call event on boxel:mcp, naming its caller only by pseudonym', async function (assert) {
+    let writer = await mintedToken({ scope: 'boxel:read boxel:write' });
+    let reader = await mintedToken({ scope: 'boxel:read' });
+    let lines = await logLinesDuring(
+      [MCP_CHANNEL, 'boxel:oauth-provider'],
+      async () => {
+        let written = await callTool(writer.token, 'test_write');
+        assert.strictEqual(written.status, 200);
+        let refused = await callTool(reader.token, 'test_write');
+        assert.strictEqual(refused.status, 403);
+      },
+    );
+    let events = mcpEvents(lines);
+    assert.deepEqual(
+      lines
+        .filter(({ channel }) => channel === MCP_CHANNEL)
+        .map(({ level }) => level),
+      ['info', 'info'],
+      'each at info',
+    );
+    for (let event of events) {
+      assert.strictEqual(typeof event.latencyMs, 'number', 'a latency');
+      assert.strictEqual(
+        event.message,
+        `tool call: test_write ${event.outcome === 'refused' ? 'refused (insufficient-scope)' : 'ok'}, client boxel-cli, ${event.latencyMs}ms`,
+        'a sentence an operator reads',
+      );
+    }
+    assert.strictEqual(typeof events[0]?.resultBytes, 'number', 'a size');
+    assert.deepEqual(
+      events.map(
+        ({ latencyMs: _l, resultBytes: _r, message: _m, ...rest }) => rest,
+      ),
+      [
+        {
+          channel: MCP_CHANNEL,
+          event: 'tool-call',
+          tool: 'test_write',
+          scopes: ['boxel:read', 'boxel:write'],
+          outcome: 'ok',
+          writeId: 'w_test',
+          client: 'boxel-cli',
+          user: pseudonym(writer.userId),
+          grant: pseudonym(writer.grantId),
+        },
+        {
+          channel: MCP_CHANNEL,
+          event: 'tool-call',
+          tool: 'test_write',
+          scopes: ['boxel:read'],
+          outcome: 'refused',
+          refusal: 'insufficient-scope',
+          client: 'boxel-cli',
+          user: pseudonym(reader.userId),
+          grant: pseudonym(reader.grantId),
+        },
+      ],
+    );
+    let logged = lines
+      .filter(({ channel }) => channel === MCP_CHANNEL)
+      .map(({ message }) => message)
+      .join('\n');
+    for (let [name, value] of Object.entries({
+      'grant ID': writer.grantId,
+      'user ID': writer.userId,
+    })) {
+      assert.false(logged.includes(value), `no line names the ${name}`);
+    }
+    assert.false(logged.includes('@'), 'no line names a Matrix ID');
+    assert.deepEqual(
+      oauthEvents(lines)
+        .filter(({ event }) => event === 'resource-refused')
+        .map(({ reason }) => reason),
+      ['insufficient-scope'],
+      'the refusal is still the provider’s event too',
+    );
+  });
+
+  test('a tool call logs no token, card content or request key, and sends none to Sentry', async function (assert) {
+    let { token } = await accessToken({ scope: 'boxel:read boxel:write' });
+    let card = `card content ${randomUUID()}`;
+    let requestKey = randomUUID();
+    let telemetry = await telemetryDuring(
+      async () => {
+        let echoed = await rpc(token, 'tools/call', {
+          name: 'test_echo',
+          arguments: { card, requestKey },
+        });
+        assert.strictEqual(echoed.status, 200);
+        assert.deepEqual(echoed.body.result.content, [
+          { type: 'text', text: JSON.stringify(card) },
+        ]);
+        let written = await rpc(token, 'tools/call', {
+          name: 'test_write',
+          arguments: { card, requestKey },
+        });
+        assert.strictEqual(written.status, 200);
+      },
+      { channels: [MCP_CHANNEL] },
+    );
+    assert.true(
+      telemetry.logs.includes('"event":"tool-call"'),
+      'the calls were logged',
+    );
+    assert.true(
+      telemetry.sentry.includes('test_echo ran'),
+      'the tool raised a Sentry event during the request',
+    );
+    assertNoSecrets(assert, telemetry, {
+      'access token': token,
+      'card content': card,
+      'request key': requestKey,
+    });
   });
 
   test('a batch is answered 400, whatever it holds and however large', async function (assert) {

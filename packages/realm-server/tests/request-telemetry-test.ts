@@ -602,6 +602,35 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('/mcp keeps only its method and path, whatever its case or trailing slash', function (assert) {
+      for (let url of [
+        'https://app.telemetry.test/mcp',
+        'https://app.telemetry.test/MCP/',
+      ]) {
+        let event = scrubRequestTelemetry({
+          request: {
+            method: 'POST',
+            url,
+            headers: { host: 'app.telemetry.test', accept: '*/*' },
+            data: '{"method":"tools/call","params":{"arguments":{"card":"secret plans"}}}',
+          },
+        });
+        assert.deepEqual(event.request as unknown, { method: 'POST', url });
+      }
+      let neighbour = scrubRequestTelemetry({
+        request: {
+          method: 'GET',
+          url: 'https://app.telemetry.test/mcp-notes/card',
+          query_string: 'a=b',
+        },
+      });
+      assert.strictEqual(
+        (neighbour.request as { query_string?: unknown }).query_string,
+        'a=b',
+        'a path that only starts with /mcp keeps its context',
+      );
+    });
+
     test('a path that only starts with a proxy route keeps its context', function (assert) {
       let event = scrubRequestTelemetry({
         request: {
@@ -677,7 +706,7 @@ module(basename(import.meta.filename), function () {
         let event = scrubRequestTelemetry({
           request: {
             method: 'POST',
-            url: 'https://app.telemetry.test/mcp',
+            url: 'https://app.telemetry.test/my-realm/card',
             ...(contentType
               ? { headers: { 'content-type': contentType } }
               : {}),

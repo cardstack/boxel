@@ -24,6 +24,25 @@ The handler reaches Boxel only through the collaborators in its options
 caller first, passes in only the caller's scopes, and limits the size of the
 body it passes in.
 
+## Telemetry
+
+Each `tools/call` request is recorded once, as it is answered, through the
+`telemetry` collaborator (`Telemetry.toolCall`), a refused call included. The
+record (`McpToolCallRecord`) holds the tool, the caller's scopes, the outcome
+(`ok`, `error`, `refused` with its refusal code, or `unknown-tool`), the
+latency and the result's size. It also holds what the tool reported about the
+call through the `report` it is given (`McpCallReport`): the writeId, whether
+the result was truncated, and whether it was a replay. A call's `requestKey`
+argument is recorded only as a hash. The record holds no other argument and no
+part of the result, and a tool reports only ids and flags: it is logged as it
+is.
+
+The caller passed to the handler goes to `toolCall` unchanged, so whoever
+mounts the handler can name the caller there. The realm server writes each
+record as a `tool-call` line on its `boxel:mcp` log channel, naming the client
+and, by pseudonym, the user and the grant
+(`packages/realm-server/lib/mcp-telemetry.ts`).
+
 ## Conventions
 
 The package is TypeScript that Node runs unbuilt, and CI decides when to run

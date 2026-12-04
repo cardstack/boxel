@@ -1,0 +1,65 @@
+// The `boxel:mcp` channel: one JSON line for each tool call at `/mcp`
+// (spec TL1). The MCP server records the call (`McpToolCallRecord`) through
+// its `telemetry` collaborator; this adds who called, as the OAuth provider's
+// events name a caller: the client as `clientIdForLogs` names it, and the
+// user and grant only by pseudonym.
+//
+// A line holds no token, no card or file content, and no tool argument but
+// a request key's hash (spec TL5): the record holds none, and the caller is
+// named only as above.
+
+import { logger } from '@cardstack/runtime-common';
+import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';
+import type {
+  McpCaller,
+  McpToolCallRecord,
+  Telemetry,
+} from '@cardstack/mcp-server/src/types';
+import { clientIdForLogs } from './oauth-provider/client-metadata-document.ts';
+import { pseudonym, type Pseudonym } from './oauth-provider/events.ts';
+
+export const MCP_CHANNEL = 'boxel:mcp';
+
+const log = logger(MCP_CHANNEL);
+
+// The caller the realm server hands the MCP server: the scopes it reads, and
+// the verified OAuth caller this telemetry names.
+export interface RealmServerMcpCaller extends McpCaller {
+  oauthCaller: OAuthCaller;
+}
+
+export interface McpToolCallEvent extends McpToolCallRecord {
+  event: 'tool-call';
+  client: string;
+  user: Pseudonym;
+  grant: Pseudonym;
+}
+
+export const mcpTelemetry: Telemetry<RealmServerMcpCaller> = {
+  toolCall(record, { oauthCaller }) {
+    let event: McpToolCallEvent = {
+      event: 'tool-call',
+      ...record,
+      client: clientIdForLogs(oauthCaller.clientId),
+      user: pseudonym(oauthCaller.userId),
+      grant: pseudonym(oauthCaller.grantId),
+    };
+    // A tool that failed stands out from the calls that worked.
+    log[record.outcome === 'error' ? 'warn' : 'info'](
+      JSON.stringify({
+        channel: MCP_CHANNEL,
+        ...event,
+        message: message(event),
+      }),
+    );
+  },
+};
+
+// The plain sentence a person reads, e.g. `tool call: boxel_read_card ok,
+// client boxel-cli, 12ms`.
+function message(event: McpToolCallEvent): string {
+  let outcome = event.refusal
+    ? `${event.outcome} (${event.refusal})`
+    : event.outcome;
+  return `tool call: ${event.tool ?? 'an unknown tool'} ${outcome}, client ${event.client}, ${event.latencyMs}ms`;
+}

@@ -9,9 +9,16 @@
 // `McpScopeRefusal` for whoever mounted the handler to answer. A tool that
 // names no scope is never served.
 //
+// Each `tools/call` request is recorded once, as it is answered, through the
+// `telemetry` collaborator (`McpToolCallRecord`): the tool, the outcome, the
+// latency and the result's size, and what the tool reported of the call. No
+// argument and no part of the result is recorded (spec TL5).
+//
 // The handler reads no credentials. Whoever mounts it verifies the caller
-// first, passes in only the caller's scopes, and limits the size of the body
-// it passes in.
+// first, passes in only the caller's scopes (and whatever its own telemetry
+// needs to name the caller), and limits the size of the body it passes in.
+
+import { createHash } from 'node:crypto';
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
@@ -25,21 +32,28 @@ import {
 import { MCP_TOOLS } from './tools.ts';
 import type {
   McpCaller,
+  McpCallReport,
   McpHandler,
   McpHandlerOptions,
   McpScopeRefusal,
   McpTool,
+  McpToolCallRecord,
+  Telemetry,
 } from './types.ts';
 
 export const MCP_SERVER_NAME = 'boxel';
 export const MCP_SERVER_VERSION = '0.0.0';
 
-export function createMcpHandler(options: McpHandlerOptions): McpHandler {
+export function createMcpHandler<C extends McpCaller = McpCaller>(
+  options: McpHandlerOptions<C>,
+): McpHandler<C> {
   let tools = servedTools(options.tools ?? MCP_TOOLS);
+  let { telemetry } = options;
   return async function handleMcpRequest(
     request: Request,
-    caller: McpCaller,
+    caller: C,
   ): Promise<Response | McpScopeRefusal> {
+    let started = performance.now();
     // A stateless server opens no event stream and has no session to end, so
     // only `POST` is served. The SDK's transport would answer `GET` with an
     // empty stream, which a client reopens again and again, and `DELETE` with
@@ -55,13 +69,30 @@ export function createMcpHandler(options: McpHandlerOptions): McpHandler {
     if (Array.isArray(message)) {
       return batchRefused();
     }
-    let refusal = scopeRefusal(message, tools, caller);
+    let call = toolCall(message);
+    let refusal = scopeRefusal(call, tools, caller);
     if (refusal) {
+      record(telemetry, caller, started, {
+        tool: refusal.tool,
+        scopes: caller.scopes,
+        outcome: 'refused',
+        refusal: refusal.refused,
+      });
       return refusal;
     }
+    // What the server's `tools/call` handler learns of the call, for its
+    // record. A call the server refuses before its handler runs, such as one
+    // with no tool name, keeps the outcome it starts with.
+    let observed: Observed | undefined = call
+      ? {
+          tool: toolNameForLogs(call.name),
+          outcome: 'unknown-tool',
+          report: {},
+        }
+      : undefined;
     // A new server and transport answer each request, since nothing is kept
     // between requests.
-    let server = buildServer(tools, caller);
+    let server = buildServer(tools, caller, observed);
     let transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
@@ -72,8 +103,86 @@ export function createMcpHandler(options: McpHandlerOptions): McpHandler {
     } finally {
       await transport.close();
       await server.close();
+      if (call && observed) {
+        record(telemetry, caller, started, {
+          ...(observed.tool !== undefined ? { tool: observed.tool } : {}),
+          scopes: caller.scopes,
+          ...observedOutcome(observed),
+          ...(observed.resultBytes !== undefined
+            ? { resultBytes: observed.resultBytes }
+            : {}),
+          ...reported(observed.report),
+          ...(call.requestKey !== undefined
+            ? { requestKeyHash: requestKeyHash(call.requestKey) }
+            : {}),
+        });
+      }
     }
   };
+}
+
+// What the server's `tools/call` handler saw of one call.
+interface Observed {
+  tool: string | undefined;
+  outcome: 'ok' | 'error' | 'unknown-tool';
+  resultBytes?: number;
+  report: McpCallReport;
+}
+
+function observedOutcome(
+  observed: Observed,
+): Pick<McpToolCallRecord, 'outcome' | 'refusal'> {
+  let refused = observed.report.refused;
+  if (observed.outcome !== 'unknown-tool' && typeof refused === 'string') {
+    return { outcome: 'refused', refusal: refused };
+  }
+  return { outcome: observed.outcome };
+}
+
+// The report's values that belong on the record, each only when the tool set
+// it to a value of its type.
+function reported(
+  report: McpCallReport,
+): Pick<McpToolCallRecord, 'writeId' | 'truncated' | 'replay'> {
+  return {
+    ...(typeof report.writeId === 'string' ? { writeId: report.writeId } : {}),
+    ...(typeof report.truncated === 'boolean'
+      ? { truncated: report.truncated }
+      : {}),
+    ...(report.replay === 'replayed' || report.replay === 'in-progress'
+      ? { replay: report.replay }
+      : {}),
+  };
+}
+
+// Tells the telemetry of one call. Telemetry never changes the answer, so a
+// `toolCall` that throws is ignored.
+function record<C extends McpCaller>(
+  telemetry: Telemetry<C>,
+  caller: C,
+  started: number,
+  fields: Omit<McpToolCallRecord, 'latencyMs'>,
+): void {
+  try {
+    telemetry.toolCall(
+      { ...fields, latencyMs: Math.round(performance.now() - started) },
+      caller,
+    );
+  } catch {
+    // Nothing to do: the call has been answered.
+  }
+}
+
+function requestKeyHash(key: string): string {
+  return createHash('sha256').update(key, 'utf8').digest('hex').slice(0, 16);
+}
+
+// A tool name as MCP shapes one. An unknown tool's name is recorded only in
+// this shape, so a client can't put text of its own choosing on a log line.
+const TOOL_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
+
+function toolNameForLogs(name: string | undefined): string | undefined {
+  return name !== undefined && TOOL_NAME.test(name) ? name : undefined;
 }
 
 // Shaped as the SDK's transport shapes the errors it answers before reading a
@@ -129,15 +238,15 @@ function holds(caller: McpCaller, tool: McpTool): boolean {
   return caller.scopes.includes(tool.scope);
 }
 
-// The refusal for a message that calls a served tool whose scope the caller
-// doesn't hold. A message that isn't a tool call, and a call to a tool that
-// isn't served, are left for the transport and the server to answer.
+// The refusal for a tool call to a served tool whose scope the caller doesn't
+// hold. A message that isn't a tool call, and a call to a tool that isn't
+// served, are left for the transport and the server to answer.
 function scopeRefusal(
-  message: unknown,
+  call: ToolCall | undefined,
   tools: Map<string, McpTool>,
   caller: McpCaller,
 ): McpScopeRefusal | undefined {
-  let name = toolCallName(message);
+  let name = call?.name;
   let tool = name === undefined ? undefined : tools.get(name);
   if (tool && !holds(caller, tool)) {
     return {
@@ -149,19 +258,40 @@ function scopeRefusal(
   return undefined;
 }
 
-function toolCallName(message: unknown): string | undefined {
+// What the handler reads of a `tools/call` message before the server
+// answers it: the tool's name, and the `requestKey` argument a keyed write
+// takes. Undefined for any other message.
+interface ToolCall {
+  name: string | undefined;
+  requestKey: string | undefined;
+}
+
+function toolCall(message: unknown): ToolCall | undefined {
   if (typeof message !== 'object' || message === null) {
     return undefined;
   }
   let { method, params } = message as { method?: unknown; params?: unknown };
-  if (method !== 'tools/call' || typeof params !== 'object' || !params) {
+  if (method !== 'tools/call') {
     return undefined;
   }
-  let { name } = params as { name?: unknown };
-  return typeof name === 'string' ? name : undefined;
+  let { name, arguments: args } = (
+    typeof params === 'object' && params ? params : {}
+  ) as { name?: unknown; arguments?: unknown };
+  let requestKey =
+    typeof args === 'object' && args
+      ? (args as { requestKey?: unknown }).requestKey
+      : undefined;
+  return {
+    name: typeof name === 'string' ? name : undefined,
+    requestKey: typeof requestKey === 'string' ? requestKey : undefined,
+  };
 }
 
-function buildServer(tools: Map<string, McpTool>, caller: McpCaller): Server {
+function buildServer(
+  tools: Map<string, McpTool>,
+  caller: McpCaller,
+  observed: Observed | undefined,
+): Server {
   let server = new Server(
     { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
     { capabilities: { tools: {} } },
@@ -179,15 +309,31 @@ function buildServer(tools: Map<string, McpTool>, caller: McpCaller): Server {
         `Unknown tool: ${request.params.name}`,
       );
     }
+    // A call that throws stays an error.
+    let report = observed?.report ?? {};
+    if (observed) {
+      observed.tool = tool.definition.name;
+      observed.outcome = 'error';
+    }
     // `scopeRefusal` has refused the request already; this holds even if a
     // call reaches the server some other way.
     if (!holds(caller, tool)) {
+      report.refused = 'insufficient-scope';
       throw new McpError(
         ErrorCode.InvalidRequest,
         `Tool ${tool.definition.name} needs the scope ${tool.scope}`,
       );
     }
-    return tool.call(request.params.arguments ?? {}, caller);
+    let result = await tool.call(
+      request.params.arguments ?? {},
+      caller,
+      report,
+    );
+    if (observed) {
+      observed.outcome = result.isError ? 'error' : 'ok';
+      observed.resultBytes = Buffer.byteLength(JSON.stringify(result), 'utf8');
+    }
+    return result;
   });
   return server;
 }
