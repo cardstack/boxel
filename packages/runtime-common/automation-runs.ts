@@ -1162,12 +1162,13 @@ export async function keepRunJournalAndBase(
 }
 
 // The columns of a run that waits: no pass going, so no time limit running;
-// no admission or version, which its next pass's attempt records again; and
+// no admission or version, which its next pass's attempt records again; no
+// script end, since its next pass runs the script again; and
 // no credit hold, which that attempt's admission takes again, so a waiting
 // run holds nothing against its identity's balance. The attempt stays, which
 // keeps an attempt that ran it from taking it again.
 const WAITING_RUN: Expression = [
-  "state = 'waiting', pass_started_at = NULL, admitted_at = NULL, passes_tab_ms = prerender_tab_ms,",
+  "state = 'waiting', pass_started_at = NULL, admitted_at = NULL, script_ended_at = NULL, passes_tab_ms = prerender_tab_ms,",
   'version_key = NULL, version_call_api_calls = NULL, version_operations = NULL,',
   'credit_hold_released_at = CASE WHEN cost_ceiling_credits IS NULL THEN credit_hold_released_at ELSE now() END',
 ];

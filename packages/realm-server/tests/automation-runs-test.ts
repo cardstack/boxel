@@ -11,6 +11,8 @@ import {
   createAutomationRun,
   finishAutomationRun,
   getAutomationRun,
+  holdWaitedAutomationRuns,
+  dbAdapterQuerier,
   readJobEvent,
   recordAutomationRunAdmitted,
   recordAutomationRunCommitted,
@@ -348,6 +350,27 @@ module(basename(import.meta.filename), function () {
       let taken = (retry as { run: AutomationRun }).run;
       assert.strictEqual(taken.scriptEndedAt, null);
       assert.strictEqual(automationRunStep(taken), 'admission');
+    });
+
+    test('a run held back to waiting before its commit is claimed forgets when its script ended', async function (assert) {
+      let run = await startedRun(1);
+      // A run that has waited on a batch, on its last pass.
+      await dbAdapter.execute(
+        `UPDATE automation_runs SET overlay_base_attempt = 1 WHERE id = $1`,
+        { bind: [run.id] },
+      );
+      await recordAutomationRunScriptEnded(dbAdapter, run.id, 1);
+      let [held] = await holdWaitedAutomationRuns(
+        dbAdapterQuerier(dbAdapter),
+        AUTOMATION,
+      );
+      assert.strictEqual(held?.state, 'waiting');
+      assert.strictEqual(
+        held?.scriptEndedAt,
+        null,
+        'its next pass runs the script again',
+      );
+      assert.strictEqual(automationRunStep(held!), 'script');
     });
 
     test('an attempt that takes a run whose commit was claimed keeps when its script ended', async function (assert) {
