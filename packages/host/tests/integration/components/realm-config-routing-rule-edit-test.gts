@@ -732,7 +732,7 @@ module(
           .querySelector('[data-test-route-match-field="kind"]')
           ?.textContent?.includes('Choose a card value'),
       );
-      await choose('[data-test-route-match-field="kind"]', "the card's name");
+      await choose('[data-test-route-match-field="kind"]', 'name');
       assert
         .dom('[data-test-route-match-field="kind"]')
         .containsText('name', 'the picked field is shown');
@@ -954,7 +954,7 @@ module(
       // The first value of the new type saves the type.
       await click(cardIdRadio);
       await fillIn('[data-test-address-text="0"]', 'p');
-      await choose('[data-test-address-value="1"]', "the card's file name");
+      await choose('[data-test-address-value="1"]', 'file name');
       await choose('[data-test-route-card-folder]', 'Pet');
       await waitUntil(async () => (await stored()).rule?.card === './Pet/:id');
       saved = await stored();
@@ -1009,9 +1009,7 @@ module(
           'A visitor to /posts/hello sees the card in Post/hello.json',
         );
       assert.dom('[data-test-address-text="0"]').hasValue('p');
-      assert
-        .dom('[data-test-address-value="1"]')
-        .containsText("the card's file name");
+      assert.dom('[data-test-address-value="1"]').containsText('file name');
       assert
         .dom('[data-test-address-add-value]')
         .doesNotExist('a file path route has one card value');
@@ -1024,7 +1022,7 @@ module(
         .containsText('The address has no card value');
 
       await click('[data-test-address-add-value]');
-      await choose('[data-test-address-value="1"]', "the card's file name");
+      await choose('[data-test-address-value="1"]', 'file name');
       assert
         .dom('[data-test-route-card-example]')
         .hasText(
@@ -1059,7 +1057,7 @@ module(
           .querySelector('[data-test-address-value="1"]')
           ?.textContent?.includes('Choose a card value'),
       );
-      await choose('[data-test-address-value="1"]', "the card's name");
+      await choose('[data-test-address-value="1"]', 'name');
       await waitUntil(async () => (await storedRule()).path === '/pets/:name');
       let rule = await storedRule();
       assert.deepEqual(rule.match, { name: ':name' });
