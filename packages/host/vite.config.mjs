@@ -245,6 +245,80 @@ function quietOptimizedDepSourcemapWarnings() {
   };
 }
 
+// The dev server sends every file with `Cache-Control: no-cache`, so on each
+// reload the browser asks for each font again before it can use it. A font is
+// requested only once the stylesheets have loaded and the text is laid out,
+// so the page paints in a fallback font first and then swaps (font-display:
+// swap). A build serves fonts with a long cache, and a reload uses them
+// straight from the cache. Let the browser cache fonts in dev for a day, so a
+// reload paints in the right font as it does on a built host. Font files
+// rarely change, and a hard reload fetches them again.
+const fontFileRE = /\.(?:woff2?|ttf|otf)$/;
+
+function cacheFontsInDev() {
+  return {
+    name: 'boxel-cache-fonts-in-dev',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if (fontFileRE.test((req.url ?? '').split('?')[0])) {
+          // Vite's static file server keeps a Cache-Control header that is
+          // already set on the response.
+          res.setHeader('Cache-Control', 'max-age=86400');
+        }
+        next();
+      });
+    },
+  };
+}
+
+// A build extracts the stylesheets app/app.ts imports and links them in
+// index.html, so they apply from the first paint. The dev server adds them
+// from script only when the app starts, and until then the page has none of
+// boxel-ui's base styles (a published realm's stored HTML shows the browser's
+// default body margin, for example). Link the same stylesheets in the dev
+// server's index.html, in the order app.ts imports them, so a page looks the
+// same before the app starts as it does on a built host. When the app starts,
+// its imports add the same rules again; they are identical and in the same
+// layers, so the second copy changes nothing.
+const appEntry = path.join(__dirname, 'app', 'app.ts');
+const appStylesheetImportRE = /^import\s+'([^']+\.css)';/gm;
+
+function linkAppStylesheetsInDev() {
+  return {
+    name: 'boxel-link-app-stylesheets-in-dev',
+    apply: 'serve',
+    async transformIndexHtml(_html, { server }) {
+      if (!server) {
+        return [];
+      }
+      let source = await readFile(appEntry, 'utf8');
+      let tags = [];
+      for (let [, specifier] of source.matchAll(appStylesheetImportRE)) {
+        let resolved = await server.pluginContainer.resolveId(
+          specifier,
+          appEntry,
+        );
+        if (!resolved) {
+          continue;
+        }
+        let file = resolved.id.split('?')[0];
+        let relative = path.relative(server.config.root, file);
+        let href =
+          relative.startsWith('..') || path.isAbsolute(relative)
+            ? `/@fs${file}`
+            : `/${relative.split(path.sep).join('/')}`;
+        tags.push({
+          tag: 'link',
+          attrs: { rel: 'stylesheet', href },
+          injectTo: 'head',
+        });
+      }
+      return tags;
+    },
+  };
+}
+
 // In environment mode (BOXEL_ENVIRONMENT set), scripts/vite-with-traefik.js
 // exposes the public Traefik hostname via BOXEL_HOST_HOSTNAME so we can let it
 // through Vite's host check (for both `vite` and `vite preview`) and tell the
@@ -369,6 +443,8 @@ export default defineConfig(({ mode }) => ({
     classicEmberSupport(),
     ember(),
     quietOptimizedDepSourcemapWarnings(),
+    linkAppStylesheetsInDev(),
+    cacheFontsInDev(),
     // extra plugins here
     babel({
       babelHelpers: 'runtime',
