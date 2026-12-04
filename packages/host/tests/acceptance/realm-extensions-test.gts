@@ -91,6 +91,18 @@ module('Acceptance | realm extensions', function (hooks) {
               static provideMenuItems() {
                 return [
                   { label: 'Well-formed Item', action: () => {} },
+                  {
+                    label: 'Item With Mistyped Fields',
+                    action: () => {},
+                    icon: 'star',
+                    disabled: 'yes',
+                  },
+                  {
+                    label: 'Item With A Throwing Getter',
+                    get action() {
+                      throw new Error('this getter is broken');
+                    },
+                  },
                   { label: 7, action: () => {} },
                   { label: 'Item Without An Action' },
                   null,
@@ -138,8 +150,13 @@ module('Acceptance | realm extensions', function (hooks) {
     let labels = menuLabels();
     let deleteIndex = labels.indexOf('Delete');
     assert.deepEqual(
-      labels.slice(deleteIndex - 2, deleteIndex + 1),
-      ['Realm Extension Item', 'Well-formed Item', 'Delete'],
+      labels.slice(deleteIndex - 3, deleteIndex + 1),
+      [
+        'Realm Extension Item',
+        'Well-formed Item',
+        'Item With Mistyped Fields',
+        'Delete',
+      ],
       labels.join(', '),
     );
   });
@@ -154,7 +171,18 @@ module('Acceptance | realm extensions', function (hooks) {
     let labels = menuLabels();
     assert.true(labels.includes('Realm Extension Item'), labels.join(', '));
     assert.true(labels.includes('Copy Card URL'), labels.join(', '));
+    assert.true(
+      labels.includes('Item With Mistyped Fields'),
+      'an item keeps its label when another field has the wrong type',
+    );
+    assert
+      .dom('[data-test-boxel-menu-item-text="Item With Mistyped Fields"]')
+      .isNotDisabled('a disabled flag that is not a boolean is dropped');
     assert.false(labels.includes('Item Without An Action'), labels.join(', '));
+    assert.false(
+      labels.includes('Item With A Throwing Getter'),
+      labels.join(', '),
+    );
     assert.false(labels.includes('Not An Item'), labels.join(', '));
     assert.false(labels.includes('7'), labels.join(', '));
   });
@@ -185,6 +213,8 @@ module('Acceptance | realm extensions', function (hooks) {
     let cardApi: typeof import('@cardstack/base/card-api') =
       await loader.import('@cardstack/base/card-api');
     let card = new cardApi.CardDef();
+    // A realm alone must not be enough.
+    (card as any)[cardApi.meta] = { realmURL: testRealmURL };
     let params = {
       canEdit: true,
       cardCrudFunctions: {},

@@ -97,19 +97,20 @@ export default class RealmExtensionsService extends Service {
       );
       return [];
     }
+    let hookName: keyof RealmExtension = isFile
+      ? 'provideFileMenuItems'
+      : 'provideMenuItems';
     let items: MenuItemOptions[] = [];
     for (let ref of refs) {
       let extension = this.extensionFor(ref);
-      let hookName: keyof RealmExtension = isFile
-        ? 'provideFileMenuItems'
-        : 'provideMenuItems';
-      if (!extension?.[hookName]) {
-        continue;
-      }
       let name = `${ref.module}#${ref.name}`;
-      let result: unknown;
+      // One broken extension costs only its own items, whether its hook, its
+      // result or the list it returns throws.
       try {
-        result = isFile
+        if (!extension?.[hookName]) {
+          continue;
+        }
+        let result: unknown = isFile
           ? extension.provideFileMenuItems!(instance as FileDef, {
               ...params,
               realm,
@@ -118,27 +119,36 @@ export default class RealmExtensionsService extends Service {
               ...params,
               realm,
             });
+        if (!Array.isArray(result)) {
+          this.warnOnce(
+            `realm extension ${name} returned ${typeof result} from ${hookName} rather than a list of menu items`,
+          );
+          continue;
+        }
+        let extensionItems: MenuItemOptions[] = [];
+        for (let entry of result) {
+          let item: MenuItemOptions | undefined;
+          try {
+            item = toMenuItem(entry);
+          } catch (error) {
+            this.warnOnce(
+              `ignoring an entry from realm extension ${name}'s ${hookName} whose fields threw when read: ${error}`,
+            );
+            continue;
+          }
+          if (item) {
+            extensionItems.push(item);
+          } else {
+            this.warnOnce(
+              `ignoring an entry from realm extension ${name}'s ${hookName} that is not a menu item with a string label and a function action`,
+            );
+          }
+        }
+        items.push(...extensionItems);
       } catch (error) {
-        // One broken extension costs only its own items.
         this.warnOnce(
           `realm extension ${name} failed in ${hookName}: ${error}`,
         );
-        continue;
-      }
-      if (!Array.isArray(result)) {
-        this.warnOnce(
-          `realm extension ${name} returned ${typeof result} from ${hookName} rather than a list of menu items`,
-        );
-        continue;
-      }
-      for (let entry of result) {
-        if (isMenuItem(entry)) {
-          items.push(entry);
-        } else {
-          this.warnOnce(
-            `ignoring an entry from realm extension ${name}'s ${hookName} that is not a menu item with a string label and a function action`,
-          );
-        }
       }
     }
     return items;
@@ -219,12 +229,78 @@ function isRealmExtension(value: unknown): value is RealmExtension {
   );
 }
 
-function isMenuItem(value: unknown): value is MenuItemOptions {
+// An extension's menu item, rebuilt from only the fields whose JavaScript type
+// is the one the menu expects. That keeps out a mistake such as a string
+// `icon`, though an `icon` that is some other function or object still gets
+// through. Undefined unless it has a string label and a function action.
+function toMenuItem(value: unknown): MenuItemOptions | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  // Each field is read once, so a getter can't pass the check with one value
+  // and hand the menu another.
+  let entry: Record<string, unknown> = {};
+  for (let key of [
+    'label',
+    'action',
+    'checked',
+    'dangerous',
+    'disabled',
+    'header',
+    'inactive',
+    'iconURL',
+    'id',
+    'postscript',
+    'subtext',
+    'icon',
+    'subtextComponent',
+    'tags',
+  ]) {
+    entry[key] = (value as Record<string, unknown>)[key];
+  }
+  if (typeof entry.label !== 'string' || typeof entry.action !== 'function') {
+    return undefined;
+  }
+  let item: MenuItemOptions = {
+    label: entry.label,
+    action: entry.action as MenuItemOptions['action'],
+  };
+  for (let key of [
+    'checked',
+    'dangerous',
+    'disabled',
+    'header',
+    'inactive',
+  ] as const) {
+    if (typeof entry[key] === 'boolean') {
+      item[key] = entry[key];
+    }
+  }
+  for (let key of ['iconURL', 'id', 'postscript', 'subtext'] as const) {
+    if (typeof entry[key] === 'string') {
+      item[key] = entry[key];
+    }
+  }
+  if (isComponent(entry.icon)) {
+    item.icon = entry.icon as MenuItemOptions['icon'];
+  }
+  if (isComponent(entry.subtextComponent)) {
+    item.subtextComponent =
+      entry.subtextComponent as MenuItemOptions['subtextComponent'];
+  }
+  if (Array.isArray(entry.tags)) {
+    let tags = [...entry.tags];
+    if (tags.every((tag) => typeof tag === 'string')) {
+      item.tags = tags;
+    }
+  }
+  return item;
+}
+
+// A template-only component is an object, a class component a function.
+function isComponent(value: unknown): boolean {
   return (
-    typeof value === 'object' &&
-    value !== null &&
-    typeof (value as MenuItemOptions).label === 'string' &&
-    typeof (value as MenuItemOptions).action === 'function'
+    typeof value === 'function' || (typeof value === 'object' && value !== null)
   );
 }
 

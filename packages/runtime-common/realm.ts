@@ -849,15 +849,18 @@ function assignRealmConfig(
 }
 
 // The RealmConfig card's `realmExtensionModules`, as data. Each entry that is
-// a code ref keeps its name and has its module resolved against the card, so
-// the host can load it from any page. Anything else is dropped with a warning,
-// and the realm server never loads what remains (ADR 050). A realm that lists
-// none gets null rather than no key, so the host's refresh, which assigns onto
-// the info it holds, drops a list the realm no longer has.
+// a code ref keeps its name and has its module resolved against the card to
+// its canonical RRI, so the host can load it from any page. An entry that is
+// not a code ref, or whose module doesn't resolve to an absolute identifier, is
+// dropped with a warning, and the realm server never loads what remains (ADR
+// 050). A realm that lists none gets null rather than no key, so the host's
+// refresh, which assigns onto the info it holds, drops a list the realm no
+// longer has.
 function assignRealmExtensionModules(
   realmInfo: RealmInfo,
   value: unknown,
   relativeTo: RealmResourceIdentifier,
+  virtualNetwork: VirtualNetwork,
   log: { warn: (message: string) => void },
 ): void {
   realmInfo.realmExtensionModules = null;
@@ -890,13 +893,53 @@ function assignRealmExtensionModules(
       relativeTo,
       undefined,
     );
-    if (isResolvedCodeRef(absolute)) {
-      refs.push({ module: absolute.module, name: absolute.name });
+    let canonical = isResolvedCodeRef(absolute)
+      ? canonicalExtensionModule(absolute.module, virtualNetwork)
+      : undefined;
+    if (!canonical) {
+      log.warn(
+        `ignoring an entry of the RealmConfig card's \`realmExtensionModules\` whose module does not resolve to an absolute identifier: ${JSON.stringify(entry)}`,
+      );
+      continue;
     }
+    let ref: ResolvedCodeRef = { module: canonical, name };
+    // Listed twice, an extension would add its items twice. `./x` and
+    // `./x.gts` load the same module, so they count as one.
+    if (
+      refs.some(
+        (r) =>
+          r.name === ref.name &&
+          trimExecutableExtension(r.module) ===
+            trimExecutableExtension(ref.module),
+      )
+    ) {
+      continue;
+    }
+    refs.push(ref);
   }
   if (refs.length > 0) {
     realmInfo.realmExtensionModules = refs;
   }
+}
+
+// A resolved extension module in canonical RRI form (ADR 002 §1.3): an
+// http(s) URL, normalized, or its prefix form in a prefix-mapped realm.
+// Undefined for anything the virtual network can't resolve to one, such as an
+// unregistered prefix.
+function canonicalExtensionModule(
+  module: RealmResourceIdentifier,
+  virtualNetwork: VirtualNetwork,
+): RealmResourceIdentifier | undefined {
+  let url: URL;
+  try {
+    url = virtualNetwork.toURL(module);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return undefined;
+  }
+  return virtualNetwork.unresolveURL(url.href);
 }
 
 // Which card holds the realm's policy, as the RealmConfig card at `realm.json`
@@ -25078,6 +25121,7 @@ export class Realm {
             realmInfo,
             attrs.realmExtensionModules,
             realmConfigCardId,
+            this.#virtualNetwork,
             this.#log,
           );
         }
@@ -25134,6 +25178,7 @@ export class Realm {
             realmInfo,
             attrs.realmExtensionModules,
             realmConfigCardId,
+            this.#virtualNetwork,
             this.#log,
           );
         }
