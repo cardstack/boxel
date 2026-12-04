@@ -80,7 +80,7 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
         : {};
     let refusal = scopeRefusal(call, tools, caller);
     if (refusal) {
-      record(telemetry, caller, started, {
+      record(telemetry, caller, started, performance.now(), {
         tool: refusal.tool,
         outcome: 'refused',
         refusal: refusal.refused,
@@ -113,14 +113,18 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
     });
+    // When the answer is ready, so the latency leaves out the teardown.
+    let answered: number | undefined;
     try {
       await server.connect(transport);
-      return await transport.handleRequest(request);
+      let response = await transport.handleRequest(request);
+      answered = performance.now();
+      return response;
     } finally {
       await transport.close();
       await server.close();
       if (call) {
-        record(telemetry, caller, started, {
+        record(telemetry, caller, started, answered, {
           ...(observed.tool !== undefined ? { tool: observed.tool } : {}),
           ...observedOutcome(observed),
           ...(observed.resultBytes !== undefined
@@ -191,6 +195,9 @@ function record<C extends McpCaller>(
   telemetry: Telemetry<C>,
   caller: C,
   started: number,
+  // When the answer was ready; a request that threw has none, and is timed to
+  // now.
+  answered: number | undefined,
   fields: Omit<McpToolCallRecord, 'latencyMs' | 'scopes'>,
 ): void {
   try {
@@ -198,7 +205,7 @@ function record<C extends McpCaller>(
       {
         ...fields,
         scopes: caller.scopes,
-        latencyMs: Math.round(performance.now() - started),
+        latencyMs: Math.round((answered ?? performance.now()) - started),
       },
       caller,
     );
@@ -361,13 +368,17 @@ function buildServer(
       caller,
       report,
     );
+    // A result that can't be written as JSON (a cycle, a BigInt) throws here,
+    // before the outcome is set, so it stays an error, as the server's answer
+    // is.
+    let resultBytes = Buffer.byteLength(JSON.stringify(result), 'utf8');
     // The server answers a result its schema rejects with an error, so the
     // record does too.
     observed.outcome =
       result.isError || !CallToolResultSchema.safeParse(result).success
         ? 'error'
         : 'ok';
-    observed.resultBytes = Buffer.byteLength(JSON.stringify(result), 'utf8');
+    observed.resultBytes = resultBytes;
     return result;
   });
   return server;

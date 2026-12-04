@@ -679,6 +679,35 @@ test('a result the server rejects is recorded as an error', async () => {
   );
 });
 
+test('a result that cannot be written as JSON is recorded as an error, with no size', async () => {
+  let { calls, telemetry } = recording();
+  let handler = buildHandler(
+    [
+      toolAnswering(
+        'test_unserializable',
+        async () =>
+          ({
+            content: [],
+            structuredContent: { count: 1n },
+          }) as unknown as CallToolResult,
+      ),
+    ],
+    telemetry,
+  );
+  let { body } = await rpc(handler, 'tools/call', {
+    name: 'test_unserializable',
+    arguments: {},
+  });
+  assert.equal(typeof body.error.code, 'number', 'the client gets an error');
+  assert.deepEqual(
+    calls.map(({ record: { outcome, resultBytes } }) => ({
+      outcome,
+      resultBytes,
+    })),
+    [{ outcome: 'error', resultBytes: undefined }],
+  );
+});
+
 test('a reported writeId or refusal code not shaped like an id is left off the record', async () => {
   let { calls, telemetry } = recording();
   let handler = buildHandler(

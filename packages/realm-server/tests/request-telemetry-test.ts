@@ -740,10 +740,11 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test('/mcp keeps no body, whatever its case or trailing slash, and keeps the rest of its request context', function (assert) {
+    test('/mcp keeps no body, whatever its case or trailing slash and with a relative URL, and keeps the rest of its request context', function (assert) {
       for (let url of [
         'https://app.telemetry.test/mcp',
         'https://app.telemetry.test/MCP/',
+        '/mcp',
       ]) {
         let event = scrubRequestTelemetry({
           request: {

@@ -284,10 +284,20 @@ function isMcpPath(pathname: string): boolean {
 }
 
 // Whether an event raised during this request keeps no body: a request to
-// `/mcp`, whose body is a tool call with its arguments.
+// `/mcp`, whose body is a tool call with its arguments. Its path is read
+// against a placeholder origin, so a relative URL such as `/mcp` keeps no body
+// either.
 function keepsNoBody(request: { url?: string }): boolean {
-  let parsed = parseURL(request.url);
-  return parsed !== undefined && isMcpPath(parsed.pathname);
+  if (!request.url) {
+    return false;
+  }
+  try {
+    return isMcpPath(
+      new URL(request.url, 'http://placeholder.invalid').pathname,
+    );
+  } catch {
+    return false;
+  }
 }
 
 // Matches a key route, or any path beneath one, in any case and with or
