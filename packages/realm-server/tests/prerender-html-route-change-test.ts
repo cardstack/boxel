@@ -21,7 +21,9 @@ const testRealm = new URL('http://127.0.0.1:4445/test/');
 // when the shelf renders, and the stored HTML carries it. The shelf reads
 // nothing from realm.json itself, so an edit to that file doesn't reach its
 // row as a dependency: the commit that stores other routes renders it again.
-// The post has no link.
+// The post's head is the default one, whose og:url is the post's own routed
+// address, so the post reads the routes too. The note's head is its own and
+// has no link, and no other template of the note has one.
 const SITE_GTS = `
       import { contains, field, linksTo, CardDef, Component } from "@cardstack/base/card-api";
       import StringField from "@cardstack/base/string";
@@ -29,6 +31,15 @@ const SITE_GTS = `
 
       export class Post extends CardDef {
         @field headline = contains(StringField);
+      }
+
+      export class Note extends CardDef {
+        @field body = contains(StringField);
+        static head = class Head extends Component<typeof this> {
+          <template>
+            <title>{{@model.body}}</title>
+          </template>
+        }
       }
 
       export class Shelf extends CardDef {
@@ -67,6 +78,14 @@ function makeFileSystem(): Record<string, string | LooseSingleCardDocument> {
         attributes: { headline: 'Hello' },
         meta: {
           adoptsFrom: { module: rri('../site'), name: 'Post' },
+        },
+      },
+    },
+    'note.json': {
+      data: {
+        attributes: { body: 'A note' },
+        meta: {
+          adoptsFrom: { module: rri('./site'), name: 'Note' },
         },
       },
     },
@@ -119,25 +138,34 @@ module(basename(import.meta.filename), function (hooks) {
 
   const shelfURL = `${testRealm}shelf.json`;
   const postURL = `${testRealm}Post/hello.json`;
+  const noteURL = `${testRealm}note.json`;
 
-  // Waits until the shelf's stored HTML links its post at `postsPath`. The
+  // Waits until the stored HTML of both route readers has the post's address
+  // under `postsPath`: the shelf's link, and the post's own og:url. The
   // commit hands the rows to an HTML job of its own, announced once the
-  // commit is done, so the wait is on the row and not on the job the write
+  // commit is done, so the wait is on the rows and not on the job the write
   // itself started.
-  async function shelfLinkedThrough(postsPath: string) {
+  async function readersLinkedThrough(postsPath: string) {
+    let address = `${testRealm}${postsPath}/hello`;
     let lastHTML: string | null | undefined;
-    let row = await waitUntil(
+    let rows = await waitUntil(
       async () => {
-        let row = await prerenderedHtmlRowFor(testDbAdapter, shelfURL);
-        lastHTML = row?.isolated_html;
-        return lastHTML?.includes(`${testRealm}${postsPath}/hello`)
-          ? row
-          : undefined;
+        let shelf = await prerenderedHtmlRowFor(testDbAdapter, shelfURL);
+        let post = await prerenderedHtmlRowFor(testDbAdapter, postURL);
+        if (!shelf?.isolated_html?.includes(address)) {
+          lastHTML = `shelf isolated: ${shelf?.isolated_html}`;
+          return undefined;
+        }
+        if (!post?.head_html?.includes(address)) {
+          lastHTML = `post head: ${post?.head_html}`;
+          return undefined;
+        }
+        return { shelf, post };
       },
       {
         timeout: 120_000,
         timeoutMessage: () =>
-          `the shelf's stored HTML never got the address under ${postsPath} (html: ${compactHTML(
+          `the stored HTML never got the address under ${postsPath} (${compactHTML(
             lastHTML,
           )})`,
       },
@@ -145,10 +173,10 @@ module(basename(import.meta.filename), function (hooks) {
     await settlePrerenderHtmlJobs(testDbAdapter, realm.url, {
       timeout: 60_000,
     });
-    return row;
+    return rows;
   }
 
-  test('a change to a route renders the stored HTML of a card that links through it again, and of no card without a link', async function (assert) {
+  test('a change to a route renders the stored HTML of each card that links through it again, and of no card without a link', async function (assert) {
     // The waits below carry their own budget, whose timeout message quotes
     // the stored HTML. QUnit's default test timeout would end the test first
     // and discard it.
@@ -162,15 +190,26 @@ module(basename(import.meta.filename), function (hooks) {
       )})`,
     );
 
-    // The shelf's stored HTML holds the record of its read of the routes.
-    // The post's holds none, so the change renders only the shelf.
     let postBefore = await prerenderedHtmlRowFor(testDbAdapter, postURL);
+    assert.true(
+      postBefore?.head_html?.includes(`${testRealm}posts/hello`),
+      `the post's og:url is the address the route gives it (html: ${compactHTML(
+        postBefore?.head_html,
+      )})`,
+    );
+
+    // The stored HTML of the shelf and of the post holds the record of their
+    // read of the routes. The note's holds none, so the change renders only
+    // the shelf and the post.
+    let noteBefore = await prerenderedHtmlRowFor(testDbAdapter, noteURL);
+    assert.ok(noteBefore, 'the note has stored HTML');
     let indexBaseline = (await newestIndexJob())?.id ?? 0;
     await realm.write(
       'realm.json',
       JSON.stringify(realmConfig('/articles/:id')),
     );
-    let after = await shelfLinkedThrough('articles');
+    let { shelf: after, post: postAfterFirst } =
+      await readersLinkedThrough('articles');
 
     assert.false(
       after?.isolated_html?.includes(`${testRealm}posts/hello`),
@@ -186,29 +225,41 @@ module(basename(import.meta.filename), function (hooks) {
       `the index pass did not visit the shelf (job ${indexJob?.id})`,
     );
 
-    assert.strictEqual(
-      (await prerenderedHtmlRowFor(testDbAdapter, postURL))?.generation,
-      postBefore?.generation,
-      'the post, which has no link, was not rendered again',
+    assert.true(
+      (postAfterFirst?.generation ?? 0) > (postBefore?.generation ?? 0),
+      'the post, whose og:url reads the routes, was rendered again',
+    );
+    assert.false(
+      (indexJob?.result?.invalidations ?? [postURL]).includes(postURL),
+      `the index pass did not visit the post (job ${indexJob?.id})`,
     );
 
-    // The shelf's new HTML holds the record too, so the next change finds it
-    // again.
+    assert.strictEqual(
+      (await prerenderedHtmlRowFor(testDbAdapter, noteURL))?.generation,
+      noteBefore?.generation,
+      'the note, which has no link, was not rendered again',
+    );
+
+    // The new HTML of the shelf and of the post holds the record too, so the
+    // next change finds them again.
     await realm.write(
       'realm.json',
       JSON.stringify(realmConfig('/stories/:id')),
     );
-    let last = await shelfLinkedThrough('stories');
+    let { shelf: last, post: postLast } = await readersLinkedThrough('stories');
 
     assert.true(
       (last?.generation ?? 0) > (after?.generation ?? 0),
       'the shelf was rendered again',
     );
-    let postAfter = await prerenderedHtmlRowFor(testDbAdapter, postURL);
+    assert.true(
+      (postLast?.generation ?? 0) > (postAfterFirst?.generation ?? 0),
+      'the post was rendered again',
+    );
     assert.strictEqual(
-      postAfter?.generation,
-      postBefore?.generation,
-      'the post was not rendered again by the second change',
+      (await prerenderedHtmlRowFor(testDbAdapter, noteURL))?.generation,
+      noteBefore?.generation,
+      'the note was not rendered again by the second change',
     );
   });
 });
