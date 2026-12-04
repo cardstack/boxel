@@ -620,7 +620,7 @@ module(
       await waitFor('[data-test-route="2"] [data-test-route-status="served"]');
       assert
         .dom('[data-test-route="1"] [data-test-route-form]')
-        .hasText('Card');
+        .hasText('One card');
       assert
         .dom('[data-test-route="1"] [data-test-route-status]')
         .hasAttribute(
@@ -636,7 +636,7 @@ module(
         .hasText('/pets/:slug');
       assert
         .dom('[data-test-route="2"] [data-test-route-form]')
-        .hasText('Field match');
+        .hasText('Card by field value');
       assert
         .dom('[data-test-route="2"] [data-test-route-match-field="slug"]')
         .hasValue('name', 'the match row shows the field :slug matches');
@@ -645,7 +645,7 @@ module(
         .hasText('Gives Pet cards their address.');
       assert
         .dom('[data-test-route="3"] [data-test-route-form]')
-        .hasText('Card id template');
+        .hasText('Card by file path');
       assert
         .dom('[data-test-route="3"] [data-test-route-status]')
         .hasAttribute('data-test-route-status', 'served');
@@ -815,7 +815,7 @@ module(
       await waitFor('[data-test-route="1"] [data-test-route-status]');
       assert
         .dom('[data-test-route="1"] [data-test-route-form]')
-        .hasText('Card', 'an empty type does not make a field match');
+        .hasText('One card', 'an empty type does not make a field match');
       assert
         .dom('[data-test-route="1"] [data-test-route-status]')
         .hasAttribute('data-test-route-status', 'served');
@@ -841,6 +841,33 @@ module(
         { path: '/docs', redirectTo: '/a', name: 'docs' },
         'no null, empty type or empty child list is written',
       );
+    });
+
+    test('a chosen card can be changed with a labeled button', async function (assert) {
+      await renderRealmConfigEdit([{ path: '/' }], {
+        'hostRoutingRules.0.instance': {
+          links: { self: './Pet/mango' },
+        },
+      });
+
+      await waitFor('[data-test-route-change-card]');
+      assert.dom('[data-test-route-remove-card]').exists();
+      await click('[data-test-route-change-card]');
+      await waitFor('[data-test-card-chooser-modal]');
+      assert
+        .dom('[data-test-card-chooser-modal]')
+        .exists('the card chooser opens');
+    });
+
+    test('a card by file path route shows an example address and card', async function (assert) {
+      await renderRealmConfigEdit([{ path: '/p/:id', card: './Pet/:id' }]);
+
+      assert
+        .dom('[data-test-route-card-example]')
+        .hasText('Example: /p/example-id shows the card ./Pet/example-id');
+      assert
+        .dom('[data-test-route-kind-description]')
+        .containsText('names a card by its file path');
     });
 
     test('moving a route saves its card link with it', async function (assert) {
