@@ -17,9 +17,6 @@ import {
   type RangeOperator,
   type Sort,
 } from './query.ts';
-// query-values and query-check import each other. Loading query-check first
-// lets query-values finish before query-check's rule tables read its bounds.
-import './query-v2/query-check.ts';
 import {
   isRelevanceSort,
   isRelativeDate,

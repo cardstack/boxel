@@ -18,7 +18,6 @@ import {
   type RealmInfo,
   type EntryCollectionDocument,
   type PrerenderedHtmlFormat,
-  type Query,
   type SearchEntryQuery,
   type VirtualNetwork,
 } from '@cardstack/runtime-common';
@@ -33,7 +32,7 @@ import {
   searchPrincipal,
 } from '@cardstack/runtime-common/card-operations';
 import { makeCardTypeSummaryDoc } from '@cardstack/runtime-common/document-types';
-import { applyServerSearchPageBound } from '@cardstack/runtime-common/query-v2/search-bounds';
+import { applyServerSearchPageBound } from '@cardstack/runtime-common/search-bounds';
 
 import ENV from '@cardstack/host/config/environment';
 import { claimsFromRawToken } from '@cardstack/host/services/realm';
@@ -326,9 +325,9 @@ function registerSearchRoutes() {
       // realm contributes is known here only once it answers, so this counts
       // every realm the request names.
       parsed.itemQuery = applyFederatedRowBudget(
-        parsed.itemQuery as Query,
+        parsed.itemQuery,
         new Set(realmList).size,
-      ) as typeof parsed.itemQuery;
+      );
 
       // Mirror the realm-server's `handle-search`: read the client's
       // correlation id off the request and thread it into searchEntryRealms,
