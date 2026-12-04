@@ -10,7 +10,11 @@ import type {
 import { setupPermissionedRealmCached } from './helpers/index.ts';
 import { prerenderedHtmlRowFor } from './helpers/indexing.ts';
 
-const testRealm = new URL('http://127.0.0.1:4445/test/');
+// A realm URL no other test module uses. Every test database starts its job
+// ids at 1, and the shared prerender tabs reuse a realm's routes within one
+// job, keyed on the realm URL and the job id, so a realm at a URL another
+// module used could be rendered with that module's routes.
+const testRealm = new URL('http://127.0.0.1:4445/head-og-url/');
 
 // Two cards with the default head: a post, which the realm's one route
 // serves, and a note, which no route serves.

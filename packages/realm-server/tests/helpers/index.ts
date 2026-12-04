@@ -803,41 +803,6 @@ async function cloneTestDBFromTemplate(
   } finally {
     await client.end();
   }
-  await startJobIdsPastEarlierDatabases(database);
-}
-
-// Each test database gets job ids that no database made before it in this
-// process has used. The prerender tabs are shared by every test, and a
-// page keys state it reuses across one job's visits on the job's id and the
-// realm's URL (`__boxelJobId`). Test realms often share a URL, and a
-// database copied from the migrated template would start its job ids at 1
-// again, so a test's renders could reuse state that a test before it read
-// from another realm at that URL, such as the realm's routes. Job ids never
-// repeat outside tests.
-const JOB_IDS_PER_TEST_DATABASE = 100_000;
-let highestJobIdStart = 0;
-
-async function startJobIdsPastEarlierDatabases(
-  database: string,
-): Promise<void> {
-  let client = new PgClient({ ...pgAdminConnectionConfig(), database });
-  try {
-    await client.connect();
-    let { rows } = await client.query<{ last_value: string | null }>(
-      `SELECT last_value FROM pg_sequences
-       WHERE schemaname = 'public' AND sequencename = 'jobs_id_seq'`,
-    );
-    if (rows.length === 0) {
-      return;
-    }
-    let start =
-      Math.max(highestJobIdStart, Number(rows[0].last_value ?? 0)) +
-      JOB_IDS_PER_TEST_DATABASE;
-    await client.query(`SELECT setval('public.jobs_id_seq', $1)`, [start]);
-    highestJobIdStart = start;
-  } finally {
-    await client.end();
-  }
 }
 
 export async function cloneTestDBFromMigratedTemplate(): Promise<void> {
