@@ -1313,13 +1313,8 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return this.kind !== this.savedKind;
   }
 
-  private get savedKindLabel(): string {
-    return KIND_LABELS[this.savedKind];
-  }
-
-  // The header shows the type the route is saved with.
   private get kindLabel(): string {
-    return KIND_LABELS[this.savedKind];
+    return KIND_LABELS[this.kind];
   }
 
   private get kindDescription(): string {
@@ -2134,12 +2129,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                   gets its address with no change to the route.</p>
               </div>
             {{/if}}
-            {{#if this.isKindPending}}
-              <span class='pending-kind' data-test-route-kind-pending>
-                Not saved yet. The route stays “{{this.savedKindLabel}}” until
-                you fill in the settings below.
-              </span>
-            {{/if}}
           </div>
         </div>
 
@@ -2744,12 +2733,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       .example code {
         font-family: var(--boxel-font-family-mono, monospace);
         overflow-wrap: anywhere;
-      }
-      .pending-kind {
-        font-size: var(--boxel-font-size-xs);
-        line-height: var(--boxel-line-height-xs);
-        font-weight: 600;
-        color: var(--warning-ink, var(--foreground, var(--boxel-dark)));
       }
       .hint.ok {
         color: var(--success-ink, var(--boxel-success-300));

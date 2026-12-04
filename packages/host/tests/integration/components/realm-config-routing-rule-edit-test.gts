@@ -870,11 +870,8 @@ module(
       await click(cardIdRadio);
       assert.dom('[data-test-route-card-input]').hasValue('');
       assert
-        .dom('[data-test-route-kind-pending]')
-        .containsText('The route stays “One card”');
-      assert
         .dom('[data-test-route-form]')
-        .containsText('One card', 'the header shows the saved route type');
+        .hasText('Card by file path', 'the header shows the picked type');
 
       // A save for another reason writes the route as it was.
       await fillIn('[data-test-route-name-input]', 'start');
@@ -892,13 +889,11 @@ module(
 
       // Picking the saved type again shows its settings again.
       await click(cardRadio);
-      assert.dom('[data-test-route-kind-pending]').doesNotExist();
       assert.dom('[data-test-route-change-card]').exists();
 
       // The first value of the new type saves the type.
       await click(cardIdRadio);
       await fillIn('[data-test-route-card-input]', './Pet/mango');
-      assert.dom('[data-test-route-kind-pending]').doesNotExist();
       await waitUntil(
         async () => (await stored()).rule?.card === './Pet/mango',
       );
