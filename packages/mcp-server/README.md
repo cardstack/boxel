@@ -30,7 +30,9 @@ never holds a token.
 ## Telemetry
 
 Each `tools/call` request is recorded once, as it is answered, through the
-`telemetry` collaborator (`Telemetry.toolCall`), a refused call included. The
+`telemetry` collaborator (`Telemetry.toolCall`), a refused call included. A
+JSON-RPC batch is refused whole before its messages are read, and isn't
+recorded. The
 record (`McpToolCallRecord`) holds the tool, the caller's scopes, the outcome
 (`ok`, `error`, `refused` with its refusal code, `invalid-request` for a
 served tool's call refused as malformed before it ran, or `unknown-tool`), the

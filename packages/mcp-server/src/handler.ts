@@ -69,7 +69,8 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
     // The SDK's transport answers a batch's messages one by one, and checks
     // the whole batch again after each answer, so one batch the size of the
     // body cap would hold the process for minutes. MCP no longer has batches,
-    // and no client we serve sends one.
+    // and no client we serve sends one. So a batch isn't read, and a tool call
+    // in it isn't recorded (ADR 054 §1.1).
     if (Array.isArray(message)) {
       return batchRefused();
     }

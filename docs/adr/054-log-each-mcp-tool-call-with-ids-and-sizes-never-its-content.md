@@ -24,8 +24,9 @@ documented in `packages/mcp-server/README.md`.
 ### 1.1. One record per tool call
 
 The MCP server MUST record each `tools/call` request once, refused or not,
-through its `telemetry` collaborator. A failure in telemetry MUST NOT change
-the answer a client gets.
+through its `telemetry` collaborator. A JSON-RPC batch, which the server
+refuses whole before reading its messages, is not recorded. A failure in
+telemetry MUST NOT change the answer a client gets.
 
 ### 1.2. No content
 
@@ -61,6 +62,12 @@ only place that knows the outcome and what the tool reported. That place is
 also where tools are written, by many hands, over time. So the checks in §1.2
 sit at that boundary instead of in each tool. One careless writeId, such as
 `w_<key>`, would otherwise put a raw request key on every line.
+
+A batch is refused before its messages are read so that a large one can't
+hold the process, and no tool runs for it. Recording each
+`tools/call` in it would mean reading it anyway, and could put tens of
+thousands of lines in the log for one request. The request log still records
+its `400`.
 
 `/mcp`'s body is dropped from Sentry because the body is what carries content.
 Its headers and query carry none, and they are what diagnoses a client that
