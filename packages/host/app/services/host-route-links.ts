@@ -238,9 +238,13 @@ export default class HostRouteLinksService
   // gets a routed address from the open realm's routes, and a plain click
   // on a link to a routed address, anywhere on `page`, opens the card the
   // address resolves to, with no page load, as a page load of the address
-  // would serve it. A plain click on a link to a card's own URL opens that
-  // card the same way, in any realm the app knows, whether or not that
-  // realm has routes. The view says how, in `follower`.
+  // would serve it. A plain click on a link to a card's own URL that no
+  // route the app holds serves opens that card the same way, in any realm
+  // the app knows. The view says how, in `follower`. The app follows only
+  // the open realm's routes, and only once it holds them: in any other
+  // realm, and in the open realm before its routes are read, a card's own
+  // URL opens its card even when a route of that realm, which a page load
+  // would follow, serves its path.
   //
   // A redirect inside the realm is followed in the app. A lookup that fails
   // keeps the app where it is, and opens the card whose load failed when
@@ -726,7 +730,10 @@ export default class HostRouteLinksService
 
   // Whether a URL is in a realm the app knows, so it may be a card's own
   // URL. A URL in no such realm is never asked for, so a click on a link
-  // out of the app keeps the browser's default with no wait.
+  // out of the app keeps the browser's default with no wait. The app knows
+  // a realm once it has read it: through a sign-in, a token for it, or its
+  // info. A link to a card in a public realm that nothing in the app has
+  // read keeps the browser's default too.
   private inKnownRealm(url: URL): boolean {
     return this.realm.realmOf(url) !== undefined;
   }

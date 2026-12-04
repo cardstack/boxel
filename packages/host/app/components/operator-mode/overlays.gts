@@ -317,13 +317,14 @@ export default class Overlays extends Component<OverlaySignature> {
           // card selects the card, as a click anywhere else on it does.
           // Otherwise the click belongs to the link, so the card does not
           // also open here. The click goes on to the app's link catchers on
-          // the document, which open a routed address in the app, and the
-          // overlays of the cards around this one find the same link inside
-          // their cards and leave it too. Any click the catchers don't take
-          // keeps the browser's default. The one exception: a plain click on
-          // a followable link to this card's own URL, in a realm whose
-          // routes the catchers don't follow, opens the card here, with no
-          // page load, as a click on the card does.
+          // the document, which open a routed address, or a card's own URL
+          // in any realm the app knows, in the app, and the overlays of the
+          // cards around this one find the same link inside their cards and
+          // leave it too. Any click the catchers don't take keeps the
+          // browser's default. The one exception: a plain click on a
+          // followable link to this card's own URL, in a realm whose routes
+          // the catchers don't follow, opens the card here, with no page
+          // load, as a click on the card does, and the catchers never see it.
           if (!this.selectsCards) {
             let url = plainLinkClickURL(e);
             if (
