@@ -37,8 +37,8 @@ export type ReportRunChange = (runId: string) => Promise<void>;
 // it runs the script and records the script's end as its commit begins
 // (`scriptEndedAt`, or for a row without it the commit's claim), and an
 // attempt that takes the run over from another clears the admission (unless
-// the commit was claimed), so the row tells the three apart. A run waiting on a batch is in
-// its script, which its next pass picks up (ADR 030 §1.2).
+// the commit was claimed), so the row tells the three apart. A run waiting on
+// a batch is in its script, which its next pass picks up (ADR 030 §1.2).
 export function automationRunStep(
   run: Pick<
     AutomationRun,

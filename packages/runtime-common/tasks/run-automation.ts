@@ -899,9 +899,14 @@ async function attemptRun(
   }
   // The script is over, and what follows is the commit, whichever way it
   // ends: a realm can refuse it before the run claims it, or release the
-  // claim, and the run's last milestone still ends here.
+  // claim, and the run's last milestone still ends here. An attempt that no
+  // longer owns the running run records no end; the commit refuses it too.
   if (await recordAutomationRunScriptEnded(dbAdapter, runId, attempt)) {
     await ctx.reportRunChange?.(runId);
+  } else {
+    log.info(
+      `${tag} recorded no script end: another attempt owns the run, or it ended`,
+    );
   }
   return await commit(
     ctx,
