@@ -269,6 +269,51 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  for (let url of [
+    'https://openrouter.ai/api/v1/batches',
+    'https://openrouter.ai/api/v1/batches/batch_123',
+    'https://openrouter.ai/api/v1/%62atches',
+  ]) {
+    test(`a request to OpenRouter's batch API (${url}) is refused as platform-only, and nothing is sent`, async function (assert) {
+      let refusal: Awaited<ReturnType<typeof refusalOf>> | undefined;
+      let lines = await logLinesDuring(['call-api'], async () => {
+        refusal = await refusalOf(
+          sendCallApiRequest(
+            request({
+              method: 'POST',
+              url,
+              headers: { authorization: `Bearer ${TOKEN}` },
+              body: '{}',
+            }),
+            [{ token: TOKEN, value: SECRET }],
+          ),
+        );
+      });
+      assert.strictEqual(refusal!.error.code, 'guard-refused');
+      assert.strictEqual(refusal!.error.status, 502);
+      assert.strictEqual(refusal!.error.meta?.reason, 'platform-only');
+      assert.true(
+        lines.some((line) =>
+          line.message.startsWith('callApi refused: https://openrouter.ai/'),
+        ),
+        'the refusal is logged',
+      );
+    });
+  }
+
+  test("the batch API's path on another origin isn't refused", async function (assert) {
+    let response = await sendCallApiRequest(
+      request({ url: `${vendor.url}/api/v1/batches` }),
+      [],
+    );
+    assert.notStrictEqual(
+      response.status,
+      502,
+      'the same path on another origin reaches its vendor',
+    );
+    assert.strictEqual(vendor.requests.length, 1);
+  });
+
   test('a response over the cap is refused as response-too-large, never handed back cut short', async function (assert) {
     configureOutbound({
       devAllowlist: ['127.0.0.1', 'localhost'],

@@ -788,8 +788,10 @@ same list) for the batches created in the last 48 hours, and records each
 one older than 30 minutes (three times the longest a submit waits for
 OpenRouter's answer) that has no `ai_batches` row in
 `unrecorded_ai_batches` (batch id, model, status, request count, reported
-cost, created at). Each is logged and sent to Sentry once, as `OpenRouter
-batch <id> has no ai_batches row`. Staging and production share an OpenRouter
+cost, created at). Each is logged once, as `OpenRouter batch <id> has no
+ai_batches row`, and sent to Sentry once, as an event of the one issue
+`An OpenRouter batch has no ai_batches row, so nothing bills it`, tagged
+`ai-batch-id:<id>` with the batch's fields in its extras. Staging and production share an OpenRouter
 workspace, so it may be the other environment's batch; _Batches the settle
 job reports_ says how to tell, and how to record it from its submit's Sentry
 event or dismiss it. A row whose batch turns up in `ai_batches` after all is resolved by the next
@@ -885,8 +887,9 @@ shortfall is the charge's `unpaid_credits` in `credit_charge_costs`.
 ### A batch OpenRouter lists with no record
 
 **Find it.** The _OpenRouter Batched AI with no record_ panel lists the
-unresolved `unrecorded_ai_batches` rows. Each was logged and sent to Sentry
-once, as `OpenRouter batch <id> has no ai_batches row, so nothing bills it`.
+unresolved `unrecorded_ai_batches` rows. Each was sent to Sentry once, as an
+event of the issue `An OpenRouter batch has no ai_batches row, so nothing
+bills it`; search the issue's events by `ai-batch-id:<batch id>`.
 
 **Staging and production share one OpenRouter workspace.** Both
 environments' batch system keys are the same OpenRouter key, and
@@ -936,7 +939,9 @@ FROM ai_batches WHERE batch_id IN ('<batch id>', '<batch id>');
   gone with its realm, also pass `acts_as`, `realm` and `automation` from the
   event. The unrecorded row resolves as `recorded`.
 - **Neither environment has it, and no Sentry event matches.** Something
-  else in the workspace submitted it, such as someone using the key by hand.
+  else in the workspace submitted it, such as someone using the key by hand,
+  or a webhook probe (the `automation-diagnostics` skill). An automation
+  can't: `callApi` and `_request-forward` refuse OpenRouter's batch URLs.
   Investigate who before dismissing it. The platform pays for it either way,
   and nothing here can bill it.
 

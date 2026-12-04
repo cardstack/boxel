@@ -768,8 +768,8 @@ A probe batch is submitted straight to OpenRouter, so it has no `ai_batches`
 row. About 30 minutes after it is submitted, the settle job's reconcile pass
 in each environment that shares the workspace records it in
 `unrecorded_ai_batches` and raises a Sentry error titled
-`OpenRouter batch <id> has no ai_batches row, so nothing bills it` (the
-`pricing` skill, _Batches the settle job reports_). The check prints the probe's id and the cleanup for it.
+`An OpenRouter batch has no ai_batches row, so nothing bills it`, tagged
+`ai-batch-id:<id>` (the `pricing` skill, _Batches the settle job reports_). The check prints the probe's id and the cleanup for it.
 Once the reconcile pass has run, dismiss it in each environment, from
 `packages/realm-server`:
 

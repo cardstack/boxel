@@ -30,6 +30,7 @@ import {
   openRouterBatchURL,
   readOpenRouterBatch,
   readOpenRouterBatchList,
+  UNRECORDED_AI_BATCH_MESSAGE,
   type OpenRouterBatch,
   type OpenRouterBatchCall,
 } from './openrouter-batches.ts';
@@ -65,6 +66,10 @@ const RECONCILE_GRACE_MS = 30 * 60 * 1000;
 // 2. Lists every batch OpenRouter has accepted in the last 48 hours and
 //    records any with no `ai_batches` row as unrecorded: a batch the platform
 //    may pay for that nothing bills. Each is reported to Sentry once.
+//    OpenRouter lists every batch in the workspace of the key that asks,
+//    whichever key submitted it, so each environment's OpenRouter key
+//    belongs to a workspace no other environment submits through. Otherwise
+//    each environment reports the others' batches.
 //
 // `onProgress` is called after each batch and each page of the list, so the
 // job can tell the queue it is still making progress.
@@ -395,12 +400,16 @@ async function reconcileOpenRouterBatches(
     after = list.lastId;
   }
   for (let batch of found) {
-    let message = `OpenRouter batch ${batch.batchId} has no ai_batches row, so nothing bills it`;
     log.error(
-      `${message} (${batch.requestCount ?? 'unknown'} requests to ${batch.model ?? 'an unknown model'}, created ${batch.createdAt?.toISOString() ?? 'at an unknown time'}, status ${batch.status ?? 'unknown'}, cost ${batch.costUsd ?? 'not reported'})`,
+      `OpenRouter batch ${batch.batchId} has no ai_batches row, so nothing bills it (${batch.requestCount ?? 'unknown'} requests to ${batch.model ?? 'an unknown model'}, created ${batch.createdAt?.toISOString() ?? 'at an unknown time'}, status ${batch.status ?? 'unknown'}, cost ${batch.costUsd ?? 'not reported'})`,
     );
-    Sentry.captureMessage(message, {
+    // One Sentry issue holds every unrecorded batch: the message and
+    // fingerprint are fixed, and the batch id is a tag, so an issue's events
+    // can be searched and grouped by batch.
+    Sentry.captureMessage(UNRECORDED_AI_BATCH_MESSAGE, {
       level: 'error',
+      fingerprint: ['unrecorded-ai-batch'],
+      tags: { 'ai-batch-id': batch.batchId },
       extra: {
         batchId: batch.batchId,
         model: batch.model,

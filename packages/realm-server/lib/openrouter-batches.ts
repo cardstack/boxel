@@ -3,7 +3,7 @@
 // price. A submit answers with no cost, so batches are submitted and read only
 // through the batch path (`handle-ai-batches.ts`), which records each batch
 // for billing, and by the settle job (`ai-batch-settle.ts`), which bills each
-// one when it ends; `_request-forward` refuses these URLs.
+// one when it ends; `_request-forward` and `callApi` refuse these URLs.
 
 import { createHmac, timingSafeEqual } from 'crypto';
 import type { DBAdapter } from '@cardstack/runtime-common';
@@ -298,6 +298,11 @@ export function openRouterBatchListURL({
   }
   return url.href;
 }
+
+// The Sentry message the settle job reports each listed batch with no
+// `ai_batches` row under. The batch's id is the event's `ai-batch-id` tag.
+export const UNRECORDED_AI_BATCH_MESSAGE =
+  'An OpenRouter batch has no ai_batches row, so nothing bills it';
 
 // Reads a page of OpenRouter's batch list, or undefined when the answer isn't
 // one. `lastId` is what the next page continues after, while `hasMore`.

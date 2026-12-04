@@ -48,6 +48,7 @@ import {
 } from './client.ts';
 import { CredentialScrubber } from './scrubber.ts';
 import { tokenEndpointAt } from './token-endpoints.ts';
+import { isOpenRouterBatchURL } from '../openrouter-batches.ts';
 import { scrubError } from './scrub-error.ts';
 
 const log = logger('call-api');
@@ -103,7 +104,8 @@ export function safeResponseHeaders(headers: Headers): Record<string, string> {
 // under and is refused `credential-rejected` (see `key-grant-rejection.ts`).
 //
 // A request addressed to one of the platform's token endpoints is refused
-// before anything is sent, key or no key (see `tokenEndpointAt`).
+// before anything is sent, key or no key (see `tokenEndpointAt`). So is one
+// addressed to OpenRouter's batch API (see `sendCallApiRequest`).
 //
 // Each use of a share or key is recorded against it (`lib/key-uses.ts`): a
 // refusal raised while filling by `fill`, everything after by `recordUse`.
@@ -298,11 +300,31 @@ async function actOnVendorAnswer(
 
 // An automation run's call reads at most `options.responseByteBudget` of
 // the response, and reports what it read to `options.onResponseBytes`.
+//
+// A request addressed to OpenRouter's batch API is refused before anything
+// is sent, key or no key. A batch submit answers with no cost and a batch
+// can't be canceled, so a batch sent from here would be paid for by
+// whichever key it carried and recorded nowhere. The settle job lists every
+// batch in the platform's OpenRouter workspace and reports each one with no
+// `ai_batches` row as unbilled. A script batches its AI requests through
+// batched AI (`/_ai-batches`), which records and bills each batch.
 export async function sendCallApiRequest(
   request: CallApiRequest,
   credentials: CallApiCredential[],
   options: CallApiSendOptions = {},
 ): Promise<CallApiResponse> {
+  if (isOpenRouterBatchURL(request.url)) {
+    log.warn(
+      `callApi refused: ${recordedURL(request.url)} is OpenRouter's batch API, which only batched AI calls`,
+    );
+    throw new OperationFailure({
+      status: 502,
+      code: 'guard-refused',
+      title: 'Destination refused',
+      detail: `the request is addressed to OpenRouter's batch API, which a script reaches only through batched AI`,
+      meta: { reason: 'platform-only' },
+    });
+  }
   let scrubber = new CredentialScrubber();
   for (let { value, raw } of credentials) {
     scrubber.register(value);
