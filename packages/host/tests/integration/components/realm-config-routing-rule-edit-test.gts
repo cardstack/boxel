@@ -952,6 +952,33 @@ module(
         .containsText('The address has no :name part');
     });
 
+    test('a card by field value route shows how it works and an example', async function (assert) {
+      await renderRealmConfigEdit([
+        {
+          path: '/pets/:slug',
+          type: { module: './pet', name: 'Pet' },
+          match: { name: ':slug' },
+        },
+      ]);
+
+      assert
+        .dom('[data-test-route-match-how]')
+        .containsText(
+          'A visitor to /posts/hello-world sees the Post card whose slug is hello-world',
+        );
+      assert.dom('[data-test-route-card-how]').doesNotExist();
+      assert
+        .dom('[data-test-route-match-example]')
+        .hasText(
+          'With these settings, a visitor to /pets/example-slug sees the Pet card whose name is example-slug.',
+        );
+
+      await fillIn('[data-test-route-match-field="slug"]', '');
+      assert
+        .dom('[data-test-route-match-example]')
+        .doesNotExist('no example until a :name has a field');
+    });
+
     test('the file path example is shown only for a card by file path route', async function (assert) {
       await renderRealmConfigEdit([{ path: '/tos', redirectTo: '/terms' }]);
       assert.dom('[data-test-route-card-how]').doesNotExist();
