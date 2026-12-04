@@ -135,6 +135,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: pnpm run lint
         working-directory: packages/realm-historian
+      - name: Lint MCP Server
+        if: ${{ !cancelled() }}
+        run: pnpm run lint
+        working-directory: packages/mcp-server
       - name: Lint Base Realm
         if: ${{ !cancelled() }}
         run: pnpm run lint

@@ -18,6 +18,8 @@ on:
       - "packages/matrix/support/**"
       - "packages/postgres/**"
       - "packages/realm-server/**"
+      # The realm server is this package's consumer (ADR 053 §1.5).
+      - "packages/mcp-server/**"
       - "packages/realm-test-harness/**"
       - "packages/software-factory/**"
       # The skill loader reads the boxel-skills release the marketplace pins,

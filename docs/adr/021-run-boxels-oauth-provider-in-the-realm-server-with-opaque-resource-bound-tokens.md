@@ -119,9 +119,10 @@ besides the map it MUST take only the verified caller and the route its
 router selected, never the request. A route that checks its caller another way, by an
 operator token, a shared secret, or a session token it verifies itself, never
 reaches a controller, and so refuses OAuth tokens. `/mcp` is one route for
-every tool, so `/mcp`'s controller MUST admit a tool call only when the tool,
-where it is defined, names a scope the token holds. A tool that
-names no scope MUST NOT be served.
+every tool, so the MCP server at `/mcp` MUST admit a tool call only when the
+tool, where it is defined, names a scope the token holds, and MUST refuse any
+other with `403 insufficient_scope`, logged as the controller logs that
+refusal. A tool that names no scope MUST NOT be served.
 
 A resource that needs more than its scopes describe MUST be a new entry, not a
 wider scope. Each resource MUST publish protected-resource metadata (RFC 9728)

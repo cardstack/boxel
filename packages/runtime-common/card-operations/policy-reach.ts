@@ -65,7 +65,7 @@ import type { LinkStrategy } from '@cardstack/base/operations';
 
 // A grant whose rows this check walks from.
 export interface ReachingGrant {
-  rule: CompiledPolicyRule;
+  policyRule: CompiledPolicyRule;
   grant: CompiledOperationGrant;
   // The definition of the rule's type, which is where the walk starts.
   definition: Definition;
@@ -241,7 +241,7 @@ class ClosureWalker {
     reach: ReachingGrant,
     lane: 'document' | 'rendering',
   ): Promise<Reached[]> {
-    let root = reach.rule.targetType;
+    let root = reach.policyRule.targetType;
     let key = `${lane} ${keyOf(root, this.#env) ?? `${root.module}#${root.name}`}`;
     let walked = this.#closures.get(key);
     if (!walked) {
@@ -404,7 +404,7 @@ function documentMessage(
   anyType: boolean,
 ): string {
   let { operation } = reach.grant;
-  let from = reach.rule.targetType.name;
+  let from = reach.policyRule.targetType.name;
   let to = reached.codeRef.name;
   let sends =
     reach.governedBy === 'read'
@@ -425,7 +425,7 @@ function renderingMessage(
   anyType: boolean,
 ): string {
   let { operation } = reach.grant;
-  let from = reach.rule.targetType.name;
+  let from = reach.policyRule.targetType.name;
   let to = reached.codeRef.name;
   return [
     `The pages \`${operation}\` shows for ${from} cards can display the ${to} cards linked through \`${reached.via.join('.')}\`, ${ungrantedClause(to, kind, anyType)}.`,
@@ -486,7 +486,7 @@ function deliberately(
 }
 
 function narrowingFix(reach: ReachingGrant): string {
-  let from = reach.rule.targetType.name;
+  let from = reach.policyRule.targetType.name;
   let { operation } = reach.grant;
   switch (reach.governedBy) {
     case 'read':

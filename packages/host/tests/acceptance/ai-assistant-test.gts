@@ -2513,10 +2513,10 @@ module('Acceptance | AI Assistant tests', function (hooks) {
           type: 'user-workspace',
           url: testRealmURL,
         },
-        catalogRealmURL && {
+        catalogRealmURL() && {
           name: 'Cardstack Catalog',
           type: 'catalog-workspace',
-          url: catalogRealmURL,
+          url: catalogRealmURL(),
         },
         {
           name: 'Boxel Skills',

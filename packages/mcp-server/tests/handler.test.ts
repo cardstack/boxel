@@ -1,0 +1,268 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import {
+  ErrorCode,
+  LATEST_PROTOCOL_VERSION,
+} from '@modelcontextprotocol/sdk/types.js';
+
+import {
+  createMcpHandler,
+  MCP_SERVER_NAME,
+  MCP_SERVER_VERSION,
+} from '../src/handler.ts';
+import type {
+  McpCaller,
+  McpHandler,
+  McpScopeRefusal,
+  McpTool,
+} from '../src/types.ts';
+
+const READER: McpCaller = { scopes: ['boxel:read'] };
+const WRITER: McpCaller = { scopes: ['boxel:read', 'boxel:write'] };
+
+function testTool(name: string, scope: string): McpTool {
+  return {
+    scope,
+    definition: {
+      name,
+      description: `A test tool needing ${scope || 'no scope'}.`,
+      inputSchema: { type: 'object' },
+    },
+    async call(args) {
+      return {
+        content: [{ type: 'text', text: `${name} ${JSON.stringify(args)}` }],
+      };
+    },
+  };
+}
+
+const TEST_TOOLS = [
+  testTool('test_read', 'boxel:read'),
+  testTool('test_write', 'boxel:write'),
+  testTool('test_unscoped', ''),
+];
+
+function buildHandler(tools?: McpTool[]): McpHandler {
+  return createMcpHandler({
+    realmAccess: {},
+    outcomes: {},
+    limits: {},
+    telemetry: {},
+    docs: {},
+    ...(tools ? { tools } : {}),
+  });
+}
+
+function post(body: unknown): Request {
+  return new Request('http://localhost/mcp', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+async function answered(
+  result: Response | McpScopeRefusal,
+): Promise<{ status: number; body: any }> {
+  assert.ok(result instanceof Response, 'answered, not refused');
+  return { status: result.status, body: await result.json() };
+}
+
+async function rpc(
+  handler: McpHandler,
+  method: string,
+  params?: Record<string, unknown>,
+  caller: McpCaller = WRITER,
+): Promise<{ status: number; body: any }> {
+  return answered(
+    await handler(post({ jsonrpc: '2.0', id: 1, method, params }), caller),
+  );
+}
+
+function toolNames(body: any): string[] {
+  return body.result.tools.map((tool: { name: string }) => tool.name);
+}
+
+test('initialize answers with the server and its tools capability', async () => {
+  let { status, body } = await rpc(buildHandler(), 'initialize', {
+    protocolVersion: LATEST_PROTOCOL_VERSION,
+    capabilities: {},
+    clientInfo: { name: 'test-client', version: '1.0.0' },
+  });
+  assert.equal(status, 200);
+  assert.equal(body.id, 1);
+  assert.equal(body.result.protocolVersion, LATEST_PROTOCOL_VERSION);
+  assert.deepEqual(body.result.serverInfo, {
+    name: MCP_SERVER_NAME,
+    version: MCP_SERVER_VERSION,
+  });
+  assert.deepEqual(body.result.capabilities, { tools: {} });
+});
+
+test('ping answers with an empty result', async () => {
+  let { status, body } = await rpc(buildHandler(), 'ping');
+  assert.equal(status, 200);
+  assert.deepEqual(body.result, {});
+});
+
+test('tools/list lists no tools', async () => {
+  let { status, body } = await rpc(buildHandler(), 'tools/list');
+  assert.equal(status, 200);
+  assert.deepEqual(body.result, { tools: [] });
+});
+
+for (let method of ['GET', 'DELETE']) {
+  test(`${method} is answered 405, since there is no stream or session`, async () => {
+    let response = await buildHandler()(
+      new Request('http://localhost/mcp', {
+        method,
+        headers: { accept: 'application/json, text/event-stream' },
+      }),
+      WRITER,
+    );
+    assert.ok(response instanceof Response);
+    assert.equal(response.status, 405);
+    assert.equal(response.headers.get('allow'), 'POST');
+    let body = (await response.json()) as { jsonrpc: string; id: unknown };
+    assert.equal(body.jsonrpc, '2.0');
+    assert.equal(body.id, null);
+  });
+}
+
+test('a call to a tool that is not served is an unknown tool', async () => {
+  let { status, body } = await rpc(buildHandler(), 'tools/call', {
+    name: 'boxel_anything',
+    arguments: {},
+  });
+  assert.equal(status, 200);
+  assert.equal(body.id, 1);
+  assert.equal(body.error.code, ErrorCode.InvalidParams);
+  assert.match(body.error.message, /Unknown tool: boxel_anything/);
+});
+
+test('tools/list lists only the tools whose scope the caller holds', async () => {
+  let handler = buildHandler(TEST_TOOLS);
+  let { body: reader } = await rpc(handler, 'tools/list', undefined, READER);
+  assert.deepEqual(toolNames(reader), ['test_read']);
+  let { body: writer } = await rpc(handler, 'tools/list', undefined, WRITER);
+  assert.deepEqual(toolNames(writer), ['test_read', 'test_write']);
+});
+
+test('a tool that names no scope is never served', async () => {
+  let handler = buildHandler(TEST_TOOLS);
+  let { body: list } = await rpc(handler, 'tools/list', undefined, {
+    scopes: ['boxel:read', 'boxel:write', ''],
+  });
+  assert.ok(!toolNames(list).includes('test_unscoped'));
+  let { body } = await rpc(handler, 'tools/call', {
+    name: 'test_unscoped',
+    arguments: {},
+  });
+  assert.match(body.error.message, /Unknown tool: test_unscoped/);
+});
+
+test('a call to a tool whose scope the caller holds runs it', async () => {
+  let { status, body } = await rpc(buildHandler(TEST_TOOLS), 'tools/call', {
+    name: 'test_write',
+    arguments: { card: 'x' },
+  });
+  assert.equal(status, 200);
+  assert.deepEqual(body.result.content, [
+    { type: 'text', text: 'test_write {"card":"x"}' },
+  ]);
+});
+
+test("a call to a tool outside the caller's scopes is refused, naming its scope", async () => {
+  let result = await buildHandler(TEST_TOOLS)(
+    post({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'test_write', arguments: {} },
+    }),
+    READER,
+  );
+  assert.deepEqual(result, {
+    refused: 'insufficient-scope',
+    scope: 'boxel:write',
+    tool: 'test_write',
+  });
+});
+
+test('a batch is refused, and nothing in it runs', async () => {
+  let ran: string[] = [];
+  let tools = TEST_TOOLS.map((tool) => ({
+    ...tool,
+    async call(args: Record<string, unknown>, caller: McpCaller) {
+      ran.push(tool.definition.name);
+      return tool.call(args, caller);
+    },
+  }));
+  let call = (id: number, name: string) => ({
+    jsonrpc: '2.0',
+    id,
+    method: 'tools/call',
+    params: { name, arguments: {} },
+  });
+  for (let [batch, caller] of [
+    [[call(1, 'test_read')], READER],
+    [[call(1, 'test_read'), call(2, 'test_write')], READER],
+    [[call(1, 'test_read'), call(2, 'test_write')], WRITER],
+  ] as const) {
+    let { status, body } = await answered(
+      await buildHandler(tools)(post(batch), caller),
+    );
+    assert.equal(status, 400);
+    assert.equal(body.error.code, -32600);
+    assert.equal(body.id, null);
+  }
+  assert.deepEqual(ran, []);
+});
+
+test('a large batch is refused at once', async () => {
+  let pings = Array.from({ length: 50_000 }, (_, i) => ({
+    jsonrpc: '2.0',
+    id: i,
+    method: 'ping',
+  }));
+  let started = performance.now();
+  let { status } = await answered(
+    await buildHandler(TEST_TOOLS)(post(pings), READER),
+  );
+  assert.equal(status, 400);
+  assert.ok(
+    performance.now() - started < 2_000,
+    `answered in ${Math.round(performance.now() - started)}ms`,
+  );
+});
+
+test('a body that is not JSON is answered by the transport', async () => {
+  let result = await buildHandler(TEST_TOOLS)(
+    new Request('http://localhost/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      body: '{not json',
+    }),
+    READER,
+  );
+  let { status, body } = await answered(result);
+  assert.equal(status, 400);
+  assert.equal(body.error.code, -32700);
+});
+
+test('a notification is accepted with 202 and no body', async () => {
+  let response = await buildHandler()(
+    post({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+    WRITER,
+  );
+  assert.ok(response instanceof Response);
+  assert.equal(response.status, 202);
+  assert.equal(await response.text(), '');
+});

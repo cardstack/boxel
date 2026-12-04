@@ -234,7 +234,9 @@ export async function policyQueryScope(
         types: types.map(typeLabel).join(','),
         transport: invocation.transport ?? 'search',
         outcome,
-        rules: [...new Set(contributed.map(({ rule }) => rule.path))].join(','),
+        rules: [
+          ...new Set(contributed.map(({ policyRule }) => policyRule.path)),
+        ].join(','),
         grants: contributed.map(({ grant }) => grant.path).join(','),
         evaluationMs: elapsedMs(started),
         hypothetical: invocation.hypothetical ?? false,
@@ -518,9 +520,11 @@ async function grantFilters(
     // the cards stored under both, so each narrows its filter, combined with
     // AND (ADR 038 §1.5). They travel in the filter, so an explain shows them
     // with the rest of it, each as its author wrote it.
-    let pathConditions: Filter[] = [candidate.rule.paths, grant.paths].flatMap(
-      (paths) =>
-        paths ? [{ paths: paths.prefixes.map((prefix) => prefix.source) }] : [],
+    let pathConditions: Filter[] = [
+      candidate.policyRule.paths,
+      grant.paths,
+    ].flatMap((paths) =>
+      paths ? [{ paths: paths.prefixes.map((prefix) => prefix.source) }] : [],
     );
     filters.push({
       filter:
