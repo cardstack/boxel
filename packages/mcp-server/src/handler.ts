@@ -70,8 +70,15 @@ export function createMcpHandler(options: McpHandlerOptions): McpHandler {
       await server.connect(transport);
       return await transport.handleRequest(request);
     } finally {
-      await transport.close();
-      await server.close();
+      // Closing the server closes its transport. The response is already
+      // built by then, so a failure to close is logged rather than replacing
+      // it.
+      await server.close().catch((error: unknown) => {
+        console.error(
+          'mcp-server: failed to close the server for a request',
+          error,
+        );
+      });
     }
   };
 }
