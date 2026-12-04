@@ -5221,6 +5221,9 @@ module(`Integration | realm indexing`, function (hooks) {
         '@cardstack/base/number',
         '@cardstack/base/searchable',
         '@cardstack/base/string',
+        // The record of a routes read: the default head gives og:url through
+        // hrefTo. No module is behind it.
+        `${testRealmURL}_host-routes`,
         'https://localhost:4202/test/person',
         'https://packages/@cardstack/boxel-host/commands/create-ai-assistant-room',
         'https://packages/@cardstack/boxel-host/commands/send-ai-assistant-message',
@@ -5287,6 +5290,9 @@ module(`Integration | realm indexing`, function (hooks) {
         '@cardstack/base/searchable',
         '@cardstack/base/spec',
         '@cardstack/base/string',
+        // The record of a routes read: the default head gives og:url through
+        // hrefTo. No module is behind it.
+        `${testRealmURL}_host-routes`,
         'https://localhost:4202/test/person',
         'https://packages/@cardstack/boxel-host/commands/create-ai-assistant-room',
         'https://packages/@cardstack/boxel-host/commands/send-ai-assistant-message',
