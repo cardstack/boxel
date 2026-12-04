@@ -173,6 +173,9 @@ module(basename(import.meta.filename), function (hooks) {
     await settlePrerenderHtmlJobs(testDbAdapter, realm.url, {
       timeout: 60_000,
     });
+    if (!rows) {
+      throw new Error(`the rows for ${postsPath} were not found`);
+    }
     return rows;
   }
 
