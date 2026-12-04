@@ -18,7 +18,6 @@ import { action } from '@ember/object';
 import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { guidFor } from '@ember/object/internals';
-import { modifier } from 'ember-modifier';
 import { consume, provide } from 'ember-provide-consume-context';
 import { TrackedMap } from 'tracked-built-ins';
 import {
@@ -1482,7 +1481,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       : { ok: true, message: 'The browser can check this filter.' };
   }
 
-  // Parent link (spec D25)
+  // Parent link
 
   // A dynamic route under a dynamic route needs the link between their
   // cards.
@@ -1539,8 +1538,9 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       .join(', ')}.`;
   }
 
-  // The link validation would infer, when there is exactly one, which the
-  // editor writes into the route (D25).
+  // The link the server finds by itself: the only link between the two
+  // cards. The editor never writes it. `parent` is needed only when two or
+  // more links are possible, and then the author names one.
   private get inferredParentField(): string | undefined {
     if (!this.showParentLink || !isBlank(this.rule.parent)) {
       return undefined;
@@ -1553,34 +1553,18 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return candidates.length === 1 ? candidates[0]!.field : undefined;
   }
 
-  // Shown in the input until the link is written: the link the editor will
-  // write, when there is exactly one.
+  // When the server finds the link by itself, the input shows that link.
   private get parentPlaceholder(): string {
     return this.inferredParentField ?? 'category';
   }
 
-  // The editor writes the inferred link only after the author edits this
-  // route. A write when the editor opens would save realm.json although the
-  // author changed nothing.
-  @tracked private edited = false;
-
-  @action private markEdited() {
-    this.edited = true;
+  private get parentHelp(): string {
+    let inferred = this.inferredParentField;
+    if (inferred) {
+      return `Not needed: ${inferred} is the only link between the two cards, and the server uses it. Name a link only when there are two or more.`;
+    }
+    return `${this.parentLinkHint} When there are two or more, name the one to use.`;
   }
-
-  private writeInferredParent = modifier(
-    (_element: Element, [field, edited]: [string | undefined, boolean]) => {
-      if (!field || !edited) {
-        return;
-      }
-      queueMicrotask(() => {
-        if (this.isDestroying || this.isDestroyed) return;
-        if (isBlank(this.rule.parent) && this.showParentLink) {
-          this.args.model.parent = field;
-        }
-      });
-    },
-  );
 
   get parentValue(): string {
     return this.rule.parent ?? '';
@@ -1639,7 +1623,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       class='route {{this.statusState}}'
       data-test-routing-rule-edit
       data-test-route={{this.entry.label}}
-      {{this.writeInferredParent this.inferredParentField this.edited}}
     >
       <header class='route-header'>
         {{#if this.entry}}
@@ -1677,13 +1660,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
           {{/each}}
         </ul>
       {{/if}}
-      {{! An input or change event from this route's own controls, not from its
-          child routes below, counts as an edit of this route. }}
-      <div
-        class='route-body'
-        {{on 'input' this.markEdited}}
-        {{on 'change' this.markEdited}}
-      >
+      <div class='route-body'>
         <div class='kind-toggle' data-test-routing-rule-kind>
           {{! RadioInput names the group after itself when @name is absent,
               which is what keeps each route's radios independent. }}
@@ -1889,9 +1866,10 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                   <option value={{candidate.field}}></option>
                 {{/each}}
               </datalist>
-              <span class='hint'>{{this.parentLinkHint}}
-                The link is saved in the route, so a later change to the card
-                types cannot change what the route means.</span>
+              <span
+                class='hint'
+                data-test-route-parent-hint
+              >{{this.parentHelp}}</span>
             </div>
           </div>
         {{/if}}
