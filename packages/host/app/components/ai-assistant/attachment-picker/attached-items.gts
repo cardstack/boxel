@@ -5,8 +5,9 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import { and, gt, not } from '@cardstack/pretui/helpers';
+
 import { Tooltip, Pill } from '@cardstack/boxel-ui/components';
-import { and, gt, not } from '@cardstack/boxel-ui/helpers';
 
 import type { CardErrorJSONAPI } from '@cardstack/runtime-common';
 import {
