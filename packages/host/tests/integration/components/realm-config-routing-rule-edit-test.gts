@@ -1,4 +1,10 @@
-import { waitFor, click, fillIn, settled } from '@ember/test-helpers';
+import {
+  waitFor,
+  waitUntil,
+  click,
+  fillIn,
+  settled,
+} from '@ember/test-helpers';
 import GlimmerComponent from '@glimmer/component';
 
 import { getService } from '@universal-ember/test-support';
@@ -53,13 +59,24 @@ module(
       let cardsGrid: typeof import('@cardstack/base/cards-grid') =
         await loader.import('@cardstack/base/cards-grid');
 
-      let { field, contains, CardDef } = cardApi;
+      let { field, contains, linksTo, CardDef } = cardApi;
       let { default: StringField } = string;
       let { CardsGrid } = cardsGrid;
 
       class Pet extends CardDef {
         static displayName = 'Pet';
         @field name = contains(StringField);
+      }
+
+      class Category extends CardDef {
+        static displayName = 'Category';
+        @field slug = contains(StringField);
+      }
+
+      class Product extends CardDef {
+        static displayName = 'Product';
+        @field slug = contains(StringField);
+        @field category = linksTo(Category);
       }
 
       await setupIntegrationTestRealm({
@@ -69,6 +86,7 @@ module(
         },
         contents: {
           'pet.gts': { Pet },
+          'site.gts': { Category, Product },
           '.realm.json': `{ "name": "${realmName}" }`,
           'Pet/mango.json': new Pet({ name: 'Mango' }),
           'index.json': new CardsGrid(),
@@ -585,6 +603,228 @@ module(
       assert
         .dom('[data-test-path-warning]')
         .doesNotExist('multiple leading slashes collapse to one');
+    });
+
+    test('each route shows its number, full path, form and status', async function (assert) {
+      await renderRealmConfigEdit([
+        { path: '/docs' },
+        {
+          path: '/pets/:slug',
+          type: { module: './pet', name: 'Pet' },
+          match: { name: ':slug' },
+        },
+        { path: '/p/:id', card: './Pet/:id' },
+      ]);
+
+      await waitFor('[data-test-route="2"] [data-test-route-status="served"]');
+      assert
+        .dom('[data-test-route="1"] [data-test-route-form]')
+        .hasText('Card');
+      assert
+        .dom('[data-test-route="1"] [data-test-route-status]')
+        .hasAttribute(
+          'data-test-route-status',
+          'dropped',
+          'a fixed route with no card is not served',
+        );
+      assert
+        .dom('[data-test-route="1"] [data-test-route-warning="missing-form"]')
+        .exists('the validator says why');
+      assert
+        .dom('[data-test-route="2"] [data-test-route-full-path]')
+        .hasText('/pets/:slug');
+      assert
+        .dom('[data-test-route="2"] [data-test-route-form]')
+        .hasText('Field match');
+      assert
+        .dom('[data-test-route="2"] [data-test-route-match-field="slug"]')
+        .hasValue('name', 'the match row shows the field :slug matches');
+      assert
+        .dom('[data-test-route="2"] [data-test-route-order-note]')
+        .hasText('Gives Pet cards their address.');
+      assert
+        .dom('[data-test-route="3"] [data-test-route-form]')
+        .hasText('Card id template');
+      assert
+        .dom('[data-test-route="3"] [data-test-route-status]')
+        .hasAttribute('data-test-route-status', 'served');
+      assert
+        .dom('[data-test-route="3"] [data-test-route-order-note]')
+        .hasText(
+          'Gives cards whose id fits ./Pet/:id their address when route 2 does not fit them.',
+          'a later route gives an address only to the cards an earlier one does not fit',
+        );
+      assert
+        .dom('[data-test-routes-summary]')
+        .containsText('3 routes', 'the summary counts every route');
+      assert.dom('[data-test-routes-served]').hasText('2 served');
+      assert.dom('[data-test-routes-dropped]').hasText('1 not served');
+    });
+
+    test('dynamic siblings that match the same path say which is tried first', async function (assert) {
+      await renderRealmConfigEdit([
+        {
+          path: '/:slug',
+          type: { module: './pet', name: 'Pet' },
+          match: { name: ':slug' },
+        },
+        { path: '/:id', card: './Pet/:id' },
+      ]);
+
+      await waitFor('[data-test-route="2"] [data-test-route-status="served"]');
+      assert
+        .dom('[data-test-route="2"]')
+        .containsText(
+          'Tried after route 1, for a path that both match.',
+          'the later sibling says it is tried after the earlier one',
+        );
+      assert
+        .dom('[data-test-duplicate-path-warning]')
+        .doesNotExist('dynamic siblings may share a path');
+    });
+
+    test('switching a route to a field match shows a match row for each :name', async function (assert) {
+      await renderRealmConfigEdit([{ path: '/pets/:kind/:slug' }]);
+
+      await click(
+        '[data-test-routing-rule-kind] [data-test-boxel-radio-option-id="field-match"] input[type="radio"]',
+      );
+      assert
+        .dom('[data-test-add-new="instance"]')
+        .doesNotExist('the card chooser is gone');
+      assert.dom('[data-test-route-match-field="kind"]').exists();
+      assert.dom('[data-test-route-match-field="slug"]').exists();
+
+      await fillIn('[data-test-route-type-input]', './pet/Pet');
+      await fillIn('[data-test-route-match-field="kind"]', 'name');
+      await fillIn('[data-test-route-match-field="slug"]', 'title');
+      await waitFor('[data-test-route-warning]');
+      assert
+        .dom('[data-test-route-warning]')
+        .containsText(
+          ':kind is matched by more than one field',
+          'each :name is matched by exactly one field',
+        );
+    });
+
+    test('a where filter the browser cannot check is flagged', async function (assert) {
+      await renderRealmConfigEdit([
+        {
+          path: '/pets/:slug',
+          type: { module: './pet', name: 'Pet' },
+          match: { name: ':slug' },
+        },
+      ]);
+      await waitFor('[data-test-route-status="served"]');
+
+      await fillIn(
+        '[data-test-route-where-input]',
+        '{ "eq": { "name": "Mango" } }',
+      );
+      assert
+        .dom('[data-test-route-where-status]')
+        .hasAttribute('data-test-route-where-status', 'ok');
+
+      await fillIn(
+        '[data-test-route-where-input]',
+        '{ "matches": { "name": "Mango" } }',
+      );
+      assert
+        .dom('[data-test-route-where-status]')
+        .hasAttribute('data-test-route-where-status', 'bad');
+      await waitFor('[data-test-route-warning="invalid-where"]');
+      assert
+        .dom('[data-test-route-status]')
+        .hasAttribute('data-test-route-status', 'dropped');
+
+      await fillIn('[data-test-route-where-input]', '{ "eq": ');
+      assert
+        .dom('[data-test-route-where-status]')
+        .containsText('Not valid JSON');
+    });
+
+    test('a nested field match writes the link to its parent into the route', async function (assert) {
+      await renderRealmConfigEdit([
+        {
+          path: '/c/:category',
+          type: { module: './site', name: 'Category' },
+          match: { slug: ':category' },
+          routes: [
+            {
+              path: '/:product',
+              type: { module: './site', name: 'Product' },
+              match: { slug: ':product' },
+            },
+          ],
+        },
+      ]);
+
+      await waitFor('[data-test-route="1.1"]');
+      assert
+        .dom('[data-test-route="1.1"] [data-test-route-full-path]')
+        .hasText('/c/:category/:product');
+      await waitUntil(
+        () =>
+          (
+            document.querySelector(
+              '[data-test-route="1.1"] [data-test-route-parent-input]',
+            ) as HTMLInputElement | null
+          )?.value === 'category',
+      );
+      assert
+        .dom('[data-test-route="1.1"] [data-test-route-parent-input]')
+        .hasValue('category', 'the one link between the types is written');
+      assert
+        .dom('[data-test-route="1.1"] [data-test-route-status]')
+        .hasAttribute('data-test-route-status', 'served');
+      assert
+        .dom('[data-test-route="1"] [data-test-route-parent]')
+        .doesNotExist('a top-level route has no parent link');
+    });
+
+    test('routes can be reordered, and the numbers follow', async function (assert) {
+      await renderRealmConfigEdit([
+        { path: '/first', redirectTo: '/a' },
+        { path: '/second', redirectTo: '/b' },
+      ]);
+
+      assert
+        .dom('[data-test-route="1"] [data-test-route-full-path]')
+        .hasText('/first');
+      await click('[data-test-move-route-down="0"]');
+      assert
+        .dom('[data-test-route="1"] [data-test-route-full-path]')
+        .hasText('/second', 'the moved route takes the first place');
+      assert
+        .dom('[data-test-route="2"] [data-test-route-full-path]')
+        .hasText('/first');
+      assert
+        .dom('[data-test-move-route-up="0"]')
+        .isDisabled('the first route cannot move up');
+    });
+
+    test('a child route can be added under a card route but not a redirect', async function (assert) {
+      await renderRealmConfigEdit([
+        { path: '/docs', redirectTo: '/a' },
+        { path: '/c/:category', card: './Category/:category' },
+      ]);
+
+      assert
+        .dom('[data-test-route="1"] [data-test-child-routes]')
+        .doesNotExist('a redirect has no child routes');
+      await click(
+        '[data-test-route="2"] [data-test-child-routes] [data-test-add-route]',
+      );
+      await waitFor('[data-test-route="2.1"]');
+      assert
+        .dom('[data-test-route="2.1"] [data-test-route-form]')
+        .hasText(
+          'Field match',
+          'a child of a dynamic route starts as a field match',
+        );
+      assert
+        .dom('[data-test-route="2.1"] [data-test-route-parent]')
+        .exists('a dynamic child of a dynamic route asks for its parent link');
     });
   },
 );
