@@ -28,7 +28,7 @@ import {
   MenuDivider,
   MenuItem,
   getContrastColor,
-  toMenuItems,
+  type MenuItemOptions,
 } from '@cardstack/boxel-ui/helpers';
 import { cn, cssVar, optional, not } from '@cardstack/boxel-ui/helpers';
 
@@ -82,6 +82,7 @@ import { STACK_ITEM_ROLE } from './motion/stack-motion';
 import OperatorModeOverlays from './operator-mode-overlays';
 import FollowFocus from './stack-focus';
 
+import type ActionFailuresService from '../../services/action-failures';
 import type CardService from '../../services/card-service';
 import type NetworkService from '../../services/network';
 import type OperatorModeStateService from '../../services/operator-mode-state-service';
@@ -144,6 +145,7 @@ export default class OperatorModeStackItem extends Component<Signature> {
   @consume(CardCrudFunctionsContextName)
   declare private cardCrudFunctions: CardCrudFunctions;
 
+  @service declare private actionFailures: ActionFailuresService;
   @service declare private cardService: CardService;
   @service declare private network: NetworkService;
   @service declare private operatorModeStateService: OperatorModeStateService;
@@ -597,29 +599,29 @@ export default class OperatorModeStackItem extends Component<Signature> {
       return undefined;
     }
     let cardId = this.cardIdentifier;
-    let items = [
-      new MenuItem({
+    let items: MenuItemOptions[] = [
+      {
         label: 'Copy Card URL',
         action: () =>
           cardId &&
           copyOpenableURLToClipboard(cardId, this.network.virtualNetwork),
         icon: IconLink,
         disabled: !cardId,
-      }),
+      },
     ];
     // A card that failed to load is deleted on the same check as any other.
     if (cardId && this.operatorModeStateService.canDeleteCard(cardId)) {
-      items.push(
-        new MenuItem({
-          label: 'Delete Card',
-          action: () => this.cardCrudFunctions.deleteCard?.(cardId),
-          icon: IconTrash,
-          dangerous: true,
-          disabled: !this.cardCrudFunctions.deleteCard,
-        }),
-      );
+      items.push({
+        label: 'Delete Card',
+        action: () => this.cardCrudFunctions.deleteCard?.(cardId),
+        icon: IconTrash,
+        dangerous: true,
+        disabled: !this.cardCrudFunctions.deleteCard,
+      });
     }
-    return items;
+    return this.actionFailures.menuItems(items, {
+      subject: this.cardError?.meta?.cardTitle ?? undefined,
+    });
   }
 
   private get moreOptionsMenuItems() {
@@ -627,7 +629,7 @@ export default class OperatorModeStackItem extends Component<Signature> {
       return undefined;
     }
 
-    const items = toMenuItems(
+    const items = this.actionFailures.menuItems(
       this.card?.[getMenuItems]?.({
         canEdit: this.url ? this.realm.canWrite(this.url as string) : false,
         canDelete: this.url
@@ -642,6 +644,7 @@ export default class OperatorModeStackItem extends Component<Signature> {
           ? this.workspacePins.pinStateFor(rri(this.url))
           : undefined,
       }) ?? [],
+      { subject: this.card?.cardTitle },
     );
 
     if (this.canToggleExpanded) {

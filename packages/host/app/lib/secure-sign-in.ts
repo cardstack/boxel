@@ -32,7 +32,8 @@ export function withFragment(url: URL, fragment: Record<string, string>) {
 }
 
 // The account a link into the app asks it to be signed in as, such as the
-// one `boxel browse` names for its profile: `?signInAs=<Matrix user ID>`.
+// one an older boxel-cli's `boxel browse` names for an OAuth profile:
+// `?signInAs=<Matrix user ID>`.
 // Signed in as another account, or not at all, the app sends the user to the
 // secure origin to sign in as that one, which hands a sign-in back only once
 // its session is that account's. It names an account, never a credential.

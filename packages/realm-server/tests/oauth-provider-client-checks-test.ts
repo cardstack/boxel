@@ -32,6 +32,7 @@ import {
 } from '../lib/oauth-provider/new-client-limit.ts';
 import {
   OAuthProviderConfigError,
+  readLoopbackNetworkCheck,
   readNewClientLimit,
   readTokenLimit,
   readUnconnectedClientCap,
@@ -289,6 +290,39 @@ module(basename(import.meta.filename), function () {
             error.message,
           ),
       );
+    });
+  });
+
+  module('the loopback network check', function () {
+    test('logs when unset, enforces only when told to, and stops the server on anything else', function (assert) {
+      assert.strictEqual(readLoopbackNetworkCheck({}), 'log');
+      assert.strictEqual(
+        readLoopbackNetworkCheck({ BOXEL_OAUTH_LOOPBACK_NETWORK_CHECK: '' }),
+        'log',
+      );
+      assert.strictEqual(
+        readLoopbackNetworkCheck({ BOXEL_OAUTH_LOOPBACK_NETWORK_CHECK: 'log' }),
+        'log',
+      );
+      assert.strictEqual(
+        readLoopbackNetworkCheck({
+          BOXEL_OAUTH_LOOPBACK_NETWORK_CHECK: ' enforce ',
+        }),
+        'enforce',
+      );
+      for (let value of ['true', 'Enforce', 'refuse', 'off']) {
+        assert.throws(
+          () =>
+            readLoopbackNetworkCheck({
+              BOXEL_OAUTH_LOOPBACK_NETWORK_CHECK: value,
+            }),
+          (error: unknown) =>
+            error instanceof OAuthProviderConfigError &&
+            error.message ===
+              `BOXEL_OAUTH_LOOPBACK_NETWORK_CHECK must be log or enforce, not "${value}"`,
+          value,
+        );
+      }
     });
   });
 

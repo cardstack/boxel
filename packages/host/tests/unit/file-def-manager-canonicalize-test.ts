@@ -1,9 +1,15 @@
+import type Owner from '@ember/owner';
+
+import { createClient } from 'matrix-js-sdk';
 import { module, test } from 'qunit';
 
 import { inferContentType } from '@cardstack/runtime-common';
 import { canonicalizeMatrixMediaKey } from '@cardstack/runtime-common/ai/matrix-utils';
 
 import FileDefManagerImpl from '@cardstack/host/lib/file-def-manager';
+import type { ExtendedClient } from '@cardstack/host/services/matrix-sdk-loader';
+
+import type { SerializedFile } from '@cardstack/base/file-api';
 
 function makeFakeFileApi() {
   return {
@@ -44,11 +50,33 @@ module('Unit | file-def-manager canonicalize', function () {
         in: 'http://localhost/_matrix/media/v3/thumbnail/localhost/abc123/256',
         out: 'mxc://localhost/abc123',
       },
+      {
+        in: 'http://localhost/_matrix/client/v1/media/download/localhost/abc123?allow_redirect=true',
+        out: 'mxc://localhost/abc123',
+      },
+      {
+        in: 'http://localhost/_matrix/client/v1/media/thumbnail/localhost/abc123?width=96',
+        out: 'mxc://localhost/abc123',
+      },
     ];
 
     for (let c of cases) {
       let got = canonicalizeMatrixMediaKey(c.in);
       assert.strictEqual(got, c.out, `canonicalized ${c.in} => ${got}`);
+    }
+  });
+
+  test('canonicalizeMatrixMediaKey leaves a URL whose path is not a Matrix media path unchanged', function (assert) {
+    let urls = [
+      'http://test-realm/reports/download/quarterly/latest',
+      'http://test-realm/images/thumbnail/localhost/abc123/256',
+      'http://test-realm/proxy/_matrix/media/v3/download/localhost/abc123',
+      'http://localhost/_matrix/media/v3/config',
+      'http://localhost/_matrix/media/v3/download/localhost',
+    ];
+
+    for (let url of urls) {
+      assert.strictEqual(canonicalizeMatrixMediaKey(url), url, url);
     }
   });
 
@@ -573,5 +601,208 @@ module('Unit | file-def-manager canonicalize', function () {
       let result = inferContentType(c.filename);
       assert.strictEqual(result, c.expected, `${c.filename} => ${c.expected}`);
     }
+  });
+});
+
+module('Unit | file-def-manager media downloads', function (hooks) {
+  const homeserverOrigin = 'https://matrix.example.test';
+  const accessToken = 'user-matrix-access-token';
+  // Every host the tests name ends in `.example.test`; requests to any of
+  // them are recorded, so a request to one that isn't the homeserver shows up.
+  const testHostSuffix = '.example.test';
+
+  let requests: { url: string; authorization: string | null }[];
+  // What the fake homeserver serves, by media path.
+  let media: Map<string, string>;
+  let originalFetch: typeof globalThis.fetch;
+  let manager: FileDefManagerImpl;
+
+  // The homeserver's authenticated media download path for a media item.
+  function mediaPath(serverName: string, mediaId: string) {
+    return `/_matrix/client/v1/media/download/${serverName}/${mediaId}`;
+  }
+
+  function cardFile(url: string): SerializedFile {
+    return {
+      url,
+      sourceUrl: 'http://test-realm/test/Skill/1',
+      name: 'Skill',
+      contentType: 'application/vnd.card+json',
+    } as SerializedFile;
+  }
+
+  function cardDocument(title: string) {
+    return JSON.stringify({
+      data: { type: 'card', attributes: { cardTitle: title } },
+    });
+  }
+
+  hooks.beforeEach(function () {
+    requests = [];
+    media = new Map();
+    originalFetch = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      let url = new URL(input instanceof Request ? input.url : String(input));
+      if (!url.hostname.endsWith(testHostSuffix)) {
+        return originalFetch(input, init);
+      }
+      requests.push({
+        url: url.href,
+        authorization: new Headers(init?.headers).get('Authorization'),
+      });
+      let body =
+        url.origin === homeserverOrigin ? media.get(url.pathname) : undefined;
+      return body === undefined
+        ? new Response('not found', { status: 404 })
+        : new Response(body);
+    };
+
+    let client = createClient({
+      baseUrl: homeserverOrigin,
+      accessToken,
+      userId: '@user:example.test',
+    });
+    manager = new FileDefManagerImpl({
+      owner: null as unknown as Owner,
+      client: client as unknown as ExtendedClient,
+      getCardAPI: () => ({}) as any,
+      getFileAPI: () => ({}) as any,
+    });
+  });
+
+  hooks.afterEach(function () {
+    globalThis.fetch = originalFetch;
+  });
+
+  test('a card file downloads from the homeserver, whatever host its url names', async function (assert) {
+    media.set(mediaPath('example.test', 'stored-card'), cardDocument('Stored'));
+    media.set(
+      mediaPath('example.test', 'other-host-card'),
+      cardDocument('Other'),
+    );
+    media.set(mediaPath('example.test', 'mxc-card'), cardDocument('Mxc'));
+
+    let stored = await manager.downloadCardFileDef(
+      cardFile(
+        `${homeserverOrigin}${mediaPath('example.test', 'stored-card')}?allow_redirect=true`,
+      ),
+    );
+    let otherHost = await manager.downloadCardFileDef(
+      cardFile(
+        'https://files.example.test/_matrix/media/v3/download/example.test/other-host-card/skill.json?v=1',
+      ),
+    );
+    let mxc = await manager.downloadCardFileDef(
+      cardFile('mxc://example.test/mxc-card'),
+    );
+
+    assert.deepEqual(
+      [stored, otherHost, mxc].map((doc) => doc.data.attributes?.cardTitle),
+      ['Stored', 'Other', 'Mxc'],
+      'each card downloads',
+    );
+    assert.deepEqual(
+      requests.map(({ url, authorization }) => ({
+        origin: new URL(url).origin,
+        path: new URL(url).pathname,
+        authorization,
+      })),
+      ['stored-card', 'other-host-card', 'mxc-card'].map((mediaId) => ({
+        origin: homeserverOrigin,
+        path: mediaPath('example.test', mediaId),
+        authorization: `Bearer ${accessToken}`,
+      })),
+      'every request goes to the homeserver with the token',
+    );
+  });
+
+  test('a file blob downloads from the homeserver, whatever host its url names', async function (assert) {
+    media.set(mediaPath('example.test', 'debug-log'), 'debug event list');
+
+    let blob = await manager.downloadContentAsBlob(
+      cardFile(
+        'https://files.example.test/_matrix/client/v1/media/download/example.test/debug-log',
+      ),
+    );
+
+    assert.strictEqual(await blob.text(), 'debug event list');
+    assert.deepEqual(
+      requests.map(({ url }) => new URL(url).origin),
+      [homeserverOrigin],
+      'the only request goes to the homeserver',
+    );
+  });
+
+  test('a url that names no Matrix media item is refused without a request', async function (assert) {
+    let urls = [
+      'https://files.example.test/skills/skill.json',
+      // A `download/<a>/<b>` path outside a homeserver media path names no
+      // media item.
+      'https://files.example.test/exports/download/example.test/stored-card',
+    ];
+
+    for (let url of urls) {
+      await assert.rejects(
+        manager.downloadCardFileDef(cardFile(url)),
+        /Not a Matrix media URL/,
+        `card download of ${url} is refused`,
+      );
+      await assert.rejects(
+        manager.downloadContentAsBlob(cardFile(url)),
+        /Not a Matrix media URL/,
+        `blob download of ${url} is refused`,
+      );
+    }
+    assert.deepEqual(requests, [], 'no request is made');
+  });
+
+  test("room events' content hashes are checked against the homeserver's copy", async function (assert) {
+    let content = cardDocument('Recached');
+    media.set(mediaPath('example.test', 'recached-card'), content);
+    let contentHash = await manager.getContentHash(content);
+
+    let unnamedContentHash = await manager.getContentHash(
+      cardDocument('Not media'),
+    );
+
+    await manager.recacheContentHash(
+      contentHash,
+      'https://files.example.test/_matrix/media/v3/download/example.test/recached-card',
+    );
+    // Room events reach this unawaited, so a URL naming no media item is
+    // skipped rather than rejected.
+    await manager.recacheContentHash(
+      unnamedContentHash,
+      'https://files.example.test/_matrix/media/recached-card.json',
+    );
+
+    assert.false(
+      manager.contentHashCache.has(unnamedContentHash),
+      'a url naming no media item is skipped',
+    );
+    assert.deepEqual(
+      requests.map(({ url, authorization }) => ({
+        origin: new URL(url).origin,
+        path: new URL(url).pathname,
+        authorization,
+      })),
+      [
+        {
+          origin: homeserverOrigin,
+          path: mediaPath('example.test', 'recached-card'),
+          authorization: `Bearer ${accessToken}`,
+        },
+      ],
+      'the only request goes to the homeserver',
+    );
+    let cachedUrl = new URL(
+      manager.contentHashCache.get(contentHash) ?? '',
+      'about:blank',
+    );
+    assert.strictEqual(
+      cachedUrl.origin,
+      homeserverOrigin,
+      'the cache keeps the homeserver URL',
+    );
   });
 });

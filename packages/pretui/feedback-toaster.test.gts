@@ -76,6 +76,26 @@ module('Pretui | toaster | rules', function () {
     assert.strictEqual(toastLive('info'), 'polite', 'status is polite');
   });
 
+  test('a priority overrides what the severity would pick', function (assert) {
+    assert.strictEqual(
+      toastRole('warning', 'low'),
+      'status',
+      'a low-priority warning waits',
+    );
+    assert.strictEqual(toastLive('warning', 'low'), 'polite');
+    assert.strictEqual(
+      toastRole('success', 'high'),
+      'alert',
+      'a high-priority success interrupts',
+    );
+    assert.strictEqual(toastLive('success', 'high'), 'assertive');
+    assert.strictEqual(
+      toastRole('danger', undefined),
+      'alert',
+      'no priority leaves the severity to choose',
+    );
+  });
+
   test('React placement spellings map onto the logical enum', function (assert) {
     assert.strictEqual(resolveToastPlacement('bottom-right'), 'bottom-end');
     assert.strictEqual(resolveToastPlacement('top-left'), 'top-start');
@@ -196,6 +216,29 @@ module('Pretui | toaster | render', function (hooks) {
       bad?.getAttribute('data-tone'),
       'danger',
       'and reflects its tone for styling',
+    );
+  });
+
+  test("a toast's priority sets its role over its tone", async function (assert) {
+    let store = new ToastStore();
+    store.show({
+      id: 'follow-up',
+      title: 'Could not copy',
+      tone: 'warning',
+      priority: 'low',
+    });
+
+    await render(<template><Toaster @store={{store}} /></template>);
+
+    let toast = document.querySelector(
+      '[data-test-pretui-toast-item="follow-up"]',
+    );
+    assert.strictEqual(toast?.getAttribute('role'), 'status', 'it waits');
+    assert.strictEqual(toast?.getAttribute('aria-live'), 'polite');
+    assert.strictEqual(
+      toast?.getAttribute('data-tone'),
+      'warning',
+      'and still looks like a warning',
     );
   });
 

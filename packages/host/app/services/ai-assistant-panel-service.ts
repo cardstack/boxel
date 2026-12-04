@@ -80,6 +80,12 @@ export default class AiAssistantPanelService extends Service {
   // object per request, so the room can tell a request it has handled from a
   // new one for the same room.
   @tracked promptFocusRequest: { roomId: string } | undefined = undefined;
+  // The AI Assistant toast's height in pixels, 0 while it is hidden, so the
+  // host's own toasts can sit above it.
+  @tracked toastHeight = 0;
+  // The open panel's width in pixels, 0 while it is closed, so the host's own
+  // toasts can sit beside it.
+  @tracked panelWidth = 0;
 
   constructor(owner: Owner) {
     super(owner);

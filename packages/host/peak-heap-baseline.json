@@ -1,48 +1,6 @@
 {
   "main": [
     {
-      "run": 45692806891,
-      "at": "2026-11-25T20:13:06Z",
-      "peakMb": 357,
-      "highestShardMb": 739,
-      "shards": 16
-    },
-    {
-      "run": 45780997825,
-      "at": "2026-11-26T08:10:53Z",
-      "peakMb": 371,
-      "highestShardMb": 736,
-      "shards": 16
-    },
-    {
-      "run": 45789599821,
-      "at": "2026-11-26T09:11:02Z",
-      "peakMb": 365,
-      "highestShardMb": 748,
-      "shards": 16
-    },
-    {
-      "run": 45829536240,
-      "at": "2026-11-26T13:28:50Z",
-      "peakMb": 368,
-      "highestShardMb": 733,
-      "shards": 16
-    },
-    {
-      "run": 45851048106,
-      "at": "2026-11-26T15:38:07Z",
-      "peakMb": 377,
-      "highestShardMb": 743,
-      "shards": 16
-    },
-    {
-      "run": 45869068844,
-      "at": "2026-11-26T17:35:47Z",
-      "peakMb": 393,
-      "highestShardMb": 746,
-      "shards": 16
-    },
-    {
       "run": 45876573716,
       "at": "2026-11-26T18:31:11Z",
       "peakMb": 368,
@@ -278,6 +236,48 @@
       "at": "2026-12-03T00:53:30Z",
       "peakMb": 366,
       "highestShardMb": 793,
+      "shards": 16
+    },
+    {
+      "run": 47035421988,
+      "at": "2026-12-03T04:27:43Z",
+      "peakMb": 379,
+      "highestShardMb": 758,
+      "shards": 16
+    },
+    {
+      "run": 47108006833,
+      "at": "2026-12-03T12:40:54Z",
+      "peakMb": 395,
+      "highestShardMb": 788,
+      "shards": 16
+    },
+    {
+      "run": 47128719377,
+      "at": "2026-12-03T14:37:04Z",
+      "peakMb": 367,
+      "highestShardMb": 776,
+      "shards": 16
+    },
+    {
+      "run": 47150206414,
+      "at": "2026-12-03T16:24:33Z",
+      "peakMb": 390,
+      "highestShardMb": 776,
+      "shards": 16
+    },
+    {
+      "run": 47181889163,
+      "at": "2026-12-03T19:09:41Z",
+      "peakMb": 388,
+      "highestShardMb": 775,
+      "shards": 16
+    },
+    {
+      "run": 47219153892,
+      "at": "2026-12-03T22:36:36Z",
+      "peakMb": 375,
+      "highestShardMb": 762,
       "shards": 16
     }
   ]

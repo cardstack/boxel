@@ -129,12 +129,7 @@ describe('boxel --profile', () => {
     profilesFile = join(tmpHome, '.boxel-cli', 'profiles.json');
     let pm = new ProfileManager(join(tmpHome, '.boxel-cli'));
     for (let id of [ALICE, BOB]) {
-      await pm.addProfileWithAuth(id, {
-        accessToken: `token-for-${id}`,
-        userId: id,
-        deviceId: 'DEVICE',
-        matrixUrl: 'http://localhost:8008',
-      });
+      pm.addPasswordProfile(id, { matrixUrl: 'http://localhost:8008' });
     }
   });
 

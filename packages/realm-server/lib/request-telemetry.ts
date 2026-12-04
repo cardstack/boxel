@@ -7,21 +7,30 @@
 // - An event raised during a request to the secure origin, to a proxy route,
 //   to a system-key route or to a key route keeps only the method and the
 //   URL's origin and path. The secure origin is where credentials are typed. A
-//   proxy route's body is the caller's own content (a forwarded request's URL,
-//   headers and body, or a whole prompt), and its query string can carry a
-//   token. A system-key route's body carries a key's value, and a key route's
-//   body can carry a key's value or the ticket that authorizes writing one.
+//   proxy route's
+//   body is the caller's own content (a forwarded request's URL, headers and
+//   body, or a whole prompt), and its query string can carry a token. A
+//   system-key route's body carries a key's value, and a key route's body can
+//   carry a key's value or the ticket that authorizes writing one.
 // - An event raised during any other request keeps its request context, minus
 //   the credential headers (`Authorization`, `Proxy-Authorization`, `Cookie`,
 //   `Set-Cookie` and the request-signature headers) and the parsed cookies,
 //   and with any `token` query parameter masked. The caller's session token
 //   is no help in triage and is a liability once stored.
+// - Telemetry about a request to an OAuth route (`/_oauth-provider/*`, which
+//   is also a key route, the provider's `/.well-known/oauth-*` documents, and
+//   `/mcp`) keeps no address of the caller's. Its event's request context
+//   also drops the address headers (`X-Forwarded-For`, `X-Real-IP`,
+//   `Forwarded`, `x-boxel-client-ip` and the like); its breadcrumbs have their
+//   values masked in the request log's debug header line; and its spans drop
+//   the address attributes (below). The same goes for every request the first
+//   bullet covers.
 // - On every event, a breadcrumb that names a proxy route's or a key route's
 //   URL (the request log line, kept by Sentry's console integration) loses
 //   that URL's query string. A breadcrumb that carries the realm sessions of
 //   a render (the prerender server's reproduce line at debug) has them masked.
-//   Nothing here looks for header values in a breadcrumb: the request log's
-//   header line masks the credential headers before it is written.
+//   Nothing here looks for credential header values in a breadcrumb: the
+//   request log's header line masks them before it is written.
 // - A process that calls `keepMethodAndPathOnlyForEveryRequest()`, such as the
 //   prerender server and the prerender manager, treats every request as the
 //   first bullet does, and its breadcrumbs lose the query string of every URL
@@ -36,8 +45,13 @@
 //   route, each keeps only its origin and path, with no query string or
 //   fragment; on any other, each keeps its query with any `token` parameter
 //   masked. A URL attribute that itself names the secure origin, a proxy route
-//   or a key route keeps only its origin and path either way. A transaction's
-//   name and its spans' descriptions are the method and path alone already.
+//   or a key route keeps only its origin and path either way. The spans' data
+//   also records the peer's address (`http.client_ip`, read from
+//   `X-Forwarded-For`, and the socket's), from which the caller's network can
+//   be worked out. A span of a request that keeps no address of the caller's
+//   drops those, as does a span whose own URL names such a route. A
+//   transaction's name and its spans' descriptions are the method and path
+//   alone already.
 //
 // Kept free of imports so `instrument.ts`, which runs before anything else,
 // can install it.
@@ -75,6 +89,26 @@ export const OAUTH_PATH = '/_oauth';
 // Boxel's own OAuth provider, whose requests carry authorization codes, PKCE
 // verifiers and refresh tokens in their query strings and bodies.
 export const OAUTH_PROVIDER_PATH = '/_oauth-provider';
+// A sign-in handed to an OAuth caller that may sign in as its user, whose
+// answers carry a Matrix login token or a realm-server session.
+export const OAUTH_SIGN_IN_TOKEN_PATH = '/_oauth-sign-in-token';
+// The provider's routes outside that prefix: its discovery document (RFC 8414),
+// each resource's metadata document beneath the protected-resource path (RFC
+// 9728), and the MCP resource.
+export const OAUTH_DISCOVERY_PATH = '/.well-known/oauth-authorization-server';
+export const OAUTH_PROTECTED_RESOURCE_PATH =
+  '/.well-known/oauth-protected-resource';
+export const MCP_RESOURCE_PATH = '/mcp';
+
+// The OAuth routes: the provider's and the MCP resource's. Telemetry about a
+// request to one keeps no address of the caller's, since a network can be
+// worked out from an address (ADR 021 §1.7).
+const oauthRoutePaths = [
+  OAUTH_PROVIDER_PATH,
+  OAUTH_DISCOVERY_PATH,
+  OAUTH_PROTECTED_RESOURCE_PATH,
+  MCP_RESOURCE_PATH,
+];
 
 const keyRoutePaths = [
   USER_KEYS_PATH,
@@ -91,6 +125,7 @@ const keyRoutePaths = [
   SECURE_WINDOW_PATH,
   OAUTH_PATH,
   OAUTH_PROVIDER_PATH,
+  OAUTH_SIGN_IN_TOKEN_PATH,
 ];
 
 // The operator routes that store a system key, and everything beneath them.
@@ -126,6 +161,32 @@ const credentialHeaders = new Set([
 ]);
 
 const credentialHeaderName = /signature|token|secret|api-?key/i;
+
+// The headers whose value is a caller's address: the ones Sentry itself reads
+// a client's address from, and `x-boxel-client-ip`, which the realm server
+// sets from `X-Forwarded-For` (`CLIENT_IP_HEADER`) and a caller can also send.
+// An event's request context drops them on an OAuth route, and a breadcrumb
+// of such a request has their values masked wherever a header dump names
+// them.
+const addressHeaders = [
+  'x-client-ip',
+  'x-forwarded-for',
+  'fly-client-ip',
+  'cf-connecting-ip',
+  'fastly-client-ip',
+  'true-client-ip',
+  'x-real-ip',
+  'x-cluster-client-ip',
+  'x-forwarded',
+  'forwarded-for',
+  'forwarded',
+  'x-vercel-forwarded-for',
+  'x-boxel-client-ip',
+];
+
+function isAddressHeader(name: string): boolean {
+  return addressHeaders.includes(name.toLowerCase());
+}
 
 export function isCredentialHeader(name: string): boolean {
   return (
@@ -225,6 +286,14 @@ export function isKeyRoutePath(pathname: string): boolean {
   );
 }
 
+// Matches an OAuth route, or any path beneath one, the same way.
+function isOAuthRoutePath(pathname: string): boolean {
+  let path = pathname.toLowerCase();
+  return oauthRoutePaths.some(
+    (oauthPath) => path === oauthPath || path.startsWith(`${oauthPath}/`),
+  );
+}
+
 // The operator routes that store a secret of the platform's own: system keys,
 // the platform's own OAuth clients, and platform secrets.
 function isSystemKeysPath(pathname: string): boolean {
@@ -282,22 +351,33 @@ export function withOAuthProviderSecretsLabeled(value: string): string {
   );
 }
 
-// Every string in an event, labeled as above. An event is plain data, so this
-// walks it whole, down to a depth no event reaches.
-function withOAuthProviderSecretsLabeledDeep(
+// A header dump names an address header with its value, as the request log's
+// debug header line (`JSON.stringify` of the headers) writes it: a string, or
+// a list of strings.
+const addressHeaderInDump = new RegExp(
+  `("(?:${addressHeaders.map(escapeRegExp).join('|')})":)("(?:[^"\\\\]|\\\\.)*"|\\[[^\\]]*\\])`,
+  'gi',
+);
+
+function withAddressHeadersMasked(value: string): string {
+  return value.replace(addressHeaderInDump, `$1"${MASKED}"`);
+}
+
+// Every string in an event, with `edit` applied. An event is plain data, so
+// this walks it whole, down to a depth no event reaches.
+function withEveryString(
   value: unknown,
+  edit: (value: string) => string,
   depth = 0,
 ): unknown {
   if (typeof value === 'string') {
-    return withOAuthProviderSecretsLabeled(value);
+    return edit(value);
   }
   if (depth > 16 || value === null || typeof value !== 'object') {
     return value;
   }
   if (Array.isArray(value)) {
-    return value.map((item) =>
-      withOAuthProviderSecretsLabeledDeep(item, depth + 1),
-    );
+    return value.map((item) => withEveryString(item, edit, depth + 1));
   }
   // Only plain data: anything else (a class instance the SDK keeps for its own
   // processing) is never sent as it is.
@@ -308,7 +388,7 @@ function withOAuthProviderSecretsLabeledDeep(
   return Object.fromEntries(
     Object.entries(value).map(([key, item]) => [
       key,
-      withOAuthProviderSecretsLabeledDeep(item, depth + 1),
+      withEveryString(item, edit, depth + 1),
     ]),
   );
 }
@@ -450,7 +530,12 @@ function bodyWithTokenMasked(request: SentryRequestData): unknown {
     : data;
 }
 
-function withoutCredentials(request: SentryRequestData): SentryRequestData {
+// The request context minus its credentials, and minus the caller's address
+// when `withoutAddress` is set.
+function withoutCredentials(
+  request: SentryRequestData,
+  withoutAddress: boolean,
+): SentryRequestData {
   let { cookies: _cookies, headers, ...rest } = request;
   let kept: SentryRequestData = {
     ...rest,
@@ -465,7 +550,10 @@ function withoutCredentials(request: SentryRequestData): SentryRequestData {
   }
   let keptHeaders: Record<string, string | string[] | undefined> = {};
   for (let [name, value] of Object.entries(headers)) {
-    if (!isCredentialHeader(name)) {
+    if (
+      !isCredentialHeader(name) &&
+      !(withoutAddress && isAddressHeader(name))
+    ) {
       keptHeaders[name] = value;
     }
   }
@@ -496,6 +584,20 @@ export function keepsMethodAndPathOnly(request: {
   );
 }
 
+// Whether telemetry about this request keeps no address of the caller's: a
+// request that keeps only its method and path, and a request to an OAuth
+// route.
+function keepsNoAddress(request: {
+  url?: string;
+  headers?: Record<string, string | string[] | undefined>;
+}): boolean {
+  if (keepsMethodAndPathOnly(request)) {
+    return true;
+  }
+  let parsed = parseURL(request.url);
+  return parsed !== undefined && isOAuthRoutePath(parsed.pathname);
+}
+
 type SpanData = Record<string, unknown>;
 
 interface SpanJSON {
@@ -513,6 +615,17 @@ const fullURLAttributes = ['url', 'http.url', 'url.full'];
 const pathAndQueryAttributes = ['http.target'];
 const queryAttributes = ['http.query', 'url.query'];
 const fragmentAttributes = ['http.fragment', 'url.fragment'];
+// The span attributes that record a peer's address: on a server span the
+// caller's, as `X-Forwarded-For` names it (`http.client_ip`, `client.address`),
+// and the socket peer's (`net.peer.ip` and its successors); on a child span,
+// the remote server's.
+const addressAttributes = [
+  'http.client_ip',
+  'client.address',
+  'net.peer.ip',
+  'net.sock.peer.addr',
+  'network.peer.address',
+];
 
 // The request a span's attributes describe, as `event.request` would.
 function spanRequest(data: SpanData): SentryRequestData {
@@ -552,17 +665,27 @@ function queryAttributeWithTokenMasked(query: unknown): unknown {
   return `?${queryWithTokenMasked(query.slice(1)) as string}`;
 }
 
+// What telemetry about the incoming request keeps (`keepsMethodAndPathOnly`,
+// `keepsNoAddress`).
+interface RequestRules {
+  methodAndPathOnly: boolean;
+  noAddress: boolean;
+}
+
 // The URL attributes of a span or breadcrumb follow the incoming request's
 // rules. A URL attribute that names the secure origin, a proxy route or a key
-// route itself keeps only its origin and path whatever the request.
-function scrubURLAttributes(
-  data: SpanData,
-  methodAndPathOnly: boolean,
-): SpanData {
-  let pathOnly = methodAndPathOnly || keepsMethodAndPathOnly(spanRequest(data));
+// route itself keeps only its origin and path whatever the request. The
+// peer's address is dropped where the request keeps no address of the
+// caller's, or the span's own URL names a route that keeps none.
+function scrubURLAttributes(data: SpanData, rules: RequestRules): SpanData {
+  let own = spanRequest(data);
+  let pathOnly = rules.methodAndPathOnly || keepsMethodAndPathOnly(own);
+  let noAddress = pathOnly || rules.noAddress || keepsNoAddress(own);
   let scrubbed: SpanData = {};
   for (let [name, value] of Object.entries(data)) {
-    if (typeof value !== 'string') {
+    if (noAddress && addressAttributes.includes(name)) {
+      continue;
+    } else if (typeof value !== 'string') {
       scrubbed[name] = scrubbedStrings(value);
     } else if (fullURLAttributes.includes(name)) {
       let parsed = parseURL(value);
@@ -594,41 +717,73 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+// The request log's lines that name the incoming request (`httpLogging` in
+// `middleware/index.ts`): `<-- METHOD accept URL…` as it starts, and
+// `--> METHOD accept URL: status…` as it finishes, just before the debug
+// header line. An event raised after the response finishes carries no request
+// context, so these lines are what tell the route of the breadcrumbs after
+// them. The caller writes the `Accept` header, which can hold a URL of its
+// own, so the request's URL is the last one that whitespace comes before and
+// the status, job tag, correlation tag or end of line follows. The request's
+// URL holds no whitespace, and neither do the tags after it.
+const requestLogLineURL =
+  /^(?:<--|-->) .*\s(https?:\/\/\S+?)(?=: \d{3}(?: |$)| \[job: | corr=|$)/;
+
+function requestNamedBy(breadcrumb: Breadcrumb): SentryRequestData | undefined {
+  let match =
+    typeof breadcrumb.message === 'string'
+      ? requestLogLineURL.exec(breadcrumb.message)
+      : null;
+  return match ? { url: match[1] } : undefined;
+}
+
 // An outgoing request's breadcrumb records its URL under the same attribute
-// names a span does.
+// names a span does. A breadcrumb of a request that keeps no address of the
+// caller's (by the event's request, or by the request log line before it) has
+// the address headers' values masked wherever a header dump names them.
 function scrubBreadcrumbs(
   breadcrumbs: Breadcrumb[],
-  methodAndPathOnly: boolean,
+  rules: RequestRules,
 ): Breadcrumb[] {
-  return breadcrumbs.map((breadcrumb) => ({
-    ...breadcrumb,
-    ...(breadcrumb.message !== undefined
-      ? { message: scrubbedStrings(breadcrumb.message) as string }
-      : {}),
-    ...(breadcrumb.data !== undefined
-      ? {
-          data: isPlainObject(breadcrumb.data)
-            ? scrubURLAttributes(breadcrumb.data, methodAndPathOnly)
-            : scrubbedStrings(breadcrumb.data),
-        }
-      : {}),
-  }));
+  let noAddress = rules.noAddress;
+  return breadcrumbs.map((breadcrumb) => {
+    let named = requestNamedBy(breadcrumb);
+    if (named) {
+      noAddress = rules.noAddress || keepsNoAddress(named);
+    }
+    let scrubbed: Breadcrumb = {
+      ...breadcrumb,
+      ...(breadcrumb.message !== undefined
+        ? { message: scrubbedStrings(breadcrumb.message) as string }
+        : {}),
+      ...(breadcrumb.data !== undefined
+        ? {
+            data: isPlainObject(breadcrumb.data)
+              ? scrubURLAttributes(breadcrumb.data, rules)
+              : scrubbedStrings(breadcrumb.data),
+          }
+        : {}),
+    };
+    return noAddress
+      ? (withEveryString(scrubbed, withAddressHeadersMasked) as Breadcrumb)
+      : scrubbed;
+  });
 }
 
 // A transaction's spans: the trace context holds the root span's data, and
 // `spans` each child's.
 function scrubSpans(
   event: { contexts?: TraceContexts; spans?: SpanJSON[] },
-  methodAndPathOnly: boolean,
+  rules: RequestRules,
 ): void {
   let trace = event.contexts?.trace;
   if (trace?.data) {
-    trace.data = scrubURLAttributes(trace.data, methodAndPathOnly);
+    trace.data = scrubURLAttributes(trace.data, rules);
   }
   if (Array.isArray(event.spans)) {
     event.spans = event.spans.map((span) =>
       span.data
-        ? { ...span, data: scrubURLAttributes(span.data, methodAndPathOnly) }
+        ? { ...span, data: scrubURLAttributes(span.data, rules) }
         : span,
     );
   }
@@ -646,25 +801,29 @@ export function scrubRequestTelemetry<
   let request = event.request;
   // A transaction need not carry the request: its root span records it.
   let rootSpanData = event.contexts?.trace?.data;
-  let methodAndPathOnly = request
-    ? keepsMethodAndPathOnly(request)
-    : rootSpanData !== undefined &&
-      keepsMethodAndPathOnly(spanRequest(rootSpanData));
+  let described =
+    request ??
+    (rootSpanData !== undefined ? spanRequest(rootSpanData) : undefined);
+  let rules: RequestRules = {
+    methodAndPathOnly:
+      described !== undefined && keepsMethodAndPathOnly(described),
+    noAddress: described !== undefined && keepsNoAddress(described),
+  };
   if (Array.isArray(event.breadcrumbs)) {
     (event as { breadcrumbs?: Breadcrumb[] }).breadcrumbs = scrubBreadcrumbs(
       event.breadcrumbs,
-      methodAndPathOnly,
+      rules,
     );
   }
-  scrubSpans(event, methodAndPathOnly);
+  scrubSpans(event, rules);
   if (request) {
     let parsed = parseURL(request.url);
-    (event as { request?: SentryRequestData }).request = methodAndPathOnly
+    (event as { request?: SentryRequestData }).request = rules.methodAndPathOnly
       ? {
           ...(request.method ? { method: request.method } : {}),
           ...(parsed ? { url: `${parsed.origin}${parsed.pathname}` } : {}),
         }
-      : withoutCredentials(request);
+      : withoutCredentials(request, rules.noAddress);
   }
-  return withOAuthProviderSecretsLabeledDeep(event) as E;
+  return withEveryString(event, withOAuthProviderSecretsLabeled) as E;
 }

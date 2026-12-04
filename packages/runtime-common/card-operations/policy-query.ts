@@ -514,18 +514,19 @@ async function grantFilters(
       );
     }
     let scoped = withoutMisreadings(policyFilterFromWire(bound.filter), grant);
+    // A grant limited to some paths, by its rule's or its own, admits only
+    // the cards stored under both, so each narrows its filter, combined with
+    // AND (ADR 038 §1.5). They travel in the filter, so an explain shows them
+    // with the rest of it, each as its author wrote it.
+    let pathConditions: Filter[] = [candidate.rule.paths, grant.paths].flatMap(
+      (paths) =>
+        paths ? [{ paths: paths.prefixes.map((prefix) => prefix.source) }] : [],
+    );
     filters.push({
-      // A grant limited to some paths admits only the cards stored under
-      // them, so its paths narrow its filter (ADR 038 §1.5). They travel in
-      // the filter, so an explain shows them with the rest of it.
-      filter: grant.paths
-        ? {
-            every: [
-              scoped,
-              { paths: grant.paths.prefixes.map((prefix) => prefix.source) },
-            ],
-          }
-        : scoped,
+      filter:
+        pathConditions.length > 0
+          ? { every: [scoped, ...pathConditions] }
+          : scoped,
       matched: candidate,
     });
   }

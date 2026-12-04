@@ -69,7 +69,7 @@ export function buildCliRealmClient(
 ): RealmClient {
   // Seed mode: mint a realm-server token for `asUser` locally for realm-server
   // endpoints, and use a seed-minted realm token for per-realm endpoints — no
-  // Matrix profile required.
+  // profile required.
   if (isSeedConfig(auth)) {
     let realmServerURL = ensureTrailingSlash(auth.realmServerURL);
     let serverToken = mintRealmServerToken(auth.realmSecretSeed, auth.asUser);

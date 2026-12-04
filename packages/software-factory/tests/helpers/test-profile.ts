@@ -17,7 +17,9 @@ export interface TestProfileOptions {
 }
 
 /**
- * Installs a fake Boxel CLI profile into an isolated temp directory.
+ * Installs a fake Boxel CLI profile into an isolated temp directory: a
+ * password profile, whose password is put in `BOXEL_PASSWORD` until cleanup,
+ * or one signed in with OAuth.
  * Replaces the ProfileManager singleton so BoxelCLIClient picks up the
  * test profile without touching the real ~/.boxel-cli/profiles.json.
  *
@@ -53,7 +55,9 @@ export function installTestProfile(options: TestProfileOptions): () => void {
         : {
             matrixUrl: options.matrixUrl,
             realmServerUrl: options.realmServerUrl,
-            password: options.password,
+            matrixUserId: profileId,
+            displayName: options.username,
+            passwordFromEnv: true,
           },
     },
     activeProfile: profileId,
@@ -64,8 +68,18 @@ export function installTestProfile(options: TestProfileOptions): () => void {
     JSON.stringify(config, null, 2),
   );
   setProfileManager(tempConfigDir);
+  // A password profile signs in with the password in its environment.
+  let previousPassword = process.env.BOXEL_PASSWORD;
+  if (!options.oauth) {
+    process.env.BOXEL_PASSWORD = options.password;
+  }
 
   return () => {
+    if (previousPassword === undefined) {
+      delete process.env.BOXEL_PASSWORD;
+    } else {
+      process.env.BOXEL_PASSWORD = previousPassword;
+    }
     resetProfileManager();
     rmSync(tempConfigDir, { recursive: true, force: true });
   };

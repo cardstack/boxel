@@ -870,6 +870,7 @@ async function searchRules(
         name: rule.targetType.name,
       },
       path: rule.path,
+      ...explainedPaths(rule),
       grants: explainedGrants,
     });
   }
@@ -1180,6 +1181,7 @@ function withRules(
   let rules: ExplainedRule[] = trace.rules.map(({ rule, grants }) => ({
     targetType: { module: rule.targetType.module, name: rule.targetType.name },
     path: rule.path,
+    ...explainedPaths(rule),
     grants: grants.map((grant) => ({
       path: grant.path,
       ...explainedPaths(grant),
@@ -1195,12 +1197,13 @@ function withRules(
   return { ...explanation, rules };
 }
 
-// A grant's paths as its author wrote them, where it has a path limit.
+// A rule's or a grant's paths as its author wrote them, where it has a path
+// limit.
 function explainedPaths(
-  grant: MatchedGrant['grant'],
+  part: MatchedGrant['rule'] | MatchedGrant['grant'],
 ): Pick<ExplainedGrant, 'paths'> {
-  return grant.paths
-    ? { paths: grant.paths.prefixes.map((prefix) => prefix.source) }
+  return part.paths
+    ? { paths: part.paths.prefixes.map((prefix) => prefix.source) }
     : {};
 }
 
