@@ -62,12 +62,14 @@ export interface McpCallReport {
   writeId?: string;
   // The result was cut down to the size limit.
   truncated?: boolean;
-  // A retried keyed write that returned its first attempt's result
-  // (`replayed`), or found that attempt still running (`in-progress`).
-  replay?: 'replayed' | 'in-progress';
+  replay?: McpReplay;
   // The refusal code of a result that refuses the call.
   refused?: string;
 }
+
+// A retried keyed write that returned its first attempt's result
+// (`replayed`), or found that attempt still running (`in-progress`).
+export type McpReplay = 'replayed' | 'in-progress';
 
 // How a tool call ended: its tool answered (`ok`), answered with an error or
 // threw (`error`), it was refused (`refused`: by the tool's own refusal, or
@@ -75,9 +77,9 @@ export interface McpCallReport {
 // serves, or wasn't a well-formed call (`unknown-tool`).
 export type McpToolCallOutcome = 'ok' | 'error' | 'refused' | 'unknown-tool';
 
-// One `tools/call` request, as `Telemetry.toolCall` is told of it. It holds
-// no argument and no part of the result (spec TL5), and a request key only
-// as its hash.
+// One `tools/call` request, as `Telemetry.toolCall` is told of it. It is
+// logged as it is, so it holds no argument and no part of the result, which
+// carry card and file content, and a request key only as its hash.
 export interface McpToolCallRecord {
   // The tool's name. For an unknown tool, only a name shaped like a tool
   // name is kept, since it is text the client chose.
@@ -95,7 +97,7 @@ export interface McpToolCallRecord {
   // argument, when it has one.
   requestKeyHash?: string;
   truncated?: boolean;
-  replay?: 'replayed' | 'in-progress';
+  replay?: McpReplay;
 }
 
 export interface McpHandlerOptions<C extends McpCaller = McpCaller> {

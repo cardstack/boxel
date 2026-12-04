@@ -443,11 +443,10 @@ module(basename(import.meta.filename), function (hooks) {
         assert.strictEqual(refused.status, 403);
       },
     );
-    let events = mcpEvents(lines);
+    let mcpLines = lines.filter(({ channel }) => channel === MCP_CHANNEL);
+    let events = mcpEvents(mcpLines);
     assert.deepEqual(
-      lines
-        .filter(({ channel }) => channel === MCP_CHANNEL)
-        .map(({ level }) => level),
+      mcpLines.map(({ level }) => level),
       ['info', 'info'],
       'each at info',
     );
@@ -489,10 +488,7 @@ module(basename(import.meta.filename), function (hooks) {
         },
       ],
     );
-    let logged = lines
-      .filter(({ channel }) => channel === MCP_CHANNEL)
-      .map(({ message }) => message)
-      .join('\n');
+    let logged = mcpLines.map(({ message }) => message).join('\n');
     for (let [name, value] of Object.entries({
       'grant ID': writer.grantId,
       'user ID': writer.userId,
@@ -511,6 +507,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   test('a tool call logs no token, card content or request key, and sends none to Sentry', async function (assert) {
     let { token } = await accessToken({ scope: 'boxel:read boxel:write' });
+    let reader = await accessToken({ scope: 'boxel:read' });
     let card = `card content ${randomUUID()}`;
     let requestKey = randomUUID();
     let telemetry = await telemetryDuring(
@@ -528,6 +525,11 @@ module(basename(import.meta.filename), function (hooks) {
           arguments: { card, requestKey },
         });
         assert.strictEqual(written.status, 200);
+        let refused = await rpc(reader.token, 'tools/call', {
+          name: 'test_echo',
+          arguments: { card, requestKey },
+        });
+        assert.strictEqual(refused.status, 403);
       },
       { channels: [MCP_CHANNEL] },
     );
@@ -541,6 +543,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assertNoSecrets(assert, telemetry, {
       'access token': token,
+      "reader's access token": reader.token,
       'card content': card,
       'request key': requestKey,
     });

@@ -537,3 +537,56 @@ test('a telemetry that throws changes no answer', async () => {
   );
   assert.equal((refused as McpScopeRefusal).refused, 'insufficient-scope');
 });
+
+test('a call refused for its scopes keeps its request key hash', async () => {
+  let { calls, telemetry } = recording();
+  await buildHandler(TEST_TOOLS, telemetry)(
+    post({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'test_write', arguments: { requestKey: 'rk-123' } },
+    }),
+    READER,
+  );
+  assert.deepEqual(
+    calls.map(({ record }) => withoutLatency(record)),
+    [
+      {
+        tool: 'test_write',
+        scopes: READER.scopes,
+        outcome: 'refused',
+        refusal: 'insufficient-scope',
+        requestKeyHash: sha256Prefix('rk-123'),
+      },
+    ],
+  );
+});
+
+test('a writeId reported before a tool throws is recorded with the error', async () => {
+  let { calls, telemetry } = recording();
+  let handler = buildHandler(
+    [
+      toolAnswering('test_write_then_throw', async (_args, report) => {
+        report.writeId = 'w_1';
+        throw new Error('the write timed out');
+      }),
+    ],
+    telemetry,
+  );
+  await rpc(handler, 'tools/call', {
+    name: 'test_write_then_throw',
+    arguments: {},
+  });
+  assert.deepEqual(
+    calls.map(({ record }) => withoutLatency(record)),
+    [
+      {
+        tool: 'test_write_then_throw',
+        scopes: WRITER.scopes,
+        outcome: 'error',
+        writeId: 'w_1',
+      },
+    ],
+  );
+});

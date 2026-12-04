@@ -1,12 +1,12 @@
-// The `boxel:mcp` channel: one JSON line for each tool call at `/mcp`
-// (spec TL1). The MCP server records the call (`McpToolCallRecord`) through
+// The `boxel:mcp` channel: one JSON line for each tool call at `/mcp`. The
+// MCP server records the call (`McpToolCallRecord`) through
 // its `telemetry` collaborator; this adds who called, as the OAuth provider's
 // events name a caller: the client as `clientIdForLogs` names it, and the
 // user and grant only by pseudonym.
 //
 // A line holds no token, no card or file content, and no tool argument but
-// a request key's hash (spec TL5): the record holds none, and the caller is
-// named only as above.
+// a request key's hash: the record holds none, and the caller is named only
+// as above.
 
 import { logger } from '@cardstack/runtime-common';
 import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';

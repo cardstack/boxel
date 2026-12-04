@@ -12,7 +12,7 @@
 //   can carry a token. A system-key route's body carries a key's value, and a
 //   key route's body can carry a key's value or the ticket that authorizes
 //   writing one. `/mcp`'s body is a tool call's arguments, card and file
-//   content among them (spec TL5).
+//   content among them.
 // - An event raised during any other request keeps its request context, minus
 //   the credential headers (`Authorization`, `Proxy-Authorization`, `Cookie`,
 //   `Set-Cookie` and the request-signature headers) and the parsed cookies,
@@ -34,11 +34,11 @@
 //   context holds as the transaction's own data, and the like on each child
 //   span. A breadcrumb for an outgoing request records its URL under the same
 //   names. These URL attributes follow the request's rules: on a transaction
-//   or event for a request to the secure origin, a proxy route or a key
-//   route, each keeps only its origin and path, with no query string or
+//   or event for a request that keeps only its method and path (the first
+//   bullet), each keeps only its origin and path, with no query string or
 //   fragment; on any other, each keeps its query with any `token` parameter
-//   masked. A URL attribute that itself names the secure origin, a proxy route
-//   or a key route keeps only its origin and path either way. A transaction's
+//   masked. A URL attribute that itself names such a request keeps only its
+//   origin and path either way. A transaction's
 //   name and its spans' descriptions are the method and path alone already.
 //
 // Kept free of imports so `instrument.ts`, which runs before anything else,
@@ -53,8 +53,10 @@ const proxyRoutePaths = new Set([
   OPENROUTER_PASSTHROUGH_PATH,
 ]);
 
-// The MCP server's route, whose body is a tool call with its arguments.
-export const MCP_PATH = '/mcp';
+// The MCP server's route, whose body is a tool call with its arguments. The
+// provider's registry names it too (`MCP_RESOURCE_PATH`), but this module
+// imports nothing (see above), so it can't import it from there.
+const MCP_PATH = '/mcp';
 
 // The routes that manage a user's own keys: `/_user-keys`, each key beneath
 // it, the key write tickets, the grants of keys to destinations, the bindings
@@ -211,24 +213,19 @@ function parseURL(url: string | undefined): URL | undefined {
   }
 }
 
-// Matches the router, which ignores case and also accepts the path with a
-// trailing slash.
-function isProxyRoutePath(pathname: string): boolean {
+// A path as the router matches it: it ignores case, and also accepts the
+// path with a trailing slash.
+function routerPath(pathname: string): string {
   let path = pathname.toLowerCase();
-  if (path.length > 1 && path.endsWith('/')) {
-    path = path.slice(0, -1);
-  }
-  return proxyRoutePaths.has(path);
+  return path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path;
 }
 
-// Matches the router, which ignores case and also accepts the path with a
-// trailing slash.
+function isProxyRoutePath(pathname: string): boolean {
+  return proxyRoutePaths.has(routerPath(pathname));
+}
+
 function isMcpPath(pathname: string): boolean {
-  let path = pathname.toLowerCase();
-  if (path.length > 1 && path.endsWith('/')) {
-    path = path.slice(0, -1);
-  }
-  return path === MCP_PATH;
+  return routerPath(pathname) === MCP_PATH;
 }
 
 // Matches a key route, or any path beneath one, in any case and with or

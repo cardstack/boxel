@@ -21,8 +21,11 @@ names no scope is never served. The server's own tools are listed in
 
 The handler reaches Boxel only through the collaborators in its options
 (`src/types.ts`). It reads no credentials: whoever mounts it verifies the
-caller first, passes in only the caller's scopes, and limits the size of the
-body it passes in.
+caller first, passes in the caller, and limits the size of the body it passes
+in. The handler reads only the caller's `scopes`, which is all `McpCaller`
+declares. A caller that carries more, as the realm server's does (its verified
+OAuth caller), is passed on as it is to the tools and to the telemetry, and
+never holds a token.
 
 ## Telemetry
 
@@ -41,7 +44,9 @@ The caller passed to the handler goes to `toolCall` unchanged, so whoever
 mounts the handler can name the caller there. The realm server writes each
 record as a `tool-call` line on its `boxel:mcp` log channel, naming the client
 and, by pseudonym, the user and the grant
-(`packages/realm-server/lib/mcp-telemetry.ts`).
+(`packages/realm-server/lib/mcp-telemetry.ts`). A request the realm server
+refuses before the handler reads it, such as a body over its size limit, isn't
+a tool call the handler sees, and so has no line.
 
 ## Conventions
 
