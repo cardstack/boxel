@@ -20,7 +20,7 @@ Hybrid controlled/uncontrolled. Single-select is seeded from `@defaultValue ?? o
 
 **`@display='few'`** keeps the first `@visibleCount` chips plus any selected one on a single line and puts the rest behind a `+N` trigger that opens a **Menu** (radio rows, or checkbox rows with `@multiple`). The trigger's name is `+N` followed by `@moreLabel`, so it starts with its visible text. The menu rows carry labels only: **Menu** has no slot for a chip's hue dot or count.
 
-**`@appearance='outlined'`** gives every chip, and the `+N` trigger, a hairline edge, for a row that sits beside bordered controls such as a **Select** or a **SearchInput**. It uses the kit's `@appearance` name, as **Chip** and **ToggleGroup** do. `plain`, the default, frames only the selected chip.
+**`@appearance='outlined'`** gives every chip, and the `+N` trigger, a hairline edge, for a row that sits beside bordered controls such as a **Select** or a **SearchInput**. It uses the kit's `@appearance` name, as **Chip** and **ToggleGroup** do, but here the default is `plain`, which frames only the selected chip; those two default to `outlined`.
 
 Adopted from Beautiful UI: status chips that filter live data.
 
