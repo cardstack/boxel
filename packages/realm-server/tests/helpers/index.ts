@@ -1908,6 +1908,7 @@ export async function runTestRealmServer({
   oauthProvider,
   oauthTestResources,
   oauthTestDocumentOrigins,
+  mcpTestTools,
   oauthNewClientLimit,
   oauthUnconnectedClientCap,
   oauthAuthorizationLimit,
@@ -1963,6 +1964,10 @@ export async function runTestRealmServer({
   // Client ID metadata documents served from a stub: each `https://` origin
   // maps to the stub's plain HTTP origin.
   oauthTestDocumentOrigins?: ReadonlyMap<string, string>;
+  // Tools added to the MCP server at `/mcp` for this test.
+  mcpTestTools?: ConstructorParameters<
+    typeof RealmServer
+  >[0]['__testOnlyMcpTools'];
   // The provider's limit on new clients; omit for the production default.
   oauthNewClientLimit?: ConstructorParameters<
     typeof RealmServer
@@ -2140,6 +2145,7 @@ export async function runTestRealmServer({
     ...(oauthTestDocumentOrigins
       ? { __testOnlyOAuthDocumentOrigins: oauthTestDocumentOrigins }
       : {}),
+    ...(mcpTestTools ? { __testOnlyMcpTools: mcpTestTools } : {}),
     ...(oauthNewClientLimit ? { oauthNewClientLimit } : {}),
     ...(oauthUnconnectedClientCap ? { oauthUnconnectedClientCap } : {}),
     ...(oauthAuthorizationLimit ? { oauthAuthorizationLimit } : {}),

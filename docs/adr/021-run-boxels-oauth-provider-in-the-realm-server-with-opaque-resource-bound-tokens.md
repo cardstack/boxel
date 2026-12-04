@@ -119,9 +119,10 @@ besides the map it MUST take only the verified caller and the route its
 router selected, never the request. A route that checks its caller another way, by an
 operator token, a shared secret, or a session token it verifies itself, never
 reaches a controller, and so refuses OAuth tokens. `/mcp` is one route for
-every tool, so `/mcp`'s controller MUST admit a tool call only when the tool,
-where it is defined, names a scope the token holds. A tool that
-names no scope MUST NOT be served. A `403 insufficient_scope` challenge MUST
+every tool, so the MCP server at `/mcp` MUST admit a tool call only when the
+tool, where it is defined, names a scope the token holds, and MUST refuse any
+other with `403 insufficient_scope`, logged as the controller logs that
+refusal. A tool that names no scope MUST NOT be served. A `403 insufficient_scope` challenge MUST
 name the scopes the token holds as well as the ones the route needs, since a
 client steps up by signing in again for exactly the scopes named and a new
 grant never adds to an older one; when no scope admits the route it MUST name
