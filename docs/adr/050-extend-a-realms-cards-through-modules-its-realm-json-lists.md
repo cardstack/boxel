@@ -37,9 +37,9 @@ relative module resolves against `realm.json`.
 ### 1.2. The realm server reads extensions as data
 
 The realm server MUST NOT import an extension module or run its code (ADR 015
-§1.1 gives the reason). It MUST drop each entry that is not a code ref, and
-MUST serve the rest in `RealmInfo.realmExtensionModules` with each module as
-an absolute RRI (ADR 002 §1.3).
+§1.1 gives the reason). It MUST drop each entry that is not a code ref or
+whose module does not resolve to an absolute RRI (ADR 002 §1.3), and MUST
+serve each remaining extension once in `RealmInfo.realmExtensionModules`.
 
 ### 1.3. An extension applies only to its own realm's cards and files
 
@@ -56,7 +56,9 @@ Host code that builds the menu for a card or file instance MUST get it from
 `RealmExtensionsService.menuItems`, not by calling `[getMenuItems]` directly.
 The host SHOULD place extension items after the instance's own items and
 before the first dangerous item. It MUST drop any entry a hook returns that is
-not a menu item with a string `label` and a function `action`.
+not a menu item with a string `label` and a function `action`, and MUST drop
+any other field of a kept item whose JavaScript type is wrong, such as a
+string `icon`.
 
 ### 1.5. Hooks are synchronous and fail alone
 
