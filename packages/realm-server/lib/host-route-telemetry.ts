@@ -43,6 +43,7 @@ import type {
 } from '@cardstack/runtime-common';
 import { isRedirectRoutingRule, logger } from '@cardstack/runtime-common';
 import { requestHostURL } from './realm-host-urls.ts';
+import { translatorFor } from './realm-host-urls-boundary.ts';
 
 export const HOST_ROUTES_CHANNEL = 'boxel:host-routes';
 
@@ -311,11 +312,22 @@ export function withHostRouteTelemetry<T>(
     } finally {
       if (recorder.fixed || recorder.dynamic) {
         try {
+          let match = requestHostURL(ctxt);
+          // The boundary translates `Location` to the host URL only after
+          // this handler returns, so it is translated here too: the redirect
+          // path recorded is the one the visitor is sent to.
+          let location = ctxt.response.get('Location');
+          if (match && location) {
+            location = translatorFor(match).outboundHeader(
+              'Location',
+              location,
+            );
+          }
           emitHostRouteTelemetry(
             buildHostRouteTelemetryEvent(recorder, {
-              hostURL: requestHostURL(ctxt)?.hostURL ?? null,
+              hostURL: match?.hostURL ?? null,
               status: threw ? 500 : ctxt.status,
-              location: ctxt.response.get('Location'),
+              location,
               passedOn,
             }),
           );

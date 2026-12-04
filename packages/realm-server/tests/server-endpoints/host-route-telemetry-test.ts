@@ -2,8 +2,9 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import type { Test, SuperTest } from 'supertest';
-import { rri } from '@cardstack/runtime-common';
+import { param, query, rri } from '@cardstack/runtime-common';
 import type { LooseSingleCardDocument, Realm } from '@cardstack/runtime-common';
+import type { PgAdapter } from '@cardstack/postgres';
 import { setupPermissionedRealmCached } from '../helpers/index.ts';
 import {
   setHostRouteTelemetrySink,
@@ -13,6 +14,7 @@ import {
 
 const realmURL = new URL('http://127.0.0.1:4444/route-telemetry/');
 const realmPath = realmURL.pathname;
+const siteHost = 'route-telemetry.localhost';
 
 function card(
   name: string,
@@ -95,6 +97,7 @@ function makeSiteFixture(): Record<string, string | LooseSingleCardDocument> {
                 },
               ],
             },
+            { path: '/old', redirectTo: '/posts/hello' },
           ],
         },
         meta: {
@@ -114,6 +117,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
     function (hooks) {
       let request: SuperTest<Test>;
       let testRealm: Realm;
+      let dbAdapter: PgAdapter;
       let events: HostRouteTelemetryEvent[] = [];
 
       setupPermissionedRealmCached(hooks, {
@@ -123,6 +127,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         onRealmSetup(args) {
           request = args.request;
           testRealm = args.testRealm;
+          dbAdapter = args.dbAdapter;
         },
       });
 
@@ -142,6 +147,23 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           .set('Accept', 'text/html');
         let recorded = events.filter((event) => event.path === `/${path}`);
         return { response, recorded };
+      }
+
+      // Mounts the realm at the root of a host URL.
+      async function addHostURL() {
+        let [{ id }] = (await query(dbAdapter, [
+          `INSERT INTO realm_registry (url, kind, disk_id, owner_username) VALUES (`,
+          param(realmURL.href),
+          `, 'source', 'route-telemetry', 'owner')`,
+          `ON CONFLICT (url) DO UPDATE SET url = EXCLUDED.url RETURNING id`,
+        ])) as { id: string }[];
+        await query(dbAdapter, [
+          `INSERT INTO realm_host_urls (realm_id, kind, host, path_prefix, is_canonical, created_by) VALUES (`,
+          param(id),
+          `, 'site-name', `,
+          param(siteHost),
+          `, '/', true, 'owner')`,
+        ]);
       }
 
       function stepsOf(
@@ -279,6 +301,40 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         assert.strictEqual(child?.outcome, 'miss');
         assert.strictEqual(child?.reason, 'not-in-parent');
         assert.strictEqual(child?.membership, 'failed');
+      });
+
+      test('a fixed redirect records the path the request came in on', async function (assert) {
+        let { response, recorded } = await page('old/');
+        assert.strictEqual(response.status, 302, response.text);
+        assert.strictEqual(recorded.length, 1);
+        let [event] = recorded;
+        assert.strictEqual(event.resolution, 'fixed');
+        assert.strictEqual(event.routeKind, 'redirect');
+        assert.strictEqual(event.routePath, '/old');
+        assert.strictEqual(event.path, '/old/', 'the trailing slash is kept');
+        assert.strictEqual(event.requestedURL, `${realmURL.href}old/`);
+        assert.strictEqual(event.outcome, 'redirected');
+        assert.strictEqual(event.redirectPath, `${realmPath}posts/hello`);
+      });
+
+      test('a redirect on a host URL records the path the visitor is sent to', async function (assert) {
+        await addHostURL();
+        let response = await request
+          .get('/old')
+          .set('Host', siteHost)
+          .set('Accept', 'text/html');
+        assert.strictEqual(response.status, 302, response.text);
+        assert.strictEqual(
+          new URL(response.headers.location, `http://${siteHost}/`).pathname,
+          '/posts/hello',
+        );
+        let recorded = events.filter((event) => event.path === '/old');
+        assert.strictEqual(recorded.length, 1);
+        let [event] = recorded;
+        assert.strictEqual(event.hostURL, `http://${siteHost}/`);
+        assert.strictEqual(event.requestedURL, `http://${siteHost}/old`);
+        assert.strictEqual(event.outcome, 'redirected');
+        assert.strictEqual(event.redirectPath, '/posts/hello');
       });
     },
   );

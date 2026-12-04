@@ -194,19 +194,25 @@ export async function matchHostRoutingRule(
   let realmURL = new URL(realm.url);
   realmURL.protocol = requestURL.protocol;
   let realmPaths = new RealmPaths(realmURL);
-  let pathInRealm: string;
+  let localPath: string;
   try {
-    pathInRealm = '/' + realmPaths.local(requestURL);
+    localPath = '/' + realmPaths.local(requestURL);
   } catch {
     // local() throws when the request is not within the realm; treat as
     // no match rather than surfacing the error on the hot HTML path.
     return undefined;
   }
-  let rule = hostRoutingRuleFor(routingMap, pathInRealm);
+  let rule = hostRoutingRuleFor(routingMap, localPath);
   if (!rule) {
     return undefined;
   }
-  noteFixedHostRoute(realm.url, pathInRealm, rule);
+  // The request's own path, before `local` decodes it and drops a trailing
+  // slash, so a canonical redirect is recorded from the path it came in on.
+  noteFixedHostRoute(
+    realm.url,
+    pathInRealm(requestURL, realm) ?? localPath,
+    rule,
+  );
   return {
     realm,
     rule,
