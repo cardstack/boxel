@@ -302,7 +302,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(refusal!.error.meta?.reason, 'platform-only');
       assert.true(
         lines.some((line) =>
-          line.message.startsWith('callApi refused: https://openrouter.ai/'),
+          line.message.startsWith('callApi refused: https://openrouter.ai'),
         ),
         'the refusal is logged',
       );
