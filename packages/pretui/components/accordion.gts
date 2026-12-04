@@ -1,5 +1,6 @@
 // Pretui — Accordion: disclosure panels with animated expand and collapse, a thin wrap of boxel-ui Accordion.
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
+// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
 import { Accordion as BoxelAccordion } from '@cardstack/boxel-ui/components';
 
 // ── Accordion — WRAPS boxel-ui ───────────────────────────────────────────

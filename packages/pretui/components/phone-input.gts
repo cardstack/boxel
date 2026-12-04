@@ -1,6 +1,8 @@
 // Pretui — PhoneInput: boxel-ui's formatted phone field in Pretui cloth.
 import Component from '@glimmer/component';
+// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
 import { PhoneInput as BoxelPhoneInput } from '@cardstack/boxel-ui/components';
+// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
 import type { NormalizePhoneFormatResult } from '@cardstack/boxel-ui/helpers';
 import { emit, firstDefined } from '../pretui-primitives';
 import type { ControlAliasArgs } from '../pretui-primitives';
