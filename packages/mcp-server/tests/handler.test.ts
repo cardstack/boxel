@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { LATEST_PROTOCOL_VERSION } from '@modelcontextprotocol/sdk/types.js';
+import {
+  ErrorCode,
+  LATEST_PROTOCOL_VERSION,
+} from '@modelcontextprotocol/sdk/types.js';
 
 import {
   createMcpHandler,
@@ -83,9 +86,30 @@ for (let method of ['GET', 'DELETE']) {
 }
 
 test('a tool call is refused, since there are no tools', async () => {
-  let { body } = await rpc(buildHandler(), 'tools/call', {
+  let { status, body } = await rpc(buildHandler(), 'tools/call', {
     name: 'boxel_anything',
     arguments: {},
   });
+  assert.equal(status, 200);
+  assert.equal(body.id, 1);
+  assert.equal(body.error.code, ErrorCode.InvalidParams);
   assert.match(body.error.message, /Unknown tool: boxel_anything/);
+});
+
+test('a notification is accepted with 202 and no body', async () => {
+  let response = await buildHandler()(
+    new Request('http://localhost/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'notifications/initialized',
+      }),
+    }),
+  );
+  assert.equal(response.status, 202);
+  assert.equal(await response.text(), '');
 });
