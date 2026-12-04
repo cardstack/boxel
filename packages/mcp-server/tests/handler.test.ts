@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  ErrorCode,
   LATEST_PROTOCOL_VERSION,
   type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js';
@@ -173,10 +174,13 @@ for (let method of ['GET', 'DELETE']) {
 }
 
 test('a call to a tool that is not served is an unknown tool', async () => {
-  let { body } = await rpc(buildHandler(), 'tools/call', {
+  let { status, body } = await rpc(buildHandler(), 'tools/call', {
     name: 'boxel_anything',
     arguments: {},
   });
+  assert.equal(status, 200);
+  assert.equal(body.id, 1);
+  assert.equal(body.error.code, ErrorCode.InvalidParams);
   assert.match(body.error.message, /Unknown tool: boxel_anything/);
 });
 
@@ -755,4 +759,14 @@ test('a reported writeId or refusal code not shaped like an id is left off the r
     ],
   );
   assert.ok(!JSON.stringify(calls).includes('secret plans'));
+});
+
+test('a notification is accepted with 202 and no body', async () => {
+  let response = await buildHandler()(
+    post({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+    WRITER,
+  );
+  assert.ok(response instanceof Response);
+  assert.equal(response.status, 202);
+  assert.equal(await response.text(), '');
 });

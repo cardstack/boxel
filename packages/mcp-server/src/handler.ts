@@ -122,8 +122,15 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
       answered = performance.now();
       return response;
     } finally {
-      await transport.close();
-      await server.close();
+      // Closing the server closes its transport. The response is already
+      // built by then, so a failure to close is logged rather than replacing
+      // it.
+      await server.close().catch((error: unknown) => {
+        console.error(
+          'mcp-server: failed to close the server for a request',
+          error,
+        );
+      });
       if (call) {
         record(telemetry, caller, started, answered, {
           ...(observed.tool !== undefined ? { tool: observed.tool } : {}),
