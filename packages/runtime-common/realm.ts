@@ -143,6 +143,7 @@ import {
   type SearchEntryFieldset,
   type SearchEntryQuery,
 } from './search-entry.ts';
+import { hostRouteSearchReadScope } from './host-route-lookups.ts';
 import {
   ri,
   rri,
@@ -22282,6 +22283,12 @@ export class Realm {
       ...(opts?.priority !== undefined ? { priority: opts.priority } : {}),
       ...(opts?.timings ? { timings: opts.timings } : {}),
       ...(opts?.signal ? { signal: opts.signal } : {}),
+      ...(opts?.definitionReadScope
+        ? { definitionReadScope: opts.definitionReadScope }
+        : {}),
+      ...(opts?.totalFromShortPage
+        ? { totalFromShortPage: true as const }
+        : {}),
     };
     return await this.#realmIndexQueryEngine.searchEntries(
       searchEntryQuery,
@@ -22333,6 +22340,7 @@ export class Realm {
       });
     }
 
+    let hostRouteReadScope = hostRouteSearchReadScope(request);
     let payload: unknown;
     try {
       payload = await request.json();
@@ -22578,6 +22586,15 @@ export class Realm {
             ? {}
             : { unshareableFormats }),
           ...(signal ? { signal } : {}),
+          // A host route's search, sent to this realm in-process, expects
+          // few matches and shares its definition reads with the other
+          // lookups of its page request.
+          ...(hostRouteReadScope
+            ? {
+                definitionReadScope: hostRouteReadScope,
+                totalFromShortPage: true as const,
+              }
+            : {}),
         });
       // Cut an over-budget live search off (408) rather than run it to
       // completion; the signal stops the `loadLinks` fan-out promptly.

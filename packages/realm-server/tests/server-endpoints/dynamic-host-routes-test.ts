@@ -1,10 +1,13 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import pg from 'pg';
 import type { Test, SuperTest } from 'supertest';
 import {
   HostRoutesReadError,
   param,
+  parseSearchEntryQueryFromPayload,
   query,
   rri,
 } from '@cardstack/runtime-common';
@@ -252,6 +255,37 @@ async function markRealmPublished(dbAdapter: PgAdapter, url: URL) {
   );
 }
 
+// The SQL statements `run` sends to the database, from any connection, while
+// it runs. Work that other code starts meanwhile is not counted.
+async function statementsOf<T>(
+  run: () => Promise<T>,
+): Promise<{ result: T; statements: string[] }> {
+  let storage = new AsyncLocalStorage<string[]>();
+  let client = pg.Client.prototype as unknown as {
+    query: (...args: unknown[]) => unknown;
+  };
+  let original = client.query;
+  client.query = function (this: unknown, ...args: unknown[]) {
+    let statements = storage.getStore();
+    if (statements) {
+      let sql = args[0];
+      statements.push(
+        typeof sql === 'string'
+          ? sql
+          : String((sql as { text?: unknown })?.text),
+      );
+    }
+    return original.apply(this, args);
+  };
+  try {
+    let statements: string[] = [];
+    let result = await storage.run(statements, run);
+    return { result, statements };
+  } finally {
+    client.query = original;
+  }
+}
+
 module(`server-endpoints/${basename(import.meta.filename)}`, function () {
   module('serving a page through dynamic host routes', function (hooks) {
     let request: SuperTest<Test>;
@@ -296,6 +330,99 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
     function page(path: string) {
       return request.get(`${realmPath}${path}`).set('Accept', 'text/html');
     }
+
+    test('a field-match route search runs few database statements, and shares definition reads with the next search', async function (assert) {
+      let post = { module: rri(`${realmURL.href}site`), name: 'Post' };
+      let page = { module: rri(`${realmURL.href}site`), name: 'Page' };
+      let searchPost = (
+        search: ReturnType<typeof visitorHostRouteLookups>['search'],
+      ) =>
+        search({
+          type: post,
+          filter: {
+            on: post,
+            every: [{ eq: { slug: 'hello' } }, { eq: { status: 'published' } }],
+          },
+          linkFields: [],
+        });
+      // Another page request's search first, so the definitions are in
+      // the database's cache.
+      await searchPost(
+        visitorHostRouteLookups({ realm: testRealm, visitorHeaders: {} })
+          .search,
+      );
+
+      let { search } = visitorHostRouteLookups({
+        realm: testRealm,
+        visitorHeaders: {},
+      });
+      let first = await statementsOf(() => searchPost(search));
+      assert.deepEqual(
+        first.result.map((card) => card.cardHref),
+        [`${realmURL.href}Post/a`, `${realmURL.href}Post/b`],
+        'the search finds both posts with the slug',
+      );
+      // The realm's permissions and archived state for the request, the
+      // routing realm's and the base realm's lookup contexts, the two
+      // modules' cached definitions, and the data query. No `COUNT(*)`: the
+      // page comes back short, so it holds the total.
+      assert.strictEqual(
+        first.statements.length,
+        8,
+        `the statements: ${JSON.stringify(first.statements, null, 2)}`,
+      );
+      // A sibling's search in the same page request, on another type in
+      // the same module.
+      let second = await statementsOf(() =>
+        search({
+          type: page,
+          filter: { on: page, every: [{ eq: { slug: 'about' } }] },
+          linkFields: [],
+        }),
+      );
+      assert.deepEqual(
+        second.result.map((card) => card.cardHref),
+        [`${realmURL.href}Page/about`],
+        'the second search finds the page',
+      );
+      // The realm's permissions and archived state for the request, and the
+      // data query: the definitions come from the first search's reads.
+      assert.strictEqual(
+        second.statements.length,
+        3,
+        `the statements: ${JSON.stringify(second.statements, null, 2)}`,
+      );
+    });
+
+    test('a search that takes its total from a short page counts only a full page', async function (assert) {
+      let postsWithSlug = (size: number) =>
+        parseSearchEntryQueryFromPayload({
+          filter: {
+            on: { module: rri(`${realmURL.href}site`), name: 'Post' },
+            eq: { slug: 'hello' },
+          },
+          page: { size },
+          fields: ['item'],
+        });
+      let counts = (statements: string[]) =>
+        statements.filter((sql) => sql.includes('COUNT(*)')).length;
+
+      let short = await statementsOf(() =>
+        testRealm.searchEntries(postsWithSlug(10), {
+          totalFromShortPage: true,
+        }),
+      );
+      assert.strictEqual(short.result.meta?.page?.total, 2, 'a short page');
+      assert.strictEqual(counts(short.statements), 0, 'no count');
+
+      let full = await statementsOf(() =>
+        testRealm.searchEntries(postsWithSlug(1), {
+          totalFromShortPage: true,
+        }),
+      );
+      assert.strictEqual(full.result.meta?.page?.total, 2, 'a full page');
+      assert.strictEqual(counts(full.statements), 1, 'one count');
+    });
 
     test('a card id template serves its card', async function (assert) {
       let response = await page('people/robin');
