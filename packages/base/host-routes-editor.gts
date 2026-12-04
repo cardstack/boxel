@@ -67,14 +67,17 @@ import {
   BoxelInput,
   BoxelInputGroup,
   BoxelSelect,
-  Button,
-  IconButton,
   RadioInput,
 } from '@cardstack/boxel-ui/components';
 import { eq } from '@cardstack/boxel-ui/helpers';
-import { IconPlus, IconTrash } from '@cardstack/boxel-ui/icons';
 import ArrowDownIcon from '@cardstack/boxel-icons/arrow-down';
 import ArrowUpIcon from '@cardstack/boxel-icons/arrow-up';
+import PlusIcon from '@cardstack/boxel-icons/plus';
+import TrashIcon from '@cardstack/boxel-icons/trash-2';
+import { Alert } from '@cardstack/pretui/components/alert';
+import { Button } from '@cardstack/pretui/components/button';
+import { Chip } from '@cardstack/pretui/components/chip';
+import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { ignoredByPasswordManagers } from './components/password-managers';
 import { PermissionsConsumer } from './field-component';
 import type { RoutingRuleField } from './realm-config';
@@ -103,10 +106,18 @@ export function routeKind(rule: RoutingRuleField): RouteKind {
   if (rule.card != null) {
     return 'card-id';
   }
-  if (rule.type != null || rule.match != null || rule.where != null) {
+  if (namesType(rule.type) || rule.match != null || rule.where != null) {
     return 'field-match';
   }
   return 'card';
+}
+
+// Whether a route's `type` names a card type. A CodeRefField with no value
+// reads as `{}`, and a save writes it as `"type": {}`, so an empty object is
+// a route with no type, not a field match. The index reads it the same way:
+// its search value for `{}` is null.
+function namesType(type: { module?: string; name?: string } | undefined) {
+  return Boolean(type?.module || type?.name);
 }
 
 function isDynamicCardKind(kind: RouteKind | undefined): boolean {
@@ -780,8 +791,12 @@ export class HostRoutesEditor extends GlimmerComponent<HostRoutesEditorSignature
 
   <template>
     <div class='host-routes-editor' data-test-host-routes-editor>
-      <div class='order-rules' data-test-route-order-rules>
-        <p><strong>Order is important.</strong></p>
+      <Alert
+        @tone='info'
+        @title='Order is important'
+        class='order-rules'
+        data-test-route-order-rules
+      >
         <ol>
           <li>At each level, a literal segment is tried before a
             <code>:name</code>
@@ -792,7 +807,7 @@ export class HostRoutesEditor extends GlimmerComponent<HostRoutesEditorSignature
             routes come before its later siblings. An alias (301) is never the
             address.</li>
         </ol>
-      </div>
+      </Alert>
       {{#if this.state.entries.size}}
         <div class='summary' role='status' data-test-routes-summary>
           <span data-test-routes-count>
@@ -800,29 +815,29 @@ export class HostRoutesEditor extends GlimmerComponent<HostRoutesEditorSignature
             {{if (eq this.state.entries.size 1) 'route' 'routes'}}
           </span>
           {{#if this.analysis.served}}
-            <span class='chip served' data-test-routes-served>
+            <Chip @tone='success' data-test-routes-served>
               {{this.analysis.served}}
               served
-            </span>
+            </Chip>
           {{/if}}
           {{#if this.analysis.dropped}}
-            <span class='chip dropped' data-test-routes-dropped>
+            <Chip @tone='danger' data-test-routes-dropped>
               {{this.analysis.dropped}}
               not served
-            </span>
+            </Chip>
           {{/if}}
           {{#if this.analysis.warned}}
-            <span class='chip warned' data-test-routes-warned>
+            <Chip @tone='warning' data-test-routes-warned>
               {{this.analysis.warned}}
               with
               {{if (eq this.analysis.warned 1) 'a warning' 'warnings'}}
-            </span>
+            </Chip>
           {{/if}}
           {{#if this.analysis.checking}}
-            <span class='chip checking' data-test-routes-checking>
+            <Chip data-test-routes-checking>
               checking
               {{this.analysis.checking}}
-            </span>
+            </Chip>
           {{/if}}
         </div>
       {{/if}}
@@ -838,16 +853,6 @@ export class HostRoutesEditor extends GlimmerComponent<HostRoutesEditorSignature
       .host-routes-editor {
         display: grid;
         gap: var(--boxel-sp-sm);
-      }
-      .order-rules {
-        background-color: var(--muted, var(--boxel-100));
-        border-radius: var(--boxel-border-radius-sm);
-        padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
-        font-size: var(--boxel-font-size-xs);
-        line-height: var(--boxel-line-height-xs);
-      }
-      .order-rules p {
-        margin: 0 0 var(--boxel-sp-5xs);
       }
       .order-rules ol {
         margin: 0;
@@ -865,43 +870,29 @@ export class HostRoutesEditor extends GlimmerComponent<HostRoutesEditorSignature
         gap: var(--boxel-sp-xxs);
         font-size: var(--boxel-font-size-sm);
       }
-      .chip {
-        border-radius: 999px;
-        padding: 0 var(--boxel-sp-xs);
-        font-size: var(--boxel-font-size-xs);
-        font-weight: 600;
-        white-space: nowrap;
-      }
-      .served {
-        background: color-mix(
-          in oklch,
-          var(--success, var(--boxel-success-200)) 18%,
-          transparent
-        );
-        color: var(--success-ink, var(--boxel-success-300));
-      }
-      .dropped {
-        background: color-mix(
-          in oklch,
-          var(--destructive, var(--boxel-danger)) 12%,
-          transparent
-        );
-        color: var(--destructive-ink, var(--boxel-danger));
-      }
-      .warned {
-        background: color-mix(
-          in oklch,
-          var(--warning, var(--boxel-warning-100)) 25%,
-          transparent
-        );
-        color: var(--warning-ink, var(--foreground));
-      }
-      .checking {
-        background: var(--muted, var(--boxel-100));
-        color: var(--muted-foreground, var(--boxel-450));
-      }
     </style>
   </template>
+}
+
+// realm.json keeps each route's card link by position, such as
+// `hostRoutingRules.1.instance`. A save leaves out a link that was never set,
+// and the stored link at that position stays. So when a move or a remove
+// shifts routes, a route with no link would take the link of the route that
+// was there before. An explicit null is saved as "no link" and replaces it.
+function pinUnsetLinks(rules: RoutingRuleField[]) {
+  for (let rule of rules) {
+    if (!rule) {
+      continue;
+    }
+    let slot = getRelationshipMembershipState(
+      rule as unknown as CardDef,
+      'instance',
+    ).membership?.[0];
+    if (!slot || slot.kind === 'not-set') {
+      (rule as { instance: CardDef | null | undefined }).instance = null;
+    }
+    pinUnsetLinks((rule.routes ?? []) as RoutingRuleField[]);
+  }
 }
 
 interface RouteListSignature {
@@ -911,6 +902,7 @@ interface RouteListSignature {
     onChange: (rules: RoutingRuleField[]) => void;
     createRule: () => RoutingRuleField;
     addLabel: string;
+    isChildList?: boolean;
   };
 }
 
@@ -928,13 +920,14 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
       return;
     }
     [rules[index], rules[to]] = [rules[to]!, rules[index]!];
+    pinUnsetLinks(rules);
     this.args.onChange(rules);
   }
 
   @action private remove(index: number) {
-    this.args.onChange(
-      (this.args.rules ?? []).filter((_rule, at) => at !== index),
-    );
+    let rules = (this.args.rules ?? []).filter((_rule, at) => at !== index);
+    pinUnsetLinks(rules);
+    this.args.onChange(rules);
   }
 
   @action private add() {
@@ -951,29 +944,29 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
                 {{#if permissions.canWrite}}
                   <div class='controls'>
                     <IconButton
+                      @label='Move route up'
                       @icon={{ArrowUpIcon}}
-                      @width='14px'
-                      @height='14px'
-                      disabled={{eq index 0}}
+                      @appearance='plain'
+                      @size='s'
+                      @disabled={{eq index 0}}
                       {{on 'click' (fn this.move index -1)}}
-                      aria-label='Move route up'
                       data-test-move-route-up={{index}}
                     />
                     <IconButton
+                      @label='Move route down'
                       @icon={{ArrowDownIcon}}
-                      @width='14px'
-                      @height='14px'
-                      disabled={{eq index this.lastIndex}}
+                      @appearance='plain'
+                      @size='s'
+                      @disabled={{eq index this.lastIndex}}
                       {{on 'click' (fn this.move index 1)}}
-                      aria-label='Move route down'
                       data-test-move-route-down={{index}}
                     />
                     <IconButton
-                      @icon={{IconTrash}}
-                      @width='16px'
-                      @height='16px'
+                      @label='Remove route'
+                      @icon={{TrashIcon}}
+                      @appearance='plain'
+                      @size='s'
                       {{on 'click' (fn this.remove index)}}
-                      aria-label='Remove route'
                       data-test-remove-route={{index}}
                     />
                   </div>
@@ -986,14 +979,17 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
           </ol>
         {{/if}}
         {{#if permissions.canWrite}}
+          {{! The top level's button is styled like the realm config's other
+              section actions, such as "New automation"; a child list's
+              button is a quieter, outlined one. }}
           <Button
-            class='add-route'
-            @kind='secondary'
-            @size='small'
+            @tone={{if @isChildList 'neutral' 'primary'}}
+            @appearance={{if @isChildList 'outlined' 'accent'}}
+            @size='s'
+            @icon={{PlusIcon}}
             {{on 'click' this.add}}
             data-test-add-route
           >
-            <IconPlus width='12px' height='12px' role='presentation' />
             {{@addLabel}}
           </Button>
         {{/if}}
@@ -1023,11 +1019,6 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
         display: grid;
         gap: var(--boxel-sp-5xs);
         padding-top: var(--boxel-sp-xxs);
-        --boxel-icon-button-width: 26px;
-        --boxel-icon-button-height: 26px;
-      }
-      .controls :deep(button:disabled) {
-        opacity: 0.3;
       }
       .route-slot {
         min-width: 0;
@@ -1178,6 +1169,21 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     }
   }
 
+  // The status chip's tone, the same tones API Keys and Automations give
+  // their state chips. Checking is neutral.
+  private get statusTone(): 'success' | 'warning' | 'danger' | undefined {
+    switch (this.statusState) {
+      case 'served':
+        return 'success';
+      case 'warned':
+        return 'warning';
+      case 'dropped':
+        return 'danger';
+      default:
+        return undefined;
+    }
+  }
+
   private get notes(): string[] {
     return this.status?.notes ?? [];
   }
@@ -1248,7 +1254,9 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     }
     let rule = this.args.model;
     if (kind !== 'card') {
-      rule.instance = undefined;
+      // null, not undefined: a save writes it as "no link", which replaces
+      // the link stored at this route's position.
+      (rule as { instance: CardDef | null | undefined }).instance = null;
     }
     rule.redirectTo = kind === 'redirect' ? (rule.redirectTo ?? '') : undefined;
     rule.card = kind === 'card-id' ? '' : undefined;
@@ -1267,6 +1275,11 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     draft.type = undefined;
     draft.where = undefined;
   }
+
+  // Template literals, not quoted strings: the host's bundled-base check reads
+  // a quoted string that starts with ./ as an import of a base module.
+  private cardPlaceholder = `./Post/:id`;
+  private typePlaceholder = `./site/Post`;
 
   // Redirect
 
@@ -1540,9 +1553,24 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return candidates.length === 1 ? candidates[0]!.field : undefined;
   }
 
+  // Shown in the input until the link is written: the link the editor will
+  // write, when there is exactly one.
+  private get parentPlaceholder(): string {
+    return this.inferredParentField ?? 'category';
+  }
+
+  // The editor writes the inferred link only after the author edits this
+  // route. A write when the editor opens would save realm.json although the
+  // author changed nothing.
+  @tracked private edited = false;
+
+  @action private markEdited() {
+    this.edited = true;
+  }
+
   private writeInferredParent = modifier(
-    (_element: Element, [field]: [string | undefined]) => {
-      if (!field) {
+    (_element: Element, [field, edited]: [string | undefined, boolean]) => {
+      if (!field || !edited) {
         return;
       }
       queueMicrotask(() => {
@@ -1611,7 +1639,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       class='route {{this.statusState}}'
       data-test-routing-rule-edit
       data-test-route={{this.entry.label}}
-      {{this.writeInferredParent this.inferredParentField}}
+      {{this.writeInferredParent this.inferredParentField this.edited}}
     >
       <header class='route-header'>
         {{#if this.entry}}
@@ -1628,12 +1656,18 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
             {{~/if~}}
           {{~/each~}}
         </code>
-        <span class='form-chip' data-test-route-form>{{this.kindLabel}}</span>
+        <Chip
+          @label={{this.kindLabel}}
+          @dot={{false}}
+          @appearance='outlined'
+          data-test-route-form
+        />
         {{#if this.statusLabel}}
-          <span
-            class='status-chip {{this.statusState}}'
+          <Chip
+            @label={{this.statusLabel}}
+            @tone={{this.statusTone}}
             data-test-route-status={{this.statusState}}
-          >{{this.statusLabel}}</span>
+          />
         {{/if}}
       </header>
       {{#if this.notes.length}}
@@ -1643,7 +1677,13 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
           {{/each}}
         </ul>
       {{/if}}
-      <div class='route-body'>
+      {{! An input or change event from this route's own controls, not from its
+          child routes below, counts as an edit of this route. }}
+      <div
+        class='route-body'
+        {{on 'input' this.markEdited}}
+        {{on 'change' this.markEdited}}
+      >
         <div class='kind-toggle' data-test-routing-rule-kind>
           {{! RadioInput names the group after itself when @name is absent,
               which is what keeps each route's radios independent. }}
@@ -1708,7 +1748,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                   @id='{{this.guid}}-card'
                   @value={{this.cardValue}}
                   @onInput={{this.setCard}}
-                  @placeholder='./Post/:id'
+                  @placeholder={{this.cardPlaceholder}}
                   @disabled={{this.readOnly}}
                   {{ignoredByPasswordManagers}}
                   data-test-route-card-input
@@ -1736,7 +1776,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                   @id='{{this.guid}}-type'
                   @value={{this.typeText}}
                   @onInput={{this.setTypeText}}
-                  @placeholder='./site/Post'
+                  @placeholder={{this.typePlaceholder}}
                   @disabled={{this.readOnly}}
                   list={{this.typeListId}}
                   {{ignoredByPasswordManagers}}
@@ -1838,7 +1878,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                 @id='{{this.guid}}-parent'
                 @value={{this.parentValue}}
                 @onInput={{this.setParent}}
-                @placeholder='category'
+                @placeholder={{this.parentPlaceholder}}
                 @disabled={{this.readOnly}}
                 list={{this.parentListId}}
                 {{ignoredByPasswordManagers}}
@@ -1870,27 +1910,23 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
           </div>
         </div>
         {{#if this.pathWarning}}
-          <div class='path-warning' role='status' data-test-path-warning>
+          <Alert @tone='warning' data-test-path-warning>
             {{this.pathWarning}}
-          </div>
+          </Alert>
         {{/if}}
         {{#if this.redirectWarning}}
-          <div class='path-warning' role='status' data-test-redirect-warning>
+          <Alert @tone='warning' data-test-redirect-warning>
             {{this.redirectWarning}}
-          </div>
+          </Alert>
         {{/if}}
-        {{#if this.routeWarnings.length}}
-          <ul class='route-warnings' role='status'>
-            {{#each this.routeWarnings as |warning|}}
-              <li
-                class='route-warning {{if warning.dropped "dropped"}}'
-                data-test-route-warning={{warning.code}}
-              >
-                {{if warning.dropped 'Not served: '}}{{warning.message}}
-              </li>
-            {{/each}}
-          </ul>
-        {{/if}}
+        {{#each this.routeWarnings as |warning|}}
+          <Alert
+            @tone={{if warning.dropped 'danger' 'warning'}}
+            data-test-route-warning={{warning.code}}
+          >
+            {{if warning.dropped 'Not served: '}}{{warning.message}}
+          </Alert>
+        {{/each}}
       </div>
       {{#if this.canHaveChildren}}
         <div class='children' data-test-child-routes>
@@ -1904,6 +1940,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
             @onChange={{this.setChildren}}
             @createRule={{this.createChild}}
             @addLabel='Add child route'
+            @isChildList={{true}}
           />
         </div>
       {{/if}}
@@ -1949,45 +1986,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         border-radius: 3px;
         padding: 0 2px;
         font-family: var(--boxel-font-family-mono, monospace);
-      }
-      .form-chip,
-      .status-chip {
-        border-radius: 999px;
-        padding: 0 var(--boxel-sp-xs);
-        font-size: var(--boxel-font-size-xs);
-        font-weight: 600;
-        white-space: nowrap;
-      }
-      .form-chip {
-        border: 1px solid var(--border, var(--boxel-300));
-      }
-      .status-chip.served {
-        background: color-mix(
-          in oklch,
-          var(--success, var(--boxel-success-200)) 18%,
-          transparent
-        );
-        color: var(--success-ink, var(--boxel-success-300));
-      }
-      .status-chip.warned {
-        background: color-mix(
-          in oklch,
-          var(--warning, var(--boxel-warning-100)) 25%,
-          transparent
-        );
-        color: var(--warning-ink, var(--foreground));
-      }
-      .status-chip.dropped {
-        background: color-mix(
-          in oklch,
-          var(--destructive, var(--boxel-danger)) 12%,
-          transparent
-        );
-        color: var(--destructive-ink, var(--boxel-danger));
-      }
-      .status-chip.checking {
-        background: var(--muted, var(--boxel-100));
-        color: var(--muted-foreground, var(--boxel-450));
       }
       .order-notes {
         list-style: none;
@@ -2111,38 +2109,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         color: var(--success-ink, var(--boxel-success-300));
       }
       .hint.bad {
-        color: var(--destructive-ink, var(--boxel-danger));
-      }
-      .path-warning {
-        font-size: var(--boxel-font-size-xs);
-        color: var(--warning-ink, var(--foreground));
-        padding-left: var(--boxel-sp-xxs);
-      }
-      .route-warnings {
-        list-style: none;
-        margin: 0;
-        padding: 0;
-        display: grid;
-        gap: var(--boxel-sp-5xs);
-      }
-      .route-warning {
-        font-size: var(--boxel-font-size-xs);
-        line-height: var(--boxel-line-height-xs);
-        border-radius: var(--boxel-border-radius-sm);
-        padding: var(--boxel-sp-xxs) var(--boxel-sp-xs);
-        background: color-mix(
-          in oklch,
-          var(--warning, var(--boxel-warning-100)) 25%,
-          transparent
-        );
-        color: var(--warning-ink, var(--foreground));
-      }
-      .route-warning.dropped {
-        background: color-mix(
-          in oklch,
-          var(--destructive, var(--boxel-danger)) 12%,
-          transparent
-        );
         color: var(--destructive-ink, var(--boxel-danger));
       }
       .children {

@@ -79,7 +79,7 @@ module(
         @field category = linksTo(Category);
       }
 
-      await setupIntegrationTestRealm({
+      let { adapter } = await setupIntegrationTestRealm({
         mockMatrixUtils,
         permissions: {
           '@testuser:localhost': ['read', 'write', 'realm-owner'],
@@ -117,6 +117,7 @@ module(
         },
       );
       await waitFor(`[data-test-stack-card="${testRealmURL}realm"]`);
+      return { adapter };
     }
 
     test('the card chooser is locked to the consuming realm', async function (assert) {
@@ -765,6 +766,22 @@ module(
         .hasText('/c/:category/:product');
       await waitUntil(
         () =>
+          document
+            .querySelector(
+              '[data-test-route="1.1"] [data-test-route-parent-input]',
+            )
+            ?.getAttribute('placeholder') === 'category',
+      );
+      assert
+        .dom('[data-test-route="1.1"] [data-test-route-parent-input]')
+        .hasValue('', 'opening the editor writes nothing into the route');
+
+      await fillIn(
+        '[data-test-route="1.1"] [data-test-route-name-input]',
+        'product',
+      );
+      await waitUntil(
+        () =>
           (
             document.querySelector(
               '[data-test-route="1.1"] [data-test-route-parent-input]',
@@ -773,13 +790,69 @@ module(
       );
       assert
         .dom('[data-test-route="1.1"] [data-test-route-parent-input]')
-        .hasValue('category', 'the one link between the types is written');
+        .hasValue(
+          'category',
+          'after an edit of the route, the one link between the types is written',
+        );
       assert
         .dom('[data-test-route="1.1"] [data-test-route-status]')
         .hasAttribute('data-test-route-status', 'served');
       assert
         .dom('[data-test-route="1"] [data-test-route-parent]')
         .doesNotExist('a top-level route has no parent link');
+    });
+
+    test('a card route whose saved type is {} is still a card route', async function (assert) {
+      // A save writes an empty CodeRefField as `"type": {}`.
+      await renderRealmConfigEdit([{ path: '/', type: {} }], {
+        'hostRoutingRules.0.instance': {
+          links: { self: './Pet/mango' },
+        },
+      });
+
+      await waitFor('[data-test-route="1"] [data-test-route-status]');
+      assert
+        .dom('[data-test-route="1"] [data-test-route-form]')
+        .hasText('Card', 'an empty type does not make a field match');
+      assert
+        .dom('[data-test-route="1"] [data-test-route-status]')
+        .hasAttribute('data-test-route-status', 'served');
+      assert
+        .dom('[data-test-route="1"] [data-test-route-type-input]')
+        .doesNotExist('the field-match controls are not shown');
+    });
+
+    test('moving a route saves its card link with it', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit(
+        [{ path: '/' }, { path: '/go', redirectTo: '/' }],
+        {
+          'hostRoutingRules.0.instance': {
+            links: { self: './Pet/mango' },
+          },
+        },
+      );
+      let stored = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data;
+      };
+
+      await click('[data-test-move-route-down="0"]');
+      await waitUntil(
+        async () =>
+          (await stored()).attributes.hostRoutingRules[0]?.path === '/go',
+      );
+      let data = await stored();
+      assert.ok(
+        String(
+          data.relationships['hostRoutingRules.1.instance']?.links?.self,
+        ).endsWith('Pet/mango'),
+        'the link moved with its route',
+      );
+      assert.deepEqual(
+        data.relationships['hostRoutingRules.0.instance']?.links,
+        { self: null },
+        'the route now in the first place has no link',
+      );
     });
 
     test('routes can be reordered, and the numbers follow', async function (assert) {
