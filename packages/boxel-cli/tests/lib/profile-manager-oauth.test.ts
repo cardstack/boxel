@@ -481,6 +481,26 @@ describe('ProfileManager on an OAuth profile, spending AI credits', () => {
     expect(requests).toHaveLength(1);
   });
 
+  it('passes on a refusal for another scope, on a connection that holds boxel:spend-credit, since the challenge names the scopes the connection holds too', async () => {
+    signIn('boxel:read boxel:spend-credit');
+    let pm = manager();
+    expect(pm.canSpendAiCredits()).toBe(true);
+    answer = () =>
+      new Response(JSON.stringify({ error: 'insufficient_scope' }), {
+        status: 403,
+        headers: {
+          'WWW-Authenticate':
+            'Bearer error="insufficient_scope", scope="boxel:read boxel:spend-credit boxel:write"',
+        },
+      });
+    let response = await pm.authedRealmServerFetch(
+      `${REALM_SERVER_URL}_request-forward`,
+      { method: 'POST' },
+    );
+    expect(response.status).toBe(403);
+    expect(requests).toHaveLength(1);
+  });
+
   it('leaves every other route and refusal alone', async () => {
     signIn('boxel:read boxel:write');
     let pm = manager();

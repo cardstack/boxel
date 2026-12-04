@@ -267,8 +267,9 @@ describe('commands an OAuth profile runs by signing in as its user', () => {
 });
 
 // The bearer challenge a realm server sends with a `403` when the OAuth
-// connection doesn't hold a scope the route needs. With no scope, no OAuth
-// token can do it.
+// connection doesn't hold a scope the route needs. It names the scopes to
+// sign in again for: the ones the connection holds as well as the one the
+// route needs. With no scope, no OAuth token can do it.
 function insufficientScope(scope?: string): Response {
   return new Response(JSON.stringify({ error: 'insufficient_scope' }), {
     status: 403,
@@ -300,6 +301,7 @@ describe('commands an OAuth profile runs with its access token', () => {
         refreshToken: 'refresh-token-placeholder',
         accessExpiresAt: new Date(Date.now() + 600_000).toISOString(),
         connectionEndsAt: new Date(Date.now() + 86_400_000).toISOString(),
+        scope: 'boxel:read',
       },
       {
         matrixUrl: 'https://matrix.example.test/',
@@ -377,7 +379,7 @@ describe('commands an OAuth profile runs with its access token', () => {
   });
 
   it('says which access a command needs when the connection only reads', async () => {
-    respond = () => insufficientScope('boxel:write');
+    respond = () => insufficientScope('boxel:read boxel:write');
     let expected =
       "Running a command needs a connection that allows boxel:write, and this profile's OAuth connection doesn't. " +
       'Run `boxel profile add --realm-server-url https://realms.example.test/ --matrix-url https://matrix.example.test/` again to get one that does.';
@@ -442,7 +444,7 @@ describe('commands an OAuth profile runs with its access token', () => {
   });
 
   it('says which access a capture needs when the connection lacks it', async () => {
-    respond = () => insufficientScope('boxel:read');
+    respond = () => insufficientScope('boxel:read boxel:write');
 
     let result = await capture(`${REALM_URL}Card/1`, {
       profileManager: pm,
@@ -452,9 +454,69 @@ describe('commands an OAuth profile runs with its access token', () => {
 
     expect(result.ok).toBe(false);
     expect(result.captures[0].error).toBe(
-      "Capturing a card needs a connection that allows boxel:read, and this profile's OAuth connection doesn't. " +
+      "Capturing a card needs a connection that allows boxel:write, and this profile's OAuth connection doesn't. " +
         'Run `boxel profile add --realm-server-url https://realms.example.test/ --matrix-url https://matrix.example.test/` again to get one that does.',
     );
+  });
+
+  it('names every scope the challenge does when the connection lacks several', async () => {
+    respond = () =>
+      insufficientScope('boxel:read boxel:write boxel:spend-credit');
+
+    let result = await runCommand('example-command', REALM_URL, {
+      profileManager: pm,
+    });
+
+    expect(result).toMatchObject({
+      status: 'error',
+      error: expect.stringContaining(
+        'needs a connection that allows boxel:write and boxel:spend-credit, ',
+      ),
+    });
+  });
+
+  it("names every scope the challenge does when the connection's scopes weren't recorded, or are stale", async () => {
+    let unrecorded = new ProfileManager(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-oauth-unrecorded-')),
+    );
+    unrecorded.addOAuthProfile(
+      USER_ID,
+      {
+        issuer: REALM_SERVER_URL.replace(/\/$/, ''),
+        tokenEndpoint: `${REALM_SERVER_URL}_oauth-provider/token`,
+        accessToken: 'access-token-placeholder',
+        refreshToken: 'refresh-token-placeholder',
+        accessExpiresAt: new Date(Date.now() + 600_000).toISOString(),
+        connectionEndsAt: new Date(Date.now() + 86_400_000).toISOString(),
+      },
+      {
+        matrixUrl: 'https://matrix.example.test/',
+        realmServerUrl: REALM_SERVER_URL,
+      },
+    );
+    respond = () => insufficientScope('boxel:read boxel:write');
+    expect(
+      await runCommand('example-command', REALM_URL, {
+        profileManager: unrecorded,
+      }),
+    ).toMatchObject({
+      status: 'error',
+      error: expect.stringContaining(
+        'needs a connection that allows boxel:read and boxel:write, ',
+      ),
+    });
+
+    // The record says the connection holds everything the challenge names,
+    // yet the realm server refused: the record is stale.
+    respond = () => insufficientScope('boxel:read');
+    expect(
+      await runCommand('example-command', REALM_URL, { profileManager: pm }),
+    ).toMatchObject({
+      status: 'error',
+      error: expect.stringContaining(
+        'needs a connection that allows boxel:read, ',
+      ),
+    });
   });
 
   it("says when no OAuth connection can do what's asked", async () => {

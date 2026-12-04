@@ -1273,6 +1273,14 @@ export class ProfileManager implements RealmAuthenticator {
     return grantsSpendCredit(active.profile.oauth.scope);
   }
 
+  // The scopes the active OAuth profile's connection was granted, space-
+  // separated, as its token endpoint reported them. Undefined with no active
+  // profile, for one not signed in with OAuth, or for a connection whose
+  // token endpoint reported no scopes.
+  oauthScope(): string | undefined {
+    return this.getActiveProfile()?.profile.oauth?.scope;
+  }
+
   // Whether `input` is one of the active realm server's routes that spend AI
   // credits: `_request-forward` and the OpenRouter passthrough.
   spendsAiCredits(input: string | URL | Request): boolean {
@@ -1460,7 +1468,11 @@ export class ProfileManager implements RealmAuthenticator {
         );
       }
       let response = await this.oauthFetch(input, init, fetch);
-      if (spends && refusedForLackOfSpendCredit(response)) {
+      if (
+        spends &&
+        this.canSpendAiCredits() !== true &&
+        refusedForLackOfSpendCredit(response)
+      ) {
         throw new AiCreditsNotAllowedError(
           this.signInAgainCommand({ allowAiCredits: true }),
         );
@@ -1722,8 +1734,10 @@ export function setProfileManager(configDir: string): void {
   _instance = new ProfileManager(configDir);
 }
 
-// Whether the realm server refused a request because the OAuth connection
-// lacks `boxel:spend-credit`: a 403 whose challenge names that scope.
+// Whether the realm server's refusal of a request is one for want of
+// `boxel:spend-credit`: a 403 whose challenge names that scope. A challenge
+// names the scopes the connection holds as well as the one the route needs,
+// so the caller also checks that the connection doesn't hold it.
 function refusedForLackOfSpendCredit(response: Response): boolean {
   if (response.status !== 403) {
     return false;

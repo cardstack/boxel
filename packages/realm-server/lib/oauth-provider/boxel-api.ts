@@ -14,6 +14,7 @@ import {
   admitsRoute,
   isOAuthAccessTokenShaped,
   realmRouteScopes,
+  stepUpScopes,
   type RealmOAuthResource,
 } from '@cardstack/runtime-common/oauth-route-admission';
 import {
@@ -153,20 +154,21 @@ export function admitOAuthCaller(
       'Boxel API',
       `token refused: insufficient scope, Boxel API, client ${caller.clientId}`,
     );
+    let scope = stepUpScopes(caller.scopes, admitted.scopes);
     ctxt.status = 403;
     ctxt.set(
       'WWW-Authenticate',
       bearerChallenge(api.issuer, api.resource, {
         error: 'insufficient_scope',
-        scope: admitted.scopes,
+        scope,
       }),
     );
-    // The body names the scope too, so a caller that only sees the body,
+    // The body names the same scopes, so a caller that only sees the body,
     // such as a command whose tab called a route that spends AI credits, can
-    // tell the user which scope to sign in again with.
+    // tell the user which scopes to sign in again with.
     ctxt.body = {
       error: 'insufficient_scope',
-      scope: admitted.scopes.join(' '),
+      scope: scope.join(' '),
     };
     return false;
   }

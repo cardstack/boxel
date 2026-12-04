@@ -357,6 +357,7 @@ export class BoxelCLIClient {
         response,
         'Running a command',
         this.pm.signInAgainCommand(),
+        this.pm.oauthScope(),
       );
       if (insufficientScope) {
         return { status: 'error', error: insufficientScope };

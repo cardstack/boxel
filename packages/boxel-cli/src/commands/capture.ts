@@ -308,6 +308,7 @@ export async function capture(
   let usedFileNames = new Set<string>();
   let entries: CaptureManifestEntry[] = [];
   let regions: Record<string, unknown> = {};
+  let profileManager = options.profileManager ?? getProfileManager();
   for (let job of jobs) {
     let jobResult = await runJob(job, {
       authenticator,
@@ -319,9 +320,8 @@ export async function capture(
       usedFileNames,
       maxWaitMs: options.maxWaitMs ?? DEFAULT_MAX_WAIT_SECONDS * 1000,
       sleep: options.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))),
-      signInAgain: (
-        options.profileManager ?? getProfileManager()
-      ).signInAgainCommand(),
+      signInAgain: profileManager.signInAgainCommand(),
+      heldScope: profileManager.oauthScope(),
     });
     entries.push(...jobResult.entries);
     if (jobResult.regions !== undefined) {
@@ -386,8 +386,10 @@ interface JobContext {
   maxWaitMs: number;
   sleep: (ms: number) => Promise<void>;
   // What to run to sign the profile in again when its OAuth connection
-  // lacks a scope a request needs.
+  // lacks a scope a request needs, and the scopes it holds (space-separated,
+  // undefined when not recorded), so the refusal names only what it lacks.
   signInAgain: string;
+  heldScope: string | undefined;
 }
 
 async function runJob(
@@ -433,6 +435,7 @@ async function runJob(
         response,
         'Reading the card',
         ctx.signInAgain,
+        ctx.heldScope,
       );
       if (insufficientScope) {
         return fail(insufficientScope);
@@ -521,6 +524,7 @@ async function runJob(
       response,
       'Capturing a card',
       ctx.signInAgain,
+      ctx.heldScope,
     );
     if (insufficientScope) {
       return fail(insufficientScope);

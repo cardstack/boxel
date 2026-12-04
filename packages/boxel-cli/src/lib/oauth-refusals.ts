@@ -52,16 +52,23 @@ export function grantsSignInAsYou(
 
 // A realm server refuses an OAuth token whose connection doesn't allow what a
 // route needs with `403` and a bearer challenge naming `insufficient_scope`
-// and the scopes that would admit it (RFC 6750 §3). The CLI's own sign-in
-// always asks for `boxel:read` and `boxel:write`, so this mostly guards a
-// connection made another way. A challenge naming no scope means no OAuth
-// token can do it at all, such as a route that needs the realm's administer
-// permission. Returns what to tell the user for such a response, and
-// undefined for any other.
+// and the scopes to sign in again for (RFC 6750 §3): the ones the connection
+// holds as well as the ones the route needs, since a sign-in never adds to an
+// older one. The CLI's own sign-in always asks for `boxel:read` and
+// `boxel:write`, so this mostly guards a connection made another way. A
+// challenge naming no scope means no OAuth token can do it at all, such as a
+// route that needs the realm's administer permission. Returns what to tell the
+// user for such a response, and undefined for any other.
+//
+// `held` is the profile's recorded scopes (`profile.oauth.scope`, space-
+// separated), so the message names only the scopes the connection lacks.
+// When they weren't recorded, or the challenge names nothing the record
+// lacks (the record is stale), it names every scope the challenge does.
 export function describeInsufficientScope(
   response: Response,
   action: string,
   signInAgain = 'boxel profile add',
+  held?: string,
 ): string | undefined {
   if (response.status !== 403) {
     return undefined;
@@ -70,12 +77,15 @@ export function describeInsufficientScope(
   if (!/error="insufficient_scope"/.test(challenge)) {
     return undefined;
   }
-  let needed = /scope="([^"]*)"/.exec(challenge)?.[1]?.trim();
-  if (!needed) {
+  let named = /scope="([^"]*)"/.exec(challenge)?.[1]?.trim().split(/\s+/) ?? [];
+  if (named.length === 0 || named[0] === '') {
     return `${action} can't be done with an OAuth connection. Do it in the Boxel app instead.`;
   }
+  let heldScopes = held?.trim().split(/\s+/) ?? [];
+  let lacking = named.filter((scope) => !heldScopes.includes(scope));
+  let needed = lacking.length > 0 ? lacking : named;
   return (
-    `${action} needs a connection that allows ${needed.split(/\s+/).join(' or ')}, ` +
+    `${action} needs a connection that allows ${needed.join(' and ')}, ` +
     `and this profile's OAuth connection doesn't. Run \`${signInAgain}\` again to get one that does.`
   );
 }
