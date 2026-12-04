@@ -932,10 +932,35 @@ module(
 
       assert
         .dom('[data-test-route-card-example]')
-        .hasText('Example: /p/example-id shows the card ./Pet/example-id');
+        .hasText(
+          'With these settings, a visitor to /p/example-id sees the card in Pet/example-id.json.',
+        );
       assert
         .dom('[data-test-route-kind-description]')
-        .containsText('names a card by its file path');
+        .containsText('Shows a card from a folder of card files');
+      assert
+        .dom('[data-test-route-card-how]')
+        .containsText(
+          'A visitor to /posts/hello sees the card in Post/hello.json',
+        );
+      assert.dom('[data-test-route-card-needs-name]').doesNotExist();
+
+      await fillIn('[data-test-path-input] input', 'pets');
+      assert.dom('[data-test-route-card-example]').doesNotExist();
+      assert
+        .dom('[data-test-route-card-needs-name]')
+        .containsText('The address has no :name part');
+    });
+
+    test('the file path example is shown only for a card by file path route', async function (assert) {
+      await renderRealmConfigEdit([{ path: '/tos', redirectTo: '/terms' }]);
+      assert.dom('[data-test-route-card-how]').doesNotExist();
+      await click(
+        '[data-test-routing-rule-kind] [data-test-boxel-radio-option-id="card-id"] input[type="radio"]',
+      );
+      assert
+        .dom('[data-test-route-card-how]')
+        .exists('picking the type shows how it works before any value');
     });
 
     test('moving a route saves its card link with it', async function (assert) {
