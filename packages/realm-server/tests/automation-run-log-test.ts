@@ -4,6 +4,7 @@ import { basename } from 'path';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
   cancelAutomationRun,
+  claimAutomationRunCommit,
   finishAutomationRun,
   startAutomationRunAttempt,
   rri,
@@ -982,6 +983,64 @@ module(basename(import.meta.filename), function (hooks) {
         telemetry.map(({ tasks }) => tasks),
         [2, 2],
         'each milestone tells telemetry how many tasks the run recorded in it',
+      );
+    });
+
+    test("once a run claims its commit, the script's last milestone has ended and the run is past its script, in no milestone", async function (assert) {
+      let { token, run } = await runOf();
+      let t0 = Date.now() - 10_000;
+      await sendLog(token, {
+        events: [
+          { kind: 'plan', at: t0, milestones: ['Fetch', 'Write'] },
+          { kind: 'milestone', at: t0, name: 'Fetch' },
+          { kind: 'milestone', at: t0 + 1_000, name: 'Write' },
+        ],
+      });
+      let running = await milestonesOf(run.id);
+      assert.false(running.commitStarted, 'a run in its script is not past it');
+      assert.strictEqual(running.current, 'Write');
+
+      let claimed = await claimAutomationRunCommit(
+        dbAdapter,
+        run.id,
+        run.attempt!,
+      );
+      let commitStartedAt = claimed!.commitStartedAt!;
+      let committing = await milestonesOf(run.id, Date.now() + 60_000);
+      assert.strictEqual(committing.state, 'running');
+      assert.true(committing.commitStarted);
+      assert.strictEqual(
+        committing.current,
+        null,
+        'the run is in no milestone',
+      );
+      let write = committing.milestones[1];
+      assert.strictEqual(
+        write.endedAt,
+        commitStartedAt,
+        'the last milestone ends where the commit starts',
+      );
+      assert.strictEqual(
+        write.ms,
+        Date.parse(commitStartedAt) - (t0 + 1_000),
+        "the commit's time isn't the milestone's",
+      );
+
+      await finishAutomationRun(dbAdapter, run.id, run.attempt!, {
+        state: 'error',
+        reason: 'commit-interrupted',
+      });
+      let ended = await milestonesOf(run.id);
+      assert.true(ended.commitStarted, 'an ended run keeps its claimed commit');
+      assert.strictEqual(
+        ended.failedIn,
+        null,
+        "a run whose commit failed didn't fail in a milestone",
+      );
+      assert.strictEqual(
+        ended.milestones[1].endedAt,
+        commitStartedAt,
+        "an ended run's last milestone ends where its commit started",
       );
     });
 

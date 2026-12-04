@@ -318,7 +318,7 @@ export function handleMintKeyWriteTicket({
     if (!mayMintKeyWriteTicket(ctxt, secureOriginURL)) {
       throw new UserKeyError(
         403,
-        'key write tickets are issued only to the secure window and the CLI',
+        'key write tickets are issued only to the Boxel popup and the CLI',
       );
     }
     if (

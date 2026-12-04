@@ -66,8 +66,10 @@ imports. The realm server is the package's consumer, so every change filter in
 `ci.yaml`, and every workflow's `paths`, that includes
 `packages/realm-server/**` MUST also include `packages/mcp-server/**`. A suite
 SHOULD list the package before the realm server mounts it, so the filter is in
-place when the mount lands. Any other suite that imports the package, or runs
-it in its test stack, MUST include it too. A change that adds an import to the
+place when the mount lands. Any other suite that imports the package, or starts
+it other than through the realm server, MUST include it too. A suite that runs
+it only through the realm server follows the realm server's rule above, since
+the package is realm-server code there. A change that adds an import to the
 package, or a consumer of it, MUST update the filters in the same change, and a
 review MUST check that it did.
 

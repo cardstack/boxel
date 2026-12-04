@@ -2135,7 +2135,10 @@ module('Integration | key pages', function (hooks) {
     test('refused access, says so and doesn’t offer to try again', async function (assert) {
       serve({
         'POST _secure-window/context': () =>
-          refusal(403, 'the secure window asks this with its own session'),
+          refusal(
+            403,
+            "this request needs a session signed in at Boxel's secure address",
+          ),
       });
       visitShell(`?mode=enter-key#realm=${encodeURIComponent(REALM)}`);
       await render(EnterKeyPage);
