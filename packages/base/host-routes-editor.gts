@@ -1620,6 +1620,39 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return { address: fill(this.fullPath), file: cardFileName(fill(template)) };
   }
 
+  // A sample address and the card it shows, made from the author's own
+  // settings by putting a sample value in for each :name.
+  private get fieldMatchExample():
+    | {
+        address: string;
+        typeName: string;
+        conditions: string;
+      }
+    | undefined {
+    let type = this.rule.type;
+    if (!namesType(type)) {
+      return undefined;
+    }
+    let conditions = this.matchRows
+      .filter((row) => row.field)
+      .map((row) => `${row.field} is example-${row.param}`);
+    if (conditions.length === 0) {
+      return undefined;
+    }
+    let names = this.addressNames;
+    let address = this.fullPath.replace(
+      /:([A-Za-z_][A-Za-z0-9_]*)/g,
+      (whole, name: string) =>
+        names.includes(name) ? `example-${name}` : whole,
+    );
+    let read = this.typeRead;
+    let typeName =
+      read && read !== 'checking' && read.status === 'loaded'
+        ? read.displayName
+        : (type?.name ?? 'matching');
+    return { address, typeName, conditions: conditions.join(' and ') };
+  }
+
   // A file path template with no :name shows the same card at every
   // address, which is what a "One card" route is for.
   private get cardIdNeedsName(): boolean {
@@ -2051,6 +2084,33 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
             <span class='hint' data-test-route-kind-description>
               {{this.kindDescription}}
             </span>
+            {{#if (eq this.kind 'field-match')}}
+              <div class='how-it-works' data-test-route-match-how>
+                <span class='how-title'>How it works</span>
+                <p>Say each Post card has a
+                  <code>slug</code>
+                  field, such as
+                  <code>hello-world</code>. One route can show each post by its
+                  slug:</p>
+                <dl class='how-settings'>
+                  <dt>Address</dt>
+                  <dd><code>/posts/:slug</code></dd>
+                  <dt>Card type</dt>
+                  <dd><code>{{this.typePlaceholder}}</code></dd>
+                  <dt>Match</dt>
+                  <dd>The card's
+                    <code>slug</code>
+                    field equals
+                    <code>:slug</code></dd>
+                </dl>
+                <p>A visitor to
+                  <code>/posts/hello-world</code>
+                  sees the Post card whose slug is
+                  <code>hello-world</code>. The address stays the same when the
+                  card's file is renamed. A filter, such as
+                  {{this.whereExample}}, shows only some cards.</p>
+              </div>
+            {{/if}}
             {{#if (eq this.kind 'card-id')}}
               <div class='how-it-works' data-test-route-card-how>
                 <span class='how-title'>How it works</span>
@@ -2263,6 +2323,16 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                   <option value={{name}}></option>
                 {{/each}}
               </datalist>
+              {{#if this.fieldMatchExample}}
+                <span class='example' data-test-route-match-example>
+                  With these settings, a visitor to
+                  <code>{{this.fieldMatchExample.address}}</code>
+                  sees the
+                  {{this.fieldMatchExample.typeName}}
+                  card whose
+                  {{this.fieldMatchExample.conditions}}.
+                </span>
+              {{/if}}
             </div>
           </div>
           <div class='field-row'>
