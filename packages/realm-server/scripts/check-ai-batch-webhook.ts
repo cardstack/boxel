@@ -42,6 +42,7 @@ import { readFileSync } from 'fs';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import {
+  AI_BATCH_CALLBACK_PROBE_PARAM,
   AI_BATCH_WEBHOOK_LOG,
   OPENROUTER_BATCHES_URL,
   aiBatchCallbackURL,
@@ -273,10 +274,13 @@ async function check(env: Environment, model: string) {
   // held when it first saw that URL, so the probe goes to a URL it has never
   // seen and is signed with the workspace's current secret. The server's own
   // submits name the stored secret in their URL for the same reason
-  // (`callbackURLForStoredSecret`), and a probe that verifies shows the
+  // (`callbackURLNamingSecret`), and a probe that verifies shows the
   // stored secret is the workspace's current one.
   let probeURL = new URL(baseURL);
-  probeURL.searchParams.set('probe', randomBytes(6).toString('hex'));
+  probeURL.searchParams.set(
+    AI_BATCH_CALLBACK_PROBE_PARAM,
+    randomBytes(6).toString('hex'),
+  );
   let callbackURL = probeURL.href;
   // CloudWatch's clock and this one can differ a little.
   let since = Date.now() - 60_000;

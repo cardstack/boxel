@@ -4,6 +4,8 @@ import sinon from 'sinon';
 import { createHmac } from 'crypto';
 import type { Test, SuperTest } from 'supertest';
 import supertest from 'supertest';
+import Koa from 'koa';
+import Router from '@koa/router';
 import { basename, join } from 'path';
 import { dirSync } from 'tmp';
 import fsExtra from 'fs-extra';
@@ -61,6 +63,7 @@ import {
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 import { AllowedProxyDestinations } from '../lib/allowed-proxy-destinations.ts';
 import { mintRunToken } from '../lib/run-token.ts';
+import { handleSubmitAIBatch } from '../handlers/handle-ai-batches.ts';
 import { BATCHED_AI_RESERVE_FACTOR } from '../lib/automation-ai-spending.ts';
 import { OPENROUTER_MODELS_REALM } from '../lib/ai-batch-estimate.ts';
 import {
@@ -71,7 +74,7 @@ import {
   AI_BATCH_CALLBACK_PATH,
   AI_BATCH_WEBHOOK_SECRET_NAME,
   aiBatchCallbackURL,
-  callbackURLForStoredSecret,
+  callbackURLNamingSecret,
   describeSignatureRefusal,
   openRouterBatchSubmitBody,
   signingSecretFingerprint,
@@ -1953,7 +1956,7 @@ module(basename(import.meta.filename), function () {
         assert.ok(refusal, logged.join('\n'));
         assert.true(
           refusal?.endsWith(
-            `(body ${bytes} bytes, naming batch batch-1796185493-YQv7ptsYcW6yIxgcb4kB)`,
+            `; its callback URL names no signing key, so its batch was submitted to the bare URL, which OpenRouter signs with the secret it first saw that URL under (body ${bytes} bytes, naming batch batch-1796185493-YQv7ptsYcW6yIxgcb4kB)`,
           ),
           refusal,
         );
@@ -2140,34 +2143,66 @@ module(basename(import.meta.filename), function () {
         assert.strictEqual(response.status, 404, response.text);
       });
 
-      test('a submit’s callback URL names the stored signing secret, and a new secret makes a new URL', async function (assert) {
+      test('a callback URL names a signing secret by 8 hex digits of its SHA-256, and another secret makes another URL', async function (assert) {
         let base = 'https://app.boxel.ai/_ai-batch-callback';
-        let first = await callbackURLForStoredSecret(dbAdapter, base);
+        let named = callbackURLNamingSecret(base, WEBHOOK_SECRET);
         assert.strictEqual(
-          first,
+          named,
           `${base}?signing-key=${signingSecretFingerprint(WEBHOOK_SECRET)}`,
         );
         assert.true(
-          /\?signing-key=[0-9a-f]{8}$/.test(first),
+          /\?signing-key=[0-9a-f]{8}$/.test(named),
           'the URL names the secret by 8 hex digits',
         );
-        assert.false(first.includes(WEBHOOK_SECRET), 'the URL holds no secret');
-
-        await setPlatformSecret(dbAdapter, {
-          name: AI_BATCH_WEBHOOK_SECRET_NAME,
-          value: 'whsec-or-batches-regenerated-91c4e02b',
-          note: 'the regenerated batch webhook signing secret',
-        });
-        let second = await callbackURLForStoredSecret(dbAdapter, base);
-        assert.notStrictEqual(second, first, 'a new secret, a new URL');
-
-        await deletePlatformSecret(dbAdapter, AI_BATCH_WEBHOOK_SECRET_NAME, {
-          note: 'removing the batch webhook signing secret',
-        });
+        assert.false(named.includes(WEBHOOK_SECRET), 'the URL holds no secret');
+        assert.notStrictEqual(
+          callbackURLNamingSecret(
+            base,
+            'whsec-or-batches-regenerated-91c4e02b',
+          ),
+          named,
+          'another secret, another URL',
+        );
         assert.strictEqual(
-          await callbackURLForStoredSecret(dbAdapter, base),
+          callbackURLNamingSecret(base, undefined),
           base,
-          'with no secret stored, the URL names none',
+          'with no secret, the URL names none',
+        );
+      });
+
+      test('a submit to OpenRouter carries a callback URL naming the stored signing secret', async function (assert) {
+        // The test server's URL is local, so its submits carry no callback
+        // URL; this one mounts the submit handler with a deployed server's.
+        let base = 'https://app.boxel.ai/_ai-batch-callback';
+        let router = new Router();
+        router.post(
+          '/_ai-batches',
+          handleSubmitAIBatch({
+            dbAdapter,
+            realmSecretSeed,
+            virtualNetwork,
+            matrixServerName: 'localhost',
+            callbackURL: base,
+          }),
+        );
+        let app = new Koa();
+        app.use(router.routes());
+        await switchOn();
+        let { token } = await runningRun();
+        let payload = twoRequests();
+
+        let response = await supertest(app.callback())
+          .post('/_ai-batches')
+          .set('Accept', 'application/json')
+          .set('Content-Type', 'application/json')
+          .set('Authorization', `Bearer ${token}`)
+          .send({ ...payload, journal: journalFor(payload.requests) });
+
+        assert.strictEqual(response.status, 202, response.text);
+        assert.strictEqual(sent.length, 1, 'one call went to OpenRouter');
+        assert.strictEqual(
+          JSON.parse(sent[0].body).callback_url,
+          callbackURLNamingSecret(base, WEBHOOK_SECRET),
         );
       });
 

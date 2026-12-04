@@ -8,7 +8,6 @@
 import { createHash, createHmac, timingSafeEqual } from 'crypto';
 import type { DBAdapter } from '@cardstack/runtime-common';
 import { AllowedProxyDestinations } from './allowed-proxy-destinations.ts';
-import { readPlatformSecret } from './platform-secrets.ts';
 import {
   outboundFailureResponse,
   systemKeyCredential,
@@ -75,20 +74,14 @@ export function signingSecretFingerprint(secret: string): string {
   return createHash('sha256').update(secret, 'utf8').digest('hex').slice(0, 8);
 }
 
-// The `callback_url` a submit carries: `callbackURL` naming the stored signing
-// secret, or `callbackURL` alone when none is stored or it can't be read. A
-// delivery to the bare URL is answered 503 or 401, and the minute tick reads
-// the batch's status instead.
-export async function callbackURLForStoredSecret(
-  dbAdapter: DBAdapter,
+// The `callback_url` a submit carries: `callbackURL` naming `secret`, the
+// stored signing secret, or `callbackURL` alone when none is stored or it
+// can't be read. A delivery to the bare URL is answered 503 or 401, and the
+// minute tick reads the batch's status instead.
+export function callbackURLNamingSecret(
   callbackURL: string,
-): Promise<string> {
-  let secret: string | undefined;
-  try {
-    secret = await readPlatformSecret(dbAdapter, AI_BATCH_WEBHOOK_SECRET_NAME);
-  } catch {
-    secret = undefined;
-  }
+  secret: string | undefined,
+): string {
   if (!secret) {
     return callbackURL;
   }
@@ -100,14 +93,31 @@ export async function callbackURLForStoredSecret(
   return url.href;
 }
 
+// The query parameter on the callback URL of a probe batch from
+// `scripts/check-ai-batch-webhook.ts`: a URL OpenRouter has never seen, so it
+// signs the probe with the workspace's current secret.
+export const AI_BATCH_CALLBACK_PROBE_PARAM = 'probe';
+
 // What a refused delivery's callback URL says about the secret it was signed
-// with: the batch was submitted while another secret was stored, so OpenRouter
-// signs its deliveries with that one. Nothing when the URL names the stored
-// secret or names none.
+// with, given the URL's query:
+// - a signing key other than the stored secret's: the batch was submitted
+//   while another secret was stored, and OpenRouter signs its deliveries with
+//   that one;
+// - no signing key, and not a probe's URL: the batch was submitted to the
+//   bare URL, before callback URLs named a key or while the stored secret
+//   couldn't be read, and OpenRouter signs its deliveries with whatever secret
+//   it first saw the bare URL under.
+// Nothing when the URL names the stored secret, or is a probe's.
 export function describeCallbackSigningKey(
-  named: unknown,
+  query: Record<string, unknown>,
   secret: string,
 ): string {
+  let named = query[AI_BATCH_CALLBACK_SIGNING_KEY_PARAM];
+  if (named === undefined) {
+    return query[AI_BATCH_CALLBACK_PROBE_PARAM] === undefined
+      ? '; its callback URL names no signing key, so its batch was submitted to the bare URL, which OpenRouter signs with the secret it first saw that URL under'
+      : '';
+  }
   if (typeof named !== 'string' || !/^[0-9a-f]{8}$/.test(named)) {
     return '';
   }

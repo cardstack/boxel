@@ -56,11 +56,13 @@ import {
   MAX_AI_BATCH_DEADLINE_SECONDS,
   OPENROUTER_BATCHES_URL,
   callOpenRouterBatchAPI,
-  callbackURLForStoredSecret,
+  AI_BATCH_WEBHOOK_SECRET_NAME,
+  callbackURLNamingSecret,
   openRouterBatchSubmitBody,
   openRouterBatchURL,
   readOpenRouterBatch,
 } from '../lib/openrouter-batches.ts';
+import { readPlatformSecret } from '../lib/platform-secrets.ts';
 import { verifyRunToken } from '../lib/run-token.ts';
 import { aiBatchSubmitsEnabled } from '../lib/ai-batch-submits-config.ts';
 import { runTokenOf } from '@cardstack/runtime-common/run-token';
@@ -150,8 +152,26 @@ export interface AIBatchHandlerArgs {
   // Whether this server submits batches. `aiBatchSubmitsEnabled` when absent.
   submitsEnabled?: () => boolean;
   // The `callback_url` a submit carries (`aiBatchCallbackURL`), naming the
-  // stored signing secret (`callbackURLForStoredSecret`); none when absent.
+  // stored signing secret (`callbackURLNamingSecret`); none when absent.
   callbackURL?: string;
+}
+
+// The batch webhook's signing secret, which a submit's `callback_url` names
+// by fingerprint (`callbackURLNamingSecret`); the secret itself is never sent.
+// When it can't be read the submit goes on with the bare URL, whose
+// deliveries are refused, and the minute tick reads the batch's status.
+async function readWebhookSigningSecret(
+  dbAdapter: DBAdapter,
+): Promise<string | undefined> {
+  try {
+    return await readPlatformSecret(dbAdapter, AI_BATCH_WEBHOOK_SECRET_NAME);
+  } catch (error) {
+    log.warn(
+      `could not read the batch webhook signing secret, so this batch's callback URL names no signing key and its webhook will be refused:`,
+      error,
+    );
+    return undefined;
+  }
 }
 
 export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
@@ -305,7 +325,10 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
 
     let deadline = new Date(Date.now() + deadlineSeconds * 1000);
     let callbackURL = args.callbackURL
-      ? await callbackURLForStoredSecret(dbAdapter, args.callbackURL)
+      ? callbackURLNamingSecret(
+          args.callbackURL,
+          await readWebhookSigningSecret(dbAdapter),
+        )
       : undefined;
     let answer = await sendToOpenRouter(ctxt, dbAdapter, {
       url: OPENROUTER_BATCHES_URL,

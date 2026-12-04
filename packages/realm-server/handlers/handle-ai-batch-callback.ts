@@ -14,7 +14,6 @@ import type { ReportRunChange } from '@cardstack/runtime-common/automation-run-e
 import { readRequestBytes } from '../middleware/index.ts';
 import { readPlatformSecret } from '../lib/platform-secrets.ts';
 import {
-  AI_BATCH_CALLBACK_SIGNING_KEY_PARAM,
   AI_BATCH_WEBHOOK_LOG,
   AI_BATCH_WEBHOOK_SECRET_NAME,
   callOpenRouterBatchAPI,
@@ -113,10 +112,11 @@ export function handleAIBatchCallback(args: AIBatchCallbackArgs) {
       secret,
     });
     if (!check.verified) {
-      let signingKey = describeCallbackSigningKey(
-        ctxt.query[AI_BATCH_CALLBACK_SIGNING_KEY_PARAM],
-        secret,
-      );
+      // Only a mismatch can come of OpenRouter signing with another secret.
+      let signingKey =
+        check.reason === 'mismatch'
+          ? describeCallbackSigningKey(ctxt.query, secret)
+          : '';
       log.warn(
         `${AI_BATCH_WEBHOOK_LOG.refused}: ${describeSignatureRefusal(check)}${signingKey} (${about})`,
       );
