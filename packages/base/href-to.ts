@@ -107,6 +107,27 @@ export function hrefTo(
   if (!target) {
     return undefined;
   }
+  return linkFor(target);
+}
+
+// A card's own address, as `hrefTo` gives it for the card alone: its routed
+// address where the realm's routes serve it, else the card's own URL. For a
+// card's own canonical address, such as the head's `og:url`. A card that no
+// route serves is not recorded as a link that doesn't resolve: no template
+// author wrote this link, and a card with no route of its own is common.
+export function cardAddress(
+  card: BaseDef | string | null | undefined,
+): string | undefined {
+  if (!isCardOrId(card)) {
+    return undefined;
+  }
+  return linkFor({ kind: 'cards', cards: [card] }, { recordUnresolved: false });
+}
+
+function linkFor(
+  target: HostRouteAddressTarget,
+  options?: { recordUnresolved?: boolean },
+): string | undefined {
   let links = getHostRouteLinks();
   if (!links) {
     // No app to ask, so no routes: a card link keeps the card's id.
@@ -114,7 +135,7 @@ export function hrefTo(
   }
   // The app's answer is not caught: see the note on failing the render in
   // the header.
-  return links.link(target, API);
+  return links.link(target, API, options);
 }
 
 function linkTarget(

@@ -28,6 +28,7 @@ import {
 import { setupMockMatrix } from '../helpers/mock-matrix';
 import { setupRenderingTest } from '../helpers/setup';
 
+import type * as DefaultHeadModule from '@cardstack/base/default-templates/head';
 import type * as HrefToModule from '@cardstack/base/href-to';
 
 class Author extends CardDef {
@@ -161,7 +162,10 @@ module('Integration | hrefTo', function (hooks) {
       },
     }));
     // The app starts this service at boot; a rendering test has no boot.
-    getService('host-route-links');
+    // The index above rendered each card's head, whose og:url is a link, so
+    // the service read the realm's routes in visits with no job, as the
+    // tests' HTML visits are. Those tests read the routes themselves.
+    getService('host-route-links').resetState();
     ({ hrefTo } = await getService('loader-service').loader.import<
       typeof HrefToModule
     >('@cardstack/base/href-to'));
@@ -247,6 +251,31 @@ module('Integration | hrefTo', function (hooks) {
       'a route name that is not a string yet: no href, not the card form',
     );
     assert.strictEqual(href('[data-test-empty]'), null, 'an empty link');
+  });
+
+  test("the default head template's og:url is the card's routed address", async function (assert) {
+    servePageWithRoutes();
+    let store = getService('store');
+    let author = (await store.get(`${testRealmURL}Author/jane`)) as Author;
+    let AuthorType = author.constructor as typeof CardDef;
+    let { default: DefaultHeadTemplate } = await getService(
+      'loader-service',
+    ).loader.import<typeof DefaultHeadModule>(
+      '@cardstack/base/default-templates/head',
+    );
+
+    await render(
+      <template>
+        <DefaultHeadTemplate @cardOrField={{AuthorType}} @model={{author}} />
+      </template>,
+    );
+
+    assert.strictEqual(
+      document
+        .querySelector('meta[property="og:url"]')
+        ?.getAttribute('content'),
+      `${testRealmURL}people/jane`,
+    );
   });
 
   test('a link given the id of a card that is not loaded loads it through the store', async function (assert) {

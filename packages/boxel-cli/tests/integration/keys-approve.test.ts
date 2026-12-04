@@ -417,7 +417,7 @@ describe('boxel keys approve, revoke, pending, ungrant and operations invoke (in
     }
   }, 600_000);
 
-  it('confirms an approval that grants the key a new destination in the secure window, not the terminal', async () => {
+  it('confirms an approval that grants the key a new destination on the Boxel page, not the terminal', async () => {
     let result = await keysApprove('my key', {
       ...deps,
       operation: 'service#Service.list',
@@ -589,7 +589,7 @@ describe('boxel keys approve, revoke, pending, ungrant and operations invoke (in
     expect(key.grants).toEqual([]);
   });
 
-  it('ends at once, approving nothing, when the secure window is cancelled', async () => {
+  it('ends at once, approving nothing, when the Boxel page is closed', async () => {
     windowEnds = 'cancelled';
     try {
       let before = await bindingCount();
@@ -601,10 +601,10 @@ describe('boxel keys approve, revoke, pending, ungrant and operations invoke (in
           realm,
           yes: true,
         }),
-      ).rejects.toThrow(/^Not approved: the secure window was closed/);
+      ).rejects.toThrow(/^Not approved: the Boxel page was closed/);
       expect(
         Date.now() - started,
-        'it does not wait for the window to time out',
+        'it does not wait for the Boxel page to time out',
       ).toBeLessThan(60_000);
       expect(windows.at(-1)!.fragment.get('operations')).toBe('other');
       expect(await bindingCount()).toBe(before);
@@ -618,7 +618,7 @@ describe('boxel keys approve, revoke, pending, ungrant and operations invoke (in
     }
   });
 
-  it('says so when the secure window approves with another key than the one named', async () => {
+  it('says so when the Boxel page approves with another key than the one named', async () => {
     let spare = await keysAdd('spare key', {
       ...deps,
       stdin: true,
@@ -640,7 +640,7 @@ describe('boxel keys approve, revoke, pending, ungrant and operations invoke (in
       ]);
       let printed = log.mock.calls.map((c) => String(c[0])).join('\n');
       expect(printed).toMatch(
-        /The secure window approved .+ \(userKey\) with spare key, not my key\./,
+        /The Boxel page approved .+ \(userKey\) with spare key, not my key\./,
       );
     } finally {
       windowFillsWith = undefined;
@@ -653,7 +653,7 @@ describe('boxel keys approve, revoke, pending, ungrant and operations invoke (in
     }
   });
 
-  it('opens the secure window on interactive use for --interactive, when the approval needs a new grant', async () => {
+  it('opens the Boxel page on interactive use for --interactive, when the approval needs a new grant', async () => {
     let result = await keysApprove('my key', {
       ...deps,
       operation: 'service#Elsewhere.other',

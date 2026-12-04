@@ -9,6 +9,7 @@ A horizontal row of status chips that filter a list, each optionally carrying a 
 @value?, @defaultValue?, @onValueChange?(value: string)
 @multiple?, @values?, @defaultValues?, @onValuesChange?(values: string[]), @label?
 @display? 'all' (default) | 'few', @visibleCount? (3), @moreLabel? ('more filters')
+@appearance? 'plain' (default) | 'outlined'
 ```
 
 Hybrid controlled/uncontrolled. Single-select is seeded from `@defaultValue ?? options[0].value`, so it always has exactly one selection and can never be in a "nothing selected" state. `@multiple` is seeded from `@defaultValues ?? []` and may be empty.
@@ -18,6 +19,8 @@ Hybrid controlled/uncontrolled. Single-select is seeded from `@defaultValue ?? o
 **`count` and `hue` are per-option data.** The count rides a tabular-numeral dress shared with **FilterList**; the hue colours the chip's leading dot, as `@hue` does on **Chip**, so a filter chip and a status chip for the same value can be given the same colour.
 
 **`@display='few'`** keeps the first `@visibleCount` chips plus any selected one on a single line and puts the rest behind a `+N` trigger that opens a **Menu** (radio rows, or checkbox rows with `@multiple`). The trigger's name is `+N` followed by `@moreLabel`, so it starts with its visible text. The menu rows carry labels only: **Menu** has no slot for a chip's hue dot or count.
+
+**`@appearance='outlined'`** gives every chip, and the `+N` trigger, a hairline edge, for a row that sits beside bordered controls such as a **Select** or a **SearchInput**. It uses the kit's `@appearance` name, as **Chip** and **ToggleGroup** do, but here the default is `plain`, which frames only the selected chip; those two default to `outlined`.
 
 Adopted from Beautiful UI: status chips that filter live data.
 
@@ -51,8 +54,10 @@ Remaining gaps:
 
 Per-option `hue` paints only the dot. Unselected chips have no fill and `--muted-foreground` ink, with `--hover` behind a hovered chip; the selected chip is a `--card` face with `--foreground` ink and `--pretui-shadow-control` (falling back to a `--border` hairline), and its count sits on `--inset`. The text is `--text-ui`, the focus ring `--ring`.
 
-Selection is never colour alone: the selected chip differs by its raised face and shadow, which survive greyscale. Check that face against the row's background, since a theme where `--card` matches the page leaves only the shadow.
+Selection is never colour alone: the selected chip differs by its raised face and shadow, which survive greyscale. Check that face against the row's background, since a theme where `--card` matches the page leaves only the shadow. Under `@appearance='outlined'` the shadow gives way to a 2px `--foreground` ring, which is then what sets the selected chip apart.
 
-Per-instance knob: `--pretui-filterchip-h` (chip height, `1.625rem` by default), read after `--pretui-row-h` (the height LayoutControl's `@controlHeight` sets), which wins, on a touch screen too (where a chip is otherwise at least `2.125rem`); the corner is half of it, so a taller chip stays a pill.
+Under `@appearance='outlined'` every chip wears a 1px inset ring in `--pretui-filterchip-border` (default `--border`), and the selected chip a 2px `--foreground` ring on its `--card` face, so it differs from a bordered rest chip by weight, not hue. Both rings are inset `box-shadow`, so no chip changes size and the row never re-flows on a pick. The edge is decoration: where `--border` barely shows against the page, each chip still reads by its label, and the selected one by its ring.
+
+Per-instance knobs: `--pretui-filterchip-border` (the outlined edge color, `--border` by default), and `--pretui-filterchip-h` (chip height, `1.625rem` by default), read after `--pretui-row-h` (the height LayoutControl's `@controlHeight` sets), which wins, on a touch screen too (where a chip is otherwise at least `2.125rem`); the corner is half of it, so a taller chip stays a pill.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.

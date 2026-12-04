@@ -12,9 +12,11 @@ import {
   hostRouteLink,
   isCardInstance,
   logger,
+  recordUnresolvedHostRouteLink,
   registerHostRouteLinks,
   resolveHostRoute,
   runtimeNonQueryDependencyContext,
+  UNRESOLVED_HOST_ROUTE_LINKS_GLOBAL,
   type CardAPIForMatching,
   type HostRoute,
   type HostRouteErrorResult,
@@ -22,6 +24,7 @@ import {
   type HostRouteLinkRoutes,
   type HostRouteLinks,
   type UnresolvedHostRouteLink,
+  type UnresolvedHostRouteLinkRecords,
 } from '@cardstack/runtime-common';
 
 import { CardError } from '@cardstack/runtime-common/error';
@@ -101,6 +104,12 @@ type RenderGlobals = {
 //
 // In host submode there are no routes, and links keep card URLs.
 //
+// An HTML visit records each link that doesn't resolve, with the format
+// whose render had it, on a page global the prerender server reads after
+// the card's format renders (`startUnresolvedLinkRecord`). The visit stores
+// them in the `diagnostics` of the card's `prerendered_html` row (ADR 036
+// §1.8).
+//
 // The endpoint serves the routes the realm's last index validated and
 // stored, so nothing here validates them again. That tree can lack routes
 // the realm's next index restores, and nothing runs the HTML visits that
@@ -136,6 +145,14 @@ export default class HostRouteLinksService
   // that asks. A card map is written only when a load settles, never during
   // a render; a new scope replaces the whole record.
   private askedCards: AskedCards | undefined;
+
+  // The format an HTML visit renders its card in, for the record of links
+  // that don't resolve.
+  private renderFormat: string | undefined;
+
+  // The links left out of the record of the card an HTML visit renders,
+  // because the record was full.
+  private droppedLinkKeys = new Set<string>();
 
   // The page config's routes as the lookup takes them, kept so that the
   // realm URL is parsed once.
@@ -305,12 +322,14 @@ export default class HostRouteLinksService
   link(
     target: HostRouteAddressTarget,
     api: Omit<CardAPIForMatching, 'virtualNetwork'>,
+    options?: { recordUnresolved?: boolean },
   ): string | undefined {
     let href = hostRouteLink(target, {
       routes: this.routes(),
       api: { ...api, virtualNetwork: this.network.virtualNetwork },
       loadedCard: this.loadedCard,
-      unresolved: this.reportUnresolved,
+      unresolved:
+        options?.recordUnresolved === false ? undefined : this.reportUnresolved,
     });
     this.rememberLinkedCard(target, href);
     return href;
@@ -802,13 +821,46 @@ export default class HostRouteLinksService
     asked.cards.set(id, card);
   }
 
-  // The one place a link that got no routed address is reported. Nothing is
-  // stored: a link reports again each time it renders.
+  // Starts an empty record of the links that don't resolve, for the card an
+  // HTML visit is about to render. Called once for each card the visit
+  // renders, before anything of it renders.
+  startUnresolvedLinkRecord(): void {
+    this.renderFormat = undefined;
+    this.droppedLinkKeys = new Set();
+    let record: UnresolvedHostRouteLinkRecords = { links: [], dropped: 0 };
+    (globalThis as Record<string, unknown>)[
+      UNRESOLVED_HOST_ROUTE_LINKS_GLOBAL
+    ] = record;
+  }
+
+  // The format the HTML visit renders the card in from now on.
+  noteRenderFormat(format: string): void {
+    this.renderFormat = format;
+  }
+
+  // The one place a link that got no routed address is reported. In an HTML
+  // visit it goes into the record of the card the visit renders (see
+  // `recordUnresolvedHostRouteLink`).
   private reportUnresolved = (link: UnresolvedHostRouteLink): void => {
     log.debug(
       `a link to ${link.target} (${link.form}) has no routed address in ${
         link.realmURL
       }: ${link.reason}${link.routePath ? ` at ${link.routePath}` : ''}`,
+    );
+    if (!this.inHTMLVisit) {
+      return;
+    }
+    let record = (globalThis as Record<string, unknown>)[
+      UNRESOLVED_HOST_ROUTE_LINKS_GLOBAL
+    ] as UnresolvedHostRouteLinkRecords | undefined;
+    if (!record || !Array.isArray(record.links)) {
+      return;
+    }
+    recordUnresolvedHostRouteLink(
+      record,
+      this.droppedLinkKeys,
+      link,
+      this.renderFormat,
     );
   };
 }
