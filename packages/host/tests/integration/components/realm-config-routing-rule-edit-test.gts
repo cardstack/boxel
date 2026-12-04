@@ -730,9 +730,9 @@ module(
       await waitUntil(() =>
         document
           .querySelector('[data-test-route-match-field="kind"]')
-          ?.textContent?.includes('Choose a field'),
+          ?.textContent?.includes('Choose a card value'),
       );
-      await choose('[data-test-route-match-field="kind"]', 'name');
+      await choose('[data-test-route-match-field="kind"]', "the card's name");
       assert
         .dom('[data-test-route-match-field="kind"]')
         .containsText('name', 'the picked field is shown');
@@ -953,11 +953,9 @@ module(
 
       // The first value of the new type saves the type.
       await click(cardIdRadio);
-      await fillIn('[data-test-path-input] input', 'p/:id');
+      await fillIn('[data-test-address-text="0"]', 'p');
+      await choose('[data-test-address-value="1"]', "the card's file name");
       await choose('[data-test-route-card-folder]', 'Pet');
-      assert
-        .dom('[data-test-route-card-param]')
-        .containsText(':id', 'the only :name of the address is used');
       await waitUntil(async () => (await stored()).rule?.card === './Pet/:id');
       saved = await stored();
       assert.deepEqual(saved.rule, {
@@ -995,7 +993,6 @@ module(
       assert
         .dom('[data-test-route-card-folder]')
         .containsText('mango', 'the choice names cards of the folder');
-      assert.dom('[data-test-route-card-param]').containsText(':id');
       assert.dom('[data-test-route-card-custom]').doesNotExist();
 
       assert
@@ -1011,24 +1008,70 @@ module(
         .containsText(
           'A visitor to /posts/hello sees the card in Post/hello.json',
         );
+      assert.dom('[data-test-address-text="0"]').hasValue('p');
       assert
-        .dom('[data-test-route-card-param]')
-        .hasText('The :id part of the address');
+        .dom('[data-test-address-value="1"]')
+        .containsText("the card's file name");
+      assert
+        .dom('[data-test-address-add-value]')
+        .doesNotExist('a file path route has one card value');
       assert.dom('[data-test-route-card-no-name]').doesNotExist();
 
-      await fillIn('[data-test-path-input] input', 'pets');
+      await click('[data-test-address-remove="1"]');
       assert.dom('[data-test-route-card-example]').doesNotExist();
       assert
         .dom('[data-test-route-card-no-name]')
-        .containsText('The address has no :name part');
+        .containsText('The address has no card value');
 
-      await click('[data-test-route-card-add-name]');
-      assert.dom('[data-test-path-input] input').hasValue('pets/:id');
+      await click('[data-test-address-add-value]');
+      await choose('[data-test-address-value="1"]', "the card's file name");
       assert
         .dom('[data-test-route-card-example]')
         .hasText(
-          'With these settings, a visitor to /pets/mango sees the card in Pet/mango.json.',
+          'With these settings, a visitor to /p/mango sees the card in Pet/mango.json.',
         );
+    });
+
+    test('the address of a card by field value route is built from parts', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([
+        { path: '/', type: { module: './pet', name: 'Pet' } },
+      ]);
+      let storedRule = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules[0];
+      };
+
+      assert
+        .dom('[data-test-address-text="0"]')
+        .hasValue('', 'a route with no address starts with fixed text');
+      assert.dom('[data-test-address-value="1"]').exists('and a card value');
+      assert.dom('[data-test-path-input]').doesNotExist();
+
+      await fillIn('[data-test-address-text="0"]', 'pets');
+      assert.strictEqual(
+        (await storedRule()).path,
+        '/',
+        'the address is not saved while a part is empty',
+      );
+      await waitUntil(() =>
+        document
+          .querySelector('[data-test-address-value="1"]')
+          ?.textContent?.includes('Choose a card value'),
+      );
+      await choose('[data-test-address-value="1"]', "the card's name");
+      await waitUntil(async () => (await storedRule()).path === '/pets/:name');
+      let rule = await storedRule();
+      assert.deepEqual(rule.match, { name: ':name' });
+      assert
+        .dom('[data-test-route-match-example]')
+        .hasText(
+          'With these settings, a visitor to /pets/example-name sees the Pet card whose name is example-name.',
+        );
+
+      await click('[data-test-address-remove="0"]');
+      await waitUntil(async () => (await storedRule()).path === '/:name');
+      assert.deepEqual((await storedRule()).match, { name: ':name' });
     });
 
     test('a card by field value route shows how it works and an example', async function (assert) {
