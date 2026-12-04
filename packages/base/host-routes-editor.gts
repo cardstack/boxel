@@ -214,6 +214,12 @@ interface RealmTypeOption {
   label: string;
 }
 
+// A folder of this realm that holds card files, for the file path picker.
+interface RealmFolderOption {
+  folder: string;
+  label: string;
+}
+
 // What a card type is to validation (`HostRouteTypeInfo`), read from the
 // class the loader gives, as the index reads it from the type's definition:
 // every field by name with the ones it inherits, the type a link points to,
@@ -299,6 +305,8 @@ export class HostRoutesEditorState {
   private requestedTypes = new Set<string>();
   @tracked private realmTypes: RealmTypeOption[] | undefined;
   private requestedRealmTypes = false;
+  @tracked private realmFolders: RealmFolderOption[] | undefined;
+  private requestedRealmFolders = false;
 
   private read: () => {
     rules: RoutingRuleField[];
@@ -716,6 +724,56 @@ export class HostRoutesEditorState {
       void Promise.resolve().then(() => this.loadRealmTypes());
     }
     return this.realmTypes ?? [];
+  }
+
+  // The folders of this realm that hold card files, each with its number
+  // of files, for the file path picker of a card by file path route.
+  get realmFolderOptions(): RealmFolderOption[] {
+    if (!this.requestedRealmFolders) {
+      this.requestedRealmFolders = true;
+      void Promise.resolve().then(() => this.loadRealmFolders());
+    }
+    return this.realmFolders ?? [];
+  }
+
+  private async loadRealmFolders(): Promise<void> {
+    let realmURL = this.realmURL;
+    if (!realmURL) {
+      return;
+    }
+    try {
+      // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
+      let response = await import.meta.loader.fetch(`${realmURL.href}_mtimes`, {
+        headers: { Accept: SupportedMimeType.Mtimes },
+      });
+      if (!response.ok) {
+        this.realmFolders = [];
+        return;
+      }
+      let mtimes = ((await response.json()).data?.attributes?.mtimes ??
+        {}) as Record<string, number>;
+      let counts = new Map<string, number>();
+      for (let url of Object.keys(mtimes)) {
+        if (!url.startsWith(realmURL.href) || !url.endsWith('.json')) {
+          continue;
+        }
+        let path = url.slice(realmURL.href.length);
+        let slash = path.lastIndexOf('/');
+        if (slash <= 0) {
+          continue;
+        }
+        let folder = decodeURIComponent(path.slice(0, slash));
+        counts.set(folder, (counts.get(folder) ?? 0) + 1);
+      }
+      this.realmFolders = [...counts.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([folder, total]) => ({
+          folder,
+          label: `${folder} (${total} ${total === 1 ? 'card' : 'cards'})`,
+        }));
+    } catch {
+      this.realmFolders = [];
+    }
   }
 
   private async loadRealmTypes(): Promise<void> {
@@ -1222,6 +1280,10 @@ class RouteDrafts {
   // type never saves a route with a blank value, or drops the settings of
   // the type it has.
   @tracked kind: RouteKind | undefined;
+  // The folder or the :name picked for a card file path before the other
+  // half is picked. The path is saved when it has both.
+  @tracked cardFolder: string | undefined;
+  @tracked cardParam: string | undefined;
   // The redirect type or the old-address choice made while the route type
   // is not saved yet. Saved with the type.
   @tracked statusCode: number | undefined;
@@ -1244,9 +1306,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   declare routesEditor: HostRoutesEditorState | undefined;
 
   private guid = guidFor(this);
-  private typeListId = `route-types-${this.guid}`;
-  private fieldListId = `route-fields-${this.guid}`;
-  private parentListId = `route-parents-${this.guid}`;
 
   private kindItems: { id: RouteKind; text: string }[] = [
     { id: 'card', text: KIND_LABELS.card },
@@ -1614,6 +1673,109 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     this.args.model.card = value ?? '';
   }
 
+  // A card file path the pickers can show: `./<folder>/:<name>`.
+  private get cardPathParts(): { folder: string; param: string } | undefined {
+    let match = /^\.\/(.+)\/:([A-Za-z_][A-Za-z0-9_]*)$/.exec(
+      (this.rule.card ?? '').trim(),
+    );
+    return match ? { folder: match[1]!, param: match[2]! } : undefined;
+  }
+
+  // A saved file path the pickers can't show, which the form shows as text.
+  private get customCardPath(): string | undefined {
+    let card = (this.rule.card ?? '').trim();
+    return card && !this.cardPathParts ? card : undefined;
+  }
+
+  private get selectedCardFolder(): string | undefined {
+    return draftsFor(this.rule).cardFolder ?? this.cardPathParts?.folder;
+  }
+
+  private get selectedCardParam(): string | undefined {
+    let param = draftsFor(this.rule).cardParam ?? this.cardPathParts?.param;
+    if (param) {
+      return param;
+    }
+    let names = this.addressNames;
+    return names.length === 1 ? names[0] : undefined;
+  }
+
+  private get cardFolderOptions(): RealmFolderOption[] {
+    let options = this.routesEditor?.realmFolderOptions ?? [];
+    let current = this.selectedCardFolder;
+    return current && !options.some((o) => o.folder === current)
+      ? [...options, { folder: current, label: current }]
+      : options;
+  }
+
+  private get selectedCardFolderOption(): RealmFolderOption | undefined {
+    let current = this.selectedCardFolder;
+    return this.cardFolderOptions.find((o) => o.folder === current);
+  }
+
+  @action
+  setCardFolder(option: RealmFolderOption | null) {
+    if (!option) {
+      return;
+    }
+    draftsFor(this.rule).cardFolder = option.folder;
+    this.writeCardPath();
+  }
+
+  @action
+  setCardParam(param: string | null) {
+    if (!param) {
+      return;
+    }
+    draftsFor(this.rule).cardParam = param;
+    this.writeCardPath();
+  }
+
+  // Saves the file path once both the folder and the :name are picked.
+  private writeCardPath() {
+    let folder = this.selectedCardFolder;
+    let param = this.selectedCardParam;
+    if (!folder || !param) {
+      return;
+    }
+    this.setCard(`./${folder}/:${param}`);
+    let draft = draftsFor(this.rule);
+    draft.cardFolder = undefined;
+    draft.cardParam = undefined;
+  }
+
+  // Card type picker
+
+  private get typeOptions(): RealmTypeOption[] {
+    let options = this.realmTypeOptions;
+    let current = codeRefText(this.rule.type);
+    return current && !options.some((o) => o.value === current)
+      ? [...options, { value: current, label: current }]
+      : options;
+  }
+
+  private get selectedTypeOption(): RealmTypeOption | undefined {
+    let current = codeRefText(this.rule.type);
+    return this.typeOptions.find((o) => o.value === current);
+  }
+
+  @action
+  setTypeOption(option: RealmTypeOption | null) {
+    if (option) {
+      this.setTypeText(option.value);
+    }
+  }
+
+  // Match field picker: the type's plain fields, and the field saved now
+  // when the type doesn't list it (a dotted path, for one).
+  @action
+  matchFieldChoices(current: string): string[] {
+    let options = this.matchFieldOptions;
+    return current && !options.includes(current)
+      ? [current, ...options]
+      : options;
+  }
+
   // The :names of the address, the parent's included.
   private get addressNames(): string[] {
     return [
@@ -1771,7 +1933,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   // Writes the field a `:name` matches. Entries for `:name`s the path no
   // longer has are dropped as the map is written.
   @action
-  setMatchField(param: string, value: string) {
+  setMatchField(param: string, value: string | null) {
     let field = (value ?? '').trim();
     if (this.isKindPending && !field) {
       return;
@@ -1924,11 +2086,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return candidates.length === 1 ? candidates[0]!.field : undefined;
   }
 
-  // When the server finds the link by itself, the input shows that link.
-  private get parentPlaceholder(): string {
-    return this.inferredParentField ?? 'category';
-  }
-
   private get parentHelp(): string {
     let inferred = this.inferredParentField;
     if (inferred) {
@@ -1941,9 +2098,31 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return this.rule.parent ?? '';
   }
 
+  // The parent link choices: "found by the server" (no `parent`), then each
+  // link between the two cards, and the saved link if it is not one of them.
+  private get parentChoices(): string[] {
+    let fields = this.parentLinkCandidates.map((c) => c.field);
+    let current = this.parentValue;
+    if (current && !fields.includes(current)) {
+      fields = [current, ...fields];
+    }
+    return ['', ...fields];
+  }
+
   @action
-  setParent(value: string) {
-    this.args.model.parent = isBlank(value) ? undefined : value.trim();
+  parentChoiceLabel(field: string): string {
+    if (field) {
+      return field;
+    }
+    let inferred = this.inferredParentField;
+    return inferred
+      ? `Automatic (${inferred}, the only link)`
+      : 'Automatic (the only link)';
+  }
+
+  @action
+  setParent(value: string | null) {
+    this.args.model.parent = isBlank(value) ? undefined : value!.trim();
   }
 
   // Name (spec D12)
@@ -2225,20 +2404,55 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
           </div>
         {{else if (eq this.kind 'card-id')}}
           <div class='field-row'>
-            <label class='form-label' for='{{this.guid}}-card'>Card file path</label>
+            <span class='form-label'>Card file path</span>
             <div class='form-value'>
-              <BoxelInput
-                @id='{{this.guid}}-card'
-                @value={{this.cardValue}}
-                @onInput={{this.setCard}}
-                @placeholder={{this.cardPlaceholder}}
-                @disabled={{this.readOnly}}
-                {{ignoredByPasswordManagers}}
-                data-test-route-card-input
-              />
-              <span class='hint'>The path of the card file from the workspace
-                root, without .json. Put the address's :name parts where the
-                file name goes.</span>
+              {{#if this.customCardPath}}
+                <code class='custom-value' data-test-route-card-custom>
+                  {{this.customCardPath}}
+                </code>
+                <span class='hint'>This file path was written by hand. Choose a
+                  folder below to replace it.</span>
+              {{/if}}
+              <div
+                class='card-path-pickers'
+                role='group'
+                aria-label='Card file path'
+              >
+                <BoxelSelect
+                  @options={{this.cardFolderOptions}}
+                  @selected={{this.selectedCardFolderOption}}
+                  @onChange={{this.setCardFolder}}
+                  @placeholder='Choose a folder'
+                  @searchEnabled={{true}}
+                  @searchField='label'
+                  @disabled={{this.readOnly}}
+                  aria-label='Folder of the card files'
+                  data-test-route-card-folder
+                  as |option|
+                >
+                  {{option.label}}
+                </BoxelSelect>
+                <span class='match-text'>/</span>
+                <BoxelSelect
+                  @options={{this.addressNames}}
+                  @selected={{this.selectedCardParam}}
+                  @onChange={{this.setCardParam}}
+                  @placeholder='Choose a :name'
+                  @disabled={{if
+                    this.readOnly
+                    true
+                    (if this.addressNames.length false true)
+                  }}
+                  aria-label='Address part that names the file'
+                  data-test-route-card-param
+                  as |name|
+                >
+                  :{{name}}
+                </BoxelSelect>
+                <span class='match-text'>.json</span>
+              </div>
+              <span class='hint'>The folder that holds the card files, and the
+                :name part of the address that is the file name.</span>
               {{#if this.cardIdExample}}
                 <span class='example' data-test-route-card-example>
                   With these settings, a visitor to
@@ -2275,32 +2489,29 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
           </div>
         {{else if (eq this.kind 'field-match')}}
           <div class='field-row'>
-            <label class='form-label' for='{{this.guid}}-type'>Card type</label>
+            <span class='form-label'>Card type</span>
             <div class='form-value'>
-              <BoxelInput
-                @id='{{this.guid}}-type'
-                @value={{this.typeText}}
-                @onInput={{this.setTypeText}}
-                @placeholder={{this.typePlaceholder}}
+              <BoxelSelect
+                @options={{this.typeOptions}}
+                @selected={{this.selectedTypeOption}}
+                @onChange={{this.setTypeOption}}
+                @placeholder='Choose a card type'
+                @searchEnabled={{true}}
+                @searchField='label'
                 @disabled={{this.readOnly}}
-                list={{this.typeListId}}
-                {{ignoredByPasswordManagers}}
-                data-test-route-type-input
-              />
-              <datalist id={{this.typeListId}}>
-                {{#each this.realmTypeOptions as |typeOption|}}
-                  <option
-                    value={{typeOption.value}}
-                  >{{typeOption.label}}</option>
-                {{/each}}
-              </datalist>
+                aria-label='Card type'
+                data-test-route-type-select
+                as |typeOption|
+              >
+                {{typeOption.label}}
+              </BoxelSelect>
               {{#if this.typeHint}}
                 <span class='hint' data-test-route-type-hint>
                   {{this.typeHint}}
                 </span>
               {{else}}
-                <span class='hint'>The kind of card to look for, as module/Name,
-                  such as ./site/Post.</span>
+                <span class='hint'>The card type of this workspace whose cards
+                  the route shows.</span>
               {{/if}}
             </div>
           </div>
@@ -2314,16 +2525,23 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
               {{#each this.matchRows as |row|}}
                 <div class='match-row' data-test-route-match={{row.param}}>
                   <span class='match-text'>The card's</span>
-                  <BoxelInput
-                    @value={{row.field}}
-                    @onInput={{fn this.setMatchField row.param}}
-                    @placeholder='slug'
+                  <BoxelSelect
+                    @options={{this.matchFieldChoices row.field}}
+                    @selected={{if row.field row.field}}
+                    @onChange={{fn this.setMatchField row.param}}
+                    @placeholder={{if
+                      this.matchFieldOptions.length
+                      'Choose a field'
+                      'Choose a card type first'
+                    }}
                     @disabled={{this.readOnly}}
-                    list={{this.fieldListId}}
                     aria-label='Field that :{{row.param}} matches'
-                    {{ignoredByPasswordManagers}}
+                    class='match-field'
                     data-test-route-match-field={{row.param}}
-                  />
+                    as |field|
+                  >
+                    {{field}}
+                  </BoxelSelect>
                   <span class='match-text'>field equals</span>
                   <code class='param'>:{{row.param}}</code>
                   <span class='match-text'>from the address</span>
@@ -2334,11 +2552,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                   choose the field that it must equal.
                 </span>
               {{/each}}
-              <datalist id={{this.fieldListId}}>
-                {{#each this.matchFieldOptions as |name|}}
-                  <option value={{name}}></option>
-                {{/each}}
-              </datalist>
               {{#if this.fieldMatchExample}}
                 <span class='example' data-test-route-match-example>
                   With these settings, a visitor to
@@ -2492,23 +2705,19 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
 
         {{#if this.showParentLink}}
           <div class='field-row parent-link' data-test-route-parent>
-            <label class='form-label' for='{{this.guid}}-parent'>Parent link</label>
+            <span class='form-label'>Parent link</span>
             <div class='form-value'>
-              <BoxelInput
-                @id='{{this.guid}}-parent'
-                @value={{this.parentValue}}
-                @onInput={{this.setParent}}
-                @placeholder={{this.parentPlaceholder}}
+              <BoxelSelect
+                @options={{this.parentChoices}}
+                @selected={{this.parentValue}}
+                @onChange={{this.setParent}}
                 @disabled={{this.readOnly}}
-                list={{this.parentListId}}
-                {{ignoredByPasswordManagers}}
-                data-test-route-parent-input
-              />
-              <datalist id={{this.parentListId}}>
-                {{#each this.parentLinkCandidates as |candidate|}}
-                  <option value={{candidate.field}}></option>
-                {{/each}}
-              </datalist>
+                aria-label='Parent link'
+                data-test-route-parent-select
+                as |field|
+              >
+                {{this.parentChoiceLabel field}}
+              </BoxelSelect>
               <span
                 class='hint'
                 data-test-route-parent-hint
@@ -2763,6 +2972,20 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       }
       .how-it-works p {
         margin: 0;
+      }
+      .card-path-pickers {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--boxel-sp-xxs);
+      }
+      .card-path-pickers > :deep(.boxel-select),
+      .match-field {
+        min-width: 12rem;
+      }
+      .custom-value {
+        font-family: var(--boxel-font-family-mono, monospace);
+        overflow-wrap: anywhere;
       }
       .where-examples {
         display: grid;
