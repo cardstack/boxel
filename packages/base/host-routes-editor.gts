@@ -1260,6 +1260,28 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   // Bound rather than written inline: the template linter reads braces in
   // template text as markup.
   private whereExample = '{ "eq": { "status": "published" } }';
+
+  // Filters an author can start from. Each uses a field the card type may
+  // not have, which the author changes to one of its own.
+  private whereExamples = [
+    {
+      label: 'Only published cards',
+      where: { eq: { status: 'published' } },
+    },
+    {
+      label: 'Every card but drafts',
+      where: { not: { eq: { status: 'draft' } } },
+    },
+    {
+      label: 'Cards that are published and featured',
+      where: {
+        every: [{ eq: { status: 'published' } }, { eq: { featured: true } }],
+      },
+    },
+  ].map((example) => ({
+    ...example,
+    text: JSON.stringify(example.where, null, 1).replace(/\n\s*/g, ' '),
+  }));
   private nameExample = "{{hrefTo card route='home'}}";
 
   @consume(CardContextName) declare cardContext: CardContext | undefined;
@@ -1805,6 +1827,11 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     }
   }
 
+  @action
+  useWhereExample(where: Record<string, unknown>) {
+    this.setWhereText(JSON.stringify(where, null, 2));
+  }
+
   private get whereStatus(): { ok: boolean; message: string } | undefined {
     let text = this.whereText.trim();
     if (!text) {
@@ -2347,10 +2374,37 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                   }}
                 >{{this.whereStatus.message}}</span>
               {{else}}
-                <span class='hint'>Only cards that pass this query filter get
-                  this address. For example, to keep drafts off the site:
-                  <code>{{this.whereExample}}</code></span>
+                <span class='hint'>Only cards that pass this filter get this
+                  address. Leave it empty to give every card of the type an
+                  address.</span>
               {{/if}}
+              <div class='how-it-works' data-test-route-where-examples>
+                <span class='how-title'>Examples</span>
+                <ul class='where-examples'>
+                  {{#each this.whereExamples as |example|}}
+                    <li data-test-route-where-example={{example.label}}>
+                      <span>{{example.label}}</span>
+                      <code>{{example.text}}</code>
+                      {{#unless this.readOnly}}
+                        <Button
+                          @tone='neutral'
+                          @appearance='outlined'
+                          @size='s'
+                          {{on 'click' (fn this.useWhereExample example.where)}}
+                          data-test-route-where-use
+                        >
+                          Use
+                        </Button>
+                      {{/unless}}
+                    </li>
+                  {{/each}}
+                </ul>
+                <p>Change
+                  <code>status</code>
+                  and
+                  <code>featured</code>
+                  to fields of your card type.</p>
+              </div>
             </div>
           </div>
           <div class='field-row'>
@@ -2709,6 +2763,26 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       }
       .how-it-works p {
         margin: 0;
+      }
+      .where-examples {
+        display: grid;
+        gap: var(--boxel-sp-xxs);
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .where-examples li {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 0 var(--boxel-sp-xs);
+        align-items: center;
+      }
+      .where-examples li > code {
+        grid-column: 1;
+      }
+      .where-examples li > :deep(button) {
+        grid-column: 2;
+        grid-row: 1 / span 2;
       }
       .how-title {
         font-weight: 600;
