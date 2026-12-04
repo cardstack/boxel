@@ -54,7 +54,7 @@ Remaining gaps:
 
 Per-option `hue` paints only the dot. Unselected chips have no fill and `--muted-foreground` ink, with `--hover` behind a hovered chip; the selected chip is a `--card` face with `--foreground` ink and `--pretui-shadow-control` (falling back to a `--border` hairline), and its count sits on `--inset`. The text is `--text-ui`, the focus ring `--ring`.
 
-Selection is never colour alone: the selected chip differs by its raised face and shadow, which survive greyscale. Check that face against the row's background, since a theme where `--card` matches the page leaves only the shadow.
+Selection is never colour alone: the selected chip differs by its raised face and shadow, which survive greyscale. Check that face against the row's background, since a theme where `--card` matches the page leaves only the shadow. Under `@appearance='outlined'` the shadow gives way to a 2px `--foreground` ring, which is then what sets the selected chip apart.
 
 Under `@appearance='outlined'` every chip wears a 1px inset ring in `--pretui-filterchip-border` (default `--border`), and the selected chip a 2px `--foreground` ring on its `--card` face, so it differs from a bordered rest chip by weight, not hue. Both rings are inset `box-shadow`, so no chip changes size and the row never re-flows on a pick. The edge is decoration: where `--border` barely shows against the page, each chip still reads by its label, and the selected one by its ring.
 

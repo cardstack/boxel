@@ -38,12 +38,12 @@ export class FilterChipsUsage extends Component {
   setValues = (v: string[]) => (this.values = v);
   setMultiple = (v: boolean) => (this.multiple = v);
   get usage() {
-    let display =
+    let extraArgs =
       (this.display === 'few' ? " @display='few'" : '') +
       (this.appearance === 'outlined' ? " @appearance='outlined'" : '');
     return (this.multiple
-      ? `<FilterChips @options={{this.tags}} @multiple={{true}} @values={{this.values}} @onValuesChange={{this.setValues}} @label='Filter by tag'${display} />`
-      : `<FilterChips @options={{this.tags}} @value='${this.value}' @onValueChange={{this.setValue}} @label='Filter by tag'${display} />`);
+      ? `<FilterChips @options={{this.tags}} @multiple={{true}} @values={{this.values}} @onValuesChange={{this.setValues}} @label='Filter by tag'${extraArgs} />`
+      : `<FilterChips @options={{this.tags}} @value='${this.value}' @onValueChange={{this.setValue}} @label='Filter by tag'${extraArgs} />`);
   }
   <template>
     <FreestyleUsage

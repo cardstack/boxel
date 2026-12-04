@@ -200,7 +200,12 @@ module('Pretui | components/filter-chips', function (hooks) {
 
   test("@appearance 'outlined' marks the row so every chip and the '+N' trigger wear the edge", async function (assert) {
     await render(<template><FilterChips @options={{STATES}} /></template>);
-    assert.false(root().hasAttribute('data-appearance'), 'the default look is unchanged');
+    assert.strictEqual(root().dataset['appearance'], 'plain', 'the default look is unchanged');
+
+    // a value copied from Chip, which FilterChips doesn't have
+    const UNKNOWN_APPEARANCE = 'soft' as unknown as 'outlined';
+    await render(<template><FilterChips @options={{STATES}} @appearance={{UNKNOWN_APPEARANCE}} /></template>);
+    assert.strictEqual(root().dataset['appearance'], 'plain', 'an unknown value falls back to plain');
 
     await render(<template><FilterChips @options={{STATES}} @appearance='outlined' @display='few' @visibleCount={{1}} /></template>);
     assert.strictEqual(root().dataset['appearance'], 'outlined');

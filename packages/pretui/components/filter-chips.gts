@@ -6,7 +6,7 @@ import { fn } from '@ember/helper';
 import { htmlSafe } from '@ember/template';
 import { guidFor } from '@ember/object/internals';
 import { cssNumber, cssStyle } from '../pretui-css';
-import { emit, firstDefined } from '../pretui-primitives';
+import { emit, firstDefined, resolveTone } from '../pretui-primitives';
 import { Menu } from './menu';
 import type { MenuEntry } from '../internal/menu';
 
@@ -121,6 +121,9 @@ export class FilterChips extends Component<FilterChipsSignature> {
   get few() {
     return this.args.display === 'few';
   }
+  get appearance(): 'plain' | 'outlined' {
+    return resolveTone(this.args.appearance, ['plain', 'outlined'], 'plain');
+  }
   private shown = (option: FilterChipOption, index: number) =>
     index < (this.args.visibleCount ?? 3) || this.isActive(option);
   get visibleOptions(): FilterChipOption[] {
@@ -170,7 +173,7 @@ export class FilterChips extends Component<FilterChipsSignature> {
       aria-label={{@label}}
       style={{this.rowStyle}}
       data-display={{if this.few 'few'}}
-      data-appearance={{@appearance}}
+      data-appearance={{this.appearance}}
       data-test-pretui-filter-chips
       ...attributes
     >
