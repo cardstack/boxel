@@ -187,7 +187,7 @@ test("a call to a tool outside the caller's scopes is refused, naming its scope"
   });
 });
 
-test("a batch with one call outside the caller's scopes is refused whole, and nothing in it runs", async () => {
+test('a batch is refused, and nothing in it runs', async () => {
   let ran: string[] = [];
   let tools = TEST_TOOLS.map((tool) => ({
     ...tool,
@@ -196,29 +196,42 @@ test("a batch with one call outside the caller's scopes is refused whole, and no
       return tool.call(args, caller);
     },
   }));
-  let result = await buildHandler(tools)(
-    post([
-      {
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'tools/call',
-        params: { name: 'test_read', arguments: {} },
-      },
-      {
-        jsonrpc: '2.0',
-        id: 2,
-        method: 'tools/call',
-        params: { name: 'test_write', arguments: {} },
-      },
-    ]),
-    READER,
-  );
-  assert.deepEqual(result, {
-    refused: 'insufficient-scope',
-    scope: 'boxel:write',
-    tool: 'test_write',
+  let call = (id: number, name: string) => ({
+    jsonrpc: '2.0',
+    id,
+    method: 'tools/call',
+    params: { name, arguments: {} },
   });
+  for (let [batch, caller] of [
+    [[call(1, 'test_read')], READER],
+    [[call(1, 'test_read'), call(2, 'test_write')], READER],
+    [[call(1, 'test_read'), call(2, 'test_write')], WRITER],
+  ] as const) {
+    let { status, body } = await answered(
+      await buildHandler(tools)(post(batch), caller),
+    );
+    assert.equal(status, 400);
+    assert.equal(body.error.code, -32600);
+    assert.equal(body.id, null);
+  }
   assert.deepEqual(ran, []);
+});
+
+test('a large batch is refused at once', async () => {
+  let pings = Array.from({ length: 50_000 }, (_, i) => ({
+    jsonrpc: '2.0',
+    id: i,
+    method: 'ping',
+  }));
+  let started = performance.now();
+  let { status } = await answered(
+    await buildHandler(TEST_TOOLS)(post(pings), READER),
+  );
+  assert.equal(status, 400);
+  assert.ok(
+    performance.now() - started < 2_000,
+    `answered in ${Math.round(performance.now() - started)}ms`,
+  );
 });
 
 test('a body that is not JSON is answered by the transport', async () => {

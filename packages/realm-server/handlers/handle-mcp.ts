@@ -10,7 +10,8 @@
 // scopes, and logged as the same refusal (ADR 021 §1.3).
 //
 // It is stateless, with plain JSON responses: no session, and no event
-// stream. A body over `MCP_MAX_BODY_BYTES` is answered `413` unread.
+// stream. A body over `MCP_MAX_BODY_BYTES` is answered `413` unread, and the
+// MCP server answers a JSON-RPC batch `400`.
 
 import type Koa from 'koa';
 import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';

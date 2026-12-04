@@ -405,9 +405,9 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test("a batch with one call outside the token's scopes is answered 403 whole", async function (assert) {
-    let { token } = await mintedToken({ scope: 'boxel:read' });
-    let response = await post(
+  test('a batch is answered 400, whatever it holds and however large', async function (assert) {
+    let { token } = await mintedToken({ scope: 'boxel:read boxel:write' });
+    let small = await post(
       token,
       JSON.stringify([
         { jsonrpc: '2.0', id: 1, method: 'ping' },
@@ -419,8 +419,25 @@ module(basename(import.meta.filename), function (hooks) {
         },
       ]),
     );
-    assert.strictEqual(response.status, 403);
-    assert.deepEqual(response.body, { error: 'insufficient_scope' });
+    assert.strictEqual(small.status, 400);
+    assert.strictEqual(small.body.error.code, -32600);
+    assert.strictEqual(small.body.id, null);
+
+    // Just under the body limit: the SDK would take minutes to answer it.
+    let pings = Array.from({ length: 90_000 }, (_, id) => ({
+      jsonrpc: '2.0',
+      id,
+      method: 'ping',
+    }));
+    let body = JSON.stringify(pings);
+    assert.true(body.length < MCP_MAX_BODY_BYTES, `${body.length} bytes`);
+    let started = Date.now();
+    let large = await post(token, body);
+    assert.strictEqual(large.status, 400);
+    assert.true(
+      Date.now() - started < 5_000,
+      `answered in ${Date.now() - started}ms`,
+    );
   });
 
   test('a notification is answered 202 with no body', async function (assert) {

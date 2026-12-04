@@ -177,7 +177,8 @@ checks each tool against the token's scopes (ADR 021 §1.3): it is told only
 the caller's scopes, lists only the tools whose scope the token holds, and
 refuses a request calling any other tool, which the realm server answers
 `403 insufficient_scope` and logs as the controller does. It is stateless,
-with plain JSON, and served wherever the provider serves every resource, on
+with plain JSON, takes one JSON-RPC message per request (a batch is answered
+`400`), and is served wherever the provider serves every resource, on
 the issuer's host only. The Boxel API takes only pre-registered
 clients, and its controllers are the realm server's session checks
 (`jwtMiddleware`, `multiRealmAuthorization`) and each realm's request

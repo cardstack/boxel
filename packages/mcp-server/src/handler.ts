@@ -2,12 +2,12 @@
 // MCP request over Streamable HTTP, statelessly: plain JSON responses, no
 // session and no event stream, so any replica can answer any request.
 //
-// It answers `initialize`, `ping`, `tools/list` and `tools/call`. Each tool
-// names the scope it needs (ADR 021 §1.3): `tools/list` lists only the tools
-// whose scope the caller holds, and a request that calls any other tool is
-// refused whole, before anything in it runs, as an `McpScopeRefusal` for
-// whoever mounted the handler to answer. A tool that names no scope is never
-// served.
+// It answers `initialize`, `ping`, `tools/list` and `tools/call`, one message
+// per request: a JSON-RPC batch is refused. Each tool names the scope it needs
+// (ADR 021 §1.3): `tools/list` lists only the tools whose scope the caller
+// holds, and a call to any other tool is refused before it runs, as an
+// `McpScopeRefusal` for whoever mounted the handler to answer. A tool that
+// names no scope is never served.
 //
 // The handler reads no credentials. Whoever mounts it verifies the caller
 // first, passes in only the caller's scopes, and limits the size of the body
@@ -47,7 +47,15 @@ export function createMcpHandler(options: McpHandlerOptions): McpHandler {
     if (request.method !== 'POST') {
       return methodNotAllowed();
     }
-    let refusal = await scopeRefusal(request, tools, caller);
+    let message = await parsedBody(request);
+    // The SDK's transport answers a batch's messages one by one, and checks
+    // the whole batch again after each answer, so one batch the size of the
+    // body cap would hold the process for minutes. MCP no longer has batches,
+    // and no client we serve sends one.
+    if (Array.isArray(message)) {
+      return batchRefused();
+    }
+    let refusal = scopeRefusal(message, tools, caller);
     if (refusal) {
       return refusal;
     }
@@ -81,6 +89,30 @@ function methodNotAllowed(): Response {
   );
 }
 
+function batchRefused(): Response {
+  return Response.json(
+    {
+      jsonrpc: '2.0',
+      error: {
+        code: ErrorCode.InvalidRequest,
+        message: 'Invalid Request: send one JSON-RPC message per request.',
+      },
+      id: null,
+    },
+    { status: 400 },
+  );
+}
+
+// The body, parsed, or `undefined` for a body that isn't JSON, which is left
+// for the transport to answer.
+async function parsedBody(request: Request): Promise<unknown> {
+  try {
+    return JSON.parse(await request.clone().text());
+  } catch {
+    return undefined;
+  }
+}
+
 // The tools that may be served, by name: each that names a scope. The type
 // requires one, but a tool built outside TypeScript may still lack it.
 function servedTools(tools: readonly McpTool[]): Map<string, McpTool> {
@@ -97,32 +129,22 @@ function holds(caller: McpCaller, tool: McpTool): boolean {
   return caller.scopes.includes(tool.scope);
 }
 
-// The refusal for a request that calls a served tool whose scope the caller
-// doesn't hold, looking at every message in it, since the transport accepts a
-// JSON-RPC batch. A body that isn't JSON, a message that isn't a tool call,
-// and a call to a tool that isn't served are left for the transport and the
-// server to answer.
-async function scopeRefusal(
-  request: Request,
+// The refusal for a message that calls a served tool whose scope the caller
+// doesn't hold. A message that isn't a tool call, and a call to a tool that
+// isn't served, are left for the transport and the server to answer.
+function scopeRefusal(
+  message: unknown,
   tools: Map<string, McpTool>,
   caller: McpCaller,
-): Promise<McpScopeRefusal | undefined> {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(await request.clone().text());
-  } catch {
-    return undefined;
-  }
-  for (let message of Array.isArray(parsed) ? parsed : [parsed]) {
-    let name = toolCallName(message);
-    let tool = name === undefined ? undefined : tools.get(name);
-    if (tool && !holds(caller, tool)) {
-      return {
-        refused: 'insufficient-scope',
-        scope: tool.scope,
-        tool: tool.definition.name,
-      };
-    }
+): McpScopeRefusal | undefined {
+  let name = toolCallName(message);
+  let tool = name === undefined ? undefined : tools.get(name);
+  if (tool && !holds(caller, tool)) {
+    return {
+      refused: 'insufficient-scope',
+      scope: tool.scope,
+      tool: tool.definition.name,
+    };
   }
   return undefined;
 }
