@@ -5,12 +5,10 @@ import { SupportedMimeType } from '@cardstack/runtime-common';
 import type { DispatchDescription } from '@cardstack/runtime-common/realm';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset.ts';
 import {
-  credentials,
-  mintTokens,
   prepareCredentials,
   REALM_KINDS,
   Recording,
-  sendCell,
+  runMatrix,
   setupMatrixServer,
   type Probe,
 } from './harness.ts';
@@ -28,7 +26,7 @@ interface RealmProbe extends Probe {
 
 const RUN_COMMIT_CHECK_PATH = '/_run-commit-check';
 
-export const REALM_PROBES: RealmProbe[] = [
+const REALM_PROBES: RealmProbe[] = [
   // read
   {
     label: 'GET /_mtimes',
@@ -243,7 +241,7 @@ function postureOf(description: DispatchDescription): string {
 module(`refusal-matrix/${basename(import.meta.filename)}`, function (hooks) {
   setupCatalogTestSubset(hooks);
   let matrix = setupMatrixServer(hooks, import.meta.filename);
-  let recording = new Recording('realm.json');
+  let recording = new Recording('realm.json', REALM_KINDS);
 
   hooks.before(async function () {
     await prepareCredentials();
@@ -255,42 +253,14 @@ module(`refusal-matrix/${basename(import.meta.filename)}`, function (hooks) {
 
   for (let kind of REALM_KINDS) {
     test(`in the ${kind} realm, every credential on every sample route`, async function (assert) {
-      let started = matrix.current();
-      let tokens = await mintTokens(started);
-      let all = credentials(() => tokens);
-      let cells = REALM_PROBES.flatMap((probe) =>
-        all.map((credential) => ({ probe, credential })),
-      );
-      // The matrix pins a warm realm's answers. The first request a realm
-      // answers does work once that later ones don't, and logs it (a realm
-      // policy is compiled then, with its warnings), so one request goes
-      // first, unrecorded, and no cell's answer depends on the order cells
-      // are sent in.
-      await sendCell(
-        started,
-        {
-          credential: all[0],
-          probe: REALM_PROBES.find((p) => p.label === 'GET card+json')!,
-          target: started.realms[kind],
-          realmRoute: true,
-        },
-        tokens.secrets,
-      );
-      if (recording.reverse) {
-        cells.reverse();
-      }
-      for (let { probe, credential } of cells) {
-        let answer = await sendCell(
-          started,
-          { credential, probe, target: started.realms[kind], realmRoute: true },
-          tokens.secrets,
-        );
-        recording.check(
-          assert,
-          { realm: kind, route: probe.label, credential: credential.label },
-          answer,
-        );
-      }
+      await runMatrix(assert, {
+        started: matrix.current(),
+        recording,
+        probes: REALM_PROBES,
+        target: kind,
+        cellRealm: kind,
+        realmRoute: true,
+      });
     });
   }
 

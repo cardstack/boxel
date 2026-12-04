@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'path';
 import { dirSync } from 'tmp';
@@ -10,7 +10,9 @@ import {
   captureURLTokenSecret,
   CAPTURE_URL_TOKEN_SCOPE,
   diagnosticSessionSecret,
+  RealmPaths,
   rri,
+  SupportedMimeType,
 } from '@cardstack/runtime-common';
 import type {
   QueuePublisher,
@@ -23,6 +25,7 @@ import {
   setPolicyDecisionSink,
   setPolicySearchScopeSink,
 } from '@cardstack/runtime-common/card-operations';
+import { finishAutomationRun } from '@cardstack/runtime-common/automation-runs';
 import { archiveRealm } from '@cardstack/runtime-common/db-queries/realm-metadata-queries';
 import { revokeUserSessions } from '@cardstack/runtime-common/db-queries/user-queries';
 import {
@@ -32,10 +35,7 @@ import {
 } from '@cardstack/runtime-common/user-delegated-realm-server-session';
 import type { PgAdapter } from '@cardstack/postgres';
 import { resetCatalogRealms } from '../../handlers/handle-fetch-catalog-realms.ts';
-import { oauthIssuer } from '../../lib/oauth-provider/registry.ts';
-import { sha256Hex } from '../../lib/oauth-provider/objects.ts';
 import type { RealmHttpServer as Server } from '../../server.ts';
-import { createJWT as createRealmServerJWT } from '../../utils/jwt.ts';
 import { monitoringAuthToken } from '../../utils/monitoring.ts';
 import {
   aiBotDelegationSecret,
@@ -43,17 +43,20 @@ import {
   createAutomationRunToken,
   createVirtualNetwork,
   grafanaSecret,
+  insertIncomingWebhookRow,
   matrixURL,
   realmConfigCardJSON,
   realmSecretSeed,
   realmServerSecretSeed,
   runTestRealmServerWithRealms,
   setupDB,
+  setupSecretsKeyring,
   setupTestDatabaseTemplate,
   testCreateOAuthTabAuth,
   testRealmServerMatrixUserId,
 } from '../helpers/index.ts';
 import { logLinesDuring, withLogDefinition } from '../helpers/log-capture.ts';
+import { insertBoxelApiAccessToken } from '../server-endpoints/helpers.ts';
 import {
   testOAuthProviderConfig,
   testOAuthSecureOriginURL,
@@ -61,11 +64,10 @@ import {
 
 // The refusal matrix: every kind of credential the realm and the realm server
 // accept, sent to a sample route for each way a route is guarded, in every
-// kind of realm, with the whole answer pinned (status, body, headers, log
-// lines and telemetry) against a recording made from the code as it is. It
-// guards the promise that taking the permission checks apart changes nothing
-// a caller sees until a change says otherwise. A change that means to alter
-// an answer re-records:
+// kind of realm, with the whole answer (status, body, headers, log lines and
+// telemetry) compared with a recording. A change to how requests are admitted
+// or refused fails it wherever a caller would see the change. A change that
+// means to alter an answer re-records:
 //
 //   REFUSAL_MATRIX_RECORD=1 TEST_FILES=refusal-matrix/realm-test pnpm test
 //
@@ -80,10 +82,13 @@ export const WRITER = '@matrix-writer:localhost';
 export const READER = '@matrix-reader:localhost';
 // Has no permission row on any realm.
 export const STRANGER = '@matrix-stranger:localhost';
-// May act as another user, and nothing else.
-export const ASSUMER = '@matrix-assumer:localhost';
 // May read every realm, and has had their sessions revoked.
 export const REVOKED = '@matrix-revoked:localhost';
+
+// An incoming webhook the owner registered, which the webhook signature
+// credential signs for.
+const WEBHOOK_PATH = 'refusal-matrix';
+const WEBHOOK_SECRET = 'refusal-matrix-webhook-secret';
 
 export type RealmKind =
   | 'private'
@@ -104,20 +109,23 @@ export function realmURLOf(kind: RealmKind): string {
   return `${ORIGIN}/${kind}/`;
 }
 
+// A published copy of each realm, which the realm server's publish routes
+// name. It is only a registry row: nothing serves it.
+function publishedURLOf(kind: RealmKind): string {
+  return `${ORIGIN}/published-${kind}/`;
+}
+
 const MEMBERS = {
   [OWNER]: ['read', 'write', 'realm-owner'],
   [WRITER]: ['read', 'write'],
   [READER]: ['read'],
-  [ASSUMER]: ['assume-user'],
   [REVOKED]: ['read'],
 } as const;
 
 function permissionsOf(kind: RealmKind) {
   let isPublic = kind === 'public' || kind === 'archived-public';
-  let permissions: Record<
-    string,
-    ('read' | 'write' | 'realm-owner' | 'assume-user')[]
-  > = isPublic ? { '*': ['read'] } : {};
+  let permissions: Record<string, ('read' | 'write' | 'realm-owner')[]> =
+    isPublic ? { '*': ['read'] } : {};
   for (let [user, granted] of Object.entries(MEMBERS)) {
     permissions[user] = [...granted];
   }
@@ -195,9 +203,10 @@ export interface MatrixServer {
 }
 
 // One realm server with one realm of each kind, indexed once per module into
-// a template database each test starts from. The archived realms are archived
-// and the revoked user's sessions revoked before each test, after the tokens
-// that predate the revocation are minted.
+// a template database each test starts from. Before each test the archived
+// realms are archived, every realm and its published copy are written to the
+// realm registry (which the realm server's own routes look a realm up in),
+// and the owner's incoming webhook is registered.
 export function setupMatrixServer(
   hooks: NestedHooks,
   // The test file's own `import.meta.filename`, which keys its template
@@ -262,6 +271,8 @@ export function setupMatrixServer(
     },
   });
 
+  // The owner's incoming webhook seals its signing secret.
+  setupSecretsKeyring(hooks);
   setupDB(hooks, {
     templateDatabase,
     beforeEach: async (dbAdapter, publisher, runner) => {
@@ -269,6 +280,32 @@ export function setupMatrixServer(
       for (let kind of ['archived-private', 'archived-public'] as const) {
         await archiveRealm(dbAdapter, new URL(realmURLOf(kind)));
       }
+      for (let kind of REALM_KINDS) {
+        await dbAdapter.execute(
+          `INSERT INTO realm_registry (url, kind, disk_id, owner_username)
+             VALUES ($1, 'source', $2, 'matrix-owner')
+             ON CONFLICT (url) DO NOTHING`,
+          { bind: [realmURLOf(kind), `/persistent/refusal-matrix-${kind}`] },
+        );
+        await dbAdapter.execute(
+          `INSERT INTO realm_registry (url, kind, disk_id, owner_username, source_url)
+             VALUES ($1, 'published', $2, 'matrix-owner', $3)
+             ON CONFLICT (url) DO NOTHING`,
+          {
+            bind: [
+              publishedURLOf(kind),
+              `/persistent/refusal-matrix-published-${kind}`,
+              realmURLOf(kind),
+            ],
+          },
+        );
+      }
+      await insertIncomingWebhookRow(dbAdapter, {
+        id: '00000000-0000-4000-8000-000000000001',
+        username: OWNER,
+        webhookPath: WEBHOOK_PATH,
+        signingSecret: WEBHOOK_SECRET,
+      });
     },
     afterEach: async () => {
       await stop(current);
@@ -297,8 +334,10 @@ export type Method = 'GET' | 'HEAD' | 'POST' | 'PATCH' | 'DELETE' | 'QUERY';
 export interface Probe {
   label: string;
   method: Method;
-  // Relative to the realm for a realm route; from the server's root, with
-  // `<realm>` standing for the target realm's URL, for a realm-server route.
+  // Relative to the realm for a realm route. From the server's root for a
+  // realm-server route, where `<realm>` stands for the target realm's URL,
+  // `<realm-encoded>` for it URI-encoded, and `<published-encoded>` for its
+  // published copy's URL URI-encoded.
   path: string;
   accept?: string;
   contentType?: string;
@@ -317,7 +356,7 @@ export interface Credential {
   realmInternal?: true;
   present?: (
     target: Realm,
-    request: { path: string; body: string | undefined },
+    request: { url: URL; body: string | undefined },
   ) => Presented;
 }
 
@@ -348,15 +387,47 @@ function realmSession(
   );
 }
 
-const OAUTH_RESOURCE = oauthIssuer(ORIGIN);
+function realmServerSession(
+  user: string,
+  { iatOffsetSec = 0, ttlSec = 7 * 24 * 60 * 60 } = {},
+): string {
+  let iat = Math.floor(Date.now() / 1000) + iatOffsetSec;
+  return jwt.sign(
+    {
+      user,
+      sessionRoom: `test-session-room-for-${user}`,
+      iat,
+      exp: iat + ttlSec,
+    },
+    realmSecretSeed,
+  );
+}
+
+// The run tokens an automation's run carries, one set for each realm.
+interface RunTokens {
+  // A run in this realm.
+  own: string;
+  // A run in another realm that may read this one.
+  readsThisRealm: string;
+  // A run in another realm that names no access to this one.
+  otherRealm: string;
+  // A run that acts as the realm's own user.
+  actsAsRealmUser: string;
+  // A run that acts as someone whose sessions were revoked after it started.
+  actsAsRevoked: string;
+  // A run that has finished.
+  finished: string;
+}
 
 // Tokens that live in the database, minted once per test, since each test
 // starts from the template database.
 export interface MintedTokens {
   oauth: Record<'read' | 'write' | 'spend-credit', string>;
-  tabGrant: Record<'capture' | 'run-command', { grantId: string }>;
-  runTokens: Record<RealmKind, string>;
-  readOnlyRunTokens: Record<RealmKind, string>;
+  tabGrant: Record<
+    'capture' | 'run-command' | 'run-command, spend-credit',
+    { grantId: string }
+  >;
+  runTokens: Record<RealmKind, RunTokens>;
   revokedRealmSessions: Record<RealmKind, string>;
   revokedServerSession: string;
   // Every token and grant id above, which the answers name only by
@@ -364,44 +435,7 @@ export interface MintedTokens {
   secrets: string[];
 }
 
-async function oauthGrant(
-  dbAdapter: PgAdapter,
-  user: string,
-  scope: string,
-): Promise<{ token: string; grantId: string }> {
-  let [{ id: userId }] = (await dbAdapter.execute(
-    `INSERT INTO users (matrix_user_id) VALUES ($1)
-       ON CONFLICT (matrix_user_id)
-       DO UPDATE SET matrix_user_id = EXCLUDED.matrix_user_id
-       RETURNING id`,
-    { bind: [user] },
-  )) as { id: string }[];
-  let grantId = randomBytes(16).toString('base64url');
-  let token = randomBytes(32).toString('base64url');
-  await dbAdapter.execute(
-    `INSERT INTO oauth_provider_grants
-       (id, user_id, client_id, resources, renewing, expires_at)
-       VALUES ($1, $2::uuid, 'boxel-cli', $3::jsonb, false,
-               now() + interval '1 hour')`,
-    {
-      bind: [
-        grantId,
-        userId,
-        JSON.stringify({ [OAUTH_RESOURCE]: scope.split(' ') }),
-      ],
-    },
-  );
-  await dbAdapter.execute(
-    `INSERT INTO oauth_provider_tokens
-       (id_hash, kind, grant_id, resource, scope, payload, expires_at)
-       VALUES (decode($1, 'hex'), 'AccessToken', $2, $3, $4, '{}'::jsonb,
-               now() + interval '1 hour')`,
-    { bind: [sha256Hex(token), grantId, OAUTH_RESOURCE, scope] },
-  );
-  return { token, grantId };
-}
-
-// The realm whose run reads `kind` without writing it.
+// The realm whose runs reach `kind` from outside it.
 function siblingOf(kind: RealmKind): RealmKind {
   return kind === 'private' ? 'public' : 'private';
 }
@@ -410,7 +444,9 @@ export async function mintTokens(started: MatrixServer): Promise<MintedTokens> {
   let { dbAdapter, realms } = started;
   let secrets: string[] = [];
   let grant = async (scope: string) => {
-    let minted = await oauthGrant(dbAdapter, OWNER, scope);
+    let minted = await insertBoxelApiAccessToken(dbAdapter, OWNER, scope, {
+      origin: ORIGIN,
+    });
     secrets.push(minted.token, minted.grantId);
     return minted;
   };
@@ -424,22 +460,46 @@ export async function mintTokens(started: MatrixServer): Promise<MintedTokens> {
     'run-command': {
       grantId: (await grant('boxel:read boxel:write')).grantId,
     },
+    'run-command, spend-credit': {
+      grantId: (await grant('boxel:read boxel:write boxel:spend-credit'))
+        .grantId,
+    },
   };
-  let runTokens = {} as Record<RealmKind, string>;
-  let readOnlyRunTokens = {} as Record<RealmKind, string>;
+  let run = async (
+    kind: RealmKind,
+    actsAs: string,
+    opts: Parameters<typeof createAutomationRunToken>[3] = {},
+  ) => {
+    let minted = await createAutomationRunToken(
+      dbAdapter,
+      realms[kind],
+      actsAs,
+      opts,
+    );
+    secrets.push(minted.token);
+    return minted;
+  };
+  let runTokens = {} as Record<RealmKind, RunTokens>;
   let revokedRealmSessions = {} as Record<RealmKind, string>;
   for (let kind of REALM_KINDS) {
-    runTokens[kind] = (
-      await createAutomationRunToken(dbAdapter, realms[kind], WRITER)
-    ).token;
-    readOnlyRunTokens[kind] = (
-      await createAutomationRunToken(
-        dbAdapter,
-        realms[siblingOf(kind)],
-        WRITER,
-        { readRealms: [realms[kind].url] },
-      )
-    ).token;
+    let finished = await run(kind, WRITER);
+    await finishAutomationRun(
+      dbAdapter,
+      finished.run.id,
+      // The test run's first attempt, which started it.
+      1,
+      { state: 'complete' },
+    );
+    runTokens[kind] = {
+      own: (await run(kind, WRITER)).token,
+      readsThisRealm: (
+        await run(siblingOf(kind), WRITER, { readRealms: [realms[kind].url] })
+      ).token,
+      otherRealm: (await run(siblingOf(kind), WRITER)).token,
+      actsAsRealmUser: (await run(kind, testRealmServerMatrixUserId)).token,
+      actsAsRevoked: (await run(kind, REVOKED)).token,
+      finished: finished.token,
+    };
     revokedRealmSessions[kind] = realmSession(
       realms[kind],
       REVOKED,
@@ -447,28 +507,26 @@ export async function mintTokens(started: MatrixServer): Promise<MintedTokens> {
       {},
       { iatOffsetSec: -60 },
     );
+    secrets.push(revokedRealmSessions[kind]);
   }
-  let revokedServerSession = createRealmServerJWT(
-    {
-      user: REVOKED,
-      sessionRoom: `test-session-room-for-${REVOKED}`,
-      iat: Math.floor(Date.now() / 1000) - 60,
-    } as any,
-    realmSecretSeed,
-  );
+  let revokedServerSession = realmServerSession(REVOKED, {
+    iatOffsetSec: -60,
+  });
+  secrets.push(revokedServerSession);
+  // Revocation is kept in whole seconds and refuses only what was issued
+  // before it, so it is dated a minute ahead: every token minted for the
+  // revoked user above, in this second included, is then revoked.
   await revokeUserSessions(dbAdapter, REVOKED);
-  secrets.push(
-    revokedServerSession,
-    ...Object.values(runTokens),
-    ...Object.values(readOnlyRunTokens),
-    ...Object.values(revokedRealmSessions),
+  await dbAdapter.execute(
+    `UPDATE users SET sessions_revoked_at = sessions_revoked_at + 60
+       WHERE matrix_user_id = $1`,
+    { bind: [REVOKED] },
   );
   return {
     secrets,
     oauth,
     tabGrant,
     runTokens,
-    readOnlyRunTokens,
     revokedRealmSessions,
     revokedServerSession,
   };
@@ -482,14 +540,37 @@ function kindOf(target: Realm): RealmKind {
   return kind;
 }
 
-// Every credential, sent to every route on both sides. Sending one to a route
-// that doesn't take it is part of what the matrix pins: it is where taking
-// the checks apart could change an answer without anyone meaning it to.
-export function credentials(tokens: () => MintedTokens): Credential[] {
+// Every credential, sent to every route on both sides, including routes that
+// don't take it: how a route answers a credential meant for another is part
+// of what a caller sees.
+export function credentials(tokens: MintedTokens): Credential[] {
   let session =
     (user: string, permissions: readonly string[]): Credential['present'] =>
     (target) =>
       bearer(realmSession(target, user, permissions));
+  let runToken =
+    (which: keyof RunTokens): Credential['present'] =>
+    (target) =>
+      bearer(tokens.runTokens[kindOf(target)][which]);
+  let tabToken = (
+    purpose: 'capture' | 'run-command',
+    grant: keyof MintedTokens['tabGrant'],
+    scopes: string[],
+  ): Credential['present'] => {
+    return (target) => {
+      let sessions = JSON.parse(
+        testCreateOAuthTabAuth({
+          userId: OWNER,
+          permissions: { [target.url]: [...MEMBERS[OWNER]] },
+          grantId: tokens.tabGrant[grant].grantId,
+          scopes,
+          purpose,
+          permissionCeiling: 'write',
+        }),
+      ) as Record<string, string>;
+      return bearer(sessions[target.url]);
+    };
+  };
   return [
     { label: 'none', present: () => ({ headers: {}, query: {} }) },
     {
@@ -512,8 +593,7 @@ export function credentials(tokens: () => MintedTokens): Credential[] {
     },
     {
       label: 'realm session: revoked',
-      present: (target) =>
-        bearer(tokens().revokedRealmSessions[kindOf(target)]),
+      present: (target) => bearer(tokens.revokedRealmSessions[kindOf(target)]),
     },
     {
       label: 'realm session: expired',
@@ -530,40 +610,38 @@ export function credentials(tokens: () => MintedTokens): Credential[] {
     },
     {
       label: 'realm-server session: owner',
-      present: () =>
-        bearer(
-          createRealmServerJWT(
-            { user: OWNER, sessionRoom: `test-session-room-for-${OWNER}` },
-            realmSecretSeed,
-          ),
-        ),
+      present: () => bearer(realmServerSession(OWNER)),
     },
     {
       label: 'realm-server session: revoked',
-      present: () => bearer(tokens().revokedServerSession),
+      present: () => bearer(tokens.revokedServerSession),
     },
     {
+      // Within how long ago a route that signs a secure window out takes an
+      // expired session.
       label: 'realm-server session: expired',
-      present: () => {
-        let iat = Math.floor(Date.now() / 1000) - 7200;
-        return bearer(
-          jwt.sign(
-            {
-              user: OWNER,
-              sessionRoom: `test-session-room-for-${OWNER}`,
-              iat,
-              exp: iat + 3600,
-            },
-            realmSecretSeed,
-          ),
-        );
-      },
+      present: () =>
+        bearer(
+          realmServerSession(OWNER, { iatOffsetSec: -7200, ttlSec: 3600 }),
+        ),
     },
     {
-      label: 'assume-user: as reader',
+      // Longer ago than any route takes an expired session.
+      label: 'realm-server session: expired over a week ago',
+      present: () =>
+        bearer(
+          realmServerSession(OWNER, {
+            iatOffsetSec: -(8 * 24 * 60 * 60),
+            ttlSec: 3600,
+          }),
+        ),
+    },
+    {
+      // The realm grants its own user `assume-user`.
+      label: "assume-user: realm's own user as reader",
       present: (target) => ({
         headers: {
-          Authorization: `Bearer ${realmSession(target, ASSUMER, MEMBERS[ASSUMER])}`,
+          Authorization: `Bearer ${realmSession(target, testRealmServerMatrixUserId, ['assume-user'])}`,
           'X-Boxel-Assume-User': READER,
         },
         query: {},
@@ -634,8 +712,11 @@ export function credentials(tokens: () => MintedTokens): Credential[] {
     {
       // Signed for the request's own path: only a capture `GET` takes it.
       label: 'capture-URL token: reader',
-      present: (target, { path }) => {
-        let localPath = path.replace(/^\//, '').split('?')[0];
+      present: (target, { url }) => {
+        let paths = new RealmPaths(new URL(target.url));
+        let localPath = paths.inRealm(url)
+          ? paths.local(url)
+          : url.pathname.slice(1);
         let iat = Math.floor(Date.now() / 1000);
         return {
           headers: {},
@@ -663,41 +744,68 @@ export function credentials(tokens: () => MintedTokens): Credential[] {
     { label: 'realm-internal', realmInternal: true },
     {
       label: 'OAuth token: boxel:read',
-      present: () => bearer(tokens().oauth.read),
+      present: () => bearer(tokens.oauth.read),
     },
     {
       label: 'OAuth token: boxel:write',
-      present: () => bearer(tokens().oauth.write),
+      present: () => bearer(tokens.oauth.write),
     },
     {
       label: 'OAuth token: boxel:spend-credit',
-      present: () => bearer(tokens().oauth['spend-credit']),
+      present: () => bearer(tokens.oauth['spend-credit']),
     },
-    ...(['capture', 'run-command'] as const).map(
-      (purpose): Credential => ({
-        label: `OAuth tab token: ${purpose}`,
-        present: (target) => {
-          let sessions = JSON.parse(
-            testCreateOAuthTabAuth({
-              userId: OWNER,
-              permissions: { [target.url]: [...MEMBERS[OWNER]] },
-              grantId: tokens().tabGrant[purpose].grantId,
-              scopes: ['boxel:read', 'boxel:write'],
-              purpose,
-              permissionCeiling: 'write',
-            }),
-          ) as Record<string, string>;
-          return bearer(sessions[target.url]);
+    {
+      label: 'OAuth token: boxel:read, assuming the reader',
+      present: () => ({
+        headers: {
+          Authorization: `Bearer ${tokens.oauth.read}`,
+          'X-Boxel-Assume-User': READER,
         },
+        query: {},
       }),
-    ),
+    },
+    {
+      label: 'OAuth tab token: capture',
+      present: tabToken('capture', 'capture', ['boxel:read', 'boxel:write']),
+    },
+    {
+      label: 'OAuth tab token: run-command',
+      present: tabToken('run-command', 'run-command', [
+        'boxel:read',
+        'boxel:write',
+      ]),
+    },
+    {
+      label: 'OAuth tab token: run-command, boxel:spend-credit',
+      present: tabToken('run-command', 'run-command, spend-credit', [
+        'boxel:read',
+        'boxel:write',
+        'boxel:spend-credit',
+      ]),
+    },
     {
       label: 'automation run token: this realm',
-      present: (target) => bearer(tokens().runTokens[kindOf(target)]),
+      present: runToken('own'),
     },
     {
       label: 'automation run token: may only read this realm',
-      present: (target) => bearer(tokens().readOnlyRunTokens[kindOf(target)]),
+      present: runToken('readsThisRealm'),
+    },
+    {
+      label: 'automation run token: another realm',
+      present: runToken('otherRealm'),
+    },
+    {
+      label: "automation run token: acts as the realm's own user",
+      present: runToken('actsAsRealmUser'),
+    },
+    {
+      label: 'automation run token: acts as a revoked user',
+      present: runToken('actsAsRevoked'),
+    },
+    {
+      label: 'automation run token: finished run',
+      present: runToken('finished'),
     },
     {
       label: 'operator token: system-keys',
@@ -732,6 +840,18 @@ export function credentials(tokens: () => MintedTokens): Credential[] {
           query: {},
         };
       },
+    },
+    {
+      // Signs for the owner's incoming webhook.
+      label: 'webhook signature',
+      present: (_target, { body }) => ({
+        headers: {
+          'X-Hub-Signature-256': `sha256=${createHmac('sha256', WEBHOOK_SECRET)
+            .update(body ?? '', 'utf8')
+            .digest('hex')}`,
+        },
+        query: {},
+      }),
     },
   ];
 }
@@ -801,8 +921,16 @@ const CACHE_STATE_HEADERS = new Set(['x-boxel-live-search-cache']);
 export function normalizer(target: string | undefined, secrets: string[]) {
   let replacements: [string, string][] = [
     ...(target ? ([[target, '<realm>/']] as [string, string][]) : []),
-    ...REALM_KINDS.map(
-      (kind) => [realmURLOf(kind), `<${kind}>/`] as [string, string],
+    ...REALM_KINDS.flatMap(
+      (kind) =>
+        [
+          [publishedURLOf(kind), `<published-${kind}>/`],
+          [
+            encodeURIComponent(publishedURLOf(kind)),
+            `<published-${kind}-encoded>`,
+          ],
+          [realmURLOf(kind), `<${kind}>/`],
+        ] as [string, string][],
     ),
     ...(target
       ? ([
@@ -879,15 +1007,22 @@ export interface Sent {
   realmRoute: boolean;
 }
 
-function pathFor({ probe, target, realmRoute }: Sent): string {
+function urlFor({ probe, target, realmRoute }: Sent): URL {
   if (realmRoute) {
-    return `${new URL(target.url).pathname}${probe.path.replace(/^\//, '')}`;
+    return new RealmPaths(new URL(target.url)).fileURL(
+      probe.path.replace(/^\//, ''),
+    );
   }
-  return probe.path
-    .split('<realm-encoded>')
-    .join(encodeURIComponent(target.url))
-    .split('<realm>')
-    .join(target.url);
+  return new URL(
+    probe.path
+      .split('<published-encoded>')
+      .join(encodeURIComponent(publishedURLOf(kindOf(target))))
+      .split('<realm-encoded>')
+      .join(encodeURIComponent(target.url))
+      .split('<realm>')
+      .join(target.url),
+    ORIGIN,
+  );
 }
 
 function bodyFor({ probe, target }: Sent): string | undefined {
@@ -901,16 +1036,16 @@ export async function sendCell(
   secrets: string[],
 ): Promise<Answer> {
   let { credential, probe, target } = sent;
-  let path = pathFor(sent);
+  let url = urlFor(sent);
   let body = bodyFor(sent);
-  let presented = credential.present?.(target, {
-    path: sent.realmRoute ? probe.path : path,
-    body,
-  }) ?? { headers: {}, query: {} };
-  let query = new URLSearchParams(presented.query).toString();
-  let fullPath = query
-    ? `${path}${path.includes('?') ? '&' : '?'}${query}`
-    : path;
+  let presented = credential.present?.(target, { url, body }) ?? {
+    headers: {},
+    query: {},
+  };
+  for (let [name, value] of Object.entries(presented.query)) {
+    url.searchParams.set(name, value);
+  }
+  let fullPath = `${url.pathname}${url.search}`;
   let headers: Record<string, string> = {
     ...(probe.accept ? { Accept: probe.accept } : {}),
     ...(probe.contentType ? { 'Content-Type': probe.contentType } : {}),
@@ -965,15 +1100,19 @@ export async function sendCell(
           text = response.text ?? '';
           // The request log's last line is written as the response ends,
           // which can be just after the client has it.
-          let deadline = Date.now() + 1000;
-          while (
-            !captured.some(
+          let ended = () =>
+            captured.some(
               (line) =>
                 line.channel === 'realm:requests' &&
                 line.message.startsWith('-->'),
-            ) &&
-            Date.now() < deadline
-          ) {
+            );
+          let deadline = Date.now() + 5000;
+          while (!ended()) {
+            if (Date.now() > deadline) {
+              throw new Error(
+                `${probe.method} ${fullPath} with ${credential.label}: the request log's closing line didn't come within 5 seconds of the response`,
+              );
+            }
             await new Promise((resolve) => setTimeout(resolve, 5));
           }
         }
@@ -1075,9 +1214,14 @@ export class Recording {
   #expectedCells = new Set<string>();
   #actual: Record<string, Answer> = {};
   #actualCells: Cell[] = [];
+  // The cell realms the module's tests send, each marked once all its cells
+  // were sent.
+  #realms: Set<string>;
+  #completed = new Set<string>();
 
-  constructor(fileName: string) {
+  constructor(fileName: string, realms: string[]) {
     this.#path = join(import.meta.dirname, fileName);
+    this.#realms = new Set(realms);
     if (this.#recording || !existsSync(this.#path)) {
       return;
     }
@@ -1099,6 +1243,11 @@ export class Recording {
 
   get reverse(): boolean {
     return process.env.REFUSAL_MATRIX_REVERSE === '1';
+  }
+
+  // Every cell of `realm` was sent.
+  completed(realm: string): void {
+    this.#completed.add(realm);
   }
 
   check(assert: Assert, at: Cell, answer: Answer): void {
@@ -1124,7 +1273,9 @@ export class Recording {
     assert.deepEqual(answer, expected, cell);
   }
 
-  // Writes the recording in record mode. Otherwise checks that every cell the
+  // Writes the recording in record mode, once every test sent all its cells:
+  // a run that stopped early, or was filtered to some of the tests, would
+  // write a recording missing the rest. Otherwise checks that every cell the
   // recording holds was sent.
   finish(assert: Assert): void {
     if (!this.#recording) {
@@ -1132,6 +1283,16 @@ export class Recording {
         (cell) => !(cell in this.#actual),
       );
       assert.deepEqual(unsent, [], 'every recorded cell was sent');
+      return;
+    }
+    let incomplete = [...this.#realms].filter(
+      (realm) => !this.#completed.has(realm),
+    );
+    if (incomplete.length > 0) {
+      assert.ok(
+        false,
+        `the recording was not written: not every cell was sent for ${incomplete.join(', ')}`,
+      );
       return;
     }
     let file: RecordingFile = { headers: {}, answers: {}, cells: {} };
@@ -1170,4 +1331,71 @@ export class Recording {
     );
     assert.true(true, `recorded ${this.#actualCells.length} cells`);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Running a matrix
+
+// Sends every credential to every probe, for one target realm, and checks
+// each answer against the recording under `cellRealm`.
+export async function runMatrix(
+  assert: Assert,
+  {
+    started,
+    recording,
+    probes,
+    target,
+    cellRealm,
+    realmRoute,
+  }: {
+    started: MatrixServer;
+    recording: Recording;
+    probes: Probe[];
+    target: RealmKind;
+    cellRealm: string;
+    realmRoute: boolean;
+  },
+): Promise<void> {
+  let tokens = await mintTokens(started);
+  let all = credentials(tokens).filter(
+    (credential) => realmRoute || !credential.realmInternal,
+  );
+  let cells = probes.flatMap((probe) =>
+    all.map((credential) => ({ probe, credential })),
+  );
+  if (recording.reverse) {
+    cells.reverse();
+  }
+  // The matrix pins a warm realm's answers. The first request a realm answers
+  // does work that later ones don't, and logs it (a realm policy is compiled
+  // then, with its warnings), so one request goes first, unrecorded, and no
+  // cell's answer depends on the order cells are sent in.
+  await sendCell(
+    started,
+    {
+      credential: all[0],
+      probe: {
+        label: 'warm-up',
+        method: 'GET',
+        path: '/person-1',
+        accept: SupportedMimeType.CardJson,
+      },
+      target: started.realms[target],
+      realmRoute: true,
+    },
+    tokens.secrets,
+  );
+  for (let { probe, credential } of cells) {
+    let answer = await sendCell(
+      started,
+      { credential, probe, target: started.realms[target], realmRoute },
+      tokens.secrets,
+    );
+    recording.check(
+      assert,
+      { realm: cellRealm, route: probe.label, credential: credential.label },
+      answer,
+    );
+  }
+  recording.completed(cellRealm);
 }

@@ -10,12 +10,10 @@ import {
 } from '../../lib/request-telemetry.ts';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset.ts';
 import {
-  credentials,
-  mintTokens,
   prepareCredentials,
   REALM_KINDS,
   Recording,
-  sendCell,
+  runMatrix,
   setupMatrixServer,
   type Probe,
 } from './harness.ts';
@@ -33,7 +31,7 @@ interface ServerProbe extends Probe {
 }
 
 // Routes that name no realm.
-export const SERVER_PROBES: ServerProbe[] = [
+const SERVER_PROBES: ServerProbe[] = [
   {
     posture: 'jwtMiddleware',
     label: 'GET /_user-realms (read)',
@@ -132,9 +130,11 @@ export const SERVER_PROBES: ServerProbe[] = [
   },
   {
     posture: 'webhook signature',
+    // The owner's incoming webhook, which the webhook signature credential
+    // signs for.
     label: 'POST /_webhooks/:path',
     method: 'POST',
-    path: '/_webhooks/does-not-exist',
+    path: '/_webhooks/refusal-matrix',
     contentType: SupportedMimeType.JSON,
     body: '{}',
   },
@@ -156,12 +156,22 @@ export const SERVER_PROBES: ServerProbe[] = [
 ];
 
 // Routes that name a realm, sent once for each kind of realm.
-export const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
+const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
   {
     posture: 'jwtMiddleware',
+    // The realm server looks the realm up in its registry, then checks that
+    // the caller administers it.
     label: 'GET /_host-urls (realm-owner)',
     method: 'GET',
     path: '/_host-urls?realm=<realm-encoded>',
+    accept: SupportedMimeType.JSONAPI,
+  },
+  {
+    // Names the realm's published copy; the realm's administrators read it.
+    posture: 'jwtMiddleware',
+    label: 'GET /_publish-progress (realm-owner of the source realm)',
+    method: 'GET',
+    path: '/_publish-progress?published_realm_url=<published-encoded>',
     accept: SupportedMimeType.JSONAPI,
   },
   {
@@ -186,14 +196,19 @@ export const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
     posture: 'session in the handler',
     label: 'GET /_download-realm',
     method: 'GET',
-    path: '/_download-realm?realm=<realm-encoded>&token=x',
+    path: '/_download-realm?realm=<realm-encoded>',
   },
 ];
 
 module(`refusal-matrix/${basename(import.meta.filename)}`, function (hooks) {
   setupCatalogTestSubset(hooks);
   let matrix = setupMatrixServer(hooks, import.meta.filename);
-  let recording = new Recording('realm-server.json');
+  // The routes that name no realm are recorded under `server`; they are sent
+  // with the private realm as the target, which the credentials are made for.
+  let recording = new Recording('realm-server.json', [
+    'server',
+    ...REALM_KINDS,
+  ]);
 
   hooks.before(async function () {
     await prepareCredentials();
@@ -203,62 +218,27 @@ module(`refusal-matrix/${basename(import.meta.filename)}`, function (hooks) {
     recording.finish(assert);
   });
 
-  async function sendAll(
-    assert: Assert,
-    probes: ServerProbe[],
-    kind: (typeof REALM_KINDS)[number],
-    cellPrefix: string,
-  ) {
-    let started = matrix.current();
-    let tokens = await mintTokens(started);
-    let cells = probes.flatMap((probe) =>
-      credentials(() => tokens)
-        .filter((credential) => !credential.realmInternal)
-        .map((credential) => ({ probe, credential })),
-    );
-    if (recording.reverse) {
-      cells.reverse();
-    }
-    // The matrix pins a warm realm's answers: the first request a realm
-    // answers does work once that later ones don't, and logs it (a realm
-    // policy is compiled then, with its warnings). One request goes first,
-    // unrecorded, so no cell's answer depends on the order cells are sent in.
-    await sendCell(
-      started,
-      {
-        credential: credentials(() => tokens)[0],
-        probe: {
-          label: 'warm-up',
-          method: 'GET',
-          path: '/person-1',
-          accept: SupportedMimeType.CardJson,
-        },
-        target: started.realms[kind],
-        realmRoute: true,
-      },
-      tokens.secrets,
-    );
-    for (let { probe, credential } of cells) {
-      let answer = await sendCell(
-        started,
-        { credential, probe, target: started.realms[kind], realmRoute: false },
-        tokens.secrets,
-      );
-      recording.check(
-        assert,
-        { realm: cellPrefix, route: probe.label, credential: credential.label },
-        answer,
-      );
-    }
-  }
-
   test('every credential on every sample route that names no realm', async function (assert) {
-    await sendAll(assert, SERVER_PROBES, 'private', 'server');
+    await runMatrix(assert, {
+      started: matrix.current(),
+      recording,
+      probes: SERVER_PROBES,
+      target: 'private',
+      cellRealm: 'server',
+      realmRoute: false,
+    });
   });
 
   for (let kind of REALM_KINDS) {
     test(`naming the ${kind} realm, every credential on every sample route`, async function (assert) {
-      await sendAll(assert, REALM_SCOPED_SERVER_PROBES, kind, kind);
+      await runMatrix(assert, {
+        started: matrix.current(),
+        recording,
+        probes: REALM_SCOPED_SERVER_PROBES,
+        target: kind,
+        cellRealm: kind,
+        realmRoute: false,
+      });
     });
   }
 });
