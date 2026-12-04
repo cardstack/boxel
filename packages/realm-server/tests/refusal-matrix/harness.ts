@@ -53,6 +53,7 @@ import {
   setupSecretsKeyring,
   setupTestDatabaseTemplate,
   testCreateOAuthTabAuth,
+  testPort,
   testRealmServerMatrixUserId,
 } from '../helpers/index.ts';
 import { logLinesDuring, withLogDefinition } from '../helpers/log-capture.ts';
@@ -75,7 +76,9 @@ import {
 // `REFUSAL_MATRIX_REVERSE=1` sends the cells in reverse order, which must give
 // the same answers: no cell may depend on another.
 
-const ORIGIN = 'http://127.0.0.1:4444';
+// Offset per test lane, as every test server's port is, so lanes can run side
+// by side.
+const ORIGIN = `http://127.0.0.1:${testPort(4444)}`;
 
 export const OWNER = '@matrix-owner:localhost';
 export const WRITER = '@matrix-writer:localhost';
@@ -944,7 +947,7 @@ export function normalizer(target: string | undefined, secrets: string[]) {
         ] as [string, string][])
       : []),
     [`${ORIGIN}`, '<origin>'],
-    ['127.0.0.1:4444', '<host>'],
+    [new URL(ORIGIN).host, '<host>'],
   ];
   let targetPath = target ? new URL(target).pathname : undefined;
   let secretPlaceholders = secrets
