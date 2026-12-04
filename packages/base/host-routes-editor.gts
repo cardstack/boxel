@@ -381,8 +381,10 @@ export class HostRoutesEditorState {
 
   // The card type a field-match route names, with a relative module
   // resolved against realm.json, as the index reads it.
-  typeRefFor(rule: RoutingRuleField): ResolvedCodeRef | undefined {
-    let type = rule.type;
+  typeRefFor(
+    rule: RoutingRuleField,
+    type: { module?: string; name?: string } | undefined = rule.type,
+  ): ResolvedCodeRef | undefined {
     if (!type?.module || !type?.name) {
       return undefined;
     }
@@ -394,8 +396,12 @@ export class HostRoutesEditorState {
     return { module: rri(module), name: type.name };
   }
 
-  typeReadFor(rule: RoutingRuleField): TypeRead | 'checking' | undefined {
-    let ref = this.typeRefFor(rule);
+  // `type` is the type the editor shows, which may not be saved yet.
+  typeReadFor(
+    rule: RoutingRuleField,
+    type?: { module?: string; name?: string },
+  ): TypeRead | 'checking' | undefined {
+    let ref = this.typeRefFor(rule, type ?? rule.type);
     if (!ref) {
       return undefined;
     }
@@ -403,8 +409,11 @@ export class HostRoutesEditorState {
     return this.typeReads.get(typeLookupKey(ref)) ?? 'checking';
   }
 
-  typeInfoFor(rule: RoutingRuleField): HostRouteTypeInfo | undefined {
-    let read = this.typeReadFor(rule);
+  typeInfoFor(
+    rule: RoutingRuleField,
+    type?: { module?: string; name?: string },
+  ): HostRouteTypeInfo | undefined {
+    let read = this.typeReadFor(rule, type);
     return read && read !== 'checking' && read.status === 'loaded'
       ? read.info
       : undefined;
@@ -1290,6 +1299,13 @@ interface AddressSegment {
   field?: string;
 }
 
+// Whether every part of an address is filled in.
+function segmentsComplete(segments: AddressSegment[]): boolean {
+  return segments.every((s) =>
+    s.isValue ? Boolean(s.param) : s.text.trim() !== '',
+  );
+}
+
 // The choice a card by file path route's card value has.
 const FILE_NAME = '\u0000file-name';
 
@@ -1313,6 +1329,8 @@ class RouteDrafts {
   // or a card value not picked yet). The path is saved when every part is
   // filled in.
   @tracked segments: AddressSegment[] | undefined;
+  // The card type picked while the route type is not saved yet.
+  @tracked pendingType: ResolvedCodeRef | undefined;
   // The redirect type or the old-address choice made while the route type
   // is not saved yet. Saved with the type.
   @tracked statusCode: number | undefined;
@@ -1481,8 +1499,10 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return parent === '/' ? '/' : `${parent}/`;
   }
 
+  // While a picked route type is not saved, the status and warnings of the
+  // saved route are about another type, so they are not shown.
   private get statusState(): RouteStatus['state'] | undefined {
-    return this.status?.state;
+    return this.isKindPending ? undefined : this.status?.state;
   }
 
   private get statusLabel(): string | undefined {
@@ -1516,15 +1536,32 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   }
 
   private get notes(): string[] {
-    return this.status?.notes ?? [];
+    return this.isKindPending ? [] : (this.status?.notes ?? []);
   }
 
   // The warnings validation gives this route, less a path warning the path
   // input already shows.
   private get routeWarnings(): HostRouteWarning[] {
+    if (this.isKindPending) {
+      return [];
+    }
     let warnings = this.status?.warnings ?? [];
     if (this.pathWarning) {
       warnings = warnings.filter((w) => w.code !== 'invalid-path');
+    }
+    let match = this.rule.match;
+    if (!match || Object.keys(match).length === 0) {
+      // The validator's words for a field match with no match are about
+      // realm.json; the author fixes it in the address.
+      warnings = warnings.map((w) =>
+        w.code === 'invalid-match'
+          ? {
+              ...w,
+              message:
+                'The address has no card value, so the route can’t find a card. Add a card value to the address.',
+            }
+          : w,
+      );
     }
     return warnings;
   }
@@ -1546,6 +1583,9 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   }
 
   get pathWarning(): string | undefined {
+    if (this.isKindPending) {
+      return undefined;
+    }
     if (!this.isPatternPath) {
       return validateRoutingPath(this.rule.path);
     }
@@ -1585,6 +1625,56 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     draft.type = undefined;
     draft.where = undefined;
     draft.statusCode = undefined;
+    draft.pendingType = undefined;
+    draft.segments = undefined;
+    draft.cardFolder = undefined;
+    draft.cardParam = undefined;
+  }
+
+  // The card type the form shows: the one picked for a route type that is
+  // not saved yet, or else the saved one.
+  private get shownType(): { module?: string; name?: string } | undefined {
+    return draftsFor(this.rule).pendingType ?? this.rule.type;
+  }
+
+  // Saves a picked route type once the route has all that the type needs,
+  // so the route is never saved half done:
+  // - a card by field value route: a card type and a field in the address
+  // - a card by file path route: a folder and the file name in the address
+  private maybeApplyKind() {
+    if (!this.isKindPending) {
+      return;
+    }
+    if (this.kind === 'card-id') {
+      this.writeCardPath();
+      return;
+    }
+    if (this.kind === 'field-match') {
+      let segments = this.addressSegments;
+      let ready =
+        namesType(this.shownType) &&
+        segmentsComplete(segments) &&
+        segments.some((s) => s.isValue && s.field);
+      if (ready) {
+        this.applyKind();
+      }
+    }
+  }
+
+  // The address and match from the address parts.
+  private writeSegments(segments: AddressSegment[], kind: RouteKind) {
+    this.args.model.path = `/${segments
+      .map((s) => (s.isValue ? `:${s.param}` : s.text.trim()))
+      .join('/')}`;
+    if (kind === 'field-match') {
+      let match: Record<string, string> = {};
+      for (let segment of segments) {
+        if (segment.isValue && segment.field) {
+          match[segment.field] = `:${segment.param}`;
+        }
+      }
+      this.args.model.match = match;
+    }
   }
 
   // Saves the picked route type, just before its first value is written.
@@ -1626,6 +1716,16 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     }
     rule.statusCode = kind === 'card' ? undefined : draft.statusCode;
     draft.statusCode = undefined;
+    if (kind === 'field-match' && draft.pendingType) {
+      rule.type = draft.pendingType;
+    }
+    draft.pendingType = undefined;
+    // The address built while the route type was not saved.
+    let segments = draft.segments;
+    if (segments && segmentsComplete(segments)) {
+      draft.segments = segments.length === 0 ? [] : undefined;
+      this.writeSegments(segments, kind);
+    }
   }
 
   // Template literals, not quoted strings: the host's bundled-base check reads
@@ -1725,6 +1825,10 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     if (param) {
       return param;
     }
+    let values = this.addressSegments.filter((s) => s.isValue && s.param);
+    if (values.length === 1) {
+      return values[0]!.param;
+    }
     let names = this.addressNames;
     return names.length === 1 ? names[0] : undefined;
   }
@@ -1768,14 +1872,14 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
 
   private get typeOptions(): RealmTypeOption[] {
     let options = this.realmTypeOptions;
-    let current = codeRefText(this.rule.type);
+    let current = codeRefText(this.shownType);
     return current && !options.some((o) => o.value === current)
       ? [...options, { value: current, label: current }]
       : options;
   }
 
   private get selectedTypeOption(): RealmTypeOption | undefined {
-    let current = codeRefText(this.rule.type);
+    let current = codeRefText(this.shownType);
     return this.typeOptions.find((o) => o.value === current);
   }
 
@@ -1907,31 +2011,17 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   // parts are kept as a draft.
   private commitSegments(segments: AddressSegment[]) {
     let draft = draftsFor(this.rule);
-    let complete = segments.every((s) =>
-      s.isValue ? Boolean(s.param) : s.text.trim() !== '',
-    );
-    if (!complete) {
+    if (!segmentsComplete(segments) || this.isKindPending) {
+      // Kept until every part is filled in, and, for a route type that is
+      // not saved yet, until the route has all that the type needs.
       draft.segments = segments;
+      this.maybeApplyKind();
       return;
     }
     // An address with no parts keeps showing no parts, rather than the two
     // empty parts a new route starts with.
     draft.segments = segments.length === 0 ? [] : undefined;
-    this.args.model.path = `/${segments
-      .map((s) => (s.isValue ? `:${s.param}` : s.text.trim()))
-      .join('/')}`;
-    if (this.kind === 'field-match') {
-      let match: Record<string, string> = {};
-      for (let segment of segments) {
-        if (segment.isValue && segment.field) {
-          match[segment.field] = `:${segment.param}`;
-        }
-      }
-      if (Object.keys(match).length > 0 || !this.isKindPending) {
-        this.applyKind();
-        this.args.model.match = match;
-      }
-    }
+    this.writeSegments(segments, this.kind);
   }
 
   @action
@@ -2019,7 +2109,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         conditions: string;
       }
     | undefined {
-    let type = this.rule.type;
+    let type = this.shownType;
     if (!namesType(type)) {
       return undefined;
     }
@@ -2055,7 +2145,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   }
 
   get typeText(): string {
-    return draftsFor(this.rule).type ?? codeRefText(this.rule.type);
+    return draftsFor(this.rule).type ?? codeRefText(this.shownType);
   }
 
   // A code ref as text, `<module>/<name>`: the module is everything before
@@ -2067,12 +2157,15 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     draft.type = value;
     let slash = text.lastIndexOf('/');
     let namesAType = slash > 0 && slash < text.length - 1;
-    if (this.isKindPending && !namesAType) {
-      // Kept as typed. The route type is saved when the text names a type.
+    if (this.isKindPending) {
+      // Kept until the route has a field in its address too.
+      draft.pendingType = namesAType
+        ? { module: rri(text.slice(0, slash)), name: text.slice(slash + 1) }
+        : undefined;
+      this.maybeApplyKind();
       return;
     }
     if (namesAType) {
-      this.applyKind();
       this.args.model.type = {
         module: rri(text.slice(0, slash)),
         name: text.slice(slash + 1),
@@ -2089,7 +2182,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   }
 
   private get typeRead() {
-    return this.routesEditor?.typeReadFor(this.rule);
+    return this.routesEditor?.typeReadFor(this.rule, this.shownType);
   }
 
   private get typeHint(): string | undefined {
@@ -2109,7 +2202,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   }
 
   private get typeInfo(): HostRouteTypeInfo | undefined {
-    return this.routesEditor?.typeInfoFor(this.rule);
+    return this.routesEditor?.typeInfoFor(this.rule, this.shownType);
   }
 
   // The fields a `:name` can match: the type's fields that hold a plain

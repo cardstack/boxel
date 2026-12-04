@@ -966,6 +966,66 @@ module(
       assert.strictEqual(saved.link, null, 'the card link is removed');
     });
 
+    test('a route switched to a card by field value is saved only when complete', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit(
+        [{ path: '/', name: 'home' }],
+        {
+          'hostRoutingRules.0.instance': {
+            links: { self: './Pet/mango' },
+          },
+        },
+      );
+      let stored = async () => {
+        let file = await adapter.openFile('realm.json');
+        let doc = JSON.parse(file!.content as string).data;
+        return {
+          rule: doc.attributes.hostRoutingRules[0],
+          link: doc.relationships?.['hostRoutingRules.0.instance']?.links?.self,
+        };
+      };
+
+      await waitFor('[data-test-route-status="served"]');
+      await click(
+        '[data-test-routing-rule-kind] [data-test-boxel-radio-option-id="field-match"] input[type="radio"]',
+      );
+      assert
+        .dom('[data-test-route-status]')
+        .doesNotExist('the saved route’s status is not shown for another type');
+
+      await choose('[data-test-route-type-select]', 'Pet');
+      assert.dom('[data-test-route-type-select]').containsText('Pet');
+      await fillIn('[data-test-address-text="0"]', 'pets');
+      await waitUntil(() =>
+        document
+          .querySelector('[data-test-address-value="1"]')
+          ?.textContent?.includes('Choose a card value'),
+      );
+
+      // A save for another reason writes the route as it was.
+      await fillIn('[data-test-route-name-input]', 'start');
+      await waitUntil(async () => (await stored()).rule?.name === 'start');
+      let saved = await stored();
+      assert.deepEqual(
+        saved.rule,
+        { path: '/', name: 'start' },
+        'neither the card type nor the address is saved yet',
+      );
+      assert.ok(String(saved.link).endsWith('Pet/mango'), 'the card is kept');
+
+      await choose('[data-test-address-value="1"]', 'name');
+      await waitUntil(
+        async () => (await stored()).rule?.path === '/pets/:name',
+      );
+      saved = await stored();
+      assert.deepEqual(saved.rule, {
+        path: '/pets/:name',
+        name: 'start',
+        type: { module: './pet', name: 'Pet' },
+        match: { name: ':name' },
+      });
+      assert.strictEqual(saved.link, null, 'the card link is removed');
+    });
+
     test('a chosen card can be changed with a labeled button', async function (assert) {
       await renderRealmConfigEdit([{ path: '/' }], {
         'hostRoutingRules.0.instance': {
