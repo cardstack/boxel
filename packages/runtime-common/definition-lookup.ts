@@ -239,7 +239,10 @@ function parseJsonValue<T>(value: T | string | null): T | null {
 }
 
 export type CacheScope = 'public' | 'realm-auth';
-type LocalRealm = Pick<Realm, 'url' | 'getRealmOwnerUserId' | 'visibility'>;
+type LocalRealm = Pick<Realm, 'url' | 'getRealmOwnerUserId' | 'visibility'> &
+  // A realm that has this answers both questions from one read of its
+  // permissions.
+  Partial<Pick<Realm, 'ownerAndVisibility'>>;
 
 export interface DefinitionCacheEntry {
   definitions: Record<string, ModuleDefinitionResult | ErrorEntry>;
@@ -437,7 +440,7 @@ export interface PopulateCoordinator {
 // downgrade to background priority for its module sub-renders.
 export interface DefinitionLookupOptions {
   priority?: number;
-  // Shares what this lookup reads with the other lookups of one request (see
+  // Shares what this lookup reads with the other lookups of the scope (see
   // `DefinitionReadScope`).
   readScope?: DefinitionReadScope;
 }
@@ -461,14 +464,17 @@ type ResolvedLookupContext = {
   prerenderUserId: string;
 };
 
-// What the definition lookups of one request read once and then share: each
-// realm's lookup context, which a lookup reads from the realm's permissions
-// (who owns the realm, and whether it is public), and each module's cached
-// definitions. A lookup without a scope reads both again, so a change to a
-// realm's permissions or to a module takes effect on its next lookup. A
-// lookup with a scope answers as the request's first lookup read them, which
-// is the same answer for as long as the request runs. A read that finds no
-// module, or fails, is not kept, so a later lookup in the request tries again.
+// What the definition lookups of one piece of work read once and then share:
+// each realm's lookup context, which a lookup reads from the realm's
+// permissions (who owns the realm, and whether it is public), and each
+// module's cached definitions. A search makes one for itself, so the lookups
+// that compile its filter share their reads; a caller that runs several
+// searches for one request can hand them all the same one. A lookup without a
+// scope reads both again, so a change to a realm's permissions or to a module
+// takes effect on its next lookup. A lookup with a scope answers as the
+// scope's first lookup read them, so a scope lives no longer than the request
+// it serves. A read that finds no module, or fails, is not kept, so a later
+// lookup in the scope tries again.
 export class DefinitionReadScope {
   readonly contexts = new Map<string, Promise<ResolvedLookupContext | null>>();
   readonly entries = new Map<
@@ -1713,8 +1719,14 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     let localRealm = this.localRealmFor(moduleURL);
 
     if (localRealm) {
-      let prerenderUserId = await localRealm.getRealmOwnerUserId();
-      let isPublic = (await localRealm.visibility()) === 'public';
+      let { ownerUserId: prerenderUserId, visibility } =
+        localRealm.ownerAndVisibility
+          ? await localRealm.ownerAndVisibility()
+          : {
+              ownerUserId: await localRealm.getRealmOwnerUserId(),
+              visibility: await localRealm.visibility(),
+            };
+      let isPublic = visibility === 'public';
       let cacheScope: CacheScope = isPublic ? 'public' : 'realm-auth';
 
       return {
@@ -2622,97 +2634,6 @@ class RealmScopedDefinitionLookup implements DefinitionLookup {
 
   definitionGeneration(): number {
     return this.#inner.definitionGeneration();
-  }
-
-  registerRealm(realm: LocalRealm): void {
-    this.#inner.registerRealm(realm);
-  }
-
-  forRealm(realm: LocalRealm): DefinitionLookup {
-    return this.#inner.forRealm(realm);
-  }
-
-  async getCachedDefinitions(
-    moduleUrl: string,
-    opts?: DefinitionLookupOptions,
-  ): Promise<DefinitionCacheEntry | undefined> {
-    return await this.#inner.getCachedDefinitions(moduleUrl, opts);
-  }
-
-  async populateDefinitionCacheEntry(
-    args: PopulateDefinitionCacheEntryArgs,
-  ): Promise<DefinitionCacheEntry | undefined> {
-    return await this.#inner.populateDefinitionCacheEntry(args);
-  }
-
-  async getCachedDefinitionsBatch(
-    query: DefinitionCacheEntryQuery,
-  ): Promise<DefinitionCacheEntries> {
-    return await this.#inner.getCachedDefinitionsBatch(query);
-  }
-}
-
-// A lookup that reads through `readScope` on every call that takes one, for
-// code that calls a lookup without options, such as the index query engine
-// compiling a search's filter.
-export function definitionLookupInScope(
-  inner: DefinitionLookup,
-  readScope: DefinitionReadScope,
-): DefinitionLookup {
-  return new ScopedReadDefinitionLookup(inner, readScope);
-}
-
-class ScopedReadDefinitionLookup implements DefinitionLookup {
-  #inner: DefinitionLookup;
-  #readScope: DefinitionReadScope;
-
-  constructor(inner: DefinitionLookup, readScope: DefinitionReadScope) {
-    this.#inner = inner;
-    this.#readScope = readScope;
-  }
-
-  async lookupDefinition(
-    codeRef: ResolvedCodeRef,
-    opts?: DefinitionLookupOptions,
-  ): Promise<Definition> {
-    return await this.#inner.lookupDefinition(codeRef, {
-      ...opts,
-      readScope: this.#readScope,
-    });
-  }
-
-  async lookupDefinitionEntry(
-    codeRef: ResolvedCodeRef,
-    opts?: DefinitionLookupOptions,
-  ): Promise<ModuleDefinitionResult> {
-    return await this.#inner.lookupDefinitionEntry(codeRef, {
-      ...opts,
-      readScope: this.#readScope,
-    });
-  }
-
-  async lookupCachedDefinition(
-    codeRef: ResolvedCodeRef,
-  ): Promise<Definition | undefined> {
-    return await this.#inner.lookupCachedDefinition(codeRef);
-  }
-
-  async lookupCachedDefinitionEntry(
-    codeRef: ResolvedCodeRef,
-  ): Promise<CachedDefinitionEntryResult> {
-    return await this.#inner.lookupCachedDefinitionEntry(codeRef);
-  }
-
-  async invalidate(moduleURL: string): Promise<string[]> {
-    return await this.#inner.invalidate(moduleURL);
-  }
-
-  async clearRealmDefinitions(resolvedRealmURL: string): Promise<void> {
-    await this.#inner.clearRealmDefinitions(resolvedRealmURL);
-  }
-
-  async clearAllDefinitions(): Promise<void> {
-    await this.#inner.clearAllDefinitions();
   }
 
   registerRealm(realm: LocalRealm): void {

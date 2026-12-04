@@ -499,11 +499,8 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     // realm's URL, and `translateAtHostURLs` translates the response back.
     let hostURL = requestHostURL(ctxt);
 
-    // The request's resolution through its realm's dynamic host routes, run
-    // at most once: the generic-Accept gate below may need it before the
-    // page is built.
-    // The request's route lookups, one set per realm, so every lookup the
-    // request makes shares its definition reads with the others.
+    // The request's route lookups, one set per realm, so the searches the
+    // request makes share their definition reads.
     let routeLookups = new Map<
       Realm,
       ReturnType<typeof visitorHostRouteLookups>
@@ -519,6 +516,9 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       }
       return lookups;
     };
+    // The request's resolution through its realm's dynamic host routes, run
+    // at most once: the generic-Accept gate below may need it before the
+    // page is built.
     let dynamicResolution: Promise<ResolvedHostRoute | undefined> | undefined;
     let resolveDynamic = (realm: Realm, routes: readonly HostRoute[]) =>
       (dynamicResolution ??= resolveDynamicHostRoute(

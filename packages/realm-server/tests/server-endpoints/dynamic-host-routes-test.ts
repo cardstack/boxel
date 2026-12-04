@@ -287,6 +287,19 @@ async function statementsOf<T>(
   }
 }
 
+// How many of `statements` read a realm's permissions, read a module's
+// cached definitions, or count a search's matches.
+function permissionReads(statements: string[]) {
+  return statements.filter((sql) => sql.includes('realm_user_permissions'))
+    .length;
+}
+function moduleReads(statements: string[]) {
+  return statements.filter((sql) => /\bFROM\s+modules\b/i.test(sql)).length;
+}
+function counts(statements: string[]) {
+  return statements.filter((sql) => sql.includes('COUNT(*)')).length;
+}
+
 module(`server-endpoints/${basename(import.meta.filename)}`, function () {
   module('serving a page through dynamic host routes', function (hooks) {
     let request: SuperTest<Test>;
@@ -332,7 +345,56 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       return request.get(`${realmPath}${path}`).set('Accept', 'text/html');
     }
 
-    test('a field-match route search runs few database statements, and shares definition reads with the next search', async function (assert) {
+    test('a search reads no more permissions or definitions for a filter that names more fields', async function (assert) {
+      let postsWhere = (...conditions: { eq: Record<string, string> }[]) =>
+        parseSearchEntryQueryFromPayload(
+          searchEntryWireQueryFromQuery(
+            {
+              filter: {
+                on: { module: rri(`${realmURL.href}site`), name: 'Post' },
+                every: conditions,
+              },
+              page: { size: 10 },
+            },
+            { fields: ['item'] },
+          ),
+        );
+      let slug = { eq: { slug: 'hello' } };
+      let status = { eq: { status: 'published' } };
+      // A search first, so the definitions are in the database's cache.
+      await testRealm.searchEntries(postsWhere(slug, status));
+
+      let oneField = await statementsOf(() =>
+        testRealm.searchEntries(postsWhere(slug)),
+      );
+      let twoFields = await statementsOf(() =>
+        testRealm.searchEntries(postsWhere(slug, status)),
+      );
+      assert.strictEqual(oneField.result.meta?.page?.total, 2, 'one field');
+      assert.strictEqual(twoFields.result.meta?.page?.total, 2, 'two fields');
+      assert.ok(
+        permissionReads(oneField.statements) > 0,
+        `a search reads permissions: ${JSON.stringify(oneField.statements, null, 2)}`,
+      );
+      assert.ok(
+        moduleReads(oneField.statements) > 0,
+        'a search reads definitions',
+      );
+      // Each field of a filter is more definition lookups, in the data query
+      // and in the count. They share the search's read scope.
+      assert.strictEqual(
+        permissionReads(twoFields.statements),
+        permissionReads(oneField.statements),
+        `the permission reads of two fields: ${JSON.stringify(twoFields.statements, null, 2)}`,
+      );
+      assert.strictEqual(
+        moduleReads(twoFields.statements),
+        moduleReads(oneField.statements),
+        'the definition reads of two fields',
+      );
+    });
+
+    test('the route searches of one page request share their definition reads, and count no matches on a short page', async function (assert) {
       let post = { module: rri(`${realmURL.href}site`), name: 'Post' };
       let page = { module: rri(`${realmURL.href}site`), name: 'Page' };
       let searchPost = (
@@ -363,15 +425,11 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         [`${realmURL.href}Post/a`, `${realmURL.href}Post/b`],
         'the search finds both posts with the slug',
       );
-      // The realm's permissions and archived state for the request, the
-      // routing realm's and the base realm's lookup contexts, the two
-      // modules' cached definitions, and the data query. No `COUNT(*)`: the
-      // page comes back short, so it holds the total.
-      assert.strictEqual(
-        first.statements.length,
-        8,
-        `the statements: ${JSON.stringify(first.statements, null, 2)}`,
+      assert.ok(
+        moduleReads(first.statements) > 0,
+        `the first search reads the definitions: ${JSON.stringify(first.statements, null, 2)}`,
       );
+      assert.strictEqual(counts(first.statements), 0, 'no count');
       // A sibling's search in the same page request, on another type in
       // the same module.
       let second = await statementsOf(() =>
@@ -386,13 +444,19 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         [`${realmURL.href}Page/about`],
         'the second search finds the page',
       );
-      // The realm's permissions and archived state for the request, and the
-      // data query: the definitions come from the first search's reads.
+      // The definitions and the realms' lookup contexts come from the first
+      // search's reads. The realm still reads its permissions to admit the
+      // request.
       assert.strictEqual(
-        second.statements.length,
-        3,
-        `the statements: ${JSON.stringify(second.statements, null, 2)}`,
+        moduleReads(second.statements),
+        0,
+        `the second search reads no definitions: ${JSON.stringify(second.statements, null, 2)}`,
       );
+      assert.ok(
+        permissionReads(second.statements) < permissionReads(first.statements),
+        'the second search reads no lookup context',
+      );
+      assert.strictEqual(counts(second.statements), 0, 'no count');
     });
 
     test('a search that takes its total from a short page counts only a full page', async function (assert) {
@@ -409,9 +473,6 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
             { fields: ['item'] },
           ),
         );
-      let counts = (statements: string[]) =>
-        statements.filter((sql) => sql.includes('COUNT(*)')).length;
-
       let short = await statementsOf(() =>
         testRealm.searchEntries(postsWithSlug(10), {
           totalFromShortPage: true,

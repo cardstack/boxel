@@ -89,6 +89,7 @@ import {
   isSyntheticSearchDocKey,
 } from './search-doc-keys.ts';
 import {
+  DefinitionReadScope,
   isFilterRefersToNonexistentTypeError,
   isTransientDefinitionLookupError,
   type DefinitionLookup,
@@ -368,7 +369,14 @@ export type QueryOptions = WIPOptions & {
   // a host route's search, saves a statement, and one that fills its page
   // waits for the count after the data query rather than beside it.
   totalFromShortPage?: true;
+  // The read scope the search's definition lookups share (see
+  // `DefinitionReadScope`). A search without one makes its own, so a caller
+  // sets this only to share the reads of several searches.
+  definitionReadScope?: DefinitionReadScope;
 };
+
+// The part of a definition lookup the engine calls.
+type EngineDefinitionLookup = Pick<DefinitionLookup, 'lookupDefinition'>;
 
 // Selects which columns `search()` projects, and which error state keeps an
 // instance row out. `dataOnly` projects the live serialization only
@@ -465,17 +473,38 @@ function flipPolarity(polarity: FilterPolarity): FilterPolarity {
 // queries compile or adding a filter operator / synthetic search-doc key.
 export class IndexQueryEngine {
   #dbAdapter: DBAdapter;
-  #definitionLookup: DefinitionLookup;
+  #definitionLookup: EngineDefinitionLookup;
   #virtualNetwork: VirtualNetwork;
 
   constructor(
     dbAdapter: DBAdapter,
-    definitionLookup: DefinitionLookup,
+    definitionLookup: EngineDefinitionLookup,
     virtualNetwork: VirtualNetwork,
   ) {
     this.#dbAdapter = dbAdapter;
     this.#definitionLookup = definitionLookup;
     this.#virtualNetwork = virtualNetwork;
+  }
+
+  // This engine with every definition lookup reading through one read scope:
+  // the one `opts` names, or a new one. A search compiles its filter for the
+  // data query and again for the count, and each type and field the filter
+  // names is a definition lookup, so without a scope every one of them reads
+  // the realm's permissions and the module's cached definitions again.
+  #inReadScope(opts: QueryOptions): IndexQueryEngine {
+    let readScope = opts.definitionReadScope ?? new DefinitionReadScope();
+    let definitionLookup = this.#definitionLookup;
+    return new IndexQueryEngine(
+      this.#dbAdapter,
+      {
+        lookupDefinition: (codeRef, lookupOpts) =>
+          definitionLookup.lookupDefinition(codeRef, {
+            ...lookupOpts,
+            readScope,
+          }),
+      },
+      this.#virtualNetwork,
+    );
   }
 
   async #query(expression: Expression) {
@@ -1468,7 +1497,7 @@ export class IndexQueryEngine {
         entryType !== 'instance' ? [`${renderSet}${fileColumns}`] : [renderSet];
     }
 
-    return (await this._search(
+    return (await this.#inReadScope(opts)._search(
       realmURL,
       { filter, sort, page },
       opts,
@@ -1510,7 +1539,7 @@ export class IndexQueryEngine {
     { filter, sort, page }: Query,
     opts: QueryOptions = {},
   ): Promise<{ files: IndexedFile[]; meta: QueryResultsMeta }> {
-    let { results, meta } = await this._search(
+    let { results, meta } = await this.#inReadScope(opts)._search(
       realmURL,
       { filter, sort, page },
       opts,
@@ -2756,7 +2785,7 @@ function seedSearchableRoutesFromDefinition(
 async function getField(
   definition: Definition,
   pathTraveled: string,
-  definitionLookup: DefinitionLookup,
+  definitionLookup: EngineDefinitionLookup,
 ): Promise<FieldDefinition> {
   let cleansedPath = removeBrackets(pathTraveled);
   let field = await getFieldDef(definition, cleansedPath, async (codeRef) => {
