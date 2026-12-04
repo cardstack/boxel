@@ -1371,7 +1371,7 @@ module(basename(import.meta.filename), function (hooks) {
       ) {
         await startAutomationRunAttempt(dbAdapter, runId, 1);
         if (admit) {
-          await recordAutomationRunAdmitted(dbAdapter, runId, 1);
+          await recordAutomationRunAdmitted(dbAdapter, runId, 1, null);
         }
         await finishAutomationRun(dbAdapter, runId, 1, outcome);
       }
@@ -1394,7 +1394,7 @@ module(basename(import.meta.filename), function (hooks) {
         let preview = await made('manual', randomUUID(), 30, { dryRun: true });
         await ended(preview.id, { state: 'complete' });
         let runNow = await made('manual', randomUUID(), 20);
-        await recordAutomationRunAdmitted(dbAdapter, runNow.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, runNow.id, 1, null);
         let waiting = await made('hourly', '2026-11-10T18:00:00.000Z', 10, {
           waiting: true,
         });
@@ -1476,7 +1476,7 @@ module(basename(import.meta.filename), function (hooks) {
         });
         let capped = await made('nightly', '2026-11-10T08:30:00.000Z', 30);
         await startAutomationRunAttempt(dbAdapter, capped.id, 1);
-        await recordAutomationRunAdmitted(dbAdapter, capped.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, capped.id, 1, null);
         await endAutomationRunAtCap(dbAdapter, capped.id, 1, 'writes');
         let refused = await made('hourly', '2026-11-10T18:00:00.000Z', 20);
         await ended(
@@ -1560,7 +1560,7 @@ module(basename(import.meta.filename), function (hooks) {
           ]);
         }
         let failed = await made('nightly', '2026-11-09T08:30:00.000Z', 20);
-        await recordAutomationRunAdmitted(dbAdapter, failed.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, failed.id, 1, null);
         await reached(failed.id, ['Fetch open issues', 'Group by label']);
         await finishAutomationRun(dbAdapter, failed.id, 1, {
           state: 'error',
@@ -1568,7 +1568,7 @@ module(basename(import.meta.filename), function (hooks) {
           message: scriptErrorText('TypeError: labels is undefined', 12),
         });
         let running = await made('nightly', '2026-11-10T08:30:00.000Z', 10);
-        await recordAutomationRunAdmitted(dbAdapter, running.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, running.id, 1, null);
         await reached(running.id, ['Fetch open issues']);
 
         let { data } = await listed();
@@ -1608,14 +1608,14 @@ module(basename(import.meta.filename), function (hooks) {
           data: kind === 'task' ? { text } : { name: text },
         });
         let ended = await made('nightly', '2026-11-09T08:30:00.000Z', 20);
-        await recordAutomationRunAdmitted(dbAdapter, ended.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, ended.id, 1, null);
         await appendRunLog(dbAdapter, ended.id, [
           line(0, 'milestone', 'Fetch open issues'),
           line(100, 'task', 'Fetched 42 open issues'),
           line(1_000, 'milestone', 'Group by label'),
         ]);
         let running = await made('nightly', '2026-11-10T08:30:00.000Z', 10);
-        await recordAutomationRunAdmitted(dbAdapter, running.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, running.id, 1, null);
         await appendRunLog(dbAdapter, running.id, [
           line(0, 'milestone', 'Fetch open issues'),
           line(100, 'task', 'Skipped 3 archived issues'),
@@ -1675,7 +1675,7 @@ module(basename(import.meta.filename), function (hooks) {
         );
 
         let running = await made('manual', randomUUID(), 20);
-        await recordAutomationRunAdmitted(dbAdapter, running.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, running.id, 1, null);
         waiting = await byWaiting();
         let ahead = {
           kind: 'run',
@@ -1998,7 +1998,7 @@ module(basename(import.meta.filename), function (hooks) {
             },
           });
         } else {
-          await recordAutomationRunAdmitted(dbAdapter, run.id, 1);
+          await recordAutomationRunAdmitted(dbAdapter, run.id, 1, null);
         }
         await finishAutomationRun(dbAdapter, run.id, 1, outcome);
         return run;

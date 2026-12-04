@@ -571,13 +571,14 @@ export type AutomationRunHeldCaps = Pick<
 // Records that `attempt` admitted the run, with the per-run caps it holds the
 // run to (`heldCaps`), in one write. The caps outlast the attempt: every call
 // the run makes is held to them (`readRunLimits`), and the automation's view
-// reads them back once the run has ended. Refused unless the run is running
-// and `attempt` owns it.
+// reads them back once the run has ended. With `null`, the run has none
+// recorded, and its calls are held to the card's caps lowered to the caps
+// snapshot. Refused unless the run is running and `attempt` owns it.
 export async function recordAutomationRunAdmitted(
   dbAdapter: DBAdapter,
   id: string,
   attempt: number,
-  heldCaps?: AutomationRunHeldCaps,
+  heldCaps: AutomationRunHeldCaps | null,
 ): Promise<AutomationRun | undefined> {
   return await updateOwned(dbAdapter, id, attempt, [
     'admitted_at = now()',

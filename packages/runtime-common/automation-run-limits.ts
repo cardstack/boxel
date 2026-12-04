@@ -142,8 +142,10 @@ export async function readRunDeclaration({
 // run (`held_caps`); given the run (`runId`), every call the run makes is
 // held to the caps recorded there. So a card edited while a run goes changes
 // later runs and not that one, and the automation's view judges a run
-// against the caps the run was held to. Raising a cap above the snapshot
-// pauses the automation, which stops new runs.
+// against the caps the run was held to. The same goes for the caps snapshot:
+// a run admitted within what the payer had agreed to keeps those caps, and a
+// snapshot lowered after it holds the runs admitted after it. Raising a cap
+// above the snapshot pauses the automation, which stops new runs.
 export interface RunLimits {
   operations: AutomationOperationDeclaration[];
   caps: AutomationCaps;
