@@ -1182,9 +1182,7 @@ class Validator {
     // Only the route's own type is read here. A field-match search also
     // returns cards of its subtypes, and a subtype can declare a field of
     // the same name as stored or as query-backed.
-    let candidates = all
-      .filter((c) => !c.isQueryBacked)
-      .map(({ isQueryBacked: _, ...link }) => link);
+    let candidates = hostRouteParentLinkCandidates(childType, parentType);
     if (named) {
       let matching = candidates.filter((c) => c.field === named);
       if (matching.length === 1) {
@@ -1511,6 +1509,30 @@ function linkCandidates(
     }
   }
   return out;
+}
+
+// The stored link fields a nested route's `parent` may name, as validation
+// counts them: each field that connects the child route's card type and its
+// parent route's card type, in either direction, less the query-backed ones.
+// The routes editor offers these, and writes the one there is into the route
+// (ADR 036 §1.3).
+export function hostRouteParentLinkCandidates(
+  childType: HostRouteTypeInfo,
+  parentType: HostRouteTypeInfo,
+): {
+  field: string;
+  side: 'child' | 'parent';
+  kind: 'linksTo' | 'linksToMany';
+}[] {
+  return linkCandidates(childType, parentType)
+    .filter((c) => !c.isQueryBacked)
+    .map(({ isQueryBacked: _, ...link }) => link);
+}
+
+// Why a field-match route's `where` would be dropped, as validation words it,
+// or `undefined` when the filter is one the browser can check.
+export function hostRouteWhereProblem(where: unknown): string | undefined {
+  return checkWhere(where);
 }
 
 type Fields = HostRouteTypeInfo['fields'];
