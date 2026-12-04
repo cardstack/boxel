@@ -404,6 +404,11 @@ function realmServerSession(
 }
 
 // The run tokens an automation's run carries, one set for each realm.
+//
+// One state is left out: a run that acts as someone who may no longer write
+// the realm directly. The first request it sends ends the run and reports
+// that in the background, so the next cell that sent it would get another
+// refusal, and the report could log while a later cell is being recorded.
 interface RunTokens {
   // A run in this realm.
   own: string;

@@ -381,6 +381,8 @@ export interface RouteDescription {
   grantableBytes: boolean;
   operationalEndpoint: boolean;
   aclOnly: boolean;
+  takesRunWrites: boolean;
+  anonymous?: AnonymousRouteOptions;
 }
 
 export class Router {
@@ -482,8 +484,9 @@ export class Router {
   }
 
   // Every registered route, in registration order within each family, so a
-  // caller can check what each route does with the realm ACL's outcome
-  // without having to reach it with a request.
+  // caller can check what each route does with the realm ACL's outcome, with
+  // an automation run's writes and with a caller who isn't signed in, without
+  // having to reach it with a request.
   routes(): RouteDescription[] {
     let descriptions: RouteDescription[] = [];
     for (let [mimeType, family] of this.#routeTable) {
@@ -500,6 +503,8 @@ export class Router {
             grantableBytes: route.grantableBytes,
             operationalEndpoint: route.operationalEndpoint,
             aclOnly: route.aclOnly,
+            takesRunWrites: route.takesRunWrites,
+            ...(route.anonymous ? { anonymous: route.anonymous } : {}),
           });
         }
       }

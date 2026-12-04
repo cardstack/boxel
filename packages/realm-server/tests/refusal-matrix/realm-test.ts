@@ -233,6 +233,8 @@ function postureOf(description: DispatchDescription): string {
       'grantableBytes',
       'operationalEndpoint',
       'aclOnly',
+      'takesRunWrites',
+      'anonymous',
     ] as const
   ).filter((flag) => description[flag]);
   return `${level}: ${flags.join(', ') || 'no options'}`;
