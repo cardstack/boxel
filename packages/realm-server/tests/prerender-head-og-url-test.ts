@@ -6,6 +6,7 @@ import { rri } from '@cardstack/runtime-common';
 import type {
   DBAdapter,
   LooseSingleCardDocument,
+  UnresolvedHostRouteLinkRecord,
 } from '@cardstack/runtime-common';
 import { setupPermissionedRealmCached } from './helpers/index.ts';
 import { prerenderedHtmlRowFor } from './helpers/indexing.ts';
@@ -16,8 +17,9 @@ import { prerenderedHtmlRowFor } from './helpers/indexing.ts';
 // module used could be rendered with that module's routes.
 const testRealm = new URL('http://127.0.0.1:4445/head-og-url/');
 
-// Two cards with the default head: a post, which the realm's one route
-// serves, and a note, which no route serves.
+// Three cards with the default head: a post, which a route serves; a note,
+// which no route serves; and an article, which a route serves by its slug
+// but whose slug is empty, so the route can't give it an address.
 const SITE_GTS = `
       import { contains, field, CardDef } from "@cardstack/base/card-api";
       import StringField from "@cardstack/base/string";
@@ -29,6 +31,10 @@ const SITE_GTS = `
       export class Note extends CardDef {
         @field body = contains(StringField);
       }
+
+      export class Article extends CardDef {
+        @field slug = contains(StringField);
+      }
     `;
 
 const realmConfig: LooseSingleCardDocument = {
@@ -36,7 +42,14 @@ const realmConfig: LooseSingleCardDocument = {
     type: 'card',
     attributes: {
       cardInfo: { name: 'Head Address Realm' },
-      hostRoutingRules: [{ path: '/posts/:id', card: './Post/:id' }],
+      hostRoutingRules: [
+        { path: '/posts/:id', card: './Post/:id' },
+        {
+          path: '/articles/:slug',
+          type: { module: './site', name: 'Article' },
+          match: { slug: ':slug' },
+        },
+      ],
     },
     meta: {
       adoptsFrom: {
@@ -76,6 +89,12 @@ module(basename(import.meta.filename), function (hooks) {
           meta: { adoptsFrom: { module: rri('./site'), name: 'Note' } },
         },
       },
+      'article.json': {
+        data: {
+          attributes: { slug: '' },
+          meta: { adoptsFrom: { module: rri('./site'), name: 'Article' } },
+        },
+      },
       'realm.json': realmConfig,
     },
     onRealmSetup({ dbAdapter }) {
@@ -102,6 +121,51 @@ module(basename(import.meta.filename), function (hooks) {
       ogURL(note?.head_html),
       `${testRealm}note`,
       `the note's og:url is its own URL (head: ${note?.head_html})`,
+    );
+  });
+
+  test("the head's og:url records a link that doesn't resolve only when a route serves the card", async function (assert) {
+    let note = await prerenderedHtmlRowFor(
+      testDbAdapter,
+      `${testRealm}note.json`,
+    );
+    let noteDiagnostics = (note?.diagnostics ?? {}) as Record<string, unknown>;
+    assert.strictEqual(
+      noteDiagnostics.unresolvedHostRouteLinks,
+      undefined,
+      `the note, which no route serves, records no link (diagnostics: ${JSON.stringify(
+        note?.diagnostics,
+      )})`,
+    );
+
+    let article = await prerenderedHtmlRowFor(
+      testDbAdapter,
+      `${testRealm}article.json`,
+    );
+    assert.strictEqual(
+      ogURL(article?.head_html),
+      `${testRealm}article`,
+      `the article's og:url is its own URL (head: ${article?.head_html})`,
+    );
+    let records = ((article?.diagnostics ?? {}) as Record<string, unknown>)
+      .unresolvedHostRouteLinks as UnresolvedHostRouteLinkRecord[] | undefined;
+    let headRecords = (records ?? []).filter((record) =>
+      record.formats.includes('head'),
+    );
+    assert.deepEqual(
+      headRecords.map(({ formats: _formats, ...link }) => link),
+      [
+        {
+          form: 'cards',
+          target: `${testRealm}article`,
+          reason: 'invalid-segment-value',
+          routePath: '/articles/:slug',
+          realmURL: testRealm.href,
+        },
+      ],
+      `the article's head records its og:url link (records: ${JSON.stringify(
+        records,
+      )})`,
     );
   });
 });

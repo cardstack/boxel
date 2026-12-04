@@ -322,14 +322,20 @@ export default class HostRouteLinksService
   link(
     target: HostRouteAddressTarget,
     api: Omit<CardAPIForMatching, 'virtualNetwork'>,
-    options?: { recordUnresolved?: boolean },
+    options?: { recordNoRoute?: boolean },
   ): string | undefined {
     let href = hostRouteLink(target, {
       routes: this.routes(),
       api: { ...api, virtualNetwork: this.network.virtualNetwork },
       loadedCard: this.loadedCard,
       unresolved:
-        options?.recordUnresolved === false ? undefined : this.reportUnresolved,
+        options?.recordNoRoute === false
+          ? (link) => {
+              if (link.reason !== 'no-route') {
+                this.reportUnresolved(link);
+              }
+            }
+          : this.reportUnresolved,
     });
     this.rememberLinkedCard(target, href);
     return href;

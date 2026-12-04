@@ -114,19 +114,21 @@ export function hrefTo(
 // address where the realm's routes serve it, else the card's own URL. For a
 // card's own canonical address, such as the head's `og:url`. A card that no
 // route serves is not recorded as a link that doesn't resolve: no template
-// author wrote this link, and a card with no route of its own is common.
+// author wrote this link, and a card with no route of its own is common. A
+// card that a route serves but can't fill, such as one with an empty slug,
+// is recorded.
 export function cardAddress(
   card: BaseDef | string | null | undefined,
 ): string | undefined {
   if (!isCardOrId(card)) {
     return undefined;
   }
-  return linkFor({ kind: 'cards', cards: [card] }, { recordUnresolved: false });
+  return linkFor({ kind: 'cards', cards: [card] }, { recordNoRoute: false });
 }
 
 function linkFor(
   target: HostRouteAddressTarget,
-  options?: { recordUnresolved?: boolean },
+  options?: { recordNoRoute?: boolean },
 ): string | undefined {
   let links = getHostRouteLinks();
   if (!links) {
