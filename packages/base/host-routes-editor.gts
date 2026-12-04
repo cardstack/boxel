@@ -27,9 +27,15 @@ import {
   primitive,
   realmURL,
   type BaseDef,
+  type CardContext,
   type CardDef,
 } from './card-api';
+import { restartableTask } from 'ember-concurrency';
 import {
+  baseCardRef,
+  CardContextName,
+  chooseCard,
+  isCardInstance,
   codeRefFromInternalKey,
   getAncestor,
   hostRouteParentLinkCandidates,
@@ -87,10 +93,20 @@ export const HostRoutesEditorContextName = 'host-routes-editor-context';
 export type RouteKind = 'card' | 'redirect' | 'card-id' | 'field-match';
 
 const KIND_LABELS: Record<RouteKind, string> = {
-  card: 'Card',
+  card: 'One card',
   redirect: 'Redirect',
-  'card-id': 'Card id template',
-  'field-match': 'Field match',
+  'card-id': 'Card by file path',
+  'field-match': 'Card by field value',
+};
+
+// What each form does, in the words of someone building a site.
+const KIND_DESCRIPTIONS: Record<RouteKind, string> = {
+  card: 'This address always shows the one card that you choose.',
+  redirect: 'This address sends visitors to another address.',
+  'card-id':
+    'The address names a card by its file path. Each :name part of the address fills in part of the path, so one route serves many cards.',
+  'field-match':
+    'The address holds a field value, such as a slug. The route shows the card whose field has that value, so one route serves many cards.',
 };
 
 // Which form a route has, from its data alone, as the server reads it: a
@@ -1068,9 +1084,12 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
 
   private statusCodeOptions = [...REDIRECT_STATUS_CODES];
 
-  // Bound rather than written inline: the template linter reads a JSON
-  // string in an attribute as markup it should have been given as a binding.
-  private wherePlaceholder = '{ "eq": { "status": "published" } }';
+  // Bound rather than written inline: the template linter reads braces in
+  // template text as markup.
+  private whereExample = '{ "eq": { "status": "published" } }';
+  private nameExample = "{{hrefTo card route='home'}}";
+
+  @consume(CardContextName) declare cardContext: CardContext | undefined;
 
   constructor(owner: any, args: any) {
     super(owner, args);
@@ -1113,6 +1132,17 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
 
   private get kindLabel(): string {
     return KIND_LABELS[this.kind];
+  }
+
+  private get kindDescription(): string {
+    return KIND_DESCRIPTIONS[this.kind];
+  }
+
+  private get pathHelp(): string {
+    let parent = this.parentEntry
+      ? ` It continues the parent route's address, ${this.parentFullPath}.`
+      : '';
+    return `The path of this page on your published site. A :name part, such as :slug in /posts/:slug, matches any value.${parent}`;
   }
 
   private get parentEntry(): RouteEntry | undefined {
@@ -1311,7 +1341,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
 
   @action
   statusCodeLabel(code: number): string {
-    return code === 301 ? '301 · permanent' : '302 · temporary';
+    return code === 301 ? 'Permanent (301)' : 'Temporary (302)';
   }
 
   // Card id template and field match
@@ -1323,6 +1353,27 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   @action
   setCard(value: string) {
     this.args.model.card = value ?? '';
+  }
+
+  // A sample address and the card id it gives, made by putting the same
+  // sample value in for each :name.
+  private get cardIdExample(): { address: string; card: string } | undefined {
+    let template = this.rule.card?.trim();
+    if (!template) {
+      return undefined;
+    }
+    let names = [
+      ...pathParamNames(this.parentFullPath),
+      ...pathParamNames(this.rule.path),
+    ];
+    if (names.length === 0) {
+      return undefined;
+    }
+    let fill = (text: string) =>
+      text.replace(/:([A-Za-z_][A-Za-z0-9_]*)/g, (whole, name: string) =>
+        names.includes(name) ? `example-${name}` : whole,
+      );
+    return { address: fill(this.fullPath), card: fill(template) };
   }
 
   get isAlias(): boolean {
@@ -1612,6 +1663,56 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       : new RuleClass({ path: '/' });
   }
 
+  // A fixed card route has a card, or a link to one that is missing.
+  private get hasCard(): boolean {
+    let slot = getRelationshipMembershipState(
+      this.rule as unknown as CardDef,
+      'instance',
+    ).membership?.[0];
+    return Boolean(
+      slot &&
+      slot.kind !== 'not-set' &&
+      (slot.reference || slot.kind === 'not-found' || slot.kind === 'error'),
+    );
+  }
+
+  @action
+  changeCard() {
+    this.chooseCard.perform();
+  }
+
+  @action
+  removeCard() {
+    (this.args.model as { instance: CardDef | null | undefined }).instance =
+      null;
+  }
+
+  // The same chooser the link field opens, locked to this realm.
+  private chooseCard = restartableTask(async () => {
+    let consumingRealm = this.consumingRealm;
+    let cardId = await chooseCard(
+      { filter: { type: baseCardRef } },
+      {
+        offerToCreate: {
+          ref: baseCardRef,
+          relativeTo: undefined,
+          realmURL: consumingRealm,
+        },
+        createNewCard: this.args.createCard,
+        consumingRealm,
+        lockConsumingRealm: consumingRealm != null,
+      },
+    );
+    if (!cardId || !this.cardContext?.store) {
+      return;
+    }
+    let card = await this.cardContext.store.get(cardId);
+    if (isCardInstance(card)) {
+      (this.args.model as { instance: CardDef | null | undefined }).instance =
+        card as CardDef;
+    }
+  });
+
   // The chooser for a fixed route's card is locked to the realm the config
   // belongs to.
   get consumingRealm(): URL | undefined {
@@ -1661,50 +1762,86 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         </ul>
       {{/if}}
       <div class='route-body'>
-        <div class='kind-toggle' data-test-routing-rule-kind>
-          {{! RadioInput names the group after itself when @name is absent,
-              which is what keeps each route's radios independent. }}
-          <RadioInput
-            @items={{this.kindItems}}
-            @groupDescription='Route form'
-            @checkedId={{this.kind}}
-            @spacing='compact'
-            @hideBorder={{true}}
-            @disabled={{this.readOnly}}
-            as |item|
-          >
-            <item.component @onChange={{fn this.setKind item.data.id}}>
-              {{item.data.text}}
-            </item.component>
-          </RadioInput>
-        </div>
-        <div class='row'>
-          <div class='path-cell'>
-            <BoxelInputGroup
-              @value={{this.pathInputValue}}
-              @onInput={{this.setPathFromInput}}
-              @disabled={{this.readOnly}}
-              @placeholder={{if this.isPatternPath 'posts/:slug'}}
-              {{ignoredByPasswordManagers}}
-              data-test-path-input
+        <div class='field-row'>
+          <span class='form-label' id='{{this.guid}}-kind-label'>Route type</span>
+          <div class='form-value'>
+            <div
+              class='kind-toggle'
+              role='group'
+              aria-labelledby='{{this.guid}}-kind-label'
+              data-test-routing-rule-kind
             >
-              <:before as |Accessories|>
-                <Accessories.Text>{{this.pathPrefix}}</Accessories.Text>
-              </:before>
-            </BoxelInputGroup>
+              {{! RadioInput names the group after itself when @name is absent,
+                  which is what keeps each route's radios independent. }}
+              <RadioInput
+                @items={{this.kindItems}}
+                @groupDescription='Route type'
+                @checkedId={{this.kind}}
+                @spacing='compact'
+                @hideBorder={{true}}
+                @disabled={{this.readOnly}}
+                as |item|
+              >
+                <item.component @onChange={{fn this.setKind item.data.id}}>
+                  {{item.data.text}}
+                </item.component>
+              </RadioInput>
+            </div>
+            <span class='hint' data-test-route-kind-description>
+              {{this.kindDescription}}
+            </span>
           </div>
-          <span class='arrow' aria-hidden='true'>→</span>
-          {{#if (eq this.kind 'redirect')}}
-            <div class='redirect-cell'>
+        </div>
+
+        <div class='field-row'>
+          <label class='form-label' for='{{this.guid}}-path'>Address</label>
+          <div class='form-value'>
+            <div class='path-cell'>
+              <BoxelInputGroup
+                @id='{{this.guid}}-path'
+                @value={{this.pathInputValue}}
+                @onInput={{this.setPathFromInput}}
+                @disabled={{this.readOnly}}
+                @placeholder={{if this.isPatternPath 'posts/:slug'}}
+                {{ignoredByPasswordManagers}}
+                data-test-path-input
+              >
+                <:before as |Accessories|>
+                  <Accessories.Text>{{this.pathPrefix}}</Accessories.Text>
+                </:before>
+              </BoxelInputGroup>
+            </div>
+            <span class='hint'>{{this.pathHelp}}</span>
+          </div>
+        </div>
+
+        {{#if (eq this.kind 'redirect')}}
+          <div class='field-row'>
+            <label class='form-label' for='{{this.guid}}-redirect'>Send visitors
+              to</label>
+            <div class='form-value'>
               <BoxelInput
+                @id='{{this.guid}}-redirect'
                 @value={{this.redirectToValue}}
                 @onInput={{this.setRedirectTo}}
-                @placeholder='/path, /p/:id or https://example.com/page'
+                @placeholder='/about or https://example.com/page'
                 @disabled={{this.readOnly}}
                 {{ignoredByPasswordManagers}}
                 data-test-redirect-input
               />
-              <div class='status-code-cell'>
+              <span class='hint'>A path on this site or a full URL. It can use
+                the :name parts of the address, such as /p/:id.</span>
+            </div>
+          </div>
+          <div class='field-row'>
+            <span class='form-label' id='{{this.guid}}-status-label'>Redirect
+              type</span>
+            <div class='form-value'>
+              <div
+                class='status-code-cell'
+                role='group'
+                aria-labelledby='{{this.guid}}-status-label'
+              >
                 <BoxelSelect
                   @options={{this.statusCodeOptions}}
                   @selected={{this.selectedStatusCode}}
@@ -1716,139 +1853,217 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                   {{this.statusCodeLabel code}}
                 </BoxelSelect>
               </div>
+              <span class='hint'>Permanent tells browsers and search engines
+                that the page moved for good. Temporary keeps the old address.</span>
             </div>
-          {{else if (eq this.kind 'card-id')}}
-            <div class='form-grid'>
-              <label class='form-label' for='{{this.guid}}-card'>Card id</label>
-              <div class='form-value'>
-                <BoxelInput
-                  @id='{{this.guid}}-card'
-                  @value={{this.cardValue}}
-                  @onInput={{this.setCard}}
-                  @placeholder={{this.cardPlaceholder}}
-                  @disabled={{this.readOnly}}
-                  {{ignoredByPasswordManagers}}
-                  data-test-route-card-input
-                />
-                <span class='hint'>The path's :names fill this card id, and the
-                  card is loaded by its id.</span>
-              </div>
-              <span class='form-label'>Alias</span>
-              <label class='checkbox-row'>
-                <input
-                  type='checkbox'
-                  checked={{this.isAlias}}
-                  disabled={{this.readOnly}}
-                  {{on 'change' this.toggleAlias}}
-                  data-test-route-alias
-                />
-                Answer 301 with the card's address.
-              </label>
-            </div>
-          {{else if (eq this.kind 'field-match')}}
-            <div class='form-grid'>
-              <label class='form-label' for='{{this.guid}}-type'>Card type</label>
-              <div class='form-value'>
-                <BoxelInput
-                  @id='{{this.guid}}-type'
-                  @value={{this.typeText}}
-                  @onInput={{this.setTypeText}}
-                  @placeholder={{this.typePlaceholder}}
-                  @disabled={{this.readOnly}}
-                  list={{this.typeListId}}
-                  {{ignoredByPasswordManagers}}
-                  data-test-route-type-input
-                />
-                <datalist id={{this.typeListId}}>
-                  {{#each this.realmTypeOptions as |typeOption|}}
-                    <option
-                      value={{typeOption.value}}
-                    >{{typeOption.label}}</option>
-                  {{/each}}
-                </datalist>
-                {{#if this.typeHint}}
-                  <span class='hint' data-test-route-type-hint>
-                    {{this.typeHint}}
-                  </span>
-                {{/if}}
-              </div>
-              <span class='form-label'>Match</span>
-              <div class='form-value match-rows'>
-                {{#each this.matchRows as |row|}}
-                  <div class='match-row' data-test-route-match={{row.param}}>
-                    <code class='param'>:{{row.param}}</code>
-                    <span class='equals' aria-hidden='true'>=</span>
-                    <BoxelInput
-                      @value={{row.field}}
-                      @onInput={{fn this.setMatchField row.param}}
-                      @placeholder='slug'
-                      @disabled={{this.readOnly}}
-                      list={{this.fieldListId}}
-                      aria-label='Field that :{{row.param}} matches'
-                      {{ignoredByPasswordManagers}}
-                      data-test-route-match-field={{row.param}}
-                    />
-                  </div>
-                {{else}}
-                  <span class='hint' data-test-route-match-empty>
-                    Add a :name segment to the path, such as /posts/:slug.
-                  </span>
-                {{/each}}
-                <datalist id={{this.fieldListId}}>
-                  {{#each this.matchFieldOptions as |name|}}
-                    <option value={{name}}></option>
-                  {{/each}}
-                </datalist>
-              </div>
-              <label class='form-label' for='{{this.guid}}-where'>Where</label>
-              <div class='form-value'>
-                <BoxelInput
-                  @id='{{this.guid}}-where'
-                  @type='textarea'
-                  @value={{this.whereText}}
-                  @onInput={{this.setWhereText}}
-                  @placeholder={{this.wherePlaceholder}}
-                  @disabled={{this.readOnly}}
-                  class='where-input'
-                  data-test-route-where-input
-                />
-                {{#if this.whereStatus}}
-                  <span
-                    class='hint {{if this.whereStatus.ok "ok" "bad"}}'
-                    data-test-route-where-status={{if
-                      this.whereStatus.ok
-                      'ok'
-                      'bad'
-                    }}
-                  >{{this.whereStatus.message}}</span>
-                {{else}}
-                  <span class='hint'>Optional. Only the cards that pass this
-                    filter get the route.</span>
-                {{/if}}
-              </div>
-              <span class='form-label'>Alias</span>
-              <label class='checkbox-row'>
-                <input
-                  type='checkbox'
-                  checked={{this.isAlias}}
-                  disabled={{this.readOnly}}
-                  {{on 'change' this.toggleAlias}}
-                  data-test-route-alias
-                />
-                Answer 301 with the card's address.
-              </label>
-            </div>
-          {{else}}
-            <div class='instance-cell'>
-              <@fields.instance
-                @lockConsumingRealm={{true}}
-                @consumingRealm={{this.consumingRealm}}
+          </div>
+        {{else if (eq this.kind 'card-id')}}
+          <div class='field-row'>
+            <label class='form-label' for='{{this.guid}}-card'>Card file path</label>
+            <div class='form-value'>
+              <BoxelInput
+                @id='{{this.guid}}-card'
+                @value={{this.cardValue}}
+                @onInput={{this.setCard}}
+                @placeholder={{this.cardPlaceholder}}
+                @disabled={{this.readOnly}}
+                {{ignoredByPasswordManagers}}
+                data-test-route-card-input
               />
+              <span class='hint'>The path of the card file in this workspace,
+                from the workspace root, without .json. Use the address's :name
+                parts in it.</span>
+              {{#if this.cardIdExample}}
+                <span class='example' data-test-route-card-example>
+                  Example:
+                  <code>{{this.cardIdExample.address}}</code>
+                  shows the card
+                  <code>{{this.cardIdExample.card}}</code>
+                </span>
+              {{/if}}
             </div>
-          {{/if}}
-        </div>
+          </div>
+          <div class='field-row'>
+            <span class='form-label'>Old address</span>
+            <div class='form-value'>
+              <label class='checkbox-row'>
+                <input
+                  type='checkbox'
+                  checked={{this.isAlias}}
+                  disabled={{this.readOnly}}
+                  {{on 'change' this.toggleAlias}}
+                  data-test-route-alias
+                />
+                Redirect to the card's main address (301)
+              </label>
+              <span class='hint'>Turn this on for an address that you replaced
+                with a new one. Links to the old address keep working.</span>
+            </div>
+          </div>
+        {{else if (eq this.kind 'field-match')}}
+          <div class='field-row'>
+            <label class='form-label' for='{{this.guid}}-type'>Card type</label>
+            <div class='form-value'>
+              <BoxelInput
+                @id='{{this.guid}}-type'
+                @value={{this.typeText}}
+                @onInput={{this.setTypeText}}
+                @placeholder={{this.typePlaceholder}}
+                @disabled={{this.readOnly}}
+                list={{this.typeListId}}
+                {{ignoredByPasswordManagers}}
+                data-test-route-type-input
+              />
+              <datalist id={{this.typeListId}}>
+                {{#each this.realmTypeOptions as |typeOption|}}
+                  <option
+                    value={{typeOption.value}}
+                  >{{typeOption.label}}</option>
+                {{/each}}
+              </datalist>
+              {{#if this.typeHint}}
+                <span class='hint' data-test-route-type-hint>
+                  {{this.typeHint}}
+                </span>
+              {{else}}
+                <span class='hint'>The kind of card to look for, as module/Name,
+                  such as ./site/Post.</span>
+              {{/if}}
+            </div>
+          </div>
+          <div class='field-row'>
+            <span class='form-label' id='{{this.guid}}-match-label'>Match</span>
+            <div
+              class='form-value match-rows'
+              role='group'
+              aria-labelledby='{{this.guid}}-match-label'
+            >
+              {{#each this.matchRows as |row|}}
+                <div class='match-row' data-test-route-match={{row.param}}>
+                  <span class='match-text'>The card's</span>
+                  <BoxelInput
+                    @value={{row.field}}
+                    @onInput={{fn this.setMatchField row.param}}
+                    @placeholder='slug'
+                    @disabled={{this.readOnly}}
+                    list={{this.fieldListId}}
+                    aria-label='Field that :{{row.param}} matches'
+                    {{ignoredByPasswordManagers}}
+                    data-test-route-match-field={{row.param}}
+                  />
+                  <span class='match-text'>field equals</span>
+                  <code class='param'>:{{row.param}}</code>
+                  <span class='match-text'>from the address</span>
+                </div>
+              {{else}}
+                <span class='hint' data-test-route-match-empty>
+                  Add a :name part to the address, such as /posts/:slug. Then
+                  choose the field that it must equal.
+                </span>
+              {{/each}}
+              <datalist id={{this.fieldListId}}>
+                {{#each this.matchFieldOptions as |name|}}
+                  <option value={{name}}></option>
+                {{/each}}
+              </datalist>
+            </div>
+          </div>
+          <div class='field-row'>
+            <label class='form-label' for='{{this.guid}}-where'>Filter
+              <span class='optional'>optional</span></label>
+            <div class='form-value'>
+              <BoxelInput
+                @id='{{this.guid}}-where'
+                @type='textarea'
+                @value={{this.whereText}}
+                @onInput={{this.setWhereText}}
+                @disabled={{this.readOnly}}
+                class='where-input'
+                data-test-route-where-input
+              />
+              {{#if this.whereStatus}}
+                <span
+                  class='hint {{if this.whereStatus.ok "ok" "bad"}}'
+                  data-test-route-where-status={{if
+                    this.whereStatus.ok
+                    'ok'
+                    'bad'
+                  }}
+                >{{this.whereStatus.message}}</span>
+              {{else}}
+                <span class='hint'>Only cards that pass this query filter get
+                  this address. For example, to keep drafts off the site:
+                  <code>{{this.whereExample}}</code></span>
+              {{/if}}
+            </div>
+          </div>
+          <div class='field-row'>
+            <span class='form-label'>Old address</span>
+            <div class='form-value'>
+              <label class='checkbox-row'>
+                <input
+                  type='checkbox'
+                  checked={{this.isAlias}}
+                  disabled={{this.readOnly}}
+                  {{on 'change' this.toggleAlias}}
+                  data-test-route-alias
+                />
+                Redirect to the card's main address (301)
+              </label>
+              <span class='hint'>Turn this on for an address that you replaced
+                with a new one. Links to the old address keep working.</span>
+            </div>
+          </div>
+        {{else}}
+          <div class='field-row'>
+            <span class='form-label' id='{{this.guid}}-card-label'>Card</span>
+            <div class='form-value'>
+              <div
+                class='card-picker'
+                role='group'
+                aria-labelledby='{{this.guid}}-card-label'
+              >
+                <div class='card-slot'>
+                  <@fields.instance
+                    @lockConsumingRealm={{true}}
+                    @consumingRealm={{this.consumingRealm}}
+                  />
+                </div>
+                {{#if this.hasCard}}
+                  {{#unless this.readOnly}}
+                    <div class='card-actions'>
+                      <Button
+                        @tone='neutral'
+                        @appearance='outlined'
+                        @size='s'
+                        @busy={{this.chooseCard.isRunning}}
+                        {{on 'click' this.changeCard}}
+                        data-test-route-change-card
+                      >
+                        Change card
+                      </Button>
+                      <Button
+                        @tone='neutral'
+                        @appearance='plain'
+                        @size='s'
+                        {{on 'click' this.removeCard}}
+                        data-test-route-remove-card
+                      >
+                        Remove
+                      </Button>
+                    </div>
+                  {{/unless}}
+                {{/if}}
+              </div>
+              <span class='hint'>Visitors to
+                <code>{{this.fullPath}}</code>
+                see this card.</span>
+            </div>
+          </div>
+        {{/if}}
+
         {{#if this.showParentLink}}
-          <div class='form-grid parent-link' data-test-route-parent>
+          <div class='field-row parent-link' data-test-route-parent>
             <label class='form-label' for='{{this.guid}}-parent'>Parent link</label>
             <div class='form-value'>
               <BoxelInput
@@ -1873,20 +2088,26 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
             </div>
           </div>
         {{/if}}
-        <div class='form-grid'>
-          <label class='form-label' for='{{this.guid}}-name'>Name</label>
+
+        <div class='field-row'>
+          <label class='form-label' for='{{this.guid}}-name'>Route name
+            <span class='optional'>optional</span></label>
           <div class='form-value name-value'>
             <BoxelInput
               @id='{{this.guid}}-name'
               @value={{this.nameValue}}
               @onInput={{this.setName}}
-              @placeholder='Optional, such as home'
+              @placeholder='home'
               @disabled={{this.readOnly}}
               {{ignoredByPasswordManagers}}
               data-test-route-name-input
             />
+            <span class='hint'>A name that card templates use to link to this
+              route, such as
+              <code>{{this.nameExample}}</code>. It must be unique.</span>
           </div>
         </div>
+
         {{#if this.pathWarning}}
           <Alert @tone='warning' data-test-path-warning>
             {{this.pathWarning}}
@@ -1980,17 +2201,39 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         gap: var(--boxel-sp-xs);
         padding: var(--boxel-sp-xs) var(--boxel-sp-sm) var(--boxel-sp-sm);
       }
-      .row {
+      /* One row per setting: a label column and a value column, the way the
+         realm config lays out its own fields. */
+      .field-row {
         display: grid;
-        grid-template-columns: minmax(8rem, 14rem) auto minmax(0, 1fr);
+        grid-template-columns: 8.5rem minmax(0, 1fr);
+        gap: var(--boxel-sp-xxs) var(--boxel-sp-sm);
         align-items: start;
-        gap: var(--boxel-sp-sm);
+        min-width: 0;
       }
-      .arrow {
-        color: var(--boxel-450);
-        font-size: var(--boxel-font-size);
-        user-select: none;
+      .form-label {
+        font-size: var(--boxel-font-size-sm);
+        font-weight: 600;
+        color: var(--foreground, var(--boxel-dark));
         padding-top: var(--boxel-sp-xxs);
+      }
+      .optional {
+        display: block;
+        font-size: var(--boxel-font-size-xs);
+        font-weight: 400;
+        color: var(--muted-foreground, var(--boxel-450));
+      }
+      .form-value {
+        display: grid;
+        gap: var(--boxel-sp-5xs);
+        min-width: 0;
+      }
+      .form-value :deep(input),
+      .form-value :deep(textarea) {
+        font-family: var(--boxel-font-family-mono, monospace);
+        min-width: 0;
+      }
+      .kind-toggle {
+        margin-left: calc(-1 * var(--boxel-sp-xxs));
       }
       /* The fixed accessory holds the "/" (or the parent's path) in front of
          the editable text. It is set in the same mono face so the two read as
@@ -2006,53 +2249,39 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       .path-cell :deep(.form-control) {
         padding-left: var(--boxel-sp-xxs);
       }
-      .path-cell :deep(input) {
-        font-family: var(--boxel-font-family-mono, monospace);
-      }
-      .instance-cell {
-        min-width: 0;
-      }
-      /* The status picker stacks below the target input: side by side, their
-         combined minimum width overflows a narrow stack item. */
-      .redirect-cell {
-        display: grid;
-        gap: var(--boxel-sp-xxs);
-        min-width: 0;
-      }
-      .redirect-cell :deep(input) {
-        font-family: var(--boxel-font-family-mono, monospace);
-        min-width: 0;
+      .path-cell {
+        max-width: 28rem;
       }
       .status-code-cell {
         justify-self: start;
-        min-width: 9rem;
+        min-width: 11rem;
         max-width: 100%;
       }
-      .form-grid {
-        display: grid;
-        grid-template-columns: 6.5rem minmax(0, 1fr);
-        gap: var(--boxel-sp-xxs) var(--boxel-sp-xs);
-        align-items: start;
+      .card-picker {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--boxel-sp-xs);
         min-width: 0;
       }
-      .form-label {
-        font-size: var(--boxel-font-size-xs);
-        font-weight: 600;
-        color: var(--muted-foreground, var(--boxel-450));
-        padding-top: var(--boxel-sp-xxs);
-      }
-      .form-value {
-        display: grid;
-        gap: var(--boxel-sp-5xs);
+      .card-slot {
+        flex: 1 1 16rem;
         min-width: 0;
       }
-      .form-value :deep(input),
-      .form-value :deep(textarea) {
-        font-family: var(--boxel-font-family-mono, monospace);
-        min-width: 0;
+      /* The link field's own remove icon is replaced by the labeled buttons
+         beside it. */
+      .card-slot :deep(.links-to-editor > .remove) {
+        display: none;
+      }
+      .card-slot :deep(.links-to-editor) {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .card-actions {
+        display: flex;
+        gap: var(--boxel-sp-xxs);
       }
       .name-value {
-        max-width: 18rem;
+        max-width: 28rem;
       }
       .where-input :deep(textarea),
       :deep(.where-input) {
@@ -2062,26 +2291,38 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         gap: var(--boxel-sp-xxs);
       }
       .match-row {
-        display: grid;
-        grid-template-columns: auto auto minmax(0, 1fr);
+        display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: var(--boxel-sp-xxs);
       }
-      .equals {
-        color: var(--boxel-450);
+      .match-row :deep(input) {
+        width: 10rem;
+      }
+      .match-text {
+        font-size: var(--boxel-font-size-sm);
+        color: var(--muted-foreground, var(--boxel-450));
       }
       .checkbox-row {
         display: flex;
         align-items: center;
         gap: var(--boxel-sp-xxs);
         font-size: var(--boxel-font-size-sm);
-        padding-top: var(--boxel-sp-5xs);
+        padding-top: var(--boxel-sp-xxs);
       }
-      .hint {
+      .hint,
+      .example {
         font-size: var(--boxel-font-size-xs);
         line-height: var(--boxel-line-height-xs);
         color: var(--muted-foreground, var(--boxel-450));
-        padding-left: var(--boxel-sp-xxs);
+      }
+      .example {
+        color: var(--foreground, var(--boxel-dark));
+      }
+      .hint code,
+      .example code {
+        font-family: var(--boxel-font-family-mono, monospace);
+        overflow-wrap: anywhere;
       }
       .hint.ok {
         color: var(--success-ink, var(--boxel-success-300));
@@ -2110,11 +2351,8 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         font-family: var(--boxel-font-family-mono, monospace);
       }
       @container (max-width: 520px) {
-        .row {
+        .field-row {
           grid-template-columns: minmax(0, 1fr);
-        }
-        .arrow {
-          display: none;
         }
       }
     </style>
