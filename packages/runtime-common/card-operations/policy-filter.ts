@@ -190,7 +190,7 @@ export const FIELD_KEYED_OPERATORS = ['eq', 'contains', 'in', 'range'] as const;
 // filter does, so for it a field computed in one type and stored in the other
 // is read alike.
 export async function readsPathAlike(
-  ruleType: Definition,
+  targetTypeDefinition: Definition,
   other: Definition,
   path: string,
   snapshot: boolean,
@@ -199,7 +199,7 @@ export async function readsPathAlike(
   ) => Promise<Definition | undefined>,
 ): Promise<boolean> {
   let names = path.split('.');
-  let [ours, theirs] = [ruleType, other];
+  let [ours, theirs] = [targetTypeDefinition, other];
   for (let [index, name] of names.entries()) {
     let declared = fieldOf(ours, name);
     let redeclared = fieldOf(theirs, name);
