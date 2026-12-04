@@ -887,9 +887,11 @@ shortfall is the charge's `unpaid_credits` in `credit_charge_costs`.
 ### A batch OpenRouter lists with no record
 
 **Find it.** The _OpenRouter Batched AI with no record_ panel lists the
-unresolved `unrecorded_ai_batches` rows. Each was sent to Sentry once, as an
-event of the issue `An OpenRouter batch has no ai_batches row, so nothing
-bills it`; search the issue's events by `ai-batch-id:<batch id>`.
+unresolved `unrecorded_ai_batches` rows, and is the list to work from. Each
+was sent to Sentry once, as an event of the issue `An OpenRouter batch has no
+ai_batches row, so nothing bills it`; search the issue's events by
+`ai-batch-id:<batch id>`. That one issue holds every unrecorded batch, so
+resolve it only once the panel is empty.
 
 **Staging and production share one OpenRouter workspace.** Both
 environments' batch system keys are the same OpenRouter key, and

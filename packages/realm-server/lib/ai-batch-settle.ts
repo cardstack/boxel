@@ -67,9 +67,10 @@ const RECONCILE_GRACE_MS = 30 * 60 * 1000;
 //    records any with no `ai_batches` row as unrecorded: a batch the platform
 //    may pay for that nothing bills. Each is reported to Sentry once.
 //    OpenRouter lists every batch in the workspace of the key that asks,
-//    whichever key submitted it, so each environment's OpenRouter key
-//    belongs to a workspace no other environment submits through. Otherwise
-//    each environment reports the others' batches.
+//    whichever key submitted it, and nothing in a listed batch says which
+//    server submitted it. So each environment's OpenRouter key needs a
+//    workspace no other environment submits through; environments that
+//    share one each report the others' batches.
 //
 // `onProgress` is called after each batch and each page of the list, so the
 // job can tell the queue it is still making progress.

@@ -256,8 +256,10 @@ function printCleanup(batchId: string) {
       ),
       '',
       `The Sentry issue "${UNRECORDED_AI_BATCH_MESSAGE}"`,
-      `gets an event tagged ai-batch-id:${batchId} in each environment; resolve`,
-      'the issue with a comment naming the probe.',
+      `gets an event tagged ai-batch-id:${batchId} in each environment. That`,
+      'issue holds every unrecorded batch, so resolve it only once the',
+      "Automations dashboard's OpenRouter Batched AI with no record panel lists",
+      'no other unresolved batch in that environment.',
     ].join('\n'),
   );
 }

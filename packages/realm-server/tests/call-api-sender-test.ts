@@ -6,7 +6,12 @@ import {
   type CallApiRequest,
 } from '@cardstack/runtime-common/card-operations';
 import { configureOutbound, resetOutbound } from '../lib/outbound/client.ts';
-import { sendCallApiRequest } from '../lib/outbound/call-api-sender.ts';
+import {
+  createCallApiSender,
+  sendCallApiRequest,
+} from '../lib/outbound/call-api-sender.ts';
+import type { DBAdapter } from '@cardstack/runtime-common';
+import { isOpenRouterBatchURL } from '../lib/openrouter-batches.ts';
 import { REDACTED } from '../lib/outbound/scrubber.ts';
 import { startStubVendor, type StubVendor } from './helpers/stub-vendor.ts';
 import { logLinesDuring } from './helpers/log-capture.ts';
@@ -273,12 +278,15 @@ module(basename(import.meta.filename), function (hooks) {
     'https://openrouter.ai/api/v1/batches',
     'https://openrouter.ai/api/v1/batches/batch_123',
     'https://openrouter.ai/api/v1/%62atches',
+    'https://openrouter.ai./api/v1/batches',
   ]) {
     test(`a request to OpenRouter's batch API (${url}) is refused as platform-only, and nothing is sent`, async function (assert) {
       let refusal: Awaited<ReturnType<typeof refusalOf>> | undefined;
       let lines = await logLinesDuring(['call-api'], async () => {
+        // The refusal comes before the sender reads the database, so it
+        // needs none.
         refusal = await refusalOf(
-          sendCallApiRequest(
+          createCallApiSender({} as DBAdapter).send(
             request({
               method: 'POST',
               url,
@@ -301,17 +309,19 @@ module(basename(import.meta.filename), function (hooks) {
     });
   }
 
-  test("the batch API's path on another origin isn't refused", async function (assert) {
-    let response = await sendCallApiRequest(
-      request({ url: `${vendor.url}/api/v1/batches` }),
-      [],
+  test("only OpenRouter's batch API counts as one", function (assert) {
+    assert.false(
+      isOpenRouterBatchURL(`${vendor.url}/api/v1/batches`),
+      'the same path on another host',
     );
-    assert.notStrictEqual(
-      response.status,
-      502,
-      'the same path on another origin reaches its vendor',
+    assert.false(
+      isOpenRouterBatchURL('https://openrouter.ai/api/v1/chat/completions'),
+      "another of OpenRouter's paths",
     );
-    assert.strictEqual(vendor.requests.length, 1);
+    assert.false(
+      isOpenRouterBatchURL('https://openrouter.ai/api/v1/batchesx'),
+      'a path that only starts with the same letters',
+    );
   });
 
   test('a response over the cap is refused as response-too-large, never handed back cut short', async function (assert) {

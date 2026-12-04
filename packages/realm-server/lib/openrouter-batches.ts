@@ -175,10 +175,11 @@ export const OPENROUTER_BATCH_COMPLETION_WINDOW = '24h';
 // The longest a script may wait for a batch's results.
 export const MAX_AI_BATCH_DEADLINE_SECONDS = 24 * 60 * 60;
 
-// Whether `url` is OpenRouter's batch API or under it. OpenRouter decodes a
-// path before routing it, so `/api/v1/%62atches` reaches the batch API too:
-// the path is compared decoded, and one that can't be decoded counts as a
-// batch URL rather than slipping past.
+// Whether `url` is OpenRouter's batch API or under it, on any scheme or port
+// of OpenRouter's host (the outbound guard judges those on its own).
+// OpenRouter decodes a path before routing it, so `/api/v1/%62atches` reaches
+// the batch API too: the path is compared decoded, and one that can't be
+// decoded counts as a batch URL rather than slipping past.
 export function isOpenRouterBatchURL(url: string): boolean {
   let parsed: URL;
   let batches = new URL(OPENROUTER_BATCHES_URL);
@@ -187,7 +188,9 @@ export function isOpenRouterBatchURL(url: string): boolean {
   } catch {
     return false;
   }
-  if (parsed.origin !== batches.origin) {
+  // A hostname with a trailing dot (`openrouter.ai.`) names the same host and
+  // is served the same API, so it is compared without one.
+  if (parsed.hostname.replace(/\.+$/, '') !== batches.hostname) {
     return false;
   }
   let path: string;

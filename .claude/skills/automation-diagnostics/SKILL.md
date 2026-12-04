@@ -783,6 +783,7 @@ GRAFANA_SECRET=<production Grafana secret> \
 which calls `POST /_grafana-dismiss-unrecorded-ai-batch` with the reason
 `webhook signing-secret probe`. It exits non-zero unless every batch is
 dismissed or was resolved already; a `404` means the reconcile pass has not
-recorded the batch. Then resolve the Sentry issue each environment raised
-for the batch, with a comment naming the probe. The issue's title carries the
-batch id, so each probe opens an issue of its own.
+recorded the batch. The probe's Sentry events belong to the one issue that
+holds every unrecorded batch, so resolve that issue only once the
+_OpenRouter Batched AI with no record_ panel lists no other unresolved batch
+in that environment.
