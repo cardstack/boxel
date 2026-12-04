@@ -708,6 +708,37 @@ module(
         );
     });
 
+    test('a filter example can be used with one click', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([
+        {
+          path: '/pets/:slug',
+          type: { module: './pet', name: 'Pet' },
+          match: { name: ':slug' },
+        },
+      ]);
+      let storedWhere = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules[0].where;
+      };
+
+      assert
+        .dom('[data-test-route-where-example]')
+        .exists({ count: 3 }, 'the filter shows its examples');
+      assert
+        .dom('[data-test-route-where-example="Every card but drafts"]')
+        .containsText('{ "not": { "eq": { "status": "draft" } } }');
+
+      await click(
+        '[data-test-route-where-example="Only published cards"] [data-test-route-where-use]',
+      );
+      assert
+        .dom('[data-test-route-where-input]')
+        .hasValue(JSON.stringify({ eq: { status: 'published' } }, null, 2));
+      await waitUntil(async () => (await storedWhere()) !== undefined);
+      assert.deepEqual(await storedWhere(), { eq: { status: 'published' } });
+    });
+
     test('a where filter the browser cannot check is flagged', async function (assert) {
       await renderRealmConfigEdit([
         {
