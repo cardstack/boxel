@@ -3152,7 +3152,6 @@ module(basename(import.meta.filename), function () {
           let sessions = JSON.parse(
             testCreatePrerenderAuth(testUserId, permissions, {
               realmAuthority: true,
-              renders: realmURL,
             }),
           ) as Record<string, string>;
           let token = sessions[realmURL];
@@ -10936,7 +10935,6 @@ module(basename(import.meta.filename), function () {
         let sessions = JSON.parse(
           testCreatePrerenderAuth(testUserId, permissions, {
             realmAuthority: true,
-            renders: realmURL,
           }),
         ) as Record<string, string>;
         let token = sessions[realmURL];

@@ -333,8 +333,6 @@ export class Worker {
       this.#prerenderer,
       this.#virtualNetwork,
       this.#createPrerenderAuth,
-      undefined,
-      this.#matrixServerName,
     );
     let taskArgs: TaskArgs = {
       getReader,

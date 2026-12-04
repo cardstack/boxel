@@ -218,7 +218,6 @@ import {
   renderSessionSecret,
   type RenderSessionClaim,
 } from './render-session.ts';
-import { renderReadScope } from './render-read-scope.ts';
 import {
   carriesRunToken,
   runTokenOf,
@@ -14183,12 +14182,9 @@ export class Realm {
       // judged by its permissions anywhere else, since every realm on the
       // server shares it. A read its user may not make is refused as any of
       // that user's would be, so a search the ACL declines answers with no
-      // rows. Outside the realm it renders, it reads only a realm every writer
-      // of that realm could read (`render-read-scope.ts`), and any other realm
-      // refuses it outright.
+      // rows.
       if (token.renderSession) {
-        let renderClaim = acceptedRenderSessionClaim(token);
-        if (!renderClaim) {
+        if (!acceptedRenderSessionClaim(token)) {
           warnRefusal(
             `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), render session for user ${user} is malformed`,
           );
@@ -14201,24 +14197,6 @@ export class Realm {
             `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), render session for user ${user} attempted ${requiredPermission}; render sessions are read-only`,
           );
           throw new AuthorizationError('Render sessions are read-only');
-        }
-        // A render reads another realm only where every writer of the realm
-        // it renders could read it too (ADR 051 §1.3). Judged before the
-        // user's own read, and refused outright: a refusal the realm's policy
-        // went on to judge would admit whatever the policy grants the user,
-        // which those writers may not have.
-        let scope = await renderReadScope(
-          this.#dbAdapter,
-          renderClaim.realm,
-          this.#matrixClient.serverName,
-        );
-        if (!(await scope.mayRead(this.url))) {
-          warnRefusal(
-            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), render session of ${renderClaim.realm} reads as ${user}, but a writer of that realm can't read this one`,
-          );
-          throw new AuthorizationError(
-            'A render of another realm may not read this one',
-          );
         }
         let ownAccountHere =
           user === this.#matrixClientUserId &&

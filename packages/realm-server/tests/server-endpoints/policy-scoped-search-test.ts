@@ -810,7 +810,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         testCreatePrerenderAuth(
           user,
           { [realmURL]: ['read'] },
-          { realmAuthority: true, renders: realmURL },
+          { realmAuthority: true },
         ),
       ) as Record<string, string>;
       return sessions[realmURL];

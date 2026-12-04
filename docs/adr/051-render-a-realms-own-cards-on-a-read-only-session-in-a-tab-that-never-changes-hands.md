@@ -3,13 +3,7 @@ status: proposed
 date: 2026-11-27
 scope:
   - packages/runtime-common/render-session.ts
-  - packages/runtime-common/render-read-scope.ts
   - packages/runtime-common/realm.ts
-  - packages/runtime-common/definition-lookup.ts
-  - packages/runtime-common/tasks/index.ts
-  - packages/runtime-common/tasks/indexer.ts
-  - packages/runtime-common/tasks/prerender-html.ts
-  - packages/realm-server/handlers/handle-skill-validation.ts
   - packages/realm-server/prerender/auth.ts
   - packages/realm-server/prerender/page-pool.ts
   - packages/realm-server/prerender/affinity.ts
@@ -24,23 +18,22 @@ A realm renders its own cards and modules (indexing, the HTML it serves, a
 module's definition, skill validation) in a pooled prerender tab, and that tab
 runs whatever code the realm holds. Anyone who may write the realm can put
 code there, an OAuth app with `boxel:write` among them (ADR 021). So the
-session such a render holds reads and does nothing else, reads no realm that a
-writer of the rendered realm couldn't read, works nowhere but a realm's reads
-and the federated reads, and lasts only as long as the job, and a tab never
-moves to another affinity, where code an earlier render left in the page would
-read what the next one is handed.
+session such a render holds reads and does nothing else, works nowhere but a
+realm's reads and the federated reads, and lasts only as long as the job, and
+a tab never moves to another affinity, where code an earlier render left in
+the page would read what the next one is handed.
 
 ## 1. Decision
 
 ### 1.1. The render session
 
 A render whose output a realm keeps and serves to others MUST hold only render
-sessions (`runtime-common/render-session.ts`), one per realm in its read scope
-(§1.3). A render session MUST be signed under `renderSessionSecret`, which no
-verifier of any other session accepts. A realm MUST refuse a render session
-for anything that needs more than read, before any `X-Boxel-Assume-User`
-indirection and without the exact permission match. That refusal MUST NOT be
-turned into an admission by a policy. A realm MUST judge a read presented
+sessions (`runtime-common/render-session.ts`), one per realm it may read. A
+render session MUST be signed under `renderSessionSecret`, which no verifier
+of any other session accepts. A realm MUST refuse a render session for
+anything that needs more than read, before any `X-Boxel-Assume-User`
+indirection and without the exact permission match, and the refusal MUST NOT
+be turned into an admission by a policy. A realm MUST judge a read presented
 with it as a read by the user it names, read fresh, except that the realm's own
 Matrix account reads the realm its session names. No verifier MAY read its
 `permissions` claim, which is only what the host reads to decide what it shows.
@@ -58,32 +51,7 @@ it as an invalid token.
 A prerender tab, its page and its BrowserContext MUST serve only the affinity
 they were first handed to. The page pool MUST NOT move a tab to another
 affinity, nor give a caller another affinity's tab, even when it has no fresh
-tab to give: the caller MUST wait for a fresh standby, or fail. Render sessions
-scoped to different rendered realms MUST NOT share an affinity.
-
-### 1.3. A render reads only what every writer could
-
-A render session MUST name the realm it renders. Besides that realm, it MUST
-read only a realm that its user may read and that every writer of the rendered
-realm may read (`runtime-common/render-read-scope.ts`), where the writers are:
-
-- each account whose permission row on the rendered realm grants `write`,
-  except an account no person can hold: a published realm's `@realm/…`
-  account, or one of the platform's own accounts named exactly. A name that
-  merely looks like a service account still counts as a writer;
-- for a published realm, the writers of the realm it was published from, whose
-  code it runs;
-- every signed-in user, when its `users` row grants `write`;
-- anyone, when its `*` row grants `write` or its `realm.json` names a policy,
-  since a policy can admit writers by a rule that names no one;
-- anyone, when no writer can be named, as for a realm with no permission rows
-  on this server.
-
-A realm and `multiRealmAuthorization` MUST enforce this on each read. A realm
-MUST refuse a read outside the scope outright, before it asks whether the user
-may read it, and MUST NOT hand that refusal to its policy: a policy judging it
-would admit what the policy grants the user, which those writers may not have.
-A render SHOULD be handed sessions only for the realms in this scope.
+tab to give: the caller MUST wait for a fresh standby, or fail.
 
 ## 2. Rationale
 
@@ -97,19 +65,14 @@ render never legitimately writes (the host refuses writes from a render), and
 its reads travel as `GET` or `QUERY`, so a read-only session costs a render
 nothing.
 
-A read-only session still reads, and code a writer put in the realm reads
-whatever the session does. Bounding the session by the rendered realm's
-writers means code a writer put in the realm reads nothing that writer
-couldn't read already, so a person who may write a realm they don't own gains
-nothing from the owner's render. A realm one person writes, the common case,
-keeps every link it had. A policy's rules decide at request time who they
-admit, so a realm that names one is treated as written by anyone, as is one
-whose writers can't be told, so that what can't be named fails closed.
-
-The bound covers the rendered realm's writers, not the writers of every realm
-whose modules its cards adopt from, though that code runs in the render too.
-Adopting from a realm is the owner's choice to run its code, the same trust
-they give it when it runs in their own browser on all their sessions.
+A render session still reads every realm the realm's owner may read, so the
+realm's cards keep their links to the owner's other realms. Code an OAuth app
+wrote reads that much while the realm renders it. An app the owner connected
+reaches it already, since a grant covers every realm its user can open (ADR
+021). An app connected by someone else who may write the realm reads, for the
+length of a job and only to read, realms that person can't. Bounding the
+render by its writers' reads would stop that, and is rejected below for what
+it breaks.
 
 The session's key alone isn't enough if tabs move between affinities: a pool
 that hands an idle tab of one affinity to a caller of another when no standby
@@ -122,25 +85,27 @@ so warm renders stay warm.
 ## 3. Considered options
 
 - **A read-only session under its own key, and tabs that never change
-  hands, reading what every writer of the realm could.** Chosen: it closes
-  the exchange, the cross-affinity reads and the reads a writer couldn't make
-  themselves, reuses the shape of the diagnostic session, and changes nothing
-  a single-owner realm renders.
-- **The owner's whole read set.** A person who may write a realm they don't
-  own could read the owner's other private realms through its render.
+  hands.** Chosen: it closes the exchange and the cross-affinity reads with
+  no change to what a render can see, and reuses the shape of the diagnostic
+  session, which already renders cards as the indexer does on a read-only
+  session. What a render can read is still its owner's read set (§2).
 - **Bound the render's session by the grant that wrote the code**, as a tab
   token is. An index render renders the whole realm, whoever wrote each file,
   and nothing records which grant wrote which module.
+- **Read only what every writer of the rendered realm could read.** The
+  writers of a realm that names a policy, or that anyone may write, can't be
+  named, so such a realm could read only public realms, and its cards lost
+  every link to, and definition from, a realm only signed-in users or its
+  owner may read. It guards only against a writer who isn't the owner, since
+  an app the owner connected reaches the owner's realms anyway.
 - **Narrow the session to the rendered realm and public realms.** Every card
   that links to, or is defined in, another of its owner's private realms would
   lose that link or fail to index, in single-owner realms too, to stop a read
-  that only a second writer could exploit.
+  that only a writer who isn't the owner could make.
 - **Tabs that hold no credential, with the server making their requests.** The
   host reads each session's `permissions` to decide what it shows, and the
   auth service worker draws images from the sessions in storage, so both would
-  change, and intercepting every request changes caching and render speed. With
-  the session read-only and bounded by its writers' reads, what code in the tab
-  can do with it is what its writer could do already.
+  change, and intercepting every request changes caching and render speed.
 - **Hand the sessions to the page in memory instead of `localStorage`.** Once
   a BrowserContext serves one affinity, its storage holds only that
   affinity's sessions, so this adds nothing, and the auth service worker

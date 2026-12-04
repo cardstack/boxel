@@ -1,6 +1,5 @@
 import { createHash } from 'crypto';
 
-import { ensureTrailingSlash } from '@cardstack/runtime-common';
 import type { AffinityArgs } from '@cardstack/runtime-common';
 
 // Whose sessions a render's auth carries. A realm rendering cards under
@@ -10,10 +9,9 @@ import type { AffinityArgs } from '@cardstack/runtime-common';
 // be read, is `unreadable`. An automation run holds one run token, for its
 // automation's realm, minted for the run's identity (ADR 026 §1.2). A command
 // or capture an OAuth app starts holds tab tokens, all minted for one user and
-// one grant (`oauth-tab-token.ts`), and nothing else. A realm-authority
-// render's render sessions all name the one realm it renders (`renders`).
+// one grant (`oauth-tab-token.ts`), and nothing else.
 export type RenderSession =
-  | { kind: 'realm-authority'; user: string; renders?: string }
+  | { kind: 'realm-authority'; user: string }
   | { kind: 'run'; user: string }
   | { kind: 'oauth-tab'; user: string; grant: string }
   | { kind: 'user'; user: string }
@@ -36,7 +34,6 @@ export function renderSessionOf(auth: string): RenderSession {
   }
   let users = new Set<string>();
   let grants = new Set<string>();
-  let rendered = new Set<string>();
   let authorities = 0;
   let runs = 0;
   let tabTokens = 0;
@@ -49,7 +46,6 @@ export function renderSessionOf(auth: string): RenderSession {
       realmAuthority?: unknown;
       run?: unknown;
       oauthTab?: { grant?: unknown } | null;
-      renderSession?: { realm?: unknown } | null;
     } | null;
     try {
       claims = JSON.parse(
@@ -67,9 +63,6 @@ export function renderSessionOf(auth: string): RenderSession {
     users.add(claims.user);
     if (claims.realmAuthority) {
       authorities++;
-      if (typeof claims.renderSession?.realm === 'string') {
-        rendered.add(ensureTrailingSlash(claims.renderSession.realm));
-      }
     }
     if (claims.run !== undefined) {
       runs++;
@@ -104,14 +97,7 @@ export function renderSessionOf(auth: string): RenderSession {
       : { kind: 'unreadable' };
   }
   if (authorities === values.length) {
-    // Sessions scoped to different rendered realms read different sets of
-    // realms, so they never share a tab.
-    if (rendered.size > 1) {
-      return { kind: 'unreadable' };
-    }
-    return rendered.size === 1
-      ? { kind: 'realm-authority', user, renders: [...rendered][0] }
-      : { kind: 'realm-authority', user };
+    return { kind: 'realm-authority', user };
   }
   if (authorities === 0) {
     return { kind: 'user', user };
@@ -160,16 +146,6 @@ export function toAffinityKey({
       : key;
   }
   let session = renderSessionOf(auth);
-  // A realm-authority affinity is keyed by its user alone, which is sound only
-  // while its render sessions are scoped to the realm the affinity names; any
-  // other gets a key of its own.
-  if (
-    session.kind === 'realm-authority' &&
-    session.renders !== undefined &&
-    session.renders !== ensureTrailingSlash(affinityValue)
-  ) {
-    session = { kind: 'unreadable' };
-  }
   switch (session.kind) {
     case 'realm-authority':
       return `${key}${SESSION_SEPARATOR}${AUTHORITY_SESSION_PREFIX}${session.user}`;

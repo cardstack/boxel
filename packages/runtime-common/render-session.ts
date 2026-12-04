@@ -18,13 +18,10 @@
  * - It expires when the work it was minted for would be given up on, not a
  *   day later.
  *
- * Its scope is the writers' read set (`writers-read-set`). It reads the realm
- * it renders, and any other realm only where both hold: the user it reads as
- * may read it, and so may every writer of the rendered realm
- * (`render-read-scope.ts`, ADR 051 §1.3). Code a writer put there then reads
- * nothing that writer couldn't read already. The claim names the rendered realm rather
- * than listing the realms it may read, so a session's size does not grow with
- * the read set, and each verifier works the scope out when the session is used.
+ * Its scope is the owner's read set: every realm the user it reads as may read
+ * when the session is used, which is what a render may link to. The claim
+ * names the scope rather than listing the realms, so a session's size does not
+ * grow with the read set.
  *
  * Deliberately a leaf module with no imports, so the realm, the realm server
  * and the host can share it without pulling in the runtime-common barrel.
@@ -33,14 +30,11 @@
 export const RENDER_SESSION_SCOPE = 'render-session';
 
 export interface RenderSessionClaim {
-  // `writers-read-set`: the rendered realm, and any realm both the user the
-  // session reads as and every writer of the rendered realm may read.
+  // `owner-read-set`: any realm the user the session reads as may read.
   scope: RenderSessionScope;
-  // The realm being rendered, whose writers bound what the session reads.
-  realm: string;
 }
 
-export type RenderSessionScope = 'writers-read-set';
+export type RenderSessionScope = 'owner-read-set';
 
 /**
  * The signing key for this family: the realm secret seed under a
@@ -84,10 +78,8 @@ export function acceptedRenderSessionClaim(claims: {
   if (typeof renderSession !== 'object' || renderSession === null) {
     return undefined;
   }
-  let { scope, realm } = renderSession as Record<string, unknown>;
-  return scope === 'writers-read-set' && typeof realm === 'string' && realm
-    ? { scope, realm }
-    : undefined;
+  let { scope } = renderSession as Record<string, unknown>;
+  return scope === 'owner-read-set' ? { scope } : undefined;
 }
 
 /**

@@ -37,13 +37,11 @@ const permissions = { [REALM]: ['read' as const] };
 
 const realmAuthorityAuth = createPrerenderAuth(OWNER, permissions, {
   realmAuthority: true,
-  renders: REALM,
 });
 // Realm authority minted for another realm's owner, as a definition lookup
 // from that realm renders this realm's modules under.
 const otherOwnerAuthorityAuth = createPrerenderAuth(OTHER_OWNER, permissions, {
   realmAuthority: true,
-  renders: REALM,
 });
 const user1Auth = createPrerenderAuth(USER_1, permissions);
 const user2Auth = createPrerenderAuth(USER_2, permissions);
@@ -235,35 +233,6 @@ module(basename(import.meta.filename), function (hooks) {
       for (let auth of [user1Auth, anonymousAuth, 'not json']) {
         assert.false(isRealmAuthorityAffinityKey(realmKeyFor(auth)));
       }
-    });
-
-    test("realm authority scoped to another realm's render never shares the realm's tab", function (assert) {
-      let OTHER_REALM = 'http://localhost:4202/other/';
-      let scopedElsewhere = createPrerenderAuth(OWNER, permissions, {
-        realmAuthority: true,
-        renders: OTHER_REALM,
-      });
-      assert.deepEqual(renderSessionOf(realmAuthorityAuth), {
-        kind: 'realm-authority',
-        user: OWNER,
-        renders: REALM,
-      });
-      assert.notStrictEqual(
-        realmKeyFor(scopedElsewhere),
-        realmKeyFor(realmAuthorityAuth),
-        'a session scoped to another rendered realm gets a key of its own',
-      );
-      assert.false(isRealmAuthorityAffinityKey(realmKeyFor(scopedElsewhere)));
-
-      let mixed = JSON.stringify({
-        ...JSON.parse(realmAuthorityAuth),
-        [OTHER_REALM]: JSON.parse(scopedElsewhere)[REALM],
-      });
-      assert.strictEqual(
-        renderSessionOf(mixed).kind,
-        'unreadable',
-        'sessions scoped to two rendered realms are unreadable',
-      );
     });
 
     test("an automation run's tab is keyed by its realm and its run's identity", function (assert) {

@@ -404,7 +404,7 @@ module(basename(import.meta.filename), function (hooks) {
             testCreatePrerenderAuth(
               TEACHER,
               { [education.url]: [] },
-              { realmAuthority: true, renders: education.url },
+              { realmAuthority: true },
             ),
           ) as Record<string, string>
         )[education.url]

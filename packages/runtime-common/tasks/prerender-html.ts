@@ -4,7 +4,6 @@ import {
   jobIdentity,
   userIdFromUsername,
   fetchUserPermissions,
-  narrowToRenderReadScope,
 } from '../index.ts';
 import {
   registerQueueJobDefinition,
@@ -467,15 +466,12 @@ const prerenderHtml: Task<PrerenderHtmlArgs, PrerenderHtmlResult> = ({
       userId,
       includePublicRealms: true,
     });
-    let prerenderPermissions = await narrowToRenderReadScope(
-      dbAdapter,
+    let prerenderPermissions = ensureRealmOwnerPermissions(
+      permissions,
       realmURL,
-      ensureRealmOwnerPermissions(permissions, realmURL),
-      matrixServerName,
     );
     let auth = createPrerenderAuth(userId, prerenderPermissions, {
       realmAuthority: true,
-      renders: realmURL,
     });
 
     let _fetch = await getAuthedFetch(args);

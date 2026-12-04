@@ -8,11 +8,8 @@ import fsExtra from 'fs-extra';
 const { copySync, ensureDirSync } = fsExtra;
 import jsonwebtoken from 'jsonwebtoken';
 import {
-  insertPermissions,
-  narrowToRenderReadScope,
   renderSessionSecret,
   SupportedMimeType,
-  type RealmPermissions,
 } from '@cardstack/runtime-common';
 import type { RealmHttpServer as Server } from '../server.ts';
 import {
@@ -54,7 +51,7 @@ function renderSession(user = OWNER): string {
     createPrerenderAuth(
       user,
       { [REALM_URL]: ['read', 'write', 'realm-owner'] },
-      { realmAuthority: true, renders: REALM_URL },
+      { realmAuthority: true },
     ),
   )[REALM_URL];
 }
@@ -161,10 +158,7 @@ module(basename(import.meta.filename), function () {
         session,
         renderSessionSecret(realmSecretSeed),
       ) as jsonwebtoken.JwtPayload;
-      assert.deepEqual(claims.renderSession, {
-        scope: 'writers-read-set',
-        realm: REALM_URL,
-      });
+      assert.deepEqual(claims.renderSession, { scope: 'owner-read-set' });
       assert.true(claims.realmAuthority);
       assert.strictEqual(
         claims.exp! - claims.iat!,
@@ -290,7 +284,7 @@ module(basename(import.meta.filename), function () {
         createPrerenderAuth(
           testRealmServerMatrixUserId,
           { [`${SERVER_ORIGIN}/other/`]: ['read'] },
-          { realmAuthority: true, renders: `${SERVER_ORIGIN}/other/` },
+          { realmAuthority: true },
         ),
       )[`${SERVER_ORIGIN}/other/`];
       assert.strictEqual((await readCard(elsewhere)).status, 403);
@@ -324,7 +318,7 @@ module(basename(import.meta.filename), function () {
           sessionRoom: '',
           realmServerURL: `${SERVER_ORIGIN}/`,
           realmAuthority: true,
-          renderSession: { scope: 'writers-read-set', realm: REALM_URL },
+          renderSession: { scope: 'owner-read-set' },
         },
         realmSecretSeed,
         { expiresIn: '1h' },
@@ -381,7 +375,7 @@ module(basename(import.meta.filename), function () {
           sessionRoom: '',
           realmServerURL: `${SERVER_ORIGIN}/`,
           realmAuthority: true,
-          renderSession: { scope: 'writers-read-set', realm: REALM_URL },
+          renderSession: { scope: 'owner-read-set' },
           iat: now - 120,
           exp: now - 60,
         },
@@ -400,7 +394,7 @@ module(basename(import.meta.filename), function () {
           sessionRoom: '',
           realmServerURL: `${SERVER_ORIGIN}/`,
           realmAuthority: true,
-          renderSession: { scope: 'writers-read-set', realm: REALM_URL },
+          renderSession: { scope: 'owner-read-set' },
           iat: now - 60,
           exp: now + 600,
         },
@@ -414,207 +408,6 @@ module(basename(import.meta.filename), function () {
         401,
         'the federated endpoints',
       );
-    });
-
-    // A render of another realm reads this one only where every writer of
-    // the realm it renders could read this one too. A test that changes
-    // permissions renders a fresh realm afterwards, since a realm's read scope
-    // is cached for a few seconds.
-    module('what a render of another realm reads here', function () {
-      const OTHER = '@other:localhost';
-
-      async function renderedRealm(
-        name: string,
-        permissions: RealmPermissions,
-      ): Promise<string> {
-        let realm = `${SERVER_ORIGIN}/${name}/`;
-        await insertPermissions(dbAdapter, new URL(realm), permissions);
-        return realm;
-      }
-
-      function sessionRendering(realm: string): string {
-        return JSON.parse(
-          createPrerenderAuth(
-            OWNER,
-            { [REALM_URL]: ['read', 'write', 'realm-owner'] },
-            { realmAuthority: true, renders: realm },
-          ),
-        )[REALM_URL];
-      }
-
-      test('a realm the owner alone writes reads every realm the owner reads', async function (assert) {
-        let session = sessionRendering(
-          await renderedRealm('owner-only', {
-            [OWNER]: ['read', 'write', 'realm-owner'],
-            '@realm_server:localhost': ['read', 'write', 'realm-owner'],
-          }),
-        );
-        assert.strictEqual((await readCard(session)).status, 200, 'a card');
-        assert.strictEqual(
-          (await federatedInfo(session)).status,
-          200,
-          'a federated read',
-        );
-      });
-
-      test('a realm another person writes reads only what they could read', async function (assert) {
-        let session = sessionRendering(
-          await renderedRealm('shared', {
-            [OWNER]: ['read', 'write', 'realm-owner'],
-            [OTHER]: ['read', 'write'],
-          }),
-        );
-        assert.strictEqual((await readCard(session)).status, 403, 'a card');
-        assert.strictEqual(
-          (await searchRealm(session)).status,
-          403,
-          'a search',
-        );
-        assert.notStrictEqual(
-          (await federatedInfo(session)).status,
-          200,
-          'a federated read',
-        );
-
-        await insertPermissions(dbAdapter, new URL(REALM_URL), {
-          [OTHER]: ['read'],
-        });
-        let sharedReadable = sessionRendering(
-          await renderedRealm('shared-readable', {
-            [OWNER]: ['read', 'write', 'realm-owner'],
-            [OTHER]: ['read', 'write'],
-          }),
-        );
-        assert.strictEqual(
-          (await readCard(sharedReadable)).status,
-          200,
-          'until that person may read this realm too',
-        );
-      });
-
-      test('a writer whose name looks like a service account still counts as a writer', async function (assert) {
-        let session = sessionRendering(
-          await renderedRealm('bot-named-writer', {
-            [OWNER]: ['read', 'write', 'realm-owner'],
-            '@mallory_writer:localhost': ['read', 'write'],
-          }),
-        );
-        assert.strictEqual((await readCard(session)).status, 403);
-      });
-
-      test('a realm with no writer that can be named reads only what anyone may read', async function (assert) {
-        assert.strictEqual(
-          (await readCard(sessionRendering('https://remote.example/mods/')))
-            .status,
-          403,
-          'a realm with no permission rows here',
-        );
-        assert.strictEqual(
-          (
-            await readCard(
-              sessionRendering(
-                await renderedRealm('service-only', {
-                  '@realm/published_1:localhost': [
-                    'read',
-                    'write',
-                    'realm-owner',
-                  ],
-                }),
-              ),
-            )
-          ).status,
-          403,
-          'a realm only a service account writes',
-        );
-      });
-
-      test("a published realm's writers include those of the realm it was published from", async function (assert) {
-        let source = await renderedRealm('published-source', {
-          [OWNER]: ['read', 'write', 'realm-owner'],
-          [OTHER]: ['read', 'write'],
-        });
-        let published = `${SERVER_ORIGIN}/published-copy/`;
-        await insertPermissions(dbAdapter, new URL(published), {
-          '@realm/published_2:localhost': ['read', 'realm-owner'],
-          [OWNER]: ['read', 'realm-owner'],
-          '*': ['read'],
-        });
-        await dbAdapter.execute(
-          `INSERT INTO realm_registry (url, kind, disk_id, owner_username, source_url)
-           VALUES ($1, 'published', 'published-copy', $2, $3)`,
-          { bind: [published, OWNER, source] },
-        );
-        assert.deepEqual(
-          Object.keys(
-            await narrowToRenderReadScope(
-              dbAdapter,
-              published,
-              {
-                [REALM_URL]: ['read', 'write', 'realm-owner'],
-                [source]: ['read', 'write', 'realm-owner'],
-                [published]: ['read'],
-              },
-              'localhost',
-            ),
-          ).sort(),
-          [published, source].sort(),
-        );
-      });
-
-      test('a realm every signed-in user may write reads only what every signed-in user may read', async function (assert) {
-        let session = sessionRendering(
-          await renderedRealm('users-write', {
-            [OWNER]: ['read', 'write', 'realm-owner'],
-            users: ['read', 'write'],
-          }),
-        );
-        assert.strictEqual((await readCard(session)).status, 403);
-      });
-
-      test('a realm that names a policy reads only what anyone may read', async function (assert) {
-        let realm = await renderedRealm('names-policy', {
-          [OWNER]: ['read', 'write', 'realm-owner'],
-        });
-        await dbAdapter.execute(
-          `INSERT INTO boxel_index (url, file_alias, type, generation, realm_url, pristine_doc)
-           VALUES ($1, $2, 'instance', 1, $3, $4)`,
-          {
-            bind: [
-              `${realm}realm.json`,
-              `${realm}realm`,
-              realm,
-              JSON.stringify({
-                attributes: { policy: `${realm}policy` },
-              }),
-            ],
-          },
-        );
-        assert.strictEqual(
-          (await readCard(sessionRendering(realm))).status,
-          403,
-        );
-      });
-
-      test('the sessions a render is handed cover only what it may read', async function (assert) {
-        let realm = await renderedRealm('handed', {
-          [OWNER]: ['read', 'write', 'realm-owner'],
-          [OTHER]: ['read', 'write'],
-        });
-        assert.deepEqual(
-          Object.keys(
-            await narrowToRenderReadScope(
-              dbAdapter,
-              realm,
-              {
-                [REALM_URL]: ['read', 'write', 'realm-owner'],
-                [realm]: ['read', 'write', 'realm-owner'],
-              },
-              'localhost',
-            ),
-          ),
-          [realm],
-        );
-      });
     });
 
     module('on a realm anyone may read and write', function (hooks) {
@@ -642,7 +435,7 @@ module(basename(import.meta.filename), function () {
             sessionRoom: '',
             realmServerURL: `${SERVER_ORIGIN}/`,
             realmAuthority: true,
-            renderSession: { scope: 'writers-read-set', realm: REALM_URL },
+            renderSession: { scope: 'owner-read-set' },
             iat: now - 120,
             exp: now - 60,
           },
