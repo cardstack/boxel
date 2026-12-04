@@ -518,7 +518,7 @@ export async function finishInSecureWindow(
     (ctx.deps.openBrowserFn ? true : Boolean(process.stderr.isTTY));
   if (!interactive) {
     throw new Error(
-      `${what} is confirmed in the secure window, which needs you at the browser. Run it in a terminal`,
+      `${what} is confirmed on a Boxel page in your browser, which needs you at the browser. Run it in a terminal`,
     );
   }
   let secureOrigin = await fetchSecureOriginUrl(ctx.realmServerUrl);
@@ -532,7 +532,7 @@ export async function finishInSecureWindow(
     }).toString();
     let open = ctx.deps.openBrowserFn ?? openBrowser;
     if (await open(url.href)) {
-      say(ctx, `Opening the secure window to confirm ${what}...`);
+      say(ctx, `Opening a Boxel page in your browser to confirm ${what}...`);
       say(ctx, `If it didn't open, visit:\n  ${url.href}`);
     } else {
       say(
@@ -542,7 +542,7 @@ export async function finishInSecureWindow(
     }
     say(
       ctx,
-      "Waiting for the secure window... Its Cancel or Close button stops this; closing the browser's own window or tab leaves this waiting, so press Ctrl-C then.",
+      "Waiting for the Boxel page in your browser... The page's Cancel or Close button stops this; closing the browser's own window or tab leaves this waiting, so press Ctrl-C then.",
     );
     let result;
     try {
@@ -550,13 +550,15 @@ export async function finishInSecureWindow(
     } catch (e) {
       if (e instanceof SsoTimeoutError) {
         throw new Error(
-          `The secure window wasn't finished in time, so ${what} wasn't confirmed. Run it again to start over`,
+          `The Boxel page in your browser wasn't finished in time, so ${what} wasn't confirmed. Run it again to start over`,
         );
       }
       throw e;
     }
     if (result.kind !== 'window') {
-      throw new Error('The browser returned something other than the window.');
+      throw new Error(
+        'The browser returned something other than the Boxel page.',
+      );
     }
     return result.outcome;
   } finally {
@@ -756,7 +758,7 @@ export async function keysApprove(
         .map((g) => `${g.name} to ${g.host}`)
         .join(
           ', ',
-        )} is confirmed in the secure window, which approves every slot of an operation. Approve without --slot, or once the key has been approved for ${[...new Set(newGrants(planned).map((g) => g.host))].join(', ')}`,
+        )} is confirmed on a Boxel page in your browser, which approves every slot of an operation. Approve without --slot, or once the key has been approved for ${[...new Set(newGrants(planned).map((g) => g.host))].join(', ')}`,
     );
   }
   // Approving again sets where a request runs, so an approval made without
@@ -786,7 +788,7 @@ export async function keysApprove(
   if (dailyBudget !== undefined) {
     if (newGrants(planned).length > 0 && !options.anonymous) {
       throw new Error(
-        '--daily-budget is asked for in the secure window for this approval, since it sends a key somewhere new. Leave it off',
+        '--daily-budget is asked for on the Boxel page in your browser for this approval, since it sends a key somewhere new. Leave it off',
       );
     }
     if (firstInteractive.length === 0) {
@@ -896,8 +898,8 @@ export async function keysApprove(
   if (approved.length === 0) {
     throw new Error(
       outcome === 'cancelled'
-        ? `Not approved: the secure window was closed without approving ${batch.card.name}'s requests`
-        : `The secure window closed without approving ${batch.card.name}'s requests`,
+        ? `Not approved: the Boxel page was closed without approving ${batch.card.name}'s requests`
+        : `The Boxel page closed without approving ${batch.card.name}'s requests`,
     );
   }
   // The window fills each slot with what the person chose there, from the
@@ -922,11 +924,11 @@ export async function keysApprove(
   emit(ctx, result, () => {
     let count = new Set(approved.map((b) => b.operation)).size;
     console.log(
-      `${FG_GREEN}Approved ${count} ${count === 1 ? 'call' : 'calls'} that ${batch.card.name} makes, in the secure window.${RESET}`,
+      `${FG_GREEN}Approved ${count} ${count === 1 ? 'call' : 'calls'} that ${batch.card.name} makes, on the Boxel page.${RESET}`,
     );
     if (otherwise.length > 0) {
       console.log(
-        `${FG_YELLOW}The secure window approved ${otherwise.join(', ')}, not ${name}.${RESET}`,
+        `${FG_YELLOW}The Boxel page approved ${otherwise.join(', ')}, not ${name}.${RESET}`,
       );
     }
   });

@@ -17,6 +17,7 @@ import {
   AI_BATCH_WEBHOOK_LOG,
   AI_BATCH_WEBHOOK_SECRET_NAME,
   callOpenRouterBatchAPI,
+  describeCallbackSigningKey,
   describeSignatureRefusal,
   openRouterBatchURL,
   readOpenRouterBatch,
@@ -111,8 +112,13 @@ export function handleAIBatchCallback(args: AIBatchCallbackArgs) {
       secret,
     });
     if (!check.verified) {
+      // Only a mismatch can come of OpenRouter signing with another secret.
+      let signingKey =
+        check.reason === 'mismatch'
+          ? describeCallbackSigningKey(ctxt.query, secret)
+          : '';
       log.warn(
-        `${AI_BATCH_WEBHOOK_LOG.refused}: ${describeSignatureRefusal(check)} (${about})`,
+        `${AI_BATCH_WEBHOOK_LOG.refused}: ${describeSignatureRefusal(check)}${signingKey} (${about})`,
       );
       send(ctxt, 401, { error: 'Invalid webhook signature' });
       return;

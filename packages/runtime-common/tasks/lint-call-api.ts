@@ -245,7 +245,7 @@ function makeRule(check: Check): Rule.RuleModule {
         insecureDestination:
           'This request goes to {{destination}}, which is not https: the realm server refuses to send it unless its host is on a development allowlist',
         missingLabel:
-          'Give this `callApi` operation a `label`: a short phrase for people, which the secure window shows when someone approves it',
+          'Give this `callApi` operation a `label`: a short phrase for people, which the Boxel popup shows when someone approves it',
         invalidLabel: 'invalid-label: {{message}}',
       },
     },

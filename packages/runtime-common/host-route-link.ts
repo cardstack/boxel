@@ -398,9 +398,12 @@ export interface HostRouteLinks {
   // The URL for a link, from the routes of the realm the render is for.
   // `api` is the card API of the caller's own loader, without the virtual
   // network, which the app supplies.
+  // With `recordUnresolved: false`, a link that doesn't resolve is not
+  // recorded in the HTML visit's record of such links.
   link(
     target: HostRouteAddressTarget,
     api: Omit<CardAPIForMatching, 'virtualNetwork'>,
+    options?: { recordUnresolved?: boolean },
   ): string | undefined;
 }
 
