@@ -15,6 +15,7 @@ import {
   recordAutomationRunAdmitted,
   recordAutomationRunCommitted,
   recordAutomationRunScript,
+  recordAutomationRunScriptEnded,
   ri,
   rri,
   startAutomationRunAttempt,
@@ -301,6 +302,63 @@ module(basename(import.meta.filename), function () {
         automationRunStep(finished!),
         'commit',
         'an ended run keeps the step it got to',
+      );
+    });
+
+    test('a run whose script ended is at its commit before it claims one, and stays there when a realm refuses it', async function (assert) {
+      let run = await startedRun(1);
+      await recordAutomationRunAdmitted(dbAdapter, run.id, 1);
+      let ended = await recordAutomationRunScriptEnded(dbAdapter, run.id, 1);
+      assert.ok(ended?.scriptEndedAt, "the script's end is recorded");
+      assert.strictEqual(ended?.commitStartedAt, null, 'nothing is claimed');
+      assert.strictEqual(automationRunStep(ended!), 'commit');
+      let refused = await finishAutomationRun(dbAdapter, run.id, 1, {
+        state: 'error',
+        reason: 'commit-refused',
+      });
+      assert.strictEqual(
+        automationRunStep(refused!),
+        'commit',
+        'a commit refused before its claim ends the run at the commit',
+      );
+      assert.strictEqual(refused?.scriptEndedAt, ended?.scriptEndedAt);
+    });
+
+    test("only the attempt that owns a running run records its script's end, and not once the commit is claimed", async function (assert) {
+      let run = await startedRun(2);
+      assert.strictEqual(
+        await recordAutomationRunScriptEnded(dbAdapter, run.id, 1),
+        undefined,
+        'a replaced attempt is refused',
+      );
+      await claimAutomationRunCommit(dbAdapter, run.id, 2);
+      assert.strictEqual(
+        await recordAutomationRunScriptEnded(dbAdapter, run.id, 2),
+        undefined,
+        'a claimed commit is refused',
+      );
+    });
+
+    test('an attempt that runs the script again clears when the script ended', async function (assert) {
+      let run = await startedRun(1);
+      await recordAutomationRunAdmitted(dbAdapter, run.id, 1);
+      await recordAutomationRunScriptEnded(dbAdapter, run.id, 1);
+      let retry = await startAutomationRunAttempt(dbAdapter, run.id, 2);
+      assert.strictEqual(retry.kind, 'run');
+      let taken = (retry as { run: AutomationRun }).run;
+      assert.strictEqual(taken.scriptEndedAt, null);
+      assert.strictEqual(automationRunStep(taken), 'admission');
+    });
+
+    test('an attempt that takes a run whose commit was claimed keeps when its script ended', async function (assert) {
+      let run = await startedRun(1);
+      let ended = await recordAutomationRunScriptEnded(dbAdapter, run.id, 1);
+      await claimAutomationRunCommit(dbAdapter, run.id, 1);
+      let retry = await startAutomationRunAttempt(dbAdapter, run.id, 2);
+      assert.strictEqual(retry.kind, 'commit-interrupted');
+      assert.strictEqual(
+        (retry as { run: AutomationRun }).run.scriptEndedAt,
+        ended?.scriptEndedAt,
       );
     });
 

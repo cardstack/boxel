@@ -170,6 +170,11 @@ export interface AutomationRun extends AutomationRunCounts {
   // runs the script, so this is the latest admission; an attempt that takes
   // the run over from another clears it until that attempt admits the run.
   admittedAt: string | null;
+  // When the script of the attempt that owns the run ended and its commit
+  // began (`recordAutomationRunScriptEnded`). Set before any realm is asked
+  // to commit, so a commit refused before its claim, or whose claim was
+  // released, still has it. An attempt that runs the script again clears it.
+  scriptEndedAt: string | null;
   commitStartedAt: string | null;
   committedAt: string | null;
   finishedAt: string | null;
@@ -428,8 +433,9 @@ export async function startAutomationRunAttempt(
   // another also clears the run's admission, the version it was admitted
   // at, and its milestones, since it reads the automation and admits the run
   // again, and the script runs again from its start and reports them
-  // afresh. The run's row is locked first, the order `appendRunLog` takes
-  // the locks in.
+  // afresh. Any attempt that will run the script clears when the script
+  // ended (`script_ended_at`), which its own script sets again. The run's
+  // row is locked first, the order `appendRunLog` takes the locks in.
   //
   // A run that has waited on a batch starts each pass from the files its
   // last batch left (`overlay_base_attempt`): the attempt gets a copy of
@@ -445,7 +451,8 @@ export async function startAutomationRunAttempt(
     let [started] = await txQuery([
       "UPDATE automation_runs SET state = 'running', attempt =",
       param(attempt),
-      ', started_at = COALESCE(started_at, now()), pass_started_at = COALESCE(pass_started_at, now()) WHERE id =',
+      ', started_at = COALESCE(started_at, now()), pass_started_at = COALESCE(pass_started_at, now()),',
+      'script_ended_at = CASE WHEN commit_started_at IS NULL THEN NULL ELSE script_ended_at END WHERE id =',
       param(id),
       "AND state IN ('pending', 'running') AND (attempt IS NULL OR attempt <=",
       param(attempt),
@@ -657,6 +664,22 @@ export function runCreditHoldCounts(alias: string): Expression {
     param(UNRELEASED_RUN_HOLD_SECONDS),
     ')))',
   ] as Expression;
+}
+
+// Records that the script of `attempt` ended and its commit begins. Refused
+// unless the run is running, `attempt` owns it, and no commit was claimed.
+export async function recordAutomationRunScriptEnded(
+  dbAdapter: DBAdapter,
+  id: string,
+  attempt: number,
+): Promise<AutomationRun | undefined> {
+  return await updateOwned(
+    dbAdapter,
+    id,
+    attempt,
+    ['script_ended_at = now()'],
+    ['AND commit_started_at IS NULL'],
+  );
 }
 
 // Claims the run's one commit for `attempt`. The claim is refused unless the
@@ -1730,6 +1753,7 @@ function runFromRow(row: Record<string, PgPrimitive>): AutomationRun {
         : Number(row.overlay_base_attempt),
     passesTabMs: Number(row.passes_tab_ms ?? 0),
     admittedAt: iso(row.admitted_at),
+    scriptEndedAt: iso(row.script_ended_at),
     commitStartedAt: iso(row.commit_started_at),
     committedAt: iso(row.committed_at),
     finishedAt: iso(row.finished_at),

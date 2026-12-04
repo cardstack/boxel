@@ -51,6 +51,7 @@ import {
   returnAutomationRunToWaiting,
   recordAutomationRunAdmitted,
   recordAutomationRunScript,
+  recordAutomationRunScriptEnded,
   recordAutomationRunVersion,
   startAutomationRunAttempt,
   waitAutomationRun,
@@ -895,6 +896,12 @@ async function attemptRun(
     // staged as the batch it shows, discards the overlay, and nothing
     // reaches the realm.
     return await finish(ctx, tag, runId, attempt, { state: 'complete' });
+  }
+  // The script is over, and what follows is the commit, whichever way it
+  // ends: a realm can refuse it before the run claims it, or release the
+  // claim, and the run's last milestone still ends here.
+  if (await recordAutomationRunScriptEnded(dbAdapter, runId, attempt)) {
+    await ctx.reportRunChange?.(runId);
   }
   return await commit(
     ctx,
