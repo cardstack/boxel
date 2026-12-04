@@ -6363,17 +6363,46 @@ export default class RunRealmCodeTool extends HostBaseTool<
   }
 
   // `authedFetch` adds the user's realm token when the URL is in a realm the
-  // user can read, the same as the download-file-to-realm tool, so a capture
-  // URL of a private realm downloads. Any other URL is a plain fetch.
+  // user can read, so private realm captures download directly. For external
+  // URLs whose host blocks browser CORS (such as signed R2/S3 media links),
+  // fall back to the realm server's SSRF-guarded `/_download-external` proxy.
   private async downloadFile(
     sourceUrl: string,
     maxBytes: number,
     signal: AbortSignal,
   ): Promise<Uint8Array> {
-    let response = await this.network.authedFetch(sourceUrl, {
-      method: 'GET',
-      signal,
-    });
+    let response: Response;
+    try {
+      response = await this.network.authedFetch(sourceUrl, {
+        method: 'GET',
+        signal,
+      });
+    } catch (directError) {
+      if (signal.aborted) {
+        throw directError;
+      }
+      let isExternalHttpUrl = false;
+      try {
+        let parsed = new URL(sourceUrl);
+        isExternalHttpUrl =
+          (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+          !this.realm.realmOf(rri(sourceUrl));
+      } catch {
+        isExternalHttpUrl = false;
+      }
+      if (!isExternalHttpUrl) {
+        throw directError;
+      }
+      response = await this.realmServer.downloadExternal({
+        url: sourceUrl,
+        maxBytes,
+        signal,
+      });
+    }
+    if (response.status === 413) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new DownloadTooLarge();
+    }
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
       throw new Error(
