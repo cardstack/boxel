@@ -207,7 +207,9 @@ MCP server (`@cardstack/mcp-server`, mounted by `handlers/handle-mcp.ts`)
 checks each tool against the token's scopes (ADR 021 §1.3): it is told only
 the caller's scopes, lists only the tools whose scope the token holds, and
 refuses a request calling any other tool, which the realm server answers
-`403 insufficient_scope` and logs as the controller does. It is stateless,
+`403 insufficient_scope` and logs as the controller does. That challenge
+names the scopes the token holds plus the tool's, since a client signs in
+again for exactly those and a new grant never adds to an old one. It is stateless,
 with plain JSON, takes one JSON-RPC message per request (a batch is answered
 `400`), and is served wherever the provider serves every resource, on
 the issuer's host only. The Boxel API takes only pre-registered
