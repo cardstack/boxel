@@ -1049,9 +1049,34 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
 // the route can hold: a card type that is still being typed, or `where`
 // JSON that doesn't parse yet. Kept by the route, so a reorder that hands
 // a route editor another route never shows one route's draft on another.
+// The text of a `where` filter as an object, or undefined when it is blank
+// or does not parse to one.
+function parseWhere(text: string | undefined): Record<string, any> | undefined {
+  let trimmed = (text ?? '').trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  try {
+    let parsed = JSON.parse(trimmed);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 class RouteDrafts {
   @tracked type: string | undefined;
   @tracked where: string | undefined;
+  // A route type the author picked but has not filled in yet. The route is
+  // saved with it only when its first value is entered, so a click on a
+  // type never saves a route with a blank value, or drops the settings of
+  // the type it has.
+  @tracked kind: RouteKind | undefined;
+  // The redirect type or the old-address choice made while the route type
+  // is not saved yet. Saved with the type.
+  @tracked statusCode: number | undefined;
 }
 
 const drafts = new WeakMap<RoutingRuleField, RouteDrafts>();
@@ -1126,12 +1151,27 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return this.routesEditor?.statusFor(this.rule);
   }
 
+  // The route type the form shows: the one the author picked, or else the
+  // one the route is saved with.
   get kind(): RouteKind {
+    return draftsFor(this.rule).kind ?? this.savedKind;
+  }
+
+  private get savedKind(): RouteKind {
     return routeKind(this.rule);
   }
 
+  private get isKindPending(): boolean {
+    return this.kind !== this.savedKind;
+  }
+
+  private get savedKindLabel(): string {
+    return KIND_LABELS[this.savedKind];
+  }
+
+  // The header shows the type the route is saved with.
   private get kindLabel(): string {
-    return KIND_LABELS[this.kind];
+    return KIND_LABELS[this.savedKind];
   }
 
   private get kindDescription(): string {
@@ -1273,12 +1313,28 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     this.args.model.path = `/${trimmed}`;
   }
 
-  // Switching form clears every key of the other forms, so a route never
-  // has two forms (validation drops a route that does), and seeds the new
-  // form's own key, so the route reads as that form before it is filled in.
+  // A click on a route type only changes the form. The route keeps the
+  // type it is saved with until the first value of the new type is entered
+  // (see `applyKind`).
   @action
   setKind(kind: RouteKind) {
-    if (kind === this.kind) {
+    let draft = draftsFor(this.rule);
+    draft.kind = kind === this.savedKind ? undefined : kind;
+    draft.type = undefined;
+    draft.where = undefined;
+    draft.statusCode = undefined;
+  }
+
+  // Saves the picked route type, just before its first value is written.
+  // Every key of the other types is cleared, so the route never has two
+  // types (validation drops a route that does). No key is seeded with a
+  // blank value.
+  private applyKind() {
+    let draft = draftsFor(this.rule);
+    let kind = draft.kind;
+    draft.kind = undefined;
+    if (kind === undefined || kind === this.savedKind) {
+      draft.statusCode = undefined;
       return;
     }
     let rule = this.args.model;
@@ -1287,22 +1343,27 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       // the link stored at this route's position.
       (rule as { instance: CardDef | null | undefined }).instance = null;
     }
-    rule.redirectTo = kind === 'redirect' ? (rule.redirectTo ?? '') : undefined;
-    rule.card = kind === 'card-id' ? '' : undefined;
-    if (kind === 'field-match') {
-      rule.match = rule.match ?? {};
-    } else {
+    if (kind !== 'redirect') {
+      rule.redirectTo = undefined;
+    }
+    if (kind !== 'card-id') {
+      rule.card = undefined;
+    }
+    if (kind !== 'field-match') {
       rule.type = undefined;
       rule.where = undefined;
       rule.match = undefined;
+    } else {
+      let where = parseWhere(draft.where);
+      if (where) {
+        rule.where = where;
+      }
     }
     if (!isDynamicCardKind(kind)) {
       rule.parent = undefined;
     }
-    rule.statusCode = undefined;
-    let draft = draftsFor(this.rule);
-    draft.type = undefined;
-    draft.where = undefined;
+    rule.statusCode = kind === 'card' ? undefined : draft.statusCode;
+    draft.statusCode = undefined;
   }
 
   // Template literals, not quoted strings: the host's bundled-base check reads
@@ -1318,6 +1379,10 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
 
   @action
   setRedirectTo(value: string) {
+    if (this.isKindPending && isBlank(value)) {
+      return;
+    }
+    this.applyKind();
     this.args.model.redirectTo = value ?? '';
   }
 
@@ -1327,8 +1392,24 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       : undefined;
   }
 
+  // While the route type is not saved yet, the redirect type and the
+  // old-address choice are kept with the picked type.
+  private get statusCodeValue(): number | undefined {
+    return this.isKindPending
+      ? draftsFor(this.rule).statusCode
+      : this.rule.statusCode;
+  }
+
+  private writeStatusCode(code: number | undefined) {
+    if (this.isKindPending) {
+      draftsFor(this.rule).statusCode = code;
+    } else {
+      this.args.model.statusCode = code;
+    }
+  }
+
   get selectedStatusCode(): number {
-    return this.rule.statusCode ?? DEFAULT_REDIRECT_STATUS;
+    return this.statusCodeValue ?? DEFAULT_REDIRECT_STATUS;
   }
 
   @action
@@ -1336,7 +1417,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     if (code == null) {
       return;
     }
-    this.args.model.statusCode = code;
+    this.writeStatusCode(code);
   }
 
   @action
@@ -1352,6 +1433,10 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
 
   @action
   setCard(value: string) {
+    if (this.isKindPending && isBlank(value)) {
+      return;
+    }
+    this.applyKind();
     this.args.model.card = value ?? '';
   }
 
@@ -1377,14 +1462,14 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   }
 
   get isAlias(): boolean {
-    return this.args.model.statusCode === 301;
+    return this.statusCodeValue === 301;
   }
 
   @action
   toggleAlias(event: Event) {
-    this.args.model.statusCode = (event.target as HTMLInputElement).checked
-      ? 301
-      : undefined;
+    this.writeStatusCode(
+      (event.target as HTMLInputElement).checked ? 301 : undefined,
+    );
   }
 
   get typeText(): string {
@@ -1399,7 +1484,13 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     let draft = draftsFor(this.rule);
     draft.type = value;
     let slash = text.lastIndexOf('/');
-    if (slash > 0 && slash < text.length - 1) {
+    let namesAType = slash > 0 && slash < text.length - 1;
+    if (this.isKindPending && !namesAType) {
+      // Kept as typed. The route type is saved when the text names a type.
+      return;
+    }
+    if (namesAType) {
+      this.applyKind();
       this.args.model.type = {
         module: rri(text.slice(0, slash)),
         name: text.slice(slash + 1),
@@ -1467,6 +1558,10 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   @action
   setMatchField(param: string, value: string) {
     let field = (value ?? '').trim();
+    if (this.isKindPending && !field) {
+      return;
+    }
+    this.applyKind();
     let params = pathParamNames(this.rule.path);
     let next: Record<string, string> = {};
     for (let row of this.matchRows) {
@@ -1496,6 +1591,11 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   @action
   setWhereText(value: string) {
     draftsFor(this.rule).where = value;
+    if (this.isKindPending) {
+      // A filter alone does not make a route. It is saved with the route
+      // type, when the card type or a match is entered.
+      return;
+    }
     let text = (value ?? '').trim();
     if (!text) {
       this.args.model.where = undefined;
@@ -1708,6 +1808,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     }
     let card = await this.cardContext.store.get(cardId);
     if (isCardInstance(card)) {
+      this.applyKind();
       (this.args.model as { instance: CardDef | null | undefined }).instance =
         card as CardDef;
     }
@@ -1790,6 +1891,12 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
             <span class='hint' data-test-route-kind-description>
               {{this.kindDescription}}
             </span>
+            {{#if this.isKindPending}}
+              <span class='pending-kind' data-test-route-kind-pending>
+                Not saved yet. The route stays “{{this.savedKindLabel}}” until
+                you fill in the settings below.
+              </span>
+            {{/if}}
           </div>
         </div>
 
@@ -2023,12 +2130,30 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                 role='group'
                 aria-labelledby='{{this.guid}}-card-label'
               >
-                <div class='card-slot'>
-                  <@fields.instance
-                    @lockConsumingRealm={{true}}
-                    @consumingRealm={{this.consumingRealm}}
-                  />
-                </div>
+                {{#if this.isKindPending}}
+                  {{! The link field would save the card without the route
+                      type, so the route is given a card with the chooser,
+                      which saves both. }}
+                  <Button
+                    @tone='neutral'
+                    @appearance='outlined'
+                    @size='s'
+                    @icon={{PlusIcon}}
+                    @busy={{this.chooseCard.isRunning}}
+                    @disabled={{this.readOnly}}
+                    {{on 'click' this.changeCard}}
+                    data-test-add-new='instance'
+                  >
+                    Choose card
+                  </Button>
+                {{else}}
+                  <div class='card-slot'>
+                    <@fields.instance
+                      @lockConsumingRealm={{true}}
+                      @consumingRealm={{this.consumingRealm}}
+                    />
+                  </div>
+                {{/if}}
                 {{#if this.hasCard}}
                   {{#unless this.readOnly}}
                     <div class='card-actions'>
@@ -2323,6 +2448,12 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       .example code {
         font-family: var(--boxel-font-family-mono, monospace);
         overflow-wrap: anywhere;
+      }
+      .pending-kind {
+        font-size: var(--boxel-font-size-xs);
+        line-height: var(--boxel-line-height-xs);
+        font-weight: 600;
+        color: var(--warning-ink, var(--foreground, var(--boxel-dark)));
       }
       .hint.ok {
         color: var(--success-ink, var(--boxel-success-300));

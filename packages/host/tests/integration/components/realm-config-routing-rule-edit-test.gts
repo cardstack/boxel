@@ -699,12 +699,12 @@ module(
       await fillIn('[data-test-route-type-input]', './pet/Pet');
       await fillIn('[data-test-route-match-field="kind"]', 'name');
       await fillIn('[data-test-route-match-field="slug"]', 'title');
-      await waitFor('[data-test-route-warning]');
+      await waitFor('[data-test-route-warning="unknown-field"]');
       assert
-        .dom('[data-test-route-warning]')
+        .dom('[data-test-route-warning="unknown-field"]')
         .containsText(
-          ':kind is matched by more than one field',
-          'each :name is matched by exactly one field',
+          'Card type has no field title',
+          'a :name matched by a field the card type does not have is flagged',
         );
     });
 
@@ -799,9 +799,10 @@ module(
       assert
         .dom('[data-test-route="1.1"] [data-test-route-status]')
         .hasAttribute('data-test-route-status', 'served');
+      // Route 1's element holds its child, so the count is the child's link.
       assert
-        .dom('[data-test-route="1"] [data-test-route-parent]')
-        .doesNotExist('a top-level route has no parent link');
+        .dom('[data-test-route-parent]')
+        .exists({ count: 1 }, 'only the child route has a parent link');
     });
 
     test('a card route whose saved type is {} is still a card route', async function (assert) {
@@ -841,6 +842,73 @@ module(
         { path: '/docs', redirectTo: '/a', name: 'docs' },
         'no null, empty type or empty child list is written',
       );
+    });
+
+    test('picking a route type saves nothing until its first value', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit(
+        [{ path: '/', name: 'home' }],
+        {
+          'hostRoutingRules.0.instance': {
+            links: { self: './Pet/mango' },
+          },
+        },
+      );
+      let stored = async () => {
+        let file = await adapter.openFile('realm.json');
+        let doc = JSON.parse(file!.content as string).data;
+        return {
+          rule: doc.attributes.hostRoutingRules[0],
+          link: doc.relationships?.['hostRoutingRules.0.instance']?.links?.self,
+        };
+      };
+      let cardIdRadio =
+        '[data-test-routing-rule-kind] [data-test-boxel-radio-option-id="card-id"] input[type="radio"]';
+      let cardRadio =
+        '[data-test-routing-rule-kind] [data-test-boxel-radio-option-id="card"] input[type="radio"]';
+
+      await waitFor('[data-test-route-change-card]');
+      await click(cardIdRadio);
+      assert.dom('[data-test-route-card-input]').hasValue('');
+      assert
+        .dom('[data-test-route-kind-pending]')
+        .containsText('The route stays “One card”');
+      assert
+        .dom('[data-test-route-form]')
+        .containsText('One card', 'the header shows the saved route type');
+
+      // A save for another reason writes the route as it was.
+      await fillIn('[data-test-route-name-input]', 'start');
+      await waitUntil(async () => (await stored()).rule?.name === 'start');
+      let saved = await stored();
+      assert.deepEqual(
+        saved.rule,
+        { path: '/', name: 'start' },
+        'no blank card file path is saved',
+      );
+      assert.ok(
+        String(saved.link).endsWith('Pet/mango'),
+        'the chosen card is kept',
+      );
+
+      // Picking the saved type again shows its settings again.
+      await click(cardRadio);
+      assert.dom('[data-test-route-kind-pending]').doesNotExist();
+      assert.dom('[data-test-route-change-card]').exists();
+
+      // The first value of the new type saves the type.
+      await click(cardIdRadio);
+      await fillIn('[data-test-route-card-input]', './Pet/mango');
+      assert.dom('[data-test-route-kind-pending]').doesNotExist();
+      await waitUntil(
+        async () => (await stored()).rule?.card === './Pet/mango',
+      );
+      saved = await stored();
+      assert.deepEqual(saved.rule, {
+        path: '/',
+        name: 'start',
+        card: './Pet/mango',
+      });
+      assert.strictEqual(saved.link, null, 'the card link is removed');
     });
 
     test('a chosen card can be changed with a labeled button', async function (assert) {
@@ -940,7 +1008,7 @@ module(
       assert
         .dom('[data-test-route="2.1"] [data-test-route-form]')
         .hasText(
-          'Field match',
+          'Card by field value',
           'a child of a dynamic route starts as a field match',
         );
       assert
