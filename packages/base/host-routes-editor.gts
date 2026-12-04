@@ -75,11 +75,12 @@ import {
   BoxelSelect,
   RadioInput,
 } from '@cardstack/boxel-ui/components';
-import { eq, gt } from '@cardstack/boxel-ui/helpers';
+import { eq } from '@cardstack/boxel-ui/helpers';
 import ArrowDownIcon from '@cardstack/boxel-icons/arrow-down';
 import ArrowUpIcon from '@cardstack/boxel-icons/arrow-up';
 import PlusIcon from '@cardstack/boxel-icons/plus';
 import TrashIcon from '@cardstack/boxel-icons/trash-2';
+import XIcon from '@cardstack/boxel-icons/x';
 import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
 import { Chip } from '@cardstack/pretui/components/chip';
@@ -1279,6 +1280,19 @@ function parseWhere(text: string | undefined): Record<string, any> | undefined {
   }
 }
 
+// One part of a dynamic route's address: fixed text, or a card value that
+// a `:name` holds. For a card by field value route, the value is a field
+// of the card; for a card by file path route, it is the card's file name.
+interface AddressSegment {
+  isValue: boolean;
+  text: string;
+  param?: string;
+  field?: string;
+}
+
+// The choice a card by file path route's card value has.
+const FILE_NAME = '\u0000file-name';
+
 // What the author has typed into an input whose text is not yet a value
 // the route can hold: a card type that is still being typed, or `where`
 // JSON that doesn't parse yet. Kept by the route, so a reorder that hands
@@ -1295,6 +1309,10 @@ class RouteDrafts {
   // half is picked. The path is saved when it has both.
   @tracked cardFolder: string | undefined;
   @tracked cardParam: string | undefined;
+  // The address parts while one is still empty (fixed text not typed yet,
+  // or a card value not picked yet). The path is saved when every part is
+  // filled in.
+  @tracked segments: AddressSegment[] | undefined;
   // The redirect type or the old-address choice made while the route type
   // is not saved yet. Saved with the type.
   @tracked statusCode: number | undefined;
@@ -1733,23 +1751,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     this.writeCardPath();
   }
 
-  @action
-  setCardParam(param: string | null) {
-    if (!param) {
-      return;
-    }
-    draftsFor(this.rule).cardParam = param;
-    this.writeCardPath();
-  }
-
-  // Gives the address a :id part, which is then the file name.
-  @action
-  addIdToAddress() {
-    let path = (this.rule.path ?? '/').replace(/\/+$/, '');
-    this.args.model.path = `${path}/:id`;
-    this.writeCardPath();
-  }
-
   // Saves the file path once both the folder and the :name are picked.
   private writeCardPath() {
     let folder = this.selectedCardFolder;
@@ -1785,14 +1786,198 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     }
   }
 
-  // Match field picker: the type's plain fields, and the field saved now
-  // when the type doesn't list it (a dotted path, for one).
+  // Address builder (card by file path and card by field value routes)
+
+  // The route's own path as builder parts, or undefined when the path has
+  // a part the builder can't show, such as `:slug.html`.
+  private get parsedSegments(): AddressSegment[] | undefined {
+    let parts = (this.rule.path ?? '/').split('/').filter(Boolean);
+    let match = (this.rule.match ?? {}) as Record<string, unknown>;
+    let segments: AddressSegment[] = [];
+    for (let part of parts) {
+      let param = /^:([A-Za-z_][A-Za-z0-9_]*)$/.exec(part)?.[1];
+      if (param) {
+        let field = Object.entries(match).find(
+          ([, value]) =>
+            typeof value === 'string' && value.trim() === `:${param}`,
+        )?.[0];
+        segments.push({ isValue: true, text: '', param, field });
+      } else if (/^[A-Za-z0-9._~%-]+$/.test(part)) {
+        segments.push({ isValue: false, text: part });
+      } else {
+        return undefined;
+      }
+    }
+    return segments;
+  }
+
+  // The parts the builder shows. A route with no parts yet starts with an
+  // empty fixed text and an empty card value, which are saved only when
+  // they are filled in.
+  private get addressSegments(): AddressSegment[] {
+    let draft = draftsFor(this.rule).segments;
+    if (draft) {
+      return draft;
+    }
+    let parsed = this.parsedSegments ?? [];
+    return parsed.length > 0
+      ? parsed
+      : [
+          { isValue: false, text: '' },
+          { isValue: true, text: '' },
+        ];
+  }
+
+  private get showAddressBuilder(): boolean {
+    return (
+      isDynamicCardKind(this.kind) &&
+      (draftsFor(this.rule).segments !== undefined ||
+        this.parsedSegments !== undefined)
+    );
+  }
+
+  private get hasValueSegment(): boolean {
+    return this.addressSegments.some((s) => s.isValue && s.param);
+  }
+
+  // A card by file path route has one card value: the file name.
+  private get canAddValueSegment(): boolean {
+    return (
+      this.kind !== 'card-id' || !this.addressSegments.some((s) => s.isValue)
+    );
+  }
+
+  private get valuePlaceholder(): string {
+    return this.kind === 'field-match' && this.matchFieldOptions.length === 0
+      ? 'Choose a card type first'
+      : 'Choose a card value';
+  }
+
+  // The values a card value part can hold: the card's file name, or the
+  // card type's fields that no other part uses.
   @action
-  matchFieldChoices(current: string): string[] {
-    let options = this.matchFieldOptions;
-    return current && !options.includes(current)
-      ? [current, ...options]
-      : options;
+  valueChoices(index: number): string[] {
+    if (this.kind === 'card-id') {
+      return [FILE_NAME];
+    }
+    let segments = this.addressSegments;
+    let own = segments[index]?.field;
+    let used = segments
+      .filter((s, at) => at !== index && s.field)
+      .map((s) => s.field);
+    let fields = this.matchFieldOptions.filter((f) => !used.includes(f));
+    return own && !fields.includes(own) ? [own, ...fields] : fields;
+  }
+
+  @action
+  valueChoice(index: number): string | undefined {
+    let segment = this.addressSegments[index];
+    if (!segment?.isValue) {
+      return undefined;
+    }
+    if (this.kind === 'card-id') {
+      return segment.param && segment.param === this.selectedCardParam
+        ? FILE_NAME
+        : undefined;
+    }
+    return segment.field;
+  }
+
+  @action
+  valueChoiceLabel(choice: string): string {
+    return choice === FILE_NAME
+      ? "the card's file name"
+      : `the card's ${choice}`;
+  }
+
+  // A `:name` no other part of the address, or of its parents', uses.
+  private uniqueParam(base: string, segments: AddressSegment[]): string {
+    let name = base.replace(/[^A-Za-z0-9_]/g, '_').replace(/^(?=[0-9])/, '_');
+    let used = [
+      ...pathParamNames(this.parentFullPath),
+      ...segments.map((s) => s.param).filter(Boolean),
+    ];
+    let candidate = name || 'value';
+    for (let n = 2; used.includes(candidate); n++) {
+      candidate = `${name}${n}`;
+    }
+    return candidate;
+  }
+
+  // Saves the address when every part is filled in, and, for a card by
+  // field value route, the field each card value matches. Until then the
+  // parts are kept as a draft.
+  private commitSegments(segments: AddressSegment[]) {
+    let draft = draftsFor(this.rule);
+    let complete = segments.every((s) =>
+      s.isValue ? Boolean(s.param) : s.text.trim() !== '',
+    );
+    if (!complete) {
+      draft.segments = segments;
+      return;
+    }
+    // An address with no parts keeps showing no parts, rather than the two
+    // empty parts a new route starts with.
+    draft.segments = segments.length === 0 ? [] : undefined;
+    this.args.model.path = `/${segments
+      .map((s) => (s.isValue ? `:${s.param}` : s.text.trim()))
+      .join('/')}`;
+    if (this.kind === 'field-match') {
+      let match: Record<string, string> = {};
+      for (let segment of segments) {
+        if (segment.isValue && segment.field) {
+          match[segment.field] = `:${segment.param}`;
+        }
+      }
+      if (Object.keys(match).length > 0 || !this.isKindPending) {
+        this.applyKind();
+        this.args.model.match = match;
+      }
+    }
+  }
+
+  @action
+  setSegmentText(index: number, value: string) {
+    let segments = this.addressSegments.map((s) => ({ ...s }));
+    segments[index]!.text = (value ?? '').replace(/[^A-Za-z0-9._~%-]/g, '');
+    this.commitSegments(segments);
+  }
+
+  @action
+  setSegmentValue(index: number, choice: string | null) {
+    if (!choice) {
+      return;
+    }
+    let segments = this.addressSegments.map((s) => ({ ...s }));
+    let segment = segments[index]!;
+    if (this.kind === 'card-id') {
+      segment.param = segment.param ?? this.uniqueParam('id', segments);
+      draftsFor(this.rule).cardParam = segment.param;
+      this.commitSegments(segments);
+      this.writeCardPath();
+      return;
+    }
+    segment.field = choice;
+    segment.param = segment.param ?? this.uniqueParam(choice, segments);
+    this.commitSegments(segments);
+  }
+
+  @action
+  removeSegment(index: number) {
+    this.commitSegments(this.addressSegments.filter((_s, at) => at !== index));
+  }
+
+  @action
+  addTextSegment() {
+    this.commitSegments([
+      ...this.addressSegments,
+      { isValue: false, text: '' },
+    ]);
+  }
+
+  @action
+  addValueSegment() {
+    this.commitSegments([...this.addressSegments, { isValue: true, text: '' }]);
   }
 
   // The :names of the address, the parent's included.
@@ -1950,28 +2135,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
             typeof value === 'string' && value.trim() === `:${param}`,
         )?.[0] ?? '',
     }));
-  }
-
-  // Writes the field a `:name` matches. Entries for `:name`s the path no
-  // longer has are dropped as the map is written.
-  @action
-  setMatchField(param: string, value: string | null) {
-    let field = (value ?? '').trim();
-    if (this.isKindPending && !field) {
-      return;
-    }
-    this.applyKind();
-    let params = pathParamNames(this.rule.path);
-    let next: Record<string, string> = {};
-    for (let row of this.matchRows) {
-      if (row.param !== param && row.field && params.includes(row.param)) {
-        next[row.field] = `:${row.param}`;
-      }
-    }
-    if (field) {
-      next[field] = `:${param}`;
-    }
-    this.args.model.match = next;
   }
 
   get whereText(): string {
@@ -2360,27 +2523,211 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
           </div>
         </div>
 
-        <div class='field-row'>
-          <label class='form-label' for='{{this.guid}}-path'>Address</label>
-          <div class='form-value'>
-            <div class='path-cell'>
-              <BoxelInputGroup
-                @id='{{this.guid}}-path'
-                @value={{this.pathInputValue}}
-                @onInput={{this.setPathFromInput}}
+        {{#if (eq this.kind 'card-id')}}
+          <div class='field-row'>
+            <span class='form-label'>Cards from</span>
+            <div class='form-value'>
+              {{#if this.customCardPath}}
+                <code class='custom-value' data-test-route-card-custom>
+                  {{this.customCardPath}}
+                </code>
+                <span class='hint'>This file path was written by hand. Choose
+                  where the cards are to replace it.</span>
+              {{/if}}
+              <BoxelSelect
+                @options={{this.cardFolderOptions}}
+                @selected={{this.selectedCardFolderOption}}
+                @onChange={{this.setCardFolder}}
+                @placeholder='Choose where the cards are'
+                @searchEnabled={{true}}
+                @searchField='label'
                 @disabled={{this.readOnly}}
-                @placeholder={{if this.isPatternPath 'posts/:slug'}}
-                {{ignoredByPasswordManagers}}
-                data-test-path-input
+                aria-label='Cards from'
+                class='route-select'
+                data-test-route-card-folder
+                as |option|
               >
-                <:before as |Accessories|>
-                  <Accessories.Text>{{this.pathPrefix}}</Accessories.Text>
-                </:before>
-              </BoxelInputGroup>
+                <span class='folder-option'>
+                  <span>{{option.label}}</span>
+                  {{#if option.sample}}
+                    <span class='folder-sample'>{{option.sample}}</span>
+                  {{/if}}
+                </span>
+              </BoxelSelect>
+              <span class='hint'>Each card is a file in a folder of this
+                workspace, such as Star/sirius.json. The route shows the cards
+                of the folder that you choose.</span>
             </div>
-            <span class='hint'>{{this.pathHelp}}</span>
           </div>
-        </div>
+        {{else if (eq this.kind 'field-match')}}
+          <div class='field-row'>
+            <span class='form-label'>Card type</span>
+            <div class='form-value'>
+              <BoxelSelect
+                @options={{this.typeOptions}}
+                @selected={{this.selectedTypeOption}}
+                @onChange={{this.setTypeOption}}
+                @placeholder='Choose a card type'
+                @searchEnabled={{true}}
+                @searchField='label'
+                @disabled={{this.readOnly}}
+                aria-label='Card type'
+                data-test-route-type-select
+                as |typeOption|
+              >
+                {{typeOption.label}}
+              </BoxelSelect>
+              {{#if this.typeHint}}
+                <span class='hint' data-test-route-type-hint>
+                  {{this.typeHint}}
+                </span>
+              {{else}}
+                <span class='hint'>The card type of this workspace whose cards
+                  the route shows.</span>
+              {{/if}}
+            </div>
+          </div>
+        {{/if}}
+
+        {{#if this.showAddressBuilder}}
+          <div class='field-row'>
+            <span
+              class='form-label'
+              id='{{this.guid}}-address-label'
+            >Address</span>
+            <div class='form-value'>
+              <div
+                class='address-builder'
+                role='group'
+                aria-labelledby='{{this.guid}}-address-label'
+                data-test-address-builder
+              >
+                <span class='address-prefix'>{{this.pathPrefix}}</span>
+                {{#each this.addressSegments key='@index' as |segment index|}}
+                  {{#if index}}
+                    <span class='address-slash'>/</span>
+                  {{/if}}
+                  <span class='address-part'>
+                    {{#if segment.isValue}}
+                      <BoxelSelect
+                        @options={{this.valueChoices index}}
+                        @selected={{this.valueChoice index}}
+                        @onChange={{fn this.setSegmentValue index}}
+                        @placeholder={{this.valuePlaceholder}}
+                        @disabled={{this.readOnly}}
+                        aria-label='Card value in the address'
+                        class='address-value'
+                        data-test-address-value={{index}}
+                        data-test-route-match-field={{segment.param}}
+                        as |choice|
+                      >
+                        {{this.valueChoiceLabel choice}}
+                      </BoxelSelect>
+                    {{else}}
+                      <BoxelInput
+                        @value={{segment.text}}
+                        @onInput={{fn this.setSegmentText index}}
+                        @placeholder='posts'
+                        @disabled={{this.readOnly}}
+                        aria-label='Fixed text in the address'
+                        class='address-text'
+                        {{ignoredByPasswordManagers}}
+                        data-test-address-text={{index}}
+                      />
+                    {{/if}}
+                    {{#unless this.readOnly}}
+                      <IconButton
+                        @label='Remove this part of the address'
+                        @icon={{XIcon}}
+                        @appearance='plain'
+                        @size='s'
+                        {{on 'click' (fn this.removeSegment index)}}
+                        data-test-address-remove={{index}}
+                      />
+                    {{/unless}}
+                  </span>
+                {{/each}}
+              </div>
+              {{#unless this.readOnly}}
+                <div class='address-actions'>
+                  <Button
+                    @tone='neutral'
+                    @appearance='outlined'
+                    @size='s'
+                    @icon={{PlusIcon}}
+                    {{on 'click' this.addTextSegment}}
+                    data-test-address-add-text
+                  >
+                    Fixed text
+                  </Button>
+                  {{#if this.canAddValueSegment}}
+                    <Button
+                      @tone='neutral'
+                      @appearance='outlined'
+                      @size='s'
+                      @icon={{PlusIcon}}
+                      {{on 'click' this.addValueSegment}}
+                      data-test-address-add-value
+                    >
+                      Card value
+                    </Button>
+                  {{/if}}
+                </div>
+              {{/unless}}
+              <span class='hint'>Fixed text is the same for every card, such as
+                posts. A card value is different for each card, such as its
+                slug, so each card gets its own address.</span>
+              {{#if (eq this.kind 'card-id')}}
+                {{#if this.cardIdExample}}
+                  <span class='example' data-test-route-card-example>
+                    With these settings, a visitor to
+                    <code>{{this.cardIdExample.address}}</code>
+                    sees the card in
+                    <code>{{this.cardIdExample.file}}</code>.
+                  </span>
+                {{/if}}
+                {{#unless this.hasValueSegment}}
+                  <span class='hint bad' data-test-route-card-no-name>The
+                    address has no card value, so this route can't tell the
+                    cards apart. Add the card's file name to it.</span>
+                {{/unless}}
+              {{else}}
+                {{#if this.fieldMatchExample}}
+                  <span class='example' data-test-route-match-example>
+                    With these settings, a visitor to
+                    <code>{{this.fieldMatchExample.address}}</code>
+                    sees the
+                    {{this.fieldMatchExample.typeName}}
+                    card whose
+                    {{this.fieldMatchExample.conditions}}.
+                  </span>
+                {{/if}}
+              {{/if}}
+            </div>
+          </div>
+        {{else}}
+          <div class='field-row'>
+            <label class='form-label' for='{{this.guid}}-path'>Address</label>
+            <div class='form-value'>
+              <div class='path-cell'>
+                <BoxelInputGroup
+                  @id='{{this.guid}}-path'
+                  @value={{this.pathInputValue}}
+                  @onInput={{this.setPathFromInput}}
+                  @disabled={{this.readOnly}}
+                  @placeholder={{if this.isPatternPath 'posts/:slug'}}
+                  {{ignoredByPasswordManagers}}
+                  data-test-path-input
+                >
+                  <:before as |Accessories|>
+                    <Accessories.Text>{{this.pathPrefix}}</Accessories.Text>
+                  </:before>
+                </BoxelInputGroup>
+              </div>
+              <span class='hint'>{{this.pathHelp}}</span>
+            </div>
+          </div>
+        {{/if}}
 
         {{#if (eq this.kind 'redirect')}}
           <div class='field-row'>
@@ -2426,93 +2773,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
           </div>
         {{else if (eq this.kind 'card-id')}}
           <div class='field-row'>
-            <span class='form-label'>Cards from</span>
-            <div class='form-value'>
-              {{#if this.customCardPath}}
-                <code class='custom-value' data-test-route-card-custom>
-                  {{this.customCardPath}}
-                </code>
-                <span class='hint'>This file path was written by hand. Choose
-                  where the cards are to replace it.</span>
-              {{/if}}
-              <BoxelSelect
-                @options={{this.cardFolderOptions}}
-                @selected={{this.selectedCardFolderOption}}
-                @onChange={{this.setCardFolder}}
-                @placeholder='Choose where the cards are'
-                @searchEnabled={{true}}
-                @searchField='label'
-                @disabled={{this.readOnly}}
-                aria-label='Cards from'
-                class='route-select'
-                data-test-route-card-folder
-                as |option|
-              >
-                <span class='folder-option'>
-                  <span>{{option.label}}</span>
-                  {{#if option.sample}}
-                    <span class='folder-sample'>{{option.sample}}</span>
-                  {{/if}}
-                </span>
-              </BoxelSelect>
-              <span class='hint'>Each card is a file in a folder of this
-                workspace, such as Star/sirius.json. The route shows the cards
-                of the folder that you choose.</span>
-            </div>
-          </div>
-          <div class='field-row'>
-            <span class='form-label'>File name</span>
-            <div class='form-value'>
-              {{#if (gt this.addressNames.length 1)}}
-                <BoxelSelect
-                  @options={{this.addressNames}}
-                  @selected={{this.selectedCardParam}}
-                  @onChange={{this.setCardParam}}
-                  @placeholder='Choose a part of the address'
-                  @disabled={{this.readOnly}}
-                  aria-label='Part of the address that is the file name'
-                  class='route-select'
-                  data-test-route-card-param
-                  as |name|
-                >
-                  The :{{name}}
-                  part of the address
-                </BoxelSelect>
-                <span class='hint'>The part of the address that is the card's
-                  file name.</span>
-              {{else if this.addressNames.length}}
-                <span data-test-route-card-param>The
-                  <code class='param'>:{{this.selectedCardParam}}</code>
-                  part of the address</span>
-                <span class='hint'>Whatever a visitor puts in this part of the
-                  address is the card's file name.</span>
-              {{else}}
-                <span class='hint bad' data-test-route-card-no-name>The address
-                  has no :name part to hold the file name, so this route can't
-                  tell the cards apart.</span>
-                {{#unless this.readOnly}}
-                  <Button
-                    @tone='neutral'
-                    @appearance='outlined'
-                    @size='s'
-                    {{on 'click' this.addIdToAddress}}
-                    data-test-route-card-add-name
-                  >
-                    Add /:id to the address
-                  </Button>
-                {{/unless}}
-              {{/if}}
-              {{#if this.cardIdExample}}
-                <span class='example' data-test-route-card-example>
-                  With these settings, a visitor to
-                  <code>{{this.cardIdExample.address}}</code>
-                  sees the card in
-                  <code>{{this.cardIdExample.file}}</code>.
-                </span>
-              {{/if}}
-            </div>
-          </div>
-          <div class='field-row'>
             <span class='form-label'>Old address</span>
             <div class='form-value'>
               <label class='checkbox-row'>
@@ -2530,82 +2790,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
             </div>
           </div>
         {{else if (eq this.kind 'field-match')}}
-          <div class='field-row'>
-            <span class='form-label'>Card type</span>
-            <div class='form-value'>
-              <BoxelSelect
-                @options={{this.typeOptions}}
-                @selected={{this.selectedTypeOption}}
-                @onChange={{this.setTypeOption}}
-                @placeholder='Choose a card type'
-                @searchEnabled={{true}}
-                @searchField='label'
-                @disabled={{this.readOnly}}
-                aria-label='Card type'
-                data-test-route-type-select
-                as |typeOption|
-              >
-                {{typeOption.label}}
-              </BoxelSelect>
-              {{#if this.typeHint}}
-                <span class='hint' data-test-route-type-hint>
-                  {{this.typeHint}}
-                </span>
-              {{else}}
-                <span class='hint'>The card type of this workspace whose cards
-                  the route shows.</span>
-              {{/if}}
-            </div>
-          </div>
-          <div class='field-row'>
-            <span class='form-label' id='{{this.guid}}-match-label'>Match</span>
-            <div
-              class='form-value match-rows'
-              role='group'
-              aria-labelledby='{{this.guid}}-match-label'
-            >
-              {{#each this.matchRows as |row|}}
-                <div class='match-row' data-test-route-match={{row.param}}>
-                  <span class='match-text'>The card's</span>
-                  <BoxelSelect
-                    @options={{this.matchFieldChoices row.field}}
-                    @selected={{if row.field row.field}}
-                    @onChange={{fn this.setMatchField row.param}}
-                    @placeholder={{if
-                      this.matchFieldOptions.length
-                      'Choose a field'
-                      'Choose a card type first'
-                    }}
-                    @disabled={{this.readOnly}}
-                    aria-label='Field that :{{row.param}} matches'
-                    class='match-field'
-                    data-test-route-match-field={{row.param}}
-                    as |field|
-                  >
-                    {{field}}
-                  </BoxelSelect>
-                  <span class='match-text'>field equals</span>
-                  <code class='param'>:{{row.param}}</code>
-                  <span class='match-text'>from the address</span>
-                </div>
-              {{else}}
-                <span class='hint' data-test-route-match-empty>
-                  Add a :name part to the address, such as /posts/:slug. Then
-                  choose the field that it must equal.
-                </span>
-              {{/each}}
-              {{#if this.fieldMatchExample}}
-                <span class='example' data-test-route-match-example>
-                  With these settings, a visitor to
-                  <code>{{this.fieldMatchExample.address}}</code>
-                  sees the
-                  {{this.fieldMatchExample.typeName}}
-                  card whose
-                  {{this.fieldMatchExample.conditions}}.
-                </span>
-              {{/if}}
-            </div>
-          </div>
           <div class='field-row'>
             <label class='form-label' for='{{this.guid}}-where'>Filter
               <span class='optional'>optional</span></label>
@@ -2958,22 +3142,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       :deep(.where-input) {
         min-height: 4.5rem;
       }
-      .match-rows {
-        gap: var(--boxel-sp-xxs);
-      }
-      .match-row {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--boxel-sp-xxs);
-      }
-      .match-row :deep(input) {
-        width: 10rem;
-      }
-      .match-text {
-        font-size: var(--boxel-font-size-sm);
-        color: var(--muted-foreground, var(--boxel-450));
-      }
       .checkbox-row {
         display: flex;
         align-items: center;
@@ -3010,6 +3178,33 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       .route-select {
         max-width: 24rem;
       }
+      .address-builder {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--boxel-sp-xxs);
+      }
+      .address-prefix,
+      .address-slash {
+        font-family: var(--boxel-font-family-mono, monospace);
+        color: var(--muted-foreground, var(--boxel-450));
+      }
+      .address-part {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--boxel-sp-5xs);
+      }
+      .address-text {
+        width: 9rem;
+      }
+      .address-value {
+        min-width: 12rem;
+      }
+      .address-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--boxel-sp-xxs);
+      }
       .folder-option {
         display: grid;
         min-width: 0;
@@ -3021,9 +3216,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-      }
-      .match-field {
-        min-width: 12rem;
       }
       .custom-value {
         font-family: var(--boxel-font-family-mono, monospace);
