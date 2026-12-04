@@ -241,17 +241,20 @@ export default class HostRouteLinksService
   // would serve it. A plain click on a link to a card's own URL that no
   // route the app holds serves opens that card the same way, in any realm
   // the app knows. The view says how, in `follower`. The app follows only
-  // the open realm's routes, and only once it holds them: in any other
-  // realm, and in the open realm before its routes are read, a card's own
-  // URL opens its card even when a route of that realm, which a page load
-  // would follow, serves its path.
+  // the open realm's routes: in any other realm, a card's own URL opens its
+  // card even when a route of that realm, which a page load would follow,
+  // serves its path. In the open realm, until a read of its routes got an
+  // answer (while the first read is under way, or after it failed), a click
+  // keeps the browser's default, so a page load follows the routes.
   //
   // A redirect inside the realm is followed in the app. A lookup that fails
   // keeps the app where it is, and opens the card whose load failed when
   // there is one, which shows the failure. An address no route serves
   // opens its card when it is a card's own URL. A redirect out of the realm,
   // and any other address in a known realm that is not a card's URL, such
-  // as a file's, go to the view's `load`. Any other click keeps the
+  // as a file's, go to the view's `load`. Such a URL waits for the store
+  // to fail to load it as a card before it goes there (see `isCardURL`),
+  // and the failure stays in the store. Any other click keeps the
   // browser's default: see `lib/link-clicks`. A keyboard activation of a
   // link arrives as a click too, and so does a click on the part of a link
   // around a card that is outside the card.
@@ -294,7 +297,10 @@ export default class HostRouteLinksService
         return;
       }
       let routed = this.holdsRoutesFor(url);
-      if (!routed && !this.inKnownRealm(url)) {
+      if (
+        !routed &&
+        (!this.inKnownRealm(url) || this.awaitsOpenRealmRoutes(url))
+      ) {
         return;
       }
       event.preventDefault();
@@ -736,6 +742,20 @@ export default class HostRouteLinksService
   // read keeps the browser's default too.
   private inKnownRealm(url: URL): boolean {
     return this.realm.realmOf(url) !== undefined;
+  }
+
+  // Whether a URL is in the realm open in the app, and no read of that
+  // realm's routes has got an answer yet: the first read is under way, or
+  // it failed. A page load follows the realm's routes, which the app can't
+  // follow without them, so a click on such a URL keeps the browser's
+  // default. Once a read got an answer, the app holds the routes, or knows
+  // the realm has none.
+  private awaitsOpenRealmRoutes(url: URL): boolean {
+    let realmURL = this.openRealmURL();
+    if (!realmURL || !url.href.startsWith(realmURL)) {
+      return false;
+    }
+    return this.appRoutes?.realmURL !== realmURL;
   }
 
   // Whether an address no route serves is a card's own URL, which the app

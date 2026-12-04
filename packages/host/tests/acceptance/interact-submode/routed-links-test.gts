@@ -62,6 +62,8 @@ module('Acceptance | interact submode | routed links', function (hooks) {
   // When set, the routes endpoint answers these rules instead.
   let otherRules: RawHostRoutingRule[] | undefined;
   let routesReads: number;
+  // When set, the routes endpoint fails with a 500.
+  let routesFail: boolean;
   // While set, a request for Jane waits for it, so a test can change the
   // stacks while a click's lookup is under way.
   let janeRequestGate: Promise<void> | undefined;
@@ -77,6 +79,9 @@ module('Acceptance | interact submode | routed links', function (hooks) {
       return null;
     }
     routesReads++;
+    if (routesFail) {
+      return new Response('the realm failed', { status: 500 });
+    }
     return new Response(
       JSON.stringify({
         routes: validRoutes(otherRules ?? rulesServingAuthorsAt(authorsPath)),
@@ -201,6 +206,10 @@ module('Acceptance | interact submode | routed links', function (hooks) {
             href='{{this.otherRealm}}Author/sam'
           >Sam</a>
           <a
+            data-test-link='unread-realm'
+            href='http://test-realm/unread/Author/sam'
+          >Sam, unread</a>
+          <a
             data-test-link='around-card'
             href={{this.routedHref @model.author}}
           >
@@ -216,6 +225,7 @@ module('Acceptance | interact submode | routed links', function (hooks) {
     authorsPath = '/people/:id';
     otherRules = undefined;
     routesReads = 0;
+    routesFail = false;
     janeRequestGate = undefined;
     getService('network').virtualNetwork.mount(serveRoutes, { prepend: true });
 
@@ -421,12 +431,41 @@ module('Acceptance | interact submode | routed links', function (hooks) {
     assert.strictEqual(window.location.href, pageURL, 'no page load');
   });
 
+  test('a click on a link to a realm the app has not read is left to the browser', async function (assert) {
+    await openPost();
+
+    await click(link('unread-realm'));
+
+    assert.deepEqual(leftToBrowser, ['unread-realm']);
+    assert.dom(post).exists('the app stays where it is');
+  });
+
+  test("while the open realm's routes could not be read, a click on a link to a card's own URL is left to the browser", async function (assert) {
+    // A page load follows the realm's routes, which the app doesn't hold.
+    routesFail = true;
+    await visitOperatorMode({
+      stacks: [[{ id: `${testRealmURL}Post/hello`, format: 'isolated' }]],
+    });
+    await waitUntil(() => routesReads > 0);
+    await waitFor(`${link('routed')}[href="${testRealmURL}Author/jane"]`);
+    await settled();
+
+    await click(link('own'));
+
+    assert.deepEqual(leftToBrowser, ['own']);
+    assert
+      .dom(`[data-test-stack-card="${testRealmURL}Author/joe"]`)
+      .doesNotExist();
+  });
+
   test('a click on the part of a link around a card that is outside the card opens the card in the stack once, with no page load', async function (assert) {
     await openPostInRealmWithNoRoutes();
     await waitFor(`${link('around-card')}[href="${testRealmURL}Author/jane"]`);
     let pageURL = window.location.href;
 
-    // The test helper clicks the link itself, not the card inside it.
+    // The test helper clicks the link itself, not the card inside it. A
+    // keyboard activation of the link (Enter) dispatches the same click on
+    // the link itself, so this covers it too.
     await click(link('around-card'));
 
     assert
@@ -435,25 +474,6 @@ module('Acceptance | interact submode | routed links', function (hooks) {
     assert
       .dom('[data-test-operator-mode-stack="0"] [data-test-stack-card]')
       .exists({ count: 2 }, 'only the linked card was added to the stack');
-    assert.deepEqual(leftToBrowser, [], 'the app took the click');
-    assert.strictEqual(window.location.href, pageURL, 'no page load');
-  });
-
-  test('a keyboard activation of a link around a card opens the card in the stack, with no page load', async function (assert) {
-    await openPostInRealmWithNoRoutes();
-    await waitFor(`${link('around-card')}[href="${testRealmURL}Author/jane"]`);
-    let pageURL = window.location.href;
-    let anchor = document.querySelector(link('around-card')) as HTMLElement;
-
-    // Enter on a focused link makes the browser dispatch a click on the link
-    // itself, with no pointer position, as this does.
-    anchor.focus();
-    anchor.click();
-    await settled();
-
-    assert
-      .dom(`[data-test-operator-mode-stack="0"] ${author}`)
-      .exists({ count: 1 }, 'the linked card is on the stack once');
     assert.deepEqual(leftToBrowser, [], 'the app took the click');
     assert.strictEqual(window.location.href, pageURL, 'no page load');
   });
@@ -730,6 +750,36 @@ module('Acceptance | interact submode | routed links', function (hooks) {
       assert
         .dom('[data-test-card-url-bar-input]')
         .hasValue(`${testRealmURL}Author/jane.json`);
+      assert.deepEqual(leftToBrowser, [], 'the app took the click');
+      assert.strictEqual(window.location.href, pageURL, 'no page load');
+    });
+
+    test("in a realm with no routes, a link to a card's file in the preview opens in a new tab", async function (assert) {
+      otherRules = [];
+      await visitOperatorMode({
+        submode: 'code',
+        codePath: `${testRealmURL}Post/hello.json`,
+      });
+      await waitUntil(() => routesReads > 0);
+      await waitFor(`${link('routed')}[href="${testRealmURL}Author/jane"]`);
+      await settled();
+      let pageURL = window.location.href;
+      let opened: string[] = [];
+      let open = window.open;
+      window.open = ((url?: string | URL) => {
+        opened.push(String(url));
+        return null;
+      }) as typeof window.open;
+      let href = (document.querySelector(link('file')) as HTMLAnchorElement)
+        .href;
+
+      try {
+        await click(link('file'));
+      } finally {
+        window.open = open;
+      }
+
+      assert.deepEqual(opened, [href], 'the file opened in a new tab');
       assert.deepEqual(leftToBrowser, [], 'the app took the click');
       assert.strictEqual(window.location.href, pageURL, 'no page load');
     });
