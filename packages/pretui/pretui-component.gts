@@ -16,6 +16,7 @@ import {
 } from '@cardstack/base/card-api';
 import { Spec } from '@cardstack/base/spec';
 import { MarkdownDef } from '@cardstack/base/markdown-file-def';
+import MarkdownField from '@cardstack/base/markdown';
 import { MarkdownPreview } from '@cardstack/base/file-formats/index';
 import StringField from '@cardstack/base/string';
 import enumField from '@cardstack/base/enum';
@@ -42,6 +43,7 @@ import { ExampleGallery } from './example-gallery';
 import { CardLink } from './showcase-chrome';
 import { categoryNamed, overviewHref } from './showcase-data';
 import type { ExampleSpec } from './examples-kit';
+import { readMeFromWriteup } from './writeup-readme';
 
 // A stored enum value as shown, from its option label; '—' when unset.
 function optionLabel(
@@ -244,6 +246,12 @@ export class PretUISpec extends Spec {
   // content into the linked MarkdownDef, so the .md stays the single source.
   // searchable puts that content in the spec's search doc, once.
   @field writeup = linksTo(() => MarkdownDef, { searchable: true });
+  // built from the write-up, which a search entry does not link (writeup-readme.ts)
+  @field readMe = contains(MarkdownField, {
+    computeVia: function (this: PretUISpec) {
+      return readMeFromWriteup(this.ref, this.writeup);
+    },
+  });
 
   // each format is cast: Spec's format classes carry getters these views do not use
   static isolated = class Isolated extends Component<typeof PretUISpec> {
