@@ -8,6 +8,7 @@ import {
   HostRoutesReadError,
   param,
   parseSearchEntryQueryFromPayload,
+  searchEntryWireQueryFromQuery,
   query,
   rri,
 } from '@cardstack/runtime-common';
@@ -396,14 +397,18 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
 
     test('a search that takes its total from a short page counts only a full page', async function (assert) {
       let postsWithSlug = (size: number) =>
-        parseSearchEntryQueryFromPayload({
-          filter: {
-            on: { module: rri(`${realmURL.href}site`), name: 'Post' },
-            eq: { slug: 'hello' },
-          },
-          page: { size },
-          fields: ['item'],
-        });
+        parseSearchEntryQueryFromPayload(
+          searchEntryWireQueryFromQuery(
+            {
+              filter: {
+                on: { module: rri(`${realmURL.href}site`), name: 'Post' },
+                eq: { slug: 'hello' },
+              },
+              page: { size },
+            },
+            { fields: ['item'] },
+          ),
+        );
       let counts = (statements: string[]) =>
         statements.filter((sql) => sql.includes('COUNT(*)')).length;
 
