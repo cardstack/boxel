@@ -25,6 +25,24 @@ module('Unit | workspace list', function () {
     assert.strictEqual(wallpaperImage(''), undefined);
   });
 
+  test('a default wallpaper is drawn from its small copy', function (assert) {
+    assert.strictEqual(
+      wallpaperImage(
+        'https://boxel-images.boxel.ai/background-images/4k-silver-fur.jpg',
+      ),
+      'url("https://boxel-images.boxel.ai/background-images/1280w/4k-silver-fur.jpg")',
+    );
+  });
+
+  test('a wallpaper outside the default set keeps its own URL', function (assert) {
+    assert.strictEqual(
+      wallpaperImage(
+        'https://boxel-images.boxel.ai/background-images/custom-upload.jpg',
+      ),
+      'url("https://boxel-images.boxel.ai/background-images/custom-upload.jpg")',
+    );
+  });
+
   test('sorts newest first, with undated realms last', function (assert) {
     let info: Record<string, { createdAt?: string }> = {
       old: { createdAt: '2026-01-01' },

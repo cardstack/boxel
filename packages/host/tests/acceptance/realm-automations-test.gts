@@ -833,6 +833,29 @@ module('Acceptance | realm config | Automations', function (hooks) {
       assert.dom(`[data-test-realm-automation="${NIGHTLY}"]`).doesNotExist();
     });
 
+    test("a run past its script lists as saving the script's changes", async function (assert) {
+      answer = {
+        status: 200,
+        data: [
+          summary(NIGHTLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            currentRun: {
+              runId: 'run-committing',
+              startedAt: '2030-01-01T10:00:00.000Z',
+              milestone: 'Import',
+              task: 'Imported the March invoices',
+              committing: true,
+            },
+          }),
+        ],
+      };
+      await visitConfig();
+      await waitFor('[data-test-realm-automation-state="Running"]');
+      assert
+        .dom('[data-test-realm-automation-glance]')
+        .hasText('Saving the script’s changes');
+    });
+
     test("an automation whose card the realm holds shows the card's fitted view, and opens in its isolated view", async function (assert) {
       answer = {
         status: 200,

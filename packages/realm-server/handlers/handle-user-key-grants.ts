@@ -59,7 +59,7 @@ export async function secureClientOf(
   if (!mayMintKeyWriteTicket(ctxt, secureOriginURL)) {
     throw new UserKeyError(
       403,
-      `${what} only from the secure window and the CLI`,
+      `${what} only from the Boxel popup and the CLI`,
     );
   }
   let client = await secureSessionClient(

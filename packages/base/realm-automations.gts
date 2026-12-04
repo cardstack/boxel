@@ -486,11 +486,15 @@ function credentialFix(notice: AutomationNotice): string {
 }
 
 // Where a run in progress is: the milestone the script last reported, with
-// the last task the script reported inside the milestone.
+// the last task the script reported inside the milestone, or, once the
+// script is over, the commit.
 export function runningText(automation: Automation): string | undefined {
   let run = automation.attributes.currentRun;
   if (!run) {
     return undefined;
+  }
+  if (run.committing) {
+    return 'Saving the script’s changes';
   }
   if (!run.milestone) {
     return 'Running, before the first milestone';

@@ -1,4 +1,5 @@
 import { ri, type RealmIdentifier } from '@cardstack/runtime-common';
+import { smallBackgroundURL } from '@cardstack/runtime-common/realm-display-defaults';
 
 import config from '@cardstack/host/config/environment';
 import { catalogRealmURL, leadWith } from '@cardstack/host/lib/utils';
@@ -19,11 +20,14 @@ export function isHostedRealm(info: RealmDates): boolean {
 }
 
 // A workspace's wallpaper as a CSS background image, for the dashboard's tiles
-// and the rail's favorites alike.
+// and the rail's favorites alike. These draw it far smaller than 4K, so a
+// default wallpaper comes from its 1280px copy, not the original.
 export function wallpaperImage(
   backgroundURL: string | null | undefined,
 ): string | undefined {
-  return backgroundURL ? `url("${backgroundURL}")` : undefined;
+  return backgroundURL
+    ? `url("${smallBackgroundURL(backgroundURL)}")`
+    : undefined;
 }
 
 // Newest first. Realms without a valid createdAt (e.g. a broken/orphaned realm
@@ -71,7 +75,7 @@ export function orderedCatalogRealmURLs<T extends string>(
 ): T[] {
   return leadWith(
     sortByCreatedAtDesc(listedCatalogRealmURLs(urls), infoFor),
-    catalogRealmURL,
+    catalogRealmURL(),
   );
 }
 
