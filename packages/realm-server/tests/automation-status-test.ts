@@ -11,6 +11,7 @@ import {
 } from '@cardstack/billing/billing-queries';
 import {
   archiveRealm,
+  claimAutomationRunCommit,
   dbAdapterQuerier,
   insertPermissions,
   internalKeyFor,
@@ -634,7 +635,23 @@ module(basename(import.meta.filename), function (hooks) {
         { text: 'Imported the March invoices', at: new Date(at).toISOString() },
       ]);
       assert.strictEqual(current.milestones[0].endedAt, null);
+      assert.false(current.commitStarted);
       assert.strictEqual(attributes.lastRun, null, 'no run has ended');
+
+      // Once the run claims its commit, its script is over: the milestone it
+      // was in has ended, and the run is in none.
+      let claimed = await claimAutomationRunCommit(dbAdapter, created.id, 1);
+      let committing = attributesOf(
+        (await statusOf(ADMIN, ['read', 'write'])).body,
+      ).currentRun!;
+      assert.strictEqual(committing.state, 'running');
+      assert.true(committing.commitStarted);
+      assert.strictEqual(committing.current, null);
+      assert.strictEqual(
+        committing.milestones[0].endedAt,
+        claimed!.commitStartedAt,
+        'the milestone ends where the commit starts',
+      );
     });
 
     test("a switched-on automation reads with its payer, state and each trigger's runs left", async function (assert) {
@@ -2719,8 +2736,16 @@ module(basename(import.meta.filename), function (hooks) {
           startedAt: entry.attributes.currentRun?.startedAt ?? null,
           milestone: 'Import',
           task: 'Imported the March invoices',
+          committing: false,
         });
         assert.ok(entry.attributes.currentRun?.startedAt, 'with its start');
+
+        await claimAutomationRunCommit(dbAdapter, created.id, 1);
+        [entry] = await entries();
+        assert.true(
+          entry.attributes.currentRun?.committing,
+          'a run that claimed its commit lists as committing',
+        );
       });
 
       test('an automation lists how its last run ended, switched on or not, and the status reads the same', async function (assert) {
