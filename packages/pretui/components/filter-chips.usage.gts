@@ -25,6 +25,12 @@ export class FilterChipsUsage extends Component {
   @tracked display = 'all';
   displays = ['all', 'few'];
   setDisplay = (v: string) => (this.display = v);
+  @tracked appearance = 'plain';
+  appearances = ['plain', 'outlined'];
+  setAppearance = (v: string) => (this.appearance = v);
+  get appearanceVal() {
+    return this.appearance as 'plain' | 'outlined';
+  }
   get displayVal() {
     return this.display as 'all' | 'few';
   }
@@ -32,7 +38,9 @@ export class FilterChipsUsage extends Component {
   setValues = (v: string[]) => (this.values = v);
   setMultiple = (v: boolean) => (this.multiple = v);
   get usage() {
-    let display = this.display === 'few' ? " @display='few'" : '';
+    let display =
+      (this.display === 'few' ? " @display='few'" : '') +
+      (this.appearance === 'outlined' ? " @appearance='outlined'" : '');
     return (this.multiple
       ? `<FilterChips @options={{this.tags}} @multiple={{true}} @values={{this.values}} @onValuesChange={{this.setValues}} @label='Filter by tag'${display} />`
       : `<FilterChips @options={{this.tags}} @value='${this.value}' @onValueChange={{this.setValue}} @label='Filter by tag'${display} />`);
@@ -53,6 +61,7 @@ export class FilterChipsUsage extends Component {
           @onValueChange={{this.setValue}}
           @onValuesChange={{this.setValues}}
           @display={{this.displayVal}}
+          @appearance={{this.appearanceVal}}
         />
       </:example>
       <:api as |Args|>
@@ -87,6 +96,14 @@ export class FilterChipsUsage extends Component {
           @defaultValue='all'
           @description="all shows every chip, wrapping as needed. few keeps one line: the first @visibleCount chips plus any selected one, and the rest behind a '+N' Menu that picks the same way. --pretui-filterchip-h sets the chip height."
           @onInput={{this.setDisplay}}
+        />
+        <Args.String
+          @name='appearance'
+          @value={{this.appearance}}
+          @options={{this.appearances}}
+          @defaultValue='plain'
+          @description="plain frames only the selected chip. outlined gives every chip and the '+N' trigger a hairline edge (--pretui-filterchip-border, default --border), for a row beside bordered controls; the selected chip then wears a thicker --foreground ring."
+          @onInput={{this.setAppearance}}
         />
         <Args.Number
           @name='visibleCount'
