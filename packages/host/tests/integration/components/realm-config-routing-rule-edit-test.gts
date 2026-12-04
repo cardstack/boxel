@@ -822,6 +822,25 @@ module(
         .doesNotExist('the field-match controls are not shown');
     });
 
+    test('a saved route keeps only the keys it uses', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([
+        { path: '/docs', redirectTo: '/a' },
+      ]);
+      let storedRule = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules[0];
+      };
+
+      await fillIn('[data-test-route-name-input]', 'docs');
+      await waitUntil(async () => (await storedRule())?.name === 'docs');
+      assert.deepEqual(
+        await storedRule(),
+        { path: '/docs', redirectTo: '/a', name: 'docs' },
+        'no null, empty type or empty child list is written',
+      );
+    });
+
     test('moving a route saves its card link with it', async function (assert) {
       let { adapter } = await renderRealmConfigEdit(
         [{ path: '/' }, { path: '/go', redirectTo: '/' }],
