@@ -1468,11 +1468,7 @@ export class ProfileManager implements RealmAuthenticator {
         );
       }
       let response = await this.oauthFetch(input, init, fetch);
-      if (
-        spends &&
-        this.canSpendAiCredits() !== true &&
-        refusedForLackOfSpendCredit(response)
-      ) {
+      if (spends && refusedForLackOfSpendCredit(response, this.oauthScope())) {
         throw new AiCreditsNotAllowedError(
           this.signInAgainCommand({ allowAiCredits: true }),
         );
@@ -1734,12 +1730,17 @@ export function setProfileManager(configDir: string): void {
   _instance = new ProfileManager(configDir);
 }
 
-// Whether the realm server's refusal of a request is one for want of
-// `boxel:spend-credit`: a 403 whose challenge names that scope. A challenge
-// names the scopes the connection holds as well as the one the route needs,
-// so the caller also checks that the connection doesn't hold it.
-function refusedForLackOfSpendCredit(response: Response): boolean {
-  if (response.status !== 403) {
+// Whether the realm server refused a request because the OAuth connection
+// lacks `boxel:spend-credit`: a 403 whose challenge names that scope, on a
+// connection whose recorded scopes (`heldScope`) don't hold it. The challenge
+// names the scopes the connection holds too (ADR 021 §1.3), so naming the
+// scope alone doesn't mean the connection lacks it. A connection whose
+// scopes weren't recorded counts as lacking it.
+function refusedForLackOfSpendCredit(
+  response: Response,
+  heldScope: string | undefined,
+): boolean {
+  if (response.status !== 403 || grantsSpendCredit(heldScope) === true) {
     return false;
   }
   let challenge = response.headers.get('www-authenticate') ?? '';
@@ -1747,6 +1748,6 @@ function refusedForLackOfSpendCredit(response: Response): boolean {
   return (
     /error="insufficient_scope"/.test(challenge) &&
     scope !== undefined &&
-    scope.split(' ').includes(SPEND_CREDIT_SCOPE)
+    scope.split(/\s+/).includes(SPEND_CREDIT_SCOPE)
   );
 }

@@ -154,13 +154,13 @@ export function admitOAuthCaller(
       'Boxel API',
       `token refused: insufficient scope, Boxel API, client ${caller.clientId}`,
     );
-    let scope = stepUpScopes(caller.scopes, admitted.scopes);
+    let scopes = stepUpScopes(caller.scopes, admitted.scopes);
     ctxt.status = 403;
     ctxt.set(
       'WWW-Authenticate',
       bearerChallenge(api.issuer, api.resource, {
         error: 'insufficient_scope',
-        scope,
+        scope: scopes,
       }),
     );
     // The body names the same scopes, so a caller that only sees the body,
@@ -168,7 +168,7 @@ export function admitOAuthCaller(
     // tell the user which scopes to sign in again with.
     ctxt.body = {
       error: 'insufficient_scope',
-      scope: scope.join(' '),
+      scope: scopes.join(' '),
     };
     return false;
   }
