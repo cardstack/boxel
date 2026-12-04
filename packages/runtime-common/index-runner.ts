@@ -83,6 +83,7 @@ import {
   WRITTEN_FILE_REREAD_DELAYS_MS,
   WrittenFileRereads,
 } from './index-runner/written-file-rereads.ts';
+import { moduleFileIsServed } from './index-runner/module-file-presence.ts';
 
 // The result of a prefetched render, with any thrown error captured rather
 // than rejected so an un-awaited prefetch can't surface as an unhandled
@@ -1802,9 +1803,9 @@ export class IndexRunner {
         priority: this.#jobPriority,
       });
     } catch (e) {
-      // A request that failed or got no answer: a prerender server, or
-      // another realm's server, that couldn't be reached or answered with a
-      // 5xx.
+      // A request that failed or got no answer: a prerender server, another
+      // realm's server, or this realm's read of the module's file, that
+      // couldn't be reached or answered with a 5xx.
       return fail(e, 'transient');
     }
     // The module's file is there. A read with no definitions, or with an
@@ -1840,8 +1841,10 @@ export class IndexRunner {
 
   // Whether the file of a route type's module is there. Another realm has
   // answered for its module by the time this is asked (see
-  // `#moduleCacheContextFor`). A read that fails counts as not there, which
-  // drops the route as an unreadable type.
+  // `#moduleCacheContextFor`). Only the realm's answer that the file is not
+  // there drops the route as an unreadable type; a read that fails, or a 5xx,
+  // throws, and the caller keeps the definition the index read before (see
+  // `moduleFileIsServed`).
   async #moduleFileIsThere(moduleURL: string): Promise<boolean> {
     let url = this.#virtualNetwork.toURL(moduleURL);
     if (!this.#realmPaths.inRealm(url)) {
@@ -1850,16 +1853,10 @@ export class IndexRunner {
     let hrefs = hasExecutableExtension(url.href)
       ? [url.href]
       : executableExtensions.map((extension) => `${url.href}${extension}`);
-    for (let href of hrefs) {
-      try {
-        if (await this.#reader.readFile(new URL(href))) {
-          return true;
-        }
-      } catch {
-        // Not readable is not there.
-      }
-    }
-    return false;
+    return await moduleFileIsServed(
+      this.#reader,
+      hrefs.map((href) => new URL(href)),
+    );
   }
 
   // The cache context a module's definition is read under: this realm's, or,

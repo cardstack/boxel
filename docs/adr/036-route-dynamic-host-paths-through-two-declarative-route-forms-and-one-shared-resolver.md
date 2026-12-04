@@ -8,6 +8,8 @@ scope:
   - packages/runtime-common/host-route*.ts
   - packages/runtime-common/host-routing-validation.ts
   - packages/runtime-common/realm.ts
+  - packages/runtime-common/index-runner.ts
+  - packages/runtime-common/index-writer.ts
   - packages/realm-server/handlers/serve-index.ts
   - packages/realm-server/lib/host-route-lookups.ts
   - packages/realm-server/lib/realm-routing.ts
