@@ -680,9 +680,7 @@ module(basename(import.meta.filename), function () {
           401,
           'a delegated session',
         ],
-        // Only a render or diagnostic session may carry realm authority, so
-        // an ordinary session carrying it is refused as an invalid token.
-        [{ realmAuthority: true as const }, 401, 'a realm-authority session'],
+        [{ realmAuthority: true as const }, 403, 'a realm-authority session'],
       ] as const) {
         let minted = await request
           .post('/_key-write-tickets')

@@ -852,11 +852,10 @@ module(basename(import.meta.filename), function (hooks) {
     });
 
     test("a session that isn't the user's own is refused", async function (assert) {
-      // Both are refused by the session check: a delegated session, and an
-      // ordinary session carrying realm authority, which only a render or
-      // diagnostic session may carry.
+      // A delegated session is refused by the session check, a
+      // realm-authority session by the route.
       for (let [claims, status] of [
-        [{ realmAuthority: true as const }, 401],
+        [{ realmAuthority: true as const }, 403],
         [{ delegated: true }, 401],
       ] as const) {
         let response = await post(
@@ -4665,11 +4664,10 @@ module(basename(import.meta.filename), function (hooks) {
         reader.body.errors[0].detail,
       );
 
-      // Both are refused by the session check: a delegated session, and an
-      // ordinary session carrying realm authority, which only a render or
-      // diagnostic session may carry.
+      // A delegated session is refused by the session check, a
+      // realm-authority session by the route.
       for (let [claims, status] of [
-        [{ realmAuthority: true as const }, 401],
+        [{ realmAuthority: true as const }, 403],
         [{ delegated: true }, 401],
       ] as const) {
         let response = await request

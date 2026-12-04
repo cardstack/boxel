@@ -81,22 +81,3 @@ export function acceptedRenderSessionClaim(claims: {
   let { scope } = renderSession as Record<string, unknown>;
   return scope === 'owner-read-set' ? { scope } : undefined;
 }
-
-/**
- * Whether verified claims carry `realmAuthority` on a session that may not
- * carry it. Only a render session and a diagnostic session carry realm
- * authority, and each is signed under its own key. A session signed under the
- * bare seed that carries it is refused as an invalid token, so no ordinary
- * session acts as the realm itself.
- */
-export function carriesRealmAuthorityOutOfPlace(claims: {
-  realmAuthority?: unknown;
-  renderSession?: unknown;
-  diagnostic?: unknown;
-}): boolean {
-  return (
-    Boolean(claims.realmAuthority) &&
-    !claims.renderSession &&
-    !claims.diagnostic
-  );
-}

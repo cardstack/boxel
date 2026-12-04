@@ -60,7 +60,13 @@ A prerender session carries `realmAuthority: true` when what it renders is kept
 and served to others — indexing, the HTML render, a module's definition render,
 skill validation — and not when the result goes back only to whoever asked (a
 command, a capture). Such a session is a **render session** (ADR 051;
-`packages/runtime-common/render-session.ts`): the tab runs code anyone who may
+`packages/runtime-common/render-session.ts`), once `BOXEL_MINT_RENDER_SESSIONS`
+is `true` (`mintsRenderSessions` in `prerender/auth.ts`). Until then it is the
+older realm-authority session: an ordinary session for the user, under the
+bare seed, that also carries `realmAuthority`, judged by the exact permission
+match like any session. Realms and routes accept both shapes, so the worker can
+start minting render sessions only once every realm server verifies them
+(`docs/adr/remediation/051.md`). A render session: the tab runs code anyone who may
 write the realm put there, an OAuth app with `boxel:write` among them, so it
 only reads. It is signed under `renderSessionSecret(seed)`; a realm judges its
 read as the named user's (the realm's own Matrix account reads the realm its
@@ -73,10 +79,8 @@ it can't be exchanged at `/_realm-auth`. `renderSession.scope` is
 `owner-read-set` (any realm the user may read when it is used). It lasts as
 long as the longest index job (`renderSessionLifetimeSeconds` in
 `prerender/auth.ts`). The tab that holds it never moves to another affinity
-(ADR 051 §1.2). Only a render session and a diagnostic session carry
-`realmAuthority`: any other session carrying it is refused as an invalid token
-(401), by a realm (`#verifySession`) and by every realm-server route
-(`retrieveTokenClaim`), through `carriesRealmAuthorityOutOfPlace`. The
+(ADR 051 §1.2). `retrieveTokenClaim` refuses a token whose claimed family
+(render or diagnostic) isn't the one its key belongs to. The
 search routes read a request as a realm-authority principal only when its
 session carries that claim. `x-boxel-during-prerender`, which a render tab
 marks every request with whatever session it holds, never makes one: it changes

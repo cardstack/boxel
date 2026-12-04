@@ -3,7 +3,6 @@ import {
   AuthenticationErrorMessages,
 } from '@cardstack/runtime-common/router';
 import {
-  carriesRealmAuthorityOutOfPlace,
   diagnosticSessionSecret,
   isSessionRevoked,
   renderSessionSecret,
@@ -111,10 +110,6 @@ export function retrieveTokenClaim(
       throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
     }
     if (claimedFamily(claims) !== family) {
-      throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
-    }
-    // Only a render session and a diagnostic session carry realm authority.
-    if (carriesRealmAuthorityOutOfPlace(claims)) {
       throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
     }
     return claims;

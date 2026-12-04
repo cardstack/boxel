@@ -331,37 +331,34 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test('an ordinary session carrying realm authority is refused everywhere', async function (assert) {
-      // Only a render session or a diagnostic session may carry the claim, so
-      // an ordinary session signed under the bare seed never acts as the realm.
-      let ordinary = jsonwebtoken.sign(
-        {
-          user: OWNER,
-          realm: REALM_URL,
-          permissions: ['read', 'write', 'realm-owner'],
-          sessionRoom: '',
-          realmServerURL: `${SERVER_ORIGIN}/`,
-          realmAuthority: true,
-        },
-        realmSecretSeed,
-        { expiresIn: '1h' },
-      );
-      assert.strictEqual((await readCard(ordinary)).status, 401, 'a read');
-      assert.strictEqual((await writeSource(ordinary)).status, 401, 'a write');
+    test('the older realm-authority session is still accepted, as renders that predate render sessions hold it', async function (assert) {
+      // Until every realm server verifies render sessions, a realm's own
+      // render holds this one: an ordinary session for its user, under the
+      // bare seed, carrying `realmAuthority` (`mintsRenderSessions`).
+      let older = JSON.parse(
+        buildCreatePrerenderAuth(realmSecretSeed, SERVER_ORIGIN, undefined, {
+          mintRenderSessions: () => false,
+        })(
+          OWNER,
+          { [REALM_URL]: ['read', 'write', 'realm-owner'] },
+          { realmAuthority: true },
+        ),
+      )[REALM_URL];
+      let claims = jsonwebtoken.verify(older, realmSecretSeed) as {
+        realmAuthority?: boolean;
+        renderSession?: unknown;
+      };
+      assert.true(claims.realmAuthority, 'it carries realm authority');
       assert.strictEqual(
-        (await federatedInfo(ordinary)).status,
-        401,
-        'the federated endpoints',
+        claims.renderSession,
+        undefined,
+        'it is not a render session',
       );
-      let user = await request
-        .get('/_user')
-        .set('Accept', SupportedMimeType.JSON)
-        .set('Authorization', `Bearer ${ordinary}`);
-      assert.strictEqual(user.status, 401, 'a realm-server route');
+      assert.strictEqual((await readCard(older)).status, 200, 'a realm reads');
       assert.strictEqual(
-        (await readCard(renderSession())).status,
+        (await federatedInfo(older)).status,
         200,
-        'while a render session for the same user reads',
+        'the federated endpoints read',
       );
     });
 
