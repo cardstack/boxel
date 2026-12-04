@@ -682,7 +682,11 @@ So a submit's `callback_url` names the stored secret:
 (`callbackURLNamingSecret`). Storing a new secret gives new submits a new
 URL, which OpenRouter signs with the workspace's current secret. A batch
 submitted before the change keeps its old URL, its deliveries are refused,
-and the minute tick reads its status instead. A run whose batch ended goes on within seconds when the
+and the minute tick reads its status instead. The URL depends only on the
+secret, so storing a secret the server held before (a rollback, or an earlier
+value stored again) gives back a URL OpenRouter may have seen under another
+workspace secret, and its deliveries can be refused: always generate a new
+signing secret and store that. A run whose batch ended goes on within seconds when the
 webhook verifies, and at the next minute tick when it doesn't, so a wrong
 secret shows as batched runs that each wait up to a minute longer and as
 OpenRouter redelivering about every 100 seconds.

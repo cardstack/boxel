@@ -64,6 +64,8 @@ import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 import { AllowedProxyDestinations } from '../lib/allowed-proxy-destinations.ts';
 import { mintRunToken } from '../lib/run-token.ts';
 import { handleSubmitAIBatch } from '../handlers/handle-ai-batches.ts';
+import { setSecretOpenFailureSink } from '../lib/secrets-at-rest/index.ts';
+import { logLinesDuring } from './helpers/log-capture.ts';
 import { BATCHED_AI_RESERVE_FACTOR } from '../lib/automation-ai-spending.ts';
 import { OPENROUTER_MODELS_REALM } from '../lib/ai-batch-estimate.ts';
 import {
@@ -75,6 +77,7 @@ import {
   AI_BATCH_WEBHOOK_SECRET_NAME,
   aiBatchCallbackURL,
   callbackURLNamingSecret,
+  describeCallbackSigningKey,
   describeSignatureRefusal,
   openRouterBatchSubmitBody,
   signingSecretFingerprint,
@@ -2170,10 +2173,14 @@ module(basename(import.meta.filename), function () {
         );
       });
 
-      test('a submit to OpenRouter carries a callback URL naming the stored signing secret', async function (assert) {
-        // The test server's URL is local, so its submits carry no callback
-        // URL; this one mounts the submit handler with a deployed server's.
-        let base = 'https://app.boxel.ai/_ai-batch-callback';
+      // Submits two requests through the submit handler mounted with a
+      // deployed server's callback URL, since the test server's URL is local
+      // and its submits carry none. Answers the callback URL OpenRouter was
+      // sent.
+      const DEPLOYED_CALLBACK_URL = 'https://app.boxel.ai/_ai-batch-callback';
+      async function submitWithCallbackURL(
+        assert: Assert,
+      ): Promise<string | undefined> {
         let router = new Router();
         router.post(
           '/_ai-batches',
@@ -2182,7 +2189,7 @@ module(basename(import.meta.filename), function () {
             realmSecretSeed,
             virtualNetwork,
             matrixServerName: 'localhost',
-            callbackURL: base,
+            callbackURL: DEPLOYED_CALLBACK_URL,
           }),
         );
         let app = new Koa();
@@ -2190,20 +2197,111 @@ module(basename(import.meta.filename), function () {
         await switchOn();
         let { token } = await runningRun();
         let payload = twoRequests();
-
         let response = await supertest(app.callback())
           .post('/_ai-batches')
           .set('Accept', 'application/json')
           .set('Content-Type', 'application/json')
           .set('Authorization', `Bearer ${token}`)
           .send({ ...payload, journal: journalFor(payload.requests) });
-
         assert.strictEqual(response.status, 202, response.text);
         assert.strictEqual(sent.length, 1, 'one call went to OpenRouter');
+        return JSON.parse(sent[0].body).callback_url;
+      }
+
+      test('a submit to OpenRouter carries a callback URL naming the stored signing secret', async function (assert) {
         assert.strictEqual(
-          JSON.parse(sent[0].body).callback_url,
-          callbackURLNamingSecret(base, WEBHOOK_SECRET),
+          await submitWithCallbackURL(assert),
+          callbackURLNamingSecret(DEPLOYED_CALLBACK_URL, WEBHOOK_SECRET),
         );
+      });
+
+      test('a submit with no stored signing secret carries the bare callback URL', async function (assert) {
+        await deletePlatformSecret(dbAdapter, AI_BATCH_WEBHOOK_SECRET_NAME, {
+          note: 'removing the batch webhook signing secret',
+        });
+        assert.strictEqual(
+          await submitWithCallbackURL(assert),
+          DEPLOYED_CALLBACK_URL,
+        );
+      });
+
+      test('a submit whose signing secret does not open goes on with the bare callback URL, and warns', async function (assert) {
+        // A sealed value moved to another name doesn't open.
+        let moved = 'openrouter-batch-webhook-moved';
+        await deletePlatformSecret(dbAdapter, AI_BATCH_WEBHOOK_SECRET_NAME, {
+          note: 'removing the batch webhook signing secret',
+        });
+        await setPlatformSecret(dbAdapter, {
+          name: moved,
+          value: WEBHOOK_SECRET,
+          note: 'a secret to move',
+        });
+        await dbAdapter.execute(
+          `UPDATE platform_secrets SET name = $1 WHERE name = $2`,
+          { bind: [AI_BATCH_WEBHOOK_SECRET_NAME, moved] },
+        );
+        setSecretOpenFailureSink(() => {});
+        let callbackURL: string | undefined;
+        let lines;
+        try {
+          lines = await logLinesDuring(['ai-batches'], async () => {
+            callbackURL = await submitWithCallbackURL(assert);
+          });
+        } finally {
+          setSecretOpenFailureSink(undefined);
+        }
+        assert.strictEqual(callbackURL, DEPLOYED_CALLBACK_URL);
+        let warning = lines.find(
+          (line) =>
+            line.level === 'warn' &&
+            line.message.startsWith(
+              'could not read the batch webhook signing secret',
+            ),
+        );
+        assert.ok(warning, lines.map((line) => line.message).join('\n'));
+        assert.false(
+          lines.some((line) => line.message.includes(WEBHOOK_SECRET)),
+          'no line names the secret',
+        );
+      });
+
+      test('a refusal notes a signing key only when the callback URL names a well-formed one or is a bare URL', async function (assert) {
+        let other = signingSecretFingerprint(
+          'whsec-or-batches-earlier-7d20c3aa',
+        );
+        assert.true(
+          describeCallbackSigningKey(
+            { 'signing-key': other },
+            WEBHOOK_SECRET,
+          ).startsWith(`; its callback URL names signing key ${other},`),
+          'a key other than the stored secret’s',
+        );
+        assert.strictEqual(
+          describeCallbackSigningKey(
+            { 'signing-key': signingSecretFingerprint(WEBHOOK_SECRET) },
+            WEBHOOK_SECRET,
+          ),
+          '',
+          'the stored secret’s key',
+        );
+        assert.true(
+          describeCallbackSigningKey({}, WEBHOOK_SECRET).startsWith(
+            '; its callback URL names no signing key',
+          ),
+          'a bare URL',
+        );
+        for (let query of [
+          { 'signing-key': 'zz' },
+          { 'signing-key': `${other}\nrefused a batch webhook` },
+          { 'signing-key': [other, signingSecretFingerprint(WEBHOOK_SECRET)] },
+          { probe: '5f3a9c0e21b7' },
+        ]) {
+          assert.strictEqual(
+            describeCallbackSigningKey(query, WEBHOOK_SECRET),
+            '',
+            JSON.stringify(query),
+          );
+        }
       });
 
       test('a delivery to a callback URL that names the stored secret verifies, and a refused one names the secret its batch was submitted under', async function (assert) {
