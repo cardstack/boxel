@@ -105,7 +105,7 @@ const KIND_DESCRIPTIONS: Record<RouteKind, string> = {
   card: 'This address always shows the one card that you choose.',
   redirect: 'This address sends visitors to another address.',
   'card-id':
-    'The address names a card by its file path. Each :name part of the address fills in part of the path, so one route serves many cards.',
+    'Shows a card from a folder of card files. A :name part of the address holds the file name, so one route shows each card in the folder.',
   'field-match':
     'The address holds a field value, such as a slug. The route shows the card whose field has that value, so one route serves many cards.',
 };
@@ -1183,6 +1183,16 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
   </template>
 }
 
+// A card id as the file it names: `./Post/hello` is `Post/hello.json`. A
+// full URL is kept as it is.
+function cardFileName(cardId: string): string {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(cardId)) {
+    return cardId;
+  }
+  let path = cardId.replace(/^(\.\/)+/, '').replace(/^\/+/, '');
+  return path.endsWith('.json') ? path : `${path}.json`;
+}
+
 // The text of a `where` filter as an object, or undefined when it is blank
 // or does not parse to one.
 function parseWhere(text: string | undefined): Record<string, any> | undefined {
@@ -1587,25 +1597,33 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     this.args.model.card = value ?? '';
   }
 
-  // A sample address and the card id it gives, made by putting the same
-  // sample value in for each :name.
-  private get cardIdExample(): { address: string; card: string } | undefined {
-    let template = this.rule.card?.trim();
-    if (!template) {
-      return undefined;
-    }
-    let names = [
+  // The :names of the address, the parent's included.
+  private get addressNames(): string[] {
+    return [
       ...pathParamNames(this.parentFullPath),
       ...pathParamNames(this.rule.path),
     ];
-    if (names.length === 0) {
+  }
+
+  // A sample address and the card file it shows, made from the author's own
+  // settings by putting a sample value in for each :name.
+  private get cardIdExample(): { address: string; file: string } | undefined {
+    let template = this.rule.card?.trim();
+    let names = this.addressNames;
+    if (!template || names.length === 0) {
       return undefined;
     }
     let fill = (text: string) =>
       text.replace(/:([A-Za-z_][A-Za-z0-9_]*)/g, (whole, name: string) =>
         names.includes(name) ? `example-${name}` : whole,
       );
-    return { address: fill(this.fullPath), card: fill(template) };
+    return { address: fill(this.fullPath), file: cardFileName(fill(template)) };
+  }
+
+  // A file path template with no :name shows the same card at every
+  // address, which is what a "One card" route is for.
+  private get cardIdNeedsName(): boolean {
+    return !isBlank(this.rule.card) && this.addressNames.length === 0;
   }
 
   get isAlias(): boolean {
@@ -2033,6 +2051,29 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
             <span class='hint' data-test-route-kind-description>
               {{this.kindDescription}}
             </span>
+            {{#if (eq this.kind 'card-id')}}
+              <div class='how-it-works' data-test-route-card-how>
+                <span class='how-title'>How it works</span>
+                <p>Say this workspace has the card files
+                  <code>Post/hello.json</code>
+                  and
+                  <code>Post/intro.json</code>. One route can show both:</p>
+                <dl class='how-settings'>
+                  <dt>Address</dt>
+                  <dd><code>/posts/:id</code></dd>
+                  <dt>Card file path</dt>
+                  <dd><code>{{this.cardPlaceholder}}</code></dd>
+                </dl>
+                <p>A visitor to
+                  <code>/posts/hello</code>
+                  sees the card in
+                  <code>Post/hello.json</code>. A visitor to
+                  <code>/posts/intro</code>
+                  sees the card in
+                  <code>Post/intro.json</code>. A new file in the Post folder
+                  gets its address with no change to the route.</p>
+              </div>
+            {{/if}}
             {{#if this.isKindPending}}
               <span class='pending-kind' data-test-route-kind-pending>
                 Not saved yet. The route stays “{{this.savedKindLabel}}” until
@@ -2119,15 +2160,22 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                 {{ignoredByPasswordManagers}}
                 data-test-route-card-input
               />
-              <span class='hint'>The path of the card file in this workspace,
-                from the workspace root, without .json. Use the address's :name
-                parts in it.</span>
+              <span class='hint'>The path of the card file from the workspace
+                root, without .json. Put the address's :name parts where the
+                file name goes.</span>
               {{#if this.cardIdExample}}
                 <span class='example' data-test-route-card-example>
-                  Example:
+                  With these settings, a visitor to
                   <code>{{this.cardIdExample.address}}</code>
-                  shows the card
-                  <code>{{this.cardIdExample.card}}</code>
+                  sees the card in
+                  <code>{{this.cardIdExample.file}}</code>.
+                </span>
+              {{else if this.cardIdNeedsName}}
+                <span class='hint bad' data-test-route-card-needs-name>
+                  The address has no :name part, so every visitor sees the same
+                  card. Add one to the address, such as /posts/:id, and use it
+                  in the file path, such as
+                  {{this.cardPlaceholder}}. For one card, use “One card”.
                 </span>
               {{/if}}
             </div>
@@ -2585,6 +2633,42 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       }
       .example {
         color: var(--foreground, var(--boxel-dark));
+      }
+      .how-it-works {
+        display: grid;
+        gap: var(--boxel-sp-xxs);
+        max-width: 40rem;
+        padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
+        border-radius: var(--boxel-border-radius);
+        background-color: color-mix(
+          in oklch,
+          var(--foreground, var(--boxel-dark)) 4%,
+          transparent
+        );
+        font-size: var(--boxel-font-size-xs);
+        line-height: var(--boxel-line-height-xs);
+      }
+      .how-it-works p {
+        margin: 0;
+      }
+      .how-title {
+        font-weight: 600;
+      }
+      .how-settings {
+        display: grid;
+        grid-template-columns: max-content minmax(0, 1fr);
+        gap: var(--boxel-sp-5xs) var(--boxel-sp-sm);
+        margin: 0;
+      }
+      .how-settings dt {
+        color: var(--muted-foreground, var(--boxel-450));
+      }
+      .how-settings dd {
+        margin: 0;
+      }
+      .how-it-works code {
+        font-family: var(--boxel-font-family-mono, monospace);
+        overflow-wrap: anywhere;
       }
       .hint code,
       .example code {
