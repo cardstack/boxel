@@ -1004,16 +1004,73 @@ module(
       await click(
         '[data-test-route="2"] [data-test-child-routes] [data-test-add-route]',
       );
-      await waitFor('[data-test-route="2.1"]');
+      let newChild = '[data-test-route="2"] [data-test-new-route]';
+      await waitFor(newChild);
       assert
-        .dom('[data-test-route="2.1"] [data-test-route-form]')
+        .dom(`${newChild} [data-test-route-form]`)
         .hasText(
           'Card by field value',
           'a child of a dynamic route starts as a field match',
         );
       assert
+        .dom(`${newChild} [data-test-route-full-path]`)
+        .hasText('/c/:category', 'the new child continues its parent path');
+
+      await fillIn(`${newChild} [data-test-route-type-input]`, './site/Item');
+      await click(`${newChild} [data-test-new-route-save]`);
+      await waitFor('[data-test-route="2.1"]');
+      assert
         .dom('[data-test-route="2.1"] [data-test-route-parent]')
         .exists('a dynamic child of a dynamic route asks for its parent link');
+    });
+
+    test('a new route is saved only when it is complete', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([
+        { path: '/docs', redirectTo: '/a' },
+      ]);
+      let storedRules = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules;
+      };
+      let addButton = '[data-test-route-list] ~ [data-test-add-route]';
+      let newRoute = '[data-test-new-route]';
+
+      await click(addButton);
+      await waitFor(newRoute);
+      assert.dom(addButton).doesNotExist('one new route is open at a time');
+      assert.dom('[data-test-new-route-save]').isDisabled();
+      assert
+        .dom('[data-test-new-route-missing]')
+        .hasText('Choose a card to save this route.');
+      assert.dom('[data-test-route-item]').exists({ count: 1 });
+
+      await click(
+        `${newRoute} [data-test-boxel-radio-option-id="redirect"] input[type="radio"]`,
+      );
+      await fillIn(`${newRoute} [data-test-path-input] input`, 'help');
+      assert.dom('[data-test-new-route-save]').isDisabled();
+      await fillIn(`${newRoute} [data-test-redirect-input]`, '/docs');
+      assert.dom('[data-test-new-route-save]').isEnabled();
+      assert.deepEqual(
+        await storedRules(),
+        [{ path: '/docs', redirectTo: '/a' }],
+        'nothing is saved before the route is saved',
+      );
+
+      await click('[data-test-new-route-save]');
+      assert.dom(newRoute).doesNotExist();
+      assert.dom('[data-test-route-item]').exists({ count: 2 });
+      await waitUntil(async () => (await storedRules())?.length === 2);
+      assert.deepEqual((await storedRules())[1], {
+        path: '/help',
+        redirectTo: '/docs',
+      });
+
+      await click(addButton);
+      await click('[data-test-new-route-cancel]');
+      assert.dom(newRoute).doesNotExist('a cancelled route is gone');
+      assert.dom('[data-test-route-item]').exists({ count: 2 });
     });
   },
 );

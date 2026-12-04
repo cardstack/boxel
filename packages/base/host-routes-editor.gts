@@ -22,6 +22,7 @@ import { consume, provide } from 'ember-provide-consume-context';
 import { TrackedMap } from 'tracked-built-ins';
 import {
   Component,
+  getComponent,
   getFields,
   getRelationshipMembershipState,
   primitive,
@@ -910,6 +911,61 @@ function pinUnsetLinks(rules: RoutingRuleField[]) {
   }
 }
 
+// Routes that "Add route" opened and that are not in the list yet.
+const newRules = new WeakSet<RoutingRuleField>();
+// The route each new child route will be added under.
+const newRuleParents = new WeakMap<RoutingRuleField, RoutingRuleField>();
+
+// Whether a fixed card route has a card, or a link to one that is missing.
+function hasCardLink(rule: RoutingRuleField): boolean {
+  let slot = getRelationshipMembershipState(
+    rule as unknown as CardDef,
+    'instance',
+  ).membership?.[0];
+  return Boolean(
+    slot &&
+    slot.kind !== 'not-set' &&
+    (slot.reference || slot.kind === 'not-found' || slot.kind === 'error'),
+  );
+}
+
+// What a new route still needs before it can be saved, or undefined when it
+// has what its route type needs.
+function missingTarget(rule: RoutingRuleField): string | undefined {
+  let pending = draftsFor(rule).kind;
+  let kind = pending ?? routeKind(rule);
+  let filled = false;
+  if (pending === undefined) {
+    switch (kind) {
+      case 'card':
+        filled = hasCardLink(rule);
+        break;
+      case 'redirect':
+        filled = !isBlank(rule.redirectTo);
+        break;
+      case 'card-id':
+        filled = !isBlank(rule.card);
+        break;
+      case 'field-match':
+        filled = namesType(rule.type);
+        break;
+    }
+  }
+  if (filled) {
+    return undefined;
+  }
+  switch (kind) {
+    case 'card':
+      return 'Choose a card to save this route.';
+    case 'redirect':
+      return 'Enter where to send visitors to save this route.';
+    case 'card-id':
+      return 'Enter the card file path to save this route.';
+    case 'field-match':
+      return 'Enter the card type to save this route.';
+  }
+}
+
 interface RouteListSignature {
   Args: {
     items: any;
@@ -945,8 +1001,41 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
     this.args.onChange(rules);
   }
 
+  // A route that "Add route" opened. It is not in the list, so nothing is
+  // saved, until it has what its route type needs and the author adds it.
+  @tracked private newRule: RoutingRuleField | undefined;
+
+  private get NewRuleEditor() {
+    return this.newRule ? getComponent(this.newRule) : undefined;
+  }
+
+  private get newRuleMissing(): string | undefined {
+    return this.newRule ? missingTarget(this.newRule) : undefined;
+  }
+
   @action private add() {
-    this.args.onChange([...(this.args.rules ?? []), this.args.createRule()]);
+    let rule = this.args.createRule();
+    newRules.add(rule);
+    this.newRule = rule;
+  }
+
+  @action private saveNewRule() {
+    let rule = this.newRule;
+    if (!rule || missingTarget(rule)) {
+      return;
+    }
+    this.newRule = undefined;
+    newRules.delete(rule);
+    let rules = [...(this.args.rules ?? []), rule];
+    pinUnsetLinks(rules);
+    this.args.onChange(rules);
+  }
+
+  @action private cancelNewRule() {
+    if (this.newRule) {
+      newRules.delete(this.newRule);
+    }
+    this.newRule = undefined;
   }
 
   <template>
@@ -993,7 +1082,37 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
             {{/each}}
           </ol>
         {{/if}}
-        {{#if permissions.canWrite}}
+        {{#if this.NewRuleEditor}}
+          <div class='new-route' data-test-new-route>
+            <this.NewRuleEditor @format='edit' />
+            <div class='new-route-actions'>
+              <Button
+                @tone='primary'
+                @appearance='accent'
+                @size='s'
+                @disabled={{if this.newRuleMissing true false}}
+                {{on 'click' this.saveNewRule}}
+                data-test-new-route-save
+              >
+                Save route
+              </Button>
+              <Button
+                @tone='neutral'
+                @appearance='plain'
+                @size='s'
+                {{on 'click' this.cancelNewRule}}
+                data-test-new-route-cancel
+              >
+                Cancel
+              </Button>
+              {{#if this.newRuleMissing}}
+                <span class='new-route-hint' data-test-new-route-missing>
+                  {{this.newRuleMissing}}
+                </span>
+              {{/if}}
+            </div>
+          </div>
+        {{else if permissions.canWrite}}
           {{! The top level's button is styled like the realm config's other
               section actions, such as "New automation"; a child list's
               button is a quieter, outlined one. }}
@@ -1041,14 +1160,29 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
       .route-slot:only-child {
         grid-column: 1 / -1;
       }
+      .new-route {
+        display: grid;
+        gap: var(--boxel-sp-xs);
+        width: 100%;
+        padding: var(--boxel-sp-xs);
+        border: 1px dashed var(--border, var(--boxel-300));
+        border-radius: var(--boxel-border-radius);
+      }
+      .new-route-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--boxel-sp-xs);
+      }
+      .new-route-hint {
+        font-size: var(--boxel-font-size-xs);
+        line-height: var(--boxel-line-height-xs);
+        color: var(--muted-foreground, var(--boxel-450));
+      }
     </style>
   </template>
 }
 
-// What the author has typed into an input whose text is not yet a value
-// the route can hold: a card type that is still being typed, or `where`
-// JSON that doesn't parse yet. Kept by the route, so a reorder that hands
-// a route editor another route never shows one route's draft on another.
 // The text of a `where` filter as an object, or undefined when it is blank
 // or does not parse to one.
 function parseWhere(text: string | undefined): Record<string, any> | undefined {
@@ -1066,6 +1200,10 @@ function parseWhere(text: string | undefined): Record<string, any> | undefined {
   }
 }
 
+// What the author has typed into an input whose text is not yet a value
+// the route can hold: a card type that is still being typed, or `where`
+// JSON that doesn't parse yet. Kept by the route, so a reorder that hands
+// a route editor another route never shows one route's draft on another.
 class RouteDrafts {
   @tracked type: string | undefined;
   @tracked where: string | undefined;
@@ -1185,8 +1323,17 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return `The path of this page on your published site. A :name part, such as :slug in /posts/:slug, matches any value.${parent}`;
   }
 
+  // A route that is not in the list yet: "Add route" opened it.
+  private get isNew(): boolean {
+    return newRules.has(this.rule);
+  }
+
   private get parentEntry(): RouteEntry | undefined {
-    return this.entry?.parent;
+    if (this.entry) {
+      return this.entry.parent;
+    }
+    let parent = newRuleParents.get(this.rule);
+    return parent ? this.routesEditor?.entryFor(parent) : undefined;
   }
 
   private get parentFullPath(): string {
@@ -1740,8 +1887,9 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   // Child routes
 
   // A redirect resolves no card, so it can't have child routes.
+  // A new route gets child routes after it is saved.
   private get canHaveChildren(): boolean {
-    return this.kind !== 'redirect';
+    return !this.isNew && this.kind !== 'redirect';
   }
 
   private get childRules(): RoutingRuleField[] {
@@ -1758,22 +1906,16 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   @action
   createChild(): RoutingRuleField {
     let RuleClass = this.rule.constructor as typeof RoutingRuleField;
-    return isDynamicCardKind(this.kind)
+    let child = isDynamicCardKind(this.kind)
       ? new RuleClass({ path: '/', match: {} })
       : new RuleClass({ path: '/' });
+    newRuleParents.set(child, this.rule);
+    return child;
   }
 
   // A fixed card route has a card, or a link to one that is missing.
   private get hasCard(): boolean {
-    let slot = getRelationshipMembershipState(
-      this.rule as unknown as CardDef,
-      'instance',
-    ).membership?.[0];
-    return Boolean(
-      slot &&
-      slot.kind !== 'not-set' &&
-      (slot.reference || slot.kind === 'not-found' || slot.kind === 'error'),
-    );
+    return hasCardLink(this.rule);
   }
 
   @action
