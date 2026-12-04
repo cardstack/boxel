@@ -83,12 +83,15 @@ export type OAuthProviderEvent =
       grant?: Pseudonym;
       networkMatch?: NetworkMatch;
     }
-  // The token endpoint refused an exchange or refresh.
+  // The token endpoint refused an exchange or refresh. A code exchange
+  // refused for coming from another network than the browser that allowed
+  // the flow adds `networkMatch` (`other`), as `token-issued` would have.
   | {
       event: 'token-refused';
       error: string;
       client: string;
       network?: Pseudonym;
+      networkMatch?: NetworkMatch;
     }
   // A spent authorization or device code, or a used refresh token outside
   // its grace, came back: its grant is ended (`reuse`).

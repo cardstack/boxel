@@ -522,8 +522,8 @@ export interface LowerOperationDeclarationsResult {
 // and its `severity` says what became of that part. Most leave it inactive: a
 // problem with the card as a whole leaves the policy with no rules, one with a
 // rule leaves that rule out, and one with a grant leaves that grant out, or,
-// for `policy-not-filterable`, keeps it with nothing it can admit. The rest of
-// the policy applies. The codes in `KEEPS_ITS_PART` leave their part live.
+// for `policy-not-filterable` and `grant-paths-outside-rule`, keeps it with
+// nothing it can admit. The rest of the policy applies. The codes in `KEEPS_ITS_PART` leave their part live.
 export type PolicyIssueCode =
   // The realm's `policy` pointer names a card the index does not hold.
   | 'policy-card-missing'
@@ -545,11 +545,14 @@ export type PolicyIssueCode =
   // A grant with no operation name, or a `where` that is neither BXL source
   // nor the annotated `{ bxl, snapshot }` form.
   | 'invalid-grant'
-  // A grant whose `paths` isn't a list of prefixes, or holds a prefix the path
-  // specifier refuses. Recorded once for each such prefix. The whole grant is
-  // left out: leaving out only the bad prefixes could leave an empty list,
-  // which means no path limit.
+  // A rule or grant whose `paths` isn't a list of prefixes, or holds a prefix
+  // the path specifier refuses. Recorded once for each such prefix. The whole
+  // rule or grant is left out: leaving out only the bad prefixes could leave
+  // an empty list, which means no path limit.
   | 'invalid-paths'
+  // A grant whose `paths` share no path with its rule's. A target has to be
+  // under both, so the grant admits nothing. It is kept.
+  | 'grant-paths-outside-rule'
   // A grant naming an operation its rule's type neither declares nor carries
   // as a built-in behavior. A grant matches the name a caller invokes, so such
   // a grant would match nothing.
@@ -1247,8 +1250,9 @@ export type PolicyExplanationReason =
   // No rule governing the target's type has a grant for the operation. On the
   // search lane, none has one that compiled to a search filter.
   | 'no-grant'
-  // Grants for the operation match the target's type, but none of their paths
-  // covers the target's path, or where a create would store its card.
+  // Grants for the operation match the target's type, but none of them has
+  // both its own paths and its rule's covering the target's path, or where a
+  // create would store its card.
   | 'outside-paths'
   // Grants for the operation matched, and none of their predicates held.
   | 'predicate-false'
@@ -1299,6 +1303,9 @@ export interface ExplainedRule {
   // Where the rule is in the policy card, as a path into its attributes in
   // the form a policy issue's `path` takes: `rules[2]`.
   path: string;
+  // The prefixes every grant in the rule is limited to, as the author wrote
+  // them. Absent for a rule with no path limit.
+  paths?: string[];
   grants: ExplainedGrant[];
 }
 
@@ -1383,8 +1390,9 @@ export type ExplainedGrantOutcome =
   | 'held'
   | 'did-not-hold'
   | 'threw'
-  // The grant's paths don't cover the target's path, or where a create would
-  // store its card, so the gate set it aside without evaluating it.
+  // The grant's paths, or its rule's, don't cover the target's path, or where
+  // a create would store its card, so the gate set it aside without
+  // evaluating it.
   | 'outside-paths'
   // The gate decided without evaluating it: an earlier grant admitted the
   // invocation, or a refusal came first. On the search lane every predicate
@@ -1595,7 +1603,10 @@ export type ValidatedGrantInertia =
   // authorized only by composing a grant's filter into the search, and the
   // gate refuses every invocation built on one, so the grant has nothing to
   // compose. `policy-not-filterable` says why there is no filter.
-  'unfilterable';
+  | 'unfilterable'
+  // A grant whose paths share none with its rule's. A target has to be under
+  // both, so no target is. `grant-paths-outside-rule` says so.
+  | 'outside-rule-paths';
 
 // A `delete` answers with `null`: there is no state left to describe.
 export type OperationResult =

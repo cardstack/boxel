@@ -57,6 +57,12 @@ literal or fixed route at the same level, since the path serves that route. A
 card route (card id template or field match) with `"statusCode": 301` is an
 **alias**. An alias MUST NOT be canonical. It MUST answer 301 to the card's
 canonical address when the card has one, and serve the card when it doesn't.
+On a host URL (ADR 033), a card's own path MUST answer 302 to the card's
+canonical address when the card has one, and serve the card when it doesn't.
+It MUST NOT answer 301: a browser keeps a 301, and the card's own path is
+stable while its address moves when a route or a value changes. Off a host URL, a card's own path MUST serve the card. A realm with
+no card routes MUST NOT pay for this check, and a field match MUST search for
+the card only when the path is a card's own.
 
 ### 1.3. Nested routes resolve within their parent's card
 
@@ -96,7 +102,8 @@ routes at one level that match the same path. Keeping values unique is the
 author's job. A lookup that fails or is refused MUST end resolution with an error,
 which the server answers with 429 for a rate limit and 503 otherwise, never
 as not found. When a route matches a path but resolves to nothing, a card's
-own path and a realm file MUST still be served there.
+own path and a realm file MUST still be served there, or for a card's own
+path on a host URL, answer the 302 of §1.2.
 
 ### 1.5. Validation is the only way in
 
@@ -123,8 +130,8 @@ and MUST NOT read a type to answer a request, so a reader always gets the
 whole tree the last index validated. A path that a route dropped for a type
 that couldn't be read may answer, and that nothing else serves, MUST answer
 503, not 404: the next index may route it. While such a route is dropped,
-an alias MUST serve its card at its own path rather than answer a 301, as
-the tree may be missing the card's canonical route. When the index can't
+an alias, and a card's own path on a host URL, MUST serve the card rather
+than redirect, as the tree may be missing the card's canonical route. When the index can't
 be read, a read of the routes MUST fail rather than answer no routes, and
 the page MUST answer 503. Validation MUST drop each
 dynamic route past `MAX_DYNAMIC_HOST_ROUTES`, with a warning. Validation

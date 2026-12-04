@@ -49,7 +49,10 @@ export interface OAuthScope {
   // The most a realm lets a token holding this scope do, whatever its user
   // may (a ceiling, never a grant: the user's own permissions still decide).
   // A scope without one admits nothing in a realm, and no scope ever admits
-  // administering one.
+  // administering one. A resource whose tokens no realm accepts, such as
+  // `/mcp`, uses it as the most its own controllers may do in a realm for the
+  // caller: realms look a token up for their own audience only, so that check,
+  // not this field, keeps such a token out of them.
   realmPermission?: 'read' | 'write';
 }
 

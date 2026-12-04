@@ -345,6 +345,58 @@ module('Integration | search-entries resource', function (hooks) {
     );
   });
 
+  test('a search naming only cards in a realm still being looked up reports loading until the lookup ends, then settles', async function (assert) {
+    const nowhereRealmURL = 'http://test-realm/nowhere/';
+    let lookupStarted = false;
+    let answerLookup = () => {};
+    let lookupAnswered = new Promise<void>((resolve) => {
+      answerLookup = resolve;
+    });
+    let { virtualNetwork } = getService('network');
+    let noRealmAnswers = async (request: Request) => {
+      if (!request.url.startsWith(nowhereRealmURL)) {
+        return null;
+      }
+      if (request.method === 'HEAD') {
+        lookupStarted = true;
+        await lookupAnswered;
+      }
+      return new Response(null, { status: 404 });
+    };
+    virtualNetwork.mount(noRealmAnswers, { prepend: true });
+    try {
+      let query: SearchEntryWireQuery = {
+        cardUrls: [`${nowhereRealmURL}books/1.json`],
+        scope: 'cards',
+      };
+      let search = getResourceForTest(storeService, () => ({
+        named: { query },
+      }));
+      search.isLoading;
+      await waitUntil(() => lookupStarted);
+
+      assert.true(search.isLoading, 'the search is loading during the lookup');
+      assert.strictEqual(
+        search.entriesQuery,
+        undefined,
+        'no answer is recorded during the lookup',
+      );
+
+      answerLookup();
+      await settled();
+
+      assert.false(search.isLoading, 'the search settles once the lookup ends');
+      assert.deepEqual(
+        search.entriesQuery,
+        query,
+        'the search records its answer',
+      );
+      assert.strictEqual(search.entries.length, 0, 'no card matched');
+    } finally {
+      virtualNetwork.unmount(noRealmAnswers);
+    }
+  });
+
   test('registers file result URLs so clicks/overlay classify them as files', async function (assert) {
     // A file row's `file-meta` serialization is HTML-only / never stored, so
     // the operator-mode click + overlay path consults `knownFileMetaUrls` to
@@ -1965,6 +2017,70 @@ module('Integration | search-entries resource', function (hooks) {
         );
       }
       assert.strictEqual(search.meta.page.total, 4);
+    } finally {
+      storeService.searchEntries = originalSearchEntries;
+    }
+  });
+
+  test("a realm a refresh leaves out has no total, and the answer stays marked incomplete through another realm's refresh", async function (assert) {
+    let realm1Fails = false;
+    let originalSearchEntries = storeService.searchEntries.bind(storeService);
+    storeService.searchEntries = async (query, realms) => {
+      // As the server answers a search of one realm that fails to mount or
+      // search: a success with no rows, no per-realm totals, marked
+      // incomplete.
+      if (realm1Fails && realms?.length === 1 && realms[0] === testRealmURL) {
+        return { data: [], meta: { page: { total: 0 }, incomplete: true } };
+      }
+      return await originalSearchEntries(query, realms);
+    };
+
+    try {
+      let search = getResourceForTest(storeService, () => ({
+        named: {
+          query: {
+            filter: { 'item.on': bookRef },
+            realms: [testRealmURL, testRealm2URL],
+          },
+        },
+      }));
+      await search.loaded;
+      assert.strictEqual(search.meta.realmTotals?.[testRealmURL], 2);
+      assert.strictEqual(search.meta.realmTotals?.[testRealm2URL], 1);
+
+      realm1Fails = true;
+      await realm.write('books/3.json', bookDoc('Ink'));
+      await waitUntil(() => search.meta.incomplete === true, {
+        timeout: 10_000,
+      });
+      await settled();
+
+      assert.deepEqual(
+        search.entries.map((entry) => entry.realmUrl),
+        [testRealm2URL],
+        'the realm left out has no rows',
+      );
+      assert.strictEqual(
+        search.meta.realmTotals?.[testRealmURL],
+        undefined,
+        'the realm left out has no total',
+      );
+      assert.strictEqual(search.meta.realmTotals?.[testRealm2URL], 1);
+
+      await realm2.write('books/more.json', bookDoc('Quill'));
+      await waitUntil(() => search.entries.length === 2, { timeout: 10_000 });
+      await settled();
+
+      assert.true(
+        search.meta.incomplete,
+        "another realm's full answer leaves the answer marked incomplete",
+      );
+      assert.strictEqual(
+        search.meta.realmTotals?.[testRealmURL],
+        undefined,
+        'the realm left out still has no total',
+      );
+      assert.strictEqual(search.meta.realmTotals?.[testRealm2URL], 2);
     } finally {
       storeService.searchEntries = originalSearchEntries;
     }

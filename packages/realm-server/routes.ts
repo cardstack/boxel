@@ -162,6 +162,7 @@ import {
   KEY_SHARES_PATH,
   KEY_WRITE_TICKETS_PATH,
   OAUTH_PATH,
+  OAUTH_SIGN_IN_TOKEN_PATH,
   OPENROUTER_PASSTHROUGH_PATH,
   PLATFORM_OAUTH_CLIENTS_PATH,
   PLATFORM_SECRETS_PATH,
@@ -180,6 +181,7 @@ import {
   handleGoogleSignIn,
   handleGoogleSignInStart,
   handleMintLoginToken,
+  handleOAuthSignInToken,
   handleRenewSecureSession,
   handlePasswordChange,
   handlePasswordSignIn,
@@ -296,8 +298,9 @@ export type CreateRoutesArgs = {
   // MediaCache object store; absent means the POST capture endpoint
   // captures without persisting (and returns no served URL).
   mediaCacheAdapter?: MediaCacheAdapter;
-  // The change journal create-realm appends a new realm's `scan` event to;
-  // absent, the server records no history.
+  // The change journal create-realm appends a new realm's `scan` event to,
+  // and delete-realm a deleted realm's `delete-realm` event; absent, the
+  // server records no history.
   changeJournal?: ChangeJournal;
   // Bounded sync-wait budget for the POST capture endpoint. Defaults to
   // CAPTURE_SYNC_WAIT_BUDGET_MS; tests shrink it to exercise the
@@ -532,6 +535,12 @@ export function createRoutes(args: CreateRoutesArgs) {
     `${SECURE_SESSION_PATH}/login-token`,
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleMintLoginToken(args),
+  );
+  // Only an OAuth token reaches this: `boxel:sign-in-as-you` maps it.
+  router.post(
+    OAUTH_SIGN_IN_TOKEN_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleOAuthSignInToken(args),
   );
   router.post(
     `${SECURE_SESSION_PATH}/renewal`,

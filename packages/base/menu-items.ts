@@ -181,7 +181,7 @@ export function getDefaultCardMenuItems(
           if (!ref) {
             return;
           }
-          params.cardCrudFunctions.createCard?.(ref, undefined, {
+          return params.cardCrudFunctions.createCard?.(ref, undefined, {
             realmURL: card[realmURL],
           });
         },
@@ -226,12 +226,11 @@ export function getDefaultCardMenuItems(
   ) {
     menuItems.push({
       label: 'Open in Interact Mode',
-      action: () => {
+      action: () =>
         new OpenInInteractModeTool(params.toolContext).execute({
           cardId,
           format: params.format === 'edit' ? 'edit' : 'isolated',
-        });
-      },
+        }),
       icon: Eye,
       disabled: !card.id,
     });

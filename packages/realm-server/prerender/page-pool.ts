@@ -534,6 +534,13 @@ export class PagePool {
   // from pool state: waiting callers' kicks keep a failing refill running
   // pass after pass, so "no refill running" may never be observed.
   #refillFailures = 0;
+  // When the refill last gave up without making a standby, if no standby has
+  // been made since. While set, the browser is not producing pages: every
+  // caller that needs a fresh tab fails, so the server reports it in its
+  // heartbeat and the manager sends new work elsewhere. Cleared by the next
+  // standby that joins the pool, on this browser or on one a restart brings
+  // up.
+  #pageCreationFailingSince: number | undefined;
   #creatingStandbys = 0;
   // One entry per standby creation in flight. `closeAll` calls each to
   // abandon its creation; see `#createStandby`.
@@ -1212,6 +1219,29 @@ export class PagePool {
     await this.#ensureStandbyPool();
   }
 
+  // True while the pool cannot make pages: its last refill gave up and no
+  // standby has joined the pool since. See `#pageCreationFailingSince`.
+  get pageCreationFailing(): boolean {
+    return this.#pageCreationFailingSince !== undefined;
+  }
+
+  // When the current failure began, or undefined while the pool makes pages.
+  get pageCreationFailingSince(): number | undefined {
+    return this.#pageCreationFailingSince;
+  }
+
+  // Starts a refill when page creation is failing and none is running. A
+  // server whose pool is failing gets no new work from the manager, so no
+  // request arrives to kick the refill that would show it has recovered.
+  // Returns whether it started one.
+  retryFailedPageCreation(): boolean {
+    if (!this.pageCreationFailing || this.#ensuringStandbys) {
+      return false;
+    }
+    this.#kickStandbyRefill('page creation failing');
+    return true;
+  }
+
   async evictIdleAffinities(maxIdleMs: number): Promise<string[]> {
     if (!Number.isFinite(maxIdleMs) || maxIdleMs <= 0) {
       return [];
@@ -1850,6 +1880,12 @@ export class PagePool {
       if (!standby) {
         if (this.#closeGeneration === generation) {
           this.#refillFailures++;
+          if (this.#pageCreationFailingSince === undefined) {
+            this.#pageCreationFailingSince = Date.now();
+            log.warn(
+              `page creation failing: the standby refill gave up (page pool capacity ${this.#totalContextCount()}/${this.#maxPages + 1}); reporting it to the prerender manager until a standby is made`,
+            );
+          }
           // Waiting callers act on the failure now, rather than at the
           // settle, which their own kicks can postpone indefinitely.
           this.#wakeTabWaiters();
@@ -2204,6 +2240,12 @@ export class PagePool {
         return undefined;
       }
       this.#standbys.add(entry);
+      if (this.#pageCreationFailingSince !== undefined) {
+        log.info(
+          `page creation recovered after ${Date.now() - this.#pageCreationFailingSince}ms`,
+        );
+        this.#pageCreationFailingSince = undefined;
+      }
       this.#wakeTabWaiters();
       return entry;
     } catch (e) {

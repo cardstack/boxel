@@ -38,6 +38,9 @@ import { stubWindowOpen } from '../helpers/window-open';
 
 const AUTOMATION = `${testRealmURL}automations/nightly`;
 const PLANNED = `${testRealmURL}automations/planned`;
+const DENVER = `${testRealmURL}automations/denver`;
+const TWO_ZONES = `${testRealmURL}automations/two-zones`;
+const AT_HOME = `${testRealmURL}automations/at-home`;
 const AUTOMATION_MODULE = rri('@cardstack/catalog/automation/automation');
 
 function trigger(kind: string, extra: Record<string, unknown> = {}) {
@@ -100,6 +103,84 @@ const automationJSON = {
     meta: { adoptsFrom: { module: AUTOMATION_MODULE, name: 'Automation' } },
   },
 };
+
+// One daily schedule in Denver, where 7:30 AM in January is 14:30 UTC.
+const denverJSON = {
+  data: {
+    ...automationJSON.data,
+    attributes: {
+      ...automationJSON.data.attributes,
+      cardInfo: { name: 'Vail forecast', summary: null },
+      triggers: [
+        trigger('cron', {
+          label: 'morning',
+          expression: '30 7 * * *',
+          timeZone: 'America/Denver',
+        }),
+      ],
+    },
+  },
+};
+
+// The same automation with a second schedule in Tokyo, whose next run,
+// 7:00 AM on Jan 3 there, comes after Denver's.
+const twoZonesJSON = {
+  data: {
+    ...denverJSON.data,
+    attributes: {
+      ...denverJSON.data.attributes,
+      cardInfo: { name: 'Two desks', summary: null },
+      triggers: [
+        ...denverJSON.data.attributes.triggers,
+        trigger('cron', {
+          label: 'evening',
+          expression: '0 7 * * *',
+          timeZone: 'Asia/Tokyo',
+        }),
+      ],
+    },
+  },
+};
+
+// The zone the test browser runs in: UTC in CI.
+const VIEWER_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+// A daily schedule in the viewer's own zone.
+const atHomeJSON = {
+  data: {
+    ...denverJSON.data,
+    attributes: {
+      ...denverJSON.data.attributes,
+      cardInfo: { name: 'Home desk', summary: null },
+      triggers: [
+        trigger('cron', {
+          label: 'morning',
+          expression: '30 7 * * *',
+          timeZone: VIEWER_ZONE,
+        }),
+      ],
+    },
+  },
+};
+
+// How the viewer's own clock reads a moment, as the card words it beside a
+// time in another zone. The readings for the zones the tests run in are
+// spelled out; any other zone reads through Intl.
+function yourTime(
+  iso: string,
+  known: Record<string, string>,
+  withDay: boolean,
+): string {
+  return (
+    known[VIEWER_ZONE] ??
+    `(${new Intl.DateTimeFormat('en-US', {
+      timeZone: VIEWER_ZONE,
+      hour: 'numeric',
+      minute: '2-digit',
+      ...(withDay ? { month: 'short', day: 'numeric' } : {}),
+    }).format(new Date(iso))} your time)`
+  );
+}
 
 const ACTIVE = {
   switchedOn: true,
@@ -246,6 +327,9 @@ module('Acceptance | automation view', function (hooks) {
             },
           },
         },
+        'automations/denver.json': denverJSON,
+        'automations/two-zones.json': twoZonesJSON,
+        'automations/at-home.json': atHomeJSON,
         'automations/planned.json': {
           ...automationJSON,
           data: {
@@ -1712,6 +1796,190 @@ module('Acceptance | automation view', function (hooks) {
       .hasText('Running Group by label');
   });
 
+  module('limits', function () {
+    // The card's caps allow 1 save and 60 seconds a run, 5 credits a day and
+    // 10 a month. The first run saved once and ran 50 seconds: at the save
+    // limit, and near the time limit. The next run stayed well within both.
+    // Today's and this month's spend stay at and near their caps throughout,
+    // since they add up every run.
+    // A run that completed every milestone the script planned.
+    const COMPLETE_RUN = {
+      ...FAILED_RUN,
+      state: 'complete',
+      milestones: [
+        ...FAILED_RUN.milestones.filter((milestone) => milestone.planned),
+        {
+          name: 'Write digest',
+          planned: true,
+          startedAt: '2030-01-01T08:59:55.000Z',
+          endedAt: '2030-01-01T09:00:00.000Z',
+          ms: 5_000,
+        },
+      ],
+      ahead: [],
+      failedIn: null,
+    };
+    const OVER = {
+      ...ACTIVE,
+      lastRun: { ...COMPLETE_RUN, runId: 'run-1' },
+      lastRunUsage: {
+        callApiCalls: 0,
+        responseBytes: 0,
+        resolveCalls: 0,
+        aiCredits: 0,
+        writes: 1,
+        seconds: 50,
+      },
+      dailyCredits: 5,
+      spentToday: 5,
+      monthlyCredits: 10,
+      spentThisMonth: 9,
+    };
+    const WITHIN = {
+      ...OVER,
+      lastRun: { ...OVER.lastRun, runId: 'run-2' },
+      lastRunUsage: { ...OVER.lastRunUsage, writes: 0, seconds: 10 },
+    };
+
+    // A run ending changes the automation's row and not its card, so the
+    // realm tells its direct writers with a `job` event.
+    function simulateRunEnded() {
+      mockMatrixUtils.simulateRemoteMessage(
+        mockMatrixUtils.getRoomIdForRealmAndUser(
+          testRealmURL,
+          '@testuser:localhost',
+        ),
+        testRealmInfo.realmUserId!,
+        {
+          eventName: 'job',
+          runId: 'run-2',
+          automation: AUTOMATION,
+          state: 'complete',
+          step: 'script',
+          milestone: null,
+          realmURL: testRealmURL,
+        },
+        { type: APP_BOXEL_REALM_EVENT_TYPE },
+      );
+    }
+
+    test('the embedded view shows the limits the last run reached or came near, and none once a later run stays within its limits', async function (assert) {
+      answer = { status: 200, attributes: OVER };
+      await openFormat('embedded');
+      await waitFor('[data-test-automation-embedded-limit]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-embedded-limit]')
+        .hasAttribute(
+          'data-test-automation-embedded-limit',
+          'danger',
+          'a limit the last run reached shows as the alert',
+        )
+        .hasText(
+          'Last run: Saves at limit +1',
+          'the chip names the run, the limit reached first, and counts the one the run came near',
+        )
+        .hasAttribute(
+          'title',
+          'Saves: 1 of 1 last run. Run time: 50 s of 1 min last run',
+          'the tooltip names every limit the chip counts',
+        );
+
+      answer = { status: 200, attributes: WITHIN };
+      simulateRunEnded();
+      await waitUntil(
+        () => !document.querySelector('[data-test-automation-embedded-limit]'),
+        {
+          timeout: 10000,
+          timeoutMessage: 'the limit chip stayed after a run within limits',
+        },
+      );
+      assert
+        .dom('[data-test-automation-embedded-limit]')
+        .doesNotExist(
+          'a last run within its limits shows no limit warning or alert, however near the day’s and month’s spend are to their caps',
+        );
+      assert
+        .dom('[data-test-automation-embedded-state="On"]')
+        .exists('the view still has the automation’s status');
+    });
+
+    test('the fitted view shows the limits the last run reached or came near, and none once a later run stays within its limits', async function (assert) {
+      answer = { status: 200, attributes: OVER };
+      await openFormat('fitted');
+      await waitFor('[data-test-automation-fitted-limit]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-fitted-limit="danger"]')
+        .exists('a limit the last run reached shows as the alert');
+      assert
+        .dom('[data-test-automation-fitted-limit="danger"]')
+        .hasText('Saves at limit +1')
+        .hasAttribute(
+          'title',
+          'Saves: 1 of 1 last run. Run time: 50 s of 1 min last run',
+          'the tooltip names every limit the chip counts',
+        );
+      let items = () => [
+        ...new Set(
+          [
+            ...document.querySelectorAll(
+              '[data-test-automation-fitted-limit-item]',
+            ),
+          ].map(
+            (item) =>
+              `${item.getAttribute('data-test-automation-fitted-limit-item')}: ${item.getAttribute('data-reached')}`,
+          ),
+        ),
+      ];
+      await waitUntil(() => items().length > 0, {
+        timeout: 10000,
+        timeoutMessage: 'no fitted size listed the limits',
+      });
+      assert.deepEqual(
+        items(),
+        ['Saves: true', 'Run time: false'],
+        'the sizes with room list only the last run’s limits: the one reached, then the one it came near',
+      );
+
+      answer = { status: 200, attributes: WITHIN };
+      simulateRunEnded();
+      await waitUntil(
+        () => !document.querySelector('[data-test-automation-fitted-limit]'),
+        {
+          timeout: 10000,
+          timeoutMessage: 'the limit chip stayed after a run within limits',
+        },
+      );
+      assert
+        .dom('[data-test-automation-fitted-limit]')
+        .doesNotExist(
+          'a last run within its limits shows no limit warning or alert',
+        );
+      assert
+        .dom('[data-test-automation-fitted-limit-item]')
+        .doesNotExist(
+          'nor lists a limit, however near the day’s and month’s spend are to their caps',
+        );
+      // The month's spend still shows, amber at 9 of 10 credits: the bar
+      // reads the month's spend, not the last run.
+      assert
+        .dom('[data-test-automation-fitted-spending]')
+        .hasText('9 of 10 credits', 'the view still has the month’s spend');
+      assert.strictEqual(
+        document
+          .querySelector<HTMLElement>(
+            '[data-test-automation-fitted-money] [data-test-pretui-progress]',
+          )
+          ?.style.getPropertyValue('--pretui-progress-hue'),
+        'var(--warning)',
+        'the month’s bar stays amber from 80% of the monthly cap',
+      );
+    });
+  });
+
   test('a run that has reached no milestone yet reads as running', async function (assert) {
     answer = {
       status: 200,
@@ -1837,6 +2105,230 @@ module('Acceptance | automation view', function (hooks) {
         'Waiting for the run to go on after batched AI',
         'a deadline already past says the run is about to go on, not when the batch was due',
       );
+  });
+
+  test("the schedule and the next run read in the trigger's zone, named, with the viewer's own time beside them", async function (assert) {
+    let nextRun = '2030-01-02T14:30:00.000Z';
+    let lastRun = '2030-01-01T14:31:00.000Z';
+    answer = {
+      status: 200,
+      attributes: {
+        ...ACTIVE,
+        nextRun,
+        lastFinishedAt: lastRun,
+        triggers: [{ label: 'morning', runs: 4, nextRun, spent: false }],
+      },
+    };
+    let denverViewer = VIEWER_ZONE === 'America/Denver';
+    let nextAside = yourTime(
+      nextRun,
+      { UTC: '(2:30 PM your time)', 'America/New_York': '(9:30 AM your time)' },
+      false,
+    );
+    let lastAside = yourTime(
+      lastRun,
+      { UTC: '(2:31 PM your time)', 'America/New_York': '(9:31 AM your time)' },
+      false,
+    );
+
+    await openFormat('embedded', DENVER);
+    await waitFor('[data-test-automation-embedded-next]', { timeout: 10000 });
+    assert
+      .dom('[data-test-automation-embedded-trigger]')
+      .includesText(
+        'Every day at 7:30 AM Denver time',
+        "the schedule names the trigger's zone",
+      );
+    assert
+      .dom('[data-test-automation-embedded-next]')
+      .includesText(
+        'Next run Jan 2, 7:30 AM MST',
+        'the next run reads in the same zone as the schedule, named',
+      );
+    if (!denverViewer) {
+      assert
+        .dom('[data-test-automation-embedded-next-local]')
+        .hasText(nextAside, "the viewer's own clock follows");
+    }
+
+    await openFormat('fitted', DENVER);
+    await waitFor('[data-test-automation-fitted-next]', { timeout: 10000 });
+    let size = (width: number, height: number) =>
+      `.item-sizer[style="width: ${width}px; height: ${height}px"]`;
+    let tight = size(250, 275);
+    let roomy = size(400, 275);
+    let strip = size(720, 105);
+    assert
+      .dom(`${tight} [data-test-automation-fitted-when]`)
+      .includesText('Every day at 7:30 AM');
+    assert
+      .dom(
+        `${tight} [data-test-automation-fitted-when] [data-test-automation-zone="short"]`,
+      )
+      .isVisible('a tight size names the zone by abbreviation');
+    assert
+      .dom(
+        `${tight} [data-test-automation-fitted-when] [data-test-automation-zone="long"]`,
+      )
+      .isNotVisible('a tight size leaves out the zone by city');
+    assert
+      .dom(`${tight} [data-test-automation-fitted-next]`)
+      .includesText('Next run Jan 2, 7:30 AM MST');
+    assert
+      .dom(`${tight} [data-test-automation-fitted-next-local]`)
+      .isNotVisible("a tight size leaves out the viewer's own time");
+    assert
+      .dom(
+        `${roomy} [data-test-automation-fitted-when] [data-test-automation-zone="long"]`,
+      )
+      .isVisible('a roomy size names the zone by city')
+      .hasText('Denver time');
+    assert
+      .dom(
+        `${roomy} [data-test-automation-fitted-when] [data-test-automation-zone="short"]`,
+      )
+      .isNotVisible();
+    assert
+      .dom(`${roomy} [data-test-automation-fitted-next]`)
+      .includesText('Next run Jan 2, 7:30 AM MST');
+    if (!denverViewer) {
+      assert
+        .dom(`${roomy} [data-test-automation-fitted-next-local]`)
+        .isVisible("a roomy size has room for the viewer's own time")
+        .hasText(nextAside);
+      assert
+        .dom(`${strip} [data-test-automation-fitted-next-local]`)
+        .isNotVisible("the wide strip's narrow column leaves it out");
+    }
+
+    await openIsolated(DENVER);
+    await waitForStatus();
+    let status = text('[data-test-automation-status]') ?? '';
+    assert.true(
+      status.includes('Next run Jan 2, 2030, 7:30 AM MST'),
+      `the header's next run reads in the trigger's zone: ${status}`,
+    );
+    assert.true(
+      status.includes('Last run: Completed Jan 1, 2030, 7:31 AM MST'),
+      `the header's last run reads in the same zone: ${status}`,
+    );
+    if (!denverViewer) {
+      assert.deepEqual(
+        [
+          ...document.querySelectorAll(
+            '[data-test-automation-status] [data-test-automation-status-local]',
+          ),
+        ].map((el) => el.textContent?.trim()),
+        [nextAside, lastAside],
+        "the viewer's own clock follows the next and the last run",
+      );
+    }
+  });
+
+  test("the next run reads in the zone of the trigger that fires it, and the last run in the viewer's zone when the triggers' zones differ", async function (assert) {
+    let denverNext = '2030-01-02T14:30:00.000Z';
+    let tokyoNext = '2030-01-02T22:00:00.000Z';
+    let lastRun = '2030-01-01T14:31:00.000Z';
+    answer = {
+      status: 200,
+      attributes: {
+        ...ACTIVE,
+        nextRun: denverNext,
+        lastFinishedAt: lastRun,
+        triggers: [
+          { label: 'morning', runs: 4, nextRun: denverNext, spent: false },
+          { label: 'evening', runs: 4, nextRun: tokyoNext, spent: false },
+        ],
+      },
+    };
+
+    await openFormat('embedded', TWO_ZONES);
+    await waitFor('[data-test-automation-embedded-next]', { timeout: 10000 });
+    assert.deepEqual(
+      [
+        ...document.querySelectorAll('[data-test-automation-embedded-trigger]'),
+      ].map((el) => el.textContent?.replace(/\s+/g, ' ').trim()),
+      ['Every day at 7:30 AM Denver time', 'Every day at 7:00 AM Tokyo time'],
+      "each schedule names its own trigger's zone",
+    );
+    assert
+      .dom('[data-test-automation-embedded-next]')
+      .includesText(
+        'Next run Jan 2, 7:30 AM MST',
+        "the next run reads in the zone of the trigger that fires it, Denver's",
+      );
+
+    await openIsolated(TWO_ZONES);
+    await waitForStatus();
+    let status = text('[data-test-automation-status]') ?? '';
+    assert.true(
+      status.includes('Next run Jan 2, 2030, 7:30 AM MST'),
+      `the header's next run reads in Denver's zone: ${status}`,
+    );
+    let viewerLastRun =
+      {
+        UTC: 'Jan 1, 2030, 2:31 PM UTC',
+        'America/New_York': 'Jan 1, 2030, 9:31 AM EST',
+      }[VIEWER_ZONE] ??
+      new Intl.DateTimeFormat('en-US', {
+        timeZone: VIEWER_ZONE,
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZoneName: 'short',
+      }).format(new Date(lastRun));
+    assert.true(
+      status.includes(`Last run: Completed ${viewerLastRun}`),
+      `the header's last run reads in the viewer's zone, with no zone shared: ${status}`,
+    );
+    assert
+      .dom('[data-test-automation-trigger-progress="evening"]')
+      .includesText(
+        'Next run Jan 3, 2030, 7:00 AM GMT+9',
+        "Tokyo's schedule reads its next run in Tokyo",
+      );
+    assert
+      .dom(
+        '[data-test-automation-trigger-progress="evening"] [data-test-automation-status-local]',
+      )
+      .hasText(
+        yourTime(
+          tokyoNext,
+          {
+            UTC: '(Jan 2, 10:00 PM your time)',
+            'America/New_York': '(Jan 2, 5:00 PM your time)',
+          },
+          true,
+        ),
+        "the viewer's own time names the day when the viewer's day differs",
+      );
+  });
+
+  test("a schedule in the viewer's own zone adds no viewer's time", async function (assert) {
+    let nextRun = '2030-01-02T14:30:00.000Z';
+    answer = {
+      status: 200,
+      attributes: {
+        ...ACTIVE,
+        nextRun,
+        lastFinishedAt: '2030-01-01T14:31:00.000Z',
+        triggers: [{ label: 'morning', runs: 4, nextRun, spent: false }],
+      },
+    };
+
+    await openFormat('embedded', AT_HOME);
+    await waitFor('[data-test-automation-embedded-next]', { timeout: 10000 });
+    assert.dom('[data-test-automation-embedded-next-local]').doesNotExist();
+
+    await openFormat('fitted', AT_HOME);
+    await waitFor('[data-test-automation-fitted-next]', { timeout: 10000 });
+    assert.dom('[data-test-automation-fitted-next-local]').doesNotExist();
+
+    await openIsolated(AT_HOME);
+    await waitForStatus();
+    assert.dom('[data-test-automation-status-local]').doesNotExist();
   });
 
   test('a paused automation shows no next run in the fitted and embedded views', async function (assert) {

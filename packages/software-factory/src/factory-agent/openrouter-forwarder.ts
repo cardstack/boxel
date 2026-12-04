@@ -3,9 +3,9 @@
  * profile signed in with OAuth.
  *
  * opencode's provider sends a fixed `Authorization` header on every call and
- * never refreshes it. A Matrix profile hands it a 7-day realm-server session,
- * but an OAuth access token lasts only minutes, and boxel-cli gives an OAuth
- * profile's token to no one (`getServerToken()` refuses). So opencode is
+ * never refreshes it. A password profile hands it a 7-day realm-server
+ * session, but an OAuth access token lasts only minutes, and boxel-cli gives
+ * an OAuth profile's token to no one. So opencode is
  * pointed here instead: each call is checked against a bearer made for this
  * process alone, then sent on to the realm server's
  * `/_openrouter/chat/completions` through `forward`, which is boxel-cli's

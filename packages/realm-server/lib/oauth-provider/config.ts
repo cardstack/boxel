@@ -28,6 +28,11 @@ import {
   type TokenLimit,
 } from './token-limit.ts';
 import {
+  DEFAULT_LOOPBACK_NETWORK_CHECK,
+  OAUTH_LOOPBACK_NETWORK_CHECK_VAR,
+  type LoopbackNetworkCheck,
+} from './network-binding.ts';
+import {
   DEFAULT_UNCONNECTED_CLIENT_CAP,
   OAUTH_UNCONNECTED_CLIENT_CAP_VAR,
   parseUnconnectedClientCap,
@@ -232,6 +237,25 @@ export function readDeviceCodeLimit(
     );
   }
   return limit;
+}
+
+// Whether a code exchange from another network than the browser that allowed
+// the flow is refused (see `network-binding.ts`). Read only when the provider
+// is on. Unset, `log`; any value but `log` or `enforce` stops the server
+// rather than leaving the check in a mode nobody chose.
+export function readLoopbackNetworkCheck(
+  env: Record<string, string | undefined>,
+): LoopbackNetworkCheck {
+  let value = env[OAUTH_LOOPBACK_NETWORK_CHECK_VAR]?.trim();
+  if (!value) {
+    return DEFAULT_LOOPBACK_NETWORK_CHECK;
+  }
+  if (value !== 'log' && value !== 'enforce') {
+    throw new OAuthProviderConfigError(
+      `${OAUTH_LOOPBACK_NETWORK_CHECK_VAR} must be log or enforce, not "${value}"`,
+    );
+  }
+  return value;
 }
 
 // The token endpoint's limits (see `token-limit.ts`). Read only when the
