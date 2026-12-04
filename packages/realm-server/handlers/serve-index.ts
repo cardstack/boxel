@@ -518,12 +518,22 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     // directory are not enough: a path counts only where a visitor who isn't
     // signed in may read the card or file there, so that a realm without
     // public read answers a path that holds something the visitor can't read
-    // as it answers a path that holds nothing.
+    // as it answers a path that holds nothing. Each path is checked at most
+    // once per request, whatever its query string.
     let visitorMayRead = (read: PageRead) =>
       visitorMayReadPage(read, undefined, routingDeps, ctxt.req.headers);
-    let isCardPath = async (url: URL) =>
-      (await isIndexedCardInstance(url, routingDeps)) &&
-      (!hostURL || (await visitorMayRead({ url, isCard: true })));
+    let cardPathChecks = new Map<string, Promise<boolean>>();
+    let isCardPath = (url: URL) => {
+      let key = new URL(url.pathname, url).href;
+      let check = cardPathChecks.get(key);
+      if (!check) {
+        check = (async () =>
+          (await isIndexedCardInstance(url, routingDeps)) &&
+          (!hostURL || (await visitorMayRead({ url, isCard: true }))))();
+        cardPathChecks.set(key, check);
+      }
+      return check;
+    };
     let isFilePath = async (url: URL) =>
       (await isRealmFilePath(url, routingDeps)) &&
       (!hostURL || (await visitorMayRead({ url, isCard: false })));
@@ -901,13 +911,17 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
         resolution?.kind === 'alias' &&
         !hasUnavailableRoutes(hostRoutesValidation!)
       ) {
-        let target = await aliasRedirectTarget({
+        let target = await canonicalRedirectTarget({
+          from: 'alias',
           requestURL,
           realm: routedRealm,
           routes: hostRoutes,
           cardHref: resolution.cardHref,
-          canonicalPathname: resolved.canonicalPathname,
-          visitorHeaders: ctxt.req.headers,
+          servedPathname: resolved.canonicalPathname,
+          lookups: visitorHostRouteLookups({
+            realm: routedRealm,
+            visitorHeaders: ctxt.req.headers,
+          }),
         });
         if (target) {
           ctxt.redirect(target.href);
@@ -961,6 +975,55 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
         matchedNothing = true;
       }
     }
+    // On a host URL, a card's own path answers 302 to the card's canonical
+    // address, so old links and pasted card URLs reach the address the site
+    // links to. It is a 302, not a 301, because a browser keeps a 301: the
+    // card's own path is stable, but its address moves when a route or a
+    // value changes, and a kept redirect would then send the visitor to an
+    // address that no longer serves the card. A card no route fits is served
+    // at its own path, as is every card off a host URL. The reverse lookup of a card id template or a
+    // fixed card route reads only the path; a field match searches for the
+    // card only once the path is known to be a card's own, and an address is
+    // checked against the card it serves only then too. While a route is
+    // dropped because its type couldn't be read, the card is served at its
+    // own path, as an alias serves it.
+    if (
+      hostURL &&
+      routedRealm &&
+      hostRoutesValidation &&
+      hostRoutes.length > 0 &&
+      !fixedRouteMatched &&
+      !dynamicServeRule &&
+      !isIndexRequest &&
+      !hasUnavailableRoutes(hostRoutesValidation)
+    ) {
+      let ownCardURL = new URL(cardURL.pathname, cardURL);
+      let isOwnCardPath = () => isCardPath(ownCardURL);
+      let lookups = visitorHostRouteLookups({
+        realm: routedRealm,
+        visitorHeaders: ctxt.req.headers,
+      });
+      let target = await canonicalRedirectTarget({
+        from: 'card path',
+        requestURL,
+        realm: routedRealm,
+        routes: hostRoutes,
+        cardHref: ownCardURL.href,
+        servedPathname: requestURL.pathname,
+        lookups: {
+          ...lookups,
+          findCard: async (request) =>
+            (await isOwnCardPath()) ? lookups.findCard(request) : undefined,
+        },
+        mayRedirect: isOwnCardPath,
+      });
+      if (target) {
+        ctxt.redirect(target.href);
+        ctxt.status = 302;
+        return;
+      }
+    }
+
     // A path some route matched that resolved to nothing answers 404, unless
     // it is a card's own path or names a file of the realm, which are still
     // served there. A path that a route dropped because its type couldn't
@@ -1379,31 +1442,40 @@ function routeRedirectTarget(
   return target;
 }
 
-// Where an alias sends the request with its 301: the canonical address of
-// the alias's card, worked out from the index as the visitor. `routes` is the
-// whole validated tree. `undefined` when the alias serves the card at its own
-// path instead, which it does whenever a permanent redirect could be wrong
-// or can't be worked out:
-// - the card has no canonical address, or it is the alias's own path;
+// Where a request for one of a card's paths that isn't its address (an
+// alias, or on a host URL the card's own path) redirects it: the canonical
+// address of the card, worked out from the index as the visitor. `routes` is
+// the whole validated tree, and `servedPathname` the path the card is served
+// at when there is no redirect. `undefined` when the card is served there
+// instead, which it is whenever the redirect could be wrong or can't be
+// worked out:
+// - the card has no canonical address, or it is `servedPathname`;
+// - `mayRedirect` says no, which it is asked before the address is checked
+//   against the card it serves;
 // - the address resolves to another card, which has the same value;
 // - a lookup fails or is refused.
-async function aliasRedirectTarget({
+async function canonicalRedirectTarget({
+  from,
   requestURL,
   realm,
   routes,
   cardHref,
-  canonicalPathname,
-  visitorHeaders,
+  servedPathname,
+  lookups,
+  mayRedirect,
 }: {
+  // Names the request in the log.
+  from: 'alias' | 'card path';
   requestURL: URL;
   realm: Realm;
   routes: readonly HostRoute[];
   cardHref: string;
-  canonicalPathname: string;
-  visitorHeaders: Record<string, string | string[] | undefined>;
+  servedPathname: string;
+  lookups: ReturnType<typeof visitorHostRouteLookups>;
+  mayRedirect?: () => Promise<boolean>;
 }): Promise<URL | undefined> {
+  let label = `${from} ${requestURL.pathname}`;
   try {
-    let lookups = visitorHostRouteLookups({ realm, visitorHeaders });
     let canonical = await hostRouteCanonicalAddress(cardHref, {
       routes,
       realmURL: new URL(realm.url),
@@ -1414,7 +1486,10 @@ async function aliasRedirectTarget({
     }
     let target = routeRedirectTarget(canonical.address, realm.url, requestURL);
     // Two dynamic routes can give the same path.
-    if (target.pathname === canonicalPathname) {
+    if (target.pathname === servedPathname) {
+      return undefined;
+    }
+    if (mayRedirect && !(await mayRedirect())) {
       return undefined;
     }
     if (canonical.route.kind !== 'fixed-card') {
@@ -1425,7 +1500,7 @@ async function aliasRedirectTarget({
       )?.resolution;
       if (served?.kind !== 'card' || served.cardHref !== cardHref) {
         hostRoutesLog.warn(
-          `alias ${requestURL.pathname} serves its card: its canonical address ${target.pathname} serves ${
+          `${label} serves its card: its canonical address ${target.pathname} serves ${
             served?.kind === 'card'
               ? served.cardHref
               : `no card (${served?.kind})`
@@ -1434,13 +1509,11 @@ async function aliasRedirectTarget({
         return undefined;
       }
     }
-    hostRoutesLog.debug(
-      `alias ${requestURL.pathname} redirects to ${target.pathname}`,
-    );
+    hostRoutesLog.debug(`${label} redirects to ${target.pathname}`);
     return target;
   } catch (error) {
     hostRoutesLog.warn(
-      `alias ${requestURL.pathname} serves its card: the lookup of its canonical address failed: ${
+      `${label} serves its card: the lookup of its canonical address failed: ${
         error instanceof Error ? error.message : String(error)
       }`,
     );

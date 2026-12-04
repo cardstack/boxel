@@ -17,7 +17,7 @@ import {
   Menu,
 } from '@cardstack/boxel-ui/components';
 
-import { cn, or, toMenuItems } from '@cardstack/boxel-ui/helpers';
+import { cn, or } from '@cardstack/boxel-ui/helpers';
 import type { MenuItemOptions } from '@cardstack/boxel-ui/helpers';
 
 import {
@@ -30,6 +30,7 @@ import {
 import {
   cardTypeDisplayName,
   cardTypeIcon,
+  isCardInstance,
   rri,
   type ToolContext,
 } from '@cardstack/runtime-common';
@@ -57,6 +58,7 @@ import { detectStackItemTypeForTarget } from '../../lib/stack-item';
 
 import Overlays from './overlays';
 
+import type ActionFailuresService from '../../services/action-failures';
 import type OperatorModeStateService from '../../services/operator-mode-state-service';
 import type StoreService from '../../services/store';
 import type WorkspacePinsService from '../../services/workspace-pins';
@@ -79,6 +81,7 @@ function shouldRenderCompact(width: number, height: number): boolean {
 
 export default class OperatorModeOverlays extends Overlays {
   overlayClassName = 'actions-overlay';
+  @service declare private actionFailures: ActionFailuresService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private store: StoreService;
   @service declare private workspacePins: WorkspacePinsService;
@@ -596,6 +599,18 @@ export default class OperatorModeOverlays extends Overlays {
         }
       : undefined;
 
+    // A prerendered card is only an id; its title is known once it is loaded.
+    // A file is named by its file name.
+    const instance = this.peekInstance(cardDefOrId, renderedCard);
+    const fileName = isFile
+      ? (instance as { name?: unknown } | undefined)?.name
+      : undefined;
+    const subject = isCardInstance(instance)
+      ? instance.cardTitle
+      : typeof fileName === 'string'
+        ? fileName
+        : undefined;
+
     const copyUrlItem: MenuItemOptions = {
       label: isFile ? 'Copy File URL' : 'Copy Card URL',
       action: () =>
@@ -638,7 +653,7 @@ export default class OperatorModeOverlays extends Overlays {
           dangerous: true,
         });
       }
-      return toMenuItems(menuItems);
+      return this.actionFailures.menuItems(menuItems, { subject });
     }
 
     const cardMenuItems =
@@ -671,6 +686,8 @@ export default class OperatorModeOverlays extends Overlays {
     }
     leadingItems.push(viewItem);
 
-    return toMenuItems([...leadingItems, ...visibleItems]);
+    return this.actionFailures.menuItems([...leadingItems, ...visibleItems], {
+      subject,
+    });
   }
 }

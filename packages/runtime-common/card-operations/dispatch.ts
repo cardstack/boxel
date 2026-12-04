@@ -1054,7 +1054,7 @@ async function resolveAndGate(
       }
       if (
         path !== 'unplaced' &&
-        !named.some((grant) => grantCoversPath(grant, path))
+        !named.some((entry) => grantCoversPath(entry, path))
       ) {
         scope.trace?.refused('outside-paths');
         throw notPermitted(target, name);

@@ -3804,6 +3804,9 @@ importers:
       '@cardstack/postgres':
         specifier: workspace:*
         version: link:../postgres
+      '@cardstack/realm-historian':
+        specifier: workspace:*
+        version: link:../realm-historian
       '@cardstack/realm-test-harness':
         specifier: workspace:*
         version: link:../realm-test-harness

@@ -35,11 +35,12 @@ import type { CompiledOperationGrant, CompiledPolicyRule } from './policy.ts';
 //
 // It is a diagnostic, and it doesn't evaluate a code grant's `where`: a live
 // `readSource` grant on a code type counts as covering the realm's modules
-// under its paths for every kind of caller it can admit. One whose `where`
-// can never hold for a signed-in caller, as `actor() == "anonymous"` can't,
-// covers only callers who aren't signed in, and one that doesn't name them
-// covers only signed-in callers. Nor can it tell a module's extension from its identifier, so a
-// `GtsFileDef` grant counts as covering a `.ts` module too. A caller a `where`
+// under its paths and its rule's for every kind of caller it can admit. One
+// whose `where` can never hold for a signed-in caller, as
+// `actor() == "anonymous"` can't, covers only callers who aren't signed in,
+// and one that doesn't name them covers only signed-in callers. Nor can it
+// tell a module's extension from its identifier, so a `GtsFileDef` grant
+// counts as covering a `.ts` module too. A caller a `where`
 // leaves out, or a card defined in a `.ts` module, can still meet a module no
 // grant reaches.
 // ============================================================================
@@ -94,13 +95,19 @@ export async function moduleAccessIssues(
   env: ModuleAccessEnvironment,
 ): Promise<ModuleAccessIssue[]> {
   let codeKeys = new Set(CODE_TYPES.map((ref) => env.typeKey(ref)));
-  let codeGrants: ModuleAccessRule['grants'] = [];
+  let codeGrants: (ModuleAccessRule['grants'][number] & {
+    rule: CompiledPolicyRule;
+  })[] = [];
   for (let { rule, types, grants } of rules) {
     let onCode =
       codeKeys.has(env.typeKey(rule.targetType)) ||
       (types[0] !== undefined && codeKeys.has(types[0]));
     if (onCode) {
-      codeGrants.push(...grants.filter(({ base }) => base === 'readSource'));
+      codeGrants.push(
+        ...grants
+          .filter(({ base }) => base === 'readSource')
+          .map((entry) => ({ ...entry, rule })),
+      );
     }
   }
   // Whether some code grant covers a module for a kind of caller.
@@ -109,11 +116,13 @@ export async function moduleAccessIssues(
       (entry) =>
         (kind === 'signedIn'
           ? entry.opensToSignedIn
-          : entry.opensToAnonymous) && underPaths(entry.grant, module),
+          : entry.opensToAnonymous) &&
+        underPaths(entry.rule, entry.grant, module),
     );
   let everywhere = (kind: 'signedIn' | 'anonymous') =>
     codeGrants.some(
       (entry) =>
+        !entry.rule.paths &&
         !entry.grant.paths &&
         (kind === 'signedIn' ? entry.opensToSignedIn : entry.opensToAnonymous),
     );
@@ -123,8 +132,8 @@ export async function moduleAccessIssues(
 
   let issues: ModuleAccessIssue[] = [];
   for (let { rule, types, grants } of rules) {
-    // A grant whose callers a code grant with no paths covers needs no
-    // module looked up.
+    // A grant whose callers a code grant with no paths, in a rule with none,
+    // covers needs no module looked up.
     let reading = grants.filter(
       ({ base, opensToSignedIn, opensToAnonymous }) =>
         (base === 'read' || base === 'query') &&
@@ -180,12 +189,16 @@ export async function moduleAccessIssues(
   return issues;
 }
 
-// Whether a code grant's paths cover a module. A module is named as its
-// identifier, which can leave out the extension of the file it is stored
-// in, so one named that way is covered where a file it may be stored in
-// is: its `.gts`, `.gjs`, `.ts` or `.js`.
-function underPaths(grant: CompiledOperationGrant, module: string): boolean {
-  if (!grant.paths) {
+// Whether a code grant's paths, and its rule's, cover a module. A module is
+// named as its identifier, which can leave out the extension of the file it
+// is stored in, so one named that way is covered where a file it may be
+// stored in is: its `.gts`, `.gjs`, `.ts` or `.js`.
+function underPaths(
+  rule: CompiledPolicyRule,
+  grant: CompiledOperationGrant,
+  module: string,
+): boolean {
+  if (!rule.paths && !grant.paths) {
     return true;
   }
   let files = hasExecutableExtension(module)
@@ -193,7 +206,11 @@ function underPaths(grant: CompiledOperationGrant, module: string): boolean {
     : ['.gts', '.gjs', '.ts', '.js'].map(
         (extension) => `${module}${extension}`,
       );
-  return files.some((file) => pathSpecifierMatches(grant.paths!, file, 'file'));
+  return files.some((file) =>
+    [rule.paths, grant.paths].every(
+      (paths) => !paths || pathSpecifierMatches(paths, file, 'file'),
+    ),
+  );
 }
 
 // The governed realm's modules the cards a rule admits are defined in: its

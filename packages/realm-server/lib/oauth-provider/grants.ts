@@ -19,9 +19,15 @@ export const NON_RENEWING_GRANT_TTL_SECONDS = 60 * 60;
 
 // Why a grant ended (`ended_reason`, ADR 021 §1.9): the user disconnected it,
 // its client revoked one of its tokens, one of its codes or refresh tokens
-// was used again, or the user's OAuth grants were revoked with their
-// sessions.
-export type GrantEndReason = 'user' | 'client' | 'reuse' | 'sessions-revoked';
+// was used again, the user's OAuth grants were revoked with their sessions,
+// or its code was exchanged from another network than the browser that
+// allowed it (`network`, ADR 021 §1.7).
+export type GrantEndReason =
+  | 'user'
+  | 'client'
+  | 'reuse'
+  | 'sessions-revoked'
+  | 'network';
 
 export interface NewGrant {
   // The user's internal ID (`users.id`), never their Matrix ID.

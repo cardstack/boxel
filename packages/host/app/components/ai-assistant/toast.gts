@@ -22,6 +22,7 @@ import { IconX } from '@cardstack/boxel-ui/icons';
 import { markdownToHtml } from '@cardstack/runtime-common/marked-sync';
 
 import type { Message } from '@cardstack/host/lib/matrix-classes/message';
+import type AiAssistantPanelService from '@cardstack/host/services/ai-assistant-panel-service';
 import type LocalPersistenceService from '@cardstack/host/services/local-persistence-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 
@@ -48,6 +49,7 @@ export default class AiAssistantToast extends Component<Signature> {
       {{on 'mouseleave' this.unBlockResetStateValue}}
       {{on 'focusout' this.resumeAutoHideOnFocusOut}}
       {{this.captureRoot}}
+      {{this.reportHeight}}
       data-test-ai-assistant-toast-root
       data-test-ai-assistant-toast={{this.isVisible}}
     >
@@ -174,6 +176,7 @@ export default class AiAssistantToast extends Component<Signature> {
     </style>
   </template>
 
+  @service declare private aiAssistantPanelService: AiAssistantPanelService;
   @service declare private matrixService: MatrixService;
   @service declare private localPersistenceService: LocalPersistenceService;
 
@@ -263,6 +266,22 @@ export default class AiAssistantToast extends Component<Signature> {
   private rootElement: HTMLElement | undefined;
   private captureRoot = modifier((element: HTMLElement) => {
     this.rootElement = element;
+  });
+
+  // A hidden toast collapses to no height, so its height alone says whether
+  // the host's toasts need to move up. The observer reports after layout,
+  // never during a render.
+  private reportHeight = modifier((element: HTMLElement) => {
+    let observer = new ResizeObserver(() => {
+      this.aiAssistantPanelService.toastHeight = element.offsetHeight;
+    });
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      queueMicrotask(() => {
+        this.aiAssistantPanelService.toastHeight = 0;
+      });
+    };
   });
 
   // Read when the timer fires. Focus is checked first, so a tick with focus
