@@ -5,15 +5,22 @@
 
 const FENCE = '```';
 const SENTENCE_END = /(?<=[.!?])\s+/;
+const NEXT_HEADING = /^## /m;
 
-// The text under `## <heading>`, up to the next `## ` heading.
-export function writeupSection(markdown: string, heading: string): string {
-  let start = markdown.indexOf(`## ${heading}`);
-  if (start === -1) {
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// The text under the line `## <heading>`, up to the next `## ` heading.
+function writeupSection(markdown: string, heading: string): string {
+  let match = new RegExp(`^## ${escapeRegExp(heading)}[ \\t]*$`, 'm').exec(
+    markdown,
+  );
+  if (!match) {
     return '';
   }
-  let body = markdown.slice(markdown.indexOf('\n', start) + 1);
-  let next = body.indexOf('\n## ');
+  let body = markdown.slice(match.index + match[0].length).replace(/^\n/, '');
+  let next = body.search(NEXT_HEADING);
   return (next === -1 ? body : body.slice(0, next)).trim();
 }
 
@@ -29,10 +36,10 @@ function firstFencedBlock(section: string): string | undefined {
 }
 
 // The import line, the args block of the write-up's "The contract", and the
-// first two sentences of its "What it is", with where the full write-up is.
+// first two sentences of its "What it is", with the write-up's own URL.
 export function readMeFromWriteup(
   ref: { module?: string; name?: string } | undefined,
-  writeup: string | undefined,
+  writeup: { id?: string | null; content?: string | null } | undefined,
 ): string {
   let parts: string[] = [];
   if (ref?.module && ref?.name) {
@@ -41,19 +48,18 @@ export function readMeFromWriteup(
       `${FENCE}gts\nimport ${binding} from '${ref.module}';\n${FENCE}`,
     );
   }
-  if (!writeup) {
-    return parts.join('\n\n');
+  let content = writeup?.content;
+  if (content) {
+    let contract = firstFencedBlock(writeupSection(content, 'The contract'));
+    if (contract) {
+      parts.push(`**Contract:**\n\n${FENCE}\n${contract}\n${FENCE}`);
+    }
   }
-  let contract = firstFencedBlock(writeupSection(writeup, 'The contract'));
-  if (contract) {
-    parts.push(`**Contract:**\n\n${FENCE}\n${contract}\n${FENCE}`);
-  }
-  let lead = writeupSection(writeup, 'What it is').split('\n\n')[0] ?? '';
-  let sentences = lead.split(SENTENCE_END).slice(0, 2).join(' ').trim();
-  let name = ref?.module?.split('/').pop();
-  let pointer = name
-    ? `Full write-up: \`components/${name}.md\` in the Pret UI realm.`
+  let lead = content
+    ? (writeupSection(content, 'What it is').split('\n\n')[0] ?? '')
     : '';
+  let sentences = lead.split(SENTENCE_END).slice(0, 2).join(' ').trim();
+  let pointer = writeup?.id ? `Full write-up: \`${writeup.id}\`.` : '';
   let closing = [sentences, pointer].filter(Boolean).join(' ');
   if (closing) {
     parts.push(closing);

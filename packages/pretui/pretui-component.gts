@@ -246,12 +246,10 @@ export class PretUISpec extends Spec {
   // content into the linked MarkdownDef, so the .md stays the single source.
   // searchable puts that content in the spec's search doc, once.
   @field writeup = linksTo(() => MarkdownDef, { searchable: true });
-  // A search returns a Spec's readMe and none of its links, so the readMe is
-  // built from the write-up: what an agent needs to call the component comes
-  // back with the search, and the write-up stays its only source.
+  // built from the write-up, which a search entry does not link (writeup-readme.ts)
   @field readMe = contains(MarkdownField, {
     computeVia: function (this: PretUISpec) {
-      return readMeFromWriteup(this.ref, this.writeup?.content);
+      return readMeFromWriteup(this.ref, this.writeup);
     },
   });
 
