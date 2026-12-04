@@ -11,6 +11,7 @@ import {
   linksTo,
   queryableValue,
   realmURL,
+  serialize,
   type CardContext,
   type CardCrudFunctions,
 } from './card-api';
@@ -221,6 +222,38 @@ export class RoutingRuleField extends FieldDef {
 
   static atom = RoutingRuleAtom;
   static edit = RoutingRuleEditor;
+
+  // A route is saved with only the keys it uses. The default serialization
+  // writes every field: null for an unset one, `{}` for an unset type and
+  // `[]` for no child routes, which buries the route in realm.json. A card
+  // PATCH replaces the `hostRoutingRules` array whole, so a key left out here
+  // is gone from the file, not kept from the stored route. Child routes come
+  // through this hook too, so the whole tree is compact.
+  static [serialize](
+    ...args: Parameters<(typeof FieldDef)[typeof serialize]>
+  ): any {
+    let resource = super[serialize](...args);
+    compactRoutingRule(resource?.attributes);
+    return resource;
+  }
+}
+
+function compactRoutingRule(attributes: Record<string, unknown> | undefined) {
+  if (!attributes) {
+    return;
+  }
+  for (let [key, value] of Object.entries(attributes)) {
+    let unused =
+      value == null ||
+      (key === 'type' &&
+        typeof value === 'object' &&
+        !(value as { module?: unknown }).module &&
+        !(value as { name?: unknown }).name) ||
+      (key === 'routes' && Array.isArray(value) && value.length === 0);
+    if (unused) {
+      delete attributes[key];
+    }
+  }
 }
 
 // The JSON spelling of one setting's value, which is what the table shows and
