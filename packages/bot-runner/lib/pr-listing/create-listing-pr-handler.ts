@@ -97,6 +97,18 @@ export class CreateListingPRHandler {
     this.githubClient = githubClient;
   }
 
+  // Whether the branch's pull request was merged or closed, so a new push to
+  // the branch would not reach a reviewer.
+  async pullRequestIsSettled(branch: string): Promise<boolean> {
+    let [owner, repoName] = DEFAULT_REPO.split('/');
+    let pull = await this.githubClient.findPullRequest({
+      owner,
+      repo: repoName,
+      head: branch,
+    });
+    return !!pull && !pull.open;
+  }
+
   async ensureCreateListingBranch(
     eventContent: BotTriggerEventContent,
   ): Promise<void> {
