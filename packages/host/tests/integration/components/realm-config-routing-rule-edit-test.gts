@@ -744,8 +744,8 @@ module(
         .containsText('Not valid JSON');
     });
 
-    test('a nested field match writes the link to its parent into the route', async function (assert) {
-      await renderRealmConfigEdit([
+    test('a nested field match with one link to its parent leaves parent unset', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([
         {
           path: '/c/:category',
           type: { module: './site', name: 'Category' },
@@ -759,11 +759,19 @@ module(
           ],
         },
       ]);
+      let storedChild = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules[0].routes[0];
+      };
 
       await waitFor('[data-test-route="1.1"]');
       assert
         .dom('[data-test-route="1.1"] [data-test-route-full-path]')
         .hasText('/c/:category/:product');
+      await waitFor(
+        '[data-test-route="1.1"] [data-test-route-status="served"]',
+      );
       await waitUntil(
         () =>
           document
@@ -774,26 +782,20 @@ module(
       );
       assert
         .dom('[data-test-route="1.1"] [data-test-route-parent-input]')
-        .hasValue('', 'opening the editor writes nothing into the route');
+        .hasValue('', 'the only link is not written');
+      assert
+        .dom('[data-test-route="1.1"] [data-test-route-parent-hint]')
+        .containsText('Not needed: category is the only link');
 
       await fillIn(
         '[data-test-route="1.1"] [data-test-route-name-input]',
         'product',
       );
-      await waitUntil(
-        () =>
-          (
-            document.querySelector(
-              '[data-test-route="1.1"] [data-test-route-parent-input]',
-            ) as HTMLInputElement | null
-          )?.value === 'category',
+      await waitUntil(async () => (await storedChild())?.name === 'product');
+      assert.notOk(
+        'parent' in (await storedChild()),
+        'an edit of the route does not write parent either',
       );
-      assert
-        .dom('[data-test-route="1.1"] [data-test-route-parent-input]')
-        .hasValue(
-          'category',
-          'after an edit of the route, the one link between the types is written',
-        );
       assert
         .dom('[data-test-route="1.1"] [data-test-route-status]')
         .hasAttribute('data-test-route-status', 'served');
