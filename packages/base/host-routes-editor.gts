@@ -1885,9 +1885,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
 
   @action
   valueChoiceLabel(choice: string): string {
-    return choice === FILE_NAME
-      ? "the card's file name"
-      : `the card's ${choice}`;
+    return choice === FILE_NAME ? 'file name' : choice;
   }
 
   // A `:name` no other part of the address, or of its parents', uses.
