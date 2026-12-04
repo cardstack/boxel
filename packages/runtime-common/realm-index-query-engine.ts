@@ -32,6 +32,10 @@ import {
   codeRefFromInternalKey,
 } from './index.ts';
 import type { Realm } from './realm.ts';
+import {
+  definitionLookupInScope,
+  type DefinitionReadScope,
+} from './definition-lookup.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 import { FILE_META_RESERVED_KEYS } from './realm.ts';
 import { RealmPaths } from './paths.ts';
@@ -268,6 +272,9 @@ type Options = {
   // cards other than this one. Reporting from the one choke point every
   // application passes through is exact where sniffing the output is not.
   onQueryFieldApplied?: () => void;
+  // Shares definition reads with the other searches of one request (see
+  // `DefinitionReadScope`). Read by `searchEntries` alone.
+  definitionReadScope?: DefinitionReadScope;
 } & QueryOptions;
 
 export type SearchResult = SearchResultDoc | SearchResultError;
@@ -371,6 +378,7 @@ export class RealmIndexQueryEngine {
   #fetch: typeof globalThis.fetch;
   #indexQueryEngine: IndexQueryEngine;
   #definitionLookup: DefinitionLookup;
+  #dbAdapter: DBAdapter;
   #log = logger('realm:index-query-engine');
 
   constructor({
@@ -395,6 +403,7 @@ export class RealmIndexQueryEngine {
       realm.virtualNetwork,
     );
     this.#definitionLookup = definitionLookup;
+    this.#dbAdapter = dbAdapter;
     this.#realm = realm;
     this.#fetch = fetch;
   }
@@ -478,8 +487,20 @@ export class RealmIndexQueryEngine {
     } else {
       sqlOpts = engineOpts;
     }
+    // The filter's types and fields are read through the request's read
+    // scope, when it has one.
+    let indexQueryEngine = opts?.definitionReadScope
+      ? new IndexQueryEngine(
+          this.#dbAdapter,
+          definitionLookupInScope(
+            this.#definitionLookup,
+            opts.definitionReadScope,
+          ),
+          this.#realm.virtualNetwork,
+        )
+      : this.#indexQueryEngine;
     let runSql = () =>
-      this.#indexQueryEngine.search(
+      indexQueryEngine.search(
         new URL(this.#realm.url),
         query,
         sqlOpts,
@@ -1315,6 +1336,9 @@ export class RealmIndexQueryEngine {
     }
     return await this.#definitionLookup.lookupDefinition(codeRef, {
       ...(opts?.priority !== undefined ? { priority: opts.priority } : {}),
+      ...(opts?.definitionReadScope
+        ? { readScope: opts.definitionReadScope }
+        : {}),
     });
   }
 

@@ -24,6 +24,7 @@ import type {
   HostRouteLoad,
   HostRouteSearch,
 } from './host-route-resolver.ts';
+import { DefinitionReadScope } from './definition-lookup.ts';
 import { isEntryCollectionDocument } from './document-types.ts';
 import { searchEntryWireQueryFromQuery } from './search-entry.ts';
 import { SupportedMimeType } from './supported-mime-type.ts';
@@ -46,12 +47,30 @@ export interface HostRouteLookupTransport {
   lookupError: (message: string, response?: Response) => Error;
 }
 
+// The read scope of each route search request, by the request. A transport
+// that hands the request to the realm in-process hands it this very object,
+// so the realm finds the scope here; a request sent over the network arrives
+// as a new object, and the realm answers it as any other search.
+const searchReadScopes = new WeakMap<Request, DefinitionReadScope>();
+
+// The definition read scope a host route's search shares with the other
+// lookups of its page request, when `request` is one such search the realm
+// received in-process.
+export function hostRouteSearchReadScope(
+  request: Request,
+): DefinitionReadScope | undefined {
+  return searchReadScopes.get(request);
+}
+
 export function hostRouteLookups(transport: HostRouteLookupTransport): {
   load: HostRouteLoad;
   search: HostRouteSearch;
   findCard: HostRouteFindCard;
 } {
   let { realmURL, virtualNetwork, lookupError } = transport;
+  // One page request's lookups read each type's definition once between
+  // them.
+  let readScope = new DefinitionReadScope();
   let href = (reference: string, relativeTo = realmURL) =>
     servedHref(virtualNetwork, reference, relativeTo);
   let headers = (contentType?: string) => {
@@ -135,14 +154,13 @@ export function hostRouteLookups(transport: HostRouteLookupTransport): {
   let runSearch = async (query: object): Promise<SearchResults> => {
     let searchURL = `${realmURL}_search`;
     let run = async () => {
-      let response = await send(
-        new Request(searchURL, {
-          method: 'QUERY',
-          headers: headers('application/json'),
-          body: JSON.stringify({ ...query, realms: [realmURL] }),
-        }),
-        { missesAllowed: false },
-      );
+      let request = new Request(searchURL, {
+        method: 'QUERY',
+        headers: headers('application/json'),
+        body: JSON.stringify({ ...query, realms: [realmURL] }),
+      });
+      searchReadScopes.set(request, readScope);
+      let response = await send(request, { missesAllowed: false });
       return await readJSON(response, searchURL);
     };
     let doc = transport.withSearchSlot

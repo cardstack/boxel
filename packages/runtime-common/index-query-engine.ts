@@ -361,6 +361,13 @@ export type QueryOptions = WIPOptions & {
   // instance rows by their `.json` file URL, file rows by their canonical URL.
   cardUrls?: string[];
   timings?: RequestTimings;
+  // Run the data query first, and count the matches only when its page comes
+  // back full. A page that comes back short holds the last match, so the
+  // total is the page's offset plus its rows and needs no `COUNT(*)`. The
+  // total is the same either way; a caller that expects few matches, such as
+  // a host route's search, saves a statement, and one that fills its page
+  // waits for the count after the data query rather than beside it.
+  totalFromShortPage?: true;
 };
 
 // Selects which columns `search()` projects, and which error state keeps an
@@ -1336,6 +1343,14 @@ export class IndexQueryEngine {
         ...everyCondition,
         ') AS distinct_entries',
       ];
+
+      if (opts.totalFromShortPage) {
+        let results = await this.#queryCards(query, opts.timings);
+        let total =
+          (page ? totalOfShortPage(page, results.length) : results.length) ??
+          Number((await this.#queryCards(queryCount, opts.timings))[0].total);
+        return { results, meta: { page: { total } } };
+      }
 
       let [results, totalResults] = await Promise.all([
         this.#queryCards(query, opts.timings),
@@ -2995,6 +3010,22 @@ const PRERENDERED_HTML_SELECTS = [
 // first, but none of those checks is the engine's own, and a query-backed
 // field's page is written in a card definition, so the engine renders only a
 // finite number and refuses anything else.
+// The match count a page of `rows` rows gives when it came back short of its
+// size, so it holds the last match: its offset plus its rows. `undefined` when
+// the page is full, or empty past the first page, where the rows don't say how
+// many matches there are.
+function totalOfShortPage(
+  page: NonNullable<Query['page']>,
+  rows: number,
+): number | undefined {
+  let size = Number(page.size);
+  let offset = Number(page.number ?? 0) * size;
+  if (rows >= size || (rows === 0 && offset > 0)) {
+    return undefined;
+  }
+  return offset + rows;
+}
+
 function pageLimitClause(page: NonNullable<Query['page']>): string {
   let size = Number(page.size);
   let offset = Number(page.number ?? 0) * size;

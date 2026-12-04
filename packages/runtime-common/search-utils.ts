@@ -5,6 +5,7 @@ import type { RequestTimings } from './request-timings.ts';
 import { SupportedMimeType } from './router.ts';
 import { isDefinitionNotReadyError } from './search-bounds.ts';
 import type { PrerenderedHtmlFormat } from './prerendered-html-format.ts';
+import type { DefinitionReadScope } from './definition-lookup.ts';
 import type { LinkStrategy } from '@cardstack/base/operations';
 
 export type SearchRequestErrorCode =
@@ -196,6 +197,12 @@ export type SearchOpts = {
   // engine's `loadLinks` fan-out stops promptly instead of running to
   // completion. Threaded the same way as `timings`.
   signal?: AbortSignal;
+  // Shares definition reads with the other searches of one request (see
+  // `DefinitionReadScope`). Read by `Realm.searchEntries` alone.
+  definitionReadScope?: DefinitionReadScope;
+  // Counts the matches only when the page comes back full (see
+  // `QueryOptions.totalFromShortPage`). Read by `Realm.searchEntries` alone.
+  totalFromShortPage?: true;
 };
 
 // Indirection so a host integration test can deterministically capture
