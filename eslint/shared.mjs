@@ -61,6 +61,12 @@ const {
   CLOUD_PROVIDER_ADAPTER_MODULES,
 } = require('./cloud-provider-sdk-imports.cjs');
 export { CLOUD_PROVIDER_SDK_RULE };
+const {
+  BXL_SQL_IMPORT_RULE,
+  BXL_SQL_BROWSER_FILES,
+  SQL_PUSH_DOWN_MODULES,
+} = require('./bxl-sql-imports.cjs');
+export { BXL_SQL_IMPORT_RULE };
 
 // `caughtErrors` defaults to reporting, so a `catch` binding nothing reads
 // has to be named or dropped. Left unreported: a caught error is often kept
@@ -138,6 +144,8 @@ function forPackage(globs, pkg) {
 export function rootConfig(pkg) {
   let runtimeFiles = forPackage(RUNTIME_PACKAGE_FILES, pkg);
   let adapterModules = forPackage(CLOUD_PROVIDER_ADAPTER_MODULES, pkg);
+  let bxlSqlBrowserFiles = forPackage(BXL_SQL_BROWSER_FILES, pkg);
+  let sqlPushDownModules = forPackage(SQL_PUSH_DOWN_MODULES, pkg);
   return [
     DOTFILE_IGNORES,
     js.configs.recommended,
@@ -196,6 +204,19 @@ export function rootConfig(pkg) {
           {
             files: adapterModules,
             rules: { '@cardstack/boxel/no-cloud-provider-sdk': 'off' },
+          },
+        ]
+      : []),
+    ...(bxlSqlBrowserFiles.length
+      ? [
+          {
+            // BXL's SQL push-down stays out of browser-bundled code
+            // (bxl-sql-imports.cjs). `host` declares it for its own app.
+            files: bxlSqlBrowserFiles,
+            ignores: ['**/tests/**', ...sqlPushDownModules],
+            rules: {
+              '@typescript-eslint/no-restricted-imports': BXL_SQL_IMPORT_RULE,
+            },
           },
         ]
       : []),
