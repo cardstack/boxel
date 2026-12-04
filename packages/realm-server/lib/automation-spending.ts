@@ -388,8 +388,8 @@ function capRefusalMessage({
   if (runsHold) {
     holds.push(
       runs.runs === 1
-        ? `1 run in flight has reserved ${creditsText(runs.credits)}, the most it can cost`
-        : `${runs.runs} runs in flight have reserved ${creditsText(runs.credits)}, the most they can cost`,
+        ? `1 run in flight has reserved ${creditsText(runs.credits, { roundUp: true })}, the most it can cost`
+        : `${runs.runs} runs in flight have reserved ${creditsText(runs.credits, { roundUp: true })}, the most they can cost`,
     );
   }
   if (batchesHold) {
@@ -398,7 +398,7 @@ function capRefusalMessage({
         batches.runs === 1
           ? '1 run waiting for batched AI has'
           : `${batches.runs} runs waiting for batched AI have`
-      } reserved ${creditsText(batches.credits)} (a batch reserves twice the most its requests could cost)`,
+      } reserved ${creditsText(batches.credits, { roundUp: true })} (a batch reserves twice the most its requests could cost)`,
     );
   }
   let spentText =
@@ -417,7 +417,7 @@ function capRefusalMessage({
     sentences.push(
       `${
         batches.largestRun >= cap
-          ? `The ${period.limit} is below what one waiting run’s batches reserve (about ${creditsText(batches.largestRun)})`
+          ? `The ${period.limit} is below what one waiting run’s batches reserve (about ${creditsText(batches.largestRun, { roundUp: true })})`
           : `The ${period.limit} is below what the waiting batches reserve`
       }, so no run starts until the batches settle. A ${period.limit} of about ${creditsText(fits)} would probably fit better. ${raise}`,
     );
@@ -431,7 +431,7 @@ function capRefusalMessage({
     let one = runsHold && !batchesHold && runs.runs === 1;
     let clears =
       runsHold && batchesHold
-        ? 'Boxel charges those runs and the batches settle'
+        ? `Boxel charges ${runs.runs === 1 ? 'that run' : 'those runs'} and the batches settle`
         : runsHold
           ? `Boxel charges ${one ? 'that run' : 'those runs'}`
           : 'the batches settle';

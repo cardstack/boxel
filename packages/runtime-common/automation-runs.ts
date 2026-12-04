@@ -644,7 +644,10 @@ export async function creditHoldOfRunsInFlight(
   ) & { excludeRunId?: string },
 ): Promise<CreditHold> {
   let [row] = await querier([
-    'SELECT COALESCE(SUM(GREATEST(r.cost_ceiling_credits - COALESCE(ai.charged, 0), 0)), 0) AS held, COUNT(*) AS runs',
+    'SELECT COALESCE(SUM(GREATEST(r.cost_ceiling_credits - COALESCE(ai.charged, 0), 0)), 0) AS held,',
+    // A run whose AI charges have reached its ceiling holds nothing, so it
+    // isn't one of the runs a refusal says hold credits.
+    'COALESCE(SUM(CASE WHEN r.cost_ceiling_credits - COALESCE(ai.charged, 0) > 0 THEN 1 ELSE 0 END), 0) AS runs',
     'FROM automation_runs r LEFT JOIN LATERAL (',
     "SELECT -SUM(l.credit_amount) AS charged FROM credits_ledger l WHERE l.run_id = r.id AND l.charge_kind = 'ai'",
     ') ai ON true',
