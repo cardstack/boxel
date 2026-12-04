@@ -85,6 +85,7 @@ import { consume } from 'ember-provide-consume-context';
 import { startCase } from 'lodash-es';
 import type { FieldsTypeFor } from './card-api';
 import { isLiveRender } from './render-context';
+import { Alert } from '@cardstack/pretui/components/alert';
 import RealmApiKeys from './realm-api-keys';
 import {
   HostRoutesEditor,
@@ -1679,33 +1680,33 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
           {{#each-in this.displayFields as |key Field|}}
             {{#if (eq key 'hostRoutingRules')}}
               {{#if this.duplicatePaths.length}}
-                <div
-                  class='warning'
-                  role='status'
+                <Alert
+                  @tone='warning'
+                  class='routes-warning'
                   data-test-duplicate-path-warning
                 >
                   Duplicate paths:
                   {{#each this.duplicatePaths as |p i|}}
                     {{#if i}}, {{/if}}<code>{{p}}</code>
                   {{/each}}
-                </div>
+                </Alert>
               {{/if}}
               {{#if this.danglingRoutingRulePaths.length}}
-                <div
-                  class='warning'
-                  role='status'
+                <Alert
+                  @tone='warning'
+                  class='routes-warning'
                   data-test-dangling-routing-warning
                 >
                   These paths point to a card that no longer exists:
                   {{#each this.danglingRoutingRulePaths as |p i|}}
                     {{#if i}}, {{/if}}<code>{{p}}</code>
                   {{/each}}
-                </div>
+                </Alert>
               {{/if}}
               {{#if this.redirectLoopPaths.length}}
-                <div
-                  class='warning'
-                  role='status'
+                <Alert
+                  @tone='warning'
+                  class='routes-warning'
                   data-test-redirect-loop-warning
                 >
                   These redirects loop back on themselves and will not be
@@ -1713,7 +1714,7 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
                   {{#each this.redirectLoopPaths as |p i|}}
                     {{#if i}}, {{/if}}<code>{{p}}</code>
                   {{/each}}
-                </div>
+                </Alert>
               {{/if}}
             {{/if}}
             <FieldContainer
@@ -1793,17 +1794,9 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
         padding: var(--realm-config-padding);
         background-color: var(--muted);
       }
-      .warning {
-        background: #fef3c7;
-        color: #78350f;
-        border: 1px solid #fcd34d;
-        border-radius: var(--boxel-border-radius-sm, 6px);
-        padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
-        font-size: var(--boxel-font-size-sm);
-      }
-      .warning code {
+      .routes-warning code {
         font-family: var(--boxel-font-family-mono, monospace);
-        background: rgba(0, 0, 0, 0.05);
+        background: color-mix(in oklch, var(--foreground) 6%, transparent);
         padding: 0 4px;
         border-radius: 3px;
       }
