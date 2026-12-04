@@ -4,8 +4,7 @@ import Component from '@glimmer/component';
 
 import { Badge } from '@cardstack/pretui/components/badge';
 import { Chip } from '@cardstack/pretui/components/chip';
-
-import { eq } from '@cardstack/boxel-ui/helpers';
+import { eq } from '@cardstack/pretui/helpers';
 
 import type AutomationNoticesService from '@cardstack/host/services/automation-notices';
 
