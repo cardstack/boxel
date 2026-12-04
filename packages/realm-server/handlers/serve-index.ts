@@ -63,7 +63,10 @@ import {
   visitorHostRouteLookups,
 } from '../lib/host-route-lookups.ts';
 import type { RealmRegistryReconciler } from '../lib/realm-registry-reconciler.ts';
-import { withHostRouteTelemetry } from '../lib/host-route-telemetry.ts';
+import {
+  noteFixedHostRoute,
+  withHostRouteTelemetry,
+} from '../lib/host-route-telemetry.ts';
 import { requestHostURL } from '../lib/realm-host-urls.ts';
 import { anonymousStatus } from '../lib/anonymous-home-page.ts';
 import {
@@ -815,6 +818,14 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       // The match and its canonical form live once, in matchHostRoutingRule.
       let matched = await matchHostRoutingRule(requestURL, routingDeps);
       if (matched) {
+        // Recorded here, where the route answers, and not in the
+        // generic-Accept gate above, which can match a rule and still pass
+        // the request on.
+        noteFixedHostRoute(
+          matched.realm.url,
+          matched.requestPath,
+          matched.rule,
+        );
         if (isRedirectRoutingRule(matched.rule)) {
           // A declared redirect rule. Redirect straight to the
           // declared target from either trailing-slash form of the

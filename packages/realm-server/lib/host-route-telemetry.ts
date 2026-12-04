@@ -26,9 +26,9 @@
 // is part of the lookup: the realm checks the visitor's read access as it
 // answers.
 //
-// The request's context is held in `AsyncLocalStorage`, so the routing
-// functions that see the routes (`matchHostRoutingRule`,
-// `resolveDynamicHostRoute`, the realm server's `load` and `search`) report
+// The request's context is held in `AsyncLocalStorage`, so the page handler
+// (for a fixed route) and the routing functions that see the routes
+// (`resolveDynamicHostRoute`, the realm server's `load` and `search`) report
 // into it without the page handler passing a recorder through each call.
 
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -47,10 +47,12 @@ import { translatorFor } from './realm-host-urls-boundary.ts';
 
 export const HOST_ROUTES_CHANNEL = 'boxel:host-routes';
 
-// `steps` past this many characters is cut, and `stepsTruncated` says so. A
-// realm's routes are bounded by validation, but a `where` can be long.
+// `steps` past this many characters loses its last steps, and
+// `stepsTruncated` says so. A realm's routes are bounded by validation, but a
+// `where` can be long.
 const MAX_STEPS_CHARS = 8000;
 const MAX_ERROR_CHARS = 300;
+const TRUNCATED_FILTER = '(truncated)';
 
 export type HostRouteOutcome =
   | 'served'
@@ -103,8 +105,8 @@ export interface HostRouteTelemetryEvent {
   resolution: 'fixed' | HostRouteResolution['kind'];
   // For `nothing`, why.
   nothingReason: string | null;
-  // The route that answered, when one did: the route the resolver committed
-  // to last, or the fixed route.
+  // The route that answered, when one did: the route the resolver's result
+  // names, or the fixed route. Null when no route answered (`nothing`).
   routePath: string | null;
   routeKind: HostRoute['kind'] | null;
   routePosition: string | null;
@@ -237,7 +239,7 @@ export interface HostRouteResolutionTiming {
 
 const requestRecorder = new AsyncLocalStorage<HostRouteRequestRecorder>();
 
-// Called when a fixed route matched a page request's path.
+// Called when a fixed route answers a page request.
 export function noteFixedHostRoute(
   realmURL: string,
   path: string,
@@ -298,7 +300,7 @@ export function withHostRouteTelemetry<T>(
   return async (ctxt, next) => {
     let recorder = new HostRouteRequestRecorder();
     let passedOn = false;
-    let threw = false;
+    let thrownStatus: number | undefined;
     try {
       return await requestRecorder.run(recorder, () =>
         handler(ctxt, () => {
@@ -307,7 +309,7 @@ export function withHostRouteTelemetry<T>(
         }),
       );
     } catch (error) {
-      threw = true;
+      thrownStatus = statusOfThrown(error);
       throw error;
     } finally {
       if (recorder.fixed || recorder.dynamic) {
@@ -326,7 +328,7 @@ export function withHostRouteTelemetry<T>(
           emitHostRouteTelemetry(
             buildHostRouteTelemetryEvent(recorder, {
               hostURL: match?.hostURL ?? null,
-              status: threw ? 500 : ctxt.status,
+              status: thrownStatus ?? ctxt.status,
               location,
               passedOn,
             }),
@@ -397,18 +399,26 @@ function buildHostRouteTelemetryEvent(
   let { result, routes, lookups, resolveMs } = dynamic;
   let steps = describeSteps(result.trace, routes, lookups);
   let lookupMs = lookups.reduce((sum, lookup) => sum + lookup.ms, 0);
-  let answering = [...result.trace]
-    .reverse()
-    .find((step) => step.outcome !== 'miss');
-  let renderedSteps = JSON.stringify(steps);
-  let stepsTruncated = renderedSteps.length > MAX_STEPS_CHARS;
+  // Every result but `nothing` names the route that answered by its
+  // position. A `nothing` has no answering route, even when a parent route
+  // resolved before each of its children missed.
+  let answeringPosition =
+    result.kind === 'nothing' ? undefined : result.position.join('.');
+  let answering =
+    answeringPosition === undefined
+      ? undefined
+      : result.trace.find(
+          (step) => step.position.join('.') === answeringPosition,
+        );
+  let { rendered: renderedSteps, truncated: stepsTruncated } =
+    renderSteps(steps);
   return {
     ...common,
     resolution: result.kind,
     nothingReason: result.kind === 'nothing' ? result.reason : null,
     routePath: answering?.fullPath ?? null,
     routeKind: answering?.routeKind ?? null,
-    routePosition: answering ? answering.position.join('.') : null,
+    routePosition: answeringPosition ?? null,
     cardURL:
       result.kind === 'card' || result.kind === 'alias'
         ? result.cardHref
@@ -431,9 +441,7 @@ function buildHostRouteTelemetryEvent(
     lookupMs: round(lookupMs),
     resolveMs: round(resolveMs),
     serveMs: round(Math.max(0, totalMs - resolveMs)),
-    steps: stepsTruncated
-      ? renderedSteps.slice(0, MAX_STEPS_CHARS)
-      : renderedSteps,
+    steps: renderedSteps,
     stepsTruncated,
   };
 }
@@ -489,6 +497,53 @@ function describeSteps(
     }
     return out;
   });
+}
+
+// `steps` as JSON of at most `MAX_STEPS_CHARS`. Past that, steps are dropped
+// from the end, and a step still too long on its own loses its filter, so
+// the string always parses. Exported for tests.
+export function renderSteps(steps: HostRouteTelemetryStep[]): {
+  rendered: string;
+  truncated: boolean;
+} {
+  let rendered = JSON.stringify(steps);
+  if (rendered.length <= MAX_STEPS_CHARS) {
+    return { rendered, truncated: false };
+  }
+  let kept = [...steps];
+  while (kept.length > 1 && rendered.length > MAX_STEPS_CHARS) {
+    kept.pop();
+    rendered = JSON.stringify(kept);
+  }
+  if (rendered.length > MAX_STEPS_CHARS) {
+    kept = kept.map((step) => ({ ...step, filter: TRUNCATED_FILTER }));
+    rendered = JSON.stringify(kept);
+  }
+  if (rendered.length > MAX_STEPS_CHARS) {
+    rendered = '[]';
+  }
+  return { rendered, truncated: true };
+}
+
+// The status Koa answers a thrown error with: its own 4xx or 5xx `status`
+// or `statusCode`, or 500.
+function statusOfThrown(error: unknown): number {
+  if (error && typeof error === 'object') {
+    let { status, statusCode } = error as {
+      status?: unknown;
+      statusCode?: unknown;
+    };
+    for (let candidate of [status, statusCode]) {
+      if (
+        typeof candidate === 'number' &&
+        candidate >= 400 &&
+        candidate < 600
+      ) {
+        return candidate;
+      }
+    }
+  }
+  return 500;
 }
 
 function readCheck(status: number | undefined): HostRouteReadCheck | undefined {

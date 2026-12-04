@@ -28,10 +28,7 @@ import {
   indexURLCandidates,
 } from './index-url-utils.ts';
 import type { RealmRegistryReconciler } from './realm-registry-reconciler.ts';
-import {
-  noteFixedHostRoute,
-  startHostRouteResolution,
-} from './host-route-telemetry.ts';
+import { startHostRouteResolution } from './host-route-telemetry.ts';
 
 const federatedLog = logger('realm-server:federated');
 
@@ -170,6 +167,9 @@ export type MatchedHostRoutingRule = {
   realm: Realm;
   rule: HostRoutingRule;
   canonicalPathname: string;
+  // The request's own path within the realm, before `local` decodes it and
+  // drops a trailing slash.
+  requestPath: string;
 };
 
 // Resolve a request URL against the routed realm's host routing rules.
@@ -206,17 +206,11 @@ export async function matchHostRoutingRule(
   if (!rule) {
     return undefined;
   }
-  // The request's own path, before `local` decodes it and drops a trailing
-  // slash, so a canonical redirect is recorded from the path it came in on.
-  noteFixedHostRoute(
-    realm.url,
-    pathInRealm(requestURL, realm) ?? localPath,
-    rule,
-  );
   return {
     realm,
     rule,
     canonicalPathname: realmURL.pathname + rule.path.replace(/^\//, ''),
+    requestPath: pathInRealm(requestURL, realm) ?? localPath,
   };
 }
 

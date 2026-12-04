@@ -7,6 +7,7 @@ import type { LooseSingleCardDocument, Realm } from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres';
 import { setupPermissionedRealmCached } from '../helpers/index.ts';
 import {
+  renderSteps,
   setHostRouteTelemetrySink,
   type HostRouteTelemetryEvent,
   type HostRouteTelemetryStep,
@@ -297,6 +298,13 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         let [event] = recorded;
         assert.strictEqual(event.outcome, 'not-found');
         assert.strictEqual(event.membershipFailures, 1);
+        assert.strictEqual(
+          event.routePath,
+          null,
+          'the parent route that resolved did not answer',
+        );
+        assert.strictEqual(event.routeKind, null);
+        assert.strictEqual(event.routePosition, null);
         let child = stepsOf(event).find((step) => step.position === '4.0');
         assert.strictEqual(child?.outcome, 'miss');
         assert.strictEqual(child?.reason, 'not-in-parent');
@@ -338,4 +346,53 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       });
     },
   );
+
+  module('steps past the length cap', function () {
+    function step(position: string, filter: unknown): HostRouteTelemetryStep {
+      return {
+        route: '/:slug',
+        position,
+        kind: 'field-match',
+        outcome: 'miss',
+        reason: 'no-results',
+        lookup: 'search',
+        filter,
+        results: 0,
+      };
+    }
+
+    test('drop steps from the end and stay valid JSON', function (assert) {
+      let steps = Array.from({ length: 40 }, (_, index) =>
+        step(String(index), { eq: { slug: 'x'.repeat(400) } }),
+      );
+      let { rendered, truncated } = renderSteps(steps);
+      assert.true(truncated);
+      assert.true(rendered.length <= 8000, 'within the cap');
+      let parsed: HostRouteTelemetryStep[] = JSON.parse(rendered);
+      assert.true(parsed.length > 0, 'some steps are kept');
+      assert.true(parsed.length < steps.length, 'some steps are dropped');
+      assert.deepEqual(
+        parsed.map((s) => s.position),
+        steps.slice(0, parsed.length).map((s) => s.position),
+        'the first steps are kept, in order',
+      );
+    });
+
+    test('a single step too long on its own loses its filter', function (assert) {
+      let { rendered, truncated } = renderSteps([
+        step('0', { eq: { slug: 'x'.repeat(9000) } }),
+      ]);
+      assert.true(truncated);
+      let [parsed]: HostRouteTelemetryStep[] = JSON.parse(rendered);
+      assert.strictEqual(parsed.position, '0');
+      assert.strictEqual(parsed.filter, '(truncated)');
+    });
+
+    test('steps within the cap are kept whole', function (assert) {
+      let steps = [step('0', { eq: { slug: 'hello' } })];
+      let { rendered, truncated } = renderSteps(steps);
+      assert.false(truncated);
+      assert.deepEqual(JSON.parse(rendered), steps);
+    });
+  });
 });

@@ -40,10 +40,10 @@ For each page request a route answered, the realm server writes one line that jo
 | `path`                    | the request path relative to the realm's root, still percent-encoded                                                                                                                     |
 | `resolution`              | `fixed` (a fixed route matched; the resolver did not run), or the resolver's result: `card`, `redirect`, `alias`, `nothing`, `error`                                                     |
 | `nothingReason`           | for `nothing`: `no-matching-route`, `every-route-missed`, `invalid-path`                                                                                                                 |
-| `routePath` / `routeKind` | the route that answered (the last route the resolver did not miss on) and its form                                                                                                       |
+| `routePath` / `routeKind` | the route that answered (the route the resolver's result names) and its form. Null for `nothing`, even when a parent route resolved before its children missed                           |
 | `routePosition`           | its position in the tree: `"3"` is the fourth top-level route, `"4.0"` the first child of the fifth                                                                                      |
 | `cardURL`                 | the card the routes chose                                                                                                                                                                |
-| `outcome` / `status`      | what the visitor got: `served` (2xx, 304), `redirected` (3xx), `not-found` (404), `rate-limited` (429), `unavailable` (503), `other`                                                     |
+| `outcome` / `status`      | what the visitor got: `served` (2xx, 304), `redirected` (3xx), `not-found` (404), `rate-limited` (429), `unavailable` (503), `other`. A thrown error records its own 4xx/5xx, or 500     |
 | `redirectPath`            | for a redirect, the pathname the visitor is sent to, on the host URL when there is one (never its query string)                                                                          |
 | `passedOn`                | the page handler passed the request on to the realm, which answered it (a generic-Accept request for a path that holds a file)                                                           |
 | `error`                   | for `resolution: "error"`, the failed lookup's message                                                                                                                                   |
@@ -57,7 +57,7 @@ For each page request a route answered, the realm server writes one line that jo
 | `resolveMs`               | `matchMs` + `lookupMs`                                                                                                                                                                   |
 | `serveMs`                 | everything else the request took: the realm and route reads before resolution, the not-found checks, the stored markup reads, the alias's canonical-address check, and building the page |
 | `totalMs`                 | the whole page handler                                                                                                                                                                   |
-| `steps`                   | a JSON **string**: the routes the resolver tried, in order (below). Cut at 8000 characters, and `stepsTruncated` then says so                                                            |
+| `steps`                   | a JSON **string**: the routes the resolver tried, in order (below). Past 8000 characters, the last steps are dropped, so it always parses, and `stepsTruncated` then says so             |
 
 Each element of `steps`:
 
