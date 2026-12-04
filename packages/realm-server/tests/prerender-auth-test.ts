@@ -10,6 +10,11 @@ import {
 import { buildCreatePrerenderAuth } from '../prerender/auth.ts';
 import { renderActorFor } from '../prerender/render-runner.ts';
 import { verifyJWT } from '../jwt.ts';
+import {
+  createJWT,
+  retrieveRenderSessionClaim,
+  retrieveTokenClaim,
+} from '../utils/jwt.ts';
 
 const secretSeed = 'prerender-auth-test-seed';
 const userId = '@user:localhost';
@@ -148,6 +153,35 @@ module(basename(import.meta.filename), function () {
         `the token for ${realm} is not a render session`,
       );
     }
+  });
+
+  test("a token is refused when it claims a family other than its key's", function (assert) {
+    let claims = {
+      user: userId,
+      sessionRoom: '',
+      realmAuthority: true as const,
+      renderSession: { scope: 'owner-read-set' as const },
+    };
+    let underBareSeed = `Bearer ${createJWT(claims, secretSeed)}`;
+    assert.throws(
+      () => retrieveTokenClaim(underBareSeed, secretSeed),
+      'a render session signed under the bare seed is refused there',
+    );
+
+    let underRenderKey = `Bearer ${createJWT(claims, renderSessionSecret(secretSeed))}`;
+    assert.true(
+      retrieveRenderSessionClaim(underRenderKey, secretSeed).realmAuthority,
+      'a render session signed under its own key is accepted',
+    );
+
+    let plainUnderRenderKey = `Bearer ${createJWT(
+      { user: userId, sessionRoom: '' },
+      renderSessionSecret(secretSeed),
+    )}`;
+    assert.throws(
+      () => retrieveRenderSessionClaim(plainUnderRenderKey, secretSeed),
+      'a session that is not a render session is refused under the render key',
+    );
   });
 
   module('the actor a render runs as', function () {

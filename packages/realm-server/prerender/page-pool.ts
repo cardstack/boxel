@@ -542,6 +542,13 @@ export class PagePool {
   // whose close hasn't landed yet. Chrome still holds them, so they stay in
   // the context budget until it lets go.
   #detachedClosingCount = 0;
+  // Closes with nothing left to wait for but Chrome: the close holds its
+  // tab's lease, or the tab was free when it began. Keyed by entry, valued
+  // by when that began. `#reclaimIdleTabFor` leaves the pool alone while one
+  // of these is recent, since its landing frees budget for the refill; a
+  // close parked behind a render isn't here, as it frees nothing until that
+  // render ends.
+  #closesLanding = new Map<Entry, number>();
   // Callers that need a fresh tab while the context budget is spent, parked
   // until a tab is released or the refill settles. See `#waitForFreedTab`.
   #tabWaiters = new Set<() => void>();
@@ -1505,17 +1512,35 @@ export class PagePool {
       // closes a page or context out from under a live render; it finishes
       // in the background once that render lets go.
       // Detached tabs leave `#affinityPages` now but stay in the context
-      // budget until Chrome lets them go: their pages, and then the
-      // affinity's shared BrowserContext, which outlives its pages' close.
-      // The landing teardown kicks the refill to fill the budget it frees.
+      // budget until Chrome lets them go. Each tab's budget frees as its own
+      // close lands, which kicks the refill to fill it, so a tab still held
+      // by a render doesn't hold its siblings' budget. When the affinity's
+      // shared BrowserContext closes too, it outlives its pages' close, so
+      // the last tab's budget is held until the context has closed.
       let detached = entries?.size ?? 0;
       this.#detachedClosingCount += detached;
+      let holdLastForContext = Boolean(oldShared) && detached > 0;
+      let landed = 0;
+      let contextClosed = false;
+      let freeOne = (reason: string) => {
+        this.#detachedClosingCount--;
+        this.#kickStandbyRefill(reason);
+      };
       let teardown = (async () => {
         try {
           if (entries) {
             await Promise.all(
               [...entries].map((entry) =>
-                this.#closeEntry(entry, retainConsoleErrors),
+                this.#closeEntry(entry, retainConsoleErrors).finally(() => {
+                  landed++;
+                  if (
+                    !holdLastForContext ||
+                    landed < detached ||
+                    contextClosed
+                  ) {
+                    freeOne('detached tab closed');
+                  }
+                }),
               ),
             );
           }
@@ -1542,9 +1567,11 @@ export class PagePool {
             }
           }
         } finally {
-          if (detached > 0) {
-            this.#detachedClosingCount -= detached;
-            this.#kickStandbyRefill('detached tab closed');
+          contextClosed = true;
+          // The last tab's budget, held for the context. Should a tab's
+          // close still be pending, its landing frees its own.
+          if (holdLastForContext && landed === detached) {
+            freeOne('detached context closed');
           }
         }
       })().catch((e) => {
@@ -3128,28 +3155,23 @@ export class PagePool {
   // A module or command sub-render can be what another affinity's render is
   // waiting on (a definition its module holds), so it can't wait for that
   // render to finish and leave its affinity idle for `#trimToCap`. When the
-  // budget is spent and nothing already under way will free it — no standby
-  // being created, no close in flight — this closes the least-recently-used
-  // idle tab of another affinity: the tab of a wholly idle affinity first,
-  // as `#trimToCap` would, otherwise an idle tab of an affinity whose other
-  // tabs are busy. The tab is closed, never handed to the caller, so no tab
-  // changes hands (ADR 051 §1.2); its close landing kicks the refill that
-  // makes the caller a fresh tab. Returns whether it closed anything.
+  // budget is spent and nothing under way will free it soon — no standby
+  // being created, no close landing (`#closeLandingSoon`) — this closes the
+  // least-recently-used idle tab of another affinity: the tab of a wholly
+  // idle affinity first, as `#trimToCap` would, otherwise an idle tab of an
+  // affinity whose other tabs are busy. The tab is closed, never handed to
+  // the caller, so no tab changes hands (ADR 051 §1.2); its close landing
+  // kicks the refill that makes the caller a fresh tab. A close parked behind
+  // a render doesn't hold it back, since that render may be the one waiting
+  // on the caller. Returns whether it closed anything.
   #reclaimIdleTabFor(affinityKey: string): boolean {
     if (
       this.#disableStandbyRefill ||
       this.#totalContextCount() < this.#maxPages + 1 ||
       this.#creatingStandbys > 0 ||
-      this.#detachedClosingCount > 0
+      this.#closeLandingSoon()
     ) {
       return false;
-    }
-    for (let entries of this.#affinityPages.values()) {
-      for (let entry of entries) {
-        if (entry.closing) {
-          return false;
-        }
-      }
     }
     let idleAffinity = this.#lruIdleAffinity();
     if (idleAffinity !== undefined && idleAffinity !== affinityKey) {
@@ -3170,12 +3192,28 @@ export class PagePool {
       if (!entries || entries.size < 2) {
         continue;
       }
-      let idle = [...entries].filter((entry) => entry.queue.pendingCount === 0);
+      let idle = [...entries].filter(
+        (entry) => !entry.closing && entry.queue.pendingCount === 0,
+      );
       if (idle.length > 0) {
         this.#closeOneTab(
           this.#selectLRUTab(idle),
           'idle tab reclaimed for a sub-render',
         );
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // True while a close that frees budget is about to land: one in
+  // `#closesLanding` that began within the standby wait. One older than that
+  // is hung in Chrome, and waiting on it would hold a sub-render until the
+  // render it blocks times out.
+  #closeLandingSoon(): boolean {
+    let now = Date.now();
+    for (let since of this.#closesLanding.values()) {
+      if (now - since < this.#standbyRefillWaitMs) {
         return true;
       }
     }
@@ -3872,7 +3910,13 @@ export class PagePool {
     let affinityKey = entry.type === 'pool' ? entry.affinityKey : null;
     try {
       entry.closing = true;
+      if (entry.queue.pendingCount === 0) {
+        this.#closesLanding.set(entry, Date.now());
+      }
       release = await entry.queue.acquire();
+      if (!this.#closesLanding.has(entry)) {
+        this.#closesLanding.set(entry, Date.now());
+      }
       if (entry.type === 'standby') {
         // Standbys own their BrowserContext entirely — no other pool
         // entry references it. Close the whole context.
@@ -3936,6 +3980,7 @@ export class PagePool {
         e,
       );
     } finally {
+      this.#closesLanding.delete(entry);
       release?.();
     }
     if (!retainConsoleErrors) {
