@@ -187,6 +187,41 @@ module('Pretui | components/tooltip', function (hooks) {
     assert.strictEqual(tip.dataset['open'], 'true', 'the hover still under way opens it');
   });
 
+  test('Tooltip with @hover off opens on keyboard focus alone', async function (assert) {
+    await render(
+      <template>
+        <Tooltip @content='Hint' @hover={{false}}>
+          <button type='button' data-test-trigger>Go</button>
+        </Tooltip>
+      </template>,
+    );
+    let wrap = q('[data-test-pretui-tooltip]');
+    let tip = q('[data-test-pretui-tooltip-bubble]');
+
+    await triggerEvent(wrap, 'mouseenter');
+    assert.strictEqual(tip.dataset['open'], undefined, 'hover leaves it closed');
+    await click('[data-test-trigger]');
+    assert.strictEqual(tip.dataset['open'], undefined, 'and so does a click');
+    await triggerEvent(wrap, 'mouseleave');
+    await blur('[data-test-trigger]');
+
+    await focus('[data-test-trigger]');
+    assert.strictEqual(tip.dataset['open'], 'true', 'keyboard focus opens it');
+    await triggerEvent(wrap, 'mouseenter');
+    await triggerEvent(wrap, 'mouseleave');
+    assert.strictEqual(tip.dataset['open'], 'true', 'and hover leaves it open');
+
+    await triggerKeyEvent(document, 'keydown', 'Escape');
+    assert.strictEqual(tip.dataset['open'], undefined, 'Escape hides it');
+    await triggerEvent(wrap, 'mouseenter');
+    await triggerEvent(wrap, 'mouseleave');
+    assert.strictEqual(
+      tip.dataset['open'],
+      undefined,
+      'and the pointer passing over leaves it hidden',
+    );
+  });
+
   test('Tooltip stays closed after a click once the pointer leaves', async function (assert) {
     await render(
       <template>

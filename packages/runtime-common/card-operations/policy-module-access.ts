@@ -55,8 +55,8 @@ const CODE_TYPES: ResolvedCodeRef[] = [
 // A rule as compiled, with the adoption chain of its type and, for each of
 // its grants, the base it admits through and which kinds of caller it can
 // admit.
-export interface ModuleAccessRule {
-  rule: CompiledPolicyRule;
+export interface ModuleAccessPolicyRule {
+  policyRule: CompiledPolicyRule;
   // The keys of the rule's type and of every type it descends from, the
   // rule's own type first.
   types: string[];
@@ -91,22 +91,22 @@ export interface ModuleAccessIssue {
 const NAMED_MODULES = 3;
 
 export async function moduleAccessIssues(
-  rules: ModuleAccessRule[],
+  policyRules: ModuleAccessPolicyRule[],
   env: ModuleAccessEnvironment,
 ): Promise<ModuleAccessIssue[]> {
   let codeKeys = new Set(CODE_TYPES.map((ref) => env.typeKey(ref)));
-  let codeGrants: (ModuleAccessRule['grants'][number] & {
-    rule: CompiledPolicyRule;
+  let codeGrants: (ModuleAccessPolicyRule['grants'][number] & {
+    policyRule: CompiledPolicyRule;
   })[] = [];
-  for (let { rule, types, grants } of rules) {
+  for (let { policyRule, types, grants } of policyRules) {
     let onCode =
-      codeKeys.has(env.typeKey(rule.targetType)) ||
+      codeKeys.has(env.typeKey(policyRule.targetType)) ||
       (types[0] !== undefined && codeKeys.has(types[0]));
     if (onCode) {
       codeGrants.push(
         ...grants
           .filter(({ base }) => base === 'readSource')
-          .map((entry) => ({ ...entry, rule })),
+          .map((entry) => ({ ...entry, policyRule })),
       );
     }
   }
@@ -117,12 +117,12 @@ export async function moduleAccessIssues(
         (kind === 'signedIn'
           ? entry.opensToSignedIn
           : entry.opensToAnonymous) &&
-        underPaths(entry.rule, entry.grant, module),
+        underPaths(entry.policyRule, entry.grant, module),
     );
   let everywhere = (kind: 'signedIn' | 'anonymous') =>
     codeGrants.some(
       (entry) =>
-        !entry.rule.paths &&
+        !entry.policyRule.paths &&
         !entry.grant.paths &&
         (kind === 'signedIn' ? entry.opensToSignedIn : entry.opensToAnonymous),
     );
@@ -131,7 +131,7 @@ export async function moduleAccessIssues(
   }
 
   let issues: ModuleAccessIssue[] = [];
-  for (let { rule, types, grants } of rules) {
+  for (let { policyRule, types, grants } of policyRules) {
     // A grant whose callers a code grant with no paths, in a rule with none,
     // covers needs no module looked up.
     let reading = grants.filter(
@@ -143,7 +143,7 @@ export async function moduleAccessIssues(
     if (reading.length === 0) {
       continue;
     }
-    let modules = await modulesOf(rule, types, env);
+    let modules = await modulesOf(policyRule, types, env);
     if (modules.length === 0) {
       continue;
     }
@@ -178,7 +178,7 @@ export async function moduleAccessIssues(
         code: 'module-not-granted',
         path: grant.path,
         message: message(
-          rule,
+          policyRule,
           base === 'query' ? 'find' : 'read',
           callers,
           missing,
@@ -194,11 +194,11 @@ export async function moduleAccessIssues(
 // is stored in, so one named that way is covered where a file it may be
 // stored in is: its `.gts`, `.gjs`, `.ts` or `.js`.
 function underPaths(
-  rule: CompiledPolicyRule,
+  policyRule: CompiledPolicyRule,
   grant: CompiledOperationGrant,
   module: string,
 ): boolean {
-  if (!rule.paths && !grant.paths) {
+  if (!policyRule.paths && !grant.paths) {
     return true;
   }
   let files = hasExecutableExtension(module)
@@ -207,7 +207,7 @@ function underPaths(
         (extension) => `${module}${extension}`,
       );
   return files.some((file) =>
-    [rule.paths, grant.paths].every(
+    [policyRule.paths, grant.paths].every(
       (paths) => !paths || pathSpecifierMatches(paths, file, 'file'),
     ),
   );
@@ -217,7 +217,7 @@ function underPaths(
 // type's and its ancestors', or, for a rule whose types the realm defines
 // none of, those of the types the realm holds cards of under it.
 async function modulesOf(
-  rule: CompiledPolicyRule,
+  policyRule: CompiledPolicyRule,
   types: string[],
   env: ModuleAccessEnvironment,
 ): Promise<string[]> {
@@ -225,7 +225,7 @@ async function modulesOf(
   if (own.length > 0) {
     return own;
   }
-  return localModules(await env.heldTypesUnder(rule.targetType), env);
+  return localModules(await env.heldTypesUnder(policyRule.targetType), env);
 }
 
 function localModules(keys: string[], env: ModuleAccessEnvironment): string[] {
@@ -244,7 +244,7 @@ function localModules(keys: string[], env: ModuleAccessEnvironment): string[] {
 type Callers = 'any' | 'signed-in' | 'anonymous';
 
 function message(
-  rule: CompiledPolicyRule,
+  policyRule: CompiledPolicyRule,
   lets: 'read' | 'find',
   callers: Callers,
   modules: string[],
@@ -270,7 +270,7 @@ function message(
         ? `The policy's \`readSource\` grants on code admit only callers who aren't signed in. Add one on \`TsFileDef\` (\`@cardstack/base/ts-file-def\`) that admits signed-in callers too.`
         : `Add a rule on \`TsFileDef\` (\`@cardstack/base/ts-file-def\`) that grants \`readSource\` to the same callers. A rule on \`FileDef\` doesn't reach code.`;
   return (
-    `this grant lets ${who} ${lets} \`${rule.targetType.name}\` cards, and no grant in this policy lets them load the code those cards are defined in: ${named}${rest}. ` +
+    `this grant lets ${who} ${lets} \`${policyRule.targetType.name}\` cards, and no grant in this policy lets them load the code those cards are defined in: ${named}${rest}. ` +
     `A caller who reaches the realm only through its policy can ${lets} such a card but can't render it.\n\n${fix}`
   );
 }

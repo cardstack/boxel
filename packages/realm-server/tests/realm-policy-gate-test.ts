@@ -894,8 +894,8 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(decision.kind, 'pending');
       if (decision.kind === 'pending') {
         assert.deepEqual(
-          decision.grants.map(({ rule, grant }) => ({
-            type: rule.targetType.name,
+          decision.grants.map(({ policyRule, grant }) => ({
+            type: policyRule.targetType.name,
             operation: grant.operation,
             where: grant.where?.canonical,
           })),

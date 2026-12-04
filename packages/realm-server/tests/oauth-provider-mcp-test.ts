@@ -27,6 +27,7 @@ import {
   inProcessProviderTransport,
   interactionUid,
   landOAuthFlow,
+  mintOAuthToken,
   randomMatrixId,
   registerOAuthClient,
   revokeOAuthToken,
@@ -38,6 +39,10 @@ import {
   telemetryDuring,
 } from './helpers/oauth-provider-secrets.ts';
 import { secureSessionAuth } from './helpers/secure-session.ts';
+import { logLinesDuring } from './helpers/log-capture.ts';
+import { oauthEvents } from './helpers/oauth-provider-events.ts';
+import { pseudonym } from '../lib/oauth-provider/events.ts';
+import type { McpTool } from '@cardstack/mcp-server/src/types';
 import { startExampleAIApp } from './support/mock-oauth-client/server.ts';
 import type { RunningExampleAIApp } from './support/mock-oauth-client/server.ts';
 import { MCP_MAX_BODY_BYTES, MCP_SERVER_NAME } from '../handlers/handle-mcp.ts';
@@ -48,12 +53,27 @@ const BROWSER_ORIGIN = 'https://inspector.example.test';
 // What an MCP client sends with each request over Streamable HTTP.
 const MCP_ACCEPT = 'application/json, text/event-stream';
 
+// A tool only these tests serve, which needs `boxel:write`.
+const TEST_WRITE: McpTool = {
+  scope: 'boxel:write',
+  definition: {
+    name: 'test_write',
+    description: 'A tool the tests serve, needing boxel:write.',
+    inputSchema: { type: 'object' },
+  },
+  async call() {
+    return { content: [{ type: 'text', text: 'written' }] };
+  },
+};
+
 function start(args: {
   dbAdapter: PgAdapter;
   publisher: QueuePublisher;
   runner: QueueRunner;
 }): Promise<Server> {
-  return startOAuthProviderServer(args, 'realm_server_oauth_mcp');
+  return startOAuthProviderServer(args, 'realm_server_oauth_mcp', {
+    mcpTools: [TEST_WRITE],
+  });
 }
 
 module(basename(import.meta.filename), function (hooks) {
@@ -93,6 +113,33 @@ module(basename(import.meta.filename), function (hooks) {
     let matrixId = randomMatrixId('mcp');
     await insertUser(dbAdapter, matrixId, `cus_${matrixId}`, null);
     return await secureSessionAuth(dbAdapter, matrixId);
+  }
+
+  // A token as the provider stores one, for a new user, without a flow.
+  async function mintedToken(
+    options: {
+      resource?: string;
+      scope?: string;
+      expiresInSeconds?: number;
+    } = {},
+  ) {
+    let matrixId = randomMatrixId('mcp');
+    let { id: userId } = await insertUser(
+      dbAdapter,
+      matrixId,
+      `cus_${matrixId}`,
+      null,
+    );
+    let minted = await mintOAuthToken(dbAdapter, {
+      userId,
+      resource: OAUTH_TEST_MCP,
+      ...options,
+    });
+    return { ...minted, userId };
+  }
+
+  function callTool(token: string, name: string) {
+    return rpc(token, 'tools/call', { name, arguments: {} });
   }
 
   // A whole flow for a new client and user, and its access token for `/mcp`.
@@ -239,7 +286,11 @@ module(basename(import.meta.filename), function (hooks) {
       'which offers tools',
     );
     let { tools } = await client.listTools();
-    assert.deepEqual(tools, [], 'and lists none');
+    assert.deepEqual(
+      tools.map(({ name }) => name),
+      [],
+      'and lists none the read-only connection may call',
+    );
     assert.deepEqual(await client.ping(), {}, 'ping answers');
   });
 
@@ -268,17 +319,125 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(metadata.body.authorization_servers, [OAUTH_TEST_ISSUER]);
   });
 
-  test('a token with either scope reaches /mcp', async function (assert) {
-    for (let scope of ['boxel:read', 'boxel:write']) {
+  test('a token with either scope reaches /mcp, and is listed only the tools its scopes allow', async function (assert) {
+    for (let [scope, listed] of [
+      ['boxel:read', []],
+      ['boxel:write', ['test_write']],
+    ] as const) {
       let { token } = await accessToken({ scope });
       let response = await rpc(token, 'tools/list');
       assert.strictEqual(response.status, 200, scope);
       assert.deepEqual(
-        response.body,
-        { jsonrpc: '2.0', id: 1, result: { tools: [] } },
-        `${scope}: no tools`,
+        response.body.result.tools.map(({ name }: { name: string }) => name),
+        listed,
+        `${scope}: its tools`,
       );
     }
+  });
+
+  test("an unknown, expired, or other resource's token is answered 401 with the challenge", async function (assert) {
+    let expired = await mintedToken({ expiresInSeconds: -60 });
+    let otherResource = await mintedToken({ resource: OAUTH_TEST_ISSUER });
+    let lines = await logLinesDuring(['boxel:oauth-provider'], async () => {
+      for (let [what, token] of [
+        ['an unknown token', randomBytes(32).toString('base64url')],
+        ['an expired token', expired.token],
+        ["the Boxel API's token", otherResource.token],
+      ]) {
+        let response = await rpc(token, 'tools/list');
+        assert.strictEqual(response.status, 401, what);
+        assert.strictEqual(
+          response.headers['www-authenticate'],
+          `Bearer error="invalid_token", resource_metadata="${METADATA}", scope="boxel:read boxel:write"`,
+          what,
+        );
+      }
+    });
+    assert.deepEqual(
+      oauthEvents(lines)
+        .filter(({ event }) => event === 'resource-refused')
+        .map(({ reason }) => reason),
+      ['unknown', 'expired', 'wrong-resource'],
+      'each refused for its own reason',
+    );
+  });
+
+  test('a tool whose scope the token holds runs', async function (assert) {
+    let { token } = await accessToken({ scope: 'boxel:read boxel:write' });
+    let response = await callTool(token, 'test_write');
+    assert.strictEqual(response.status, 200);
+    assert.deepEqual(response.body.result.content, [
+      { type: 'text', text: 'written' },
+    ]);
+  });
+
+  test("a tool outside the token's scopes is answered 403 insufficient_scope, and the refusal is an event", async function (assert) {
+    let { token, grantId, userId } = await mintedToken({ scope: 'boxel:read' });
+    let response: Awaited<ReturnType<typeof callTool>> | undefined;
+    let lines = await logLinesDuring(['boxel:oauth-provider'], async () => {
+      response = await callTool(token, 'test_write');
+    });
+    assert.strictEqual(response!.status, 403);
+    assert.strictEqual(
+      response!.headers['www-authenticate'],
+      `Bearer error="insufficient_scope", resource_metadata="${METADATA}", scope="boxel:read boxel:write"`,
+    );
+    assert.deepEqual(response!.body, { error: 'insufficient_scope' });
+    assert.deepEqual(
+      oauthEvents(lines)
+        .filter(({ event }) => event === 'resource-refused')
+        .map(({ reason, resource, client, grant, user }) => ({
+          reason,
+          resource,
+          client,
+          grant,
+          user,
+        })),
+      [
+        {
+          reason: 'insufficient-scope',
+          resource: OAUTH_TEST_MCP,
+          client: 'boxel-cli',
+          grant: pseudonym(grantId),
+          user: pseudonym(userId),
+        },
+      ],
+    );
+  });
+
+  test('a batch is answered 400, whatever it holds and however large', async function (assert) {
+    let { token } = await mintedToken({ scope: 'boxel:read boxel:write' });
+    let small = await post(
+      token,
+      JSON.stringify([
+        { jsonrpc: '2.0', id: 1, method: 'ping' },
+        {
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: 'test_write', arguments: {} },
+        },
+      ]),
+    );
+    assert.strictEqual(small.status, 400);
+    assert.strictEqual(small.body.error.code, -32600);
+    assert.strictEqual(small.body.id, null);
+
+    // Just under the body limit: the SDK would take minutes to answer it.
+    let pings = Array.from({ length: 90_000 }, (_, id) => ({
+      jsonrpc: '2.0',
+      id,
+      method: 'ping',
+    }));
+    let body = JSON.stringify(pings);
+    assert.true(body.length < MCP_MAX_BODY_BYTES, `${body.length} bytes`);
+    let started = Date.now();
+    let large = await post(token, body);
+    assert.strictEqual(large.status, 400);
+    assert.true(
+      Date.now() - started < 5_000,
+      `answered in ${Date.now() - started}ms`,
+    );
   });
 
   test('a notification is answered 202 with no body', async function (assert) {
@@ -309,7 +468,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(small.status, 200, 'a body under it is served');
   });
 
-  test('a body sent with no declared length is answered 413 once it passes the limit', async function (assert) {
+  test('a body sent with no declared length is answered 413 once it passes the limit, before it ends', async function (assert) {
     let { token } = await accessToken();
     let { port } = server!.address() as AddressInfo;
     let chunk = 'a'.repeat(4 * 1024);
@@ -336,7 +495,10 @@ module(basename(import.meta.filename), function (hooks) {
           let body = '';
           res.setEncoding('utf8');
           res.on('data', (data: string) => (body += data));
-          res.on('end', () => resolve({ status: res.statusCode!, body }));
+          res.on('end', () => {
+            request.destroy();
+            resolve({ status: res.statusCode!, body });
+          });
         });
         // The server may stop reading before the last chunk is written.
         request.on('error', (error) => {
@@ -350,7 +512,8 @@ module(basename(import.meta.filename), function (hooks) {
         for (let i = 0; i < chunks; i++) {
           request.write(chunk);
         }
-        request.end('"}}');
+        // The body never ends, so only a server that stops reading past the
+        // limit answers at all.
       },
     );
     assert.strictEqual(response.status, 413);
@@ -367,11 +530,20 @@ module(basename(import.meta.filename), function (hooks) {
       let called = await rpc(token, 'tools/call', { name: 'search' });
       assert.strictEqual(called.status, 200);
       assert.strictEqual(called.body.error.code, ErrorCode.InvalidParams);
+      let refused = await callTool(token, 'test_write');
+      assert.strictEqual(refused.status, 403);
     });
     assertNoSecrets(assert, telemetry, { 'access token': token });
+
+    let writer = await accessToken({ scope: 'boxel:read boxel:write' });
+    let admitted = await telemetryDuring(async () => {
+      let called = await callTool(writer.token, 'test_write');
+      assert.strictEqual(called.status, 200);
+    });
+    assertNoSecrets(assert, admitted, { 'access token': writer.token });
   });
 
-  test('every tool call is refused, whatever the scope', async function (assert) {
+  test('a call to a tool that is not served is an unknown tool, whatever the scope', async function (assert) {
     for (let scope of ['boxel:read', 'boxel:read boxel:write']) {
       let { token } = await accessToken({ scope });
       let client = await mcpClient(token);
