@@ -3,7 +3,11 @@ import { isFilterRefersToNonexistentTypeError } from '../definition-lookup.ts';
 import type { Definition, FieldDefinition } from '../definitions.ts';
 import type { InstanceOrError } from '../index-query-engine.ts';
 import type { LocalPath } from '../paths.ts';
-import { pathSpecifierMatches, type PathKind } from '../path-specifier.ts';
+import {
+  pathSpecifierMatches,
+  type PathKind,
+  type PathSpecifier,
+} from '../path-specifier.ts';
 import { isCardResource } from '../card-document-shape.ts';
 import { now } from '../clock.ts';
 import { logger } from '../log.ts';
@@ -230,8 +234,8 @@ export type GateSubject =
   // gets here. Resolution refuses it first, as not found.
   //
   // `landing` is where the card the create mints will be stored, which is
-  // what a grant's paths are matched against. Without one, only a grant with
-  // no path limit can admit the create.
+  // what a grant's and its rule's paths are matched against. Without one, only
+  // a grant with no path limit, in a rule with none, can admit the create.
   | { kind: 'type'; types: string[]; landing?: CreateLanding }
   // A stored path that names no card. Only a stored-bytes read and an update
   // that replaces the file's bytes are matched against one, and each resolves
@@ -305,9 +309,7 @@ type Admission = MatchedGrant | typeof GATE_REFUSED | typeof GATE_FAULTED;
 
 // One grant the gate matched, with the rule and the compiled policy it came
 // from.
-export interface MatchedGrant {
-  rule: CompiledPolicyRule;
-  grant: CompiledOperationGrant;
+export interface MatchedGrant extends RuleGrant {
   policy: CompiledRealmPolicy;
 }
 
@@ -696,7 +698,7 @@ async function decide(
     if (named.length === 0) {
       return refuse('no-grant');
     }
-    if (!named.some((grant) => grantCoversPath(grant, target))) {
+    if (!named.some((entry) => grantCoversPath(entry, target))) {
       return refuse('outside-paths');
     }
   }
@@ -744,13 +746,13 @@ async function decide(
     core.policy,
     notes ? notes.alongside(trace) : trace,
   );
-  // A grant applies only where its paths cover the target, as its rule's type
-  // must cover the target's type.
+  // A grant applies only where its paths and its rule's cover the target, as
+  // its rule's type must cover the target's type.
   let typeMatched = matched.length;
-  matched = matched.filter(({ grant }) => {
-    let covers = grantCoversPath(grant, target);
+  matched = matched.filter((entry) => {
+    let covers = grantCoversPath(entry, target);
     if (!covers) {
-      trace?.outsidePaths(grant);
+      trace?.outsidePaths(entry.grant);
     }
     return covers;
   });
@@ -2127,31 +2129,51 @@ export async function matchingGrants(
   return matched;
 }
 
-// Every grant in the policy that names `name`, whatever its rule's type: the
-// grants whose paths decide whether the gate reads the target at all.
+// Every grant in the policy that names `name`, whatever its rule's type, with
+// its rule: the grants whose paths, and their rules', decide whether the gate
+// reads the target at all.
 export function grantsNaming(
   policy: CompiledRealmPolicy,
   name: string,
-): CompiledOperationGrant[] {
+): RuleGrant[] {
   return policy.rules.flatMap((rule) =>
-    rule.grants.filter((grant) => grant.operation === name),
+    rule.grants
+      .filter((grant) => grant.operation === name)
+      .map((grant) => ({ rule, grant })),
   );
 }
 
-// Whether a grant's paths cover a target. A grant with no path limit covers
-// every target. One with a limit covers only a target whose path is known and
-// falls under one of its prefixes, so a target the realm can't place is
-// admitted only by a grant with no limit.
+// A grant with the rule it is in. A grant's paths are only half of where it
+// applies, so whatever matches a grant's paths takes its rule too.
+export interface RuleGrant {
+  rule: CompiledPolicyRule;
+  grant: CompiledOperationGrant;
+}
+
+// Whether a grant's paths, and its rule's, cover a target (ADR 038 §1.1). A
+// grant and rule with no path limit cover every target. Where either has a
+// limit, they cover only a target whose path is known and falls under one of
+// the prefixes of each, so a target the realm can't place is admitted only
+// by a grant with no limit in a rule with none.
 export function grantCoversPath(
-  grant: CompiledOperationGrant,
+  { rule, grant }: RuleGrant,
   target: TargetPath | undefined,
 ): boolean {
-  if (!grant.paths) {
+  return (
+    specifierCovers(rule.paths, target) && specifierCovers(grant.paths, target)
+  );
+}
+
+function specifierCovers(
+  paths: PathSpecifier | undefined,
+  target: TargetPath | undefined,
+): boolean {
+  if (!paths) {
     return true;
   }
   return (
     target !== undefined &&
-    pathSpecifierMatches(grant.paths, target.path, target.kind)
+    pathSpecifierMatches(paths, target.path, target.kind)
   );
 }
 

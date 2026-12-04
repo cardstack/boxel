@@ -55,7 +55,10 @@ export default class AttachedFileDropdownMenu extends Component<{
     if (this.loadFileContent.isRunning) {
       await this.loadFileContent.perform(); // Should be dropped if loading is already running
     }
-    navigator.clipboard.writeText(this.fileContent!);
+    if (this.fileContent === null) {
+      return;
+    }
+    navigator.clipboard.writeText(this.fileContent);
   });
 
   toggleRestorePatchedFileModal = () => {
@@ -99,7 +102,10 @@ export default class AttachedFileDropdownMenu extends Component<{
       await this.loadFileContent.perform(); // Should be dropped if loading is already running
     }
 
-    let content = this.fileContent!;
+    let content = this.fileContent;
+    if (content === null) {
+      return;
+    }
 
     await this.cardService.saveSource(
       new URL(
@@ -115,16 +121,24 @@ export default class AttachedFileDropdownMenu extends Component<{
     this.isRestorePatchedFileModalOpen = false;
   });
 
+  // Copy and Restore act only on content that loaded: when the download fails,
+  // `fileContent` stays null and both do nothing.
   private loadFileContent = dropTask(async () => {
     if (!this.args.file?.sourceUrl) {
       return;
     }
 
-    let response = await this.matrixService.fetchMatrixHostedFile(
-      this.args.file.url,
-    );
-    let content = await response.text();
-    this.fileContent = content;
+    try {
+      let response = await this.matrixService.fetchMatrixHostedFile(
+        this.args.file.url,
+      );
+      this.fileContent = await response.text();
+    } catch (error) {
+      console.error(
+        `Could not load the submitted content of ${this.args.file.name}:`,
+        error,
+      );
+    }
   });
 
   <template>

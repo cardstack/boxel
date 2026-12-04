@@ -4,6 +4,7 @@ import stringify from 'safe-stable-stringify';
 import { flattenDeep } from 'lodash-es';
 
 import type { CodeRef, DBAdapter, TypeCoercion } from './index.ts';
+import { sqlTextLiteral } from './sql-literal.ts';
 
 export type Expression = (
   | string
@@ -577,12 +578,20 @@ export function expressionToSql(
       let key = `tree_${column}_${fieldPath}`;
       let { name } = tableValuedFunctions.get(key) ?? {};
       if (!name) {
-        name = `${field}${nonce++}_tree`;
+        name = treeAlias(field, nonce++);
         let absolutePath = rootPath === '$' ? '$' : `$.${rootPath}`;
 
         tableValuedFunctions.set(key, {
           name,
-          fn: `jsonb_tree(${column}, '${absolutePath}') as ${name}`,
+          // The path is made of field names a card definition declares, so it
+          // is quoted as a literal. It cannot be a bound parameter: this
+          // fragment lands ahead of the WHERE clause, while its parameter would
+          // be numbered after the WHERE clause's, and SQLite binds parameters
+          // in the order they appear in the text.
+          fn: `jsonb_tree(${column}, ${sqlTextLiteral(
+            absolutePath,
+            dbAdapterKind,
+          )}) as ${name}`,
         });
       }
       return `${name}.${treeColumn}`;
@@ -681,6 +690,17 @@ export function expressionToSql(
 
 function trimBrackets(pathTraveled: string) {
   return pathTraveled.replace(/\[\]/g, '');
+}
+
+// The alias of a field's `jsonb_tree`, which is spliced into the statement as
+// an identifier. A field can be called anything its card definition declares,
+// so the alias keeps only word characters of the name. It never starts with a
+// digit, which an unquoted identifier cannot, and the name part is kept short
+// so that Postgres's 63-byte identifier limit cannot cut off the counter that
+// keeps two aliases apart.
+function treeAlias(field: string, counter: number) {
+  let alias = `${field.replace(/\W/g, '_').slice(0, 40)}${counter}_tree`;
+  return /^\d/.test(alias) ? `_${alias}` : alias;
 }
 
 // i'm slicing up the text as opposed to using a 'String.replace()' since

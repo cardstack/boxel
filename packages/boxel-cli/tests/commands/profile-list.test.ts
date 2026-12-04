@@ -4,16 +4,6 @@ import * as path from 'path';
 import * as os from 'os';
 import { listProfiles } from '../../src/commands/profile.js';
 import { ProfileManager } from '../../src/lib/profile-manager.js';
-import type { MatrixAuth } from '../../src/lib/auth.js';
-
-function fakeAuth(matrixId: string, matrixUrl: string): MatrixAuth {
-  return {
-    accessToken: `token-for-${matrixId}`,
-    userId: matrixId,
-    deviceId: `DEVICE_${matrixId.replace(/[^A-Za-z0-9]/g, '_')}`,
-    matrixUrl,
-  };
-}
 
 // Capture everything listProfiles writes to stdout, with ANSI color codes
 // stripped so assertions read against the plain text a user sees.
@@ -51,10 +41,7 @@ describe('profile list', () => {
     const ids: string[] = [];
     for (let i = 0; i < count; i++) {
       const id = `@user${i}:boxel.ai`;
-      await manager.addProfileWithAuth(
-        id,
-        fakeAuth(id, 'https://matrix.boxel.ai'),
-      );
+      manager.addPasswordProfile(id, { matrixUrl: 'https://matrix.boxel.ai' });
       ids.push(id);
     }
     return ids;
@@ -247,7 +234,7 @@ describe('profile list', () => {
       );
     });
 
-    it("names the commands it can't run yet", async () => {
+    it("names the commands it can't run until it signs in again", async () => {
       const out = captureLog();
       try {
         await listProfiles(manager);
@@ -256,7 +243,7 @@ describe('profile list', () => {
       }
 
       expect(out.lines()).toContain(
-        'Not with OAuth yet: boxel capture --url-only, boxel realm list --hidden, boxel realm list --all-accessible',
+        'Sign in again to use: boxel browse, boxel capture --url-only, boxel realm list --hidden, boxel realm list --all-accessible',
       );
     });
 
@@ -270,17 +257,54 @@ describe('profile list', () => {
 
       const [profile] = JSON.parse(out.lines()).profiles;
       expect(profile.unavailableCommands).toEqual([
+        'browse',
         'capture --url-only',
         'realm list --hidden',
         'realm list --all-accessible',
       ]);
     });
 
-    it('flags nothing on a profile signed in with Matrix', async () => {
-      await manager.addProfileWithAuth(
-        '@other-user:boxel.ai',
-        fakeAuth('@other-user:boxel.ai', 'https://matrix.boxel.ai'),
+    it('flags nothing once its sign-in lets the CLI sign in as the user', async () => {
+      manager.addOAuthProfile(
+        '@example-user:boxel.ai',
+        {
+          issuer: 'https://app.boxel.ai',
+          tokenEndpoint: 'https://app.boxel.ai/_oauth-provider/token',
+          accessToken: 'access-token-placeholder',
+          refreshToken: 'refresh-token-placeholder',
+          accessExpiresAt: new Date(Date.now() + 600_000).toISOString(),
+          connectionEndsAt: new Date(
+            Date.now() + 30 * 86_400_000,
+          ).toISOString(),
+          scope: 'boxel:read boxel:write boxel:sign-in-as-you',
+        },
+        {
+          matrixUrl: 'https://matrix.boxel.ai/',
+          realmServerUrl: 'https://app.boxel.ai/',
+        },
       );
+      const human = captureLog();
+      try {
+        await listProfiles(manager);
+      } finally {
+        human.restore();
+      }
+      expect(human.lines()).not.toContain('Sign in again to use');
+
+      const out = captureLog();
+      try {
+        await listProfiles(manager, { json: true });
+      } finally {
+        out.restore();
+      }
+      const [profile] = JSON.parse(out.lines()).profiles;
+      expect(profile.unavailableCommands).toEqual([]);
+    });
+
+    it('flags nothing on a profile signed in with a password', async () => {
+      manager.addPasswordProfile('@other-user:boxel.ai', {
+        matrixUrl: 'https://matrix.boxel.ai',
+      });
       const out = captureLog();
       try {
         await listProfiles(manager, { json: true });
@@ -288,10 +312,10 @@ describe('profile list', () => {
         out.restore();
       }
 
-      const matrix = JSON.parse(out.lines()).profiles.find(
+      const password = JSON.parse(out.lines()).profiles.find(
         (p: { id: string }) => p.id === '@other-user:boxel.ai',
       );
-      expect(matrix.unavailableCommands).toBeUndefined();
+      expect(password.unavailableCommands).toBeUndefined();
     });
   });
 });

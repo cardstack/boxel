@@ -1254,9 +1254,7 @@ export class IndexQueryEngine {
       }
 
       let everyCondition = every(conditions);
-      let limitClause = page
-        ? [`LIMIT ${page.size} OFFSET ${(page.number ?? 0) * page.size}`]
-        : [];
+      let limitClause = page ? [pageLimitClause(page)] : [];
 
       // Full-text relevance is opt-in: computed only when the caller sorts by
       // `_matchRelevance`, so every existing `matches` caller pays nothing. When
@@ -2344,8 +2342,9 @@ export class IndexQueryEngine {
   //       AND (
   //         ( friends1_tree.text_value = $2 )
   //         AND
-  //         -- This predicate was derived by this handler:
-  //         ( friends1_tree.fullkey LIKE '$.friends[%].bestFriend.name' )
+  //         -- This predicate was derived by this handler; $3 is bound to
+  //         -- '$.friends[%].bestFriend.name':
+  //         ( friends1_tree.fullkey LIKE $3 ESCAPE '\' )
   //       )
   //     )
   //   GROUP BY url
@@ -2371,13 +2370,21 @@ export class IndexQueryEngine {
                   path,
                   'fullkey',
                 ),
-                `LIKE '$.${
-                  usePluralContainer
-                    ? convertBracketsToWildCards(
-                        trimTrailingBrackets(pathTraveled),
-                      )
-                    : convertBracketsToWildCards(pathTraveled)
-                }'`,
+                // The path is made of declared field names, so it is bound
+                // rather than spliced, and a `%` or `_` in a name is escaped so
+                // that only the `[%]` standing for an array index is a
+                // wildcard.
+                'LIKE',
+                param(
+                  `$.${convertBracketsToWildCards(
+                    escapeSqliteLikePattern(
+                      usePluralContainer
+                        ? trimTrailingBrackets(pathTraveled)
+                        : pathTraveled,
+                    ),
+                  )}`,
+                ),
+                `ESCAPE '\\'`,
               ],
             ]),
           ];
@@ -2982,6 +2989,25 @@ const PRERENDERED_HTML_SELECTS = [
 ]
   .map((col) => `ph.${col} AS ${col}`)
   .join(', ');
+
+// A page's `LIMIT` and `OFFSET`, which are spliced into the statement rather
+// than bound. The callers that reach the engine check that a page is numeric
+// first, but none of those checks is the engine's own, and a query-backed
+// field's page is written in a card definition, so the engine renders only a
+// finite number and refuses anything else.
+function pageLimitClause(page: NonNullable<Query['page']>): string {
+  let size = Number(page.size);
+  let offset = Number(page.number ?? 0) * size;
+  if (!Number.isFinite(size) || !Number.isFinite(offset)) {
+    throw new InvalidQueryError(
+      `page size and number must be numbers, but found ${stringify({
+        size: page.size,
+        number: page.number,
+      })}`,
+    );
+  }
+  return `LIMIT ${size} OFFSET ${offset}`;
+}
 
 // SQLite LIKE treats `%` and `_` as wildcards. With `ESCAPE '\'` we can
 // neutralize user-supplied wildcards by prefixing them (and the escape

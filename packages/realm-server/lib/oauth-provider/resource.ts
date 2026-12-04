@@ -16,6 +16,7 @@ import { clientIdForLogs } from './client-metadata-document.ts';
 import { logCallerRefused } from './events.ts';
 import { resolveOAuthAccessToken } from './lookup.ts';
 import type { OAuthResource } from './registry.ts';
+import { OAUTH_PROTECTED_RESOURCE_PATH } from '../request-telemetry.ts';
 import { admitsRoute } from '@cardstack/runtime-common/oauth-route-admission';
 
 // The route-map check is shared with the realm, so it lives in runtime-common
@@ -27,8 +28,7 @@ export {
 
 const log = logger('boxel:oauth-provider');
 
-export const OAUTH_PROTECTED_RESOURCE_PATH =
-  '/.well-known/oauth-protected-resource';
+export { OAUTH_PROTECTED_RESOURCE_PATH };
 
 // How much of a form-encoded body is read to look for a token in it.
 const FORM_BODY_LIMIT_BYTES = 64 * 1024;

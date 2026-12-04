@@ -307,10 +307,18 @@ module('Acceptance | dashboard', function (hooks) {
         '[data-test-dashboard-filter] [data-test-pretui-segmented-option="all"]',
       )
       .isNotChecked();
-    assert.dom('[data-test-favorites-empty]').hasText('No matching results');
-    assert.dom('[data-test-workspaces-empty]').hasText('No matching results');
+    assert
+      .dom('[data-test-favorites-empty]')
+      .hasText('None of your favorites are hosted. Switch to All to see them.');
+    assert
+      .dom('[data-test-workspaces-empty]')
+      .hasText(
+        'None of your workspaces are hosted. Switch to All to see them.',
+      );
     assert.dom('[data-test-catalog-list]').doesNotExist();
-    assert.dom('[data-test-catalog-empty]').hasText('No matching results');
+    assert
+      .dom('[data-test-catalog-empty]')
+      .hasText('None of your catalogs are hosted. Switch to All to see them.');
 
     markHosted(realmURL);
     await settled();
@@ -321,6 +329,30 @@ module('Acceptance | dashboard', function (hooks) {
     assert
       .dom('[data-test-workspace-list] [data-test-workspace="Workspace A"]')
       .exists('a hosted workspace stays');
+  });
+
+  test('under Hosted, a section with nothing in it at all says so instead of pointing at All', async function (assert) {
+    await visitOperatorMode({ workspaceChooserOpened: true });
+    let realmServer = getService('realm-server') as any;
+    for (let i = realmServer.availableRealms.length - 1; i >= 0; i--) {
+      if (
+        ['user', 'catalog', 'user-catalog'].includes(
+          realmServer.availableRealms[i].type,
+        )
+      ) {
+        realmServer.availableRealms.splice(i, 1);
+      }
+    }
+    await settled();
+
+    await clickScopeOption('hosted');
+
+    assert
+      .dom('[data-test-workspaces-empty]')
+      .hasText('No workspaces yet. Switch to All to create one.');
+    assert
+      .dom('[data-test-catalog-empty]')
+      .hasText('No catalogs yet. Switch to All to add one.');
   });
 
   test('a favorite that is no longer listed counts as no favorites under either filter', async function (assert) {

@@ -330,10 +330,14 @@ module('Acceptance | realm config | Automations', function (hooks) {
         .dom('[data-test-realm-automations-notices]')
         .containsText('An automation needs attention');
       assert
-        .dom('[data-test-realm-automations-notice]')
+        .dom(
+          '[data-test-realm-automations-notices] [data-test-automation-notice]',
+        )
         .exists({ count: 1 }, 'only the notice for the viewer is listed');
       assert
-        .dom(`[data-test-realm-automations-notice="${NIGHTLY}"]`)
+        .dom(
+          `[data-test-realm-automations-notices] [data-test-automation-notice="${NIGHTLY}"]`,
+        )
         .containsText(
           'Boxel has paused every run of Nightly import because the payer has no credits left.',
         );
@@ -348,7 +352,9 @@ module('Acceptance | realm config | Automations', function (hooks) {
         )
         .doesNotExist('an automation with no notice for the viewer is not');
 
-      await click(`[data-test-realm-automations-notice-show="${NIGHTLY}"]`);
+      await click(
+        `[data-test-realm-automations-notices] [data-test-automation-notice-show="${NIGHTLY}"]`,
+      );
       await waitFor(`[data-test-automation-slot-focused="true"]`);
       assert
         .dom(`[data-test-automation-slot="${NIGHTLY}"]`)
@@ -371,7 +377,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
         .doesNotExist('the notice ends once the automation runs again');
     });
 
-    test('the realm config edit view leads with the notices for the viewer, whose Show opens the console on the automation', async function (assert) {
+    test('the realm config edit view has the Automations section, led by the notices for the viewer, whose Show marks the automation in that section', async function (assert) {
       answer = {
         status: 200,
         data: [
@@ -394,31 +400,175 @@ module('Acceptance | realm config | Automations', function (hooks) {
       await visitOperatorMode({
         stacks: [[{ id: `${testRealmURL}realm`, format: 'edit' }]],
       });
+      await waitFor(
+        '[data-test-realm-config-edit] [data-test-realm-automation]',
+      );
+      let section =
+        '[data-test-realm-config-edit] [data-test-realm-automations]';
+      assert
+        .dom(`${section} [data-test-field="automations"]`)
+        .containsText(
+          'Automations',
+          'the edit view has the Automations section as one of its field rows',
+        );
+      assert
+        .dom(`${section} h2`)
+        .doesNotExist('the section is a field row, not a titled section');
+      assert.deepEqual(
+        [
+          ...document.querySelectorAll(
+            `${section} [data-test-realm-automation]`,
+          ),
+        ].map((el) => el.getAttribute('data-test-realm-automation')),
+        [NIGHTLY, WEEKLY],
+        'the section lists every automation of the realm',
+      );
+      assert
+        .dom(`${section} [data-test-realm-automation-readers]`)
+        .exists('the section lists the automations in other workspaces');
+      assert
+        .dom(`${section} [data-test-new-automation]`)
+        .exists('the section has New automation');
+
       await waitFor('[data-test-realm-config-automation-notices]');
       assert
         .dom('[data-test-realm-config-automation-notices]')
         .containsText('An automation needs attention');
       assert
-        .dom(`[data-test-realm-config-automation-notice="${NIGHTLY}"]`)
+        .dom(
+          `[data-test-realm-config-automation-notices] [data-test-automation-notice="${NIGHTLY}"]`,
+        )
         .containsText(
           'Boxel has paused every run of Nightly import because the payer has no credits left.',
         );
       assert
-        .dom('[data-test-realm-config-automation-notice]')
+        .dom(
+          '[data-test-realm-config-automation-notices] [data-test-automation-notice]',
+        )
         .exists({ count: 1 });
+      assert
+        .dom('[data-test-realm-automations-notices]')
+        .doesNotExist(
+          'the section leaves out the notices the edit view leads with',
+        );
+      assert
+        .dom(
+          `${section} [data-test-realm-automation="${NIGHTLY}"] [data-test-realm-automation-needs-attention]`,
+        )
+        .exists('the section marks the automation that needs the viewer');
 
       await click(
-        `[data-test-realm-config-automation-notice-show="${NIGHTLY}"]`,
+        `[data-test-realm-config-automation-notices] [data-test-automation-notice-show="${NIGHTLY}"]`,
       );
       await waitFor(
-        `[data-test-automation-slot="${NIGHTLY}"][data-test-automation-slot-focused="true"]`,
+        `${section} [data-test-automation-slot="${NIGHTLY}"][data-test-automation-slot-focused="true"]`,
       );
       assert
-        .dom(`[data-test-automation-slot="${NIGHTLY}"]`)
+        .dom(`${section} [data-test-automation-slot="${NIGHTLY}"]`)
         .hasAttribute(
           'aria-current',
           'true',
-          'the console opens with the automation marked',
+          'Show marks the automation in the section of the edit view',
+        );
+      assert
+        .dom(
+          '[data-test-operator-mode-stack="0"] [data-test-stack-card-index="1"]',
+        )
+        .doesNotExist('Show opens no other card');
+      assert
+        .dom('[data-test-realm-config-edit]')
+        .exists('the edit view stays open');
+
+      // Asking again for the same automation reveals it again: Show moves
+      // the list's focus back to the automation's row.
+      (document.activeElement as HTMLElement | null)?.blur();
+      assert.notOk(
+        document
+          .querySelector(`${section} [data-test-automation-slot="${NIGHTLY}"]`)
+          ?.closest('li')
+          ?.contains(document.activeElement),
+        'the row has no focus before the second Show',
+      );
+      await click(
+        `[data-test-realm-config-automation-notices] [data-test-automation-notice-show="${NIGHTLY}"]`,
+      );
+      await waitUntil(() =>
+        document
+          .querySelector(`${section} [data-test-automation-slot="${NIGHTLY}"]`)
+          ?.closest('li')
+          ?.contains(document.activeElement),
+      );
+      assert.ok(
+        document
+          .querySelector(`${section} [data-test-automation-slot="${NIGHTLY}"]`)
+          ?.closest('li')
+          ?.contains(document.activeElement),
+        'a second Show for the same automation moves focus to its row again',
+      );
+    });
+
+    test('in the edit view, a failed re-read keeps the rows and the notices listed under the error, and Show marks the automation', async function (assert) {
+      answer = {
+        status: 200,
+        data: [
+          summary(NIGHTLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            state: 'waiting-for-credits',
+            notice: {
+              reason: 'waiting-for-credits',
+              audience: 'payer',
+              forViewer: true,
+              run: null,
+              operation: null,
+              shareId: null,
+              credential: null,
+            },
+          }),
+          PAUSED,
+        ],
+      };
+      await visitOperatorMode({
+        stacks: [[{ id: `${testRealmURL}realm`, format: 'edit' }]],
+      });
+      let section =
+        '[data-test-realm-config-edit] [data-test-realm-automations]';
+      await waitFor(`${section} [data-test-realm-automation]`);
+      await waitFor('[data-test-realm-config-automation-notices]');
+
+      answer = { status: 500 };
+      sendRealmEvent({ eventName: 'automation', automation: NIGHTLY });
+      await waitFor(`${section} [data-test-realm-automations-error]`);
+
+      assert.deepEqual(
+        [
+          ...document.querySelectorAll(
+            `${section} [data-test-realm-automation]`,
+          ),
+        ].map((el) => el.getAttribute('data-test-realm-automation')),
+        [NIGHTLY, WEEKLY],
+        'the last rows stay listed under the error',
+      );
+      assert
+        .dom(`${section} [data-test-realm-automations-empty]`)
+        .doesNotExist('the error is not read as an empty realm');
+      assert
+        .dom(
+          `[data-test-realm-config-automation-notices] [data-test-automation-notice="${NIGHTLY}"]`,
+        )
+        .exists('the notices keep the same read as the rows');
+
+      await click(
+        `[data-test-realm-config-automation-notices] [data-test-automation-notice-show="${NIGHTLY}"]`,
+      );
+      await waitFor(
+        `${section} [data-test-automation-slot="${NIGHTLY}"][data-test-automation-slot-focused="true"]`,
+      );
+      assert
+        .dom(`${section} [data-test-automation-slot="${NIGHTLY}"]`)
+        .hasAttribute(
+          'aria-current',
+          'true',
+          'Show marks the automation the notice names',
         );
     });
 
@@ -447,7 +597,9 @@ module('Acceptance | realm config | Automations', function (hooks) {
       await visitConfig();
       await waitFor('[data-test-realm-automations-notices]');
       assert
-        .dom(`[data-test-realm-automations-notice="${WEEKLY}"]`)
+        .dom(
+          `[data-test-realm-automations-notices] [data-test-automation-notice="${WEEKLY}"]`,
+        )
         .containsText(
           `because someone archived ${calendar}, which the automation reads.`,
         );

@@ -188,10 +188,19 @@ describe('realm remove (integration)', () => {
         matrixURL.href,
         `${TEST_REALM_SERVER_URL}/`,
       );
-      await userBHome.profileManager.addToUserRealms(realmUrl);
+      // A password profile signs in with the password in its environment,
+      // so user B's commands run with user B's.
+      let testPassword = process.env.BOXEL_PASSWORD;
+      process.env.BOXEL_PASSWORD = userBPassword;
+      try {
+        await userBHome.profileManager.addToUserRealms(realmUrl);
+      } finally {
+        process.env.BOXEL_PASSWORD = testPassword;
+      }
 
       let res = await runBoxel(['realm', 'remove', realmUrl, '--yes'], {
         home: userBHome.home,
+        env: { BOXEL_PASSWORD: userBPassword },
       });
 
       expect(res.exitCode).toBe(1);

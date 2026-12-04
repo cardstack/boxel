@@ -22,7 +22,6 @@ import { StackItem } from '@cardstack/host/lib/stack-item';
 import { getSearchEntriesResource } from '@cardstack/host/resources/search-entries';
 import type NetworkService from '@cardstack/host/services/network';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
-import type RealmService from '@cardstack/host/services/realm';
 
 import fitPage from './fit-page';
 import { cardsReindexed } from './workspace-pins';
@@ -66,44 +65,27 @@ interface DeskPin {
 export default class PinnedCards extends Component<Signature> {
   @service declare private network: NetworkService;
   @service declare private operatorModeStateService: OperatorModeStateService;
-  @service declare private realm: RealmService;
-
-  // The pin URLs whose realm has been looked up. A lookup is started once
-  // per pin: a pin in an unreachable realm never resolves, and the query
-  // re-runs each time any realm is found.
-  private lookedUp = new Set<string>();
 
   // Each type icon is parsed once and kept, so a re-run leaves it as it is.
   private typeIcons = new Map<string, HTMLComponent>();
 
   // The first pins, not just the ones a desk draws, so a pin whose card is
-  // gone gives its place to the next one. A pin waits for its realm to be
-  // known, which `info` looks up; the searches run again once it is.
+  // gone gives its place to the next one. The search finds each pin's realm,
+  // including one the app hasn't loaded.
   @cached
   private get searchedPins():
-    | Pick<SearchEntryWireQuery, 'realms' | 'cardUrls'>
+    | Pick<SearchEntryWireQuery, 'cardUrls'>
     | undefined {
     let { virtualNetwork } = this.network;
-    let realms = new Set<string>();
     let cardUrls: string[] = [];
     for (let id of this.args.cardIds.slice(0, SEARCHED_PINS)) {
-      let url: string;
       try {
-        url = virtualNetwork.toURL(id).href;
+        cardUrls.push(`${virtualNetwork.toURL(id).href}.json`);
       } catch {
         continue;
       }
-      if (!this.lookedUp.has(url)) {
-        this.lookedUp.add(url);
-        this.realm.info(url);
-      }
-      let realmURL = this.realm.realmURLOf(url);
-      if (realmURL) {
-        realms.add(realmURL);
-        cardUrls.push(`${url}.json`);
-      }
     }
-    return cardUrls.length > 0 ? { realms: [...realms], cardUrls } : undefined;
+    return cardUrls.length > 0 ? { cardUrls } : undefined;
   }
 
   // Which pinned cards exist, with their titles. It reads only the cards'

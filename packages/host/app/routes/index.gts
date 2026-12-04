@@ -191,8 +191,8 @@ export default class Card extends Route {
 
     let { operatorModeState, cardPath } = params;
 
-    // A link that names the account to sign in as (`?signInAs=`, from
-    // `boxel browse` on a profile with no Matrix token). Signed in as another
+    // A link that names the account to sign in as (`?signInAs=`, from an
+    // older boxel-cli's `boxel browse` on an OAuth profile). Signed in as another
     // account, the stored session isn't booted: <SecureSignIn> sends the user
     // to the secure origin to sign in as the named account, and the login
     // token it hands back switches accounts below. Signed out, or holding a
