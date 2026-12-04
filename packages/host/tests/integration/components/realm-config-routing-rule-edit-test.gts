@@ -30,6 +30,31 @@ import { setupMockMatrix } from '../../helpers/mock-matrix';
 import { renderCard, renderComponent } from '../../helpers/render-component';
 import { setupRenderingTest } from '../../helpers/setup';
 
+// Picks the option of a route dropdown whose text is `text`, or else the
+// first option whose text starts with it.
+async function choose(selector: string, text: string) {
+  let element = document.querySelector(selector);
+  let trigger =
+    element?.closest('.ember-power-select-trigger') ??
+    element?.querySelector('.ember-power-select-trigger') ??
+    element;
+  if (!trigger) {
+    throw new Error(`no dropdown at ${selector}`);
+  }
+  await click(trigger);
+  let find = () => {
+    let options = [
+      ...document.querySelectorAll('.ember-power-select-option'),
+    ] as HTMLElement[];
+    return (
+      options.find((o) => o.textContent?.trim() === text) ??
+      options.find((o) => o.textContent?.trim().startsWith(text))
+    );
+  };
+  await waitUntil(() => find(), { timeout: 5000 });
+  await click(find()!);
+}
+
 const realmName = 'Local Workspace';
 const noop = () => {};
 
@@ -639,7 +664,7 @@ module(
         .hasText('Card by field value');
       assert
         .dom('[data-test-route="2"] [data-test-route-match-field="slug"]')
-        .hasValue('name', 'the match row shows the field :slug matches');
+        .containsText('name', 'the match row shows the field :slug matches');
       assert
         .dom('[data-test-route="2"] [data-test-route-order-note]')
         .hasText('Gives Pet cards their address.');
@@ -696,16 +721,21 @@ module(
       assert.dom('[data-test-route-match-field="kind"]').exists();
       assert.dom('[data-test-route-match-field="slug"]').exists();
 
-      await fillIn('[data-test-route-type-input]', './pet/Pet');
-      await fillIn('[data-test-route-match-field="kind"]', 'name');
-      await fillIn('[data-test-route-match-field="slug"]', 'title');
-      await waitFor('[data-test-route-warning="unknown-field"]');
       assert
-        .dom('[data-test-route-warning="unknown-field"]')
-        .containsText(
-          'Card type has no field title',
-          'a :name matched by a field the card type does not have is flagged',
-        );
+        .dom('[data-test-route-match-field="kind"]')
+        .containsText('Choose a card type first');
+
+      await choose('[data-test-route-type-select]', 'Pet');
+      assert.dom('[data-test-route-type-select]').containsText('Pet');
+      await waitUntil(() =>
+        document
+          .querySelector('[data-test-route-match-field="kind"]')
+          ?.textContent?.includes('Choose a field'),
+      );
+      await choose('[data-test-route-match-field="kind"]', 'name');
+      assert
+        .dom('[data-test-route-match-field="kind"]')
+        .containsText('name', 'the picked field is shown');
     });
 
     test('a filter example can be used with one click', async function (assert) {
@@ -803,17 +833,16 @@ module(
       await waitFor(
         '[data-test-route="1.1"] [data-test-route-status="served"]',
       );
-      await waitUntil(
-        () =>
-          document
-            .querySelector(
-              '[data-test-route="1.1"] [data-test-route-parent-input]',
-            )
-            ?.getAttribute('placeholder') === 'category',
+      await waitUntil(() =>
+        document
+          .querySelector(
+            '[data-test-route="1.1"] [data-test-route-parent-select]',
+          )
+          ?.textContent?.includes('Automatic (category, the only link)'),
       );
       assert
-        .dom('[data-test-route="1.1"] [data-test-route-parent-input]')
-        .hasValue('', 'the only link is not written');
+        .dom('[data-test-route="1.1"] [data-test-route-parent-select]')
+        .containsText('Automatic', 'the only link is not written');
       assert
         .dom('[data-test-route="1.1"] [data-test-route-parent-hint]')
         .containsText('Not needed: category is the only link');
@@ -852,7 +881,7 @@ module(
         .dom('[data-test-route="1"] [data-test-route-status]')
         .hasAttribute('data-test-route-status', 'served');
       assert
-        .dom('[data-test-route="1"] [data-test-route-type-input]')
+        .dom('[data-test-route="1"] [data-test-route-type-select]')
         .doesNotExist('the field-match controls are not shown');
     });
 
@@ -899,7 +928,9 @@ module(
 
       await waitFor('[data-test-route-change-card]');
       await click(cardIdRadio);
-      assert.dom('[data-test-route-card-input]').hasValue('');
+      assert
+        .dom('[data-test-route-card-folder]')
+        .containsText('Choose a folder');
       assert
         .dom('[data-test-route-form]')
         .hasText('Card by file path', 'the header shows the picked type');
@@ -924,15 +955,17 @@ module(
 
       // The first value of the new type saves the type.
       await click(cardIdRadio);
-      await fillIn('[data-test-route-card-input]', './Pet/mango');
-      await waitUntil(
-        async () => (await stored()).rule?.card === './Pet/mango',
-      );
+      await fillIn('[data-test-path-input] input', 'p/:id');
+      await choose('[data-test-route-card-folder]', 'Pet');
+      assert
+        .dom('[data-test-route-card-param]')
+        .containsText(':id', 'the only :name of the address is used');
+      await waitUntil(async () => (await stored()).rule?.card === './Pet/:id');
       saved = await stored();
       assert.deepEqual(saved.rule, {
-        path: '/',
+        path: '/p/:id',
         name: 'start',
-        card: './Pet/mango',
+        card: './Pet/:id',
       });
       assert.strictEqual(saved.link, null, 'the card link is removed');
     });
@@ -955,6 +988,14 @@ module(
 
     test('a card by file path route shows an example address and card', async function (assert) {
       await renderRealmConfigEdit([{ path: '/p/:id', card: './Pet/:id' }]);
+
+      await waitUntil(() =>
+        document
+          .querySelector('[data-test-route-card-folder]')
+          ?.textContent?.includes('Pet (1 card)'),
+      );
+      assert.dom('[data-test-route-card-param]').containsText(':id');
+      assert.dom('[data-test-route-card-custom]').doesNotExist();
 
       assert
         .dom('[data-test-route-card-example]')
@@ -998,11 +1039,14 @@ module(
         .hasText(
           'With these settings, a visitor to /pets/example-slug sees the Pet card whose name is example-slug.',
         );
+    });
 
-      await fillIn('[data-test-route-match-field="slug"]', '');
+    test('a file path the dropdowns cannot show is shown as text', async function (assert) {
+      await renderRealmConfigEdit([{ path: '/p/:id', card: 'Pet/:id' }]);
+      assert.dom('[data-test-route-card-custom]').hasText('Pet/:id');
       assert
-        .dom('[data-test-route-match-example]')
-        .doesNotExist('no example until a :name has a field');
+        .dom('[data-test-route-card-folder]')
+        .containsText('Choose a folder');
     });
 
     test('the file path example is shown only for a card by file path route', async function (assert) {
@@ -1094,7 +1138,7 @@ module(
         .dom(`${newChild} [data-test-route-full-path]`)
         .hasText('/c/:category', 'the new child continues its parent path');
 
-      await fillIn(`${newChild} [data-test-route-type-input]`, './site/Item');
+      await choose(`${newChild} [data-test-route-type-select]`, 'Pet');
       await click(`${newChild} [data-test-new-route-save]`);
       await waitFor('[data-test-route="2.1"]');
       assert
