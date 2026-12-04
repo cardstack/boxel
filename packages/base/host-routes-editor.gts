@@ -218,6 +218,9 @@ interface RealmTypeOption {
 interface RealmFolderOption {
   folder: string;
   label: string;
+  // The file names of its cards, without .json.
+  names: string[];
+  sample: string;
 }
 
 // What a card type is to validation (`HostRouteTypeInfo`), read from the
@@ -752,7 +755,7 @@ export class HostRoutesEditorState {
       }
       let mtimes = ((await response.json()).data?.attributes?.mtimes ??
         {}) as Record<string, number>;
-      let counts = new Map<string, number>();
+      let names = new Map<string, string[]>();
       for (let url of Object.keys(mtimes)) {
         if (!url.startsWith(realmURL.href) || !url.endsWith('.json')) {
           continue;
@@ -763,14 +766,22 @@ export class HostRoutesEditorState {
           continue;
         }
         let folder = decodeURIComponent(path.slice(0, slash));
-        counts.set(folder, (counts.get(folder) ?? 0) + 1);
+        let name = decodeURIComponent(path.slice(slash + 1, -'.json'.length));
+        names.set(folder, [...(names.get(folder) ?? []), name]);
       }
-      this.realmFolders = [...counts.entries()]
+      this.realmFolders = [...names.entries()]
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([folder, total]) => ({
-          folder,
-          label: `${folder} (${total} ${total === 1 ? 'card' : 'cards'})`,
-        }));
+        .map(([folder, files]) => {
+          files.sort((a, b) => a.localeCompare(b));
+          let shown = files.slice(0, 3).join(', ');
+          let more = files.length - 3;
+          return {
+            folder,
+            label: `${folder} (${files.length} ${files.length === 1 ? 'card' : 'cards'})`,
+            names: files,
+            sample: more > 0 ? `${shown} and ${more} more` : shown,
+          };
+        });
     } catch {
       this.realmFolders = [];
     }
@@ -1704,7 +1715,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     let options = this.routesEditor?.realmFolderOptions ?? [];
     let current = this.selectedCardFolder;
     return current && !options.some((o) => o.folder === current)
-      ? [...options, { folder: current, label: current }]
+      ? [...options, { folder: current, label: current, names: [], sample: '' }]
       : options;
   }
 
@@ -1800,9 +1811,18 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     if (!template || names.length === 0) {
       return undefined;
     }
+    // The :name that is the file name gets the name of a real card file.
+    let parts = this.cardPathParts;
+    let realName = parts
+      ? this.cardFolderOptions.find((o) => o.folder === parts!.folder)?.names[0]
+      : undefined;
     let fill = (text: string) =>
       text.replace(/:([A-Za-z_][A-Za-z0-9_]*)/g, (whole, name: string) =>
-        names.includes(name) ? `example-${name}` : whole,
+        !names.includes(name)
+          ? whole
+          : realName && name === parts?.param
+            ? realName
+            : `example-${name}`,
       );
     return { address: fill(this.fullPath), file: cardFileName(fill(template)) };
   }
@@ -2406,31 +2426,38 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
           </div>
         {{else if (eq this.kind 'card-id')}}
           <div class='field-row'>
-            <span class='form-label'>Card folder</span>
+            <span class='form-label'>Cards from</span>
             <div class='form-value'>
               {{#if this.customCardPath}}
                 <code class='custom-value' data-test-route-card-custom>
                   {{this.customCardPath}}
                 </code>
-                <span class='hint'>This file path was written by hand. Choose a
-                  folder to replace it.</span>
+                <span class='hint'>This file path was written by hand. Choose
+                  where the cards are to replace it.</span>
               {{/if}}
               <BoxelSelect
                 @options={{this.cardFolderOptions}}
                 @selected={{this.selectedCardFolderOption}}
                 @onChange={{this.setCardFolder}}
-                @placeholder='Choose a folder'
+                @placeholder='Choose where the cards are'
                 @searchEnabled={{true}}
                 @searchField='label'
                 @disabled={{this.readOnly}}
-                aria-label='Card folder'
+                aria-label='Cards from'
                 class='route-select'
                 data-test-route-card-folder
                 as |option|
               >
-                {{option.label}}
+                <span class='folder-option'>
+                  <span>{{option.label}}</span>
+                  {{#if option.sample}}
+                    <span class='folder-sample'>{{option.sample}}</span>
+                  {{/if}}
+                </span>
               </BoxelSelect>
-              <span class='hint'>The folder of the cards that this route shows.</span>
+              <span class='hint'>Each card is a file in a folder of this
+                workspace, such as Star/sirius.json. The route shows the cards
+                of the folder that you choose.</span>
             </div>
           </div>
           <div class='field-row'>
@@ -2982,6 +3009,18 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       }
       .route-select {
         max-width: 24rem;
+      }
+      .folder-option {
+        display: grid;
+        min-width: 0;
+      }
+      .folder-sample {
+        font-size: var(--boxel-font-size-xs);
+        line-height: var(--boxel-line-height-xs);
+        color: var(--muted-foreground, var(--boxel-450));
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
       .match-field {
         min-width: 12rem;
