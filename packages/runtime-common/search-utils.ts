@@ -197,8 +197,9 @@ export type SearchOpts = {
   // engine's `loadLinks` fan-out stops promptly instead of running to
   // completion. Threaded the same way as `timings`.
   signal?: AbortSignal;
-  // Shares definition reads with the other searches of one request (see
-  // `DefinitionReadScope`). Read by `Realm.searchEntries` alone.
+  // The read scope the search's definition lookups share with the caller's
+  // other searches (see `DefinitionReadScope`). A search without one makes
+  // its own. Read by `Realm.searchEntries` alone.
   definitionReadScope?: DefinitionReadScope;
   // Counts the matches only when the page comes back full (see
   // `QueryOptions.totalFromShortPage`). Read by `Realm.searchEntries` alone.
