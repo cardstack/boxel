@@ -1335,8 +1335,12 @@ where it stopped. The console shows one run.
   its next pass (_The tick: enqueueing due runs_, _Waiting runs_).
 - **The completion webhook.** A realm server whose `serverURL` is public
   HTTPS submits each batch with a `callback_url` of
-  `<serverURL>/_ai-batch-callback` (`aiBatchCallbackURL` in
-  `lib/openrouter-batches.ts`); a server on a local hostname submits with
+  `<serverURL>/_ai-batch-callback?signing-key=<8 hex digits>`
+  (`aiBatchCallbackURL` and `callbackURLNamingSecret` in
+  `lib/openrouter-batches.ts`), which names the stored signing secret, since
+  OpenRouter signs a URL's deliveries with the secret it first saw that URL
+  under (the `automation-diagnostics` skill, _The completion webhook's signing
+  secret_); a server on a local hostname submits with
   none, since OpenRouter refuses a private one, and its runs go on when the
   tick reads their batches. OpenRouter posts once when the batch reaches a
   final status (`batch.completed`, `batch.failed`, `batch.expired`,

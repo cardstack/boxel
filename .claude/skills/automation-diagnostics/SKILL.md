@@ -667,11 +667,26 @@ whether or not the settle job has billed the batch.
 
 ## The completion webhook's signing secret
 
-OpenRouter posts each batch's completion webhook to
-`<serverURL>/_ai-batch-callback`, signed with the OpenRouter workspace's
-webhook signing secret, and the realm server verifies it with the platform
-secret `openrouter-batch-webhook-signing` (the `automations` skill, _The
-completion webhook_). A run whose batch ended goes on within seconds when the
+OpenRouter posts each batch's completion webhook to the `callback_url` the
+batch was submitted with, signed with the OpenRouter workspace's webhook
+signing secret, and the realm server verifies it with the platform secret
+`openrouter-batch-webhook-signing` (the `automations` skill, _The completion
+webhook_).
+
+OpenRouter signs a callback URL's deliveries with the secret the workspace
+held when OpenRouter first saw that URL, and goes on doing so after the
+workspace's secret is regenerated. A URL it first saw under another secret
+is refused with `no v1 signature matches` however the stored secret is set.
+So a submit's `callback_url` names the stored secret:
+`<serverURL>/_ai-batch-callback?signing-key=<8 hex digits of the secret's SHA-256>`
+(`callbackURLNamingSecret`). Storing a new secret gives new submits a new
+URL, which OpenRouter signs with the workspace's current secret. A batch
+submitted before the change keeps its old URL, its deliveries are refused,
+and the minute tick reads its status instead. The URL depends only on the
+secret, so storing a secret the server held before (a rollback, or an earlier
+value stored again) gives back a URL OpenRouter may have seen under another
+workspace secret, and its deliveries can be refused: always generate a new
+signing secret and store that. A run whose batch ended goes on within seconds when the
 webhook verifies, and at the next minute tick when it doesn't, so a wrong
 secret shows as batched runs that each wait up to a minute longer and as
 OpenRouter redelivering about every 100 seconds.
@@ -681,22 +696,25 @@ ending in `(body <n> bytes, naming batch <id>)`, the length and the batch id of
 the body as it arrived. Neither is trusted until the signature verifies, and
 a batch id that isn't shaped like one is logged as `(none)`.
 
-| Line                                                                                     | Means                                                                                                                                        |
-| ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `a batch webhook's signature verified`                                                   | The stored secret is the one OpenRouter signs with.                                                                                          |
-| `refused a batch webhook whose signature doesn't verify: no v1 signature matches …`      | The stored secret isn't the workspace's current signing secret, or something ahead of the route changed the body. Answered 401.              |
-| `refused … : it was signed <n> s ago, past the 300 s tolerance` (or `in the future`)     | A clock is off, or the delivery is a replay. Answered 401.                                                                                   |
-| `refused … : its X-OpenRouter-Signature header lacks a numeric t= or a 64-hex-digit v1=` | The header isn't OpenRouter's format. Answered 401.                                                                                          |
-| `refused … : the delivery has no X-OpenRouter-Signature header`                          | The sender doesn't sign. OpenRouter signs only when the workspace has a signing secret. Answered 401.                                        |
-| `refused … : the delivery has an empty body`                                             | The body didn't reach the route. Answered 401.                                                                                               |
-| `… the platform secret openrouter-batch-webhook-signing isn't set …`                     | No secret is stored. Answered 503.                                                                                                           |
-| `a <type> webhook named batch <id>, which has no record`                                 | The signature verified, and the batch has no `ai_batches` row in this environment (a probe, or the other environment's batch). Answered 404. |
+| Line                                                                                     | Means                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `a batch webhook's signature verified`                                                   | The stored secret is the one OpenRouter signs with.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `refused a batch webhook whose signature doesn't verify: no v1 signature matches …`      | The stored secret isn't the workspace's current signing secret, or something ahead of the route changed the body. Answered 401. A line that goes on `its callback URL names signing key <a>, and the stored secret's is <b>` is a batch submitted while another secret was stored, and needs nothing done. A line that goes on `its callback URL names no signing key` is a batch submitted to the bare URL, before callback URLs named a key or while the submit couldn't read the secret (the `ai-batches` log warns `could not read the batch webhook signing secret`). |
+| `refused … : it was signed <n> s ago, past the 300 s tolerance` (or `in the future`)     | A clock is off, or the delivery is a replay. Answered 401.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `refused … : its X-OpenRouter-Signature header lacks a numeric t= or a 64-hex-digit v1=` | The header isn't OpenRouter's format. Answered 401.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `refused … : the delivery has no X-OpenRouter-Signature header`                          | The sender doesn't sign. OpenRouter signs only when the workspace has a signing secret. Answered 401.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `refused … : the delivery has an empty body`                                             | The body didn't reach the route. Answered 401.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `… the platform secret openrouter-batch-webhook-signing isn't set …`                     | No secret is stored. Answered 503.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `a <type> webhook named batch <id>, which has no record`                                 | The signature verified, and the batch has no `ai_batches` row in this environment (a probe, or the other environment's batch). Answered 404.                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 ### Checking the secret
 
 `pnpm check-ai-batch-webhook` in `packages/realm-server`
 (`scripts/check-ai-batch-webhook.ts`) checks an environment end to end. It
-submits a one-request probe batch with the environment's `callback_url`,
+submits a one-request probe batch whose `callback_url` is the environment's
+callback route under a `probe=` URL OpenRouter has never seen, so the probe
+is signed with the workspace's current secret, as a submit's
+`signing-key` URL is once a new secret is stored. It
 waits for the batch to end (a batch that fails or expires sends a webhook
 too), reads the realm-server log group for the line naming the probe, and
 reports `verified`, `signature mismatch` (with the line naming the check that
@@ -755,7 +773,10 @@ test is made with the value OpenRouter's workspace settings show:
    - **`MATCH`**: the workspace's value is the one OpenRouter signs with.
      Store it (below) and run `check` again. Still `no v1 signature matches`
      with that value stored means something ahead of the route changes the
-     body.
+     body. A delivery signed by hand with the value and posted to the
+     environment's `/_ai-batch-callback` tells the two apart: a `404` (no
+     record of the batch) means the stored secret is right and the route
+     verifies what reaches it.
    - **`NO MATCH`, or the settings don't show the value**: generate a new
      signing secret, store it, and run `check` again. A secret just generated
      and stored that still fails `check` means the body changes on its way in.
