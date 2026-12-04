@@ -1,5 +1,6 @@
 import GlimmerComponent from '@glimmer/component';
 import type { BaseDef, CardDef } from '../card-api';
+import { hrefTo } from '../href-to';
 import type BrandGuide from '@cardstack/base/brand-guide';
 
 export default class DefaultHeadTemplate extends GlimmerComponent<{
@@ -42,7 +43,11 @@ export default class DefaultHeadTemplate extends GlimmerComponent<{
 
     <meta property='og:title' content={{this.title}} />
     <meta name='twitter:title' content={{this.title}} />
-    <meta property='og:url' content={{@model.id}} />
+    {{! The card's address on the realm's URL: its routed address where the
+        realm's routes serve it, else the card's own URL. Where a host URL
+        serves the realm, the server gives og:url the canonical host URL in
+        the realm URL's place when the head leaves it. }}
+    <meta property='og:url' content={{hrefTo @model}} />
 
     {{#if this.description}}
       <meta name='description' content={{this.description}} />

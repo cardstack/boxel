@@ -76,6 +76,9 @@ export interface AutomationSummaryCurrentRun {
   milestone: string | null;
   // Null before the script reports a task inside the milestone.
   task: string | null;
+  // The run claimed its commit, so its script is over and Boxel is committing
+  // what the script wrote.
+  committing: boolean;
 }
 
 export interface AutomationSummaryAttributes {
@@ -422,6 +425,7 @@ async function readCurrentRunsOf(
   }
   let rows = (await querier([
     'SELECT DISTINCT ON (r.automation_id) r.automation_id, r.id, r.started_at,',
+    'r.commit_started_at IS NOT NULL AS committing,',
     'm.name, t.text AS task',
     'FROM automation_runs r LEFT JOIN LATERAL (',
     'SELECT position, name FROM automation_run_milestones',
@@ -439,6 +443,7 @@ async function readCurrentRunsOf(
     automation_id: string;
     id: string;
     started_at: unknown;
+    committing: boolean;
     name: string | null;
     task: string | null;
   }[];
@@ -448,6 +453,7 @@ async function readCurrentRunsOf(
       startedAt: iso(row.started_at),
       milestone: row.name ?? null,
       task: row.task ?? null,
+      committing: Boolean(row.committing),
     };
     currentRuns.set(row.automation_id, run);
   }

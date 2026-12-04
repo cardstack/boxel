@@ -796,6 +796,27 @@ async function committedGeneration(
   return row == null ? -1 : Number(row.current_generation);
 }
 
+// The diagnostics fields for the links that didn't resolve in a card's
+// format renders, or `undefined` when there are none.
+function unresolvedLinkDiagnostics(
+  card: RenderVisitResponse['card'],
+):
+  | Pick<
+      Diagnostics,
+      'unresolvedHostRouteLinks' | 'unresolvedHostRouteLinksDropped'
+    >
+  | undefined {
+  let links = card?.unresolvedHostRouteLinks;
+  let dropped = card?.unresolvedHostRouteLinksDropped;
+  if (!links?.length && !dropped) {
+    return undefined;
+  }
+  return {
+    ...(links?.length ? { unresolvedHostRouteLinks: links } : {}),
+    ...(dropped ? { unresolvedHostRouteLinksDropped: dropped } : {}),
+  };
+}
+
 // Per-slot wall-clock of the visit's capture attempts, keyed by slot name —
 // assembled from the engine result's entries and errors (a failed attempt's
 // time was spent all the same). Carry-forwards and never-attempted slots
@@ -1209,6 +1230,9 @@ async function visitForPrerenderedHtml({
 
   if (parsedCardResource) {
     let card = response.card;
+    // The card's links that didn't resolve belong to its instance row, an
+    // error row included (ADR 036 §1.8).
+    let linkDiagnostics = unresolvedLinkDiagnostics(card);
     let cardError = card?.error ?? response.pageUnusableError;
     if (cardError || !card) {
       let error = cardError?.error ?? {
@@ -1230,7 +1254,9 @@ async function visitForPrerenderedHtml({
           ...error,
           deps: uniqueDeps(error.deps, card?.deps ?? undefined, metaModuleDeps),
         },
-        ...(diagnostics ? { diagnostics } : {}),
+        ...(diagnostics || linkDiagnostics
+          ? { diagnostics: { ...(diagnostics ?? {}), ...linkDiagnostics } }
+          : {}),
       });
       stats.instanceErrors++;
     } else {
@@ -1257,9 +1283,12 @@ async function visitForPrerenderedHtml({
           : undefined;
       let captureTimingsMs = declaredCaptureTimingsMs(card.captures);
       let instanceDiagnostics: Diagnostics | undefined =
-        (captureOutcome && captureOutcome.errors.length > 0) || captureTimingsMs
+        (captureOutcome && captureOutcome.errors.length > 0) ||
+        captureTimingsMs ||
+        linkDiagnostics
           ? {
               ...(diagnostics ?? {}),
+              ...linkDiagnostics,
               ...(captureOutcome && captureOutcome.errors.length > 0
                 ? {
                     captureErrors: captureOutcome.errors,
