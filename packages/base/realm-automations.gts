@@ -330,7 +330,7 @@ export function automationNoticeText(
     (
       readRealmPause(reason, notice.realms)?.because ?? PAUSED_BECAUSE[reason]!
     ).replace('Boxel paused the automation', `Boxel paused ${name}`);
-  // The workspaces a pause about the realms the runs read names, or words
+  // The workspaces a pause about the realms the runs read or write names, or words
   // for them when the notice doesn't name them.
   let named = notice.realms?.length
     ? workspaceList(notice.realms)
@@ -371,7 +371,7 @@ export function automationNoticeText(
     case 'realms-changed':
       return {
         happened: paused(notice.reason),
-        fix: 'The payer should resume the automation to agree to the workspaces the automation reads and writes.',
+        fix: 'The payer should resume the automation to agree to the workspaces the automation reads or writes.',
       };
     case 'realm-access-lost':
       return {
