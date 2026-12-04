@@ -5,7 +5,7 @@
 // for billing, and by the settle job (`ai-batch-settle.ts`), which bills each
 // one when it ends; `_request-forward` refuses these URLs.
 
-import { createHmac, timingSafeEqual } from 'crypto';
+import { createHash, createHmac, timingSafeEqual } from 'crypto';
 import type { DBAdapter } from '@cardstack/runtime-common';
 import { AllowedProxyDestinations } from './allowed-proxy-destinations.ts';
 import {
@@ -57,6 +57,74 @@ export function aiBatchCallbackURL(serverURL: string): string | undefined {
     return undefined;
   }
   return new URL(AI_BATCH_CALLBACK_PATH, url).href;
+}
+
+// The query parameter on a submit's `callback_url` that names the signing
+// secret stored when the batch was submitted. OpenRouter signs the deliveries
+// to a callback URL with the workspace secret it held when it first saw that
+// URL, and goes on signing that URL's deliveries with it after the workspace's
+// secret is regenerated. A URL that names the stored secret is a new URL
+// whenever the stored secret changes, so OpenRouter signs its deliveries with
+// the secret the route verifies them with.
+export const AI_BATCH_CALLBACK_SIGNING_KEY_PARAM = 'signing-key';
+
+// How a callback URL names a signing secret: the first 8 hex digits of its
+// SHA-256. It tells secrets apart and gives away nothing usable about them.
+export function signingSecretFingerprint(secret: string): string {
+  return createHash('sha256').update(secret, 'utf8').digest('hex').slice(0, 8);
+}
+
+// The `callback_url` a submit carries: `callbackURL` naming `secret`, the
+// stored signing secret, or `callbackURL` alone when none is stored or it
+// can't be read. A delivery to the bare URL is answered 503 or 401, and the
+// minute tick reads the batch's status instead.
+export function callbackURLNamingSecret(
+  callbackURL: string,
+  secret: string | undefined,
+): string {
+  if (!secret) {
+    return callbackURL;
+  }
+  let url = new URL(callbackURL);
+  url.searchParams.set(
+    AI_BATCH_CALLBACK_SIGNING_KEY_PARAM,
+    signingSecretFingerprint(secret),
+  );
+  return url.href;
+}
+
+// The query parameter on the callback URL of a probe batch from
+// `scripts/check-ai-batch-webhook.ts`: a URL OpenRouter has never seen, so it
+// signs the probe with the workspace's current secret.
+export const AI_BATCH_CALLBACK_PROBE_PARAM = 'probe';
+
+// What a refused delivery's callback URL says about the secret it was signed
+// with, given the URL's query:
+// - a signing key other than the stored secret's: the batch was submitted
+//   while another secret was stored, and OpenRouter signs its deliveries with
+//   that one;
+// - no signing key, and not a probe's URL: the batch was submitted to the
+//   bare URL, before callback URLs named a key or while the stored secret
+//   couldn't be read, and OpenRouter signs its deliveries with whatever secret
+//   it first saw the bare URL under.
+// Nothing when the URL names the stored secret, or is a probe's.
+export function describeCallbackSigningKey(
+  query: Record<string, unknown>,
+  secret: string,
+): string {
+  let named = query[AI_BATCH_CALLBACK_SIGNING_KEY_PARAM];
+  if (named === undefined) {
+    return query[AI_BATCH_CALLBACK_PROBE_PARAM] === undefined
+      ? '; its callback URL names no signing key, so its batch was submitted to the bare URL, which OpenRouter signs with the secret it first saw that URL under'
+      : '';
+  }
+  if (typeof named !== 'string' || !/^[0-9a-f]{8}$/.test(named)) {
+    return '';
+  }
+  let stored = signingSecretFingerprint(secret);
+  return named === stored
+    ? ''
+    : `; its callback URL names signing key ${named}, and the stored secret's is ${stored}, so its batch was submitted while another secret was stored`;
 }
 
 // The start of each log line the completion webhook's route writes about a

@@ -624,7 +624,9 @@ module(basename(import.meta.filename), function () {
     });
 
     test('a page names the host URL, and the canonical host URL in its canonical link and og:url', async function (assert) {
-      let response = await get(`${SPACE_PREFIX}person-1`, 'text/html');
+      // person-1 is served at its routed address; its own path redirects
+      // there.
+      let response = await get(`${SPACE_PREFIX}about`, 'text/html');
 
       assert.strictEqual(response.status, 200, response.text.slice(0, 300));
       let html = response.text;
@@ -959,7 +961,9 @@ module(basename(import.meta.filename), function () {
     test('a page on a host URL is translated from a URL its HTML was rendered against', async function (assert) {
       await renderAgainst(OLD_HOST_URL);
 
-      let response = await get(`${SPACE_PREFIX}person-1`, 'text/html');
+      // person-1 is served at its routed address; its own path redirects
+      // there.
+      let response = await get(`${SPACE_PREFIX}about`, 'text/html');
 
       assert.strictEqual(response.status, 200, response.text.slice(0, 300));
       let html = response.text;
