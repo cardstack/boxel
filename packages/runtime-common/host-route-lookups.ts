@@ -68,8 +68,8 @@ export function hostRouteLookups(transport: HostRouteLookupTransport): {
   findCard: HostRouteFindCard;
 } {
   let { realmURL, virtualNetwork, lookupError } = transport;
-  // One page request's lookups read each type's definition once between
-  // them.
+  // These lookups read each realm's lookup context and each module's
+  // definitions once between them. A caller makes one set per page request.
   let readScope = new DefinitionReadScope();
   let href = (reference: string, relativeTo = realmURL) =>
     servedHref(virtualNetwork, reference, relativeTo);
