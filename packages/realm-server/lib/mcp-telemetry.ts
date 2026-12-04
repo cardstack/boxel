@@ -6,7 +6,7 @@
 //
 // A line holds no token, no card or file content, and no tool argument but
 // a request key's hash: the record holds none, and the caller is named only
-// as above.
+// as above (ADR 054).
 
 import { logger } from '@cardstack/runtime-common';
 import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';

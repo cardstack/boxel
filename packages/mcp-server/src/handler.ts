@@ -12,8 +12,9 @@
 // Each `tools/call` request is recorded once, as it is answered, through the
 // `telemetry` collaborator (`McpToolCallRecord`): the tool, the outcome, the
 // latency and the result's size, and what the tool reported of the call. No
-// argument and no part of the result is recorded: the record is logged as it
-// is, and a tool's arguments and results carry card and file content.
+// argument and no part of the result is recorded (ADR 054 §1.2): the record is
+// logged as it is, and a tool's arguments and results carry card and file
+// content.
 //
 // The handler reads no credentials. Whoever mounts it verifies the caller
 // first, passes in only the caller's scopes (and whatever its own telemetry
@@ -25,6 +26,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import {
   CallToolRequestSchema,
+  CallToolResultSchema,
   ErrorCode,
   ListToolsRequestSchema,
   McpError,
@@ -87,14 +89,23 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
       return refusal;
     }
     // What the server's `tools/call` handler learns of the call, for its
-    // record. A call the server refuses before its handler runs, such as one
-    // with no tool name, keeps the outcome it starts with. A message that
+    // record. A call the transport or the server refuses before that handler
+    // runs keeps the outcome it starts with: `invalid-request` when it names a
+    // tool that is served (a wrong `Accept` or `Content-Type`, a notification,
+    // arguments that aren't an object), else `unknown-tool`. A message that
     // isn't a tool call never reaches that handler, and isn't recorded.
-    let observed: Observed = {
-      tool: toolNameForLogs(call?.name),
-      outcome: 'unknown-tool',
-      report: {},
-    };
+    let served = call?.name !== undefined ? tools.get(call.name) : undefined;
+    let observed: Observed = served
+      ? {
+          tool: served.definition.name,
+          outcome: 'invalid-request',
+          report: {},
+        }
+      : {
+          tool: toolNameForLogs(call?.name),
+          outcome: 'unknown-tool',
+          report: {},
+        };
     // A new server and transport answer each request, since nothing is kept
     // between requests.
     let server = buildServer(tools, caller, observed);
@@ -126,7 +137,7 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
 // What the server's `tools/call` handler saw of one call.
 interface Observed {
   tool: string | undefined;
-  outcome: 'ok' | 'error' | 'unknown-tool';
+  outcome: 'ok' | 'error' | 'invalid-request' | 'unknown-tool';
   resultBytes?: number;
   report: McpCallReport;
 }
@@ -135,24 +146,39 @@ function observedOutcome(
   observed: Observed,
 ): Pick<McpToolCallRecord, 'outcome' | 'refusal'> {
   let refused = observed.report.refused;
-  if (observed.outcome !== 'unknown-tool' && typeof refused === 'string') {
-    return { outcome: 'refused', refusal: refused };
+  if (
+    (observed.outcome === 'ok' || observed.outcome === 'error') &&
+    typeof refused === 'string'
+  ) {
+    return {
+      outcome: 'refused',
+      ...(isReportedId(refused) ? { refusal: refused } : {}),
+    };
   }
   return { outcome: observed.outcome };
 }
 
 // The report's values that belong on the record, each only when the tool set
-// it to a value of its type.
+// it to a value of its type, and a string only when it is shaped like an id.
 function reported(
   report: McpCallReport,
 ): Pick<McpToolCallRecord, 'writeId' | 'truncated' | 'replay'> {
   return {
-    ...(typeof report.writeId === 'string' ? { writeId: report.writeId } : {}),
+    ...(isReportedId(report.writeId) ? { writeId: report.writeId } : {}),
     ...(typeof report.truncated === 'boolean'
       ? { truncated: report.truncated }
       : {}),
     ...(isReplay(report.replay) ? { replay: report.replay } : {}),
   };
+}
+
+// An id or code as a tool reports one. Anything else a tool sets is left off
+// the record, since the record is logged and a tool could put content in a
+// string by mistake.
+const REPORTED_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+function isReportedId(value: unknown): value is string {
+  return typeof value === 'string' && REPORTED_ID.test(value);
 }
 
 function isReplay(value: unknown): value is McpReplay {
@@ -335,7 +361,12 @@ function buildServer(
       caller,
       report,
     );
-    observed.outcome = result.isError ? 'error' : 'ok';
+    // The server answers a result its schema rejects with an error, so the
+    // record does too.
+    observed.outcome =
+      result.isError || !CallToolResultSchema.safeParse(result).success
+        ? 'error'
+        : 'ok';
     observed.resultBytes = Buffer.byteLength(JSON.stringify(result), 'utf8');
     return result;
   });

@@ -5,14 +5,15 @@
 // flight. Sentry keeps up to `maxValueLength` characters of each value. So:
 //
 // - An event raised during a request to the secure origin, to a proxy route,
-//   to a system-key route, to a key route or to `/mcp` keeps only the method
-//   and the URL's origin and path. The secure origin is where credentials are
-//   typed. A proxy route's body is the caller's own content (a forwarded
-//   request's URL, headers and body, or a whole prompt), and its query string
-//   can carry a token. A system-key route's body carries a key's value, and a
-//   key route's body can carry a key's value or the ticket that authorizes
-//   writing one. `/mcp`'s body is a tool call's arguments, card and file
-//   content among them.
+//   to a system-key route or to a key route keeps only the method and the
+//   URL's origin and path. The secure origin is where credentials are typed. A
+//   proxy route's body is the caller's own content (a forwarded request's URL,
+//   headers and body, or a whole prompt), and its query string can carry a
+//   token. A system-key route's body carries a key's value, and a key route's
+//   body can carry a key's value or the ticket that authorizes writing one.
+// - An event raised during a request to `/mcp` keeps no body, and otherwise
+//   follows the next bullet (with the OAuth routes' rule below). Its body is
+//   a tool call's arguments, card and file content among them.
 // - An event raised during any other request keeps its request context, minus
 //   the credential headers (`Authorization`, `Proxy-Authorization`, `Cookie`,
 //   `Set-Cookie` and the request-signature headers) and the parsed cookies,
@@ -64,11 +65,6 @@ const proxyRoutePaths = new Set([
   REQUEST_FORWARD_PATH,
   OPENROUTER_PASSTHROUGH_PATH,
 ]);
-
-// The MCP server's route, whose body is a tool call with its arguments. The
-// provider's registry names it too (`MCP_RESOURCE_PATH`), but this module
-// imports nothing (see above), so it can't import it from there.
-const MCP_PATH = '/mcp';
 
 // The routes that manage a user's own keys: `/_user-keys`, each key beneath
 // it, the key write tickets, the grants of keys to destinations, the bindings
@@ -284,7 +280,14 @@ function isProxyRoutePath(pathname: string): boolean {
 }
 
 function isMcpPath(pathname: string): boolean {
-  return routerPath(pathname) === MCP_PATH;
+  return routerPath(pathname) === MCP_RESOURCE_PATH;
+}
+
+// Whether an event raised during this request keeps no body: a request to
+// `/mcp`, whose body is a tool call with its arguments.
+function keepsNoBody(request: { url?: string }): boolean {
+  let parsed = parseURL(request.url);
+  return parsed !== undefined && isMcpPath(parsed.pathname);
 }
 
 // Matches a key route, or any path beneath one, in any case and with or
@@ -545,15 +548,18 @@ function bodyWithTokenMasked(request: SentryRequestData): unknown {
 function withoutCredentials(
   request: SentryRequestData,
   withoutAddress: boolean,
+  withoutBody: boolean,
 ): SentryRequestData {
-  let { cookies: _cookies, headers, ...rest } = request;
+  let { cookies: _cookies, headers, data, ...rest } = request;
   let kept: SentryRequestData = {
     ...rest,
     ...(rest.url !== undefined ? { url: withTokenMasked(rest.url) } : {}),
     ...(rest.query_string !== undefined
       ? { query_string: queryWithTokenMasked(rest.query_string) }
       : {}),
-    ...(rest.data !== undefined ? { data: bodyWithTokenMasked(request) } : {}),
+    ...(data !== undefined && !withoutBody
+      ? { data: bodyWithTokenMasked(request) }
+      : {}),
   };
   if (!headers) {
     return kept;
@@ -590,8 +596,7 @@ export function keepsMethodAndPathOnly(request: {
     parsed !== undefined &&
     (isProxyRoutePath(parsed.pathname) ||
       isSystemKeysPath(parsed.pathname) ||
-      isKeyRoutePath(parsed.pathname) ||
-      isMcpPath(parsed.pathname))
+      isKeyRoutePath(parsed.pathname))
   );
 }
 
@@ -834,7 +839,7 @@ export function scrubRequestTelemetry<
           ...(request.method ? { method: request.method } : {}),
           ...(parsed ? { url: `${parsed.origin}${parsed.pathname}` } : {}),
         }
-      : withoutCredentials(request, rules.noAddress);
+      : withoutCredentials(request, rules.noAddress, keepsNoBody(request));
   }
   return withEveryString(event, withOAuthProviderSecretsLabeled) as E;
 }

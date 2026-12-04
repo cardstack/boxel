@@ -32,13 +32,14 @@ never holds a token.
 Each `tools/call` request is recorded once, as it is answered, through the
 `telemetry` collaborator (`Telemetry.toolCall`), a refused call included. The
 record (`McpToolCallRecord`) holds the tool, the caller's scopes, the outcome
-(`ok`, `error`, `refused` with its refusal code, or `unknown-tool`), the
+(`ok`, `error`, `refused` with its refusal code, `invalid-request` for a
+served tool's call refused as malformed before it ran, or `unknown-tool`), the
 latency and the result's size. It also holds what the tool reported about the
 call through the `report` it is given (`McpCallReport`): the writeId, whether
 the result was truncated, and whether it was a replay. A call's `requestKey`
 argument is recorded only as a hash. The record holds no other argument and no
-part of the result, and a tool reports only ids and flags: it is logged as it
-is.
+part of the result, and a reported writeId or refusal code is kept only when it
+is shaped like an id: the record is logged as it is. ADR 054 has the rules.
 
 The caller passed to the handler goes to `toolCall` unchanged, so whoever
 mounts the handler can name the caller there. The realm server writes each

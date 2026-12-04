@@ -58,12 +58,15 @@ export interface McpTool {
 export interface McpCallReport {
   // The id the call's write was given, sent to the realm as its client
   // request id. Set before the write is awaited, so a call whose write is
-  // still running when it answers has it.
+  // still running when it answers has it. It never holds the request key:
+  // a writeId derived from a key is derived by hashing it. Recorded only if
+  // it is up to 128 characters of letters, digits, `_`, `.`, `:` and `-`.
   writeId?: string;
   // The result was cut down to the size limit.
   truncated?: boolean;
   replay?: McpReplay;
-  // The refusal code of a result that refuses the call.
+  // The refusal code of a result that refuses the call, recorded only if it
+  // is shaped like a writeId.
   refused?: string;
 }
 
@@ -71,11 +74,22 @@ export interface McpCallReport {
 // (`replayed`), or found that attempt still running (`in-progress`).
 export type McpReplay = 'replayed' | 'in-progress';
 
-// How a tool call ended: its tool answered (`ok`), answered with an error or
-// threw (`error`), it was refused (`refused`: by the tool's own refusal, or
-// before it ran, for the caller's scopes), or it named no tool the server
-// serves, or wasn't a well-formed call (`unknown-tool`).
-export type McpToolCallOutcome = 'ok' | 'error' | 'refused' | 'unknown-tool';
+// How a tool call ended:
+// - `ok`: its tool answered.
+// - `error`: its tool answered with an error, threw, or answered with a
+//   result the server rejects.
+// - `refused`: by the tool's own refusal, or before it ran, for the caller's
+//   scopes.
+// - `invalid-request`: it named a tool the server serves, but the request was
+//   refused before the tool ran, as malformed (a wrong `Accept` or
+//   `Content-Type`, a notification, arguments that aren't an object).
+// - `unknown-tool`: it named no tool the server serves, or no tool at all.
+export type McpToolCallOutcome =
+  | 'ok'
+  | 'error'
+  | 'refused'
+  | 'invalid-request'
+  | 'unknown-tool';
 
 // One `tools/call` request, as `Telemetry.toolCall` is told of it. It is
 // logged as it is, so it holds no argument and no part of the result, which

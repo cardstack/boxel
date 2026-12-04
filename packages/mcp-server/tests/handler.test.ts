@@ -590,3 +590,140 @@ test('a writeId reported before a tool throws is recorded with the error', async
     ],
   );
 });
+
+function toolCallBody(
+  name: string,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name, arguments: {} },
+    ...extra,
+  };
+}
+
+test('a call to a served tool refused before it runs is recorded as an invalid request, naming the tool', async () => {
+  let { calls, telemetry } = recording();
+  let ran: string[] = [];
+  let handler = buildHandler(
+    [
+      toolAnswering('test_read', async () => {
+        ran.push('test_read');
+        return { content: [{ type: 'text', text: 'ok' }] };
+      }),
+    ],
+    telemetry,
+  );
+  let send = (body: unknown, headers: Record<string, string> = {}) =>
+    handler(
+      new Request('http://localhost/mcp', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          ...headers,
+        },
+        body: JSON.stringify(body),
+      }),
+      WRITER,
+    );
+  let statuses = [
+    await send(toolCallBody('test_read'), { accept: 'application/json' }),
+    await send(toolCallBody('test_read'), { 'content-type': 'text/plain' }),
+    await send({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'test_read', arguments: 'x' },
+    }),
+    await send({
+      jsonrpc: '2.0',
+      method: 'tools/call',
+      params: { name: 'test_read', arguments: {} },
+    }),
+    await send(toolCallBody('test_read', { jsonrpc: '1.0' })),
+  ].map((result) => (result as Response).status);
+  assert.deepEqual(statuses, [406, 415, 200, 202, 400]);
+  assert.deepEqual(ran, [], 'the tool never ran');
+  assert.deepEqual(
+    calls.map(({ record }) => withoutLatency(record)),
+    Array.from({ length: 5 }, () => ({
+      tool: 'test_read',
+      scopes: WRITER.scopes,
+      outcome: 'invalid-request',
+    })),
+  );
+});
+
+test('a result the server rejects is recorded as an error', async () => {
+  let { calls, telemetry } = recording();
+  let handler = buildHandler(
+    [
+      toolAnswering(
+        'test_bad_result',
+        async () => ({ content: 'not an array' }) as unknown as CallToolResult,
+      ),
+    ],
+    telemetry,
+  );
+  let { body } = await rpc(handler, 'tools/call', {
+    name: 'test_bad_result',
+    arguments: {},
+  });
+  assert.equal(typeof body.error.code, 'number', 'the client gets an error');
+  assert.deepEqual(
+    calls.map(({ record: { outcome } }) => outcome),
+    ['error'],
+  );
+});
+
+test('a reported writeId or refusal code not shaped like an id is left off the record', async () => {
+  let { calls, telemetry } = recording();
+  let handler = buildHandler(
+    [
+      toolAnswering('test_reports_content', async (_args, report) => {
+        report.writeId = 'w_card says: secret plans';
+        report.refused = 'card says: secret plans';
+        return { isError: true, content: [{ type: 'text', text: 'no' }] };
+      }),
+      toolAnswering('test_reports_long', async (_args, report) => {
+        report.writeId = `w_${'x'.repeat(127)}`;
+        return { content: [{ type: 'text', text: 'saved' }] };
+      }),
+    ],
+    telemetry,
+  );
+  await rpc(handler, 'tools/call', {
+    name: 'test_reports_content',
+    arguments: {},
+  });
+  await rpc(handler, 'tools/call', {
+    name: 'test_reports_long',
+    arguments: {},
+  });
+  assert.deepEqual(
+    calls.map(({ record: { tool, outcome, refusal, writeId } }) => ({
+      tool,
+      outcome,
+      refusal,
+      writeId,
+    })),
+    [
+      {
+        tool: 'test_reports_content',
+        outcome: 'refused',
+        refusal: undefined,
+        writeId: undefined,
+      },
+      {
+        tool: 'test_reports_long',
+        outcome: 'ok',
+        refusal: undefined,
+        writeId: undefined,
+      },
+    ],
+  );
+  assert.ok(!JSON.stringify(calls).includes('secret plans'));
+});
