@@ -164,6 +164,18 @@ module('Pretui | components/code-editor', function (hooks) {
     assert.dom('[data-test-stub-editor]').doesNotExist();
   });
 
+  test('settling waits for a slow CodeMirror load', async function (assert) {
+    restore();
+    restore = installLoader(
+      () => new Promise((resolve) => setTimeout(() => resolve(stub), 1500)),
+    );
+    await render(<template><CodeEditor @value={{SOURCE}} /></template>);
+    assert
+      .dom('[data-test-pretui-code-editor]')
+      .hasAttribute('data-loaded', 'true', 'render settles once CodeMirror has loaded');
+    assert.dom('[data-test-stub-editor]').exists('the editor is mounted');
+  });
+
   test('it mounts the editor with its configuration and reports edits', async function (assert) {
     let reported: string[] = [];
     let onInput = (value: string) => reported.push(value);

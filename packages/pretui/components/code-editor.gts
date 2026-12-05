@@ -11,6 +11,7 @@ import { tracked } from '@glimmer/tracking';
 import { isDestroyed, isDestroying } from '@ember/destroyable';
 import type Owner from '@ember/owner';
 import { modifier } from 'ember-modifier';
+import { waitForPromise } from '@cardstack/runtime-common';
 import { CodeBlock } from './code-block';
 import { keepStyle, type KeptProperty } from '../internal/keep-style';
 
@@ -283,7 +284,10 @@ export class CodeEditor extends Component<CodeEditorSignature> {
 
   constructor(owner: Owner, args: CodeEditorSignature['Args']) {
     super(owner, args);
-    this.loadCodeMirror();
+    // A test waiter (a no-op outside tests) holds `settled()` until the
+    // editor has either mounted or settled on the fallback, so a test that
+    // renders a CodeEditor finds the editor rather than racing its load.
+    waitForPromise(this.loadCodeMirror(), 'pretui-code-editor:load');
   }
 
   private async loadCodeMirror() {
@@ -308,9 +312,17 @@ export class CodeEditor extends Component<CodeEditorSignature> {
         cm.Transaction
       ) {
         this.cm = cm as CodeMirrorLike;
+      } else {
+        console.warn(
+          'CodeEditor: the CodeMirror loader returned no editor; the read-only fallback stays',
+        );
       }
-    } catch {
+    } catch (e) {
       // The read-only fallback stays.
+      console.warn(
+        'CodeEditor: CodeMirror failed to load; the read-only fallback stays',
+        e,
+      );
     }
   }
 
