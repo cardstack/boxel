@@ -243,7 +243,7 @@ export async function admitRunForward(
         await endRunAtCap(dbAdapter, run, 'aiCredits', reportRunChange);
         return refuse(
           403,
-          `The automation run hit its aiCredits cap, so the run has ended. ${admission.message}`,
+          `${admission.message} Boxel ended the run. A realm administrator should raise the AI spending limit in this automation and then resume the automation.`,
           `run ${run.runId}: ${admission.message}`,
         );
       case 'run-not-running':
