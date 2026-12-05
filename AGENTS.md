@@ -191,6 +191,13 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
 - run `pnpm lint` directly in this directory to lint changes made to this package
 - run `pnpm lint:fix` directly in this directory to apply fixes for lint failures made to this package that can be automatically fixed.
 
+### packages/mcp-server
+
+- The package's tests need no stack: they call the handler with web-standard `Request` objects.
+  `pnpm test`
+- run `pnpm lint` directly in this directory to lint changes made to this package
+- The package's conventions, including the CI change filters to update when it gains an import or a consumer, are in ADR 053.
+
 ### packages/realm-historian
 
 - The package's tests need no stack, only a Postgres the `PG*` variables reach, with the right to create databases: each test module migrates a database of its own and drops it afterwards. Locally the development `boxel-pg` serves:

@@ -161,9 +161,9 @@ function validation(
     ...(compiled.version !== undefined ? { version: compiled.version } : {}),
     ...(compiled.uncompilable ? { uncompilable: true as const } : {}),
     issues: compiled.issues.map(positioned),
-    rules: compiled.rules.map((rule) => ({
-      path: rule.path,
-      grants: rule.grants.map((grant) => {
+    rules: compiled.rules.map((policyRule) => ({
+      path: policyRule.path,
+      grants: policyRule.grants.map((grant) => {
         let inertia = inertiaOf(grant, compiled.issues);
         return {
           path: grant.path,

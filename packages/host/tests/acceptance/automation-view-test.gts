@@ -1201,6 +1201,159 @@ module('Acceptance | automation view', function (hooks) {
     }
   });
 
+  test("once a run reaches its commit, every view shows the script's last milestone as done with the time it took, and the clock leaves it alone", async function (assert) {
+    let clock = globalThis as { __boxelNow?: number };
+    let pinned = clock.__boxelNow!;
+    answer = {
+      status: 200,
+      attributes: {
+        ...ACTIVE,
+        lastRun: null,
+        currentRun: {
+          runId: 'run-committing',
+          state: 'running',
+          current: null,
+          commitStarted: true,
+          startedAt: '2030-01-01T08:59:00.000Z',
+          finishedAt: null,
+          plan: ['Fetch issues', 'Write the digest'],
+          milestones: [
+            {
+              name: 'Fetch issues',
+              planned: true,
+              startedAt: '2030-01-01T08:59:00.000Z',
+              endedAt: '2030-01-01T08:59:04.000Z',
+              ms: 4_000,
+            },
+            {
+              // The script ended the milestone when the run claimed its
+              // commit.
+              name: 'Write the digest',
+              planned: true,
+              startedAt: '2030-01-01T08:59:04.000Z',
+              endedAt: '2030-01-01T09:01:10.000Z',
+              ms: 126_000,
+            },
+          ],
+          ahead: [],
+          failedIn: null,
+          dropped: 0,
+        },
+      },
+    };
+    function milestonesText() {
+      return text('[data-test-automation-milestones]') ?? '';
+    }
+    try {
+      await openIsolated();
+      await waitForStatus();
+      let states = [
+        ...document.querySelectorAll(
+          '[data-test-automation-milestones] [data-test-milestone-state]',
+        ),
+      ].map((step) => step.getAttribute('data-test-milestone-state'));
+      assert.deepEqual(
+        states,
+        ['reached', 'reached'],
+        "the script's last milestone reads as done",
+      );
+      assert.true(
+        milestonesText().includes('Took 2 min 6 s'),
+        'the last milestone shows the time it took',
+      );
+      assert.false(
+        milestonesText().includes('Running for'),
+        'no milestone reads as running',
+      );
+      assert
+        .dom('[data-test-automation-milestones-lead]')
+        .includesText(
+          'The script has ended, and Boxel is saving the script’s changes.',
+        );
+
+      clock.__boxelNow = pinned + 5_000;
+      // Wait out more than one tick of the live clock.
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      assert.true(
+        milestonesText().includes('Took 2 min 6 s'),
+        "the clock doesn't count on the last milestone's time",
+      );
+
+      await openFormat('embedded');
+      await waitFor('[data-test-automation-embedded-milestones="running"]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-embedded-milestones]')
+        .includesText('Saving the script’s changes');
+      assert
+        .dom('[data-test-automation-embedded-milestones]')
+        .includesText('2 of 2');
+      await openFormat('fitted');
+      await waitFor('[data-test-automation-fitted-milestones="running"]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-fitted-focus]')
+        .hasText('Saving the script’s changes');
+    } finally {
+      clock.__boxelNow = pinned;
+    }
+  });
+
+  test('a run whose commit failed reads as failed while saving, with every milestone the script reached done', async function (assert) {
+    answer = {
+      status: 200,
+      attributes: {
+        ...ACTIVE,
+        currentRun: null,
+        lastRun: {
+          runId: 'run-commit-failed',
+          state: 'error',
+          current: null,
+          commitStarted: true,
+          startedAt: '2030-01-01T08:59:00.000Z',
+          finishedAt: '2030-01-01T09:01:20.000Z',
+          plan: ['Fetch issues', 'Write the digest'],
+          milestones: [
+            {
+              name: 'Fetch issues',
+              planned: true,
+              startedAt: '2030-01-01T08:59:00.000Z',
+              endedAt: '2030-01-01T08:59:04.000Z',
+              ms: 4_000,
+            },
+            {
+              name: 'Write the digest',
+              planned: true,
+              startedAt: '2030-01-01T08:59:04.000Z',
+              endedAt: '2030-01-01T09:01:10.000Z',
+              ms: 126_000,
+            },
+          ],
+          ahead: [],
+          failedIn: null,
+          dropped: 0,
+        },
+      },
+    };
+    await openIsolated();
+    await waitForStatus();
+    let states = [
+      ...document.querySelectorAll(
+        '[data-test-automation-milestones] [data-test-milestone-state]',
+      ),
+    ].map((step) => step.getAttribute('data-test-milestone-state'));
+    assert.deepEqual(states, ['reached', 'reached']);
+    await openFormat('embedded');
+    await waitFor('[data-test-automation-embedded-milestones="failed"]', {
+      timeout: 10000,
+    });
+    assert
+      .dom('[data-test-automation-embedded-milestones]')
+      .includesText('Failed while saving the script’s changes');
+  });
+
   test('the milestone a stopped run was in reads as stopped, and the ones after it as not started', async function (assert) {
     let milestone = (name: string, ms: number) => ({
       name,
@@ -1524,7 +1677,7 @@ module('Acceptance | automation view', function (hooks) {
           ],
         },
         'Paused',
-        'The payer is no longer a realm administrator of http://localhost:4202/test/calendar/, so Boxel paused the automation. A realm administrator of http://localhost:4202/test/calendar/ can make the payer a realm administrator again, or someone who edits the automation can remove http://localhost:4202/test/calendar/ from the automation. Then someone who administers this workspace and each workspace the automation reads can resume the automation.',
+        'The payer is no longer a realm administrator of http://localhost:4202/test/calendar/, so Boxel paused the automation. A realm administrator of http://localhost:4202/test/calendar/ can make the payer a realm administrator again, or someone who edits the automation can remove http://localhost:4202/test/calendar/ from the automation. Then someone who administers this workspace and each workspace the automation reads or writes can resume the automation.',
       ],
       [
         {
@@ -1540,7 +1693,7 @@ module('Acceptance | automation view', function (hooks) {
           ],
         },
         'Paused',
-        'Someone archived http://localhost:4202/test/calendar/, which the automation reads, so Boxel paused the automation. A realm administrator of http://localhost:4202/test/calendar/ can restore http://localhost:4202/test/calendar/, or someone who edits the automation can remove http://localhost:4202/test/calendar/ from the automation. Then someone who administers this workspace and each workspace the automation reads can resume the automation.',
+        'Someone archived http://localhost:4202/test/calendar/, which the automation reads or writes, so Boxel paused the automation. A realm administrator of http://localhost:4202/test/calendar/ can restore http://localhost:4202/test/calendar/, or someone who edits the automation can remove http://localhost:4202/test/calendar/ from the automation. Then someone who administers this workspace and each workspace the automation reads or writes can resume the automation.',
       ],
       [
         {
@@ -1556,7 +1709,7 @@ module('Acceptance | automation view', function (hooks) {
           ],
         },
         'Paused',
-        'Someone deleted http://localhost:4202/test/calendar/, which the automation reads, so Boxel paused the automation. Someone who edits the automation can remove http://localhost:4202/test/calendar/ from the automation. Then someone who administers this workspace and each workspace the automation reads can resume the automation.',
+        'Someone deleted http://localhost:4202/test/calendar/, which the automation reads or writes, so Boxel paused the automation. Someone who edits the automation can remove http://localhost:4202/test/calendar/ from the automation. Then someone who administers this workspace and each workspace the automation reads or writes can resume the automation.',
       ],
       [
         {

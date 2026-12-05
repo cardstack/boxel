@@ -309,7 +309,7 @@ type Admission = MatchedGrant | typeof GATE_REFUSED | typeof GATE_FAULTED;
 
 // One grant the gate matched, with the rule and the compiled policy it came
 // from.
-export interface MatchedGrant extends RuleGrant {
+export interface MatchedGrant extends PolicyRuleGrant {
   policy: CompiledRealmPolicy;
 }
 
@@ -908,8 +908,11 @@ class DecisionNotes {
     this.targetType ??= type;
   }
 
-  ruleMatched(rule: CompiledPolicyRule, grants: CompiledOperationGrant[]) {
-    this.rules.push(rule.path);
+  policyRuleMatched(
+    policyRule: CompiledPolicyRule,
+    grants: CompiledOperationGrant[],
+  ) {
+    this.rules.push(policyRule.path);
     for (let grant of grants) {
       this.grants.push(grant.path);
     }
@@ -923,12 +926,12 @@ class DecisionNotes {
   }
 
   // These notes and `trace` both hearing which rules matched.
-  alongside(trace: GateTrace | undefined): RuleMatchRecorder {
+  alongside(trace: GateTrace | undefined): PolicyRuleMatchRecorder {
     return trace
       ? {
-          ruleMatched: (rule, grants) => {
-            trace.ruleMatched(rule, grants);
-            this.ruleMatched(rule, grants);
+          policyRuleMatched: (policyRule, grants) => {
+            trace.policyRuleMatched(policyRule, grants);
+            this.policyRuleMatched(policyRule, grants);
           },
         }
       : this;
@@ -936,7 +939,7 @@ class DecisionNotes {
 }
 
 // What hears which rules `matchingGrants` matched.
-type RuleMatchRecorder = Pick<GateTrace, 'ruleMatched'>;
+type PolicyRuleMatchRecorder = Pick<GateTrace, 'policyRuleMatched'>;
 
 // Notes for a decision this scope records, or undefined for one it does not:
 // a capability check's, which decides nothing and is counted on its own line.
@@ -1012,7 +1015,7 @@ function recordDecision(
       decidedAt: how.decidedAt,
       outcome,
       reason,
-      rule: admitted?.rule.path ?? null,
+      rule: admitted?.policyRule.path ?? null,
       grant: admitted?.grant.path ?? null,
       rules: notes.rules.join(','),
       grants: notes.grants.join(','),
@@ -1505,9 +1508,11 @@ function recordLockDecision(
       for (let { grant } of decision.grants) {
         notes.grants.push(grant.path);
       }
-      notes.rules = [...new Set(decision.grants.map(({ rule }) => rule.path))];
+      notes.rules = [
+        ...new Set(decision.grants.map(({ policyRule }) => policyRule.path)),
+      ];
     } else {
-      notes.rules = [decision.grant.rule.path];
+      notes.rules = [decision.grant.policyRule.path];
       notes.grants = [decision.grant.grant.path];
     }
     recordDecision(core, scope, name, matchedOn?.base ?? null, notes, started, {
@@ -1748,8 +1753,8 @@ async function firstHolding(
         actor: scope.caller.kind === 'user' ? scope.caller.actor : null,
         operation: candidate.grant.operation,
         targetType: {
-          module: candidate.rule.targetType.module,
-          name: candidate.rule.targetType.name,
+          module: candidate.policyRule.targetType.module,
+          name: candidate.policyRule.targetType.name,
         },
         grant: candidate.grant.path,
         decidedAt: lane,
@@ -2107,9 +2112,9 @@ export async function matchingGrants(
   name: string,
   access: OperationPolicyAccess,
   // What hears the rules matched: an explain's trace, or a decision record.
-  trace?: RuleMatchRecorder,
+  trace?: PolicyRuleMatchRecorder,
 ): Promise<MatchedGrant[]> {
-  let byType = await rulesByTypeKey(policy, access);
+  let byType = await policyRulesByTypeKey(policy, access);
   let positions = new Set<number>();
   for (let type of types) {
     for (let position of byType.get(type) ?? []) {
@@ -2119,11 +2124,11 @@ export async function matchingGrants(
   let matched: MatchedGrant[] = [];
   // In policy order, which is the order an explain reports rules in.
   for (let position of [...positions].sort((a, b) => a - b)) {
-    let rule = policy.rules[position];
-    let grants = rule.grants.filter((grant) => grant.operation === name);
-    trace?.ruleMatched(rule, grants);
+    let policyRule = policy.rules[position];
+    let grants = policyRule.grants.filter((grant) => grant.operation === name);
+    trace?.policyRuleMatched(policyRule, grants);
     for (let grant of grants) {
-      matched.push({ rule, grant, policy });
+      matched.push({ policyRule, grant, policy });
     }
   }
   return matched;
@@ -2135,18 +2140,18 @@ export async function matchingGrants(
 export function grantsNaming(
   policy: CompiledRealmPolicy,
   name: string,
-): RuleGrant[] {
-  return policy.rules.flatMap((rule) =>
-    rule.grants
+): PolicyRuleGrant[] {
+  return policy.rules.flatMap((policyRule) =>
+    policyRule.grants
       .filter((grant) => grant.operation === name)
-      .map((grant) => ({ rule, grant })),
+      .map((grant) => ({ policyRule, grant })),
   );
 }
 
 // A grant with the rule it is in. A grant's paths are only half of where it
 // applies, so whatever matches a grant's paths takes its rule too.
-export interface RuleGrant {
-  rule: CompiledPolicyRule;
+export interface PolicyRuleGrant {
+  policyRule: CompiledPolicyRule;
   grant: CompiledOperationGrant;
 }
 
@@ -2156,11 +2161,12 @@ export interface RuleGrant {
 // the prefixes of each, so a target the realm can't place is admitted only
 // by a grant with no limit in a rule with none.
 export function grantCoversPath(
-  { rule, grant }: RuleGrant,
+  { policyRule, grant }: PolicyRuleGrant,
   target: TargetPath | undefined,
 ): boolean {
   return (
-    specifierCovers(rule.paths, target) && specifierCovers(grant.paths, target)
+    specifierCovers(policyRule.paths, target) &&
+    specifierCovers(grant.paths, target)
   );
 }
 
@@ -2229,7 +2235,7 @@ export function targetPathOf(
 // next invocation asks again.
 const typeIndexes = new WeakMap<CompiledRealmPolicy, Map<string, number[]>>();
 
-async function rulesByTypeKey(
+async function policyRulesByTypeKey(
   policy: CompiledRealmPolicy,
   access: OperationPolicyAccess,
 ): Promise<Map<string, number[]>> {
@@ -2238,11 +2244,11 @@ async function rulesByTypeKey(
     return index;
   }
   let keys = await Promise.all(
-    policy.rules.map((rule) => ruleTypeKeys(rule, access)),
+    policy.rules.map((policyRule) => policyRuleTypeKeys(policyRule, access)),
   );
   index = new Map();
-  for (let [position, ruleKeys] of keys.entries()) {
-    for (let key of ruleKeys ?? []) {
+  for (let [position, policyRuleKeys] of keys.entries()) {
+    for (let key of policyRuleKeys ?? []) {
       let positions = index.get(key);
       if (positions) {
         positions.push(position);
@@ -2262,18 +2268,18 @@ async function rulesByTypeKey(
 // failed asks again for that rule alone.
 const typeKeys = new WeakMap<CompiledPolicyRule, string[]>();
 
-async function ruleTypeKeys(
-  rule: CompiledPolicyRule,
+async function policyRuleTypeKeys(
+  policyRule: CompiledPolicyRule,
   access: OperationPolicyAccess,
 ): Promise<string[] | undefined> {
-  let keys = typeKeys.get(rule);
+  let keys = typeKeys.get(policyRule);
   if (!keys) {
     try {
-      keys = await access.typeKeys(rule.targetType);
+      keys = await access.typeKeys(policyRule.targetType);
     } catch {
       return undefined;
     }
-    typeKeys.set(rule, keys);
+    typeKeys.set(policyRule, keys);
   }
   return keys;
 }
@@ -2804,7 +2810,7 @@ export async function settleForSearch(
     where,
     { input: null },
     actor,
-    `the cards of ${matched.rule.targetType.name} a search would find`,
+    `the cards of ${matched.policyRule.targetType.name} a search would find`,
   );
 }
 

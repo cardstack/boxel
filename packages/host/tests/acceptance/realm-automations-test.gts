@@ -572,7 +572,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
         );
     });
 
-    test('a notice about a workspace the automation reads names that workspace', async function (assert) {
+    test('a notice about a workspace the automation reads or writes names that workspace', async function (assert) {
       let calendar = 'http://localhost:4202/test/calendar/';
       answer = {
         status: 200,
@@ -601,11 +601,41 @@ module('Acceptance | realm config | Automations', function (hooks) {
           `[data-test-realm-automations-notices] [data-test-automation-notice="${WEEKLY}"]`,
         )
         .containsText(
-          `because someone archived ${calendar}, which the automation reads.`,
+          `because someone archived ${calendar}, which the automation reads or writes.`,
         );
     });
 
-    test('sees the automations in other workspaces that read this workspace', async function (assert) {
+    test('a notice about a workspace the payer didn’t agree to covers a workspace set to Read and write', async function (assert) {
+      answer = {
+        status: 200,
+        data: [
+          summary(WEEKLY, {
+            ...(PAUSED.attributes as Record<string, unknown>),
+            pauseReason: 'realms-changed',
+            notice: {
+              reason: 'realms-changed',
+              audience: 'payer',
+              forViewer: true,
+              run: null,
+              operation: null,
+              shareId: null,
+              credential: null,
+            },
+          }),
+        ],
+      };
+      await visitConfig();
+      await waitFor('[data-test-realm-automations-notices]');
+      assert
+        .dom(
+          `[data-test-realm-automations-notices] [data-test-automation-notice="${WEEKLY}"]`,
+        )
+        .containsText(
+          'because someone added a workspace to the automation, or set a workspace to Read and write, without the payer’s agreement.',
+        );
+    });
+
+    test('sees the automations in other workspaces that read or write this workspace', async function (assert) {
       let roster = 'http://localhost:4202/test/roster/';
       let calendar = 'http://localhost:4202/test/calendar/';
       let untitled = `${roster}Automation/5f0c3a52-8e1b-4c1e-9a43-0d7f2b6e91aa`;
@@ -668,7 +698,9 @@ module('Acceptance | realm config | Automations', function (hooks) {
 
       assert
         .dom('[data-test-realm-automation-readers] h3')
-        .hasText('Automations in other workspaces that read this workspace');
+        .hasText(
+          'Automations in other workspaces that read or write this workspace',
+        );
       assert
         .dom('[data-test-realm-automation-readers-hint]')
         .containsText(
@@ -723,14 +755,14 @@ module('Acceptance | realm config | Automations', function (hooks) {
         );
     });
 
-    test('sees that no automation in another workspace reads this workspace', async function (assert) {
+    test('sees that no automation in another workspace reads or writes this workspace', async function (assert) {
       answer = { status: 200, data: [] };
       await visitConfig();
       await waitFor('[data-test-realm-automation-readers-empty]');
       assert
         .dom('[data-test-realm-automation-readers-empty]')
         .containsText(
-          'No automation in another workspace reads this workspace.',
+          'No automation in another workspace reads or writes this workspace.',
         );
       assert
         .dom('[data-test-realm-automation-readers-hint]')
@@ -831,6 +863,29 @@ module('Acceptance | realm config | Automations', function (hooks) {
       sendRealmEvent({ eventName: 'automation', automation: WEEKLY });
       await waitFor(`[data-test-realm-automation="${WEEKLY}"]`);
       assert.dom(`[data-test-realm-automation="${NIGHTLY}"]`).doesNotExist();
+    });
+
+    test("a run past its script lists as saving the script's changes", async function (assert) {
+      answer = {
+        status: 200,
+        data: [
+          summary(NIGHTLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            currentRun: {
+              runId: 'run-committing',
+              startedAt: '2030-01-01T10:00:00.000Z',
+              milestone: 'Import',
+              task: 'Imported the March invoices',
+              committing: true,
+            },
+          }),
+        ],
+      };
+      await visitConfig();
+      await waitFor('[data-test-realm-automation-state="Running"]');
+      assert
+        .dom('[data-test-realm-automation-glance]')
+        .hasText('Saving the script’s changes');
     });
 
     test("an automation whose card the realm holds shows the card's fitted view, and opens in its isolated view", async function (assert) {

@@ -20,8 +20,8 @@ export async function opensSharedKeysToAnonymous(
   if (!policy?.anonymous) {
     return false;
   }
-  return policy.rules.some((rule) =>
-    rule.grants.some((grant) => grant.anonymous?.sendsSharedKey === true),
+  return policy.rules.some((policyRule) =>
+    policyRule.grants.some((grant) => grant.anonymous?.sendsSharedKey === true),
   );
 }
 

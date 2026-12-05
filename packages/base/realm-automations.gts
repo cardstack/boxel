@@ -189,13 +189,13 @@ const PAUSED_BECAUSE: Record<string, string> = {
   'payer-lost-access':
     'Boxel paused the automation because the payer’s account can no longer pay for runs.',
   'realms-changed':
-    'Boxel paused the automation because someone added a workspace for the automation to read that the payer didn’t agree to.',
+    'Boxel paused the automation because someone added a workspace to the automation, or set a workspace to Read and write, without the payer’s agreement.',
   'realm-access-lost':
-    'Boxel paused the automation because the payer is no longer a realm administrator of a workspace the automation reads.',
+    'Boxel paused the automation because the payer is no longer a realm administrator of a workspace the automation reads or writes.',
   'read-realm-archived':
-    'Boxel paused the automation because someone archived a workspace the automation reads.',
+    'Boxel paused the automation because someone archived a workspace the automation reads or writes.',
   'read-realm-deleted':
-    'Boxel paused the automation because someone deleted a workspace the automation reads.',
+    'Boxel paused the automation because someone deleted a workspace the automation reads or writes.',
   'realm-archived':
     'Boxel paused the automation because someone archived this workspace.',
   'repeated-failures':
@@ -217,19 +217,19 @@ const PAUSED_SHORT: Record<string, string> = {
     'Paused: the maker of a trigger’s webhook is no longer a realm administrator',
   'payer-lost-access': 'Paused: the payer’s account can no longer pay for runs',
   'realms-changed':
-    'Paused: the automation reads a workspace the payer didn’t agree to',
+    'Paused: the payer didn’t agree to a workspace the automation reads or writes',
   'realm-access-lost':
-    'Paused: the payer no longer administers a workspace the automation reads',
+    'Paused: the payer no longer administers a workspace the automation reads or writes',
   'read-realm-archived':
-    'Paused: someone archived a workspace the automation reads',
+    'Paused: someone archived a workspace the automation reads or writes',
   'read-realm-deleted':
-    'Paused: someone deleted a workspace the automation reads',
+    'Paused: someone deleted a workspace the automation reads or writes',
   'realm-archived': 'Paused: someone archived this workspace',
   'repeated-failures': 'Paused: the runs failed several times in a row',
   'invalid-declaration': 'Paused: the automation’s settings have problems',
 };
 
-// The pauses about a workspace the runs read, which name that workspace when
+// The pauses about a workspace the runs read or write, which name that workspace when
 // the pause recorded it.
 function readRealmPause(
   reason: string | null,
@@ -242,17 +242,17 @@ function readRealmPause(
   switch (reason) {
     case 'realm-access-lost':
       return {
-        because: `Boxel paused the automation because the payer is no longer a realm administrator of ${named}, which the automation reads.`,
+        because: `Boxel paused the automation because the payer is no longer a realm administrator of ${named}, which the automation reads or writes.`,
         short: `Paused: the payer no longer administers ${named}`,
       };
     case 'read-realm-archived':
       return {
-        because: `Boxel paused the automation because someone archived ${named}, which the automation reads.`,
+        because: `Boxel paused the automation because someone archived ${named}, which the automation reads or writes.`,
         short: `Paused: someone archived ${named}`,
       };
     case 'read-realm-deleted':
       return {
-        because: `Boxel paused the automation because someone deleted ${named}, which the automation reads.`,
+        because: `Boxel paused the automation because someone deleted ${named}, which the automation reads or writes.`,
         short: `Paused: someone deleted ${named}`,
       };
     default:
@@ -288,10 +288,10 @@ export function pausedBecause(automation: Automation): string {
   );
 }
 
-// Why Boxel paused an automation in another workspace that reads this one, in
-// a few words for the automation's row in this workspace's list. A reason
-// about the automation's own workspace says so, since “this workspace” here
-// is the workspace the automation reads.
+// Why Boxel paused an automation in another workspace that reads or writes
+// this one, in a few words for the automation's row in this workspace's list.
+// A reason about the automation's own workspace says so, since “this
+// workspace” here is the workspace the automation reads or writes.
 const READER_PAUSED_SHORT: Record<string, string> = {
   requested: 'Paused by a realm administrator of the automation’s workspace',
   'webhook-owner-lost-access':
@@ -330,13 +330,13 @@ export function automationNoticeText(
     (
       readRealmPause(reason, notice.realms)?.because ?? PAUSED_BECAUSE[reason]!
     ).replace('Boxel paused the automation', `Boxel paused ${name}`);
-  // The workspaces a pause about the realms the runs read names, or words
+  // The workspaces a pause about the realms the runs read or write names, or words
   // for them when the notice doesn't name them.
   let named = notice.realms?.length
     ? workspaceList(notice.realms)
     : 'the workspace';
   let resume =
-    'Then someone who administers this workspace and each workspace the automation reads can resume the automation.';
+    'Then someone who administers this workspace and each workspace the automation reads or writes can resume the automation.';
   let operation = notice.operation
     ? `the operation “${notice.operation.name}”`
     : undefined;
@@ -371,7 +371,7 @@ export function automationNoticeText(
     case 'realms-changed':
       return {
         happened: paused(notice.reason),
-        fix: 'The payer should resume the automation to agree to the workspaces the automation reads.',
+        fix: 'The payer should resume the automation to agree to the workspaces the automation reads or writes.',
       };
     case 'realm-access-lost':
       return {
@@ -486,11 +486,15 @@ function credentialFix(notice: AutomationNotice): string {
 }
 
 // Where a run in progress is: the milestone the script last reported, with
-// the last task the script reported inside the milestone.
+// the last task the script reported inside the milestone, or, once the
+// script is over, the commit.
 export function runningText(automation: Automation): string | undefined {
   let run = automation.attributes.currentRun;
   if (!run) {
     return undefined;
+  }
+  if (run.committing) {
+    return 'Saving the script’s changes';
   }
   if (!run.milestone) {
     return 'Running, before the first milestone';
@@ -985,7 +989,8 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                 data-test-realm-automation-readers
               >
                 <h3 id='realm-automation-readers-title' class='readers-title'>
-                  Automations in other workspaces that read this workspace
+                  Automations in other workspaces that read or write this
+                  workspace
                 </h3>
                 {{#if this.readersFailed}}
                   <Alert
@@ -1022,7 +1027,7 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                   </p>
                   <List
                     @items={{this.readers}}
-                    @label='Automations in other workspaces that read this workspace'
+                    @label='Automations in other workspaces that read or write this workspace'
                     @rowLabel={{readerTitle}}
                     @divided={{false}}
                     data-test-realm-automation-readers-list
@@ -1040,7 +1045,8 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                     @size='s'
                     data-test-realm-automation-readers-empty
                   >
-                    No automation in another workspace reads this workspace.
+                    No automation in another workspace reads or writes this
+                    workspace.
                   </EmptyState>
                 {{/if}}
               </section>

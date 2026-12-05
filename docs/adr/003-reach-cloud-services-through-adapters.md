@@ -12,6 +12,7 @@ scope:
   - packages/base/**
   - packages/bxl/**
   - packages/boxel-ui/**
+  - packages/mcp-server/**
 ---
 
 # 003. Reach proprietary cloud services only through adapters
