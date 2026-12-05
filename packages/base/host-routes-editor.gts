@@ -399,9 +399,8 @@ class HostRoutesEditorState {
   private typeReads = new TrackedMap<string, TypeRead>();
   private requestedTypes = new Map<string, Promise<void>>();
   @tracked private realmTypes: RealmTypeOption[] | undefined;
-  private requestedRealmTypes = false;
   @tracked private realmFolders: RealmFolderOption[] | undefined;
-  private requestedRealmFolders = false;
+  private requestedLists = new Set<string>();
 
   private read: () => EditorInputs;
 
@@ -693,7 +692,8 @@ class HostRoutesEditorState {
         let entry = byKey.get(key);
         if (
           entry &&
-          needsNamedParentLink(entry.rule, entry.kind, entry.parent?.kind)
+          isBlank(entry.rule.parent) &&
+          parentLinkMustBeNamed(entry.rule, entry.kind, entry.parent)
         ) {
           message = NAME_PARENT_LINK;
         }
@@ -894,116 +894,116 @@ class HostRoutesEditorState {
   // this realm written relative to realm.json (`./site/Post`), so the route
   // keeps working when the realm is published at another URL.
   get realmTypeOptions(): RealmTypeOption[] {
-    if (!this.requestedRealmTypes) {
-      this.requestedRealmTypes = true;
-      void Promise.resolve().then(() => this.loadRealmTypes());
-    }
+    this.loadOnce('types', () => this.loadRealmTypes());
     return this.realmTypes ?? [];
   }
 
   // The folders of this realm that hold card files, each with its number
   // of files, for the file path picker of a card by file path route.
   get realmFolderOptions(): RealmFolderOption[] {
-    if (!this.requestedRealmFolders) {
-      this.requestedRealmFolders = true;
-      void Promise.resolve().then(() => this.loadRealmFolders());
-    }
+    this.loadOnce('folders', () => this.loadRealmFolders());
     return this.realmFolders ?? [];
   }
 
-  private async loadRealmFolders(): Promise<void> {
-    let realmURL = this.realmURL;
-    if (!realmURL) {
-      return;
-    }
-    try {
-      // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
-      let response = await import.meta.loader.fetch(`${realmURL.href}_mtimes`, {
-        headers: { Accept: SupportedMimeType.Mtimes },
-      });
-      if (!response.ok) {
-        this.realmFolders = [];
-        return;
-      }
-      let mtimes = ((await response.json()).data?.attributes?.mtimes ??
-        {}) as Record<string, number>;
-      let names = new Map<string, string[]>();
-      for (let url of Object.keys(mtimes)) {
-        if (!url.startsWith(realmURL.href) || !url.endsWith('.json')) {
-          continue;
-        }
-        let path = url.slice(realmURL.href.length);
-        let slash = path.lastIndexOf('/');
-        if (slash <= 0) {
-          continue;
-        }
-        let folder = decodeURIComponent(path.slice(0, slash));
-        let name = decodeURIComponent(path.slice(slash + 1, -'.json'.length));
-        let files = names.get(folder) ?? [];
-        files.push(name);
-        names.set(folder, files);
-      }
-      this.realmFolders = [...names.entries()]
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([folder, files]) => {
-          files.sort((a, b) => a.localeCompare(b));
-          let shown = files.slice(0, 3).join(', ');
-          let more = files.length - 3;
-          return {
-            folder,
-            label: `${folder} (${files.length} ${files.length === 1 ? 'card' : 'cards'})`,
-            names: files,
-            sample: more > 0 ? `${shown} and ${more} more` : shown,
-          };
-        });
-    } catch {
-      this.realmFolders = [];
+  // Starts a load the first time a render asks for its list, after the
+  // render, which must not write what it reads.
+  private loadOnce(list: string, load: () => Promise<void>) {
+    if (!this.requestedLists.has(list)) {
+      this.requestedLists.add(list);
+      void Promise.resolve().then(load);
     }
   }
 
-  private async loadRealmTypes(): Promise<void> {
+  // The JSON of a realm endpoint, or nothing when the realm can't give it.
+  private async fetchRealmJSON(
+    path: string,
+    accept: string,
+  ): Promise<any | undefined> {
     let realmURL = this.realmURL;
     if (!realmURL) {
-      return;
+      return undefined;
     }
     try {
       // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
-      let response = await import.meta.loader.fetch(`${realmURL.href}_types`, {
-        headers: { Accept: SupportedMimeType.CardTypeSummary },
+      let response = await import.meta.loader.fetch(`${realmURL.href}${path}`, {
+        headers: { Accept: accept },
       });
-      if (!response.ok) {
-        this.realmTypes = [];
-        return;
-      }
-      let summaries = ((await response.json()).data ?? []) as {
-        id: string;
-        attributes?: { displayName?: string; kind?: string; total?: number };
-      }[];
-      let options: RealmTypeOption[] = [];
-      for (let summary of summaries) {
-        if (summary.attributes?.kind === 'file') {
-          continue;
-        }
-        let ref = codeRefFromInternalKey(summary.id);
-        if (!ref || TYPE_PICKER_EXCLUDED_IDS.includes(summary.id)) {
-          continue;
-        }
-        let module: string = ref.module;
-        if (module.startsWith(realmURL.href)) {
-          module = `./${module.slice(realmURL.href.length)}`;
-        }
-        let total = summary.attributes?.total;
-        options.push({
-          value: `${module}/${ref.name}`,
-          label: `${summary.attributes?.displayName ?? ref.name}${
-            total != null ? ` (${total} ${total === 1 ? 'card' : 'cards'})` : ''
-          }`,
-        });
-      }
-      this.realmTypes = options;
+      return response.ok ? await response.json() : undefined;
     } catch {
-      this.realmTypes = [];
+      return undefined;
     }
+  }
+
+  private async loadRealmFolders(): Promise<void> {
+    let realm = this.realmURL?.href ?? '';
+    let json = await this.fetchRealmJSON('_mtimes', SupportedMimeType.Mtimes);
+    let mtimes = (json?.data?.attributes?.mtimes ?? {}) as Record<
+      string,
+      number
+    >;
+    let names = new Map<string, string[]>();
+    for (let url of Object.keys(mtimes)) {
+      if (!url.startsWith(realm) || !url.endsWith('.json')) {
+        continue;
+      }
+      let path = url.slice(realm.length);
+      let slash = path.lastIndexOf('/');
+      if (slash <= 0) {
+        continue;
+      }
+      let folder = decodeURIComponent(path.slice(0, slash));
+      let name = decodeURIComponent(path.slice(slash + 1, -'.json'.length));
+      let files = names.get(folder) ?? [];
+      files.push(name);
+      names.set(folder, files);
+    }
+    this.realmFolders = [...names.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([folder, files]) => {
+        files.sort((a, b) => a.localeCompare(b));
+        let shown = files.slice(0, 3).join(', ');
+        let more = files.length - 3;
+        return {
+          folder,
+          label: `${folder} (${files.length} ${files.length === 1 ? 'card' : 'cards'})`,
+          names: files,
+          sample: more > 0 ? `${shown} and ${more} more` : shown,
+        };
+      });
+  }
+
+  private async loadRealmTypes(): Promise<void> {
+    let realm = this.realmURL?.href ?? '';
+    let json = await this.fetchRealmJSON(
+      '_types',
+      SupportedMimeType.CardTypeSummary,
+    );
+    let summaries = (json?.data ?? []) as {
+      id: string;
+      attributes?: { displayName?: string; kind?: string; total?: number };
+    }[];
+    let options: RealmTypeOption[] = [];
+    for (let summary of summaries) {
+      if (summary.attributes?.kind === 'file') {
+        continue;
+      }
+      let ref = codeRefFromInternalKey(summary.id);
+      if (!ref || TYPE_PICKER_EXCLUDED_IDS.includes(summary.id)) {
+        continue;
+      }
+      let module: string = ref.module;
+      if (realm && module.startsWith(realm)) {
+        module = `./${module.slice(realm.length)}`;
+      }
+      let total = summary.attributes?.total;
+      options.push({
+        value: `${module}/${ref.name}`,
+        label: `${summary.attributes?.displayName ?? ref.name}${
+          total != null ? ` (${total} ${total === 1 ? 'card' : 'cards'})` : ''
+        }`,
+      });
+    }
+    this.realmTypes = options;
   }
 }
 
@@ -1124,20 +1124,24 @@ function hasCardLink(rule: RoutingRuleField): boolean {
   );
 }
 
-// Whether a child route must name its parent link: the server finds the
-// link by itself only from the two card types, and a card by file path
-// route has none.
-function needsNamedParentLink(
+// Whether a dynamic child route must name its link to its parent route:
+// the server finds the link by itself only from the two card types, and a
+// card by file path route, on either side, has none. A card path that uses
+// a :name of the parent's address finds the card without a link.
+function parentLinkMustBeNamed(
   rule: RoutingRuleField,
   kind: RouteKind,
-  parentKind: RouteKind | undefined,
+  parent: RouteEntry | undefined,
 ): boolean {
-  return (
-    isDynamicCardKind(kind) &&
-    isDynamicCardKind(parentKind) &&
-    (kind === 'card-id' || parentKind === 'card-id') &&
-    isBlank(rule.parent)
-  );
+  if (!isDynamicCardKind(kind) || !isDynamicCardKind(parent?.kind)) {
+    return false;
+  }
+  if (kind === 'card-id') {
+    let parentNames = pathParamNames(parent!.fullPath);
+    let cardNames = parsedCardPath(rule.card)?.paramNames ?? [];
+    return !cardNames.some((name) => parentNames.includes(name));
+  }
+  return parent!.kind === 'card-id';
 }
 
 // The validator's message for a parent link that has to be named, in the
@@ -3425,18 +3429,8 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return this.parentLinkMustBeNamed ? fields : ['', ...fields];
   }
 
-  // A card by file path route, on either side, has no card type to find
-  // the link from.
   private get parentLinkMustBeNamed(): boolean {
-    let parent = this.parentEntry;
-    if (this.kind === 'card-id') {
-      // A card path that uses a :name of the parent's address finds the
-      // card without a link.
-      let parentNames = pathParamNames(parent?.fullPath);
-      let cardNames = parsedCardPath(this.rule.card)?.paramNames ?? [];
-      return !cardNames.some((name) => parentNames.includes(name));
-    }
-    return parent?.kind === 'card-id';
+    return parentLinkMustBeNamed(this.rule, this.kind, this.parentEntry);
   }
 
   @action
