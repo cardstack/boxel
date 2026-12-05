@@ -1863,6 +1863,38 @@ module(
       await waitUntil(async () => (await storedRules())[0].path === '/go2/:id');
     });
 
+    test('a name that another route has is not saved', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([
+        { path: '/about', redirectTo: '/a', name: 'about' },
+        { path: '/go', redirectTo: '/b', name: 'go' },
+      ]);
+      let storedRules = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules;
+      };
+      let nameInput = '[data-test-route="2"] [data-test-route-name-input]';
+
+      await fillIn(nameInput, 'about');
+      assert
+        .dom('[data-test-route="2"] [data-test-route-name-taken]')
+        .hasText(
+          'Route 1 already has this name. Until then, the route keeps the name go.',
+        );
+      assert.dom(nameInput).hasValue('about');
+      await settled();
+      assert.strictEqual((await storedRules())[1].name, 'go');
+      assert
+        .dom('[data-test-route="2"] [data-test-route-warning]')
+        .doesNotExist('the route is still served');
+
+      await fillIn(nameInput, 'about-us');
+      assert
+        .dom('[data-test-route="2"] [data-test-route-name-taken]')
+        .doesNotExist();
+      await waitUntil(async () => (await storedRules())[1].name === 'about-us');
+    });
+
     test('a wrong redirect target is not saved, and the route says what it keeps', async function (assert) {
       let { adapter } = await renderRealmConfigEdit([
         { path: '/go/:id', redirectTo: '/p/:id' },
