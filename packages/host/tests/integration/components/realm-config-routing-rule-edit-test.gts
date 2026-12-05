@@ -74,7 +74,8 @@ module(
     async function renderRealmConfigEdit(
       hostRoutingRules: Array<Record<string, unknown>>,
       relationships?: Record<string, unknown>,
-      opts: { closed?: boolean } = {},
+      // `shop` adds a Category card and a Product card linked to it.
+      opts: { closed?: boolean; shop?: boolean } = {},
     ) {
       let loader = getService('loader-service').loader;
       let cardApi: typeof import('@cardstack/base/card-api') =
@@ -118,6 +119,18 @@ module(
           'site.gts': { Category, Product },
           '.realm.json': `{ "name": "${realmName}" }`,
           'Pet/mango.json': new Pet({ name: 'Mango' }),
+          ...(opts.shop
+            ? (() => {
+                let shoes = new Category({ slug: 'shoes' });
+                return {
+                  'Category/shoes.json': shoes,
+                  'Product/boot.json': new Product({
+                    slug: 'boot',
+                    category: shoes,
+                  }),
+                };
+              })()
+            : {}),
           'index.json': new CardsGrid(),
           'realm.json': {
             data: {
@@ -1210,13 +1223,14 @@ module(
       assert
         .dom('[data-test-address-add-value]')
         .doesNotExist('a file path route has one card value');
-      assert.dom('[data-test-route-card-no-name]').doesNotExist();
 
       await click('[data-test-address-remove="1"]');
-      assert.dom('[data-test-route-card-example]').doesNotExist();
       assert
-        .dom('[data-test-route-card-no-name]')
-        .containsText('The address has no card value');
+        .dom('[data-test-route-card-example]')
+        .doesNotExist('no example while the address is not complete');
+      assert
+        .dom('[data-test-address-kept]')
+        .containsText('keeps the address /p/:id');
 
       await click('[data-test-address-add-value]');
       await choose('[data-test-address-value="1"]', 'file name');
@@ -1519,6 +1533,99 @@ module(
         path: '/docs/p/:id',
         card: './Pet/:id',
       });
+    });
+
+    test('a child of a dynamic route asks for its parent link only once it has a card type', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit(
+        [
+          {
+            path: '/shop/:slug',
+            type: { module: './site', name: 'Category' },
+            match: { slug: ':slug' },
+          },
+        ],
+        undefined,
+        { shop: true },
+      );
+      let storedRules = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules;
+      };
+      let newRoute = '[data-test-new-route]';
+
+      await click('[data-test-child-routes] [data-test-add-route]');
+      assert
+        .dom(`${newRoute} [data-test-route-parent]`)
+        .doesNotExist('no parent link before the card type is chosen');
+      assert.dom(`${newRoute} [data-test-address-value]`).exists();
+
+      await choose(`${newRoute} [data-test-route-type-select]`, 'Product');
+      await waitFor(`${newRoute} [data-test-route-parent]`);
+      assert
+        .dom(`${newRoute} [data-test-route-parent-hint]`)
+        .containsText('category is the only link');
+      await fillIn(`${newRoute} [data-test-address-text="0"]`, 'p');
+      await waitUntil(() =>
+        document
+          .querySelector(`${newRoute} [data-test-address-value="1"]`)
+          ?.textContent?.includes('Choose a card value'),
+      );
+      await choose(`${newRoute} [data-test-address-value="1"]`, 'slug');
+      await click('[data-test-new-route-save]');
+      await waitUntil(
+        async () => (await storedRules())[0]?.routes?.length === 1,
+      );
+      assert.deepEqual((await storedRules())[0].routes, [
+        {
+          // The parent's address already uses :slug.
+          path: '/p/:slug2',
+          type: { module: './site', name: 'Product' },
+          match: { slug: ':slug2' },
+        },
+      ]);
+    });
+
+    test('an address with no card value is not saved, and the route says what it keeps', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([
+        {
+          path: '/pets/:slug',
+          type: { module: './pet', name: 'Pet' },
+          match: { name: ':slug' },
+        },
+      ]);
+      let storedRule = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules[0];
+      };
+      await waitFor('[data-test-route-status="served"]');
+      assert.dom('[data-test-address-kept]').doesNotExist();
+
+      await click('[data-test-address-remove="1"]');
+      assert
+        .dom('[data-test-address-kept]')
+        .hasText(
+          'Until the address is complete, the route keeps the address /pets/:slug.',
+        );
+      await fillIn('[data-test-route-name-input]', 'pets');
+      await waitUntil(async () => (await storedRule())?.name === 'pets');
+      assert.deepEqual(
+        await storedRule(),
+        {
+          path: '/pets/:slug',
+          name: 'pets',
+          type: { module: './pet', name: 'Pet' },
+          match: { name: ':slug' },
+        },
+        'the saved address and match are kept',
+      );
+
+      await click('[data-test-address-add-value]');
+      await choose('[data-test-address-value="1"]', 'name');
+      await waitUntil(async () => (await storedRule())?.path === '/pets/:name');
+      assert.dom('[data-test-address-kept]').doesNotExist();
+      assert.deepEqual((await storedRule()).match, { name: ':name' });
     });
 
     test('a saved route shows a summary line until it is opened', async function (assert) {
