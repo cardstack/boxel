@@ -545,9 +545,15 @@ export class HostRoutesEditorState {
       return undefined;
     }
     let key = positionKey(position);
-    let warnings = validation.warnings.filter(
-      (w) => positionKey(w.position) === key,
-    );
+    let named =
+      parent && needsNamedParentLink(rule, routeKind(rule), routeKind(parent));
+    let warnings = validation.warnings
+      .filter((w) => positionKey(w.position) === key)
+      .map((w) =>
+        named && w.code === 'invalid-parent-link'
+          ? { ...w, message: NAME_PARENT_LINK }
+          : w,
+      );
     if (warnings.some((w) => w.code === 'type-unavailable')) {
       return { state: 'checking', warnings: [], notes: [] };
     }
@@ -609,7 +615,19 @@ export class HostRoutesEditorState {
         let ref = entry ? this.typeRefFor(entry.rule) : undefined;
         let read = ref ? this.typeReads.get(typeLookupKey(ref)) : undefined;
         if (ref && read?.status === 'failed') {
-          message = `The definition of ${ref.name} from ${ref.module} could not be read: ${read.error}`;
+          let realm = this.realmURL?.href;
+          let inRealm = (text: string) =>
+            realm ? text.split(realm).join('./') : text;
+          message = `The card type ${ref.name} in ${inRealm(ref.module)} can’t be read. Fix the module, or choose another card type. (${inRealm(read.error)})`;
+        }
+      }
+      if (warning.code === 'invalid-parent-link') {
+        let entry = byKey.get(key);
+        if (
+          entry &&
+          needsNamedParentLink(entry.rule, entry.kind, entry.parent?.kind)
+        ) {
+          message = NAME_PARENT_LINK;
         }
       }
       let list = warningsByKey.get(key) ?? [];
@@ -1055,6 +1073,27 @@ function hasCardLink(rule: RoutingRuleField): boolean {
   );
 }
 
+// Whether a child route must name its parent link: the server finds the
+// link by itself only from the two card types, and a card by file path
+// route has none.
+function needsNamedParentLink(
+  rule: RoutingRuleField,
+  kind: RouteKind,
+  parentKind: RouteKind | undefined,
+): boolean {
+  return (
+    isDynamicCardKind(kind) &&
+    isDynamicCardKind(parentKind) &&
+    (kind === 'card-id' || parentKind === 'card-id') &&
+    isBlank(rule.parent)
+  );
+}
+
+// The validator's message for a parent link that has to be named, in the
+// words of the form.
+const NAME_PARENT_LINK =
+  'Choose the parent link: the link field that connects this route’s card to its parent route’s card. A card by file path route has no card type, so the link can’t be found by itself.';
+
 // Whether a route links a card that could not be loaded: one that no
 // longer exists, or one whose file has an error.
 function cardLinkMissing(rule: RoutingRuleField): boolean {
@@ -1076,11 +1115,24 @@ function missingTarget(rule: RoutingRuleField): string | undefined {
   let missing: string | undefined;
   switch (kind) {
     case 'card':
-      return saved && hasCardLink(rule) ? undefined : 'Choose a card.';
-    case 'redirect':
-      return saved && !isBlank(rule.redirectTo)
-        ? undefined
-        : 'Enter where to send visitors.';
+    case 'redirect': {
+      // A route that "Add route" opened has no address until one is typed.
+      let noAddress = isBlank(rule.path);
+      missing =
+        kind === 'card'
+          ? saved && hasCardLink(rule)
+            ? undefined
+            : 'Choose a card.'
+          : saved && !isBlank(rule.redirectTo)
+            ? undefined
+            : 'Enter where to send visitors.';
+      if (noAddress) {
+        let address =
+          kind === 'redirect' ? 'Enter the old address.' : 'Enter an address.';
+        return missing ? `${address} ${missing}` : address;
+      }
+      return missing;
+    }
     case 'card-id': {
       let hasPath = saved && !isBlank(rule.card);
       let hasFolder = hasPath || Boolean(draft.cardFolder);
@@ -1146,6 +1198,9 @@ interface RouteListSignature {
 // One level of the route tree: its routes in order, each with buttons to
 // move it up or down within the level or remove it, and a button to add one.
 class RouteList extends GlimmerComponent<RouteListSignature> {
+  @consume(HostRoutesEditorContextName)
+  declare routesEditor: HostRoutesEditorState | undefined;
+
   private get canAdd(): boolean {
     return this.args.canAdd !== false;
   }
@@ -1192,19 +1247,45 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
     return this.newRule ? getComponent(this.newRule) : undefined;
   }
 
+  // What the new route needs before it can be saved. A route that would
+  // not be served is not saved either: the form says why.
   private get newRuleMissing(): string | undefined {
-    return this.newRule ? missingTarget(this.newRule) : undefined;
+    let rule = this.newRule;
+    if (!rule) {
+      return undefined;
+    }
+    let missing = missingTarget(rule);
+    if (missing) {
+      return missing;
+    }
+    let status = this.routesEditor?.previewStatus(
+      rule,
+      newRuleParents.get(rule),
+    );
+    return status?.state === 'dropped'
+      ? 'This route would not be served. Fix the problem above.'
+      : undefined;
   }
 
   @action private add() {
     let rule = this.args.createRule();
+    // A new route doesn't start with an address that another route of this
+    // level already has, such as a second "/".
+    let taken = (this.args.rules ?? []).some(
+      (other) =>
+        normalizeRoutingPath(other.path ?? '/') ===
+        normalizeRoutingPath(rule.path ?? '/'),
+    );
+    if (taken) {
+      (rule as { path?: string }).path = undefined;
+    }
     newRules.add(rule);
     this.newRule = rule;
   }
 
   @action private saveNewRule() {
     let rule = this.newRule;
-    if (!rule || missingTarget(rule)) {
+    if (!rule || this.newRuleMissing) {
       return;
     }
     this.newRule = undefined;
@@ -1581,7 +1662,11 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
 
   // Bound rather than written inline: the template linter reads braces in
   // template text as markup.
-  private nameExample = "{{hrefTo card route='home'}}";
+  // It uses the route's own name once it has one.
+  private get nameExample(): string {
+    let name = this.nameValue.trim() || 'home';
+    return `{{hrefTo card route='${name}'}}`;
+  }
 
   @consume(CardContextName) declare cardContext: CardContext | undefined;
 
@@ -1681,15 +1766,29 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     );
   }
 
+  // A route that "Add route" opened has no address until one is typed.
+  private get hasAddress(): boolean {
+    return !isBlank(this.rule.path);
+  }
+
+  // A new top-level route with no address is titled "New route".
+  private get showsFullPath(): boolean {
+    return this.hasAddress || Boolean(this.parentEntry);
+  }
+
+  // A new child route with no address yet shows the parent's address that
+  // it continues: `/c/:category/…`.
   private get fullPathParts(): { text: string; isParam: boolean }[] {
     let parts: { text: string; isParam: boolean }[] = [];
     let segments = this.fullPath.split('/').filter(Boolean);
-    if (segments.length === 0) {
-      return [{ text: '/', isParam: false }];
-    }
     for (let segment of segments) {
       parts.push({ text: '/', isParam: false });
       parts.push({ text: segment, isParam: segment.startsWith(':') });
+    }
+    if (!this.hasAddress) {
+      parts.push({ text: '/…', isParam: false });
+    } else if (parts.length === 0) {
+      parts.push({ text: '/', isParam: false });
     }
     return parts;
   }
@@ -1892,6 +1991,18 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   get pathInputValue(): string {
     let raw = this.rule.path ?? '';
     return raw.startsWith('/') ? raw.slice(1) : raw;
+  }
+
+  // An example address, shown while the route has none: a route that "Add
+  // route" opened starts with no address.
+  private get pathPlaceholder(): string | undefined {
+    if (this.isPatternPath) {
+      return 'posts/:slug';
+    }
+    if (!isBlank(this.rule.path)) {
+      return undefined;
+    }
+    return this.kind === 'redirect' ? 'old-page' : 'about';
   }
 
   @action
@@ -2187,9 +2298,17 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   private get typeOptions(): RealmTypeOption[] {
     let options = this.realmTypeOptions;
     let current = this.shownTypeValue;
-    return current && !options.some((o) => o.value === current)
-      ? [...options, { value: current, label: current }]
-      : options;
+    if (!current || options.some((o) => o.value === current)) {
+      return options;
+    }
+    // A type that isn't one of this workspace's card types, such as one
+    // whose module can't be read, is named like the others: `Star (./star)`.
+    let slash = current.lastIndexOf('/');
+    let label =
+      slash > 0
+        ? `${current.slice(slash + 1)} (${current.slice(0, slash)})`
+        : current;
+    return [...options, { value: current, label }];
   }
 
   // The shown card type as an option's value. A saved type's module is read
@@ -2889,6 +3008,9 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   }
 
   private get parentHelp(): string {
+    if (this.parentLinkMustBeNamed) {
+      return `${this.parentLinkHint} A card by file path route has no card type, so the link can’t be found by itself: choose it.`;
+    }
     let inferred = this.inferredParentField;
     if (inferred) {
       return `Not needed: ${inferred} is the only link between the two cards, and the server uses it. Name a link only when there are two or more.`;
@@ -2900,15 +3022,39 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return this.rule.parent ?? '';
   }
 
+  // With no automatic choice, nothing is selected until a link is named.
+  private get selectedParentChoice(): string | undefined {
+    let value = this.parentValue;
+    return value || !this.parentLinkMustBeNamed ? value : undefined;
+  }
+
   // The parent link choices: "found by the server" (no `parent`), then each
   // link between the two cards, and the saved link if it is not one of them.
+  // When the server can't find the link by itself, there is no automatic
+  // choice: the author names one.
   private get parentChoices(): string[] {
     let fields = this.parentLinkCandidates.map((c) => c.field);
     let current = this.parentValue;
     if (current && !fields.includes(current)) {
       fields = [current, ...fields];
     }
-    return ['', ...fields];
+    return this.parentLinkMustBeNamed ? fields : ['', ...fields];
+  }
+
+  // A card by file path route, on either side, has no card type to find
+  // the link from.
+  private get parentLinkMustBeNamed(): boolean {
+    let parent = this.parentEntry;
+    if (this.kind === 'card-id') {
+      // A card path that uses a :name of the parent's address finds the
+      // card without a link.
+      let parentNames = pathParamNames(parent?.fullPath);
+      let cardNames = [
+        ...(this.rule.card ?? '').matchAll(/:([A-Za-z_]\w*)/g),
+      ].map((m) => m[1]!);
+      return !cardNames.some((name) => parentNames.includes(name));
+    }
+    return parent?.kind === 'card-id';
   }
 
   @action
@@ -2966,7 +3112,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   @action
   createChild(): RoutingRuleField {
     let RuleClass = this.rule.constructor as typeof RoutingRuleField;
-    let child = new RuleClass({ path: '/' });
+    let child = new RuleClass({});
     if (isDynamicCardKind(this.kind)) {
       // Only in the form: nothing is saved until the route is complete.
       draftsFor(child).kind = 'field-match';
@@ -3035,36 +3181,44 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       data-test-route={{this.entry.label}}
     >
       <header class='route-header {{if this.isOpen "open"}}'>
-        {{#if this.entry}}
-          <span class='order-number' data-test-route-number>
-            {{this.entry.label}}
+        <div class='route-title'>
+          {{#if this.entry}}
+            <span class='order-number' data-test-route-number>
+              {{this.entry.label}}
+            </span>
+          {{/if}}
+          {{#if this.showsFullPath}}
+            <code class='full-path' data-test-route-full-path>
+              {{~#each this.fullPathParts as |part|~}}
+                {{~#if part.isParam~}}
+                  <span class='param'>{{part.text}}</span>
+                {{~else~}}
+                  {{part.text}}
+                {{~/if~}}
+              {{~/each~}}
+            </code>
+          {{else}}
+            <span class='no-address' data-test-route-no-address>New route</span>
+          {{/if}}
+          <Chip
+            @label={{this.kindLabel}}
+            @dot={{false}}
+            @appearance='outlined'
+            data-test-route-form
+          />
+          {{#if this.statusLabel}}
+            <Chip
+              @label={{this.statusLabel}}
+              @tone={{this.statusTone}}
+              data-test-route-status={{this.statusState}}
+            />
+          {{/if}}
+        </div>
+        {{#if this.summary}}
+          <span class='summary-text' data-test-route-summary>
+            {{this.summary}}
           </span>
         {{/if}}
-        <code class='full-path' data-test-route-full-path>
-          {{~#each this.fullPathParts as |part|~}}
-            {{~#if part.isParam~}}
-              <span class='param'>{{part.text}}</span>
-            {{~else~}}
-              {{part.text}}
-            {{~/if~}}
-          {{~/each~}}
-        </code>
-        <Chip
-          @label={{this.kindLabel}}
-          @dot={{false}}
-          @appearance='outlined'
-          data-test-route-form
-        />
-        {{#if this.statusLabel}}
-          <Chip
-            @label={{this.statusLabel}}
-            @tone={{this.statusTone}}
-            data-test-route-status={{this.statusState}}
-          />
-        {{/if}}
-        <span class='summary-text' data-test-route-summary>
-          {{this.summary}}
-        </span>
         {{#unless this.isNew}}
           <Button
             @tone='neutral'
@@ -3372,7 +3526,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                     @value={{this.pathInputValue}}
                     @onInput={{this.setPathFromInput}}
                     @disabled={{this.readOnly}}
-                    @placeholder={{if this.isPatternPath 'posts/:slug'}}
+                    @placeholder={{this.pathPlaceholder}}
                     {{ignoredByPasswordManagers}}
                     data-test-path-input
                   >
@@ -3687,9 +3841,11 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                     {{/unless}}
                   {{/if}}
                 </div>
-                <span class='hint'>Visitors to
-                  <code>{{this.fullPath}}</code>
-                  see this card.</span>
+                {{#if this.hasAddress}}
+                  <span class='hint'>Visitors to
+                    <code>{{this.fullPath}}</code>
+                    see this card.</span>
+                {{/if}}
               </div>
             </div>
           {{/if}}
@@ -3700,7 +3856,11 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
               <div class='form-value'>
                 <BoxelSelect
                   @options={{this.parentChoices}}
-                  @selected={{this.parentValue}}
+                  @selected={{this.selectedParentChoice}}
+                  @placeholder={{if
+                    this.parentLinkMustBeNamed
+                    'Choose the link'
+                  }}
                   @onChange={{this.setParent}}
                   @disabled={{this.readOnly}}
                   aria-label='Parent link'
@@ -3783,12 +3943,25 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       .route.dropped {
         border-color: var(--destructive, var(--boxel-danger));
       }
+      /* The title and the Edit button share the first line; the summary
+         has a line of its own, so every closed route reads the same way. */
       .route-header {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+        gap: var(--boxel-sp-xxs) var(--boxel-sp-xs);
+        padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
+      }
+      .route-title {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
         gap: var(--boxel-sp-xxs) var(--boxel-sp-xs);
-        padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
+        min-width: 0;
+      }
+      .route-header > .summary-text {
+        grid-column: 1 / -1;
+        grid-row: 2;
       }
       .route-header.open {
         border-bottom: 1px solid var(--border, var(--boxel-200));
@@ -3799,7 +3972,8 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         overflow-wrap: anywhere;
       }
       .toggle-button {
-        margin-left: auto;
+        grid-column: 2;
+        grid-row: 1;
       }
       .closed-problem {
         margin: 0;
@@ -3818,6 +3992,11 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         color: var(--background, var(--boxel-light));
         border-radius: var(--boxel-border-radius-xs);
         padding: 0 var(--boxel-sp-xxs);
+      }
+      .no-address {
+        font-size: var(--boxel-font-size-sm);
+        font-weight: 600;
+        color: var(--muted-foreground, var(--boxel-450));
       }
       .full-path {
         font-family: var(--boxel-font-family-mono, monospace);
