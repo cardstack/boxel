@@ -1185,7 +1185,7 @@ function missingTarget(rule: RoutingRuleField): string | undefined {
     if (draft.conditions && !draft.conditions.every(conditionComplete)) {
       return 'Fill in every condition of the filter, or remove it.';
     }
-    if (!isBlank(draft.where) && !parseWhere(draft.where)) {
+    if (!isBlank(draft.where) && !usableWhere(draft.where)) {
       return 'Fix the filter, or clear it.';
     }
   }
@@ -1538,6 +1538,15 @@ function parseWhere(text: string | undefined): Record<string, any> | undefined {
   } catch {
     return undefined;
   }
+}
+
+// A filter as JSON that the route can be saved with: one that parses, and
+// that the server would not drop the route for.
+function usableWhere(
+  text: string | undefined,
+): Record<string, any> | undefined {
+  let parsed = parseWhere(text);
+  return parsed && !hostRouteWhereProblem(parsed) ? parsed : undefined;
 }
 
 // What a filter compares a field with, from the field's class.
@@ -2215,7 +2224,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       let where =
         conditions && conditions.every(conditionComplete)
           ? whereFromConditions(conditions, this.valueKinds)
-          : parseWhere(draft.where);
+          : usableWhere(draft.where);
       if (where) {
         rule.where = where;
       }
@@ -2834,8 +2843,9 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       : '';
   }
 
-  // The `where` filter as JSON. Text that doesn't parse stays a draft and
-  // isn't written, so the route keeps the last filter that parsed.
+  // The `where` filter as JSON. Text that doesn't parse, or a filter the
+  // server would drop the route for, stays a draft and isn't written, so
+  // the route keeps the last filter that worked.
   @action
   setWhereText(value: string) {
     draftsFor(this.rule).where = value;
@@ -2849,9 +2859,9 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       this.args.model.where = undefined;
       return;
     }
-    let parsed = parseWhere(text);
-    if (parsed) {
-      this.args.model.where = parsed;
+    let where = usableWhere(text);
+    if (where) {
+      this.args.model.where = where;
     }
   }
 
@@ -3068,9 +3078,16 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       };
     }
     let problem = hostRouteWhereProblem(parsed);
-    return problem
-      ? { ok: false, message: problem }
-      : { ok: true, message: 'The browser can check this filter.' };
+    if (!problem) {
+      return { ok: true, message: 'The browser can check this filter.' };
+    }
+    // Typed text that the route isn't saved with: the route keeps its last
+    // filter.
+    let kept =
+      draftsFor(this.rule).where !== undefined
+        ? ' The route keeps the last filter that worked.'
+        : '';
+    return { ok: false, message: `${problem.replace(/\.$/, '')}.${kept}` };
   }
 
   // Parent link
