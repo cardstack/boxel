@@ -24,6 +24,16 @@ export default class MessageService extends Service {
   // reset: a reader compares two readings to learn whether an event arrived
   // between them.
   #eventCounts = new Map<string, number>();
+  // The index events a realm sent as it committed rows itself that this tab
+  // has already relayed, by what they say, oldest first. Such an event can
+  // reach the tab twice: from the realm's answer to the tab that wrote, and
+  // again by the realm event stream. The second copy is dropped, so nothing
+  // it names is read again.
+  #relayedRowCommits = new Set<string>();
+  // Per realm, the row-commit events held back while this tab waits for the
+  // answer to a write of its own, which carries the same events with the
+  // cards they name. See `holdRowCommits`.
+  #held = new Map<string, { count: number; events: RealmEventContent[] }>();
 
   constructor(...args: ConstructorParameters<typeof Service>) {
     super(...args);
@@ -137,6 +147,59 @@ export default class MessageService extends Service {
       return;
     }
     let key = this.keyFor(realmURL);
+    let held = this.#held.get(key);
+    if (held && isRowCommit(event)) {
+      held.events.push(event);
+      return;
+    }
+    this.#deliver(key, event);
+  }
+
+  // Holds back the row-commit events of a realm until `until` settles, at
+  // most `ms`, then relays them. A tab that wrote asks the realm for its
+  // write's events, and the answer brings the cards they name too; relayed
+  // first, a copy from the realm event stream would start a read of each
+  // card that the answer was about to make unnecessary. The answer's own
+  // events go out past the hold, by `relayAheadOfHold`, and their later
+  // copies are dropped as usual.
+  holdRowCommits(realmURL: string, until: Promise<unknown>, ms = 1500) {
+    let key = this.keyFor(realmURL);
+    let held = this.#held.get(key) ?? { count: 0, events: [] };
+    held.count++;
+    this.#held.set(key, held);
+    let released = false;
+    let release = () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      if (--held.count > 0) {
+        return;
+      }
+      this.#held.delete(key);
+      for (let event of held.events) {
+        this.#deliver(key, event);
+      }
+    };
+    let timer = setTimeout(release, ms);
+    until.finally(() => {
+      clearTimeout(timer);
+      release();
+    });
+  }
+
+  // Relays an event past any hold on its realm.
+  relayAheadOfHold(event: RealmEventContent) {
+    if (!event.realmURL) {
+      return;
+    }
+    this.#deliver(this.keyFor(event.realmURL), event);
+  }
+
+  #deliver(key: string, event: RealmEventContent) {
+    if (this.#seenBefore(event)) {
+      return;
+    }
     this.#eventCounts.set(key, (this.#eventCounts.get(key) ?? 0) + 1);
     // A callback can unsubscribe while the event is delivered, which removes
     // it from this list; iterating a copy keeps that from skipping the next
@@ -149,6 +212,55 @@ export default class MessageService extends Service {
       listener(event);
     }
   }
+
+  // Whether this is a second copy of an index event the realm sent at a row
+  // commit, which this tab has relayed already. Recorded otherwise. Every
+  // other event is relayed as it comes.
+  #seenBefore(event: RealmEventContent): boolean {
+    if (!isRowCommit(event)) {
+      return false;
+    }
+    let { origin_server_ts: _ts, ...content } = event as RealmEventContent & {
+      origin_server_ts?: unknown;
+    };
+    let id = stableJSON(content);
+    if (this.#relayedRowCommits.has(id)) {
+      this.#relayedRowCommits.delete(id);
+      return true;
+    }
+    this.#relayedRowCommits.add(id);
+    if (this.#relayedRowCommits.size > MAX_RELAYED_ROW_COMMITS) {
+      let [oldest] = this.#relayedRowCommits;
+      this.#relayedRowCommits.delete(oldest);
+    }
+    return false;
+  }
+}
+
+// An index event a realm sent as it committed rows itself.
+function isRowCommit(event: RealmEventContent): boolean {
+  return (
+    event.eventName === 'index' &&
+    'atRowCommit' in event &&
+    event.atRowCommit === true
+  );
+}
+
+// How many row-commit events are remembered for telling a second copy.
+const MAX_RELAYED_ROW_COMMITS = 500;
+
+// JSON with object keys in order, so two copies of one event built apart
+// spell the same.
+function stableJSON(value: unknown): string {
+  return JSON.stringify(value, (_key, inner) =>
+    inner && typeof inner === 'object' && !Array.isArray(inner)
+      ? Object.fromEntries(
+          Object.keys(inner)
+            .sort()
+            .map((name) => [name, inner[name]]),
+        )
+      : inner,
+  );
 }
 
 declare module '@ember/service' {

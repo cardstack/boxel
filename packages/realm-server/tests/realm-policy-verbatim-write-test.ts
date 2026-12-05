@@ -352,6 +352,18 @@ module(basename(import.meta.filename), function (hooks) {
       );
   }
 
+  function atomicRemove(auth: string, ...hrefs: string[]) {
+    return request
+      .post(path('_atomic'))
+      .set('Accept', SupportedMimeType.JSONAPI)
+      .set('Authorization', auth)
+      .send(
+        JSON.stringify({
+          'atomic:operations': hrefs.map((href) => ({ op: 'remove', href })),
+        }),
+      );
+  }
+
   function operations(auth: string, ...entries: unknown[]) {
     return request
       .post(path('_operations'))
@@ -517,6 +529,71 @@ module(basename(import.meta.filename), function (hooks) {
         `the realm mints the ids of what such a caller creates, and this write names its own: ${status(teacher)}`,
       );
       assert.strictEqual(await stored('bulletins/b4.json'), undefined);
+    });
+
+    test('a remove is judged as the delete of the card its file holds', async function (assert) {
+      let mixed = await atomicRemove(
+        AUTH.teacher(),
+        './bulletins/b1.json',
+        './classrooms/room-205.json',
+      );
+      let alone = await removeSource(
+        'classrooms/room-205.json',
+        AUTH.teacher(),
+      );
+      assert.strictEqual(
+        mixed.status,
+        alone.status,
+        `a batch with one removal no grant admits is refused as that removal alone is: ${status(mixed)}`,
+      );
+      assert.ok(
+        await stored('bulletins/b1.json'),
+        'and the removal a grant admits did not land',
+      );
+      assert.ok(await stored('classrooms/room-205.json'));
+
+      let missing = await atomicRemove(
+        AUTH.teacher(),
+        './classrooms/room-999.json',
+      );
+      assert.strictEqual(
+        missing.text.replaceAll('room-999', 'room-205'),
+        (await atomicRemove(AUTH.teacher(), './classrooms/room-205.json')).text,
+        'a card no grant admits is told as a card that is not there, byte for byte',
+      );
+
+      let removed = await atomicRemove(AUTH.teacher(), './bulletins/b1.json');
+      assert.strictEqual(removed.status, 201, status(removed));
+      assert.strictEqual(await stored('bulletins/b1.json'), undefined);
+
+      // The reader may delete any bulletin (the grant has no condition) but no
+      // classroom: a batch that also removes a classroom is refused as that
+      // classroom's delete alone is, and removes nothing.
+      let readerMixed = await atomicRemove(
+        AUTH.reader(),
+        './bulletins/b2.json',
+        './classrooms/room-205.json',
+      );
+      let readerAlone = await removeSource(
+        'classrooms/room-205.json',
+        AUTH.reader(),
+      );
+      assert.notStrictEqual(readerAlone.status, 204, status(readerAlone));
+      assert.strictEqual(
+        readerMixed.status,
+        readerAlone.status,
+        `a caller no grant lets delete the classroom removes nothing: ${status(readerMixed)}`,
+      );
+      assert.ok(await stored('bulletins/b2.json'));
+      assert.ok(await stored('classrooms/room-205.json'));
+
+      // The bulletin alone is what the reader's grant admits.
+      let readerBulletin = await atomicRemove(
+        AUTH.reader(),
+        './bulletins/b2.json',
+      );
+      assert.strictEqual(readerBulletin.status, 201, status(readerBulletin));
+      assert.strictEqual(await stored('bulletins/b2.json'), undefined);
     });
 
     test('the write the envelope admits and refuses is the write /_atomic admits and refuses', async function (assert) {

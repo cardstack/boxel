@@ -10,6 +10,7 @@ import type {
 import type { VirtualNetwork } from './virtual-network.ts';
 import type { Query } from './query.ts';
 import type { CapturesMeta } from './capture-spec.ts';
+import type { DocumentAnnotations } from './annotations.ts';
 
 // Metadata for a query-based linksTo/linksToMany field on a FileDef subclass,
 // extracted during file prerendering so that file-meta responses can populate
@@ -117,6 +118,13 @@ export type CardResourceMeta = Meta & {
   // consumer falls through to the host error component (the terminal rung of
   // the resolution chain) and never deposits the resource into the Store.
   error?: ErrorEntry;
+  // What the realm server says of the card and its fields besides their
+  // values, as `{ card?: { [kind]: payload }, fields?: { [field]: { [kind]:
+  // payload } } }` (see `annotations.ts`). Today
+  // that is the `derived` kind, for a field the server fills from a query.
+  // Stamped on a single-card `card+json` GET and left out when empty. It
+  // describes the read, not the card's source, and is never written back.
+  annotations?: DocumentAnnotations;
   // The index-data generation the row was written at (`boxel_index.generation`).
   // Stamped on a single-card `card+json` GET so a consumer can tell fresh index
   // data from stale. Additive — absent when the serialization did not come off

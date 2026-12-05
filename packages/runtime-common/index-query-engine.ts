@@ -357,6 +357,11 @@ export type InstanceOrError = IndexedInstance | InstanceError;
 type GetEntryOptions = WIPOptions;
 export type QueryOptions = WIPOptions & {
   includeErrors?: true;
+  // Leave out only the rows whose index visit failed, and keep the ones
+  // whose render alone failed. For a reader of the cards' data, such as a
+  // derived field's query: a render failure leaves the data the visit read
+  // intact (see `effectiveHasError`).
+  indexErrorsOnly?: true;
   // Restrict the result set to this subset of URLs (SQL `i.url IN (...)`) —
   // instance rows by their `.json` file URL, file rows by their canonical URL.
   cardUrls?: string[];
@@ -1185,9 +1190,12 @@ export class IndexQueryEngine {
 
       // "not errored" spans both error channels (index + current render error),
       // matching the single-kind branches below — so a file row with a current
-      // render error is excluded from the mixed scope too. An instance row in
-      // a data-only search checks the index channel alone.
-      let notErrored: CardExpression = [`NOT ${effectiveHasError()}`];
+      // render error is excluded from the mixed scope too. A reader of the
+      // data alone (`indexErrorsOnly`, or an instance row in a data-only
+      // search) checks the index channel only.
+      let notErrored: CardExpression = [
+        `NOT ${opts.indexErrorsOnly ? INDEX_HAS_ERROR : effectiveHasError()}`,
+      ];
       let instanceNotErrored: CardExpression =
         instanceErrorState === 'index'
           ? [`NOT ${INDEX_HAS_ERROR}`]

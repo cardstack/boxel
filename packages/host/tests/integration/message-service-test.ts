@@ -150,6 +150,96 @@ module('Integration | message-service | realm subscriptions', function (hooks) {
       virtualNetwork.removeRealmMapping('@test/mapped/');
     }
   });
+
+  test('an index event the realm sent at a row commit is relayed once, however many times it arrives', function (assert) {
+    let messageService = getService('message-service');
+    let heard: RealmEventContent[] = [];
+    let unsubscribe = messageService.subscribe(testRealmURL, (event) =>
+      heard.push(event),
+    );
+    let rowCommit = (generation: number) =>
+      ({
+        eventName: 'index',
+        indexType: 'incremental',
+        invalidations: [`${testRealmURL}Team/a`],
+        generation,
+        invalidatedTypes: [`${testRealmURL}cards/Team`],
+        atRowCommit: true,
+        realmURL: testRealmURL,
+      }) as unknown as RealmEventContent;
+    try {
+      // The copy the writer's own request brought, then the one the realm
+      // event stream brings, with its keys in another order and the time
+      // the homeserver stamped on it.
+      messageService.relayRealmEvent(rowCommit(7));
+      let { invalidations, ...rest } = rowCommit(7) as any;
+      messageService.relayRealmEvent({
+        origin_server_ts: 1234,
+        ...rest,
+        invalidations,
+      } as RealmEventContent);
+      assert.strictEqual(heard.length, 1, 'the second copy is dropped');
+      messageService.relayRealmEvent(rowCommit(8));
+      assert.strictEqual(heard.length, 2, 'another commit is relayed');
+      messageService.relayRealmEvent(indexEvent(testRealmURL));
+      messageService.relayRealmEvent(indexEvent(testRealmURL));
+      assert.strictEqual(
+        heard.length,
+        4,
+        'an event of an index pass is relayed every time it comes',
+      );
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  test('while a write waits for its answer, the realm event stream holds row commits back, and the answer goes first', async function (assert) {
+    let messageService = getService('message-service');
+    let heard: string[] = [];
+    let unsubscribe = messageService.subscribe(testRealmURL, (event) =>
+      heard.push(
+        `${(event as any).generation}${(event as any).atRowCommit ? '' : ' pass'}`,
+      ),
+    );
+    let rowCommit = (generation: number) =>
+      ({
+        eventName: 'index',
+        indexType: 'incremental',
+        invalidations: [`${testRealmURL}Team/a`],
+        generation,
+        atRowCommit: true,
+        realmURL: testRealmURL,
+      }) as unknown as RealmEventContent;
+    let answered!: () => void;
+    let answer = new Promise<void>((resolve) => (answered = resolve));
+    try {
+      messageService.holdRowCommits(testRealmURL, answer);
+      messageService.relayRealmEvent(rowCommit(11));
+      messageService.relayRealmEvent({
+        ...indexEvent(testRealmURL),
+        generation: 12,
+      } as RealmEventContent);
+      assert.deepEqual(heard, ['12 pass'], 'only the row commit is held');
+      messageService.relayAheadOfHold(rowCommit(11));
+      assert.deepEqual(heard, ['12 pass', '11'], 'the answer goes past it');
+      answered();
+      await answer;
+      await Promise.resolve();
+      assert.deepEqual(
+        heard,
+        ['12 pass', '11'],
+        'the held copy is dropped once the hold ends',
+      );
+      messageService.relayRealmEvent(rowCommit(13));
+      assert.deepEqual(
+        heard,
+        ['12 pass', '11', '13'],
+        'and nothing is held after',
+      );
+    } finally {
+      unsubscribe();
+    }
+  });
 });
 
 // A private realm sends its realm events into a room of its own, which the

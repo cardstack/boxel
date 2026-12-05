@@ -72,6 +72,10 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=ai_batch_requests \
   --exclude-table-and-children=automation_files \
   --exclude-table-and-children=automation_storage_days \
+  --exclude-table-and-children=invalidation_watches \
+  --exclude-table-and-children=derived_field_accepted_rules \
+  --exclude-table-and-children=live_queries \
+  --exclude-table-and-children=live_query_holders \
   --exclude-table-and-children=key_policy_notices \
   --exclude-table-and-children=oauth_clients \
   --exclude-table-and-children=platform_oauth_clients \

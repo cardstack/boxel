@@ -1,4 +1,4 @@
-import { flatten } from 'lodash-es';
+import { flatten, isEqual } from 'lodash-es';
 import {
   type CardResource,
   type JobInfo,
@@ -85,11 +85,38 @@ import {
   systemInitiatedIndexPriority,
 } from './jobs/indexing.ts';
 import { queueClaimOf, withoutQueueClaim } from './jobs/queue-claim.ts';
+import {
+  overlayStagedRows,
+  realmFillsValues,
+  removeTombstonedOwners,
+} from './invalidation/watches.ts';
+import { sourceWithFilledValues } from './invalidation/render-source.ts';
+import { pause, pausing, validationRounds } from './invalidation/jitter.ts';
+import { readAsRecorded, rowPatchPassId } from './invalidation/revisit.ts';
+import { computeContentHash } from './content-hash.ts';
 
 // One element of a Postgres array literal (`{"a","b"}`), quoted so a comma,
 // brace, space or quote in a URL stays inside its element.
 function textArrayElement(value: string): string {
   return `"${value.replace(/["\\]/g, (c) => `\\${c}`)}"`;
+}
+
+// Whether a search doc already holds the value a patch would merge in. A link
+// is patched as its id alone, and a row built by a pass may hold the linked
+// card's fields beside the id, so a link is compared by id.
+function holdsStoredValue(held: unknown, value: unknown): boolean {
+  if (
+    value !== null &&
+    typeof value === 'object' &&
+    isEqual(Object.keys(value), ['id'])
+  ) {
+    return (
+      held !== null &&
+      typeof held === 'object' &&
+      (held as { id?: unknown }).id === (value as { id: unknown }).id
+    );
+  }
+  return isEqual(held ?? null, value ?? null);
 }
 
 export class IndexWriter {
@@ -122,6 +149,18 @@ export class IndexWriter {
     return query(this.#dbAdapter, expression, coerceTypes);
   }
 
+  // Merges a few stored fields into live index rows, as one small commit with
+  // no staging and no render (see `Batch.patchRows`).
+  async patchRows(
+    realmURL: URL,
+    virtualNetwork: VirtualNetwork,
+    patches: RowPatch[],
+    opts?: PatchRowsOptions,
+  ): Promise<PatchRowsResult> {
+    let batch = await this.createBatch(realmURL, virtualNetwork);
+    return await batch.patchRows(patches, opts);
+  }
+
   async isNewIndex(realm: URL): Promise<boolean> {
     let [row] = (await this.#query([
       'SELECT current_generation FROM realm_generations WHERE realm_url =',
@@ -129,6 +168,92 @@ export class IndexWriter {
     ])) as Pick<RealmGenerationsTable, 'current_generation'>[];
     return !row;
   }
+}
+
+// Fields to merge into one live instance row, in the forms the row holds them.
+export interface RowPatch {
+  // The row's URL: the card's file URL.
+  url: string;
+  // Merged into `search_doc`, key by key.
+  searchDoc?: Record<string, unknown>;
+  // Removed from `search_doc`: the keys a pass leaves out for the value the
+  // document now holds, an empty number for one.
+  searchDocRemove?: string[];
+  // Merged into the `attributes` and `relationships` of `pristine_doc`.
+  attributes?: Record<string, unknown>;
+  relationships?: Record<string, unknown>;
+  lastModified?: number;
+  // The file this patch was built from. Given, the row's content is left
+  // alone unless `realm_file_meta` still names these bytes for the path:
+  // another hash there means a later write is durable, and its own patch or
+  // its pass carries what the row should hold.
+  source?: { path: string; contentHash: string };
+  // Search-doc keys whose values from before the patch the caller wants back.
+  readBack?: string[];
+  // False leaves this URL out of the URLs the commit's ledger row names, so
+  // no pass in flight visits the card again because of this patch. For a
+  // value a pass could not have produced by visiting: one a rule filled,
+  // which a pass carries forward from where it is kept instead. The commit
+  // is recorded either way.
+  visited?: false;
+  // What to build the card's row from when it has no live one: a card just
+  // created, whose first index pass has not landed. The row gets only what
+  // is given here, and the pass that follows replaces it in full. Needs
+  // `source`: the row is built only while `realm_file_meta` still names
+  // these bytes for the path.
+  create?: {
+    // The card's type and every type above it, as a row's `types` lists them.
+    types: string[];
+    // The card's document, which becomes `pristine_doc`.
+    resource: Record<string, unknown>;
+    // The whole `search_doc`.
+    searchDoc: Record<string, unknown>;
+  };
+  // True for a card whose file was removed: its live row is marked deleted,
+  // as a pass's tombstone marks it, so no search returns it. Needs
+  // `source.path`: the row is left alone if `realm_file_meta` names a file
+  // there again.
+  remove?: true;
+}
+
+export interface PatchRowsOptions {
+  // Runs first in the commit's transaction, with the commit lock held, and
+  // returns more patches for the same commit. For a caller that must write
+  // rows of its own in the commit that patches the index. It runs again if
+  // the transaction is rolled back and retried, so everything it does must
+  // go through `run`.
+  prepare?: (
+    run: (expression: Expression) => Promise<Record<string, unknown>[]>,
+  ) => Promise<RowPatch[]>;
+}
+
+export interface PatchedRow {
+  url: string;
+  // patched: the fields were merged in. unchanged: the row held them already,
+  // or the patch carried none. superseded: a later write is durable. errored:
+  // the row records a failed pass and was left alone. missing: the URL has no
+  // live instance row and the patch gave nothing to build one from. created:
+  // it had none and one was built. removed: its row was marked deleted.
+  outcome:
+    | 'patched'
+    | 'unchanged'
+    | 'superseded'
+    | 'errored'
+    | 'missing'
+    | 'created'
+    | 'removed';
+  types: string[];
+  // The `readBack` keys as the row held them before this commit.
+  old: Record<string, unknown>;
+}
+
+export interface PatchRowsResult {
+  // The generation the patch committed under, or the realm's current
+  // generation when no row changed and nothing was committed.
+  generation: number;
+  committed: boolean;
+  rows: PatchedRow[];
+  commitLockWaitMs: number;
 }
 
 export type IndexEntry = InstanceEntry | IndexErrorEntry | FileEntry;
@@ -626,6 +751,10 @@ interface PeerConflicts {
   // Peer-committed URLs outside this pass that only link one of its URLs,
   // which the pass adds as render-only dependents.
   renderOnly: string[];
+  // Of this pass's URLs, the ones a peer committed itself (not only a
+  // dependency of), so the live row was written after this pass read the
+  // card. Empty when a peer lists no URLs.
+  peerCommitted: string[];
 }
 
 // What a commit's validation did, reported on `BatchDoneResult` once a check
@@ -849,6 +978,9 @@ export class Batch {
   // of the round in progress. Stamped as `diagnostics.validationRound` on
   // every row the round writes.
   #validationRound = 0;
+  // URLs a commit that ran out of validation rounds leaves at their live row
+  // instead of promoting what this pass staged (see `commitAttempt`).
+  #keptLive = new Set<string>();
   // The definitions of the types the realm's field-match routes name, as
   // this pass read them, by `typeLookupKey`. Set by `done`. `undefined` for a
   // commit that didn't read them, which keeps the routes the last pass
@@ -1405,6 +1537,42 @@ export class Batch {
     }
     return ensureFileCreatedAt(this.#dbAdapter, this.realmURL.href, localPath);
   }
+
+  // The card document a render of `url` is handed. In a realm with derived fields on
+  // that is the stored one with the values its rules filled put in, since the
+  // file does not hold them. In any other realm it is the stored one. Whether
+  // the realm has derived fields on is asked once for the batch.
+  #fillsValues: Promise<boolean> | undefined;
+  async sourceForRender(url: string, source: string): Promise<string> {
+    if (this.#dbAdapter.kind !== 'pg') {
+      return source;
+    }
+    let run = async (expression: Expression) =>
+      (await this.#query(expression)) as Record<string, unknown>[];
+    this.#fillsValues ??= realmFillsValues(
+      run,
+      this.realmURL.href,
+      this.#stagingId,
+    );
+    if (!(await this.#fillsValues)) {
+      return source;
+    }
+    // What this pass read, so a row patch of the card that commits under the
+    // pass does not have it visited again for the same bytes (see
+    // invalidation/revisit.ts).
+    let paths = new RealmPaths(this.realmURL, this.virtualNetwork);
+    if (paths.inRealm(new URL(url))) {
+      this.#readSources.set(url, {
+        path: paths.local(new URL(url)),
+        contentHash: computeContentHash(source),
+      });
+    }
+    return await sourceWithFilledValues(run, this.realmURL.href, url, source);
+  }
+  // By card URL, the file each render was handed in a realm with derived fields on,
+  // as its realm-relative path and the hash of the bytes read. The latest
+  // read wins.
+  #readSources = new Map<string, { path: string; contentHash: string }>();
 
   // Look up the content hash and size persisted at write time for a given file
   // path. Served from the prefetch cache when available; otherwise a single row
@@ -2712,6 +2880,15 @@ export class Batch {
     let hostRouteTypesRead = false;
     while (!commit) {
       try {
+        // A test can hold a pass here, or the process can be made to wait a
+        // random moment, so that peer commits land between its tries. Off,
+        // this costs nothing.
+        if (validation && pausing()) {
+          await pause('index.commit', {
+            urls: [...this.#invalidations],
+            round: this.#validationRound,
+          });
+        }
         if (!hostRouteTypesRead) {
           // Outside the transaction: a read may render a module.
           this.#hostRouteTypes = await opts?.readHostRouteTypes?.();
@@ -2791,6 +2968,7 @@ export class Batch {
       onLockHeld(await this.allocateCommitGeneration());
       let observedGeneration = this.commitGeneration - 1;
       let leftStale: string[] | undefined;
+      this.#keptLive = new Set();
       if (validation && observedGeneration > this.#validatedGeneration) {
         let checkStart = Date.now();
         let conflicts = await this.#findPeerConflicts(
@@ -2804,7 +2982,12 @@ export class Batch {
           conflicts.extend.length > 0 ||
           conflicts.renderOnly.length > 0
         ) {
-          if (this.#validationRound < COMMIT_VALIDATION_MAX_ROUNDS) {
+          // A hunt for stale commits can ask for fewer rounds (see
+          // `validationRounds` in invalidation/jitter.ts).
+          if (
+            this.#validationRound <
+            (validationRounds ?? COMMIT_VALIDATION_MAX_ROUNDS)
+          ) {
             throw new PeerCommitConflict(conflicts);
           }
           // Out of rounds, a render-only dependent is still stamped by this
@@ -2820,6 +3003,24 @@ export class Batch {
               ...conflicts.renderOnly,
             ]),
           ].sort();
+          // In a realm with derived fields, a card a peer committed since
+          // this pass read it keeps its live row: that row was written
+          // later, often by a write's row patch that the refresher has already
+          // refreshed the fields that read it from, and promoting the older
+          // one would put back what the patch replaced. The follow-up job
+          // indexes it again either way.
+          if (
+            conflicts.peerCommitted.length > 0 &&
+            this.#dbAdapter.kind === 'pg' &&
+            (await realmFillsValues(
+              async (expression) =>
+                (await this.#query(expression)) as Record<string, unknown>[],
+              this.realmURL.href,
+              this.#stagingId,
+            ))
+          ) {
+            this.#keptLive = new Set(conflicts.peerCommitted);
+          }
         }
       }
       if (observedGeneration > this.#baseGeneration) {
@@ -2888,13 +3089,16 @@ export class Batch {
       param(this.realmURL.href),
     ])) as Pick<RealmGenerationsTable, 'loader_epoch'>[];
     let peers = (await this.#query([
-      'SELECT generation, urls FROM realm_index_commits WHERE',
+      'SELECT generation, urls, pass_id FROM realm_index_commits WHERE',
       ...every([
         ['realm_url =', param(this.realmURL.href)],
         ['generation >', param(this.#validatedGeneration)],
         ['generation <=', param(generation)],
       ]),
-    ] as Expression)) as Pick<RealmIndexCommitsTable, 'generation' | 'urls'>[];
+    ] as Expression)) as Pick<
+      RealmIndexCommitsTable,
+      'generation' | 'urls' | 'pass_id'
+    >[];
     let peerCommits = generation - this.#validatedGeneration;
     let everyURL =
       peers.length < peerCommits || peers.some(({ urls }) => urls == null);
@@ -2903,15 +3107,34 @@ export class Batch {
     let oursSet = new Set(ours);
 
     let revisit: Set<string>;
+    let readAsOnRecord = new Set<string>();
     if (everyURL) {
       revisit = new Set(ours);
     } else {
       revisit = new Set(ours.filter((url) => peerURLs.has(url)));
+      // A card only row patches named, whose file this pass read as the
+      // realm has it on record now, is not stale for them.
+      if (revisit.size > 0 && this.#readSources.size > 0) {
+        for (let url of await readAsRecorded(
+          async (expression) =>
+            (await this.#query(expression)) as Record<string, unknown>[],
+          this.realmURL.href,
+          peers,
+          [...revisit],
+          this.#readSources,
+        )) {
+          revisit.delete(url);
+          readAsOnRecord.add(url);
+        }
+      }
       let peerForms = new Set(this.#dependencyForms(peerURLs));
       for (let [url, deps] of stagedDeps ?? (await this.#readStagedDeps())) {
         if (oursSet.has(url) && deps.some((dep) => peerForms.has(dep))) {
           revisit.add(url);
         }
+      }
+      for (let url of revisit) {
+        readAsOnRecord.delete(url);
       }
     }
 
@@ -2947,6 +3170,11 @@ export class Batch {
       revisit: [...revisit].sort(),
       extend: [...extend].sort(),
       renderOnly: [...renderOnly].sort(),
+      peerCommitted: everyURL
+        ? []
+        : ours
+            .filter((url) => peerURLs.has(url) && !readAsOnRecord.has(url))
+            .sort(),
     };
   }
 
@@ -4042,6 +4270,370 @@ export class Batch {
     ]);
   }
 
+  // Merges stored fields into live instance rows: one commit, with no staging
+  // and no render. It is how a value known without rendering reaches the index
+  // ahead of the card's index pass.
+  //
+  // It is a commit like a pass's. It takes the realm's commit lock and the
+  // next generation, stamps the rows and the watermarks of their types with
+  // it, and records itself in the commit ledger with the URLs it patched, so
+  // a pass in flight that visited one of those cards finds a peer commit and
+  // visits the card again.
+  //
+  // What it leaves out is what makes a small commit grow with the realm: the
+  // per-type summary and the count of index entries. The summary is carried
+  // to the new generation as it stands and nothing is counted. A patch that
+  // builds a new card's row or marks a removed card's row deleted leaves both
+  // off by that card until the card's own index pass, which follows every
+  // such write, counts again.
+  //
+  // Patches of one card can reach the commit lock in either order, so a patch
+  // that names its source never writes over a later write (see
+  // `RowPatch.source`). A row that already holds the patch's values is left
+  // exactly as it is. Every row's old values are returned either way.
+  //
+  // Many rows are one commit. When no row changes, nothing is committed and
+  // the generation stays where it was. Postgres only: on SQLite this does
+  // nothing and reports the current generation.
+  async patchRows(
+    given: RowPatch[],
+    opts?: PatchRowsOptions,
+  ): Promise<PatchRowsResult> {
+    let nothing = (): PatchRowsResult => ({
+      generation: this.#baseGeneration,
+      committed: false,
+      rows: [],
+      commitLockWaitMs: 0,
+    });
+    if (
+      this.#dbAdapter.kind !== 'pg' ||
+      (given.length === 0 && !opts?.prepare)
+    ) {
+      return nothing();
+    }
+    let result = nothing();
+    // Marked as a patch on its ledger row, so a pass validating against this
+    // commit can tell it from a peer pass (see invalidation/revisit.ts).
+    this.#passId = rowPatchPassId(this.#passId);
+    // Set on every run of the transaction; a run that a deadlock rolled back
+    // is overwritten by the one that commits.
+    await this.#commit(async () => {
+      let commitLockWaitMs = await this.allocateCommitGeneration();
+      let current = this.commitGeneration - 1;
+      // The patch reads its rows under the lock, so it starts from the
+      // generation committed just before it.
+      this.#baseGeneration = current;
+      let patches = [
+        ...given,
+        ...((await opts?.prepare?.(
+          async (expression) =>
+            (await this.#query(expression)) as Record<string, unknown>[],
+        )) ?? []),
+      ];
+      // One patch a URL. A later one in the list wins.
+      let byUrl = new Map(patches.map((patch) => [patch.url, patch]));
+      if (byUrl.size === 0) {
+        result = {
+          generation: current,
+          committed: false,
+          rows: [],
+          commitLockWaitMs,
+        };
+        return;
+      }
+      let held = (await this.#query([
+        `SELECT i.url, i.types, i.has_error, m.content_hash AS file_hash,
+                (SELECT jsonb_object_agg(k, i.search_doc -> k)
+                   FROM jsonb_array_elements_text(p.keys) AS k) AS held,
+                (SELECT jsonb_agg(k)
+                   FROM jsonb_array_elements_text(p.keys) AS k
+                  WHERE i.search_doc ? k) AS present
+           FROM jsonb_to_recordset(`,
+        param(
+          JSON.stringify(
+            [...byUrl.values()].map((patch) => ({
+              url: patch.url,
+              path: patch.source?.path ?? null,
+              keys: [
+                ...new Set([
+                  ...(patch.readBack ?? []),
+                  ...Object.keys(patch.searchDoc ?? {}),
+                  ...(patch.searchDocRemove ?? []),
+                ]),
+              ],
+            })),
+          ),
+        ),
+        `::jsonb) AS p(url text, path text, keys jsonb)
+           JOIN boxel_index i ON i.url = p.url
+           LEFT JOIN realm_file_meta m
+             ON m.realm_url = i.realm_url AND m.file_path = p.path
+          WHERE i.realm_url =`,
+        param(this.realmURL.href),
+        `AND i.type = 'instance' AND i.is_deleted IS NOT TRUE
+          ORDER BY i.url
+            FOR UPDATE OF i`,
+      ] as Expression)) as unknown as {
+        url: string;
+        types: string[] | null;
+        has_error: boolean | null;
+        file_hash: string | null;
+        held: Record<string, unknown> | null;
+        present: string[] | null;
+      }[];
+
+      let rows: PatchedRow[] = [];
+      let toWrite: RowPatch[] = [];
+      let toRemove: string[] = [];
+      for (let row of held) {
+        let patch = byUrl.get(row.url)!;
+        let was = row.held ?? {};
+        let merged = patch.searchDoc ?? {};
+        let outcome: PatchedRow['outcome'];
+        if (patch.remove) {
+          // A file there again means a later write put the card back.
+          outcome = row.file_hash === null ? 'removed' : 'superseded';
+          if (outcome === 'removed') {
+            toRemove.push(row.url);
+          }
+        } else if (row.has_error) {
+          outcome = 'errored';
+        } else if (patch.source && row.file_hash !== patch.source.contentHash) {
+          outcome = 'superseded';
+        } else if (
+          Object.entries(merged).every(([key, value]) =>
+            holdsStoredValue(was[key], value),
+          ) &&
+          !(patch.searchDocRemove ?? []).some((key) =>
+            (row.present ?? []).includes(key),
+          )
+        ) {
+          outcome = 'unchanged';
+        } else {
+          outcome = 'patched';
+          toWrite.push(patch);
+        }
+        rows.push({
+          url: row.url,
+          outcome,
+          types: row.types ?? [],
+          old: Object.fromEntries(
+            (patch.readBack ?? []).map((key) => [key, was[key] ?? null]),
+          ),
+        });
+      }
+      let found = new Set(held.map((row) => row.url));
+      // The cards with no live row that a patch can build one for, while the
+      // file the patch was built from is still the one on record.
+      let buildable = [...byUrl.values()].filter(
+        (patch) => !found.has(patch.url) && patch.create && patch.source,
+      );
+      let onRecord = new Map<string, string | null>();
+      if (buildable.length > 0) {
+        let files = (await this.#query([
+          `SELECT m.file_path, m.content_hash FROM realm_file_meta m
+            WHERE m.realm_url =`,
+          param(this.realmURL.href),
+          `AND m.file_path IN (SELECT jsonb_array_elements_text(`,
+          param(JSON.stringify(buildable.map((patch) => patch.source!.path))),
+          `::jsonb))`,
+        ] as Expression)) as {
+          file_path: string;
+          content_hash: string | null;
+        }[];
+        for (let file of files) {
+          onRecord.set(file.file_path, file.content_hash);
+        }
+      }
+      let toCreate = buildable.filter(
+        (patch) =>
+          onRecord.get(patch.source!.path) === patch.source!.contentHash,
+      );
+      let creating = new Set(toCreate.map((patch) => patch.url));
+      for (let patch of byUrl.values()) {
+        if (found.has(patch.url)) {
+          continue;
+        }
+        rows.push({
+          url: patch.url,
+          outcome: creating.has(patch.url)
+            ? 'created'
+            : patch.create && patch.source
+              ? 'superseded'
+              : 'missing',
+          types: creating.has(patch.url) ? patch.create!.types : [],
+          old: {},
+        });
+      }
+      if (toWrite.length + toCreate.length + toRemove.length === 0) {
+        result = {
+          generation: current,
+          committed: false,
+          rows,
+          commitLockWaitMs,
+        };
+        return;
+      }
+
+      await this.#query([
+        `UPDATE boxel_index i
+            SET search_doc = (COALESCE(i.search_doc, '{}'::jsonb) || p.search)
+                  - ARRAY(SELECT jsonb_array_elements_text(p.remove)),
+                pristine_doc = CASE
+                  WHEN i.pristine_doc IS NULL THEN NULL
+                  ELSE i.pristine_doc
+                    || jsonb_build_object(
+                         'attributes',
+                         COALESCE(i.pristine_doc -> 'attributes', '{}'::jsonb)
+                           || p.attributes)
+                    || CASE
+                         WHEN p.relationships = '{}'::jsonb THEN '{}'::jsonb
+                         ELSE jsonb_build_object(
+                           'relationships',
+                           COALESCE(i.pristine_doc -> 'relationships', '{}'::jsonb)
+                             || p.relationships)
+                       END
+                END,
+                generation =`,
+        param(this.commitGeneration),
+        // In milliseconds, as a pass stamps it, and always past what the row
+        // held: a card read's validator and the response cache are keyed on
+        // this, so two patches of one row in the same millisecond must not
+        // leave it where it was.
+        `, indexed_at = GREATEST(`,
+        param(Date.now()),
+        `::bigint, COALESCE(i.indexed_at, 0) + 1)`,
+        `, last_modified = COALESCE(p.last_modified, i.last_modified)
+           FROM jsonb_to_recordset(`,
+        param(
+          JSON.stringify(
+            toWrite.map((patch) => ({
+              url: patch.url,
+              search: patch.searchDoc ?? {},
+              remove: patch.searchDocRemove ?? [],
+              attributes: patch.attributes ?? {},
+              relationships: patch.relationships ?? {},
+              last_modified: patch.lastModified ?? null,
+            })),
+          ),
+        ),
+        `::jsonb) AS p(url text, search jsonb, remove jsonb, attributes jsonb,
+                       relationships jsonb, last_modified bigint)
+          WHERE i.url = p.url AND i.type = 'instance' AND i.realm_url =`,
+        param(this.realmURL.href),
+      ] as Expression);
+
+      if (toCreate.length > 0) {
+        // A row with the columns a row must have and what the stored
+        // document says, and nothing a render would add. A card removed
+        // earlier still has its row, marked deleted, which this brings back.
+        await this.#query([
+          `INSERT INTO boxel_index
+             (url, file_alias, type, generation, realm_url, pristine_doc,
+              search_doc, types, indexed_at, is_deleted, last_modified,
+              resource_created_at, has_error, error_doc, deps)
+           SELECT c.url, c.file_alias, 'instance',`,
+          param(this.commitGeneration),
+          `,`,
+          param(this.realmURL.href),
+          `, c.pristine, c.search, c.types,`,
+          param(Date.now()),
+          `::bigint, FALSE, c.last_modified, c.last_modified, FALSE, NULL,
+                  '[]'::jsonb
+             FROM jsonb_to_recordset(`,
+          param(
+            JSON.stringify(
+              toCreate.map((patch) => ({
+                url: patch.url,
+                file_alias: trimExecutableExtension(rri(patch.url)).replace(
+                  /\.json$/,
+                  '',
+                ),
+                pristine: patch.create!.resource,
+                search: patch.create!.searchDoc,
+                types: patch.create!.types,
+                last_modified: patch.lastModified ?? null,
+              })),
+            ),
+          ),
+          `::jsonb) AS c(url text, file_alias text, pristine jsonb,
+                         search jsonb, types jsonb, last_modified bigint)
+           ON CONFLICT ON CONSTRAINT boxel_index_pkey DO UPDATE
+              SET file_alias = EXCLUDED.file_alias,
+                  generation = EXCLUDED.generation,
+                  pristine_doc = EXCLUDED.pristine_doc,
+                  search_doc = EXCLUDED.search_doc,
+                  types = EXCLUDED.types,
+                  indexed_at = EXCLUDED.indexed_at,
+                  is_deleted = FALSE,
+                  last_modified = EXCLUDED.last_modified,
+                  resource_created_at = EXCLUDED.resource_created_at,
+                  has_error = FALSE,
+                  error_doc = NULL,
+                  deps = EXCLUDED.deps
+            WHERE boxel_index.is_deleted = TRUE`,
+        ] as Expression);
+      }
+      if (toRemove.length > 0) {
+        await this.#query([
+          `UPDATE boxel_index i
+              SET is_deleted = TRUE, has_error = FALSE, error_doc = NULL,
+                  generation =`,
+          param(this.commitGeneration),
+          `WHERE i.type = 'instance' AND i.realm_url =`,
+          param(this.realmURL.href),
+          `AND i.url IN (SELECT jsonb_array_elements_text(`,
+          param(JSON.stringify(toRemove)),
+          `::jsonb))`,
+        ] as Expression);
+      }
+
+      let written = new Set([
+        ...toWrite.map((patch) => patch.url),
+        ...toCreate.map((patch) => patch.url),
+        ...toRemove,
+      ]);
+      await this.stampTypeGenerations({
+        types: [
+          ...new Set(
+            rows.filter((row) => written.has(row.url)).flatMap((r) => r.types),
+          ),
+        ],
+        channels: { index: true },
+      });
+      // The realm's type summary is read at its current generation, so it
+      // moves with the generation, unchanged.
+      await this.#query([
+        'UPDATE realm_meta SET generation =',
+        param(this.commitGeneration),
+        'WHERE',
+        ...every([
+          ['realm_url =', param(this.realmURL.href)],
+          ['generation =', param(current)],
+        ]),
+      ] as Expression);
+      this.#invalidations = new Set([
+        ...toWrite
+          .filter((patch) => patch.visited !== false)
+          .map((patch) => patch.url),
+        ...toCreate.map((patch) => patch.url),
+        ...toRemove,
+      ]);
+      await this.recordCommit();
+      await this.publishGeneration();
+      result = {
+        generation: this.commitGeneration,
+        committed: true,
+        rows,
+        commitLockWaitMs,
+      };
+    });
+    if (result.committed) {
+      this.#committedGeneration = result.generation;
+    }
+    return result;
+  }
+
   // `column` is one of `urls`. On Postgres that is one array parameter however
   // many URLs there are: the commit binds every URL of its pass, and a
   // realm-sized pass bound one parameter each passes Postgres's 65,535-
@@ -4066,6 +4658,22 @@ export class Batch {
     prerenderedHtml: string[];
   }) {
     if (this.#invalidations.size > 0) {
+      // A realm with derived fields on keeps values its rules filled beside the
+      // index. The rows staged here were built from files, which do not hold
+      // them, so they are merged in before the rows are promoted.
+      if (this.#dbAdapter.kind === 'pg') {
+        let run = async (expression: Expression) =>
+          (await this.#query(expression)) as Record<string, unknown>[];
+        if (await realmFillsValues(run, this.realmURL.href, this.#stagingId)) {
+          await overlayStagedRows(run, this.realmURL.href, this.#stagingId);
+          // And a card this pass deletes owns nothing any more.
+          await removeTombstonedOwners(
+            run,
+            this.realmURL.href,
+            this.#stagingId,
+          );
+        }
+      }
       let columnExpressions = columns.boxelIndex.map((c) => [c]);
       let names = columns.boxelIndex;
       await this.#query([
@@ -4079,7 +4687,7 @@ export class Batch {
           ['realm_url =', param(this.realmURL.href)],
           ['staging_id =', param(this.#stagingId)],
           any([['is_deleted = false'], ['is_deleted IS NULL']]),
-          this.#urlIn('url', [...this.#invalidations]),
+          this.#urlIn('url', this.#promotedURLs()),
         ]),
         'ON CONFLICT ON CONSTRAINT boxel_index_pkey DO UPDATE SET',
         ...separatedByCommas(names.map((name) => [`${name}=EXCLUDED.${name}`])),
@@ -4088,6 +4696,7 @@ export class Batch {
         table: 'boxel_index',
         tombstoneColumns: INDEX_TOMBSTONE_COLUMNS,
         restamp: true,
+        urls: this.#promotedURLs(),
       });
 
       // Publish this pass's `prerendered_html_pending` rows, UNLESS this is a
@@ -4106,6 +4715,12 @@ export class Batch {
     }
 
     await this.stampRenderOnlyEntries();
+  }
+
+  // The URLs whose staged index rows this commit promotes: every URL of the
+  // pass but the ones it leaves at their live row.
+  #promotedURLs(): string[] {
+    return [...this.#invalidations].filter((url) => !this.#keptLive.has(url));
   }
 
   // The swap's SELECT list: every column as staged, except `generation`,
@@ -4400,6 +5015,9 @@ export class Batch {
     tombstoneColumns: string[];
     restamp: boolean;
     monotonicGuard?: boolean;
+    // The URLs whose staged tombstones apply. Every URL of the pass when not
+    // given.
+    urls?: string[];
   }): Promise<void> {
     let assignments = args.tombstoneColumns.map((column) =>
       column === 'generation' && args.restamp
@@ -4419,7 +5037,7 @@ export class Batch {
         ['p.realm_url =', param(this.realmURL.href)],
         ['p.staging_id =', param(this.#stagingId)],
         ['p.is_deleted = TRUE'],
-        this.#urlIn('p.url', [...this.#invalidations]),
+        this.#urlIn('p.url', args.urls ?? [...this.#invalidations]),
         ['t.realm_url = p.realm_url'],
         ['t.url = p.url'],
         ['t.type = p.type'],

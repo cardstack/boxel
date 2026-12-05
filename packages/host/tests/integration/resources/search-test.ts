@@ -840,6 +840,176 @@ module(`Integration | search resource`, function (hooks) {
     assert.strictEqual(search.instances[2].id, `${testRealmURL}books/3`);
   });
 
+  // Counts the store's reads of one card by its own GET.
+  function countCardReads(pathFragment: string) {
+    let cardService = getService('card-service') as any;
+    let originalFetchJSON = cardService.fetchJSON.bind(cardService);
+    let count = 0;
+    cardService.fetchJSON = async (fetchUrl: string | URL, args?: any) => {
+      if (
+        String(fetchUrl).includes(pathFragment) &&
+        (args?.method ?? 'GET') === 'GET'
+      ) {
+        count++;
+      }
+      return originalFetchJSON(fetchUrl, args);
+    };
+    return {
+      get count() {
+        return count;
+      },
+      stop() {
+        delete cardService.fetchJSON;
+      },
+    };
+  }
+
+  const bookWith = (firstName: string, lastName: string) =>
+    JSON.stringify({
+      data: {
+        type: 'card',
+        attributes: { author: { firstName, lastName } },
+        meta: { adoptsFrom: { module: testRRI('book'), name: 'Book' } },
+      },
+    } as LooseSingleCardDocument);
+
+  test(`a card a live search holds is brought up to date from the search's next answer, not read on its own`, async function (assert) {
+    let search = getSearchResourceForTest(loaderService, () => ({
+      named: {
+        query: {
+          filter: {
+            on: { module: testRRI('book'), name: 'Book' },
+            eq: { 'author.lastName': 'Abdel-Rahman' },
+          },
+        },
+        realms: [testRealmURL],
+        isLive: true,
+        isAutoSaved: false,
+        storeService,
+        owner: this.owner,
+      },
+    }));
+    await search.loaded;
+    let book = search.instances.find(
+      (instance) => instance.id === `${testRealmURL}books/1`,
+    ) as CardDef & { author: { firstName: string } };
+    assert.strictEqual(book.author.firstName, 'Mango');
+
+    let reads = countCardReads('books/1');
+    try {
+      await realm.write('books/1.json', bookWith('Mango Two', 'Abdel-Rahman'));
+      await waitForLiveRefresh(
+        search,
+        () => book.author.firstName === 'Mango Two',
+        'the new first name on books/1',
+      );
+      await settled();
+      assert.strictEqual(
+        book.author.firstName,
+        'Mango Two',
+        'the instance holds the new value',
+      );
+      assert.strictEqual(
+        search.instances.find(
+          (instance) => instance.id === `${testRealmURL}books/1`,
+        ),
+        book,
+        'in the same instance the search holds',
+      );
+      assert.strictEqual(
+        storeService.peek(`${testRealmURL}books/1`),
+        book,
+        'which is the one the store holds',
+      );
+      assert.strictEqual(reads.count, 0, 'the card was not read on its own');
+    } finally {
+      reads.stop();
+    }
+  });
+
+  test(`a card a live search does not hold is read on its own when an event names it`, async function (assert) {
+    let search = getSearchResourceForTest(loaderService, () => ({
+      named: {
+        query: {
+          filter: {
+            on: { module: testRRI('book'), name: 'Book' },
+            eq: { 'author.lastName': 'Abdel-Rahman' },
+          },
+        },
+        realms: [testRealmURL],
+        isLive: true,
+        isAutoSaved: false,
+        storeService,
+        owner: this.owner,
+      },
+    }));
+    await search.loaded;
+    let id = `${testRealmURL}books/3`;
+    storeService.addReference(id);
+    await storeService.flush();
+    let other = storeService.peek(id) as CardDef & {
+      author: { firstName: string };
+    };
+    assert.strictEqual(other.author.firstName, 'Jackie');
+
+    let reads = countCardReads('books/3');
+    try {
+      await realm.write('books/3.json', bookWith('Jackie Two', 'Aguilar'));
+      await waitUntil(() => other.author.firstName === 'Jackie Two', {
+        timeout: 10_000,
+      });
+      await settled();
+      assert.strictEqual(reads.count, 1, 'the card was read once');
+    } finally {
+      reads.stop();
+      storeService.dropReference(id);
+    }
+  });
+
+  test(`a card that leaves a live search's results is still brought up to date`, async function (assert) {
+    let search = getSearchResourceForTest(loaderService, () => ({
+      named: {
+        query: {
+          filter: {
+            on: { module: testRRI('book'), name: 'Book' },
+            eq: { 'author.lastName': 'Abdel-Rahman' },
+          },
+        },
+        realms: [testRealmURL],
+        isLive: true,
+        isAutoSaved: false,
+        storeService,
+        owner: this.owner,
+      },
+    }));
+    await search.loaded;
+    let id = `${testRealmURL}books/2`;
+    storeService.addReference(id);
+    let book = storeService.peek(id) as CardDef & {
+      author: { lastName: string };
+    };
+    assert.strictEqual(book.author.lastName, 'Abdel-Rahman');
+
+    try {
+      await realm.write('books/2.json', bookWith('Van Gogh', 'Moved'));
+      await waitForLiveRefresh(
+        search,
+        () => search.instances.length === 1,
+        'one instance',
+      );
+      await waitUntil(() => book.author.lastName === 'Moved', {
+        timeout: 10_000,
+      });
+      assert.strictEqual(
+        book.author.lastName,
+        'Moved',
+        'the card the answer left out is read on its own',
+      );
+    } finally {
+      storeService.dropReference(id);
+    }
+  });
+
   test(`a live search of a realm named by a registered prefix re-runs on that realm's events`, async function (assert) {
     // The realm's events are keyed by its URL while the search subscribes by
     // the caller's spelling; the message service delivers across the two. A

@@ -142,6 +142,11 @@ const BOXEL_API_READ_ROUTES: readonly OAuthRoute[] = [
   realm('GET', '/_dependencies', SupportedMimeType.JSONAPI),
   realm('GET', '/_publishability', SupportedMimeType.JSONAPI),
   realm('GET', '/_indexing-errors', SupportedMimeType.JSONAPI),
+  // How the realm's derived fields stand, and the write answer a write that
+  // moved one points at: both read only what the realm's ACL already lets
+  // the caller read.
+  realm('GET', '/_derived-field-status', SupportedMimeType.JSONAPI),
+  realm('GET', '/_derived-write-result', SupportedMimeType.JSONAPI),
   realm('GET', '/_card-dependencies', SupportedMimeType.CardDependencies),
   // A `POST` that only reads: the realm requires `read` of it.
   realm('POST', '/_capabilities', SupportedMimeType.JSON),

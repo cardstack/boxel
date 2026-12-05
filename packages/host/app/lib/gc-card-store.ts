@@ -3,6 +3,9 @@ import { destroy } from '@ember/destroyable';
 import { TrackedMap } from 'tracked-built-ins';
 
 import {
+  carryCardAnnotations,
+  dropAllAnnotations,
+  dropCardAnnotations,
   isPrimitive,
   isCardError,
   isCardInstance,
@@ -145,6 +148,9 @@ class IDResolver {
     }
     remoteIds.push(remoteId);
     this.#localIds.set(remoteId, localId);
+    // Annotations are kept by card id, and until now the card was known by
+    // its local id. What was kept under that goes with the card.
+    carryCardAnnotations(localId, remoteId);
   }
 
   getRemoteIds(localId: string) {
@@ -1036,6 +1042,7 @@ export default class CardStoreWithGarbageCollection implements CardStore {
     this.#nonTrackedFileMetaInstances.clear();
     this.#clearEphemeralErrors(this.#nonTrackedFileMetaInstanceErrors);
     this.#gcCandidates.clear();
+    dropAllAnnotations();
     this.#cardDocsInFlight.clear();
     this.#fileMetaDocsInFlight.clear();
     this.#inFlight.clear();
@@ -1249,6 +1256,9 @@ export default class CardStoreWithGarbageCollection implements CardStore {
     this.#fileMetaInstanceErrors.delete(id);
     this.#nonTrackedFileMetaInstances.delete(id);
     this.#nonTrackedFileMetaInstanceErrors.delete(id);
+    // What is kept beside the card's fields lives as long as the card does
+    // here.
+    dropCardAnnotations(id);
   }
 
   // Delete only the file-meta buckets, keyed by the full URL (extension

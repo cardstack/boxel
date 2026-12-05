@@ -228,6 +228,13 @@ function printDecoratedMember(
 
 type CallArgument = t.CallExpression['arguments'][number];
 
+// The options that say where a computed field's value comes from: a compute
+// function, or the query a derived field is filled from. What either says is
+// not the schema; that the field has one is. `rollupVia`, the earlier name of
+// `deriveVia`, stands for the same option.
+const COMPUTE_OPTIONS = ['computeVia', 'deriveVia', 'rollupVia'];
+const CANONICAL_OPTION: Record<string, string> = { rollupVia: 'deriveVia' };
+
 // A field's compute function stands in a field function's options, or, in
 // the older form, as the argument after the field's class. Either is swapped
 // for a marker, so the field still reads as computed, whatever it computes.
@@ -243,11 +250,14 @@ function withoutComputeFunction(arg: CallArgument): CallArgument {
     return arg;
   }
   arg.properties = arg.properties.map((property) => {
-    if (isNamed(property, 'computeVia')) {
-      return types.objectProperty(
-        types.identifier('computeVia'),
-        types.identifier('computeVia'),
-      );
+    for (let name of COMPUTE_OPTIONS) {
+      if (isNamed(property, name)) {
+        let marker = CANONICAL_OPTION[name] ?? name;
+        return types.objectProperty(
+          types.identifier(marker),
+          types.identifier(marker),
+        );
+      }
     }
     return property;
   });
@@ -447,21 +457,25 @@ function namesIn(texts: string[]): string[] {
   return texts.flatMap((text) => text.match(/[A-Za-z_$][\w$]*/g) ?? []);
 }
 
-// A copy of `node` with every `computeVia` option's function swapped for a
-// marker, so the field still reads as computed, whatever it computes.
+// A copy of `node` with every `computeVia` and `deriveVia` option swapped for
+// a marker, so the field still reads as computed, whatever it computes. A
+// `rollupVia` gets the `deriveVia` marker, so renaming the one to the other
+// moves no schema.
 function withoutComputeFunctions<T extends t.Node>(node: T): T {
   let types = Babel.types;
   let copy = types.cloneNode(node, true, true);
   types.traverseFast(copy, (inner) => {
     if (inner.type === 'ObjectExpression') {
-      inner.properties = inner.properties.map((property) =>
-        isNamed(property, 'computeVia')
+      inner.properties = inner.properties.map((property) => {
+        let name = COMPUTE_OPTIONS.find((option) => isNamed(property, option));
+        let marker = name ? (CANONICAL_OPTION[name] ?? name) : undefined;
+        return marker
           ? types.objectProperty(
-              types.identifier('computeVia'),
-              types.identifier('computeVia'),
+              types.identifier(marker),
+              types.identifier(marker),
             )
-          : property,
-      );
+          : property;
+      });
     }
   });
   return copy;

@@ -610,7 +610,7 @@ import {
   isCoarseRefusal,
   routedPath,
 } from './router.ts';
-import { parseQuery } from './query.ts';
+import { parseQuery, type Query } from './query.ts';
 import type { Readable } from 'stream';
 import {
   createResponse,
@@ -686,7 +686,32 @@ import { AliasCache } from './cache/alias-cache.ts';
 import { DirectoryViewRefresher } from './directory-view-refresher.ts';
 import { fetcher } from './fetcher.ts';
 import { RealmIndexQueryEngine } from './realm-index-query-engine.ts';
+import { derivedFieldsEnabled } from './invalidation/flag.ts';
+import type { LiveQueryRefusal } from './invalidation/live-queries.ts';
+import { RuleRegistry } from './invalidation/registry.ts';
+import type { LoweredRealmRules } from './invalidation/rules.ts';
+import {
+  DerivedFields,
+  WRITE_EVENTS_HEADER,
+  WriteCapture,
+} from './invalidation/write.ts';
+import { ruleTransforms } from './invalidation/transform.ts';
+import { renderOwnersAgain } from './invalidation/render-source.ts';
+import { runOn } from './invalidation/watches.ts';
+import { asksForFresh } from './invalidation/read.ts';
+import { passesHolding, rowsAlreadyRight } from './invalidation/read-gate.ts';
+import {
+  readWithFieldStates,
+  withFieldStates,
+  type DerivedFieldStates,
+} from './derived-fields/field-state.ts';
+import { realmStatusDocument } from './invalidation/status.ts';
+import { followUpLandings } from './invalidation/follow-up.ts';
+import { profileAdd, profiling } from './invalidation/profile.ts';
+import { levelDefinitionLookup } from './invalidation/search-definitions.ts';
+import { IndexWriter } from './index-writer.ts';
 import type { SearchResultDoc } from './realm-index-query-engine.ts';
+import { IndexQueryEngine } from './index-query-engine.ts';
 import type { InstanceOrError } from './index-query-engine.ts';
 import {
   REALM_IGNORE_FILES,
@@ -745,7 +770,11 @@ import type {
   AtomicOperationResult,
   AtomicPayloadValidationError,
 } from './atomic-document.ts';
-import { filterAtomicOperations } from './atomic-document.ts';
+import {
+  atomicRemovals,
+  filterAtomicOperations,
+  mergeCardUpdate,
+} from './atomic-document.ts';
 import {
   isFilterRefersToNonexistentTypeError,
   type DefinitionLookup,
@@ -1408,10 +1437,10 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 //   is consulted and no projection it declares narrows what they serve. A
 //   caller a grant admits reads the card through the card+json read or the
 //   search, which resolve the read through the gate.
-// - `_types`, `_mtimes`, `_publishability` and `_indexing-errors` answer for
-//   the whole realm at once: every type it holds, every file's modification
-//   time, and every card's indexing state. A grant reaches a card, not the
-//   realm.
+// - `_types`, `_mtimes`, `_publishability`, `_indexing-errors` and
+//   `_derived-field-status` answer for the whole realm at once: every type it
+//   holds, every file's modification time, every card's indexing state, and
+//   how its filled fields stand. A grant reaches a card, not the realm.
 // - `_host-routes` answers the realm's whole validated route tree, which is
 //   as visible as the realm and names no one card.
 // - `_dependencies`, `_card-dependencies` and `_lint` analyze the realm's
@@ -1771,6 +1800,33 @@ function boundedInvalidatedTypes(invalidatedTypes: string[] | undefined): {
   return { invalidatedTypes };
 }
 
+// `derivedStates` on the event, for the cards it names, when it encodes to
+// no more than this; absent otherwise. Dropped whole for the reason
+// `versions` is: a subscriber reads a card the map leaves out, as it did
+// before the member existed, so a trimmed map would only make it read some.
+const MAX_BROADCAST_DERIVED_STATES_BYTES = 16 * 1024;
+
+function boundedDerivedStates(
+  derivedStates: Record<string, Record<string, unknown>> | undefined,
+  invalidations: string[],
+): { derivedStates?: Record<string, Record<string, unknown>> } {
+  if (derivedStates === undefined) {
+    return {};
+  }
+  let named = new Set(invalidations);
+  let kept = Object.fromEntries(
+    Object.entries(derivedStates).filter(([url]) => named.has(url)),
+  );
+  if (
+    Object.keys(kept).length === 0 ||
+    new TextEncoder().encode(JSON.stringify(kept)).length >
+      MAX_BROADCAST_DERIVED_STATES_BYTES
+  ) {
+    return {};
+  }
+  return { derivedStates: kept };
+}
+
 // What the whole event may encode to, not what this one member may.
 //
 // A per-member budget is the wrong instrument here, and measuring one in
@@ -1931,6 +1987,15 @@ export function incrementalCompletionThatFits(
   }
   return realmWideCompletion(content);
 }
+
+// At most this many cards a write's refreshes moved are read for its writer
+// along with the write's events. The rest the writer reads as usual.
+const DERIVED_WRITE_CARDS_READ = 100;
+// And at most this many bytes of them, in the order the events name them, so
+// the answer to a large batch stays the size of a card read or two. A card
+// past the bound is left out, and the writer reads it on its event as every
+// other tab does.
+const DERIVED_WRITE_CARDS_BYTES = 1024 * 1024;
 
 // The versions a shared pass's announcer may report: those of the cards no
 // other writer in the pass changed.
@@ -3598,6 +3663,10 @@ export class Realm {
   #realmIndexUpdater: RealmIndexUpdater;
   #realmIndexQueryEngine: RealmIndexQueryEngine;
   #policyCache: RealmPolicyCache;
+  // Finds and keeps the realm's lowered rules. Built on first use.
+  #derivedFieldsRegistry: RuleRegistry | undefined;
+  // The last reading of the realm's switch; see `derivedFieldsEnabled()`.
+  #derivedFieldsSwitch: boolean | undefined;
   #policyTypeKey: string | undefined;
   #automationTypeKey: string | undefined;
   #operationCore: OperationCore | undefined;
@@ -3617,6 +3686,20 @@ export class Realm {
   // broadcast. The updater's own record of the pass ends when the pass lands,
   // which is before that broadcast, so `incrementalIndexing()` folds these in.
   #landingsAfterAnswer = new Set<Promise<void>>();
+  // What the refresher does after a write, for a realm that turns it on (see
+  // `invalidation/write.ts`). Built on first use.
+  #derivedFields: DerivedFields | undefined;
+  // Card documents as a batch handed them over to be serialized for their
+  // files, by file URL, until the commit that writes each file takes it. A
+  // batch that never commits leaves its entry, so the map is emptied when it
+  // grows large.
+  #derivedFieldsSent = new Map<string, unknown>();
+  // Index landings the refresher has been told of and has not finished with.
+  #derivedFieldsLandings = new Set<Promise<void>>();
+  // Owners waiting to be indexed again, and the loop that indexes them. See
+  // `#derivedFieldsIndexAgain`.
+  #derivedFieldsIndexWaiting = new Set<string>();
+  #derivedFieldsIndexingAgain: Promise<void> | undefined;
   // Key-approval checks of the automations a landed pass touched
   // (`#followAutomationKeyApprovalsAfterPass`), each held until it settles,
   // so `incrementalIndexing()` folds them in like the pass that started them.
@@ -4131,6 +4214,14 @@ export class Realm {
     });
     this.#realmIndexUpdater.onIgnoreRulesChanged = (opts) =>
       this.#reindexForIgnoreRules(opts);
+    this.#realmIndexUpdater.onPassLanded = (pass) =>
+      this.#derivedFieldsIndexLanded(
+        pass.kind === 'incremental'
+          ? { urls: pass.urls, ...(pass.types ? { types: pass.types } : {}) }
+          : undefined,
+      );
+    this.#realmIndexUpdater.onFollowUp = (jobId) =>
+      this.#derivedFieldsFollowUp(jobId);
     this.#realmIndexQueryEngine = new RealmIndexQueryEngine({
       realm: this,
       dbAdapter,
@@ -4158,6 +4249,14 @@ export class Realm {
       // once, so they are answered on the realm ACL alone (see
       // `CONSUMES_COARSE_OUTCOME`).
       .query('/_lint', SupportedMimeType.JSON, this.lint.bind(this), ACL_ONLY)
+      // A tab registers a live search, or renews its lease on one. Answered
+      // on the realm ACL alone: a realm with a policy holds no live query.
+      .query(
+        '/_live-query',
+        SupportedMimeType.JSON,
+        this.liveQuery.bind(this),
+        ACL_ONLY,
+      )
       .get(
         '/_mtimes',
         SupportedMimeType.Mtimes,
@@ -4208,6 +4307,18 @@ export class Realm {
         '/_host-routes',
         SupportedMimeType.JSON,
         this.hostRoutes.bind(this),
+        ACL_ONLY,
+      )
+      .get(
+        '/_derived-field-status',
+        SupportedMimeType.JSONAPI,
+        this.derivedFieldsStatus.bind(this),
+        ACL_ONLY,
+      )
+      .get(
+        '/_derived-write-result',
+        SupportedMimeType.JSONAPI,
+        this.derivedWriteEvents.bind(this),
         ACL_ONLY,
       )
       .get(
@@ -4892,6 +5003,18 @@ export class Realm {
     ]).then(() => undefined);
   }
 
+  // `incrementalIndexing()` without the automation follows: the index passes
+  // in flight, each up to the broadcast of its index event.
+  #indexPassesInFlight(): Promise<void> | undefined {
+    let updating = this.#realmIndexUpdater.incrementalIndexing();
+    if (this.#landingsAfterAnswer.size === 0) {
+      return updating;
+    }
+    return Promise.all([updating, ...this.#landingsAfterAnswer]).then(
+      () => undefined,
+    );
+  }
+
   // Holds a pass its write stopped waiting for until it has landed and been
   // announced, and reports a failure there, which has no request left to
   // answer with it. Returns the tracked promise, which never rejects.
@@ -5119,6 +5242,10 @@ export class Realm {
       modulesWithoutSchemaChange?: string[];
       // See `IncrementalIndexOptions.runIndexing`.
       runIndexing?: RunIndexing | null;
+      // See `IncrementalIndexOptions.derivedHandled`.
+      derivedHandled?: boolean;
+      // See `IncrementalIndexOptions.derivedRowsRight`.
+      derivedRowsRight?: Promise<boolean>;
     },
   ): Promise<
     IndexPassResult & { deferredPrerenderHtml?: DeferredPrerenderHtml }
@@ -5155,6 +5282,10 @@ export class Realm {
         ? { modulesWithoutSchemaChange: opts.modulesWithoutSchemaChange }
         : {}),
       ...(opts?.runIndexing ? { runIndexing: opts.runIndexing } : {}),
+      ...(opts?.derivedHandled ? { derivedHandled: true } : {}),
+      ...(opts?.derivedRowsRight
+        ? { derivedRowsRight: opts.derivedRowsRight }
+        : {}),
       onEnqueued: () => stageCursor?.mark('enqueue'),
       onDeferredPrerenderHtml: (deferred) => {
         deferredPrerenderHtml = deferred;
@@ -5233,6 +5364,12 @@ export class Realm {
       modulesWithoutSchemaChange?: string[];
       // See `IncrementalIndexOptions.runIndexing`.
       runIndexing?: RunIndexing | null;
+      // See `IncrementalIndexOptions.readsOwnWrite`.
+      readsOwnWrite?: boolean;
+      // See `IncrementalIndexOptions.derivedHandled`.
+      derivedHandled?: boolean;
+      // See `IncrementalIndexOptions.derivedRowsRight`.
+      derivedRowsRight?: Promise<boolean>;
       onSettled?: (
         invalidations: string[],
         meta: IncrementalIndexMeta,
@@ -5267,6 +5404,11 @@ export class Realm {
         ? { modulesWithoutSchemaChange: opts.modulesWithoutSchemaChange }
         : {}),
       ...(opts?.runIndexing ? { runIndexing: opts.runIndexing } : {}),
+      ...(opts?.readsOwnWrite ? { readsOwnWrite: true } : {}),
+      ...(opts?.derivedHandled ? { derivedHandled: true } : {}),
+      ...(opts?.derivedRowsRight
+        ? { derivedRowsRight: opts.derivedRowsRight }
+        : {}),
       onInvalidation: async (invalidatedURLs: URL[], meta) => {
         await this.clearRealmIndexCachesAndBroadcast();
         await this.touchSourceRealmUpdatedAt();
@@ -5344,11 +5486,18 @@ export class Realm {
       // Narrows delivery to these matrix users' session rooms (see
       // `RealmEventDelivery`). Absent, every subscriber receives the event.
       recipients?: string[];
+      // See `IncrementalIndexEventContent.atRowCommit`.
+      atRowCommit?: true;
+      // See `IncrementalIndexEventContent.removed`.
+      removed?: string[];
+      // See `IncrementalIndexEventContent.derivedStates`.
+      derivedStates?: Record<string, Record<string, unknown>>;
       // The matrix user whose write `clientRequestId` names, so a policy
       // watcher is told the id only when it is theirs.
       initiatedBy?: string | null;
     },
-  ): void {
+    // Answers the event it sent, or undefined when it sent none.
+  ): RealmEventContent | undefined {
     // A pass indexed alongside other publishes is announced once, by the
     // caller its `SharedIndexPass` names, on behalf of every writer it
     // indexed. This broadcast stands down only when every pass behind it is
@@ -5365,7 +5514,7 @@ export class Realm {
       this.#log.debug(
         `not broadcasting index event for ${this.url} (request ${opts?.clientRequestId ?? 'none'}): the writer asked for no realm events`,
       );
-      return;
+      return undefined;
     }
     if (
       passes.length > 0 &&
@@ -5374,7 +5523,7 @@ export class Realm {
       this.#log.debug(
         `not broadcasting index event for ${this.url} (request ${opts?.clientRequestId ?? 'none'}): another caller of the same pass announces it`,
       );
-      return;
+      return undefined;
     }
     // Narrowed to what the pass actually invalidated. A writer names the cards
     // it wrote; whether a given one reached this event depends on what the
@@ -5415,6 +5564,8 @@ export class Realm {
         ? { generation: opts.generation }
         : {}),
       ...boundedInvalidatedTypes(opts?.invalidatedTypes),
+      ...(opts?.atRowCommit ? { atRowCommit: true as const } : {}),
+      ...boundedDerivedStates(opts?.derivedStates, invalidations),
       realmURL: this.url,
     };
     let attributedWrites = coalescedWritesFor(passes, invalidations);
@@ -5453,6 +5604,7 @@ export class Realm {
           }
         : {}),
       ...(attributedWrites ? { coalescedWrites: attributedWrites } : {}),
+      ...(opts?.atRowCommit ? { atRowCommit: true as const } : {}),
     };
     // Everything past this point is optional and degrades to fit, so whether
     // the pass can be announced by name is settled here: a list the event
@@ -5462,18 +5614,22 @@ export class Realm {
       let { event, warning } = realmWideCompletion(content, coalescedWrites);
       this.#log.warn(`index event for ${this.url} ${warning}`);
       this.broadcastRealmEvent(event, delivery, forWatchers);
-      return;
+      return event;
     }
     let versions = opts?.versions;
     if (coalescedWrites) {
       versions = versionsOnlyThisWriterChanged(passes, versions);
       content = this.#withCoalescedWrites(content, coalescedWrites);
     }
-    this.broadcastRealmEvent(
-      withVersionsIfItFits(content, versions),
-      delivery,
-      forWatchers,
-    );
+    content = withVersionsIfItFits(content, versions);
+    if (opts?.removed?.length) {
+      let withRemoved = { ...content, removed: opts.removed };
+      if (encodedSize(withRemoved) <= MAX_EVENT_CONTENT_BYTES) {
+        content = withRemoved;
+      }
+    }
+    this.broadcastRealmEvent(content, delivery, forWatchers);
+    return content;
   }
 
   // `coalescedWrites` on a shared pass's event, as much of it as fits.
@@ -6746,6 +6902,33 @@ export class Realm {
     // Audited once the drain has settled what the realm resolves against and
     // before any byte is written, so a refusal leaves the realm as it was.
     let policyShareAudit = await this.#auditPolicyWrite(files, options);
+    // The cards this commit changes, for a realm with derived fields on. Undefined
+    // otherwise, and every use below is skipped.
+    // How many cards this commit handed to the refresher. A pass of exactly those
+    // cards is one the refresher has matched already; any other is reported to it
+    // when it lands.
+    let derivedWritten = 0;
+    let derivedHandles = (changes: IndexChange[]) =>
+      derivedWritten > 0 && derivedWritten === changes.length;
+    // Settled by the refresher once it has patched this write's cards into their
+    // index rows: true when every row holds what the write stored. A card read
+    // does not wait for a pass of exactly those cards once this says true.
+    let derivedRowsRight: Deferred<boolean> | undefined;
+    // The generation this write's own pass committed at, once it has, for
+    // the refresher (see `derivedPass` below).
+    let derivedPassGeneration: number | undefined;
+    let derivedHandled = (changes: IndexChange[]) =>
+      derivedHandles(changes)
+        ? {
+            derivedHandled: true,
+            ...(derivedRowsRight
+              ? { derivedRowsRight: derivedRowsRight.promise }
+              : {}),
+          }
+        : {};
+    let derivedCapture = (await this.derivedFieldsEnabled())
+      ? new WriteCapture()
+      : undefined;
     let urls: URL[] = [];
     // Collect write results for all files we wrote
     let results: {
@@ -6836,6 +7019,7 @@ export class Realm {
         // The write answers from the index once this lands, so it cannot be
         // settled by a pass that read the file before these bytes did.
         readsOwnWrite: true,
+        ...derivedHandled(changes),
         ...(stageCursor ? { stageCursor } : {}),
         ...(opts?.deferPrerenderHtml ? { deferPrerenderHtml: true } : {}),
         // Handed over either way: a pass that renders folds this into the job
@@ -6864,6 +7048,12 @@ export class Realm {
       invalidations = new Set([...invalidations, ...workingInvalidations]);
       invalidatedTypes.add({ invalidatedTypes: workingTypes });
       indexGeneration = generation ?? indexGeneration;
+      if (derivedCapture && generation !== undefined) {
+        derivedPassGeneration = Math.max(
+          derivedPassGeneration ?? 0,
+          generation,
+        );
+      }
       passes.push(sharedPass);
     };
 
@@ -6936,6 +7126,14 @@ export class Realm {
           urls = [];
         }
 
+        if (derivedCapture && currentWriteType === 'instance') {
+          let sent = this.#derivedFieldsSent.get(url.href);
+          if (sent !== undefined) {
+            this.#derivedFieldsSent.delete(url.href);
+            derivedCapture.sent({ url: url.href, data: sent });
+          }
+        }
+
         // The document this write stores, when the write re-serializes a card.
         // The unchanged-file check below compares a stored card with it by
         // JSON value rather than by bytes.
@@ -6944,6 +7142,9 @@ export class Realm {
           try {
             let doc = JSON.parse(content);
             if (isCardResource(doc.data) && options?.serializeFile) {
+              // Before the computed fields are left out of the file: a value
+              // sent for a derived field is seen here or nowhere.
+              derivedCapture?.sent({ url: url.href, data: doc.data });
               serializedCard = await this.fileSerialization(
                 { data: merge(doc.data, { meta: { realmURL: this.url } }) },
                 url,
@@ -7081,6 +7282,22 @@ export class Realm {
         let contentSize = isStagedFile(content)
           ? content.size
           : computeContentSize(content);
+        if (
+          derivedCapture &&
+          currentWriteType === 'instance' &&
+          typeof content === 'string'
+        ) {
+          derivedCapture.wrote({
+            url: url.href,
+            path,
+            stored: isNewFile
+              ? undefined
+              : (await readFileAsText(path, (p) => this.#adapter.openFile(p)))
+                  ?.content,
+            next: content,
+            contentHash,
+          });
+        }
         // Read before the write replaces the bytes it compares against.
         if (
           currentWriteType === 'module' &&
@@ -7269,6 +7486,15 @@ export class Realm {
       for (let path of deletes) {
         let url = this.paths.fileURL(path);
         announceIndexing(url);
+        if (derivedCapture && path.endsWith('.json')) {
+          derivedCapture.removed({
+            url: url.href,
+            path,
+            stored: (
+              await readFileAsText(path, (p) => this.#adapter.openFile(p))
+            )?.content,
+          });
+        }
         await this.trackOwnWrite(path, { isDelete: true });
         await this.#adapter.remove(path);
         this.invalidateCache(path);
@@ -7356,6 +7582,51 @@ export class Realm {
     // its card, whichever pass runs first and whether or not the queue merged
     // the two.
     options?.onDurable?.();
+    // Fulfilled when this write's own index pass has landed or failed, with
+    // the generation it committed at when that is known. A change the refresher
+    // holds for the pass waits for this, not for whichever passes happen to
+    // be in flight.
+    let derivedPass: Deferred<number | undefined> | undefined;
+    if (derivedCapture) {
+      let derivedStarted: Promise<unknown> | undefined;
+      let written = derivedCapture.cards(results);
+      if (written.length > 0) {
+        derivedPass = new Deferred<number | undefined>();
+        derivedWritten = written.length;
+        let rowsRight = (derivedRowsRight = new Deferred<boolean>());
+        // A card of a type the realm has not held before may bring rules.
+        this.#ruleRegistry.saw(written.map((card) => card.type));
+        // Not awaited: the write has what it asked for, and this never delays
+        // its answer. `derivedFieldsSettled()` waits for it.
+        // A writer that named its request may ask for the events of its
+        // write before they reach it as realm events, when the write could
+        // move a derived field. See `derivedWriteEvents`.
+        let followUp =
+          clientRequestId &&
+          broadcastRealmEvents &&
+          (await this.derivedFields.mayMove(written))
+            ? clientRequestId
+            : undefined;
+        derivedStarted = this.derivedFields.start(
+          written,
+          {
+            clientRequestId,
+            ...(clientAuthored ? { clientAuthored } : {}),
+            realmEvents: broadcastRealmEvents,
+            ...(followUp ? { followUp } : {}),
+          },
+          derivedPass.promise,
+          (right) => rowsRight.fulfill(right),
+        );
+      }
+      // The values this write sent for derived fields, taken up after its
+      // own cards are patched. Not awaited either.
+      let sent = derivedCapture.sentCards();
+      if (sent.length > 0) {
+        void this.derivedFields.overrides(sent, derivedStarted);
+      }
+    }
+    let derivedPassLanded = () => derivedPass?.fulfill(derivedPassGeneration);
     if (policyShareAudit) {
       await this.#notifyPolicyShareAudit(
         policyShareAudit,
@@ -7383,6 +7654,13 @@ export class Realm {
       ...asUpdates(urls),
       ...deleteURLs.map((url) => ({ url, operation: 'delete' as const })),
     ];
+    if (
+      derivedCapture &&
+      changes.some(({ url }) => hasExecutableExtension(url.href))
+    ) {
+      // A module of the realm changed, and with it perhaps a rule.
+      this.#ruleRegistry.touch('modules');
+    }
     let ownChanges = [
       ...new Set([
         ...Object.keys(versions),
@@ -7416,6 +7694,7 @@ export class Realm {
           // that ran before it.
           stageCursor?.mark('invalidate');
         })();
+        void landing.then(derivedPassLanded, derivedPassLanded);
         let budget = options?.indexWaitBudgetMs;
         if (budget === undefined || (await landsWithin(landing, budget))) {
           await landing;
@@ -7476,6 +7755,11 @@ export class Realm {
             ...(clientAuthored ? { clientAuthored } : {}),
             broadcastRealmEvents,
             initiatedBy: initiatingUser,
+            // With derived fields on, the write's held changes are matched against
+            // the index once this pass lands, so it cannot be settled by a
+            // pass that read the file before these bytes did.
+            ...(derivedPass ? { readsOwnWrite: true } : {}),
+            ...derivedHandled(changes),
             requestActor,
             ...(carried.length ? { carriedPrerenderHtmlChanges: carried } : {}),
             modulesWithoutSchemaChange: [...modulesWithoutSchemaChange],
@@ -7489,6 +7773,9 @@ export class Realm {
             // test teardown (mock-matrix already destroyed → broadcast
             // throws on serverState).
             onSettled: (deferredInvalidations, meta) => {
+              if (derivedPass && meta.generation !== undefined) {
+                derivedPassGeneration = meta.generation;
+              }
               let types = makeInvalidatedTypeAccumulator();
               types.add({ invalidatedTypes: priorTypes });
               types.add(meta);
@@ -7511,13 +7798,18 @@ export class Realm {
               );
             },
           },
-        );
+        ).catch((error: unknown) => {
+          // Nothing was queued, so no pass is coming for the refresher to wait for.
+          derivedPassLanded();
+          throw error;
+        });
         // The durable queue insert is all of the indexing this path waits
         // for; the worker, the invalidation and the broadcast run after the
         // caller has its answer, so they are nobody's latency and this write
         // reports no wait for them.
         stageCursor?.mark('enqueue');
         answeredAhead = true;
+        void settled.then(derivedPassLanded, derivedPassLanded);
         settled.catch((err: unknown) => {
           // Covers worker job rejection AND post-worker realm-side work
           // (onInvalidation / handleExecutableInvalidations / broadcast).
@@ -7529,6 +7821,7 @@ export class Realm {
         });
       }
     } else {
+      derivedPassLanded();
       // Nothing changed on disk: every file's content was already what the
       // caller staged.
       //
@@ -7908,6 +8201,20 @@ export class Realm {
         ...(path.endsWith('.json') && text !== undefined ? { text } : {}),
       });
     }
+    // A `remove` is judged as the removal of the file it names, the way the
+    // card+source DELETE of that file is.
+    for (let operation of atomicRemovals(operations)) {
+      try {
+        writes.push({
+          path: this.paths.local(
+            new URL(this.#resolveAtomicHref(operation.href), this.paths.url),
+          ),
+          removal: true,
+        });
+      } catch {
+        continue;
+      }
+    }
     return writes;
   }
 
@@ -7943,7 +8250,10 @@ export class Realm {
   // cannot name is one no lock of its would exclude anyone from.
   #atomicWritePaths(operations: AtomicOperation[]): LocalPath[] {
     let paths = new Set<LocalPath>();
-    for (let operation of filterAtomicOperations(operations)) {
+    for (let operation of [
+      ...filterAtomicOperations(operations),
+      ...atomicRemovals(operations),
+    ]) {
       if (!operation.href) {
         continue;
       }
@@ -7967,7 +8277,9 @@ export class Realm {
     await Promise.all(
       operations.map(async (operation) => {
         if (
-          (operation.op !== 'add' && operation.op !== 'update') ||
+          (operation.op !== 'add' &&
+            operation.op !== 'update' &&
+            operation.op !== 'remove') ||
           !operation.href
         ) {
           return;
@@ -8008,7 +8320,10 @@ export class Realm {
             detail: `Resource ${operation.href} already exists`,
             status: 409,
           });
-        } else if (operation.op === 'update' && !exists) {
+        } else if (
+          (operation.op === 'update' || operation.op === 'remove') &&
+          !exists
+        ) {
           errors.push({
             title: 'Resource does not exist',
             detail: `Resource ${operation.href} does not exist`,
@@ -8033,14 +8348,44 @@ export class Realm {
       });
       return errors;
     }
+    let named = new Map<string, string>();
     for (let operation of operations) {
-      if (operation.op !== 'add' && operation.op !== 'update') {
-        let detail = `You tried to use an unsupported operation type: '${operation.op}'. Only 'add' and 'update' operations are currently supported`;
+      if (
+        operation.op !== 'add' &&
+        operation.op !== 'update' &&
+        operation.op !== 'remove'
+      ) {
+        let detail = `You tried to use an unsupported operation type: '${operation.op}'. Only 'add', 'update' and 'remove' operations are currently supported`;
         errors.push({
           title,
           detail,
           status: 422,
         });
+      }
+      // A `remove` names a file and carries nothing to write there.
+      if (operation.op === 'remove' && operation.data != null) {
+        errors.push({
+          title,
+          detail: `A 'remove' operation must not contain 'data'`,
+          status: 400,
+        });
+      }
+      // One request cannot both write a file and remove it: the writes land
+      // before the removals, so the order the request listed them in would
+      // not be the order they took effect in.
+      if (typeof operation.href === 'string') {
+        let other = named.get(operation.href);
+        if (
+          other !== undefined &&
+          (other === 'remove') !== (operation.op === 'remove')
+        ) {
+          errors.push({
+            title,
+            detail: `Request both writes and removes '${operation.href}'`,
+            status: 400,
+          });
+        }
+        named.set(operation.href, operation.op);
       }
       if (!operation.href) {
         let detail = `Request operation must contain 'href' property`;
@@ -8168,8 +8513,14 @@ export class Realm {
     // again on the turn that writes, since the files can change between turns.
     let waitForIndex =
       new URL(request.url).searchParams.get('waitForIndex') === 'true';
+    // An `update` of a card replaces its document unless the request asks
+    // for a merge (see `mergeCardUpdate`).
+    let mergeUpdates =
+      new URL(request.url).searchParams.get('update') === 'merge';
     let operations = filterAtomicOperations(atomicOperations);
+    let removals = atomicRemovals(atomicOperations);
     let files = new Map<LocalPath, string>();
+    let deletes: LocalPath[] = [];
     let screen = async (): Promise<Response | undefined> => {
       try {
         await admission.locked();
@@ -8190,6 +8541,41 @@ export class Realm {
       }
 
       files = new Map<LocalPath, string>();
+      // The precheck above has refused a `remove` of a path that holds
+      // nothing, under the locks this turn holds. A directory is refused
+      // here: a `remove` takes away one file.
+      for (let operation of removals) {
+        let path = this.paths.local(
+          new URL(this.#resolveAtomicHref(operation.href), this.paths.url),
+        );
+        if (!(await this.#adapter.openFile(path))) {
+          return createResponse({
+            body: JSON.stringify({
+              errors: [
+                {
+                  title: 'Resource does not exist',
+                  detail: `Resource ${operation.href} is not a file`,
+                  status: 404,
+                },
+              ],
+            }),
+            init: {
+              status: 404,
+              headers: { 'content-type': SupportedMimeType.JSONAPI },
+            },
+            requestContext,
+          });
+        }
+      }
+      deletes = [
+        ...new Set(
+          removals.map((operation) =>
+            this.paths.local(
+              new URL(this.#resolveAtomicHref(operation.href), this.paths.url),
+            ),
+          ),
+        ),
+      ];
 
       for (let operation of operations) {
         let resource = operation.data;
@@ -8239,6 +8625,17 @@ export class Realm {
           this.assertWriteSize(content, 'file', localPath);
           files.set(localPath, content);
         } else if (isCardResource(resource)) {
+          if (mergeUpdates && operation.op === 'update') {
+            // Read under the locks this turn holds, so the merge base is the
+            // file the write replaces.
+            let stored = (
+              await readFileAsText(localPath, (p) => this.#adapter.openFile(p))
+            )?.content;
+            let storedData = stored ? JSON.parse(stored)?.data : undefined;
+            if (storedData && isCardResource(storedData)) {
+              resource = mergeCardUpdate(storedData, resource);
+            }
+          }
           let doc = {
             data: resource,
           };
@@ -8269,10 +8666,10 @@ export class Realm {
     };
     return await this.#withFileWriteLocksAfterDrain(
       atomicWritePaths,
-      () => waitForIndex && files.size > 0,
+      () => waitForIndex && (files.size > 0 || deletes.length > 0),
       async () => {
         let writeResults: FileWriteResult[] = [];
-        if (files.size > 0) {
+        if (files.size > 0 || deletes.length > 0) {
           try {
             // /_atomic returns once writes are durable, not once they are
             // indexed. Callers that need indexed state must drain via
@@ -8288,19 +8685,26 @@ export class Realm {
             // currentWriteType === 'instance'` gate is always awaited,
             // so an instance's fileSerialization sees its module already
             // indexed.
-            writeResults = await this._batchWriteUnlocked(files, {
-              clientRequestId: request.headers.get('X-Boxel-Client-Request-Id'),
-              serializeFile: true,
-              waitForIndex,
-              initiatingUser: requestContext.authenticatedUser ?? null,
-              history: writeContextFromHeaders(request.headers),
-              broadcastRealmEvents: !realmEventsSuppressed(request),
-              policyAudit: policyAuditOptionsFor(
-                request,
-                requestContext.authenticatedUser,
-                { oauthCaller: Boolean(requestContext.oauthCaller) },
-              ),
-            });
+            // One commit for the writes and the removals together: one index
+            // job and one index event for the whole request.
+            ({ writes: writeResults } = await this._commitBatchUnlocked(
+              { writes: files, deletes },
+              {
+                clientRequestId: request.headers.get(
+                  'X-Boxel-Client-Request-Id',
+                ),
+                serializeFile: true,
+                waitForIndex,
+                initiatingUser: requestContext.authenticatedUser ?? null,
+                history: writeContextFromHeaders(request.headers),
+                broadcastRealmEvents: !realmEventsSuppressed(request),
+                policyAudit: policyAuditOptionsFor(
+                  request,
+                  requestContext.authenticatedUser,
+                  { oauthCaller: Boolean(requestContext.oauthCaller) },
+                ),
+              },
+            ));
           } catch (e: any) {
             if (e instanceof CardError) {
               return responseWithError(e, requestContext);
@@ -8351,6 +8755,17 @@ export class Realm {
             },
           }),
         );
+        // The removals after the writes, which is the order they landed in.
+        for (let path of deletes) {
+          results.push({
+            data: {
+              id: this.#virtualNetwork.unresolveURL(
+                this.paths.fileURL(path).href,
+              ),
+            },
+            meta: { removed: true },
+          });
+        }
         return createResponse({
           body: JSON.stringify({ 'atomic:results': results }, null, 2),
           init: {
@@ -10309,8 +10724,17 @@ export class Realm {
         },
         commitUnlocked: (batch, options) =>
           this._commitBatchUnlocked(batch, options),
-        serializeCard: (doc, relativeTo) =>
-          this.fileSerialization(doc, relativeTo),
+        serializeCard: async (doc, relativeTo) => {
+          // Kept for the commit that writes this file: a value sent for a
+          // derived field is in the document here and not in the file.
+          if (await this.derivedFieldsEnabled()) {
+            if (this.#derivedFieldsSent.size >= 1000) {
+              this.#derivedFieldsSent.clear();
+            }
+            this.#derivedFieldsSent.set(relativeTo.href, doc.data);
+          }
+          return await this.fileSerialization(doc, relativeTo);
+        },
         codeRefKey: (codeRef, relativeTo) =>
           internalKeyFor(codeRef, relativeTo, this.#virtualNetwork),
         resolveModuleId: (moduleId, relativeTo) =>
@@ -10421,6 +10845,18 @@ export class Realm {
       await this.#loadIgnoreRules();
     }
 
+    // A realm that is indexed and never written to still has fields to fill.
+    // A brand-new index was awaited above, and its pass told the refresher it
+    // landed (`onPassLanded`), so it is not told twice: the second telling
+    // would start a second look at the rules once the boot pass's cache wipe
+    // has let the first one begin.
+    if (!(isNewIndex && !this.#skipBootIndex)) {
+      this.#derivedFieldsIndexLanded();
+    }
+    // Read the realm's switch before anything is served, so no write has to
+    // wait for the first reading while it holds its file locks (see
+    // `derivedFieldsEnabled()`). A failed read leaves it for the first caller.
+    await this.derivedFieldsEnabled().catch(() => {});
     this.#perfLog.debug(
       `realm server ${this.url} startup in ${Date.now() - startTime} ms`,
     );
@@ -10484,7 +10920,26 @@ export class Realm {
     if (carriesRunToken(request.headers.get('Authorization'))) {
       return await this.handleAutomation(request);
     }
-    return await this.internalHandle(request, false);
+    let response = await this.internalHandle(request, false);
+    // A write that keeps its events for its writer says where to ask for
+    // them. Only a realm with derived fields on keeps any.
+    let requestId = request.headers.get('X-Boxel-Client-Request-Id');
+    if (
+      requestId &&
+      request.method !== 'GET' &&
+      this.#derivedFields?.keepsWriteEvents(requestId)
+    ) {
+      try {
+        response.headers.set(
+          WRITE_EVENTS_HEADER,
+          `${this.url}_derived-write-result?request=${encodeURIComponent(requestId)}`,
+        );
+      } catch {
+        // A response whose headers cannot change goes without it, and its
+        // writer hears of the write by its realm events.
+      }
+    }
+    return response;
   };
 
   // Handles a call an automation run makes: a request carrying the run's
@@ -15372,6 +15827,15 @@ export class Realm {
         detail,
         code,
       );
+    // A run stages what it writes and may remove nothing.
+    let removals = atomicRemovals(operations);
+    if (removals.length > 0) {
+      return refuse(
+        403,
+        'Forbidden',
+        `an automation run may not remove ${removals.map((operation) => operation.href).join(', ')}`,
+      );
+    }
     // Under the realm's write locks on every path the request names, as a
     // run's batch stages, so a batch's read-merge-write of one of these files
     // can't straddle this write.
@@ -20888,13 +21352,18 @@ export class Realm {
   // Every read that arrives while incremental indexing is pending emits one
   // `realm:read-index-gate` key=value line (`outcome=` skipped-prerender /
   // skipped-not-writer / settled / budget-expired, with `waitMs=` and the
-  // requester principal on the waited outcomes) — the skipped outcomes count
+  // requester principal on the waited outcomes; with derived fields on also
+  // skipped-derived-patched, see `invalidation/read-gate.ts`) — the skipped
+  // outcomes count
   // reads an unscoped gate would have parked, the waited ones measure what
   // the requester-scoped hold actually costs. Steady-state reads (nothing
   // pending) emit nothing. budget-expired logs at warn; the rest at info.
   private async drainRequestersOwnIndexing(
     request: Request,
     requestContext: RequestContext,
+    // Given for a read of one card: the card. With derived fields on, such a read
+    // is not held for a write of another card.
+    card?: URL,
   ): Promise<void> {
     let anyPending = this.incrementalIndexing();
     if (!anyPending) {
@@ -20934,6 +21403,40 @@ export class Realm {
       scope = 'all';
     }
     let waitStartedAt = Date.now();
+    // With derived fields on, a pass whose write has been patched into the index
+    // rows in full holds no read: the rows already hold what was written. A
+    // pass that is not the refresher's, or whose patch left something to it, holds
+    // the read as it does with derived fields off.
+    if (
+      (requester !== undefined || this.#landingsAfterAnswer.size === 0) &&
+      (await this.derivedFieldsEnabled())
+    ) {
+      let passes = this.#realmIndexUpdater.pendingIncrementalPasses(requester);
+      // A read of one card waits only for the passes that can change what it
+      // reads of that card. See `passesHolding`.
+      let holding = card ? passesHolding(passes, card.href) : passes;
+      if (
+        await rowsAlreadyRight(
+          holding,
+          waitStartedAt + this.#readIndexDrainBudgetMs,
+        )
+      ) {
+        emit(
+          'info',
+          holding.length < passes.length
+            ? 'skipped-derived-other-card'
+            : 'skipped-derived-patched',
+          ` scope=${scope} waitMs=${Date.now() - waitStartedAt}` +
+            (requester !== undefined ? ` user=${requester}` : ''),
+        );
+        return;
+      }
+      if (holding.length < passes.length) {
+        pending = Promise.all(holding.map((pass) => pass.landed)).then(
+          () => undefined,
+        );
+      }
+    }
     let settled = await settledBy(
       pending,
       waitStartedAt + this.#readIndexDrainBudgetMs,
@@ -20996,7 +21499,11 @@ export class Realm {
     // Read-your-writes, as on the `GET`: a validator computed off an index the
     // requester's own write has not reached yet would 304 their next `GET`
     // against state they just superseded.
-    await this.drainRequestersOwnIndexing(request, requestContext);
+    await this.drainRequestersOwnIndexing(
+      request,
+      requestContext,
+      new URL(request.url),
+    );
     let requestedLocalPath = this.paths.local(new URL(request.url));
     if (requestedLocalPath.endsWith('.json')) {
       // The canonical extension-less URL is the only one that ever carries a
@@ -21197,10 +21704,270 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
   ): Promise<Response> {
+    let fresh = await this.#derivedFieldsFreshRead(request, requestContext);
+    // With derived fields on, a card that has derived fields says how each stands
+    // in its document's `meta.annotations`. See `derived-fields/field-state.ts`.
+    // A fresh read whose refresh did not finish in time says so in
+    // `card.freshRead`; a field it has not yet brought up to date still says
+    // it is behind, and the refresh's own event says when it no longer is.
+    let states = await this.#derivedFieldStates(request, requestContext);
+    return states
+      ? await readWithFieldStates(
+          states,
+          request,
+          (inner) => this.getCardAsIndexed(inner, requestContext),
+          // A fresh read says what it did, on this response only: how many
+          // fields it ran a refresh for, or that the budget ran out first.
+          fresh
+            ? {
+                freshRead:
+                  fresh.refreshed === undefined
+                    ? { refreshed: 0, late: true }
+                    : { refreshed: fresh.refreshed },
+              }
+            : undefined,
+        )
+      : await this.getCardAsIndexed(request, requestContext);
+  }
+
+  // For a card read that asks for its filled fields to be current, in a realm
+  // with derived fields on: refreshes them before the read, for up to the budget.
+  // Answers whether the read that follows is behind and how many fields were
+  // refreshed, or undefined for any other read, which is not touched.
+  async #derivedFieldsFreshRead(
+    request: Request,
+    requestContext: RequestContext,
+  ): Promise<{ behind: boolean; refreshed?: number } | undefined> {
+    if (!asksForFresh(request) || !(await this.derivedFieldsEnabled())) {
+      return undefined;
+    }
+    // A caller the realm's ACL declined is not given work to start.
+    if (this.#coarseDeclined(requestContext) === 'all') {
+      return undefined;
+    }
+    let localPath = this.paths.local(new URL(request.url));
+    if (localPath.endsWith('.json')) {
+      // Answered with a redirect to the card's own URL, which is read next.
+      return undefined;
+    }
+    return await this.derivedFields.freshRead(
+      `${this.paths.fileURL(localPath || 'index').href}.json`,
+    );
+  }
+
+  // The state of each rule field of the card a read names, in a realm with
+  // derived fields on. Undefined for any other read, which is then not touched.
+  async #derivedFieldStates(
+    request: Request,
+    requestContext: RequestContext,
+  ): Promise<DerivedFieldStates | undefined> {
+    if (!(await this.derivedFieldsEnabled())) {
+      return undefined;
+    }
+    // A caller the realm's ACL declined reads what the policy shows them,
+    // which this does not know how to narrow.
+    if (this.#coarseDeclined(requestContext) !== 'none') {
+      return undefined;
+    }
+    let localPath = this.paths.local(new URL(request.url));
+    if (localPath.endsWith('.json')) {
+      return undefined;
+    }
+    try {
+      return await this.derivedFields.fieldStates(
+        `${this.paths.fileURL(localPath || 'index').href}.json`,
+      );
+    } catch (error) {
+      // The card is still read, without its states.
+      this.#log.error(
+        `Derived fields could not read the field states of ${maskLoggedURL(request.url)}: ${stringifyErrorForLog(error)}`,
+      );
+      return undefined;
+    }
+  }
+
+  // What the refresher keeps for a realm that turns it on: how many fields are
+  // watched, due and failed, for each rule how long its longest-waiting field
+  // has been due, and the rules that were refused. For operators: a card's
+  // own read says how its fields stand.
+  private async derivedFieldsStatus(
+    request: Request,
+    requestContext: RequestContext,
+  ): Promise<Response> {
+    let rules = await this.derivedFieldRules();
+    if (!rules) {
+      return notFound(request, requestContext);
+    }
+    let respond = (body: unknown) =>
+      createResponse({
+        body: JSON.stringify(body, null, 2),
+        init: { headers: { 'content-type': SupportedMimeType.JSONAPI } },
+        requestContext,
+      });
+    return respond(
+      realmStatusDocument(
+        this.url,
+        await this.derivedFields.status(),
+        rules.refused,
+        rules.unresolved ?? [],
+        rules.degraded === true,
+      ),
+    );
+  }
+
+  // The index events a write caused, for its writer, once the write's patch
+  // and its at-once refreshes are done (at most two seconds): the same
+  // events the realm sends its subscribers, handed to the tab that wrote so
+  // it need not wait for them to arrive by its realm events. Named by the
+  // request id the writer gave the write, and found only for a write that
+  // said where to ask.
+  private async derivedWriteEvents(
+    request: Request,
+    requestContext: RequestContext,
+  ): Promise<Response> {
+    let requestId = new URL(request.url).searchParams.get('request');
+    let events =
+      requestId && this.#derivedFields
+        ? await this.#derivedFields.writeEvents(requestId)
+        : undefined;
+    if (!events) {
+      return notFound(request, requestContext);
+    }
+    // The cards whose rows the refreshes moved, as the writer's tab would read
+    // each of them on hearing its event, so the tab reads none of them itself.
+    // Each is the card+json document the index holds for it, as the writer is
+    // given it. A card that does not read cleanly is left out, and the tab
+    // reads it as usual.
+    let named = new Set<string>();
+    for (let event of events as IncrementalIndexEventContent[]) {
+      if (
+        event.clientRequestId === requestId ||
+        event.derivedStates ||
+        !Array.isArray(event.invalidations)
+      ) {
+        continue;
+      }
+      let removed = new Set(event.removed ?? []);
+      for (let url of event.invalidations) {
+        if (!removed.has(url) && !hasExecutableExtension(url)) {
+          named.add(url);
+        }
+      }
+    }
+    let read: (string | undefined)[] = [];
+    let toRead = [...named].slice(0, DERIVED_WRITE_CARDS_READ);
+    await Promise.all(
+      toRead.map(async (url, index) => {
+        try {
+          read[index] = await this.#indexedCardDocument(url, requestContext);
+        } catch (error) {
+          this.#log.debug(
+            `Derived fields did not read ${maskLoggedURL(url)} for its writer: ${stringifyErrorForLog(error)}`,
+          );
+        }
+      }),
+    );
+    let cards: Record<string, unknown> = {};
+    let bytes = 0;
+    for (let [index, url] of toRead.entries()) {
+      let text = read[index];
+      if (text === undefined) {
+        continue;
+      }
+      bytes += text.length;
+      if (bytes > DERIVED_WRITE_CARDS_BYTES) {
+        break;
+      }
+      cards[url] = JSON.parse(text);
+    }
+    return createResponse({
+      body: JSON.stringify({
+        data: {
+          type: 'derived-write-result',
+          id: requestId,
+          attributes: { events, cards },
+        },
+      }),
+      init: { headers: { 'content-type': SupportedMimeType.JSONAPI } },
+      requestContext,
+    });
+  }
+
+  // One card's card+json document as a GET of it gives this caller an
+  // indexed card: the read operation, under this caller's permissions and the
+  // realm's policy, over the card's index row, with the field states the refresher
+  // keeps for it. Only a card the index already holds is answered, and the
+  // read runs no request handler, so that it cannot start work a read of a
+  // card may start. Undefined for anything that is not a card document this
+  // caller may read.
+  async #indexedCardDocument(
+    href: string,
+    requestContext: RequestContext,
+  ): Promise<string | undefined> {
+    let url = new URL(href);
+    if (!this.paths.inRealm(url)) {
+      return undefined;
+    }
+    let requestedLocalPath = this.paths.local(url);
+    if (requestedLocalPath.endsWith('.json')) {
+      // A GET answers this with a redirect, not a document.
+      return undefined;
+    }
+    let localPath = requestedLocalPath || 'index';
+    let cardURL = this.paths.fileURL(localPath);
+    // The request a GET of the card would carry, read only for what it says
+    // about the read's shape: it is never handled.
+    let request = new Request(href, {
+      headers: { Accept: SupportedMimeType.CardJson },
+    });
+    await this.drainRequestersOwnIndexing(request, requestContext, cardURL);
+    let scope = newOperationScope(this.operationCore);
+    if ((await scope.peekInstance(cardURL)) === undefined) {
+      return undefined;
+    }
+    let { skipQueryBackedExpansion, resolveLinksOnly, skipLinkAssemblyBudget } =
+      this.#cardJsonLinkShape(request);
+    let assembly = await this.#assembleCardJson(
+      cardURL,
+      localPath,
+      skipQueryBackedExpansion,
+      resolveLinksOnly,
+      skipLinkAssemblyBudget,
+      undefined,
+      {
+        ...this.#callerOf(request, requestContext),
+        ...this.#readDeclined(requestContext),
+        ...this.#anonymousReadOptions(requestContext),
+      },
+    );
+    if (assembly.kind !== 'document') {
+      return undefined;
+    }
+    let states = await this.#derivedFieldStates(request, requestContext);
+    if (!states) {
+      return assembly.body;
+    }
+    let body = assembly.body;
+    let annotated = await readWithFieldStates(
+      states,
+      request,
+      async () => new Response(body, { status: 200 }),
+    );
+    return await annotated.text();
+  }
+
+  private async getCardAsIndexed(
+    request: Request,
+    requestContext: RequestContext,
+  ): Promise<Response> {
     // Read-your-writes: wait (scoped, bounded) on the requester's own
     // in-flight incremental indexing before reading the card from the
     // index. See drainRequestersOwnIndexing.
-    await this.drainRequestersOwnIndexing(request, requestContext);
+    await this.drainRequestersOwnIndexing(
+      request,
+      requestContext,
+      new URL(request.url),
+    );
     let requestedLocalPath = this.paths.local(new URL(request.url));
     let requestedHadJsonExtension = requestedLocalPath.endsWith('.json');
     // `.json` requests always 302 to the canonical no-extension URL,
@@ -22283,10 +23050,68 @@ export class Realm {
       ...(opts?.timings ? { timings: opts.timings } : {}),
       ...(opts?.signal ? { signal: opts.signal } : {}),
     };
-    return await this.#realmIndexQueryEngine.searchEntries(
+    let doc = await this.#realmIndexQueryEngine.searchEntries(
       searchEntryQuery,
       engineOpts,
     );
+    // A render resolves each result from its own file, so its search is
+    // left as it is.
+    return opts?.omitIncluded || opts?.cacheOnlyDefinitions
+      ? doc
+      : await this.#derivedFieldsAnnotatePage(doc);
+  }
+
+  // With derived fields on, each card of a search's page says how its derived fields
+  // stand, as its own read does: one lookup for the whole page. A realm with
+  // the switch off, or a page none of whose cards has a derived field, is
+  // answered as it was.
+  async #derivedFieldsAnnotatePage(
+    doc: EntryCollectionDocument,
+  ): Promise<EntryCollectionDocument> {
+    try {
+      if (!(await this.derivedFieldsEnabled())) {
+        return doc;
+      }
+      let ownerOf = (resource: { type?: unknown; id?: unknown }) => {
+        if (resource.type !== 'card' || typeof resource.id !== 'string') {
+          return undefined;
+        }
+        try {
+          let href = this.#virtualNetwork.toURLHref(resource.id);
+          return href.startsWith(this.url) ? `${href}.json` : undefined;
+        } catch {
+          return undefined;
+        }
+      };
+      let cards = [...doc.data, ...(doc.included ?? [])];
+      let owners = [
+        ...new Set(cards.map(ownerOf).filter((url) => url !== undefined)),
+      ];
+      if (owners.length === 0) {
+        return doc;
+      }
+      let states = await this.derivedFields.fieldStatesOf(owners);
+      if (states.size === 0) {
+        return doc;
+      }
+      let annotate = <Resource extends { type?: unknown; id?: unknown }>(
+        resource: Resource,
+      ): Resource => {
+        let kept = states.get(ownerOf(resource) ?? '');
+        return kept ? withFieldStates(resource as any, kept) : resource;
+      };
+      return {
+        ...doc,
+        data: doc.data.map(annotate),
+        ...(doc.included ? { included: doc.included.map(annotate) } : {}),
+      };
+    } catch (error) {
+      // The page is still answered, without the states.
+      this.#log.error(
+        `Derived fields could not read the field states of a search page of ${this.url}: ${stringifyErrorForLog(error)}`,
+      );
+      return doc;
+    }
   }
 
   // Whether a search would answer with at least one row, asked of the index
@@ -22628,6 +23453,93 @@ export class Realm {
       }
       throw e;
     }
+  }
+
+  // Holds a tab's live search as a rule (see `invalidation/live-queries.ts`). The
+  // body is `{ query, holder }` to register it, or `{ hash, holder }` to renew
+  // the holder's lease, with `settled: true` to wait until the page is not due
+  // first. The answer is `{ hash, leaseMs, page, generation, derived }`, where
+  // `derived` is the page's state as a derived field states its own: due or
+  // not, its lag, its last error. Or it is `{ refused, message }` for a query
+  // this realm does not hold, which the tab then searches for itself as it
+  // always has. A realm with a policy holds none:
+  // its readers may see different cards, and one answer is shared by every
+  // holder of a query.
+  private async liveQuery(
+    request: Request,
+    requestContext: RequestContext,
+  ): Promise<Response> {
+    let body: {
+      query?: unknown;
+      hash?: unknown;
+      holder?: unknown;
+      settled?: unknown;
+    };
+    try {
+      body = JSON.parse(await request.text());
+    } catch {
+      return badRequest({
+        message: 'Request body must be JSON',
+        requestContext,
+      });
+    }
+    let answer = (json: unknown) =>
+      createResponse({
+        body: JSON.stringify(json),
+        init: { headers: { 'content-type': SupportedMimeType.JSON } },
+        requestContext,
+      });
+    if (typeof body?.holder !== 'string' || body.holder.length === 0) {
+      return badRequest({
+        message: 'a live query names its holder',
+        requestContext,
+      });
+    }
+    if (!(await this.derivedFieldsEnabled())) {
+      return answer({
+        refused: 'unavailable',
+        message: 'this realm does not hold live queries',
+      });
+    }
+    if (await this.getRealmPolicy()) {
+      return answer({
+        refused: 'policy',
+        message:
+          'this realm has a policy, so its readers may see different cards',
+      });
+    }
+    // One user's tabs are told apart by the holder they name; two users
+    // never renew each other's leases.
+    let holder = `${requestContext.authenticatedUser ?? ''}\n${body.holder}`;
+    let held: { hash: string; leaseMs: number } | LiveQueryRefusal;
+    if (typeof body.hash === 'string') {
+      held = await this.derivedFields.renewQuery(body.hash, holder);
+    } else if (body.query !== null && typeof body.query === 'object') {
+      held = await this.derivedFields.holdQuery(body.query as Query, holder);
+    } else {
+      return badRequest({
+        message: 'a live query is given as `query` or renewed by `hash`',
+        requestContext,
+      });
+    }
+    if ('refused' in held) {
+      return answer(held);
+    }
+    // A holder that needs a settled answer has the page refreshed now if it
+    // is due, whatever its lag, as a read that asks for fresh fields does.
+    if (body.settled === true) {
+      await this.derivedFields.settleQuery(held.hash);
+    }
+    // The page the query's watch keeps, which the holder shows in place of
+    // a search of its own. Absent before the query's first refresh.
+    let kept = await this.derivedFields.keptPage(held.hash);
+    let derived = await this.derivedFields.queryState(held.hash);
+    return answer({
+      hash: held.hash,
+      leaseMs: held.leaseMs,
+      ...(kept ? { page: kept.page, generation: kept.generation } : {}),
+      ...(derived ? { derived } : {}),
+    });
   }
 
   private async lint(
@@ -23446,7 +24358,22 @@ export class Realm {
         transientRenderError: row.diagnostics?.transientRenderError ?? null,
       },
     }));
-    let data = [...renderingFindings, ...doc.data];
+    // A derived field the realm's card types declare that was refused. The
+    // field is never filled, so its reason belongs beside the other reasons
+    // an index is not what its author meant.
+    let refusedRules = (await this.derivedFieldRules())?.refused ?? [];
+    let ruleFindings = refusedRules.map((refused) => ({
+      type: 'derived-field-refused',
+      id: `rule::${refused.id}`,
+      attributes: {
+        url: refused.ownerType,
+        entryType: 'rule',
+        field: refused.field,
+        code: refused.code,
+        message: refused.message,
+      },
+    }));
+    let data = [...renderingFindings, ...ruleFindings, ...doc.data];
     let body = {
       data,
       meta: {
@@ -24387,6 +25314,362 @@ export class Realm {
   // and this is once per batch.
   async getRealmConfig(): Promise<Record<string, JsonValue>> {
     return structuredClone((await this.#parsedRealmInfo()).config);
+  }
+
+  // Whether this realm's `realm.json` turns derived fields on. Every derived-field entry
+  // point asks first, so a realm without the setting does what it always did.
+  //
+  // The write path asks while it holds a pooled connection for its file
+  // locks, and the parse behind the answer is one read shared by every caller
+  // and dropped at every index swap. A writer waiting on a parse another
+  // caller started has nothing of its own queued at the pool, so a pool held
+  // entirely by such writers is never seen as stuck and never recovers. So
+  // once the switch has been read, a caller that finds the parse dropped is
+  // answered with the last reading and the parse runs again behind it. A
+  // change to the switch is seen by the first call after that parse lands.
+  async derivedFieldsEnabled(): Promise<boolean> {
+    if (this.#cachedRealmConfig) {
+      return this.#readDerivedFieldsSwitch(
+        derivedFieldsEnabled(this.#cachedRealmConfig),
+      );
+    }
+    let reading = this.#parsedRealmInfo().then(({ config }) =>
+      this.#readDerivedFieldsSwitch(derivedFieldsEnabled(config)),
+    );
+    if (this.#derivedFieldsSwitch === undefined) {
+      return await reading;
+    }
+    reading.catch(() => {});
+    return this.#derivedFieldsSwitch;
+  }
+
+  // Records a reading of the switch. One that finds it turned on after a
+  // reading in this process found it off reconciles every watch: nothing
+  // was matched against the writes made meanwhile, so what they moved is
+  // marked due, and a field whose row lost its value is filled again (see
+  // `markDiffering`). A process that starts with the switch on does the
+  // same at its first look at the rules.
+  #readDerivedFieldsSwitch(on: boolean): boolean {
+    let wasOff = this.#derivedFieldsSwitch === false;
+    this.#derivedFieldsSwitch = on;
+    if (on && wasOff) {
+      let reconciled = this.derivedFields
+        .reconcile()
+        .catch((error) =>
+          this.#log.error(
+            `Derived fields could not reconcile ${this.url} once it was turned on: ${stringifyErrorForLog(error)}`,
+          ),
+        );
+      this.#derivedFieldsLandings.add(reconciled);
+      void reconciled.finally(() =>
+        this.#derivedFieldsLandings.delete(reconciled),
+      );
+    }
+    return on;
+  }
+
+  // What the refresher does after a write to this realm. Only a realm with derived fields
+  // on reaches it from the write path.
+  get derivedFields(): DerivedFields {
+    return (this.#derivedFields ??= new DerivedFields({
+      realmURL: this.url,
+      lookupDefinition: (ref) =>
+        this.#definitionLookup.lookupDefinition(ref as ResolvedCodeRef),
+      lookupDefinitionEntry: async (ref) => {
+        let entry = await this.#definitionLookup.lookupDefinitionEntry(
+          ref as ResolvedCodeRef,
+        );
+        return { definition: entry.definition, types: entry.types };
+      },
+      patchRows: (patches, opts) =>
+        new IndexWriter(this.#dbAdapter).patchRows(
+          new URL(this.url),
+          this.#virtualNetwork,
+          patches,
+          opts,
+        ),
+      run: this.#dbAdapter.kind === 'pg' ? runOn(this.#dbAdapter) : undefined,
+      rules: async () => (await this.derivedFieldRules())?.rules,
+      loweredRules: () => this.derivedFieldRules(),
+      keepAsStored: (values) => this.#keepAsStored(values),
+      search: async (query, definitions) => {
+        let timings = profiling ? new RequestTimings() : undefined;
+        let started = performance.now();
+        let { cards, meta } = await new IndexQueryEngine(
+          this.#dbAdapter,
+          definitions
+            ? levelDefinitionLookup(this.#definitionLookup, definitions)
+            : this.#definitionLookup,
+          this.#virtualNetwork,
+        ).searchCards(new URL(this.url), query, {
+          // A derived field reads the cards' data, which a failed render
+          // leaves intact, so a card whose render failed is still counted.
+          indexErrorsOnly: true,
+          ...(timings ? { timings } : {}),
+        });
+        if (timings) {
+          let busy = timings.busy();
+          profileAdd('searchMs', performance.now() - started);
+          profileAdd('searchCompileMs', busy.compile ?? 0);
+          profileAdd('searchSqlMs', busy.sqlExec ?? 0);
+          profileAdd('searchRows', cards.length);
+        }
+        return { cards, total: meta.page.total };
+      },
+      // The index passes in flight, without the automation key-approval
+      // follows `incrementalIndexing()` also holds: those move no index row,
+      // and while one runs the refresher would take a pass to be still landing and
+      // stop waiting for the changes it holds for that pass.
+      indexing: () => this.#indexPassesInFlight(),
+      indexJobsSettled: () =>
+        awaitRealmIndexSettled(this.#dbAdapter, this.url, {
+          jobTypes: CONTENT_MOVING_INDEX_JOB_TYPES,
+          timeoutMs: 30_000,
+          pollIntervalMs: 500,
+        }),
+      broadcast: () => this.clearRealmIndexCachesAndBroadcast(),
+      renderAgain: async (ownerUrls, generation) =>
+        renderOwnersAgain({
+          queue: this.#queue,
+          dbAdapter: this.#dbAdapter,
+          realmURL: this.url,
+          realmUsername: await this.getRealmOwnerUsername(),
+          ownerUrls,
+          generation,
+        }),
+      indexAgain: (ownerUrls) => this.#derivedFieldsIndexAgain(ownerUrls),
+      announce: ({ urls, generation, types, removed, write, states }) => {
+        // Spelled as a pass spells the cards it invalidated.
+        let invalidations = urls.map((url) => url.replace(/\.json$/, ''));
+        return this.broadcastIncrementalInvalidationEvent(invalidations, {
+          generation,
+          invalidatedTypes: types,
+          atRowCommit: true,
+          ...(states
+            ? {
+                derivedStates: Object.fromEntries(
+                  Object.entries(states).map(([url, fields]) => [
+                    url.replace(/\.json$/, ''),
+                    fields,
+                  ]),
+                ),
+              }
+            : {}),
+          ...(removed
+            ? { removed: removed.map((url) => url.replace(/\.json$/, '')) }
+            : {}),
+          ...(write
+            ? {
+                clientRequestId: write.clientRequestId,
+                ...(write.clientAuthored
+                  ? {
+                      clientAuthored: write.clientAuthored.filter((url) =>
+                        invalidations.includes(url),
+                      ),
+                    }
+                  : {}),
+              }
+            : {}),
+        });
+      },
+      logError: (message, error) =>
+        this.#log.error(`${message}: ${stringifyErrorForLog(error)}`),
+    }));
+  }
+
+  // Resolves once the refresher has handled every write made and every index pass
+  // landed so far. Tests await it where they await `incrementalIndexing()`.
+  async derivedFieldsSettled(): Promise<void> {
+    while (this.#derivedFieldsLandings.size > 0) {
+      await Promise.all([...this.#derivedFieldsLandings]);
+    }
+    await this.#derivedFields?.settled();
+  }
+
+  // Indexes owners again whose derived values changed and whose type has a
+  // computed only a render gives a value. One pass runs at a time: owners
+  // asked for while it runs wait for the next, each once, so a burst of
+  // refreshes of one card is one more pass of it. The pass is nobody's
+  // write, so no read waits for it, and the refresher is not told of its landing:
+  // the stored fields it read are the ones the refresher already matched.
+  #derivedFieldsIndexAgain(ownerUrls: string[]): void {
+    for (let url of ownerUrls) {
+      this.#derivedFieldsIndexWaiting.add(url);
+    }
+    if (
+      this.#derivedFieldsIndexingAgain ||
+      this.#derivedFieldsIndexWaiting.size === 0
+    ) {
+      return;
+    }
+    let running = (async () => {
+      while (this.#derivedFieldsIndexWaiting.size > 0) {
+        let urls = [...this.#derivedFieldsIndexWaiting];
+        this.#derivedFieldsIndexWaiting.clear();
+        try {
+          let { invalidations, generation, invalidatedTypes, sharedPass } =
+            await this.updateIndexAndCollectInvalidations(
+              urls.map((url) => ({
+                url: new URL(url),
+                operation: 'update' as const,
+              })),
+              { derivedHandled: true, derivedRowsRight: Promise.resolve(true) },
+            );
+          this.broadcastIncrementalInvalidationEvent(invalidations, {
+            generation,
+            invalidatedTypes,
+            passes: [sharedPass],
+          });
+        } catch (error) {
+          this.#log.error(
+            `Derived fields could not index again ${urls.length} card(s) of ${this.url} whose derived values changed: ${stringifyErrorForLog(error)}`,
+          );
+        }
+      }
+    })();
+    this.#derivedFieldsIndexingAgain = running;
+    void running.finally(() => {
+      this.#derivedFieldsIndexingAgain = undefined;
+    });
+  }
+
+  // Tells the refresher the index moved without a write handing it the cards: the
+  // realm has started, a from-scratch pass landed, or an incremental pass
+  // landed that no write announced (a reindex, a file changed on disk, a
+  // module). The refresher gives new owners their watches, marks the fields whose
+  // inputs moved, and refreshes what is due at once. Not awaited by the
+  // pass; `derivedFieldsSettled()` waits for it. `scope` is what an incremental
+  // pass invalidated; without it everything is looked at.
+  #derivedFieldsIndexLanded(scope?: {
+    urls: string[];
+    types?: string[];
+  }): void {
+    let landing = (async () => {
+      if (await this.derivedFieldsEnabled()) {
+        // The rules are found before anything is reconciled against them. A
+        // pass that touched a module, or names nothing, may have changed
+        // them; any other can only have brought a new type.
+        this.#ruleRegistry.touch(
+          scope && !scope.urls.some((url) => hasExecutableExtension(url))
+            ? 'types'
+            : 'modules',
+        );
+        await this.derivedFields.indexLanded(scope);
+      }
+    })().catch((error: unknown) =>
+      this.#log.error(
+        `Derived fields could not take up an index pass of ${this.url}: ${stringifyErrorForLog(error)}`,
+      ),
+    );
+    this.#derivedFieldsLandings.add(landing);
+    void landing.finally(() => this.#derivedFieldsLandings.delete(landing));
+  }
+
+  // Waits for the follow-up job of a pass whose validation rounds ran out,
+  // which nothing else waits for, and tells the refresher of its landing as of any
+  // pass no write announced (see `invalidation/follow-up.ts`).
+  #derivedFieldsFollowUp(jobId: number): void {
+    let landing = (async () => {
+      if (await this.derivedFieldsEnabled()) {
+        await followUpLandings(this.#queue, jobId, (scope) =>
+          this.#derivedFieldsIndexLanded(scope),
+        );
+      }
+    })().catch((error: unknown) =>
+      this.#log.error(
+        `Derived fields could not take up follow-up job ${jobId} of ${this.url}: ${stringifyErrorForLog(error)}`,
+      ),
+    );
+    this.#derivedFieldsLandings.add(landing);
+    void landing.finally(() => this.#derivedFieldsLandings.delete(landing));
+  }
+
+  // Brings every watch in line with the index once the realm's rules are all
+  // known again, and refreshes what that leaves due.
+  #derivedFieldsRecovered(): void {
+    let landing = this.derivedFields
+      .reconcile()
+      .catch((error: unknown) =>
+        this.#log.error(
+          `Derived fields could not reconcile ${this.url} after its rules were found again: ${stringifyErrorForLog(error)}`,
+        ),
+      );
+    this.#derivedFieldsLandings.add(landing);
+    void landing.finally(() => this.#derivedFieldsLandings.delete(landing));
+  }
+
+  // Writes values into their cards' files as stored fields, in one write.
+  // The refresher calls it for fields that are no longer derived, to keep the last
+  // value each was filled with.
+  async #keepAsStored(
+    values: { ownerUrl: string; field: string; value: unknown }[],
+  ): Promise<void> {
+    let byOwner = new Map<string, Record<string, unknown>>();
+    for (let { ownerUrl, field, value } of values) {
+      let fields = byOwner.get(ownerUrl) ?? {};
+      fields[field] = value;
+      byOwner.set(ownerUrl, fields);
+    }
+    let files = new Map<LocalPath, string>();
+    for (let [ownerUrl, fields] of byOwner) {
+      let path = this.paths.local(new URL(ownerUrl));
+      let file = await this.readFileAsText(path);
+      if (!file) {
+        continue;
+      }
+      let doc = JSON.parse(file.content);
+      if (!doc?.data) {
+        continue;
+      }
+      doc.data.attributes = { ...(doc.data.attributes ?? {}), ...fields };
+      files.set(path, JSON.stringify(doc, null, 2));
+    }
+    if (files.size > 0) {
+      await this.writeMany(files);
+    }
+  }
+
+  // The rules this realm's card types declare, lowered, with the ones that
+  // were refused and why. Undefined when derived fields are off for the realm. Found
+  // from the types the index holds instances of, and kept until one of the
+  // things that can change them happens (see `RuleRegistry`).
+  async derivedFieldRules(): Promise<LoweredRealmRules | undefined> {
+    if (!(await this.derivedFieldsEnabled())) {
+      return undefined;
+    }
+    return await this.#ruleRegistry.rules();
+  }
+
+  get #ruleRegistry(): RuleRegistry {
+    return (this.#derivedFieldsRegistry ??= new RuleRegistry({
+      realmURL: this.url,
+      dbAdapter: this.#dbAdapter,
+      lookupDefinition: (ref) =>
+        this.#definitionLookup.lookupDefinition(ref as ResolvedCodeRef),
+      generation: () => this.#definitionLookup.definitionGeneration?.(),
+      // A transform is checked against what will run it. A realm handed a
+      // runner of its own is taken to know its own sources.
+      options: () =>
+        this.derivedFields.transforms ? undefined : ruleTransforms(),
+      // A definition that came late may bring rules with it.
+      onRetry: () => this.#derivedFieldsIndexLanded(),
+      // While a type could not be looked up, writes may have gone unmatched.
+      onRecovered: () => this.#derivedFieldsRecovered(),
+      invalidate: (module) => this.#definitionLookup.invalidate(module),
+      logError: (message, error) =>
+        this.#log.error(`${message}: ${stringifyErrorForLog(error)}`),
+    }));
+  }
+
+  // Stops this realm's refresher and lets go of it, as the process stopping
+  // would. The next use builds another, which picks up from the watch rows
+  // and the index.
+  stopDerivedFields(): void {
+    this.#derivedFieldsRegistry?.stop();
+    this.#derivedFieldsRegistry = undefined;
+    this.#derivedFields?.stop();
+    this.#derivedFields = undefined;
+    this.#derivedFieldsIndexWaiting.clear();
   }
 
   // The card the realm's `realm.json` names as its policy, or undefined for a

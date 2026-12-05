@@ -4,10 +4,19 @@ import {
   isFileDef,
   primitive,
   fieldSerializer,
+  isBaseDef,
   isResolvedCodeRef,
   type CodeRef,
 } from './index.ts';
 import type { OperationDefinition } from './card-operations/types.ts';
+import {
+  captureDerivedDeclaration,
+  captureExpression,
+  derivedRefusal,
+  type DerivedDefinition,
+  type ExpressionDefinition,
+  type DerivedRefusal,
+} from './invalidation/capture.ts';
 import type { SerializerName } from './serializers/index.ts';
 import type { FieldType, Searchable } from '@cardstack/base/card-api';
 import type { BaseDef } from '@cardstack/base/card-api';
@@ -26,6 +35,19 @@ export interface FieldDefinition {
   // and definition-build validation — not a pre-resolved plan. Persisted as
   // plain JSON in `modules.definitions`; omitted when the field declares none.
   searchable?: Searchable;
+  // Present for a derived field, one the realm server fills from a query: the
+  // `deriveVia` object it was declared with, as plain data, or why that could
+  // not be copied. `isComputed` is true for such a field, so whatever leaves a
+  // computed out of what a card stores leaves this out too. Omitted for every
+  // other field, whose entry is unchanged.
+  deriveVia?: DerivedDefinition;
+  /** @deprecated use deriveVia. A definition recorded before the option's
+   * rename carries the declaration under this name; it is read as `deriveVia`. */
+  rollupVia?: DerivedDefinition;
+  // Present for a computed declared with `expression()`: the program, as
+  // `{ expression, compiled }`, which the server evaluates at a write. A
+  // computed that is a plain function has no member, as before.
+  computeVia?: ExpressionDefinition;
 }
 
 // Which of the three `BaseDef` families a definition describes. A card has its
@@ -79,6 +101,11 @@ export interface Definition {
   // Omitted when the type declares no operations, which keeps the entry for
   // every other type unchanged.
   operations?: { [operationName: string]: OperationDefinition };
+  // The fields whose declaration of a derived field is refused before
+  // lowering, by name, with why: a `computeVia` written in the shape of a
+  // `deriveVia` (`use-deriveVia`). The realm reports each as a refused
+  // derived field. Omitted for every type without one.
+  derivedRefused?: { [fieldName: string]: DerivedRefusal };
 }
 
 // Stable JSON serialization for content-keyed interning. Keys sorted at
@@ -105,7 +132,11 @@ function stableStringify(value: unknown): string {
 export function getFieldDefinitions(
   api: typeof CardAPI,
   cardDef: typeof BaseDef,
-): { fields: Definition['fields']; fieldDefs: Definition['fieldDefs'] } {
+): {
+  fields: Definition['fields'];
+  fieldDefs: Definition['fieldDefs'];
+  derivedRefused?: Definition['derivedRefused'];
+} {
   let fields: Definition['fields'] = {};
   let fieldDefs: Definition['fieldDefs'] = {};
   let internIndex = new Map<string, string>();
@@ -122,8 +153,19 @@ export function getFieldDefinitions(
     return id;
   }
 
+  // A class the query of a derived field names, or a function answering it.
+  let refOf = (type: (...args: never[]) => unknown) => {
+    let ref = identifyCard(
+      isBaseDef(type) ? type : (type as () => typeof BaseDef)(),
+    );
+    return ref && isResolvedCodeRef(ref) ? ref : undefined;
+  };
+
   let immediateFields = api.getFields(cardDef, { includeComputeds: true });
   for (let [fieldName, field] of Object.entries(immediateFields)) {
+    // The field's own declaration, unless it was refused where its class was
+    // read.
+    let declared = field.derivedRefusal ? undefined : field.derived;
     let isPrimitive = primitive in field.card;
     let queryDefinition = field.queryDefinition
       ? (JSON.parse(JSON.stringify(field.queryDefinition)) as Query) // ensure this is a plain object
@@ -131,7 +173,10 @@ export function getFieldDefinitions(
     let def: FieldDefinition = {
       type: field.fieldType,
       isPrimitive,
-      isComputed: Boolean(field.computeVia),
+      isComputed:
+        Boolean(field.computeVia) ||
+        declared !== undefined ||
+        field.derivedRefusal !== undefined,
       fieldOrCard: identifyCard(field.card)!,
       serializerName:
         fieldSerializer in field.card
@@ -140,10 +185,35 @@ export function getFieldDefinitions(
       query: queryDefinition,
       searchable: field.searchable,
     };
+    if (declared !== undefined) {
+      def.deriveVia = captureDerivedDeclaration(declared, refOf);
+    } else {
+      // A computed declared with `expression()` carries its program as data.
+      let program = captureExpression(field.computeVia);
+      if (program) {
+        def.computeVia = program;
+      }
+    }
     fields[fieldName] = intern(def);
   }
 
-  return { fields, fieldDefs };
+  // A field whose declaration is refused where the class is read: one that
+  // gave its query to `computeVia`.
+  let derivedRefused: NonNullable<Definition['derivedRefused']> = {};
+  for (let [name, field] of Object.entries(immediateFields)) {
+    let refusal = field.derivedRefusal
+      ? derivedRefusal(field.derivedRefusal)
+      : undefined;
+    if (refusal) {
+      derivedRefused[name] = refusal;
+    }
+  }
+
+  return {
+    fields,
+    fieldDefs,
+    ...(Object.keys(derivedRefused).length > 0 ? { derivedRefused } : {}),
+  };
 }
 
 // Look up the immediate `FieldDefinition` for a single field name on
