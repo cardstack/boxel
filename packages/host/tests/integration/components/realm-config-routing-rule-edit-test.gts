@@ -744,7 +744,7 @@ module(
       assert
         .dom('[data-test-route="3"] [data-test-route-order-note]')
         .hasText(
-          'Gives cards whose id fits ./Pet/:id their address when route 2 does not fit them.',
+          'Gives the cards in Pet their address, unless route 2 gives them one first.',
           'a later route gives an address only to the cards an earlier one does not fit',
         );
       assert

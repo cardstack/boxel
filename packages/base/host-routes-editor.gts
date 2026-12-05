@@ -819,15 +819,22 @@ export class HostRoutesEditorState {
             let cardPattern = entries
               .find((e) => e.key === key)
               ?.rule.card?.trim();
+            // A card path of one folder and a file name, such as
+            // `./Post/:id`, is named by its folder.
+            let folder = /^\.\/([^:]+)\/:[A-Za-z_]\w*$/.exec(
+              cardPattern ?? '',
+            )?.[1];
             let cards =
               route.kind === 'field-match'
                 ? `${infoOf(route)?.displayName ?? route.type.name} cards`
-                : `cards whose id fits ${cardPattern}`;
+                : folder
+                  ? `the cards in ${folder}`
+                  : `cards whose id fits ${cardPattern}`;
             add(
               key,
               rivals.length === 0
                 ? `Gives ${cards} their address.`
-                : `Gives ${cards} their address when ${routeList(rivals)} ${rivals.length === 1 ? 'does' : 'do'} not fit them.`,
+                : `Gives ${cards} their address, unless ${routeList(rivals)} ${rivals.length === 1 ? 'gives' : 'give'} them one first.`,
             );
             earlier.push(route);
           }
