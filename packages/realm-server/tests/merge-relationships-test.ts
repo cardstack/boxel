@@ -33,5 +33,21 @@ module(basename(import.meta.filename), function () {
     test('a relationship the patch leaves out is kept', async function (assert) {
       await runSharedTest(mergeRelationshipsTests, assert, {});
     });
+
+    test('a replaced containsMany array drops the item links the patch leaves out', async function (assert) {
+      await runSharedTest(mergeRelationshipsTests, assert, {});
+    });
+
+    test('a replaced containsMany array drops item links at any depth', async function (assert) {
+      await runSharedTest(mergeRelationshipsTests, assert, {});
+    });
+
+    test('an item link the patch names is merged as any other', async function (assert) {
+      await runSharedTest(mergeRelationshipsTests, assert, {});
+    });
+
+    test('item links of an array the patch does not replace are kept', async function (assert) {
+      await runSharedTest(mergeRelationshipsTests, assert, {});
+    });
   });
 });
