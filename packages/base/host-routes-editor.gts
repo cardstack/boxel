@@ -1113,6 +1113,11 @@ function missingTarget(rule: RoutingRuleField): string | undefined {
   let kind = draft.kind ?? routeKind(rule);
   let segments = draft.segments;
   let missing: string | undefined;
+  // A name that another route has is kept out of the route (see
+  // `setName`): a new route isn't saved without the name its form shows.
+  if (draft.name !== undefined) {
+    return 'Choose another route name.';
+  }
   switch (kind) {
     case 'card':
     case 'redirect': {
@@ -1695,6 +1700,9 @@ class RouteDrafts {
   // The address field while it is not a valid address, which is never
   // saved.
   @tracked path: string | undefined;
+  // The name field while another route has that name, which is never
+  // saved.
+  @tracked name: string | undefined;
 }
 
 const drafts = new WeakMap<RoutingRuleField, RouteDrafts>();
@@ -3208,12 +3216,46 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   // Name (spec D12)
 
   get nameValue(): string {
-    return this.rule.name ?? '';
+    return draftsFor(this.rule).name ?? this.rule.name ?? '';
   }
 
+  // A name another route has is never saved: the server would stop serving
+  // the route. It stays in the form, and the route keeps its last name.
   @action
   setName(value: string) {
+    let draft = draftsFor(this.rule);
+    if (this.nameTakenBy(value)) {
+      draft.name = value;
+      return;
+    }
+    draft.name = undefined;
     this.args.model.name = isBlank(value) ? undefined : value;
+  }
+
+  // The number of the other route that has this name, if one has it.
+  private nameTakenBy(value: string | undefined): string | undefined {
+    let name = value?.trim();
+    if (!name || !this.routesEditor) {
+      return undefined;
+    }
+    for (let [rule, entry] of this.routesEditor.entries) {
+      if (rule !== this.rule && rule.name?.trim() === name) {
+        return entry.label;
+      }
+    }
+    return undefined;
+  }
+
+  private get nameProblem(): string | undefined {
+    let draft = draftsFor(this.rule).name;
+    let taken = draft === undefined ? undefined : this.nameTakenBy(draft);
+    if (!taken) {
+      return undefined;
+    }
+    let kept = isBlank(this.rule.name)
+      ? 'Until then, the route has no name.'
+      : `Until then, the route keeps the name ${this.rule.name}.`;
+    return `Route ${taken} already has this name. ${kept}`;
   }
 
   // Child routes
@@ -4045,9 +4087,16 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                 {{ignoredByPasswordManagers}}
                 data-test-route-name-input
               />
-              <span class='hint'>A name that card templates use to link to this
-                route, such as
-                <code>{{this.nameExample}}</code>. It must be unique.</span>
+              {{#if this.nameProblem}}
+                <span
+                  class='hint pending'
+                  data-test-route-name-taken
+                >{{this.nameProblem}}</span>
+              {{else}}
+                <span class='hint'>A name that card templates use to link to
+                  this route, such as
+                  <code>{{this.nameExample}}</code>. It must be unique.</span>
+              {{/if}}
             </div>
           </div>
 
