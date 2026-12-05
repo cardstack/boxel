@@ -62,6 +62,7 @@ import {
   validateHostRoutes,
   validateRedirectTarget,
   validateRoutingPath,
+  type CardIdPattern,
   type CodeRef,
   type HostRoute,
   type HostRouteTypeField,
@@ -156,21 +157,48 @@ function pathParamNames(path: string | undefined): string[] {
     .map((segment) => segment.slice(1));
 }
 
-function pathSegments(path: string | undefined): string[] {
-  return normalizeRoutingPath(path ?? '/')
-    .split('/')
-    .filter(Boolean);
+// A route whose path has `:name` segments, which is tried after the fixed
+// routes of its list and in order with the other dynamic ones.
+function isDynamicRoute(route: HostRoute): boolean {
+  return (
+    route.kind === 'card-id' ||
+    route.kind === 'field-match' ||
+    (route.kind === 'redirect' && !!route.target)
+  );
+}
+
+// A route's own path, segment by segment, with `undefined` for a `:name`.
+// A top-level fixed route whose path the parser rejects has no pattern: it
+// serves its path as written.
+function ownSegments(route: HostRoute): (string | undefined)[] {
+  return route.pattern
+    ? route.pattern.segments.map((s) =>
+        s.kind === 'param' ? undefined : s.value,
+      )
+    : route.path.split('/').filter(Boolean);
 }
 
 // Whether one path could match both of two sibling routes' own paths.
-function segmentsOverlap(a: string[], b: string[]): boolean {
+function patternsOverlap(a: HostRoute, b: HostRoute): boolean {
+  let x = ownSegments(a);
+  let y = ownSegments(b);
   return (
-    a.length === b.length &&
-    a.every(
-      (segment, i) =>
-        segment.startsWith(':') || b[i]!.startsWith(':') || segment === b[i],
-    )
+    x.length === y.length &&
+    x.every((s, i) => s === undefined || y[i] === undefined || s === y[i])
   );
+}
+
+// The folder of a card path of one or more folders and a file name, such
+// as `./Post/:id`, which names the cards the route gives an address to.
+function cardFolder(card: CardIdPattern): string | undefined {
+  let segments = card.segments;
+  let last = segments[segments.length - 1];
+  let folders = segments.slice(0, -1);
+  return last?.kind === 'param' &&
+    folders.length > 0 &&
+    folders.every((s) => s.kind === 'literal')
+    ? folders.map((s) => (s as { value: string }).value).join('/')
+    : undefined;
 }
 
 function positionKey(position: readonly number[]): string {
@@ -194,21 +222,38 @@ export interface RouteEntry {
   parent: RouteEntry | undefined;
 }
 
+interface LoadedType {
+  status: 'loaded';
+  info: HostRouteTypeInfo;
+  displayName: string;
+  // What a filter compares each plain field with.
+  valueKinds: Record<string, FilterValueKind>;
+}
+
 type TypeRead =
-  | {
-      status: 'loaded';
-      info: HostRouteTypeInfo;
-      displayName: string;
-      // What a filter compares each plain field with.
-      valueKinds: Record<string, FilterValueKind>;
-    }
+  | LoadedType
   | { status: 'not-found' }
   | { status: 'failed'; error: string };
+
+function loaded(
+  read: TypeRead | 'checking' | undefined,
+): LoadedType | undefined {
+  return read && read !== 'checking' && read.status === 'loaded'
+    ? read
+    : undefined;
+}
 
 export interface RouteStatus {
   state: 'served' | 'warned' | 'dropped' | 'checking';
   warnings: HostRouteWarning[];
   notes: string[];
+}
+
+// A route that "Add route" opened, judged as if it were at the end of the
+// routes under `parent`, or of the top-level routes.
+interface PendingRoute {
+  rule: RoutingRuleField;
+  parent: RoutingRuleField | undefined;
 }
 
 interface RouteAnalysis {
@@ -359,34 +404,52 @@ export class HostRoutesEditorState {
     return this.read().realmURL;
   }
 
+  // The routes under `rule`, or the top-level routes, with the route that
+  // "Add route" opened at the end of its list when it is `pending`.
+  private childrenOf(
+    rule: RoutingRuleField | undefined,
+    pending?: PendingRoute,
+  ): RoutingRuleField[] {
+    let children = ((rule ? rule.routes : this.rules) ?? []).filter(Boolean);
+    return pending && pending.parent === rule
+      ? [...children, pending.rule]
+      : children;
+  }
+
   // Every route, depth-first in authored order, by the route instance.
-  @cached
-  get entries(): Map<RoutingRuleField, RouteEntry> {
+  private buildEntries(
+    pending?: PendingRoute,
+  ): Map<RoutingRuleField, RouteEntry> {
     let entries = new Map<RoutingRuleField, RouteEntry>();
     let visit = (
-      rules: readonly RoutingRuleField[],
+      rule: RoutingRuleField | undefined,
       parent: RouteEntry | undefined,
     ) => {
-      rules.forEach((rule, index) => {
-        if (!rule) {
-          return;
-        }
+      this.childrenOf(rule, pending).forEach((child, index) => {
         let position = [...(parent?.position ?? []), index];
         let entry: RouteEntry = {
-          rule,
+          rule: child,
           position,
           key: positionKey(position),
           label: position.map((i) => i + 1).join('.'),
-          fullPath: joinRoutingPaths(parent?.fullPath ?? '/', rule.path ?? '/'),
-          kind: routeKind(rule),
+          fullPath: joinRoutingPaths(
+            parent?.fullPath ?? '/',
+            child.path ?? '/',
+          ),
+          kind: routeKind(child),
           parent,
         };
-        entries.set(rule, entry);
-        visit(rule.routes ?? [], entry);
+        entries.set(child, entry);
+        visit(child, entry);
       });
     };
-    visit(this.rules ?? [], undefined);
+    visit(undefined, undefined);
     return entries;
+  }
+
+  @cached
+  get entries(): Map<RoutingRuleField, RouteEntry> {
+    return this.buildEntries();
   }
 
   entryFor(rule: RoutingRuleField): RouteEntry | undefined {
@@ -423,14 +486,19 @@ export class HostRoutesEditorState {
     return this.typeReads.get(typeLookupKey(ref)) ?? 'checking';
   }
 
+  // The read of a card type, once it has loaded.
+  loadedTypeFor(
+    rule: RoutingRuleField,
+    type?: { module?: string; name?: string },
+  ): LoadedType | undefined {
+    return loaded(this.typeReadFor(rule, type));
+  }
+
   typeInfoFor(
     rule: RoutingRuleField,
     type?: { module?: string; name?: string },
   ): HostRouteTypeInfo | undefined {
-    let read = this.typeReadFor(rule, type);
-    return read && read !== 'checking' && read.status === 'loaded'
-      ? read.info
-      : undefined;
+    return this.loadedTypeFor(rule, type)?.info;
   }
 
   // Resolves when the read of a card type has finished, so an action can
@@ -462,7 +530,10 @@ export class HostRoutesEditorState {
   // A route as the server reads it from realm.json's search document
   // (`RawHostRoutingRule`): the linked card as `{ id }`, and the type's
   // module absolute.
-  private rawRule(rule: RoutingRuleField): RawHostRoutingRule {
+  private rawRule(
+    rule: RoutingRuleField,
+    pending?: PendingRoute,
+  ): RawHostRoutingRule {
     let raw: RawHostRoutingRule = {};
     for (let key of [
       'path',
@@ -497,9 +568,9 @@ export class HostRoutesEditorState {
     if (type) {
       raw.type = type;
     }
-    let children = (rule.routes ?? []).filter(Boolean);
+    let children = this.childrenOf(rule, pending);
     if (children.length > 0) {
-      raw.routes = children.map((child) => this.rawRule(child));
+      raw.routes = children.map((child) => this.rawRule(child, pending));
     }
     return raw;
   }
@@ -533,60 +604,29 @@ export class HostRoutesEditorState {
     rule: RoutingRuleField,
     parent: RoutingRuleField | undefined,
   ): RouteStatus | undefined {
-    let raws = (this.rules ?? []).filter(Boolean).map((r) => this.rawRule(r));
-    let raw = this.rawRule(rule);
-    let position: number[];
-    if (parent) {
-      let parentPosition = this.entryFor(parent)?.position;
-      if (!parentPosition) {
-        return undefined;
-      }
-      let node: RawHostRoutingRule | undefined = raws[parentPosition[0]!];
-      for (let index of parentPosition.slice(1)) {
-        node = node?.routes?.[index];
-      }
-      if (!node) {
-        return undefined;
-      }
-      node.routes = [...(node.routes ?? []), raw];
-      position = [...parentPosition, node.routes.length - 1];
-    } else {
-      raws.push(raw);
-      position = [raws.length - 1];
-    }
-    let validation = this.validate(raws);
-    if (!validation) {
+    if (parent && !this.entries.has(parent)) {
       return undefined;
     }
-    let key = positionKey(position);
-    let named =
-      parent && needsNamedParentLink(rule, routeKind(rule), routeKind(parent));
-    let warnings = validation.warnings
-      .filter((w) => positionKey(w.position) === key)
-      .map((w) =>
-        named && w.code === 'invalid-parent-link'
-          ? { ...w, message: NAME_PARENT_LINK }
-          : w,
-      );
-    if (warnings.some((w) => w.code === 'type-unavailable')) {
-      return { state: 'checking', warnings: [], notes: [] };
-    }
-    let dropped = warnings.some((w) => w.dropped);
-    return {
-      state: dropped ? 'dropped' : warnings.length ? 'warned' : 'served',
-      warnings,
-      notes: [],
-    };
+    let pending = { rule, parent };
+    let entries = this.buildEntries(pending);
+    return this.analyze(entries, pending).statuses.get(entries.get(rule)!.key);
   }
 
   // How validation judges each route, and what its place in the order means.
   @cached
   get analysis(): RouteAnalysis {
+    return this.analyze(this.entries);
+  }
+
+  private analyze(
+    entryMap: Map<RoutingRuleField, RouteEntry>,
+    pending?: PendingRoute,
+  ): RouteAnalysis {
     let statuses = new Map<string, RouteStatus>();
-    let entries = [...this.entries.values()];
-    let raws = (this.rules ?? [])
-      .filter(Boolean)
-      .map((rule) => this.rawRule(rule));
+    let entries = [...entryMap.values()];
+    let raws = this.childrenOf(undefined, pending).map((rule) =>
+      this.rawRule(rule, pending),
+    );
     let validation = this.validate(raws);
     if (!validation) {
       return { statuses, served: 0, dropped: 0, warned: 0, checking: 0 };
@@ -615,11 +655,6 @@ export class HostRoutesEditorState {
         checking.add(positionKey(warning.position));
       }
     }
-    let isChecking = (position: readonly number[]) =>
-      [...checking].some(
-        (key) => positionKey(position.slice(0, key.split('.').length)) === key,
-      );
-
     let warningsByKey = new Map<string, HostRouteWarning[]>();
     for (let warning of validation.warnings) {
       let key = positionKey(warning.position);
@@ -667,7 +702,7 @@ export class HostRoutesEditorState {
       }
     }
 
-    let notes = this.orderNotes(entries, kept);
+    let notes = this.orderNotes(entries, byKey, kept);
     let served = 0;
     let dropped = 0;
     let warned = 0;
@@ -675,7 +710,12 @@ export class HostRoutesEditorState {
     for (let entry of entries) {
       let warnings = warningsByKey.get(entry.key) ?? [];
       let state: RouteStatus['state'];
-      if (isChecking(entry.position)) {
+      // Entries come parents first, so a route under one being checked is
+      // marked as being checked too.
+      if (entry.parent && checking.has(entry.parent.key)) {
+        checking.add(entry.key);
+      }
+      if (checking.has(entry.key)) {
         state = 'checking';
         checkingCount++;
       } else if (!kept.has(entry.key)) {
@@ -714,6 +754,7 @@ export class HostRoutesEditorState {
   // their address to.
   private orderNotes(
     entries: RouteEntry[],
+    byKey: Map<string, RouteEntry>,
     kept: Map<string, HostRoute>,
   ): Map<string, string[]> {
     let notes = new Map<string, string[]>();
@@ -723,60 +764,50 @@ export class HostRoutesEditorState {
       notes.set(key, list);
     };
     let labelOf = (route: HostRoute) =>
-      entries.find((e) => e.key === positionKey(route.position))?.label ?? '?';
+      byKey.get(positionKey(route.position))?.label ?? '?';
     let routeList = (labels: string[]) =>
       `${labels.length === 1 ? 'route' : 'routes'} ${labels.join(', ')}`;
 
+    // The served routes of each list, in order.
+    let lists = new Map<RouteEntry | undefined, HostRoute[]>();
     for (let entry of entries) {
       let route = kept.get(entry.key);
-      if (!route) {
-        continue;
+      if (route) {
+        let list = lists.get(entry.parent) ?? [];
+        list.push(route);
+        lists.set(entry.parent, list);
       }
-      let dynamic =
-        route.kind === 'card-id' ||
-        route.kind === 'field-match' ||
-        (route.kind === 'redirect' && !!route.target);
-      if (!dynamic) {
-        continue;
-      }
-      let siblings = entries.filter(
-        (other) =>
-          other.parent === entry.parent &&
-          other !== entry &&
-          kept.has(other.key),
-      );
-      let own = pathSegments(entry.rule.path);
-      let literalFirst: string[] = [];
-      let triedBefore: string[] = [];
-      for (let sibling of siblings) {
-        let other = kept.get(sibling.key)!;
-        if (!segmentsOverlap(own, pathSegments(sibling.rule.path))) {
+    }
+    for (let routes of lists.values()) {
+      for (let [position, route] of routes.entries()) {
+        if (!isDynamicRoute(route)) {
           continue;
         }
-        let otherDynamic =
-          other.kind === 'card-id' ||
-          other.kind === 'field-match' ||
-          (other.kind === 'redirect' && !!other.target);
-        if (!otherDynamic) {
-          literalFirst.push(sibling.label);
-        } else if (
-          sibling.position[sibling.position.length - 1]! <
-          entry.position[entry.position.length - 1]!
-        ) {
-          triedBefore.push(sibling.label);
+        let literalFirst: string[] = [];
+        let triedBefore: string[] = [];
+        for (let [index, other] of routes.entries()) {
+          if (other === route || !patternsOverlap(route, other)) {
+            continue;
+          }
+          if (!isDynamicRoute(other)) {
+            literalFirst.push(labelOf(other));
+          } else if (index < position) {
+            triedBefore.push(labelOf(other));
+          }
         }
-      }
-      if (literalFirst.length > 0) {
-        add(
-          entry.key,
-          `A path that ${routeList(literalFirst)} also ${literalFirst.length === 1 ? 'matches goes to it' : 'match goes to them'} first: a literal segment is tried before a :name.`,
-        );
-      }
-      if (triedBefore.length > 0) {
-        add(
-          entry.key,
-          `Tried after ${routeList(triedBefore)}, for a path that both match. It serves the path only when ${triedBefore.length === 1 ? 'that route finds' : 'those routes find'} no card.`,
-        );
+        let key = positionKey(route.position);
+        if (literalFirst.length > 0) {
+          add(
+            key,
+            `A path that ${routeList(literalFirst)} also ${literalFirst.length === 1 ? 'matches goes to it' : 'match goes to them'} first: a literal segment is tried before a :name.`,
+          );
+        }
+        if (triedBefore.length > 0) {
+          add(
+            key,
+            `Tried after ${routeList(triedBefore)}, for a path that both match. It serves the path only when ${triedBefore.length === 1 ? 'that route finds' : 'those routes find'} no card.`,
+          );
+        }
       }
     }
 
@@ -788,8 +819,7 @@ export class HostRoutesEditorState {
       if (route.kind !== 'field-match') {
         return undefined;
       }
-      let read = this.typeReads.get(typeLookupKey(route.type));
-      return read?.status === 'loaded' ? read : undefined;
+      return loaded(this.typeReads.get(typeLookupKey(route.type)));
     };
     let sameFamily = (a: HostRoute, b: HostRoute) => {
       if (a.kind !== 'field-match' || b.kind !== 'field-match') {
@@ -816,20 +846,14 @@ export class HostRoutesEditorState {
             let rivals = earlier
               .filter((other) => sameFamily(other, route))
               .map(labelOf);
-            let cardPattern = entries
-              .find((e) => e.key === key)
-              ?.rule.card?.trim();
-            // A card path of one folder and a file name, such as
-            // `./Post/:id`, is named by its folder.
-            let folder = /^\.\/([^:]+)\/:[A-Za-z_]\w*$/.exec(
-              cardPattern ?? '',
-            )?.[1];
+            let folder =
+              route.kind === 'card-id' ? cardFolder(route.card) : undefined;
             let cards =
               route.kind === 'field-match'
                 ? `${infoOf(route)?.displayName ?? route.type.name} cards`
                 : folder
                   ? `the cards in ${folder}`
-                  : `cards whose id fits ${cardPattern}`;
+                  : `cards whose id fits ${route.card.source}`;
             add(
               key,
               rivals.length === 0
@@ -842,13 +866,7 @@ export class HostRoutesEditorState {
         visit(route.routes);
       }
     };
-    let roots: HostRoute[] = [];
-    for (let entry of entries) {
-      if (entry.position.length === 1 && kept.has(entry.key)) {
-        roots.push(kept.get(entry.key)!);
-      }
-    }
-    visit(roots);
+    visit(lists.get(undefined) ?? []);
     return notes;
   }
 
@@ -902,7 +920,9 @@ export class HostRoutesEditorState {
         }
         let folder = decodeURIComponent(path.slice(0, slash));
         let name = decodeURIComponent(path.slice(slash + 1, -'.json'.length));
-        names.set(folder, [...(names.get(folder) ?? []), name]);
+        let files = names.get(folder) ?? [];
+        files.push(name);
+        names.set(folder, files);
       }
       this.realmFolders = [...names.entries()]
         .sort(([a], [b]) => a.localeCompare(b))
@@ -1317,6 +1337,7 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
 
   // What the new route needs before it can be saved. A route that would
   // not be served is not saved either: the form says why.
+  @cached
   private get newRuleMissing(): string | undefined {
     let rule = this.newRule;
     if (!rule) {
@@ -1828,6 +1849,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   // A new route is judged as if it were added, so a problem shows before
   // the author saves it. Until it has what its route type needs, it is not
   // judged: the save button says what is missing.
+  @cached
   private get status(): RouteStatus | undefined {
     if (this.isNew) {
       return missingTarget(this.rule)
@@ -1884,16 +1906,9 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     if (this.isNew || !this.isTypePending || state === 'checking') {
       return undefined;
     }
-    let editor = this.routesEditor;
-    let name = (type: { module?: string; name?: string } | undefined) => {
-      let read = editor?.typeReadFor(this.rule, type);
-      return read && read !== 'checking' && read.status === 'loaded'
-        ? read.displayName
-        : (type?.name ?? '');
-    };
-    let picked = name(this.shownType);
+    let picked = this.typeName(this.shownType);
     let kept = namesType(this.rule.type)
-      ? `the route keeps showing ${name(this.rule.type)} cards`
+      ? `the route keeps showing ${this.typeName(this.rule.type)} cards`
       : 'the card type is not saved';
     return state === 'unreadable'
       ? `The card type ${picked} can’t be read. Until it can, ${kept}.`
@@ -2097,11 +2112,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         if (!namesType(type)) {
           return 'No card type';
         }
-        let read = this.routesEditor?.typeReadFor(this.rule, type);
-        let name =
-          read && read !== 'checking' && read.status === 'loaded'
-            ? read.displayName
-            : (type?.name ?? '');
+        let name = this.typeName(type);
         let fields = this.matchRows.map((r) => r.field).filter(Boolean);
         return `${name} cards${fields.length ? ` by ${fields.join(' and ')}` : ''}${
           Object.keys(this.rule.where ?? {}).length ? ', filtered' : ''
@@ -2937,11 +2948,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       (whole, name: string) =>
         names.includes(name) ? `example-${name}` : whole,
     );
-    let read = this.typeRead;
-    let typeName =
-      read && read !== 'checking' && read.status === 'loaded'
-        ? read.displayName
-        : (type?.name ?? 'matching');
+    let typeName = this.loadedType?.displayName ?? type?.name ?? 'matching';
     return { address, typeName, conditions: conditions.join(' and ') };
   }
 
@@ -2992,8 +2999,22 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return this.routesEditor?.realmTypeOptions ?? [];
   }
 
+  @cached
   private get typeRead() {
     return this.routesEditor?.typeReadFor(this.rule, this.shownType);
+  }
+
+  private get loadedType(): LoadedType | undefined {
+    return loaded(this.typeRead);
+  }
+
+  // The name of a card type, as its definition gives it once it is read.
+  private typeName(type: { module?: string; name?: string } | undefined) {
+    return (
+      this.routesEditor?.loadedTypeFor(this.rule, type)?.displayName ??
+      type?.name ??
+      ''
+    );
   }
 
   private get typeHint(): string | undefined {
@@ -3005,12 +3026,13 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   }
 
   private get typeInfo(): HostRouteTypeInfo | undefined {
-    return this.routesEditor?.typeInfoFor(this.rule, this.shownType);
+    return this.loadedType?.info;
   }
 
   // The fields a `:name` can match: the type's fields that hold a plain
   // value. A field of a link or a compound field is matched with a dotted
   // path, which the author types.
+  @cached
   private get matchFieldOptions(): string[] {
     let fields = this.typeInfo?.fields ?? {};
     return Object.entries(fields)
@@ -3034,6 +3056,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     }));
   }
 
+  @cached
   get whereText(): string {
     let draft = draftsFor(this.rule).where;
     if (draft !== undefined) {
@@ -3076,10 +3099,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
 
   // What a filter compares each field of the card type with.
   private get valueKinds(): Record<string, FilterValueKind> {
-    let read = this.routesEditor?.typeReadFor(this.rule, this.shownType);
-    return read && read !== 'checking' && read.status === 'loaded'
-      ? read.valueKinds
-      : {};
+    return this.loadedType?.valueKinds ?? {};
   }
 
   // The conditions the filter shows, or undefined when the filter is shown
@@ -3278,6 +3298,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       this.isKindPending || this.isTypePending ? conditions : undefined;
   }
 
+  @cached
   private get whereStatus(): { ok: boolean; message: string } | undefined {
     let text = this.whereText.trim();
     if (!text) {
@@ -3321,6 +3342,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return this.parentEntry?.rule;
   }
 
+  @cached
   private get parentLinkCandidates(): {
     field: string;
     side: 'child' | 'parent';
