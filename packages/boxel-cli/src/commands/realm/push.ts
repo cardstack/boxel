@@ -1,6 +1,7 @@
 import type { Command } from 'commander';
 import {
   RealmSyncBase,
+  SupportedMimeType,
   isProtectedFile,
   type SyncOptions,
 } from '../../lib/realm-sync-base.ts';
@@ -15,6 +16,7 @@ import { resolveRealmIdentifier } from '../../lib/resolve-realm-identifier.ts';
 import { resolveRealmSecretSeed } from '../../lib/prompt.ts';
 import {
   type SyncManifest,
+  computeContentHash,
   computeFileHash,
   loadManifest,
   saveManifest,
@@ -37,13 +39,90 @@ interface PushOptions extends SyncOptions {
 // drift, so `push --delete` only removes genuine remote-only user files.
 const REMOTE_DELETE_EXCLUSIONS = new Set(['index.json', 'realm.json']);
 
+// How the realm's copy of a file differs from what the sync manifest recorded
+// at the last pull or push.
+type RealmChange = 'changed' | 'deleted' | 'created';
+
+const REALM_CHANGE_DESCRIPTIONS: Record<RealmChange, string> = {
+  changed: 'changed on the realm',
+  deleted: 'deleted on the realm',
+  created: 'created on the realm',
+};
+
+function pathsWith(
+  changes: Map<string, RealmChange>,
+  change: RealmChange,
+): string[] {
+  return Array.from(changes)
+    .filter(([, c]) => c === change)
+    .map(([relativePath]) => relativePath);
+}
+
+// The first few paths of a list, for a one-line message.
+function previewPaths(paths: string[]): string {
+  const preview = paths.slice(0, 5).join(', ');
+  return paths.length > 5
+    ? `${preview}, and ${paths.length - 5} more`
+    : preview;
+}
+
+// A file the manifest has no realm mtime for can't be shown to have changed
+// on the realm, so it reads as unchanged.
+function realmChangeSinceLastSync(
+  manifest: SyncManifest,
+  relativePath: string,
+  remoteFiles: Map<string, boolean>,
+  remoteMtimes: Map<string, number>,
+): RealmChange | undefined {
+  const onRealm = remoteFiles.has(relativePath);
+  if (manifest.files[relativePath] === undefined) {
+    return onRealm ? 'created' : undefined;
+  }
+  if (!onRealm) {
+    return 'deleted';
+  }
+  const previousMtime = manifest.remoteMtimes?.[relativePath];
+  const currentMtime = remoteMtimes.get(relativePath);
+  if (
+    previousMtime !== undefined &&
+    currentMtime !== undefined &&
+    currentMtime !== previousMtime
+  ) {
+    return 'changed';
+  }
+  return undefined;
+}
+
 class RealmPusher extends RealmSyncBase {
   hasError = false;
+  // Set when the push stopped before writing anything: a file it would upload
+  // changed on the realm since the last pull or push, or the realm's mtimes
+  // couldn't be read to tell.
+  refused = false;
   private pushOptions: PushOptions;
 
   constructor(pushOptions: PushOptions, authenticator: RealmAuthenticator) {
     super(pushOptions, authenticator);
     this.pushOptions = pushOptions;
+  }
+
+  // The md5 of the realm's copy of a file, comparable with `computeFileHash`
+  // of a local copy, or undefined when the realm doesn't serve it.
+  private async realmFileHash(
+    relativePath: string,
+  ): Promise<string | undefined> {
+    try {
+      const response = await this.authenticator.authedRealmFetch(
+        this.buildFileUrl(relativePath),
+        { headers: { Accept: SupportedMimeType.CardSource } },
+      );
+      if (!response.ok) {
+        return undefined;
+      }
+      return computeContentHash(Buffer.from(await response.arrayBuffer()));
+    } catch {
+      return undefined;
+    }
   }
 
   async sync(): Promise<void> {
@@ -75,7 +154,6 @@ class RealmPusher extends RealmSyncBase {
     };
 
     const filesToUpload: Map<string, string> = new Map();
-    const driftedPaths: Set<string> = new Set();
 
     const changedSince = this.pushOptions.changedSince;
     const canGoIncremental =
@@ -129,12 +207,21 @@ class RealmPusher extends RealmSyncBase {
         console.log(`Skipping ${skipped} files unchanged since ${baseline}`);
       }
     } else if (!canGoIncremental) {
+      // With no manifest for this realm there's no record of what the realm
+      // held, so a file changed on the realm can't be told apart from one
+      // changed locally and every local copy replaces the realm's.
       if (this.pushOptions.force) {
-        console.log('Force mode: uploading all files');
+        console.log(
+          "Force mode: uploading all files, replacing the realm's copies",
+        );
       } else if (!manifest) {
-        console.log('No sync manifest found, will upload all files');
+        console.log(
+          "No sync manifest found, will upload all files, replacing the realm's copies",
+        );
       } else {
-        console.log('Realm URL changed, will upload all files');
+        console.log(
+          "Realm URL changed, will upload all files, replacing the realm's copies",
+        );
       }
       for (const [relativePath, localPath] of localFiles) {
         if (isProtectedFile(relativePath)) continue;
@@ -169,6 +256,32 @@ class RealmPusher extends RealmSyncBase {
         ),
       ]);
 
+      // The realm's mtimes are how push tells a file changed on the realm.
+      // When the last pull or push recorded them but none came back, such a
+      // change can't be told apart from an unchanged file, so the push stops
+      // rather than risk overwriting one.
+      if (
+        remoteMtimes.size === 0 &&
+        initialRemoteFiles.size > 0 &&
+        Object.keys(manifest!.remoteMtimes ?? {}).length > 0
+      ) {
+        this.refused = true;
+        console.error(
+          "Push stopped: couldn't read the realm's modification times, so changes made on the realm since your last pull or push can't be detected. Nothing was uploaded or deleted.",
+        );
+        console.error(
+          "Try again, or push with --force to replace the realm's copies with yours.",
+        );
+        return;
+      }
+
+      // A file that changed on the realm since the last pull or push is never
+      // overwritten here: when the local copy is unchanged the realm's version
+      // stays, and when both changed the push stops. `--force` takes the
+      // branch above instead and replaces the realm's copies.
+      const realmChangedOnly: Map<string, RealmChange> = new Map();
+      const conflicts: Map<string, RealmChange> = new Map();
+
       for (const entry of hashResults) {
         if (entry.protected) {
           skipped++;
@@ -176,22 +289,27 @@ class RealmPusher extends RealmSyncBase {
         }
         const previousHash = manifest!.files[entry.relativePath];
         const prevMtime = manifest!.remoteMtimes?.[entry.relativePath];
-        const currMtime = remoteMtimes.get(entry.relativePath);
 
         const localChanged = previousHash !== entry.currentHash;
-        const remoteMissing =
-          previousHash !== undefined &&
-          !initialRemoteFiles.has(entry.relativePath);
-        const remoteMtimeChanged =
-          prevMtime !== undefined &&
-          currMtime !== undefined &&
-          currMtime !== prevMtime;
+        const realmChange = realmChangeSinceLastSync(
+          manifest!,
+          entry.relativePath,
+          initialRemoteFiles,
+          remoteMtimes,
+        );
 
-        if (localChanged || remoteMissing || remoteMtimeChanged) {
-          filesToUpload.set(entry.relativePath, entry.localPath);
-          if (!localChanged && (remoteMissing || remoteMtimeChanged)) {
-            driftedPaths.add(entry.relativePath);
+        if (realmChange !== undefined && localChanged) {
+          conflicts.set(entry.relativePath, realmChange);
+        } else if (realmChange !== undefined) {
+          // Keep the last sync's record of the file, so the next push still
+          // sees the realm's change rather than taking it as the baseline.
+          realmChangedOnly.set(entry.relativePath, realmChange);
+          newManifest.files[entry.relativePath] = previousHash!;
+          if (prevMtime !== undefined) {
+            newManifest.remoteMtimes![entry.relativePath] = prevMtime;
           }
+        } else if (localChanged) {
+          filesToUpload.set(entry.relativePath, entry.localPath);
         } else {
           skipped++;
           newManifest.files[entry.relativePath] = entry.currentHash;
@@ -201,16 +319,66 @@ class RealmPusher extends RealmSyncBase {
         }
       }
 
+      // A file can read as changed on both sides while holding the same bytes
+      // on each: a push that wrote it but never heard back, or the same edit
+      // made in both places. Such a file is in sync rather than a conflict,
+      // and its record takes the realm's current mtime.
+      const localHashes = new Map(
+        hashResults.map((entry) => [entry.relativePath, entry.currentHash]),
+      );
+      await Promise.all(
+        Array.from(conflicts)
+          .filter(([, change]) => change !== 'deleted')
+          .map(([relativePath]) =>
+            this.remoteLimit(async () => {
+              const realmHash = await this.realmFileHash(relativePath);
+              if (
+                realmHash === undefined ||
+                realmHash !== localHashes.get(relativePath)
+              ) {
+                return;
+              }
+              conflicts.delete(relativePath);
+              skipped++;
+              newManifest.files[relativePath] = realmHash;
+              const mtime = remoteMtimes.get(relativePath);
+              if (mtime !== undefined) {
+                newManifest.remoteMtimes![relativePath] = mtime;
+              }
+            }),
+          ),
+      );
+
+      if (conflicts.size > 0) {
+        this.refused = true;
+        console.error(
+          `Push stopped: ${conflicts.size} file(s) you changed also changed on the realm since your last pull or push. Nothing was uploaded or deleted.`,
+        );
+        for (const [relativePath, change] of conflicts) {
+          console.error(
+            `  ${relativePath} (${REALM_CHANGE_DESCRIPTIONS[change]})`,
+          );
+        }
+        console.error(
+          `Run \`boxel realm sync ${this.options.localDir} ${this.options.realmUrl}\` to bring the two sides together (it lists these as conflicts; --prefer-local or --prefer-remote picks a side), or push with --force to replace the realm's copies with yours.`,
+        );
+        return;
+      }
+
       if (skipped > 0) {
         console.log(`Skipping ${skipped} unchanged files`);
       }
 
-      if (driftedPaths.size > 0) {
-        const list = Array.from(driftedPaths);
-        const preview = list.slice(0, 5).join(', ');
-        const suffix = list.length > 5 ? ', ...' : '';
+      const realmEdited = pathsWith(realmChangedOnly, 'changed');
+      if (realmEdited.length > 0) {
         console.warn(
-          `Warning: ${driftedPaths.size} file(s) changed on the realm since your last push; your local versions will overwrite them: ${preview}${suffix}`,
+          `Warning: left ${realmEdited.length} file(s) as they are on the realm, which changed them since your last pull or push while your copies stayed the same: ${previewPaths(realmEdited)}. Run \`boxel realm sync ${this.options.localDir} ${this.options.realmUrl}\` to bring those changes here, or push with --force to replace them with your copies.`,
+        );
+      }
+      const realmDeleted = pathsWith(realmChangedOnly, 'deleted');
+      if (realmDeleted.length > 0) {
+        console.warn(
+          `Warning: didn't re-create ${realmDeleted.length} file(s) deleted on the realm since your last pull or push, which you haven't changed: ${previewPaths(realmDeleted)}. Delete your copies to accept the deletions, or push with --force to re-create them.`,
         );
       }
     }
@@ -225,30 +393,23 @@ class RealmPusher extends RealmSyncBase {
 
       // Choose `op: add` vs `op: update` per file. When we have a
       // manifest, the choice reflects our *intent* so the atomic
-      // endpoint can surface concurrent creation (409) and concurrent
-      // deletion (404):
-      //   - File not in our manifest         →  op: add
-      //   - File in manifest, remote-missing →  op: add (drift re-create)
-      //   - File in manifest, on the remote  →  op: update
+      // endpoint can surface a creation (409) or deletion (404) on the
+      // realm that lands after the check above:
+      //   - File not in our manifest  →  op: add
+      //   - File in our manifest      →  op: update
       // With `--force`, `--changed-since`, or when there is no manifest
-      // (first push, or recovery from a malformed manifest), we defer to
-      // the actual remote state to avoid spurious 409/404s from intent the
-      // user never expressed.
+      // for this realm (first push, or recovery from a malformed
+      // manifest), we defer to the actual remote state to avoid spurious
+      // 409/404s from intent the user never expressed.
       const addPaths = new Set<string>();
-      const deferToRemote =
-        this.pushOptions.force || changedSince !== undefined || !manifest;
+      const deferToRemote = !canGoIncremental || changedSince !== undefined;
       for (const relativePath of filesToUpload.keys()) {
         if (deferToRemote) {
           if (!initialRemoteFiles.has(relativePath)) {
             addPaths.add(relativePath);
           }
-        } else {
-          const knownToManifest = manifest!.files[relativePath] !== undefined;
-          const knownMissing =
-            knownToManifest && !initialRemoteFiles.has(relativePath);
-          if (!knownToManifest || knownMissing) {
-            addPaths.add(relativePath);
-          }
+        } else if (manifest!.files[relativePath] === undefined) {
+          addPaths.add(relativePath);
         }
       }
 
@@ -346,7 +507,9 @@ class RealmPusher extends RealmSyncBase {
     // carry-overs + succeeded uploads) with their hashes, so persisting it
     // avoids re-uploading text files that landed. Files --changed-since
     // skipped have no mtime yet, even when nothing uploads, and a later push
-    // needs one to notice a realm-side edit.
+    // needs one to notice a realm-side edit. A file that already has an mtime
+    // keeps the one this push compared against: taking a fresh one would
+    // hide a realm-side edit made while the push ran.
     if (
       !this.options.dryRun &&
       (filesToUpload.size > 0 || changedSince !== undefined)
@@ -357,7 +520,10 @@ class RealmPusher extends RealmSyncBase {
         remoteNow = new Set(freshMtimes.keys());
         for (const rel of Object.keys(newManifest.files)) {
           const mtime = freshMtimes.get(rel);
-          if (mtime !== undefined) {
+          if (
+            mtime !== undefined &&
+            newManifest.remoteMtimes![rel] === undefined
+          ) {
             newManifest.remoteMtimes![rel] = mtime;
           }
         }
@@ -469,7 +635,10 @@ export function registerPushCommand(realm: Command): void {
     )
     .option('--delete', 'Delete remote files that do not exist locally')
     .option('--dry-run', 'Show what would be done without making changes')
-    .option('--force', 'Upload all files, even if unchanged')
+    .option(
+      '--force',
+      "Upload all files, even if unchanged, replacing files changed on the realm since your last pull or push. Without it, push keeps the realm's version of such a file, and uploads nothing when you changed it too",
+    )
     .option(
       '--changed-since <revision>',
       'Upload only files that differ from this git revision (one the realm already holds), plus files git does not track and files missing from the realm, instead of comparing against the sync manifest. Repeat it to name every revision the realm may hold part of, such as one a failed sync stopped partway through; a file is skipped only when it matches all of them. A file edited directly on the realm stays as it is until it changes in git. The local directory must be a git checkout whose history reaches each revision',
@@ -577,7 +746,9 @@ export async function pushCommand(
 
     await pusher.sync();
 
-    if (pusher.hasError) {
+    if (pusher.refused) {
+      process.exit(1);
+    } else if (pusher.hasError) {
       console.log('Push did not complete successfully. View logs for details');
       process.exit(2);
     } else {
