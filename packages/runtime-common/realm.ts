@@ -782,6 +782,8 @@ import {
   admitsRoute,
   isOAuthAccessTokenShaped,
   realmPermissionCeiling,
+  realmPermissionScopes,
+  stepUpScopes,
   type OAuthLookupResult,
   type OAuthCaller,
   type OAuthCallerRefusal,
@@ -14758,7 +14760,7 @@ export class Realm {
         'insufficient_scope',
         oauth.challenge({
           error: 'insufficient_scope',
-          scope: admitted.scopes,
+          scope: stepUpScopes(caller.scopes, admitted.scopes),
         }),
       );
     }
@@ -14785,15 +14787,10 @@ export class Realm {
         'insufficient_scope',
         oauth.challenge({
           error: 'insufficient_scope',
-          scope: oauth.scopes
-            .filter(
-              ({ realmPermission }) =>
-                requiredPermission !== 'administer' &&
-                (realmPermission === 'write' ||
-                  (realmPermission === 'read' &&
-                    requiredPermission === 'read')),
-            )
-            .map(({ name }) => name),
+          scope: stepUpScopes(
+            caller.scopes,
+            realmPermissionScopes(oauth.scopes, requiredPermission),
+          ),
         }),
       );
     }

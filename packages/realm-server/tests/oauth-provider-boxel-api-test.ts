@@ -378,8 +378,10 @@ module(basename(import.meta.filename), function (hooks) {
         response.headers['www-authenticate'],
       );
       assert.true(
-        /scope="boxel:write"/.test(response.headers['www-authenticate'] ?? ''),
-        'the challenge names the scope that would admit it',
+        /scope="boxel:read boxel:write"/.test(
+          response.headers['www-authenticate'] ?? '',
+        ),
+        'the challenge names the scope the token holds plus the one that would admit it',
       );
       let unwritten = await request()
         .get('/notes.md')
@@ -429,7 +431,17 @@ module(basename(import.meta.filename), function (hooks) {
         .set('Authorization', `Bearer ${token}`)
         .send({});
       assert.strictEqual(response.status, 403, response.text);
-      assert.strictEqual(response.body.error, 'insufficient_scope');
+      assert.true(
+        /scope="boxel:read boxel:write"/.test(
+          response.headers['www-authenticate'] ?? '',
+        ),
+        'the challenge names the scope the token holds plus the one that would admit it',
+      );
+      assert.deepEqual(
+        response.body,
+        { error: 'insufficient_scope', scope: 'boxel:read boxel:write' },
+        'the body names the same scopes',
+      );
     });
   });
 
@@ -1003,6 +1015,12 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual((await readCardWith(token)).status, 200);
       let refused = await writeSourceWith(token);
       assert.strictEqual(refused.status, 403, refused.text);
+      assert.true(
+        /error="insufficient_scope", .*scope="boxel:read boxel:write"/.test(
+          refused.headers['www-authenticate'] ?? '',
+        ),
+        `refused at the permission ceiling, naming the grant’s scopes: ${refused.headers['www-authenticate']}`,
+      );
       let unwritten = await request()
         .get('/notes.md')
         .set('Accept', SupportedMimeType.CardSource)
@@ -1235,13 +1253,16 @@ module(basename(import.meta.filename), function (hooks) {
         `${label}: the challenge says insufficient_scope`,
       );
       assert.true(
-        /scope="boxel:spend-credit"/.test(challenge),
-        `${label}: the challenge names boxel:spend-credit`,
+        /scope="boxel:read boxel:write boxel:spend-credit"/.test(challenge),
+        `${label}: the challenge names the grant's scopes plus boxel:spend-credit`,
       );
       assert.deepEqual(
         response.body,
-        { error: 'insufficient_scope', scope: 'boxel:spend-credit' },
-        `${label}: the body names it too`,
+        {
+          error: 'insufficient_scope',
+          scope: 'boxel:read boxel:write boxel:spend-credit',
+        },
+        `${label}: the body names them too`,
       );
     }
 
@@ -1418,14 +1439,14 @@ module(basename(import.meta.filename), function (hooks) {
       let response = await signInToken(`Bearer ${token}`, 'browser');
       assert.strictEqual(response.status, 403, response.text);
       assert.true(
-        /scope="boxel:sign-in-as-you"/.test(
+        /scope="boxel:read boxel:write boxel:sign-in-as-you"/.test(
           response.headers['www-authenticate'] ?? '',
         ),
-        'the challenge names boxel:sign-in-as-you',
+        'the challenge names the grant’s scopes plus boxel:sign-in-as-you',
       );
       assert.deepEqual(response.body, {
         error: 'insufficient_scope',
-        scope: 'boxel:sign-in-as-you',
+        scope: 'boxel:read boxel:write boxel:sign-in-as-you',
       });
     });
 

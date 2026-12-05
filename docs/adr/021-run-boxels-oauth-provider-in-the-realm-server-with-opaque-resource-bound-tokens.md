@@ -122,7 +122,11 @@ reaches a controller, and so refuses OAuth tokens. `/mcp` is one route for
 every tool, so the MCP server at `/mcp` MUST admit a tool call only when the
 tool, where it is defined, names a scope the token holds, and MUST refuse any
 other with `403 insufficient_scope`, logged as the controller logs that
-refusal. A tool that names no scope MUST NOT be served.
+refusal. A tool that names no scope MUST NOT be served. A `403 insufficient_scope` challenge MUST
+name the scopes the token holds as well as the ones the route needs, since a
+client steps up by signing in again for exactly the scopes named and a new
+grant never adds to an older one; when no scope admits the route it MUST name
+none.
 
 A resource that needs more than its scopes describe MUST be a new entry, not a
 wider scope. Each resource MUST publish protected-resource metadata (RFC 9728)
