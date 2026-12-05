@@ -1555,6 +1555,13 @@ export type CallApiBodyTemplate =
       variables?: Record<string, OperationTemplate>;
     };
 
+export interface OperationCallApiIdempotency {
+  key: OperationTemplate;
+  header?: string;
+  ttlSeconds: number;
+  onReplay: 'return-cached' | 'refuse';
+}
+
 export interface OperationCallApi {
   method: CallApiMethod;
   // Absolute and serialized as the URL parser does, with each segment `path`
@@ -1577,6 +1584,8 @@ export interface OperationCallApi {
   // card's (a webhook per channel card, say). Absent, one binding per realm
   // serves every invocation there, on any instance or on the type.
   perInstance?: true;
+  // Server-enforced idempotency settings for non-idempotent vendor calls.
+  idempotency?: OperationCallApiIdempotency;
 }
 
 // What a `callApi` answers with: the vendor's response, whatever its status.
@@ -1713,6 +1722,13 @@ export type OperationErrorCode =
   | 'target-errored'
   // A precondition the operation's program asserts did not hold.
   | 'assertion-failed'
+  // A `callApi` with an `idempotency` key arrived while an earlier request
+  // with the same key is still in flight or left uncertain by an upstream
+  // timeout.
+  | 'idempotency-in-flight'
+  // A `callApi` reused an `idempotency` key with a different request payload,
+  // or replayed a completed key declared with `onReplay: 'refuse'`.
+  | 'idempotency-key-conflict'
   // The request named a `baseVersion` the target is no longer at, on an
   // operation that requires the base to match.
   | 'version-conflict'

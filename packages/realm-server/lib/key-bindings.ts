@@ -196,6 +196,9 @@ export interface BindingSnapshot {
   transform: string | null;
   // The JSON body, or the GraphQL document and its variables.
   bodyTemplate: string | null;
+  // Server-enforced idempotency settings, when declared. Omitted when absent
+  // so operations without `idempotency` keep identical fingerprints.
+  idempotencyTemplate?: string;
 }
 
 const BINDING_COLUMNS = `id, realm_url, definition_url, export_name, operation_name, instance_url, slot, key_id, share_id, grant_id, approved_by, interactive, anonymous, fingerprint, approval_id, state`;
@@ -277,26 +280,29 @@ export function bindingSnapshot(
     placementName: slot.at.slice(slot.at.indexOf('.') + 1),
     transform: slot.transform ?? null,
     bodyTemplate: request.body ? canonicalJSON(request.body) : null,
+    ...(request.idempotency
+      ? { idempotencyTemplate: canonicalJSON(request.idempotency) }
+      : {}),
   };
 }
 
 // SHA-256 over the snapshot's fields, in a fixed order and encoding, as hex.
 export function fingerprintOf(snapshot: BindingSnapshot): string {
-  return createHash('sha256')
-    .update(
-      JSON.stringify([
-        'boxel-key-binding-v1',
-        snapshot.destination,
-        snapshot.method,
-        snapshot.pathTemplate,
-        snapshot.headersTemplate,
-        snapshot.placement,
-        snapshot.placementName,
-        snapshot.transform,
-        snapshot.bodyTemplate,
-      ]),
-    )
-    .digest('hex');
+  let parts: unknown[] = [
+    'boxel-key-binding-v1',
+    snapshot.destination,
+    snapshot.method,
+    snapshot.pathTemplate,
+    snapshot.headersTemplate,
+    snapshot.placement,
+    snapshot.placementName,
+    snapshot.transform,
+    snapshot.bodyTemplate,
+  ];
+  if (snapshot.idempotencyTemplate !== undefined) {
+    parts.push(snapshot.idempotencyTemplate);
+  }
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
 
 // ---------------------------------------------------------------------------

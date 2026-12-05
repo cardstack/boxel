@@ -846,6 +846,22 @@ export { CALL_API_KEY_KINDS, type CallApiKeyKind };
 // kind of key may fill the slot, and the window offers the kinds that can
 // work there: a `|basic` slot takes only a key sent as it is, and a Google
 // service account only a request to Google's services.
+export interface CallApiIdempotencyDeclaration {
+  // Deterministic key derived from params, instance, actor, realmConfig, or a
+  // scalar literal.
+  readonly key: OperationValue;
+  // Optional vendor HTTP header carrying the resolved idempotency key (for
+  // example `Idempotency-Key` or `X-Idempotency-Key`). Must be a valid HTTP
+  // header name and not `X-Boxel-*`.
+  readonly header?: string;
+  // Retention window in seconds (default 86400; range 1..2592000).
+  readonly ttlSeconds?: number;
+  // What a replay with the same key and matching request payload does:
+  // `return-cached` (default) replays the stored vendor response without
+  // sending again; `refuse` answers 409 `idempotency-key-conflict`.
+  readonly onReplay?: 'return-cached' | 'refuse';
+}
+
 export interface CallApiOperationDeclaration extends OperationCommon {
   readonly base: 'callApi';
   // Absent, `GET` for a request with no body and `POST` for one with a body.
@@ -900,6 +916,8 @@ export interface CallApiOperationDeclaration extends OperationCommon {
   readonly keyKind?:
     | CallApiKeyKind
     | { readonly [slot: string]: CallApiKeyKind };
+  // Server-enforced idempotency for non-idempotent vendor mutations.
+  readonly idempotency?: CallApiIdempotencyDeclaration;
 }
 
 export type OperationDeclaration =
@@ -1028,7 +1046,7 @@ const CLAUSE_KEYS: Record<BaseOperationName, readonly string[]> = {
 const MODIFIER_KEYS: Partial<Record<BaseOperationName, readonly string[]>> = {
   read: ['links', 'html'],
   query: ['links', 'html'],
-  callApi: ['perInstance', 'keyKind'],
+  callApi: ['perInstance', 'keyKind', 'idempotency'],
 };
 
 // Clauses without which an authored declaration names no work at all: a
@@ -1894,6 +1912,33 @@ function assertDeclaresARequest(
     throw new Error(
       `${label}: a GET request carries no body, so it takes no \`${bodies[0]}\``,
     );
+  }
+  let { idempotency } = declaration;
+  if (idempotency !== undefined) {
+    if (
+      !isPlainObject(idempotency) ||
+      idempotency.key === undefined ||
+      idempotency.key === null
+    ) {
+      throw new Error(
+        `${label}: \`idempotency\` must be an object with a \`key\``,
+      );
+    }
+    assertOnlyKeys(label, 'idempotency', idempotency, [
+      'key',
+      'header',
+      'ttlSeconds',
+      'onReplay',
+    ]);
+    if (
+      idempotency.onReplay !== undefined &&
+      idempotency.onReplay !== 'return-cached' &&
+      idempotency.onReplay !== 'refuse'
+    ) {
+      throw new Error(
+        `${label}: \`idempotency.onReplay\` must be "return-cached" or "refuse"`,
+      );
+    }
   }
 }
 

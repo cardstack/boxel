@@ -50,6 +50,7 @@ import { CredentialScrubber } from './scrubber.ts';
 import { tokenEndpointAt } from './token-endpoints.ts';
 import { isOpenRouterBatchURL } from '../openrouter-batches.ts';
 import { scrubError } from './scrub-error.ts';
+import { createDbCallApiIdempotencyStore } from './call-api-idempotency.ts';
 
 const log = logger('call-api');
 
@@ -141,6 +142,7 @@ export function createCallApiSender(
       return source ? fixableOnPublishedRealm(answer) : answer;
     },
     recordUse: (use) => recordKeyUses(dbAdapter, use),
+    idempotency: createDbCallApiIdempotencyStore(dbAdapter),
     // A published realm runs no automation, so only a realm's own sender
     // admits one.
     ...(publishedFrom
