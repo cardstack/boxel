@@ -4,6 +4,7 @@ import {
   click,
   fillIn,
   settled,
+  triggerEvent,
 } from '@ember/test-helpers';
 import GlimmerComponent from '@glimmer/component';
 
@@ -605,6 +606,52 @@ module(
         .exists('switching back to card restores the chooser');
     });
 
+    test('a card route switched to a redirect is saved only when the target field is left', async function (assert) {
+      await renderRealmConfigEdit([{ path: '/docs' }], {
+        'hostRoutingRules.0.instance': { links: { self: './Pet/mango' } },
+      });
+      let rule = async () =>
+        ((await getService('store').get(`${testRealmURL}realm`)) as any)
+          .hostRoutingRules[0];
+
+      await click(
+        '[data-test-routing-rule-kind] [data-test-boxel-radio-option-id="redirect"] input[type="radio"]',
+      );
+      let input = document.querySelector(
+        '[data-test-redirect-input]',
+      ) as HTMLInputElement;
+      input.value = '/';
+      await triggerEvent(input, 'input');
+      assert.strictEqual(
+        (await rule()).redirectTo,
+        undefined,
+        'a target typed so far does not remove the card',
+      );
+      assert
+        .dom('[data-test-route-kind-kept]')
+        .hasText(
+          'Press Enter or leave the field to save the redirect. Until then, the route stays a one-card route.',
+        );
+
+      input.value = '/help';
+      await triggerEvent(input, 'input');
+      await triggerEvent(input, 'change');
+      assert.strictEqual(
+        (await rule()).redirectTo,
+        '/help',
+        'leaving the field saves the redirect',
+      );
+      assert.dom('[data-test-route-kind-kept]').doesNotExist();
+
+      input.value = '/helpdesk';
+      await triggerEvent(input, 'input');
+      assert.strictEqual(
+        (await rule()).redirectTo,
+        '/helpdesk',
+        'a saved redirect saves each change',
+      );
+    });
+
     test('the shown editor follows the model when the rule changes elsewhere', async function (assert) {
       // The same config card can be open in more than one place. The
       // editor derives which target editor to show from the rule itself,
@@ -744,7 +791,7 @@ module(
       assert
         .dom('[data-test-route="3"] [data-test-route-order-note]')
         .hasText(
-          'Gives the cards in Pet their address, unless route 2 gives them one first.',
+          'Gives the cards in Pet their address, except Pet cards, which route 2 gives an address first.',
           'a later route gives an address only to the cards an earlier one does not fit',
         );
       assert
@@ -752,6 +799,32 @@ module(
         .containsText('3 routes', 'the summary counts every route');
       assert.dom('[data-test-routes-served]').hasText('2 served');
       assert.dom('[data-test-routes-dropped]').hasText('1 not served');
+    });
+
+    test('a card type and a folder share only the cards of that type in that folder', async function (assert) {
+      await renderRealmConfigEdit([
+        { path: '/posts/:id', card: './Post/:id' },
+        { path: '/notes/:id', card: './Note/:id' },
+        {
+          path: '/pets/:slug',
+          type: { module: './pet', name: 'Pet' },
+          match: { name: ':slug' },
+        },
+      ]);
+
+      await waitFor('[data-test-route="3"] [data-test-route-status="served"]');
+      assert
+        .dom('[data-test-route="2"] [data-test-route-order-note]')
+        .hasText(
+          'Gives the cards in Note their address.',
+          'a route of another folder gives these cards no address',
+        );
+      assert
+        .dom('[data-test-route="3"] [data-test-route-order-note]')
+        .hasText(
+          'Gives Pet cards their address, except the ones in Post and the ones in Note, which routes 1, 2 give an address first.',
+          'a folder route takes only the cards of this type in its folder',
+        );
     });
 
     test('dynamic siblings that match the same path say which is tried first', async function (assert) {
@@ -2098,6 +2171,12 @@ module(
       assert
         .dom(`${newRoute} [data-test-route-status]`)
         .hasAttribute('data-test-route-status', 'dropped');
+      assert
+        .dom(`${newRoute} [data-test-route-status]`)
+        .hasText(
+          'Would not be served',
+          'a route that is not saved is not served',
+        );
 
       await fillIn(`${newRoute} [data-test-path-input] input`, 'help');
       await waitUntil(
@@ -2108,7 +2187,7 @@ module(
       );
       assert
         .dom(`${newRoute} [data-test-route-status]`)
-        .doesNotExist('a new route with no problem shows no status');
+        .hasText('Ready to save', 'a complete new route says it can be saved');
       assert.dom('[data-test-new-route-save]').isEnabled();
     });
 

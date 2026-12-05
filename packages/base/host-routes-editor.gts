@@ -73,6 +73,8 @@ import {
   validateRoutingPath,
   type CardIdPattern,
   type CodeRef,
+  type HostCardIdRoute,
+  type HostFieldMatchRoute,
   type HostRoute,
   type HostRouteTypeInfo,
   type HostRouteWarning,
@@ -193,14 +195,28 @@ function ownSegments(route: HostRoute): (string | undefined)[] {
     : route.path.split('/').filter(Boolean);
 }
 
-// Whether one path could match both of two sibling routes' own paths.
-function patternsOverlap(a: HostRoute, b: HostRoute): boolean {
-  let x = ownSegments(a);
-  let y = ownSegments(b);
+// Whether one path could match both of two lists of segments, with
+// `undefined` for a `:name`.
+function segmentsOverlap(
+  x: (string | undefined)[],
+  y: (string | undefined)[],
+): boolean {
   return (
     x.length === y.length &&
     x.every((s, i) => s === undefined || y[i] === undefined || s === y[i])
   );
+}
+
+// Whether one path could match both of two sibling routes' own paths.
+function patternsOverlap(a: HostRoute, b: HostRoute): boolean {
+  return segmentsOverlap(ownSegments(a), ownSegments(b));
+}
+
+// Whether one card id could fit both of two card file paths.
+function cardPathsOverlap(a: CardIdPattern, b: CardIdPattern): boolean {
+  let segments = (card: CardIdPattern) =>
+    card.segments.map((s) => (s.kind === 'param' ? undefined : s.value));
+  return segmentsOverlap(segments(a), segments(b));
 }
 
 // The folder of a card path of one or more folders and a file name, such
@@ -833,25 +849,37 @@ class HostRoutesEditorState {
     // The canonical route (D23): the first route in depth-first order that
     // fits a card. A later route gives an address only to the cards the
     // earlier ones don't fit.
-    let earlier: HostRoute[] = [];
-    let infoOf = (route: HostRoute) => {
-      if (route.kind !== 'field-match') {
-        return undefined;
-      }
-      return loaded(this.typeReads.get(typeLookupKey(route.type)));
+    let earlier: (HostCardIdRoute | HostFieldMatchRoute)[] = [];
+    let infoOf = (route: HostFieldMatchRoute) =>
+      loaded(this.typeReads.get(typeLookupKey(route.type)));
+    let typeOf = (route: HostFieldMatchRoute) =>
+      `${infoOf(route)?.displayName ?? route.type.name} cards`;
+    let folderOf = (route: HostCardIdRoute) => {
+      let folder = cardFolder(route.card);
+      return folder ? `the cards in ${folder}` : undefined;
     };
-    let sameFamily = (a: HostRoute, b: HostRoute) => {
-      if (a.kind !== 'field-match' || b.kind !== 'field-match') {
-        return true;
+    // Whether every card that `b` fits may also fit `a`, as far as the
+    // editor can tell. A card type and a folder are not of one family: only
+    // the cards of that type in that folder fit both.
+    let sameFamily = (
+      a: HostCardIdRoute | HostFieldMatchRoute,
+      b: HostCardIdRoute | HostFieldMatchRoute,
+    ) => {
+      if (a.kind === 'card-id' && b.kind === 'card-id') {
+        return cardPathsOverlap(a.card, b.card);
       }
-      let aInfo = infoOf(a)?.info;
-      let bInfo = infoOf(b)?.info;
-      return (
-        a.typeKey === b.typeKey ||
-        !!aInfo?.types.includes(b.typeKey) ||
-        !!bInfo?.types.includes(a.typeKey)
-      );
+      if (a.kind === 'field-match' && b.kind === 'field-match') {
+        let aInfo = infoOf(a)?.info;
+        let bInfo = infoOf(b)?.info;
+        return (
+          a.typeKey === b.typeKey ||
+          !!aInfo?.types.includes(b.typeKey) ||
+          !!bInfo?.types.includes(a.typeKey)
+        );
+      }
+      return false;
     };
+    let give = (labels: string[]) => (labels.length === 1 ? 'gives' : 'give');
     let visit = (routes: readonly HostRoute[]) => {
       for (let route of routes) {
         if (route.kind === 'card-id' || route.kind === 'field-match') {
@@ -862,22 +890,43 @@ class HostRoutesEditorState {
               "Alias: it answers 301 with the card's address, and serves the card only when the card has no other address.",
             );
           } else {
-            let rivals = earlier
-              .filter((other) => sameFamily(other, route))
-              .map(labelOf);
-            let folder =
-              route.kind === 'card-id' ? cardFolder(route.card) : undefined;
+            let rivals = earlier.filter((other) => sameFamily(other, route));
+            // The routes of the other kind fit only some of these cards: a
+            // card type's cards in a folder, or a folder's cards of a type.
+            let others = earlier.filter((other) => other.kind !== route.kind);
             let cards =
               route.kind === 'field-match'
-                ? `${infoOf(route)?.displayName ?? route.type.name} cards`
-                : folder
-                  ? `the cards in ${folder}`
-                  : `cards whose id fits ${route.card.source}`;
+                ? typeOf(route)
+                : (folderOf(route) ??
+                  `cards whose id fits ${route.card.source}`);
+            let clauses: string[] = [];
+            if (rivals.length > 0) {
+              let labels = rivals.map(labelOf);
+              clauses.push(
+                `unless ${routeList(labels)} ${give(labels)} them one first`,
+              );
+            }
+            if (others.length > 0) {
+              let labels = others.map(labelOf);
+              let some = [
+                ...new Set(
+                  others.map((other) =>
+                    other.kind === 'field-match'
+                      ? typeOf(other)
+                      : (folderOf(other)?.replace(/^the cards/, 'the ones') ??
+                        `the ones whose id fits ${other.card.source}`),
+                  ),
+                ),
+              ].join(' and ');
+              clauses.push(
+                `except ${some}, which ${routeList(labels)} ${give(labels)} an address first`,
+              );
+            }
             add(
               key,
-              rivals.length === 0
+              clauses.length === 0
                 ? `Gives ${cards} their address.`
-                : `Gives ${cards} their address, unless ${routeList(rivals)} ${rivals.length === 1 ? 'gives' : 'give'} them one first.`,
+                : `Gives ${cards} their address, ${clauses.join(', and ')}.`,
             );
             earlier.push(route);
           }
@@ -1897,7 +1946,16 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       'card-id': 'a card by file path route',
       'field-match': 'a card by field value route',
     }[this.savedKind];
-    return `${missingTarget(this.rule) ?? ''} Until then, the route stays ${saved}.`.trim();
+    // A target that is typed and good waits for the author to leave the
+    // field (see `setRedirectTo`).
+    let target = draftsFor(this.rule).redirectTo;
+    let todo =
+      this.kind === 'redirect' &&
+      !isBlank(target) &&
+      !this.redirectProblem(target)
+        ? 'Press Enter or leave the field to save the redirect.'
+        : missingTarget(this.rule);
+    return `${todo ?? ''} Until then, the route stays ${saved}.`.trim();
   }
 
   // A card type picked for a card by field value route that is not saved
@@ -1998,24 +2056,22 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
 
   // While a picked route type is not saved, the status and warnings of the
   // saved route are about another type, so they are not shown.
-  // A new route shows a status only when it has a problem: "Served" on a
-  // route that is not saved yet would say more than is true.
   private get statusState(): RouteStatus['state'] | undefined {
-    if (this.isKindPending) {
-      return undefined;
-    }
-    let state = this.status?.state;
-    return this.isNew && state === 'served' ? undefined : state;
+    return this.isKindPending ? undefined : this.status?.state;
   }
 
+  // A route that is not saved yet is not served: its status says what it
+  // will be once saved.
   private get statusLabel(): string | undefined {
     switch (this.statusState) {
       case 'served':
-        return 'Served';
+        return this.isNew ? 'Ready to save' : 'Served';
       case 'warned':
-        return 'Served, with a warning';
+        return this.isNew
+          ? 'Ready to save, with a warning'
+          : 'Served, with a warning';
       case 'dropped':
-        return 'Not served';
+        return this.isNew ? 'Would not be served' : 'Not served';
       case 'checking':
         return 'Checking';
       default:
@@ -2465,10 +2521,28 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
 
   // An empty or a wrong target is never saved: it stays in the form, and
   // the route keeps the last target it had.
+  // The first target of a saved route switched to a redirect is saved only
+  // when the author leaves the field or presses Enter: that save removes the
+  // card the route shows, so a part typed so far, such as "/", must not.
   @action
   setRedirectTo(value: string) {
+    this.saveRedirectTo(value ?? '', this.waitsForRedirectCommit);
+  }
+
+  @action
+  commitRedirectTo() {
+    if (this.waitsForRedirectCommit) {
+      this.saveRedirectTo(this.redirectToValue, false);
+    }
+  }
+
+  private get waitsForRedirectCommit(): boolean {
+    return this.isKindPending && !this.isNew;
+  }
+
+  private saveRedirectTo(value: string, wait: boolean) {
     let rejected = isBlank(value) || Boolean(this.redirectProblem(value));
-    this.keepOrSave('redirectTo', value ?? '', rejected, () => {
+    this.keepOrSave('redirectTo', value, rejected || wait, () => {
       this.applyKind();
       this.args.model.redirectTo = value;
     });
@@ -3971,6 +4045,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                   @id='{{this.guid}}-redirect'
                   @value={{this.redirectToValue}}
                   @onInput={{this.setRedirectTo}}
+                  @onChange={{this.commitRedirectTo}}
                   @placeholder='/about or https://example.com/page'
                   @disabled={{this.readOnly}}
                   {{ignoredByPasswordManagers}}
