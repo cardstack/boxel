@@ -2131,6 +2131,101 @@ module('Acceptance | automation view', function (hooks) {
         'the month’s bar stays amber from 80% of the monthly cap',
       );
     });
+
+    // The card's limits, edited after the last run to `writes` saves and
+    // `seconds` seconds a run.
+    async function editLimits(writes: number, seconds: number) {
+      await realm.write(
+        'automations/nightly.json',
+        JSON.stringify({
+          ...automationJSON,
+          data: {
+            ...automationJSON.data,
+            attributes: {
+              ...automationJSON.data.attributes,
+              caps: {
+                ...automationJSON.data.attributes.caps,
+                writes,
+                seconds,
+              },
+            },
+          },
+        }),
+      );
+    }
+
+    test('a limit raised after the last run still shows the limit that run reached', async function (assert) {
+      // The run was held to 1 save and 60 seconds; the card then allows 10
+      // saves and 10 minutes.
+      await editLimits(10, 600);
+      answer = {
+        status: 200,
+        attributes: {
+          ...OVER,
+          lastRunLimits: {
+            callApiCalls: 0,
+            responseBytes: 0,
+            resolveCalls: 0,
+            aiCredits: 0,
+            writes: 1,
+            seconds: 60,
+          },
+        },
+      };
+      await openFormat('embedded');
+      await waitFor('[data-test-automation-embedded-limit]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-embedded-limit]')
+        .hasAttribute(
+          'data-test-automation-embedded-limit',
+          'danger',
+          'the save limit the run reached still shows as the alert',
+        )
+        .hasText('Last run: Saves at limit +1')
+        .hasAttribute(
+          'title',
+          'Saves: 1 of 1 last run. Run time: 50 s of 1 min last run',
+          'the tooltip names the limits the run was held to, not the card’s new ones',
+        );
+    });
+
+    test('a limit lowered after the last run doesn’t show a run that stayed within its own limits as at the limit', async function (assert) {
+      // The run was held to 5 saves and 10 minutes, and saved once in 50
+      // seconds; the card then allows 1 save and 60 seconds, which that run
+      // would have reached and come near.
+      answer = {
+        status: 200,
+        attributes: {
+          ...OVER,
+          lastRunLimits: {
+            callApiCalls: 0,
+            responseBytes: 0,
+            resolveCalls: 0,
+            aiCredits: 0,
+            writes: 5,
+            seconds: 600,
+          },
+        },
+      };
+      await openFormat('fitted');
+      await waitFor('[data-test-automation-fitted-spending]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-fitted-limit]')
+        .doesNotExist(
+          'a run within the limits it was held to shows no limit warning or alert, whatever the card sets now',
+        );
+      await openFormat('embedded');
+      await waitFor('[data-test-automation-embedded-state="On"]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-embedded-limit]')
+        .doesNotExist('nor does the embedded view');
+    });
   });
 
   test('a run that has reached no milestone yet reads as running', async function (assert) {
@@ -4295,6 +4390,55 @@ module('Acceptance | automation view', function (hooks) {
           )
           .includesText(
             'Boxel stops charging only when a realm administrator turns off the automation, or when someone deletes the files.',
+          );
+      });
+
+      test('a run’s limits read against the limits the run was held to, not the ones the card sets after it', async function (assert) {
+        // The card allows 1 save and no outside calls a run; the run was held
+        // to 5 saves and 10 calls, and saved once after 2 calls.
+        let held = milestones('held', 'complete', [
+          { name: 'Fetch open issues', ms: 3000 },
+        ]);
+        list([run('held', { step: 'commit', milestones: held })]);
+        reports.set(
+          'held',
+          report({
+            milestones: held,
+            writes: { count: 1, committed: ['digests/2030-01-01.md'] },
+            cost: {
+              credits: 1,
+              creditsByKind: { run: 1 },
+              callApiCalls: 2,
+              callApiResponseBytes: 2048,
+              resolveCalls: 0,
+              writes: 1,
+              aiCreditsSpent: 0,
+              aiCreditsReserved: 0,
+            },
+            heldCaps: {
+              callApiCalls: 10,
+              responseBytes: 1_000_000,
+              resolveCalls: 0,
+              aiCredits: 0,
+              writes: 5,
+              seconds: 600,
+            },
+          }),
+        );
+        await openRun('held', 'Complete');
+        await showTab('Limits');
+        assert
+          .dom('[data-test-automation-run-limit="writes"]')
+          .hasText('Saves 1 of 5')
+          .doesNotHaveAttribute(
+            'data-test-automation-run-limit-reached',
+            'a run within the limits it was held to doesn’t read as reaching them',
+          );
+        assert
+          .dom('[data-test-automation-run-limit="callApiCalls"]')
+          .hasText(
+            'Outside calls 2 of 10',
+            'each limit reads as the run was held to it',
           );
       });
 

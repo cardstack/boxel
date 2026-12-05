@@ -11,6 +11,7 @@ import {
 import {
   archiveRealm,
   automationRunDedupeKey,
+  automationRunStep,
   chargeAutomationRun,
   createAutomationRun,
   creditsHeldByRunsInFlight,
@@ -51,6 +52,7 @@ import {
   readAutomationDeclaration,
 } from '@cardstack/runtime-common/automation-declaration';
 import { readRunLog } from '@cardstack/runtime-common/automation-run-log';
+import { readRunMilestones } from '@cardstack/runtime-common/automation-run-milestones';
 import { readAutomationRunSummary } from '@cardstack/runtime-common/automation-manual-runs';
 import {
   MAX_AUTOMATION_SCRIPT_CHARS,
@@ -70,7 +72,10 @@ import {
   decideRunCommit,
   stageRunOverlayFile,
 } from '@cardstack/runtime-common/run-overlay';
-import { readRunDeclaration } from '@cardstack/runtime-common/automation-run-limits';
+import {
+  readRunDeclaration,
+  readRunLimits,
+} from '@cardstack/runtime-common/automation-run-limits';
 import { versionKeyOf } from '@cardstack/runtime-common/automation-key-approval';
 import { automationCreditsSince } from '@cardstack/runtime-common/automation-spend';
 import {
@@ -305,6 +310,40 @@ module(basename(import.meta.filename), function (hooks) {
 
   function automationId(path: string) {
     return rri(`${realm.url}${path}`);
+  }
+
+  // Records that the run's script reached milestone `name`, as its
+  // `/_run-log` line does.
+  async function reachMilestone(runId: string, name: string) {
+    await query(dbAdapter, [
+      'INSERT INTO automation_run_milestones (run_id, position, name, started_at) VALUES (',
+      param(runId),
+      ', 0,',
+      param(name),
+      ', now())',
+    ]);
+  }
+
+  // Asserts that the ended run `runId` failed in its commit: its script's
+  // end is recorded, its step is the commit, and the milestone the script
+  // was in ended there rather than at the run's end.
+  async function assertFailedInCommit(assert: Assert, runId: string) {
+    let row = await getAutomationRun(dbAdapter, runId);
+    assert.strictEqual(row?.state, 'error');
+    assert.ok(row?.scriptEndedAt, "the script's end is recorded");
+    assert.strictEqual(automationRunStep(row!), 'commit');
+    let milestones = await readRunMilestones(dbAdapter, runId);
+    assert.true(milestones?.commitStarted, 'the run got past its script');
+    assert.strictEqual(
+      milestones?.failedIn,
+      null,
+      'the run failed in no milestone',
+    );
+    assert.strictEqual(
+      milestones?.milestones.at(-1)?.endedAt,
+      row!.scriptEndedAt,
+      "the script's last milestone ends where the script did",
+    );
   }
 
   async function newRun(
@@ -661,6 +700,18 @@ module(basename(import.meta.filename), function (hooks) {
       read.declaration.operations,
       'and the operations it read',
     );
+    assert.deepEqual(
+      row?.heldCaps,
+      {
+        callApiCalls: ROOMY_AUTOMATION_CAPS.callApiCalls,
+        responseBytes: ROOMY_AUTOMATION_CAPS.responseBytes,
+        resolveCalls: ROOMY_AUTOMATION_CAPS.resolveCalls,
+        aiCredits: ROOMY_AUTOMATION_CAPS.aiCredits,
+        writes: ROOMY_AUTOMATION_CAPS.writes,
+        seconds: 300,
+      },
+      'and the per-run caps it held the run to, which the automation’s view judges the run by',
+    );
     assert.strictEqual(calls.length, 1, 'the script ran');
     assert.deepEqual(await admissionLines(run.id), [
       {
@@ -675,6 +726,66 @@ module(basename(import.meta.filename), function (hooks) {
     let run = await newRun(CLEAN, { trigger: 'nightly' });
     let result = await attempt(run);
     assert.strictEqual(result.state, 'complete');
+  });
+
+  test('a run is held to the card’s caps lowered to the caps snapshot as admission found them, whatever the snapshot or card says after', async function (assert) {
+    await switchOn(CLEAN);
+    // The payer agreed to fewer saves and AI requests than the card sets.
+    let lowerSnapshot = async (writes: number, resolveCalls: number) =>
+      await query(dbAdapter, [
+        `UPDATE automations SET caps_snapshot = caps_snapshot || jsonb_build_object('writes',`,
+        param(writes),
+        `::int, 'resolveCalls',`,
+        param(resolveCalls),
+        '::int) WHERE automation_id =',
+        param(automationId(CLEAN)),
+      ]);
+    await lowerSnapshot(7, 9);
+    let run = await newRun(CLEAN, { trigger: 'nightly' });
+    let result = await attempt(run);
+    assert.strictEqual(result.state, 'complete');
+    let held = {
+      callApiCalls: ROOMY_AUTOMATION_CAPS.callApiCalls,
+      responseBytes: ROOMY_AUTOMATION_CAPS.responseBytes,
+      resolveCalls: 9,
+      aiCredits: ROOMY_AUTOMATION_CAPS.aiCredits,
+      writes: 7,
+      seconds: 300,
+    };
+    assert.deepEqual(
+      (await getAutomationRun(dbAdapter, run.id))?.heldCaps,
+      held,
+      'the run records each cap as the lower of the card’s and the snapshot’s',
+    );
+
+    // The snapshot then drops again. New runs read the lower caps; the run's
+    // own calls stay held to what admission recorded.
+    await lowerSnapshot(2, 3);
+    let limitsOf = async (runId?: string) => {
+      let read = await readRunLimits({
+        dbAdapter,
+        definitionLookup: {} as CachingDefinitionLookup,
+        virtualNetwork,
+        automationId: automationId(CLEAN),
+        ...(runId ? { runId } : {}),
+      });
+      if (!read.ok) {
+        throw new Error(`the card doesn't read: ${read.message}`);
+      }
+      return read.caps;
+    };
+    let fresh = await limitsOf();
+    assert.deepEqual(
+      [fresh.writes, fresh.resolveCalls],
+      [2, 3],
+      'a run admitted now is held to the lower caps',
+    );
+    let ofRun = await limitsOf(run.id);
+    assert.deepEqual(
+      [ofRun.writes, ofRun.resolveCalls, ofRun.seconds],
+      [7, 9, 300],
+      'the admitted run’s calls are held to the caps its admission recorded',
+    );
   });
 
   test('a scheduled run of an automation that isn’t switched on is refused', async function (assert) {
@@ -948,6 +1059,7 @@ module(basename(import.meta.filename), function (hooks) {
     let result = await attempt(run, {
       answer: async (input) => {
         let started = await getAutomationRun(dbAdapter, run.id);
+        await reachMilestone(run.id, 'Sync the roster');
         await stageRunOverlayFile(
           dbAdapter,
           {
@@ -985,6 +1097,32 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.ok(line, 'the log says which realm would refuse');
     assert.true((line?.message ?? '').includes('Boxel saved nothing'));
+    await assertFailedInCommit(assert, run.id);
+  });
+
+  test('a run whose own realm refuses its commit before the run claims it fails in its commit, not in its last milestone', async function (assert) {
+    await switchOn(CLEAN);
+    let run = await newRun(CLEAN, { trigger: 'nightly' });
+    let result = await attempt(run, {
+      answer: async (input) => {
+        let started = await getAutomationRun(dbAdapter, run.id);
+        await reachMilestone(run.id, 'Write the result');
+        // A file the realm refuses, put in the overlay directly, as a realm
+        // that changed since staging would leave it.
+        await stageRunOverlayFile(
+          dbAdapter,
+          { runId: run.id, attempt: started!.attempt!, grantedRealm: '' },
+          'realm.json',
+          new TextEncoder().encode('{}'),
+          10,
+        );
+        return completes(input);
+      },
+    });
+    assert.strictEqual(result.state, 'error');
+    let row = await getAutomationRun(dbAdapter, run.id);
+    assert.strictEqual(row?.commitStartedAt, null, 'no commit was claimed');
+    await assertFailedInCommit(assert, run.id);
   });
 
   test('a run doesn’t start while an earlier run of the automation is still saving', async function (assert) {

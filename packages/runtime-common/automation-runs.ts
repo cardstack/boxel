@@ -50,7 +50,10 @@ import {
   jobOfRun,
   msBetween,
 } from './automation-run-telemetry.ts';
-import type { AutomationOperationDeclaration } from './automation-declaration.ts';
+import type {
+  AutomationCaps,
+  AutomationOperationDeclaration,
+} from './automation-declaration.ts';
 import type { AutomationJobInput } from './automation-run-command.ts';
 import {
   saveRunJournal,
@@ -128,6 +131,9 @@ export interface AutomationRun extends AutomationRunCounts {
   // The operations the automation declared as that attempt read it, which
   // the realm's admission checks. Null until that attempt records them.
   versionOperations: AutomationOperationDeclaration[] | null;
+  // The per-run caps the attempt that admitted the run held it to; they stay
+  // once the run has ended. Null for a run no attempt admitted.
+  heldCaps: AutomationRunHeldCaps | null;
   state: AutomationRunState;
   // For an error, a code such as `script-error`. A run canceled by a pause no
   // person asked for carries that pause's reason here instead.
@@ -170,6 +176,11 @@ export interface AutomationRun extends AutomationRunCounts {
   // runs the script, so this is the latest admission; an attempt that takes
   // the run over from another clears it until that attempt admits the run.
   admittedAt: string | null;
+  // When the script of the attempt that owns the run ended and its commit
+  // began (`recordAutomationRunScriptEnded`). Set before any realm is asked
+  // to commit, so a commit refused before its claim, or whose claim was
+  // released, still has it. An attempt that runs the script again clears it.
+  scriptEndedAt: string | null;
   commitStartedAt: string | null;
   committedAt: string | null;
   finishedAt: string | null;
@@ -428,8 +439,9 @@ export async function startAutomationRunAttempt(
   // another also clears the run's admission, the version it was admitted
   // at, and its milestones, since it reads the automation and admits the run
   // again, and the script runs again from its start and reports them
-  // afresh. The run's row is locked first, the order `appendRunLog` takes
-  // the locks in.
+  // afresh. Any attempt that will run the script clears when the script
+  // ended (`script_ended_at`), which its own script sets again. The run's
+  // row is locked first, the order `appendRunLog` takes the locks in.
   //
   // A run that has waited on a batch starts each pass from the files its
   // last batch left (`overlay_base_attempt`): the attempt gets a copy of
@@ -445,7 +457,8 @@ export async function startAutomationRunAttempt(
     let [started] = await txQuery([
       "UPDATE automation_runs SET state = 'running', attempt =",
       param(attempt),
-      ', started_at = COALESCE(started_at, now()), pass_started_at = COALESCE(pass_started_at, now()) WHERE id =',
+      ', started_at = COALESCE(started_at, now()), pass_started_at = COALESCE(pass_started_at, now()),',
+      'script_ended_at = CASE WHEN commit_started_at IS NULL THEN NULL ELSE script_ended_at END WHERE id =',
       param(id),
       "AND state IN ('pending', 'running') AND (attempt IS NULL OR attempt <=",
       param(attempt),
@@ -549,14 +562,47 @@ export async function recordAutomationRunVersion(
   ]);
 }
 
-// Records that `attempt` admitted the run. Refused unless the run is running
-// and `attempt` owns it.
+// The per-run caps a run is held to: the card's, lowered to its automation's
+// caps snapshot, with `seconds` lowered to the longest run the platform
+// allows.
+export type AutomationRunHeldCaps = Pick<
+  AutomationCaps,
+  | 'callApiCalls'
+  | 'responseBytes'
+  | 'resolveCalls'
+  | 'aiCredits'
+  | 'writes'
+  | 'seconds'
+>;
+
+// Records that `attempt` admitted the run, with the per-run caps it holds the
+// run to (`heldCaps`), in one write. The caps outlast the attempt: every call
+// the run makes is held to them (`readRunLimits`), and the automation's view
+// reads them back once the run has ended. With `null`, the run has none
+// recorded, and its calls are held to the card's caps lowered to the caps
+// snapshot. Refused unless the run is running and `attempt` owns it.
 export async function recordAutomationRunAdmitted(
   dbAdapter: DBAdapter,
   id: string,
   attempt: number,
+  heldCaps: AutomationRunHeldCaps | null,
 ): Promise<AutomationRun | undefined> {
-  return await updateOwned(dbAdapter, id, attempt, ['admitted_at = now()']);
+  return await updateOwned(dbAdapter, id, attempt, [
+    'admitted_at = now()',
+    ...(heldCaps
+      ? [
+          ', held_caps =',
+          param(
+            JSON.stringify(
+              Object.fromEntries(
+                HELD_CAP_NAMES.map((name) => [name, heldCaps[name]]),
+              ),
+            ),
+          ),
+          '::jsonb',
+        ]
+      : []),
+  ]);
 }
 
 // Holds `credits`, the most the run can cost, against its identity's balance
@@ -678,6 +724,22 @@ export function runCreditHoldCounts(alias: string): Expression {
     param(UNRELEASED_RUN_HOLD_SECONDS),
     ')))',
   ] as Expression;
+}
+
+// Records that the script of `attempt` ended and its commit begins. Refused
+// unless the run is running, `attempt` owns it, and no commit was claimed.
+export async function recordAutomationRunScriptEnded(
+  dbAdapter: DBAdapter,
+  id: string,
+  attempt: number,
+): Promise<AutomationRun | undefined> {
+  return await updateOwned(
+    dbAdapter,
+    id,
+    attempt,
+    ['script_ended_at = now()'],
+    ['AND commit_started_at IS NULL'],
+  );
 }
 
 // Claims the run's one commit for `attempt`. The claim is refused unless the
@@ -1160,12 +1222,13 @@ export async function keepRunJournalAndBase(
 }
 
 // The columns of a run that waits: no pass going, so no time limit running;
-// no admission or version, which its next pass's attempt records again; and
+// no admission or version, which its next pass's attempt records again; no
+// script end, since its next pass runs the script again; and
 // no credit hold, which that attempt's admission takes again, so a waiting
 // run holds nothing against its identity's balance. The attempt stays, which
 // keeps an attempt that ran it from taking it again.
 const WAITING_RUN: Expression = [
-  "state = 'waiting', pass_started_at = NULL, admitted_at = NULL, passes_tab_ms = prerender_tab_ms,",
+  "state = 'waiting', pass_started_at = NULL, admitted_at = NULL, script_ended_at = NULL, passes_tab_ms = prerender_tab_ms,",
   'version_key = NULL, version_call_api_calls = NULL, version_operations = NULL,',
   'credit_hold_released_at = CASE WHEN cost_ceiling_credits IS NULL THEN credit_hold_released_at ELSE now() END',
 ];
@@ -1725,6 +1788,7 @@ function runFromRow(row: Record<string, PgPrimitive>): AutomationRun {
     versionOperations: jsonColumn<AutomationOperationDeclaration[]>(
       row.version_operations,
     ),
+    heldCaps: heldCapsFromColumn(row.held_caps),
     state: row.state as AutomationRunState,
     errorReason: (row.error_reason as string | null) ?? null,
     errorMessage: (row.error_message as string | null) ?? null,
@@ -1751,11 +1815,41 @@ function runFromRow(row: Record<string, PgPrimitive>): AutomationRun {
         : Number(row.overlay_base_attempt),
     passesTabMs: Number(row.passes_tab_ms ?? 0),
     admittedAt: iso(row.admitted_at),
+    scriptEndedAt: iso(row.script_ended_at),
     commitStartedAt: iso(row.commit_started_at),
     committedAt: iso(row.committed_at),
     finishedAt: iso(row.finished_at),
   };
 }
+
+// A run's `held_caps` column as the caps it holds, or null when it is empty
+// or any cap in it isn't a number.
+export function heldCapsFromColumn(
+  value: PgPrimitive | undefined,
+): AutomationRunHeldCaps | null {
+  let caps = jsonColumn<unknown>(value);
+  if (!caps || typeof caps !== 'object' || Array.isArray(caps)) {
+    return null;
+  }
+  let held = {} as AutomationRunHeldCaps;
+  for (let name of HELD_CAP_NAMES) {
+    let cap = (caps as Record<string, unknown>)[name];
+    if (typeof cap !== 'number' || !Number.isFinite(cap)) {
+      return null;
+    }
+    held[name] = cap;
+  }
+  return held;
+}
+
+const HELD_CAP_NAMES: readonly (keyof AutomationRunHeldCaps)[] = [
+  'callApiCalls',
+  'responseBytes',
+  'resolveCalls',
+  'aiCredits',
+  'writes',
+  'seconds',
+];
 
 // A jsonb column as the driver hands it back: parsed, or as its text.
 function jsonColumn<T>(value: PgPrimitive | undefined): T | null {
