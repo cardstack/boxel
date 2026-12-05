@@ -18,6 +18,7 @@ import { action } from '@ember/object';
 import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { guidFor } from '@ember/object/internals';
+import { schedule } from '@ember/runloop';
 import { consume, provide } from 'ember-provide-consume-context';
 import { TrackedMap } from 'tracked-built-ins';
 import {
@@ -1137,7 +1138,7 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
     // rather than the route that took its place.
     let list = (event?.currentTarget as Element | null)?.closest('ol');
     let direction = by < 0 ? 'up' : 'down';
-    requestAnimationFrame(() => {
+    schedule('afterRender', () => {
       let item = list?.children[to];
       let button =
         item?.querySelector<HTMLButtonElement>(
