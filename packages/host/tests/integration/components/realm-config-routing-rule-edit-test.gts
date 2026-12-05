@@ -74,6 +74,7 @@ module(
     async function renderRealmConfigEdit(
       hostRoutingRules: Array<Record<string, unknown>>,
       relationships?: Record<string, unknown>,
+      opts: { closed?: boolean } = {},
     ) {
       let loader = getService('loader-service').loader;
       let cardApi: typeof import('@cardstack/base/card-api') =
@@ -142,7 +143,24 @@ module(
         },
       );
       await waitFor(`[data-test-stack-card="${testRealmURL}realm"]`);
+      if (!opts.closed) {
+        await openAllRoutes();
+      }
       return { adapter };
+    }
+
+    // A saved route shows only its summary line until it is opened. Opens
+    // every route, child routes included.
+    async function openAllRoutes() {
+      for (;;) {
+        let closed = document.querySelector(
+          '[data-test-route-toggle][aria-expanded="false"]',
+        ) as HTMLElement | null;
+        if (!closed) {
+          return;
+        }
+        await click(closed);
+      }
     }
 
     test('the card chooser is locked to the consuming realm', async function (assert) {
@@ -325,19 +343,23 @@ module(
       );
     });
 
-    test('renders the aggregate duplicate-path warning when paths repeat', async function (assert) {
+    test('a repeated path is warned about on the route that repeats it, once', async function (assert) {
       await renderRealmConfigEdit([
-        { path: '/docs' },
-        { path: '/docs' },
-        { path: '/pricing' },
+        { path: '/docs', redirectTo: '/a' },
+        { path: '/docs', redirectTo: '/b' },
+        { path: '/pricing', redirectTo: '/c' },
       ]);
 
+      await waitFor('[data-test-route="2"] [data-test-route-warning]');
+      assert
+        .dom('[data-test-route="2"] [data-test-route-warning="duplicate-path"]')
+        .containsText('/docs', 'the second route says its path is taken');
+      assert
+        .dom('[data-test-route-warning="duplicate-path"]')
+        .exists({ count: 1 }, 'the warning is shown once, on that route');
       assert
         .dom('[data-test-duplicate-path-warning]')
-        .exists('the duplicate banner is shown');
-      assert
-        .dom('[data-test-duplicate-path-warning]')
-        .containsText('/docs', 'the duplicate banner names the repeated path');
+        .doesNotExist('no second, realm-wide warning repeats it');
     });
 
     test('warns when a routing rule points to a card that no longer exists', async function (assert) {
@@ -351,32 +373,36 @@ module(
         },
       });
 
-      await waitFor('[data-test-dangling-routing-warning]');
+      await waitFor('[data-test-route-warning="invalid-instance"]');
       assert
-        .dom('[data-test-dangling-routing-warning]')
-        .exists('the dangling-routing banner is shown');
-      assert
-        .dom('[data-test-dangling-routing-warning]')
+        .dom(
+          '[data-test-route="1"] [data-test-route-warning="invalid-instance"]',
+        )
         .containsText(
-          '/gone',
-          'the banner names the path with the dead target',
+          'no longer exists',
+          'the route with the dead target says so',
         );
     });
 
-    test('rules with unset paths warn as duplicates of explicit "/" rules', async function (assert) {
-      // A rule with no path stored is rendered exactly like one with
-      // path "/" (the slash accessory is always present and the input
-      // is empty for both), so the duplicate-path warning should treat
-      // them as the conflict the user sees. The edit component is
-      // expected to normalize unset paths to "/" on mount.
-      await renderRealmConfigEdit([{ path: '/' }, {}]);
+    test('a route with no path says so, and opening the editor writes nothing', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([
+        { path: '/', redirectTo: '/a' },
+        { redirectTo: '/b' },
+      ]);
+      let before = JSON.stringify(
+        (await adapter.openFile('realm.json'))?.content,
+      );
 
+      await waitFor('[data-test-route="2"] [data-test-route-warning]');
       assert
-        .dom('[data-test-duplicate-path-warning]')
-        .exists('the duplicate banner is shown for visually-equal "/" rules');
-      assert
-        .dom('[data-test-duplicate-path-warning]')
-        .containsText('/', 'the duplicate banner names the conflicting path');
+        .dom('[data-test-route="2"] [data-test-route-warning="invalid-path"]')
+        .containsText('This route has no address');
+      await settled();
+      assert.strictEqual(
+        JSON.stringify((await adapter.openFile('realm.json'))?.content),
+        before,
+        'realm.json is not changed by opening the editor',
+      );
     });
 
     test('the chooser gets a consuming realm even when no RealmURLContext is provided (code submode)', async function (assert) {
@@ -454,6 +480,7 @@ module(
           >,
           'edit',
         );
+        await openAllRoutes();
         await waitFor('[data-test-add-new="instance"]');
         await click('[data-test-add-new="instance"]');
 
@@ -576,21 +603,19 @@ module(
         { path: '/fine', redirectTo: '/terms' },
       ]);
 
+      await waitFor('[data-test-route-warning="redirect-cycle"]');
       assert
-        .dom('[data-test-redirect-loop-warning]')
-        .exists('the redirect-loop banner is shown');
+        .dom('[data-test-route="1"] [data-test-route-warning="redirect-cycle"]')
+        .exists('the self-redirect is flagged');
       assert
-        .dom('[data-test-redirect-loop-warning]')
-        .containsText('/tos', 'the banner names the self-redirect');
+        .dom('[data-test-route="2"] [data-test-route-warning="redirect-cycle"]')
+        .exists('one half of the ring is flagged');
       assert
-        .dom('[data-test-redirect-loop-warning]')
-        .containsText('/a', 'the banner names both halves of the ring');
+        .dom('[data-test-route="3"] [data-test-route-warning="redirect-cycle"]')
+        .exists('the other half of the ring is flagged');
       assert
-        .dom('[data-test-redirect-loop-warning]')
-        .doesNotContainText(
-          '/fine',
-          'a terminating redirect is not flagged as a loop',
-        );
+        .dom('[data-test-route="4"] [data-test-route-warning="redirect-cycle"]')
+        .doesNotExist('a terminating redirect is not flagged as a loop');
     });
 
     test('no redirect-loop warning for rules that terminate', async function (assert) {
@@ -599,9 +624,10 @@ module(
         { path: '/blog', redirectTo: 'https://example.com/blog' },
       ]);
 
+      await waitFor('[data-test-route="1"] [data-test-route-status]');
       assert
-        .dom('[data-test-redirect-loop-warning]')
-        .doesNotExist('no banner when nothing loops');
+        .dom('[data-test-route-warning="redirect-cycle"]')
+        .doesNotExist('no warning when nothing loops');
     });
 
     test('typing into the path input always stores a leading slash', async function (assert) {
@@ -705,7 +731,7 @@ module(
           'the later sibling says it is tried after the earlier one',
         );
       assert
-        .dom('[data-test-duplicate-path-warning]')
+        .dom('[data-test-route-warning="duplicate-path"]')
         .doesNotExist('dynamic siblings may share a path');
     });
 
@@ -963,7 +989,7 @@ module(
         name: 'start',
         card: './Pet/:id',
       });
-      assert.strictEqual(saved.link, null, 'the card link is removed');
+      assert.strictEqual(saved.link, undefined, 'the card link is removed');
     });
 
     test('a route switched to a card by field value is saved only when complete', async function (assert) {
@@ -1023,7 +1049,7 @@ module(
         type: { module: './pet', name: 'Pet' },
         match: { name: ':name' },
       });
-      assert.strictEqual(saved.link, null, 'the card link is removed');
+      assert.strictEqual(saved.link, undefined, 'the card link is removed');
     });
 
     test('a chosen card can be changed with a labeled button', async function (assert) {
@@ -1199,10 +1225,22 @@ module(
         ).endsWith('Pet/mango'),
         'the link moved with its route',
       );
+      assert.notOk(
+        'hostRoutingRules.0.instance' in data.relationships,
+        'the route now in the first place has no link, and no null entry',
+      );
+
+      await click('[data-test-remove-route="1"]');
+      await waitUntil(
+        async () => (await stored()).attributes.hostRoutingRules.length === 1,
+      );
+      data = await stored();
       assert.deepEqual(
-        data.relationships['hostRoutingRules.0.instance']?.links,
-        { self: null },
-        'the route now in the first place has no link',
+        Object.keys(data.relationships ?? {}).filter((key) =>
+          key.startsWith('hostRoutingRules.'),
+        ),
+        [],
+        'a removed route leaves no link behind',
       );
     });
 
@@ -1251,9 +1289,15 @@ module(
         .dom(`${newChild} [data-test-route-full-path]`)
         .hasText('/c/:category', 'the new child continues its parent path');
 
+      assert
+        .dom(`${newChild} [data-test-new-route-save]`)
+        .isDisabled('it is saved only when it is complete');
       await choose(`${newChild} [data-test-route-type-select]`, 'Pet');
+      await fillIn(`${newChild} [data-test-address-text="0"]`, 'pets');
+      await choose(`${newChild} [data-test-address-value="1"]`, 'name');
       await click(`${newChild} [data-test-new-route-save]`);
       await waitFor('[data-test-route="2.1"]');
+      await openAllRoutes();
       assert
         .dom('[data-test-route="2.1"] [data-test-route-parent]')
         .exists('a dynamic child of a dynamic route asks for its parent link');
@@ -1275,9 +1319,7 @@ module(
       await waitFor(newRoute);
       assert.dom(addButton).doesNotExist('one new route is open at a time');
       assert.dom('[data-test-new-route-save]').isDisabled();
-      assert
-        .dom('[data-test-new-route-missing]')
-        .hasText('Choose a card to save this route.');
+      assert.dom('[data-test-new-route-missing]').hasText('Choose a card.');
       assert.dom('[data-test-route-item]').exists({ count: 1 });
 
       await click(
@@ -1306,6 +1348,181 @@ module(
       await click('[data-test-new-route-cancel]');
       assert.dom(newRoute).doesNotExist('a cancelled route is gone');
       assert.dom('[data-test-route-item]').exists({ count: 2 });
+    });
+    test('a card by file path route is saved only when its address is complete', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([
+        { path: '/docs', redirectTo: '/a' },
+      ]);
+      let storedRules = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules;
+      };
+      let newRoute = '[data-test-new-route]';
+
+      await click('[data-test-route-list] ~ [data-test-add-route]');
+      await click(
+        `${newRoute} [data-test-boxel-radio-option-id="card-id"] input[type="radio"]`,
+      );
+      await choose(`${newRoute} [data-test-route-card-folder]`, 'Pet');
+      await choose(`${newRoute} [data-test-address-value="1"]`, 'file name');
+      assert
+        .dom('[data-test-new-route-save]')
+        .isDisabled('the fixed text of the address is still empty');
+      assert
+        .dom('[data-test-new-route-missing]')
+        .hasText('Fill in every part of the address.');
+
+      await fillIn(`${newRoute} [data-test-address-text="0"]`, 'pets');
+      assert.dom('[data-test-new-route-save]').isEnabled();
+      await click('[data-test-new-route-save]');
+      await waitUntil(async () => (await storedRules())?.length === 2);
+      assert.deepEqual((await storedRules())[1], {
+        path: '/pets/:id',
+        card: './Pet/:id',
+      });
+
+      // A saved route switched to this type is saved only when its address
+      // is complete too.
+      await click(
+        '[data-test-route="1"] [data-test-routing-rule-kind] [data-test-boxel-radio-option-id="card-id"] input[type="radio"]',
+      );
+      await choose(
+        '[data-test-route="1"] [data-test-route-card-folder]',
+        'Pet',
+      );
+      await click('[data-test-route="1"] [data-test-address-add-text]');
+      await click('[data-test-route="1"] [data-test-address-add-value]');
+      await choose(
+        '[data-test-route="1"] [data-test-address-value="2"]',
+        'file name',
+      );
+      assert.deepEqual(
+        (await storedRules())[0],
+        { path: '/docs', redirectTo: '/a' },
+        'the route keeps its redirect while a part of the address is empty',
+      );
+      await fillIn('[data-test-route="1"] [data-test-address-text="1"]', 'p');
+      await waitUntil(async () => (await storedRules())[0]?.card);
+      assert.deepEqual((await storedRules())[0], {
+        path: '/docs/p/:id',
+        card: './Pet/:id',
+      });
+    });
+
+    test('a saved route shows a summary line until it is opened', async function (assert) {
+      await renderRealmConfigEdit(
+        [
+          { path: '/old', redirectTo: '/new', statusCode: 301 },
+          { path: '/p/:id', card: './Pet/:id' },
+        ],
+        undefined,
+        { closed: true },
+      );
+
+      await waitFor('[data-test-route="1"] [data-test-route-status]');
+      assert
+        .dom('[data-test-route="1"] [data-test-route-summary]')
+        .hasText('To /new (permanent)');
+      assert
+        .dom('[data-test-route="2"] [data-test-route-summary]')
+        .hasText('Cards in Pet');
+      assert
+        .dom('[data-test-route="1"] [data-test-redirect-input]')
+        .doesNotExist('the form is closed');
+
+      await click('[data-test-route="1"] [data-test-route-toggle]');
+      assert
+        .dom('[data-test-route="1"] [data-test-redirect-input]')
+        .hasValue('/new', 'Edit opens the form');
+      assert
+        .dom('[data-test-route="2"] [data-test-redirect-input]')
+        .doesNotExist('the other route stays closed');
+      await click('[data-test-route="1"] [data-test-route-toggle]');
+      assert
+        .dom('[data-test-route="1"] [data-test-redirect-input]')
+        .doesNotExist('Close closes it again');
+    });
+
+    test('a closed route with a problem shows the problem under its summary', async function (assert) {
+      await renderRealmConfigEdit(
+        [
+          { path: '/docs', redirectTo: '/a' },
+          { path: '/docs', redirectTo: '/b' },
+        ],
+        undefined,
+        { closed: true },
+      );
+
+      await waitFor('[data-test-route="2"] [data-test-route-closed-problem]');
+      assert
+        .dom('[data-test-route="2"] [data-test-route-closed-problem]')
+        .containsText('Another route already uses the address /docs');
+      assert
+        .dom('[data-test-route="1"] [data-test-route-closed-problem]')
+        .doesNotExist();
+    });
+
+    test('an emptied redirect target is not saved, and the route says what it keeps', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([
+        { path: '/old', redirectTo: '/new' },
+      ]);
+
+      await fillIn('[data-test-redirect-input]', '');
+      assert
+        .dom('[data-test-redirect-kept]')
+        .containsText('keeps sending them to /new');
+      await settled();
+      let file = await adapter.openFile('realm.json');
+      assert.deepEqual(
+        JSON.parse(file!.content as string).data.attributes.hostRoutingRules,
+        [{ path: '/old', redirectTo: '/new' }],
+        'realm.json keeps the last target, with no blank one',
+      );
+
+      await fillIn('[data-test-redirect-input]', '/newer');
+      assert.dom('[data-test-redirect-kept]').doesNotExist();
+      await waitUntil(async () => {
+        let f = await adapter.openFile('realm.json');
+        return (
+          JSON.parse(f!.content as string).data.attributes.hostRoutingRules[0]
+            .redirectTo === '/newer'
+        );
+      });
+      assert.ok(true, 'a new target is saved');
+    });
+
+    test('a new route shows a problem before it is saved', async function (assert) {
+      await renderRealmConfigEdit([{ path: '/docs', redirectTo: '/a' }]);
+
+      await click('[data-test-add-route]');
+      let newRoute = '[data-test-new-route]';
+      await click(
+        `${newRoute} [data-test-boxel-radio-option-id="redirect"] input[type="radio"]`,
+      );
+      assert
+        .dom(`${newRoute} [data-test-route-warning]`)
+        .doesNotExist('an empty new route shows no warning');
+      await fillIn(`${newRoute} [data-test-path-input] input`, 'docs');
+      await fillIn(`${newRoute} [data-test-redirect-input]`, '/b');
+      await waitFor(`${newRoute} [data-test-route-warning="duplicate-path"]`);
+      assert
+        .dom(`${newRoute} [data-test-route-warning="duplicate-path"]`)
+        .containsText('Another route already uses the address /docs');
+      assert
+        .dom(`${newRoute} [data-test-route-status]`)
+        .hasAttribute('data-test-route-status', 'dropped');
+
+      await fillIn(`${newRoute} [data-test-path-input] input`, 'help');
+      await waitUntil(
+        () =>
+          !document.querySelector(
+            `${newRoute} [data-test-route-warning="duplicate-path"]`,
+          ),
+      );
+      assert
+        .dom(`${newRoute} [data-test-route-status]`)
+        .doesNotExist('a new route with no problem shows no status');
     });
   },
 );

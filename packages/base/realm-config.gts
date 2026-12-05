@@ -6,7 +6,6 @@ import {
   contains,
   containsMany,
   getComponent,
-  getRelationshipMembershipState,
   instanceRealmId,
   linksTo,
   queryableValue,
@@ -34,8 +33,6 @@ import {
   PermissionsContextName,
   cardDefComputedFields,
   chooseCard,
-  findDuplicateRoutingPaths,
-  findRedirectCycles,
   getField,
   getFieldIcon,
   isAbsoluteIdentifier,
@@ -86,13 +83,8 @@ import { consume } from 'ember-provide-consume-context';
 import { startCase } from 'lodash-es';
 import type { FieldsTypeFor } from './card-api';
 import { isLiveRender } from './render-context';
-import { Alert } from '@cardstack/pretui/components/alert';
 import RealmApiKeys from './realm-api-keys';
-import {
-  HostRoutesEditor,
-  RoutingRuleEditor,
-  routeKind,
-} from './host-routes-editor';
+import { HostRoutesEditor, RoutingRuleEditor } from './host-routes-editor';
 import RealmAutomations, {
   RealmAutomationNotices,
   type Automation,
@@ -227,14 +219,40 @@ export class RoutingRuleField extends FieldDef {
   // writes every field: null for an unset one, `{}` for an unset type and
   // `[]` for no child routes, which buries the route in realm.json. A card
   // PATCH replaces the `hostRoutingRules` array whole, so a key left out here
-  // is gone from the file, not kept from the stored route. Child routes come
-  // through this hook too, so the whole tree is compact.
+  // is gone from the file, not kept from the stored route. The same is true
+  // of the routes' card links: the realm keeps no link of a replaced array's
+  // items that the patch leaves out (see `mergeRelationships`), so a route
+  // with no card is saved with no link, rather than `"self": null`. Child
+  // routes come through this hook too, so the whole tree is compact.
   static [serialize](
     ...args: Parameters<(typeof FieldDef)[typeof serialize]>
   ): any {
     let resource = super[serialize](...args);
     compactRoutingRule(resource?.attributes);
+    dropEmptyLinks(resource);
     return resource;
+  }
+}
+
+function dropEmptyLinks(
+  resource: { relationships?: Record<string, any> } | undefined,
+) {
+  let relationships = resource?.relationships;
+  if (!relationships) {
+    return;
+  }
+  for (let [key, relationship] of Object.entries(relationships)) {
+    if (
+      relationship?.links?.self == null &&
+      relationship?.links?.search == null &&
+      relationship?.data == null &&
+      relationship?.meta == null
+    ) {
+      delete relationships[key];
+    }
+  }
+  if (Object.keys(relationships).length === 0) {
+    delete resource!.relationships;
   }
 }
 
@@ -1603,21 +1621,6 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
     return Object.fromEntries(fields) as FieldsTypeFor<RealmConfig>;
   }
 
-  // Fixed paths that more than one top-level route takes. Dynamic routes may
-  // share a path: siblings that match the same path are tried in order
-  // (ADR 036 §1.2), so only fixed card routes and redirects take part.
-  get duplicatePaths(): string[] {
-    return findDuplicateRoutingPaths(
-      (this.args.model.hostRoutingRules ?? []).filter((rule) => {
-        if (!rule) {
-          return false;
-        }
-        let kind = routeKind(rule as RoutingRuleField);
-        return kind === 'card' || kind === 'redirect';
-      }),
-    );
-  }
-
   // A new top-level route: a fixed card route at the realm root, until the
   // author gives it a path and a form.
   createRoutingRule = (): RoutingRuleField =>
@@ -1625,38 +1628,6 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
 
   get configRealmURL(): URL | undefined {
     return this.args.model[realmURL];
-  }
-
-  // Redirect rules that chain back on themselves. The realm drops these
-  // when it reads the config — a served loop would bounce visitors until
-  // the browser gave up — so the path silently stops routing until the
-  // owner breaks the ring.
-  get redirectLoopPaths(): string[] {
-    return findRedirectCycles(this.args.model.hostRoutingRules);
-  }
-
-  // Routing rules whose linked target card no longer exists. The
-  // `instance` linksTo resolves to a terminal broken-link state once the
-  // editor has tried to load it ('not-found' for a 404, 'error' for an
-  // upstream failure). Surfacing these lets the owner repair the rule
-  // before publishing — a dangling target otherwise degrades that routed
-  // path to a 404 placeholder on the published site.
-  get danglingRoutingRulePaths(): string[] {
-    let rules = this.args.model.hostRoutingRules ?? [];
-    let paths: string[] = [];
-    for (let rule of rules) {
-      if (!rule) {
-        continue;
-      }
-      let slot = getRelationshipMembershipState(
-        rule as unknown as CardDef,
-        'instance',
-      ).membership?.[0];
-      if (slot?.kind === 'not-found' || slot?.kind === 'error') {
-        paths.push(rule.path ?? '(no path)');
-      }
-    }
-    return paths;
   }
 
   // CardInfoTemplates.edit insists on a strict `CardDef` for `@model`;
@@ -1711,45 +1682,6 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
       {{#if this.displayFields}}
         <section class='own-display-fields'>
           {{#each-in this.displayFields as |key Field|}}
-            {{#if (eq key 'hostRoutingRules')}}
-              {{#if this.duplicatePaths.length}}
-                <Alert
-                  @tone='warning'
-                  class='routes-warning'
-                  data-test-duplicate-path-warning
-                >
-                  Duplicate paths:
-                  {{#each this.duplicatePaths as |p i|}}
-                    {{#if i}}, {{/if}}<code>{{p}}</code>
-                  {{/each}}
-                </Alert>
-              {{/if}}
-              {{#if this.danglingRoutingRulePaths.length}}
-                <Alert
-                  @tone='warning'
-                  class='routes-warning'
-                  data-test-dangling-routing-warning
-                >
-                  These paths point to a card that no longer exists:
-                  {{#each this.danglingRoutingRulePaths as |p i|}}
-                    {{#if i}}, {{/if}}<code>{{p}}</code>
-                  {{/each}}
-                </Alert>
-              {{/if}}
-              {{#if this.redirectLoopPaths.length}}
-                <Alert
-                  @tone='warning'
-                  class='routes-warning'
-                  data-test-redirect-loop-warning
-                >
-                  These redirects loop back on themselves and will not be
-                  applied:
-                  {{#each this.redirectLoopPaths as |p i|}}
-                    {{#if i}}, {{/if}}<code>{{p}}</code>
-                  {{/each}}
-                </Alert>
-              {{/if}}
-            {{/if}}
             <FieldContainer
               @label={{startCase key}}
               @icon={{if
@@ -1826,12 +1758,6 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
       .notes-footer {
         padding: var(--realm-config-padding);
         background-color: var(--muted);
-      }
-      .routes-warning code {
-        font-family: var(--boxel-font-family-mono, monospace);
-        background: color-mix(in oklch, var(--foreground) 6%, transparent);
-        padding: 0 4px;
-        border-radius: 3px;
       }
     </style>
   </template>
