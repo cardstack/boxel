@@ -22,6 +22,7 @@ import type {
 import {
   automationInitiatedPriority,
   Deferred,
+  forceCancelJobById,
   INDEX_JOB_TYPES,
   registerQueueJobDefinition,
   systemInitiatedPrerenderHtmlPriority,
@@ -305,6 +306,83 @@ module(basename(import.meta.filename), function () {
         'a job reporting nothing is cut off at its deadline',
       );
       releaseHandler();
+    });
+
+    test('a job cancelled while it runs gives up its worker', async function (assert) {
+      // Deleting a realm cancels its running jobs in the database without
+      // stopping their handlers. A handler that keeps reporting progress never
+      // reaches its deadline, so without a status check the one worker would
+      // stay on the cancelled job, and the job behind it would never start.
+      let releaseHandler!: () => void;
+      let reservationSeen!: number;
+      let heartbeats: ReturnType<typeof setInterval> | undefined;
+      let handlerStarted = new Promise<void>((resolveStarted) => {
+        runner.register(
+          'cancelled-job',
+          async (args: { jobInfo?: { reservationId: number } }) => {
+            reservationSeen = args.jobInfo!.reservationId;
+            heartbeats = setInterval(() => heartbeatJob(reservationSeen), 200);
+            resolveStarted();
+            await new Promise<void>((res) => (releaseHandler = res));
+            return { late: true };
+          },
+        );
+      });
+      runner.register('next-job', async () => ({ ran: true }));
+
+      try {
+        let cancelled = await publisher.publish<{ late: boolean }>({
+          jobType: 'cancelled-job',
+          concurrencyGroup: 'cancelled-group',
+          timeout: 600, // clamped to 2s, which the heartbeats keep re-arming
+          args: { n: 1 },
+        });
+        await handlerStarted;
+        let next = await publisher.publish<{ ran: boolean }>({
+          jobType: 'next-job',
+          concurrencyGroup: 'next-group',
+          timeout: 600,
+          args: { n: 2 },
+        });
+
+        // Past several deadlines: the heartbeats are what keep it running.
+        await new Promise((res) => setTimeout(res, 3000));
+        let [running] = (await adapter.execute(
+          `SELECT status FROM jobs WHERE id = $1`,
+          { bind: [cancelled.id] },
+        )) as { status: string }[];
+        assert.strictEqual(
+          running.status,
+          'unfulfilled',
+          'a handler that reports progress keeps its job past the deadline',
+        );
+
+        await forceCancelJobById(adapter, String(cancelled.id));
+        await assert.rejects(
+          cancelled.done,
+          (e: { message?: string }) =>
+            e?.message === 'User initiated job cancellation',
+          'the cancelled job answers its waiter',
+        );
+
+        let started = Date.now();
+        assert.deepEqual(
+          await next.done,
+          { ran: true },
+          'the job queued behind the cancelled one runs',
+        );
+        assert.ok(
+          Date.now() - started < 10_000,
+          `the worker let go of the cancelled job within one status check (took ${Date.now() - started}ms)`,
+        );
+        assert.false(
+          jobHeartbeatRegistered(reservationSeen),
+          'the cancelled job stops being tracked',
+        );
+      } finally {
+        clearInterval(heartbeats);
+        releaseHandler?.();
+      }
     });
 
     test('a job cut off at its deadline stops being tracked', async function (assert) {

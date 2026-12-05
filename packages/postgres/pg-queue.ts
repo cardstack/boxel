@@ -99,6 +99,20 @@ const MAX_JOB_TIMEOUT_SEC = FROM_SCRATCH_JOB_TIMEOUT_SEC;
 // pass had already been running.
 const LEASE_GRACE_SEC = 30;
 
+// How often a worker checks that the job it is running is still unfulfilled.
+// Something other than the worker can finish a running job — deleting a realm
+// cancels its running index and prerender jobs, and the worker manager rejects
+// a job whose worker it judges dead — and the handler is never told. The
+// worker stops waiting for that handler at the next check rather than at its
+// deadline, which a handler that keeps heartbeating may never reach, so the
+// jobs queued behind it don't wait on work nobody will keep.
+const RUNNING_JOB_STATUS_CHECK_MS = 2000;
+
+// The race outcome for a job something else finished while its handler ran.
+class JobFinishedElsewhere extends Error {
+  name = 'JobFinishedElsewhere';
+}
+
 interface CoalesceCandidateRow extends Pick<
   JobsTable,
   | 'id'
@@ -1110,6 +1124,42 @@ export class PgQueueRunner implements QueueRunner {
             });
             armDeadline();
 
+            // Watches the job row for a verdict this worker didn't write (see
+            // RUNNING_JOB_STATUS_CHECK_MS). Reads on the pool, like the lease
+            // extension, and skips a tick while the previous read is out.
+            let onFinishedElsewhere: ((status: string) => void) | undefined;
+            let statusCheckPending = false;
+            let statusCheck = setInterval(() => {
+              if (statusCheckPending) {
+                return;
+              }
+              statusCheckPending = true;
+              void this.#pgClient
+                .execute(`SELECT status FROM jobs WHERE id = $1`, {
+                  bind: [jobToRun.id],
+                })
+                .then((rows) => {
+                  let status = rows[0]?.status;
+                  if (status !== 'unfulfilled') {
+                    onFinishedElsewhere?.(
+                      typeof status === 'string' ? status : 'deleted',
+                    );
+                  }
+                })
+                .catch((e: unknown) => {
+                  log.warn(
+                    `%s: could not check the status of running job %s: %s`,
+                    this.#workerId,
+                    jobToRun.id,
+                    (e as Error)?.message ?? e,
+                  );
+                })
+                .finally(() => {
+                  statusCheckPending = false;
+                });
+            }, RUNNING_JOB_STATUS_CHECK_MS);
+            statusCheck.unref();
+
             result = await Promise.race([
               this.runJob(jobToRun.job_type, jobToRun.args, {
                 jobId: jobToRun.id,
@@ -1130,7 +1180,21 @@ export class PgQueueRunner implements QueueRunner {
               new Promise<'timeout'>((r) => {
                 onDeadline = () => r('timeout');
               }),
+              // A job finished elsewhere has nobody waiting for its result,
+              // and its handler can't commit what it does (`Batch` refuses the
+              // commit of an attempt that no longer holds its job), so the
+              // worker moves on. The handler runs on until it settles, as a
+              // timed-out one does.
+              new Promise<never>((_, reject) => {
+                onFinishedElsewhere = (status) =>
+                  reject(
+                    new JobFinishedElsewhere(
+                      `job ${jobToRun.id} (type=${jobToRun.job_type} group=${jobToRun.concurrency_group}) became ${status} while its handler was running; the worker stops waiting for the handler after ${Math.round((Date.now() - jobStartedAt) / 1000)}s`,
+                    ),
+                  );
+              }),
             ]).finally(() => {
+              clearInterval(statusCheck);
               // On the race, not on the handler. The timeout exists precisely
               // for a handler promise that never settles, so cleanup hung off
               // the handler would never run in the one case it matters — the
@@ -1154,35 +1218,43 @@ export class PgQueueRunner implements QueueRunner {
             }
             newStatus = 'resolved';
           } catch (err: any) {
-            Sentry.captureException(err);
-            // ECONNREFUSED typically means the upstream's port wasn't bound
-            // when the job tried to reach it — common during boot, where
-            // workers can come up before their upstream service. Log a
-            // single line so a transient startup race doesn't bury genuine
-            // job failures in stack-trace noise; Sentry still captures the
-            // full error for deployed-environment visibility.
-            let cause = err?.cause;
-            if (
-              err?.code === 'ECONNREFUSED' ||
-              cause?.code === 'ECONNREFUSED'
-            ) {
-              let target =
-                cause?.address && cause?.port
-                  ? `${cause.address}:${cause.port}`
-                  : 'upstream';
-              console.warn(
-                `job ${jobToRun.id} (${jobToRun.job_type}) failed: ECONNREFUSED to ${target}`,
-              );
+            if (err instanceof JobFinishedElsewhere) {
+              // Not a failure of the job. Whatever finished it recorded its
+              // verdict, so the one below is superseded and writes nothing.
+              log.warn(`%s: %s`, this.#workerId, err.message);
+              result = flattenErrorForJsonb(err);
+              newStatus = 'rejected';
             } else {
-              console.error(
-                `Error running job ${jobToRun.id}: jobType=${
-                  jobToRun.job_type
-                } args=${JSON.stringify(jobToRun.args)}`,
-                err,
-              );
+              Sentry.captureException(err);
+              // ECONNREFUSED typically means the upstream's port wasn't bound
+              // when the job tried to reach it — common during boot, where
+              // workers can come up before their upstream service. Log a
+              // single line so a transient startup race doesn't bury genuine
+              // job failures in stack-trace noise; Sentry still captures the
+              // full error for deployed-environment visibility.
+              let cause = err?.cause;
+              if (
+                err?.code === 'ECONNREFUSED' ||
+                cause?.code === 'ECONNREFUSED'
+              ) {
+                let target =
+                  cause?.address && cause?.port
+                    ? `${cause.address}:${cause.port}`
+                    : 'upstream';
+                console.warn(
+                  `job ${jobToRun.id} (${jobToRun.job_type}) failed: ECONNREFUSED to ${target}`,
+                );
+              } else {
+                console.error(
+                  `Error running job ${jobToRun.id}: jobType=${
+                    jobToRun.job_type
+                  } args=${JSON.stringify(jobToRun.args)}`,
+                  err,
+                );
+              }
+              result = flattenErrorForJsonb(err);
+              newStatus = 'rejected';
             }
-            result = flattenErrorForJsonb(err);
-            newStatus = 'rejected';
           }
           log.debug(
             `%s: finished %s as %s`,
