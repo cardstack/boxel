@@ -1116,6 +1116,9 @@ function missingTarget(rule: RoutingRuleField): string | undefined {
   switch (kind) {
     case 'card':
     case 'redirect': {
+      if (draft.path !== undefined) {
+        return 'Fix the address.';
+      }
       // A route that "Add route" opened has no address until one is typed.
       let noAddress = isBlank(rule.path);
       missing =
@@ -1123,9 +1126,11 @@ function missingTarget(rule: RoutingRuleField): string | undefined {
           ? saved && hasCardLink(rule)
             ? undefined
             : 'Choose a card.'
-          : saved && !isBlank(rule.redirectTo)
-            ? undefined
-            : 'Enter where to send visitors.';
+          : !isBlank(draft.redirectTo)
+            ? 'Fix where to send visitors.'
+            : saved && !isBlank(rule.redirectTo)
+              ? undefined
+              : 'Enter where to send visitors.';
       if (noAddress) {
         let address =
           kind === 'redirect' ? 'Enter the old address.' : 'Enter an address.';
@@ -1684,8 +1689,12 @@ class RouteDrafts {
   @tracked statusCode: number | undefined;
   // Whether the author opened the route's form.
   @tracked open: boolean | undefined;
-  // The redirect target field while it is empty, which is never saved.
+  // The redirect target field while it is empty or wrong, which is never
+  // saved.
   @tracked redirectTo: string | undefined;
+  // The address field while it is not a valid address, which is never
+  // saved.
+  @tracked path: string | undefined;
 }
 
 const drafts = new WeakMap<RoutingRuleField, RouteDrafts>();
@@ -2025,12 +2034,29 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     if (this.isKindPending) {
       return undefined;
     }
-    if (!this.isPatternPath) {
-      return validateRoutingPath(this.rule.path);
-    }
-    let path = this.rule.path;
+    return this.pathProblem(this.shownPath);
+  }
+
+  // The address in the field: the one typed, while it is not valid, or else
+  // the saved one.
+  private get shownPath(): string | undefined {
+    return draftsFor(this.rule).path ?? this.rule.path;
+  }
+
+  // What is wrong with an address, or nothing. A top-level fixed route or
+  // redirect keeps the path rules it always had (see `isPatternPath`).
+  private pathProblem(path: string | undefined): string | undefined {
     if (isBlank(path)) {
       return undefined;
+    }
+    let pattern =
+      Boolean(this.parentEntry) ||
+      isDynamicCardKind(this.kind) ||
+      (this.kind === 'redirect' &&
+        pathParamNames(path).length > 0 &&
+        /(^|\/):/.test(this.rule.redirectTo ?? ''));
+    if (!pattern) {
+      return validateRoutingPath(path);
     }
     let parentNames = this.parentEntry
       ? pathParamNames(this.parentEntry.fullPath)
@@ -2041,10 +2067,19 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return parsed.ok ? undefined : parsed.error.message;
   }
 
+  // The address the route keeps while the one in the field is not valid.
+  private get keptPath(): string | undefined {
+    return draftsFor(this.rule).path !== undefined &&
+      !this.isKindPending &&
+      this.hasAddress
+      ? this.fullPath
+      : undefined;
+  }
+
   // The stored path always starts with "/", which the input shows as a fixed
   // accessory in front of the text the author edits.
   get pathInputValue(): string {
-    let raw = this.rule.path ?? '';
+    let raw = this.shownPath ?? '';
     return raw.startsWith('/') ? raw.slice(1) : raw;
   }
 
@@ -2060,10 +2095,18 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return this.kind === 'redirect' ? 'old-page' : 'about';
   }
 
+  // An address that is not valid is never saved: it stays in the form, and
+  // the route keeps the last address it had.
   @action
   setPathFromInput(value: string) {
-    let trimmed = (value ?? '').replace(/^\/+/, '');
-    this.args.model.path = `/${trimmed}`;
+    let path = `/${(value ?? '').replace(/^\/+/, '')}`;
+    let draft = draftsFor(this.rule);
+    if (this.pathProblem(path)) {
+      draft.path = path;
+      return;
+    }
+    draft.path = undefined;
+    this.args.model.path = path;
   }
 
   // A click on a route type only changes the form. The route keeps the
@@ -2073,6 +2116,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   setKind(kind: RouteKind) {
     let draft = draftsFor(this.rule);
     draft.kind = kind === this.savedKind ? undefined : kind;
+    draft.path = undefined;
     draft.where = undefined;
     draft.conditions = undefined;
     draft.whereAsJson = undefined;
@@ -2199,12 +2243,12 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return draftsFor(this.rule).redirectTo ?? this.rule.redirectTo ?? '';
   }
 
-  // An empty target is never saved: it stays in the form, and the route
-  // keeps the last target it had.
+  // An empty or a wrong target is never saved: it stays in the form, and
+  // the route keeps the last target it had.
   @action
   setRedirectTo(value: string) {
     let draft = draftsFor(this.rule);
-    if (isBlank(value)) {
+    if (isBlank(value) || this.redirectProblem(value)) {
       draft.redirectTo = value ?? '';
       return;
     }
@@ -2213,7 +2257,28 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     this.args.model.redirectTo = value;
   }
 
-  // The target the route keeps while the field is empty.
+  // What is wrong with a target, in the words of the form: one the server
+  // would not serve.
+  private redirectProblem(value: string | undefined): string | undefined {
+    if (isBlank(value)) {
+      return undefined;
+    }
+    let target = value!.trim();
+    if (validateRedirectTarget(target)) {
+      return target.startsWith('//')
+        ? 'Start the address with a single /, or enter a full http(s) URL.'
+        : 'Start the address with /, such as /about, or enter a full http(s) URL.';
+    }
+    let own = pathParamNames(this.fullPath);
+    let unknown = [...target.matchAll(/\/:([A-Za-z_]\w*)/g)]
+      .map((m) => m[1]!)
+      .find((name) => !own.includes(name));
+    return unknown
+      ? `The address ${this.fullPath} has no :${unknown} part to use.`
+      : undefined;
+  }
+
+  // The target the route keeps while the field is empty or wrong.
   private get keptRedirectTo(): string | undefined {
     return draftsFor(this.rule).redirectTo !== undefined &&
       !this.isKindPending &&
@@ -2222,9 +2287,21 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       : undefined;
   }
 
+  private get showPathHelp(): boolean {
+    return !this.pathWarning;
+  }
+
+  private get showRedirectHelp(): boolean {
+    return !this.redirectWarning;
+  }
+
+  private get redirectToIsBlank(): boolean {
+    return isBlank(this.redirectToValue);
+  }
+
   get redirectWarning(): string | undefined {
     return this.kind === 'redirect'
-      ? validateRedirectTarget(this.redirectToValue)
+      ? this.redirectProblem(this.redirectToValue)
       : undefined;
   }
 
@@ -3590,7 +3667,19 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                     </:before>
                   </BoxelInputGroup>
                 </div>
-                <span class='hint'>{{this.pathHelp}}</span>
+                {{#if this.pathWarning}}
+                  <span
+                    class='hint pending'
+                    data-test-path-warning
+                  >{{this.pathWarning}}</span>
+                {{/if}}
+                {{#if this.keptPath}}
+                  <span class='hint pending' data-test-path-kept>Until then, the
+                    route keeps the address
+                    {{this.keptPath}}.</span>
+                {{else if this.showPathHelp}}
+                  <span class='hint'>{{this.pathHelp}}</span>
+                {{/if}}
               </div>
             </div>
           {{/if}}
@@ -3609,12 +3698,24 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                   {{ignoredByPasswordManagers}}
                   data-test-redirect-input
                 />
+                {{#if this.redirectWarning}}
+                  <span
+                    class='hint pending'
+                    data-test-redirect-warning
+                  >{{this.redirectWarning}}</span>
+                {{/if}}
                 {{#if this.keptRedirectTo}}
-                  <span class='hint pending' data-test-redirect-kept>Enter where
-                    to send visitors. Until you do, the route keeps sending them
-                    to
-                    {{this.keptRedirectTo}}.</span>
-                {{else}}
+                  <span class='hint pending' data-test-redirect-kept>
+                    {{#if this.redirectToIsBlank}}
+                      Enter where to send visitors. Until you do, the route
+                      keeps sending them to
+                      {{this.keptRedirectTo}}.
+                    {{else}}
+                      Until then, the route keeps sending visitors to
+                      {{this.keptRedirectTo}}.
+                    {{/if}}
+                  </span>
+                {{else if this.showRedirectHelp}}
                   <span class='hint'>A path on this site or a full URL. It can
                     use the :name parts of the address, such as /p/:id.</span>
                 {{/if}}
@@ -3950,16 +4051,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
             </div>
           </div>
 
-          {{#if this.pathWarning}}
-            <Alert @tone='warning' data-test-path-warning>
-              {{this.pathWarning}}
-            </Alert>
-          {{/if}}
-          {{#if this.redirectWarning}}
-            <Alert @tone='warning' data-test-redirect-warning>
-              {{this.redirectWarning}}
-            </Alert>
-          {{/if}}
           {{#each this.routeWarnings as |warning|}}
             <Alert
               @tone={{if warning.dropped 'danger' 'warning'}}
