@@ -3534,12 +3534,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     this.chooseCard.perform();
   }
 
-  @action
-  removeCard() {
-    (this.args.model as { instance: CardDef | null | undefined }).instance =
-      null;
-  }
-
   // The same chooser the link field opens, locked to this realm.
   private chooseCard = restartableTask(async () => {
     let consumingRealm = this.consumingRealm;
@@ -4235,11 +4229,10 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                       Choose card
                     </Button>
                   {{else}}
-                    <div class='card-slot'>
-                      <@fields.instance
-                        @lockConsumingRealm={{true}}
-                        @consumingRealm={{this.consumingRealm}}
-                      />
+                    {{! The card is shown, not edited here: "Change card" picks
+                        another. A one-card route always has a card. }}
+                    <div class='card-slot' data-test-route-card>
+                      <@fields.instance @format='fitted' />
                     </div>
                   {{/if}}
                   {{#if this.hasCard}}
@@ -4254,15 +4247,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                           data-test-route-change-card
                         >
                           Change card
-                        </Button>
-                        <Button
-                          @tone='neutral'
-                          @appearance='plain'
-                          @size='s'
-                          {{on 'click' this.removeCard}}
-                          data-test-route-remove-card
-                        >
-                          Remove
                         </Button>
                       </div>
                     {{/unless}}
@@ -4521,13 +4505,9 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         flex: 1 1 16rem;
         min-width: 0;
       }
-      /* The link field's own remove icon is replaced by the labeled buttons
-         beside it. */
-      .card-slot :deep(.links-to-editor > .remove) {
-        display: none;
-      }
-      .card-slot :deep(.links-to-editor) {
-        grid-template-columns: minmax(0, 1fr);
+      .card-slot {
+        height: 4rem;
+        container-type: size;
       }
       .card-actions {
         display: flex;

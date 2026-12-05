@@ -1260,7 +1260,9 @@ module(
       });
 
       await waitFor('[data-test-route-change-card]');
-      assert.dom('[data-test-route-remove-card]').exists();
+      assert
+        .dom('[data-test-route-remove-card]')
+        .doesNotExist('a one-card route always has a card: it can be changed');
       await click('[data-test-route-change-card]');
       await waitFor('[data-test-card-chooser-modal]');
       assert
