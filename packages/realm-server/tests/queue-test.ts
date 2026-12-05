@@ -35,6 +35,7 @@ import { runSharedTest } from '@cardstack/runtime-common/helpers';
 import {
   heartbeatJob,
   jobHeartbeatRegistered,
+  jobReleased,
 } from '@cardstack/runtime-common/queue';
 import {
   INCREMENTAL_INDEX_JOB_TIMEOUT_SEC,
@@ -345,7 +346,7 @@ module(basename(import.meta.filename), function () {
           args: { n: 2 },
         });
 
-        // Past several deadlines: the heartbeats are what keep it running.
+        // Past its 2 s deadline: the heartbeats are what keep it running.
         await new Promise((res) => setTimeout(res, 3000));
         let [running] = (await adapter.execute(
           `SELECT status FROM jobs WHERE id = $1`,
@@ -373,16 +374,37 @@ module(basename(import.meta.filename), function () {
         );
         assert.ok(
           Date.now() - started < 10_000,
-          `the worker let go of the cancelled job within one status check (took ${Date.now() - started}ms)`,
+          `the worker let go of the cancelled job within a few status checks (took ${Date.now() - started}ms)`,
         );
         assert.false(
           jobHeartbeatRegistered(reservationSeen),
           'the cancelled job stops being tracked',
         );
+        assert.true(
+          jobReleased(reservationSeen),
+          'the still-running handler is told it was released',
+        );
+        // The next job runs on the same worker, so the cancelled job's own
+        // verdict was already written when the next one finished.
+        let [row] = (await adapter.execute(
+          `SELECT status, result FROM jobs WHERE id = $1`,
+          { bind: [cancelled.id] },
+        )) as { status: string; result: { message?: string } }[];
+        assert.deepEqual(
+          { status: row.status, message: row.result?.message },
+          { status: 'rejected', message: 'User initiated job cancellation' },
+          "the cancel's verdict stays on the row after the worker lets go",
+        );
       } finally {
         clearInterval(heartbeats);
         releaseHandler?.();
       }
+      // Once the released handler settles, nothing remembers it.
+      await new Promise((res) => setTimeout(res, 0));
+      assert.false(
+        jobReleased(reservationSeen),
+        'a released handler is forgotten once it settles',
+      );
     });
 
     test('a job cut off at its deadline stops being tracked', async function (assert) {

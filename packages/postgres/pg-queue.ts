@@ -29,6 +29,8 @@ import {
   Job,
   registerJobHeartbeat,
   unregisterJobHeartbeat,
+  releaseJob,
+  forgetReleasedJob,
   userInitiatedPriority,
   userInitiatedPrerenderHtmlPriority,
 } from '@cardstack/runtime-common';
@@ -101,11 +103,11 @@ const LEASE_GRACE_SEC = 30;
 
 // How often a worker checks that the job it is running is still unfulfilled.
 // Something other than the worker can finish a running job — deleting a realm
-// cancels its running index and prerender jobs, and the worker manager rejects
-// a job whose worker it judges dead — and the handler is never told. The
-// worker stops waiting for that handler at the next check rather than at its
-// deadline, which a handler that keeps heartbeating may never reach, so the
-// jobs queued behind it don't wait on work nobody will keep.
+// cancels its running index and prerender jobs, and a user can cancel a
+// realm's indexing — and the handler is never told. The worker stops waiting
+// for that handler at the next check rather than at its deadline, which a
+// handler that keeps heartbeating may never reach, so the jobs queued behind
+// it don't wait on work nobody will keep.
 const RUNNING_JOB_STATUS_CHECK_MS = 2000;
 
 // The race outcome for a job something else finished while its handler ran.
@@ -1130,6 +1132,11 @@ export class PgQueueRunner implements QueueRunner {
             let onFinishedElsewhere: ((status: string) => void) | undefined;
             let statusCheckPending = false;
             let statusCheck = setInterval(() => {
+              // A closed pool fails every read, so the check stops with it.
+              if (this.#isDestroyed || this.#pgClient.isClosed) {
+                clearInterval(statusCheck);
+                return;
+              }
               if (statusCheckPending) {
                 return;
               }
@@ -1160,15 +1167,21 @@ export class PgQueueRunner implements QueueRunner {
             }, RUNNING_JOB_STATUS_CHECK_MS);
             statusCheck.unref();
 
+            let handler = this.runJob(jobToRun.job_type, jobToRun.args, {
+              jobId: jobToRun.id,
+              reservationId: jobReservationId,
+              priority: jobToRun.priority,
+              queueWaitMs: Number.isFinite(queueWaitMs) ? queueWaitMs : null,
+              concurrencyGroup: jobToRun.concurrency_group,
+              laneFamily: jobToRun.lane_family ?? null,
+            });
+            let handlerSettled = false;
+            let markSettled = () => {
+              handlerSettled = true;
+            };
+            handler.then(markSettled, markSettled);
             result = await Promise.race([
-              this.runJob(jobToRun.job_type, jobToRun.args, {
-                jobId: jobToRun.id,
-                reservationId: jobReservationId,
-                priority: jobToRun.priority,
-                queueWaitMs: Number.isFinite(queueWaitMs) ? queueWaitMs : null,
-                concurrencyGroup: jobToRun.concurrency_group,
-                laneFamily: jobToRun.lane_family ?? null,
-              }),
+              handler,
               // We race the job so a promise that never resolves cannot hold
               // this worker hostage. What counts as "never resolves" is now
               // "made no progress for a whole deadline" — a job that keeps
@@ -1181,10 +1194,12 @@ export class PgQueueRunner implements QueueRunner {
                 onDeadline = () => r('timeout');
               }),
               // A job finished elsewhere has nobody waiting for its result,
-              // and its handler can't commit what it does (`Batch` refuses the
-              // commit of an attempt that no longer holds its job), so the
-              // worker moves on. The handler runs on until it settles, as a
-              // timed-out one does.
+              // so the worker moves on, as it does at a deadline. The handler
+              // is released rather than interrupted (see `releaseJob`): an
+              // index or prerender pass stops at its next file and can't
+              // commit (`Batch` refuses the commit of an attempt that no
+              // longer holds its job), while any other handler runs on until
+              // it settles, and what it does still lands.
               new Promise<never>((_, reject) => {
                 onFinishedElsewhere = (status) =>
                   reject(
@@ -1195,6 +1210,11 @@ export class PgQueueRunner implements QueueRunner {
               }),
             ]).finally(() => {
               clearInterval(statusCheck);
+              if (!handlerSettled) {
+                releaseJob(jobReservationId);
+                let forget = () => forgetReleasedJob(jobReservationId);
+                handler.then(forget, forget);
+              }
               // On the race, not on the handler. The timeout exists precisely
               // for a handler promise that never settles, so cleanup hung off
               // the handler would never run in the one case it matters — the

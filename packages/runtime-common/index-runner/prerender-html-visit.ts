@@ -1,6 +1,6 @@
 // Isomorphic UUID — matches IndexRunner's batch-id minting.
 import { v4 as uuidv4 } from '@lukeed/uuid';
-import { heartbeatJob } from '../queue.ts';
+import { heartbeatJob, throwIfJobReleased } from '../queue.ts';
 
 import {
   cardSourceForVisit,
@@ -412,6 +412,8 @@ export async function runPrerenderHtmlPass({
   let tombstoned = 0;
   try {
     for (let [href, operation] of operations) {
+      // A pass the queue has stopped waiting for renders nothing more.
+      throwIfJobReleased(jobInfo.reservationId);
       if (operation === 'delete') {
         // Deletion is the explicit threaded operation: never visited, the
         // up-front tombstone survives to the swap.
