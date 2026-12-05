@@ -1125,7 +1125,7 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
     return (this.args.rules?.length ?? 0) - 1;
   }
 
-  @action private move(index: number, by: number) {
+  @action private move(index: number, by: number, event?: Event) {
     let rules = [...(this.args.rules ?? [])];
     let to = index + by;
     if (to < 0 || to >= rules.length) {
@@ -1133,6 +1133,21 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
     }
     [rules[index], rules[to]] = [rules[to]!, rules[index]!];
     this.args.onChange(rules);
+    // The moved route keeps the focus, so the same key moves it again
+    // rather than the route that took its place.
+    let list = (event?.currentTarget as Element | null)?.closest('ol');
+    let direction = by < 0 ? 'up' : 'down';
+    requestAnimationFrame(() => {
+      let item = list?.children[to];
+      let button =
+        item?.querySelector<HTMLButtonElement>(
+          `[data-route-move='${direction}']:not(:disabled)`,
+        ) ??
+        item?.querySelector<HTMLButtonElement>(
+          '[data-route-move]:not(:disabled)',
+        );
+      button?.focus();
+    });
   }
 
   @action private remove(index: number) {
@@ -1195,6 +1210,7 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
                       @size='s'
                       @disabled={{eq index 0}}
                       {{on 'click' (fn this.move index -1)}}
+                      data-route-move='up'
                       data-test-move-route-up={{index}}
                     />
                     <IconButton
@@ -1204,6 +1220,7 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
                       @size='s'
                       @disabled={{eq index this.lastIndex}}
                       {{on 'click' (fn this.move index 1)}}
+                      data-route-move='down'
                       data-test-move-route-down={{index}}
                     />
                     <IconButton

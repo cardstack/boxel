@@ -1394,6 +1394,14 @@ module(
       assert
         .dom('[data-test-move-route-up="0"]')
         .isDisabled('the first route cannot move up');
+      // The moved route is last, so it can't move down again: the focus is
+      // on its other move button.
+      await waitUntil(
+        () =>
+          document.activeElement ===
+          document.querySelector('[data-test-move-route-up="1"]'),
+      );
+      assert.ok(true, 'the moved route keeps the focus');
     });
 
     test('a child route can be added under a card route but not a redirect', async function (assert) {
