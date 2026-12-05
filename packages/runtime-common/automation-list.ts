@@ -76,7 +76,7 @@ export interface AutomationSummaryCurrentRun {
   milestone: string | null;
   // Null before the script reports a task inside the milestone.
   task: string | null;
-  // The run claimed its commit, so its script is over and Boxel is committing
+  // The run's script is over and its commit has begun, so Boxel is committing
   // what the script wrote.
   committing: boolean;
 }
@@ -425,7 +425,7 @@ async function readCurrentRunsOf(
   }
   let rows = (await querier([
     'SELECT DISTINCT ON (r.automation_id) r.automation_id, r.id, r.started_at,',
-    'r.commit_started_at IS NOT NULL AS committing,',
+    'COALESCE(r.script_ended_at, r.commit_started_at) IS NOT NULL AS committing,',
     'm.name, t.text AS task',
     'FROM automation_runs r LEFT JOIN LATERAL (',
     'SELECT position, name FROM automation_run_milestones',
