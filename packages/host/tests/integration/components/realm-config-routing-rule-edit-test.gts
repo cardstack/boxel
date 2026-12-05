@@ -893,6 +893,14 @@ module(
       assert.dom('[data-test-filter-add]').isDisabled();
       assert.dom('[data-test-filter-value="0"]').isDisabled();
       assert.dom('[data-test-filter-remove="0"]').exists();
+      assert.dom('[data-test-route-type-select]').containsText('Star (./star)');
+      await waitFor('[data-test-route-warning="type-unavailable"]');
+      assert
+        .dom('[data-test-route-warning="type-unavailable"]')
+        .containsText('The card type Star in ./star can’t be read.');
+      assert
+        .dom('[data-test-route-warning="type-unavailable"]')
+        .doesNotContainText('http://');
     });
 
     test('a filter the conditions cannot show is shown as JSON', async function (assert) {
@@ -1480,7 +1488,7 @@ module(
         );
       assert
         .dom(`${newChild} [data-test-route-full-path]`)
-        .hasText('/c/:category', 'the new child continues its parent path');
+        .hasText('/c/:category/…', 'the new child continues its parent path');
 
       assert
         .dom(`${newChild} [data-test-new-route-save]`)
@@ -1488,6 +1496,18 @@ module(
       await choose(`${newChild} [data-test-route-type-select]`, 'Pet');
       await fillIn(`${newChild} [data-test-address-text="0"]`, 'pets');
       await choose(`${newChild} [data-test-address-value="1"]`, 'name');
+      // The parent has no card type, so the server can't find the link by
+      // itself: the form has no automatic choice, and asks for one.
+      assert
+        .dom(`${newChild} [data-test-new-route-save]`)
+        .isDisabled('it waits for the parent link');
+      assert
+        .dom(`${newChild} [data-test-route-warning="invalid-parent-link"]`)
+        .containsText('Choose the parent link');
+      assert
+        .dom(`${newChild} [data-test-route-parent-select]`)
+        .containsText('Choose the link');
+      await choose(`${newChild} [data-test-route-parent-select]`, 'cardTheme');
       await click(`${newChild} [data-test-new-route-save]`);
       await waitFor('[data-test-route="2.1"]');
       await openAllRoutes();
@@ -1793,6 +1813,12 @@ module(
       await fillIn(`${newRoute} [data-test-redirect-input]`, '/b');
       await waitFor(`${newRoute} [data-test-route-warning="duplicate-path"]`);
       assert
+        .dom('[data-test-new-route-save]')
+        .isDisabled('a route that would not be served is not saved');
+      assert
+        .dom('[data-test-new-route-missing]')
+        .hasText('This route would not be served. Fix the problem above.');
+      assert
         .dom(`${newRoute} [data-test-route-warning="duplicate-path"]`)
         .containsText('Another route already uses the address /docs');
       assert
@@ -1809,6 +1835,37 @@ module(
       assert
         .dom(`${newRoute} [data-test-route-status]`)
         .doesNotExist('a new route with no problem shows no status');
+      assert.dom('[data-test-new-route-save]').isEnabled();
+    });
+
+    test('a new route does not start with an address that another route has', async function (assert) {
+      await renderRealmConfigEdit([{ path: '/', redirectTo: '/a' }]);
+      let newRoute = '[data-test-new-route]';
+
+      await click('[data-test-route-list] ~ [data-test-add-route]');
+      await waitFor(newRoute);
+      assert
+        .dom(`${newRoute} [data-test-route-no-address]`)
+        .hasText('New route');
+      assert.dom(`${newRoute} [data-test-route-full-path]`).doesNotExist();
+      assert.dom(`${newRoute} [data-test-path-input] input`).hasValue('');
+      assert
+        .dom(`${newRoute} [data-test-path-input] input`)
+        .hasAttribute('placeholder', 'about');
+      assert
+        .dom('[data-test-new-route-missing]')
+        .hasText('Enter an address. Choose a card.');
+
+      await click(
+        `${newRoute} [data-test-boxel-radio-option-id="redirect"] input[type="radio"]`,
+      );
+      await fillIn(`${newRoute} [data-test-redirect-input]`, '/b');
+      assert
+        .dom('[data-test-new-route-missing]')
+        .hasText('Enter the old address.');
+      await fillIn(`${newRoute} [data-test-path-input] input`, 'old');
+      assert.dom(`${newRoute} [data-test-route-full-path]`).hasText('/old');
+      assert.dom('[data-test-new-route-save]').isEnabled();
     });
   },
 );
