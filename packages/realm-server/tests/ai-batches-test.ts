@@ -31,6 +31,10 @@ import {
   VirtualNetwork,
   type AutomationRun,
 } from '@cardstack/runtime-common';
+import {
+  recordAutomationRunAdmitted,
+  type AutomationRunHeldCaps,
+} from '@cardstack/runtime-common/automation-runs';
 import { switchOnAutomation } from '@cardstack/runtime-common/automations';
 import { MAX_RUN_BATCHES } from '@cardstack/runtime-common/automation-run-journal';
 import {
@@ -979,6 +983,119 @@ module(basename(import.meta.filename), function () {
         (await getAutomationRun(dbAdapter, run.id))!.aiCreditsReserved,
         0,
         'nothing is reserved',
+      );
+    });
+
+    // The per-run caps admission records for a run: the declaration's,
+    // with `overrides` in place.
+    function heldCaps(
+      overrides: Partial<AutomationRunHeldCaps> = {},
+    ): AutomationRunHeldCaps {
+      return {
+        callApiCalls: 20,
+        responseBytes: 1_000_000,
+        resolveCalls: 5,
+        aiCredits: 100,
+        writes: 50,
+        seconds: 300,
+        ...overrides,
+      };
+    }
+
+    async function lowerSnapshot(aiCredits: number, resolveCalls: number) {
+      await dbAdapter.execute(
+        `UPDATE automations SET caps_snapshot = caps_snapshot || jsonb_build_object('aiCredits', $2::int, 'resolveCalls', $3::int) WHERE automation_id = $1`,
+        { bind: [AUTOMATION, aiCredits, resolveCalls] },
+      );
+    }
+
+    test('a batch is held to the AI request cap admission recorded for the run, below the caps snapshot', async function (assert) {
+      await switchOn(AUTOMATION, true, 100, 5);
+      let { run, token } = await runningRun();
+      await recordAutomationRunAdmitted(
+        dbAdapter,
+        run.id,
+        1,
+        heldCaps({ resolveCalls: 1 }),
+      );
+
+      let response = await submit(token, twoRequests());
+
+      assert.strictEqual(response.status, 403);
+      assert.ok(
+        response.body.errors[0].includes('resolveCalls cap'),
+        response.body.errors[0],
+      );
+      assert.strictEqual(sent.length, 0, 'nothing went to OpenRouter');
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, run.id))?.errorReason,
+        'hit-a-cap',
+      );
+    });
+
+    test('a batch is held to the AI credit cap admission recorded for the run, below the caps snapshot', async function (assert) {
+      // Two requests reserve about 4.8 credits, within the snapshot's 100
+      // and past the 4 the run was admitted under.
+      await switchOn(AUTOMATION, true, 100, 5);
+      let { run, token } = await runningRun();
+      await recordAutomationRunAdmitted(
+        dbAdapter,
+        run.id,
+        1,
+        heldCaps({ aiCredits: 4 }),
+      );
+
+      let response = await submit(token, twoRequests());
+
+      assert.strictEqual(response.status, 403);
+      assert.ok(
+        response.body.errors[0].startsWith(
+          'This run will reach its AI spending limit of 4 Boxel credits. This batch of 2 requests',
+        ),
+        response.body.errors[0],
+      );
+      assert.strictEqual(sent.length, 0, 'nothing went to OpenRouter');
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, run.id))!.aiCreditsReserved,
+        0,
+        'nothing is reserved',
+      );
+    });
+
+    test('a caps snapshot lowered after a run was admitted holds later runs, not that one', async function (assert) {
+      await switchOn(AUTOMATION, true, 100, 5);
+      let { run, token } = await runningRun();
+      await recordAutomationRunAdmitted(dbAdapter, run.id, 1, heldCaps());
+      await lowerSnapshot(4, 1);
+
+      let response = await submit(token, twoRequests());
+
+      assert.strictEqual(response.status, 202, response.body.errors?.[0]);
+      assert.strictEqual(sent.length, 1, 'the batch went to OpenRouter');
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, run.id))?.resolveCalls,
+        2,
+        'both requests count against the recorded cap of 5',
+      );
+    });
+
+    test('a run with no recorded caps is held to the caps snapshot', async function (assert) {
+      await switchOn(AUTOMATION, true, 100, 5);
+      let { run, token } = await runningRun();
+      await lowerSnapshot(100, 1);
+
+      let response = await submit(token, twoRequests());
+
+      assert.strictEqual(response.status, 403);
+      assert.ok(
+        response.body.errors[0].includes('resolveCalls cap'),
+        response.body.errors[0],
+      );
+      assert.strictEqual(sent.length, 0, 'nothing went to OpenRouter');
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, run.id))?.heldCaps,
+        null,
+        'the run has no recorded caps',
       );
     });
 

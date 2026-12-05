@@ -30,6 +30,10 @@ import {
   type AutomationState,
 } from './automations.ts';
 import {
+  heldCapsFromColumn,
+  type AutomationRunHeldCaps,
+} from './automation-runs.ts';
+import {
   readCurrentRunMilestones,
   readLastRunMilestones,
   type RunMilestones,
@@ -53,6 +57,7 @@ import {
   shareARealmGrant,
 } from './db-queries/realm-permission-queries.ts';
 import type { IndexedInstanceSource } from './index-query-engine.ts';
+import type { PgPrimitive } from './index.ts';
 import { withHiddenIdentities } from './automation-identities.ts';
 import type { AutomationKeyApprovals } from './automation-key-approval.ts';
 import {
@@ -112,6 +117,13 @@ export interface AutomationRunUsage {
   seconds: number | null;
 }
 
+// The per-run caps the automation's last ended run was held to, as its
+// admission recorded them: the card's caps when the run started, lowered to
+// what the payer agreed to and to the longest run the platform allows. The
+// view judges `lastRunUsage` against them, since a card edited after the run
+// changes what later runs are held to, not what that run was.
+export type AutomationRunLimits = AutomationRunHeldCaps;
+
 export type AutomationStatusAttributes =
   | {
       switchedOn: false;
@@ -119,12 +131,16 @@ export type AutomationStatusAttributes =
       currentRun: AutomationCurrentRun | null;
       // What `lastRun` used of each per-run cap, or null without a last run.
       lastRunUsage: AutomationRunUsage | null;
+      // The per-run caps `lastRun` was held to, or null without a last run
+      // or for a run that ended before it was admitted.
+      lastRunLimits: AutomationRunLimits | null;
     }
   | {
       switchedOn: true;
       lastRun: AutomationLastRun | null;
       currentRun: AutomationCurrentRun | null;
       lastRunUsage: AutomationRunUsage | null;
+      lastRunLimits: AutomationRunLimits | null;
       state: AutomationState;
       pauseReason: AutomationPauseReason | null;
       // What the declaration reader found wrong with the card, when
@@ -294,9 +310,9 @@ export async function answerAutomationStatus({
   let spentThisMonth = 0;
   let spentToday = 0;
   let openBatches: { batches: OpenAIBatch[]; count: number } | undefined;
-  let lastRunUsage = lastRun
+  let { usage: lastRunUsage, limits: lastRunLimits } = lastRun
     ? await readRunUsage(dbAdapterQuerier(dbAdapter), lastRun.runId)
-    : null;
+    : { usage: null, limits: null };
   if (row) {
     spentThisMonth = await automationCreditsSince(
       dbAdapterQuerier(dbAdapter),
@@ -372,6 +388,7 @@ export async function answerAutomationStatus({
       spentThisMonth,
       spentToday,
       lastRunUsage,
+      lastRunLimits,
       keyApprovals,
       notice,
       openBatches,
@@ -399,6 +416,7 @@ export function automationStatusDocument({
   spentThisMonth = 0,
   spentToday = 0,
   lastRunUsage = null,
+  lastRunLimits = null,
   keyApprovals,
   notice = null,
   openBatches,
@@ -417,6 +435,7 @@ export function automationStatusDocument({
   spentThisMonth?: number;
   spentToday?: number;
   lastRunUsage?: AutomationRunUsage | null;
+  lastRunLimits?: AutomationRunLimits | null;
   // Read only for a switched-on automation, so absent when `row` is.
   keyApprovals?: AutomationKeyApprovalStatus;
   // Read only for a switched-on automation.
@@ -455,6 +474,7 @@ export function automationStatusDocument({
             lastRun,
             currentRun,
             lastRunUsage,
+            lastRunLimits,
             ...(keyApprovals ? { keyApprovals } : {}),
             notice,
             openBatches: openBatches?.batches ?? [],
@@ -465,19 +485,24 @@ export function automationStatusDocument({
             lastRun,
             currentRun,
             lastRunUsage,
+            lastRunLimits,
           },
     },
     meta: { directWriter: true },
   };
 }
 
-// What a run used of each per-run cap, from its row.
+// What a run used of each per-run cap, and the caps it was held to, from its
+// row.
 async function readRunUsage(
   querier: Querier,
   runId: string,
-): Promise<AutomationRunUsage | null> {
+): Promise<{
+  usage: AutomationRunUsage | null;
+  limits: AutomationRunLimits | null;
+}> {
   let [run] = (await querier([
-    'SELECT call_api_calls, call_api_response_bytes, resolve_calls, ai_credits_spent, writes,',
+    'SELECT call_api_calls, call_api_response_bytes, resolve_calls, ai_credits_spent, writes, held_caps,',
     'EXTRACT(EPOCH FROM finished_at - started_at) AS seconds',
     'FROM automation_runs WHERE id =',
     param(runId),
@@ -487,18 +512,22 @@ async function readRunUsage(
     resolve_calls: number;
     ai_credits_spent: number | string;
     writes: number;
+    held_caps: PgPrimitive;
     seconds: number | string | null;
   }[];
   if (!run) {
-    return null;
+    return { usage: null, limits: null };
   }
   return {
-    callApiCalls: Number(run.call_api_calls),
-    responseBytes: Number(run.call_api_response_bytes),
-    resolveCalls: Number(run.resolve_calls),
-    aiCredits: Number(run.ai_credits_spent),
-    writes: Number(run.writes),
-    seconds: run.seconds === null ? null : Math.round(Number(run.seconds)),
+    usage: {
+      callApiCalls: Number(run.call_api_calls),
+      responseBytes: Number(run.call_api_response_bytes),
+      resolveCalls: Number(run.resolve_calls),
+      aiCredits: Number(run.ai_credits_spent),
+      writes: Number(run.writes),
+      seconds: run.seconds === null ? null : Math.round(Number(run.seconds)),
+    },
+    limits: heldCapsFromColumn(run.held_caps),
   };
 }
 

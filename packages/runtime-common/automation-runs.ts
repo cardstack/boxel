@@ -50,7 +50,10 @@ import {
   jobOfRun,
   msBetween,
 } from './automation-run-telemetry.ts';
-import type { AutomationOperationDeclaration } from './automation-declaration.ts';
+import type {
+  AutomationCaps,
+  AutomationOperationDeclaration,
+} from './automation-declaration.ts';
 import type { AutomationJobInput } from './automation-run-command.ts';
 import {
   saveRunJournal,
@@ -128,6 +131,9 @@ export interface AutomationRun extends AutomationRunCounts {
   // The operations the automation declared as that attempt read it, which
   // the realm's admission checks. Null until that attempt records them.
   versionOperations: AutomationOperationDeclaration[] | null;
+  // The per-run caps the attempt that admitted the run held it to; they stay
+  // once the run has ended. Null for a run no attempt admitted.
+  heldCaps: AutomationRunHeldCaps | null;
   state: AutomationRunState;
   // For an error, a code such as `script-error`. A run canceled by a pause no
   // person asked for carries that pause's reason here instead.
@@ -556,14 +562,47 @@ export async function recordAutomationRunVersion(
   ]);
 }
 
-// Records that `attempt` admitted the run. Refused unless the run is running
-// and `attempt` owns it.
+// The per-run caps a run is held to: the card's, lowered to its automation's
+// caps snapshot, with `seconds` lowered to the longest run the platform
+// allows.
+export type AutomationRunHeldCaps = Pick<
+  AutomationCaps,
+  | 'callApiCalls'
+  | 'responseBytes'
+  | 'resolveCalls'
+  | 'aiCredits'
+  | 'writes'
+  | 'seconds'
+>;
+
+// Records that `attempt` admitted the run, with the per-run caps it holds the
+// run to (`heldCaps`), in one write. The caps outlast the attempt: every call
+// the run makes is held to them (`readRunLimits`), and the automation's view
+// reads them back once the run has ended. With `null`, the run has none
+// recorded, and its calls are held to the card's caps lowered to the caps
+// snapshot. Refused unless the run is running and `attempt` owns it.
 export async function recordAutomationRunAdmitted(
   dbAdapter: DBAdapter,
   id: string,
   attempt: number,
+  heldCaps: AutomationRunHeldCaps | null,
 ): Promise<AutomationRun | undefined> {
-  return await updateOwned(dbAdapter, id, attempt, ['admitted_at = now()']);
+  return await updateOwned(dbAdapter, id, attempt, [
+    'admitted_at = now()',
+    ...(heldCaps
+      ? [
+          ', held_caps =',
+          param(
+            JSON.stringify(
+              Object.fromEntries(
+                HELD_CAP_NAMES.map((name) => [name, heldCaps[name]]),
+              ),
+            ),
+          ),
+          '::jsonb',
+        ]
+      : []),
+  ]);
 }
 
 // Holds `credits`, the most the run can cost, against its identity's balance
@@ -1749,6 +1788,7 @@ function runFromRow(row: Record<string, PgPrimitive>): AutomationRun {
     versionOperations: jsonColumn<AutomationOperationDeclaration[]>(
       row.version_operations,
     ),
+    heldCaps: heldCapsFromColumn(row.held_caps),
     state: row.state as AutomationRunState,
     errorReason: (row.error_reason as string | null) ?? null,
     errorMessage: (row.error_message as string | null) ?? null,
@@ -1781,6 +1821,35 @@ function runFromRow(row: Record<string, PgPrimitive>): AutomationRun {
     finishedAt: iso(row.finished_at),
   };
 }
+
+// A run's `held_caps` column as the caps it holds, or null when it is empty
+// or any cap in it isn't a number.
+export function heldCapsFromColumn(
+  value: PgPrimitive | undefined,
+): AutomationRunHeldCaps | null {
+  let caps = jsonColumn<unknown>(value);
+  if (!caps || typeof caps !== 'object' || Array.isArray(caps)) {
+    return null;
+  }
+  let held = {} as AutomationRunHeldCaps;
+  for (let name of HELD_CAP_NAMES) {
+    let cap = (caps as Record<string, unknown>)[name];
+    if (typeof cap !== 'number' || !Number.isFinite(cap)) {
+      return null;
+    }
+    held[name] = cap;
+  }
+  return held;
+}
+
+const HELD_CAP_NAMES: readonly (keyof AutomationRunHeldCaps)[] = [
+  'callApiCalls',
+  'responseBytes',
+  'resolveCalls',
+  'aiCredits',
+  'writes',
+  'seconds',
+];
 
 // A jsonb column as the driver hands it back: parsed, or as its text.
 function jsonColumn<T>(value: PgPrimitive | undefined): T | null {

@@ -292,7 +292,12 @@ module(basename(import.meta.filename), function () {
       );
       let started = await startedRun();
       assert.strictEqual(automationRunStep(started), 'admission');
-      let admitted = await recordAutomationRunAdmitted(dbAdapter, run.id, 1);
+      let admitted = await recordAutomationRunAdmitted(
+        dbAdapter,
+        run.id,
+        1,
+        null,
+      );
       assert.strictEqual(automationRunStep(admitted!), 'script');
       let claimed = await claimAutomationRunCommit(dbAdapter, run.id, 1);
       assert.strictEqual(automationRunStep(claimed!), 'commit');
@@ -309,7 +314,7 @@ module(basename(import.meta.filename), function () {
 
     test('a run whose script ended is at its commit before it claims one, and stays there when a realm refuses it', async function (assert) {
       let run = await startedRun(1);
-      await recordAutomationRunAdmitted(dbAdapter, run.id, 1);
+      await recordAutomationRunAdmitted(dbAdapter, run.id, 1, null);
       let ended = await recordAutomationRunScriptEnded(dbAdapter, run.id, 1);
       assert.ok(ended?.scriptEndedAt, "the script's end is recorded");
       assert.strictEqual(ended?.commitStartedAt, null, 'nothing is claimed');
@@ -343,7 +348,7 @@ module(basename(import.meta.filename), function () {
 
     test('an attempt that runs the script again clears when the script ended', async function (assert) {
       let run = await startedRun(1);
-      await recordAutomationRunAdmitted(dbAdapter, run.id, 1);
+      await recordAutomationRunAdmitted(dbAdapter, run.id, 1, null);
       await recordAutomationRunScriptEnded(dbAdapter, run.id, 1);
       let retry = await startAutomationRunAttempt(dbAdapter, run.id, 2);
       assert.strictEqual(retry.kind, 'run');
@@ -387,7 +392,7 @@ module(basename(import.meta.filename), function () {
 
     test('an attempt that takes a run over admits it again', async function (assert) {
       let run = await startedRun(1);
-      await recordAutomationRunAdmitted(dbAdapter, run.id, 1);
+      await recordAutomationRunAdmitted(dbAdapter, run.id, 1, null);
       let retry = await startAutomationRunAttempt(dbAdapter, run.id, 2);
       assert.strictEqual(retry.kind, 'run');
       let taken = (retry as { run: AutomationRun }).run;
@@ -413,7 +418,7 @@ module(basename(import.meta.filename), function () {
         realmURL: REALM,
       });
       await startAutomationRunAttempt(dbAdapter, run.id, 1);
-      await recordAutomationRunAdmitted(dbAdapter, run.id, 1);
+      await recordAutomationRunAdmitted(dbAdapter, run.id, 1, null);
       await dbAdapter.execute(
         `INSERT INTO automation_run_milestones (run_id, position, name, started_at) VALUES ($1, 0, 'Fetch', now()), ($1, 1, 'Write', now())`,
         { bind: [run.id] },

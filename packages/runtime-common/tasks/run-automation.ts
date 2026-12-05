@@ -698,7 +698,12 @@ async function attemptRun(
       operationsAdmitted,
     );
   }
-  if (!(await recordAutomationRunAdmitted(dbAdapter, runId, attempt))) {
+  if (
+    !(await recordAutomationRunAdmitted(dbAdapter, runId, attempt, {
+      ...caps,
+      seconds: runLimitSeconds,
+    }))
+  ) {
     log.info(`${tag} left alone: another attempt owns the run, or it ended`);
     return { state: 'left', reason: 'superseded' };
   }

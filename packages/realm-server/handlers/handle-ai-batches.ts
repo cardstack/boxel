@@ -282,7 +282,10 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
 
     let reserved = await reserveBatch(ctxt, dbAdapter, {
       run,
-      aiCreditsCap: automation.capsSnapshot.aiCredits,
+      // The caps admission recorded for the run, or the caps snapshot for a
+      // run with none recorded.
+      aiCreditsCap:
+        run.heldCaps?.aiCredits ?? automation.capsSnapshot.aiCredits,
       listedCredits: estimated.listedCredits,
       requestCount: requests.length,
     });
@@ -300,7 +303,7 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
       dbAdapter,
       { runId: run.id, attempt, automationId: run.automationId },
       'resolveCalls',
-      automation.capsSnapshot.resolveCalls,
+      run.heldCaps?.resolveCalls ?? automation.capsSnapshot.resolveCalls,
       args.reportRunChange,
       requests.length,
     );

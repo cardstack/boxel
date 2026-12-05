@@ -357,6 +357,46 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(a.milestones.milestones, []);
     });
 
+    test('a run’s report carries the per-run caps the run was held to, or null for a run no attempt admitted', async function (assert) {
+      let held = {
+        callApiCalls: 4,
+        responseBytes: 1024,
+        resolveCalls: 2,
+        aiCredits: 10,
+        writes: 1,
+        seconds: 60,
+      };
+      let admitted = await newRun(OWNER);
+      await setRun(
+        admitted.id,
+        `state = 'complete', started_at = created_at, finished_at = created_at + interval '5 seconds',
+         writes = 1, held_caps = '${JSON.stringify(held)}'::jsonb`,
+      );
+      let report = await get(AUTOMATION_RUN_REPORT_PATH, WRITER, {
+        run: admitted.id,
+      });
+      assert.strictEqual(report.status, 200, report.text);
+      assert.deepEqual(
+        report.body.data.attributes.heldCaps,
+        held,
+        'the caps the run’s cost is measured against',
+      );
+
+      let refused = await newRun(OWNER);
+      await setRun(
+        refused.id,
+        `state = 'error', error_reason = 'not-switched-on', finished_at = created_at`,
+      );
+      let refusedReport = await get(AUTOMATION_RUN_REPORT_PATH, WRITER, {
+        run: refused.id,
+      });
+      assert.strictEqual(
+        refusedReport.body.data.attributes.heldCaps,
+        null,
+        'a run refused before admission has none',
+      );
+    });
+
     test('who a run acts as and who canceled it are hidden from a writer who shares no grant with them', async function (assert) {
       let run = await newRun(OUTSIDER);
       await setRun(
