@@ -2709,6 +2709,7 @@ module(basename(import.meta.filename), function () {
         'https://openrouter.ai/api/v1/batches',
         'https://openrouter.ai/api/v1/batches/batch_123',
         'https://openrouter.ai/api/v1/%62atches',
+        'https://openrouter.ai./api/v1/batches',
         'https://openrouter.ai/api/v1/batche%73/batch_123',
         'https://openrouter.ai/api/v1/%E0%A4%A',
       ]) {

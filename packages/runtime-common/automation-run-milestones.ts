@@ -13,7 +13,8 @@
 // run reaches is one `automation_run_milestones` row, in the order reached,
 // and each task one `automation_run_tasks` row, under the milestone the run
 // was in. A milestone lasts until the next one starts, or until the script is
-// over: when the run claims its commit, or when the run ends without one.
+// over: when its commit begins (`script_ended_at`), or when the run ends
+// without one.
 //
 // When a run ends, each of its milestones is written once to the
 // `boxel:automation-milestones` telemetry channel with the time spent in it
@@ -92,15 +93,15 @@ export interface RunMilestones {
   // The milestone a running run's script is in. A run past its script is in
   // none.
   current: string | null;
-  // The run claimed its commit, so its script is over: while the run is
+  // The run's script is over and its commit has begun: while the run is
   // running, Boxel is committing what the script wrote.
   commitStarted: boolean;
   // The plan's milestones the run hasn't reached.
   ahead: string[];
   // For a run that ended with an error, the milestone it was in. A run that
-  // claimed its commit and failed there failed in no milestone. A commit
-  // refused before the claim, or whose claim was released, leaves
-  // `commit_started_at` null, so that failure lands on the last milestone.
+  // failed in its commit failed in no milestone, whether a realm refused the
+  // commit before the run claimed it, released its claim, or the commit
+  // failed after the claim.
   failedIn: string | null;
   // Milestones marked past `RUN_MAX_MILESTONES`, not recorded.
   dropped: number;
@@ -432,15 +433,17 @@ function emitAutomationMilestone(event: AutomationMilestoneEvent): void {
 
 // The run columns every read of a run's milestones selects, which `RunRow`
 // names.
+// `script_ended` reads `commit_started_at` for a row without
+// `script_ended_at`, whose run claimed its commit as its script ended.
 const RUN_COLUMNS =
-  'id, state, started_at, finished_at, commit_started_at, milestone_plan, milestones_dropped, tasks_dropped';
+  'id, state, started_at, finished_at, COALESCE(script_ended_at, commit_started_at) AS script_ended, milestone_plan, milestones_dropped, tasks_dropped';
 
 interface RunRow {
   id: string;
   state: AutomationRunState;
   started_at: string | Date | null;
   finished_at: string | Date | null;
-  commit_started_at: string | Date | null;
+  script_ended: string | Date | null;
   milestone_plan: string[] | null;
   milestones_dropped: number;
   tasks_dropped: number;
@@ -550,12 +553,11 @@ function milestonesFrom(
   }
   let planned = new Set(plan);
   let finishedAt = run.finished_at ? new Date(run.finished_at) : undefined;
-  // The script is over once the run claims its commit, so the last milestone
-  // ends there, and the commit's time is not the milestone's. A commit refused
-  // before the claim, or whose claim was released, leaves no claim to end at,
-  // so the last milestone runs to the run's end.
-  let scriptEndedAt = run.commit_started_at
-    ? new Date(run.commit_started_at)
+  // The last milestone ends where the script did, so the commit's time is
+  // not the milestone's. A run that ended without a commit ends it at the
+  // run's end.
+  let scriptEndedAt = run.script_ended
+    ? new Date(run.script_ended)
     : finishedAt;
   let milestones: RunMilestone[] = rows.map((row, index) => {
     let startedAt = new Date(row.started_at);
@@ -566,8 +568,8 @@ function milestonesFrom(
       planned: planned.has(row.name),
       startedAt: startedAt.toISOString(),
       endedAt: endedAt ? endedAt.toISOString() : null,
-      // The tab stamps a milestone's start and the realm server stamps the
-      // commit's start and the run's end, so the two clocks can disagree by a
+      // The tab stamps a milestone's start and the database stamps the
+      // script's end and the run's end, so the two clocks can disagree by a
       // little.
       ms: Math.max(0, (endedAt?.getTime() ?? now) - startedAt.getTime()),
       tasks: tasksByMilestone.get(Number(row.position)) ?? [],
@@ -588,7 +590,7 @@ function milestonesFrom(
     return true;
   });
   let last = milestones.at(-1);
-  let commitStarted = Boolean(run.commit_started_at);
+  let commitStarted = Boolean(run.script_ended);
   return {
     runId: String(run.id),
     state: run.state,
