@@ -106,7 +106,9 @@ import {
   type TriggerRunState,
 } from './automation-schedule.ts';
 import {
+  archivedRealmProblem,
   declaredReadRealms,
+  deletedRealmProblem,
   declaredWriteRealms,
   lockRealmReaders,
   readRealmsWidenedFrom,
@@ -1116,18 +1118,8 @@ export async function pauseReadersOfRealm(
     ]);
     let problem: AutomationProblem =
       stop.reason === 'read-realm-archived'
-        ? {
-            code: 'archived-realm',
-            path: 'realms',
-            realm,
-            message: `Someone archived the workspace ${realm}, so the runs can’t read ${realm}`,
-          }
-        : {
-            code: 'unknown-realm',
-            path: 'realms',
-            realm,
-            message: `Someone deleted the workspace ${realm}, so the runs can’t read ${realm}`,
-          };
+        ? archivedRealmProblem('realms', realm)
+        : deletedRealmProblem('realms', realm);
     let paused: AutomationRow[] = [];
     for (let row of rows) {
       paused.push(
