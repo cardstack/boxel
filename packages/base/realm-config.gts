@@ -267,7 +267,10 @@ function compactRoutingRule(attributes: Record<string, unknown> | undefined) {
         typeof value === 'object' &&
         !(value as { module?: unknown }).module &&
         !(value as { name?: unknown }).name) ||
-      (key === 'routes' && Array.isArray(value) && value.length === 0);
+      (key === 'routes' && Array.isArray(value) && value.length === 0) ||
+      ((key === 'match' || key === 'where') &&
+        typeof value === 'object' &&
+        Object.keys(value as object).length === 0);
     if (unused) {
       delete attributes[key];
     }
@@ -1555,8 +1558,7 @@ class RealmConfigEmbedded extends Component<typeof RealmConfig> {
       <span class='title'>{{@model.cardTitle}}</span>
       <span class='rule-count'>
         {{@model.hostRoutingRules.length}}
-        routing
-        {{if (eq @model.hostRoutingRules.length 1) 'rule' 'rules'}}
+        {{if (eq @model.hostRoutingRules.length 1) 'route' 'routes'}}
       </span>
     </div>
     <style scoped>
@@ -1683,7 +1685,7 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
         <section class='own-display-fields'>
           {{#each-in this.displayFields as |key Field|}}
             <FieldContainer
-              @label={{startCase key}}
+              @label={{if (eq key 'hostRoutingRules') 'Routes' (startCase key)}}
               @icon={{if
                 (eq key 'policy')
                 this.policyIcon
@@ -1788,7 +1790,7 @@ class RealmConfigIsolated extends Component<typeof RealmConfig> {
       </header>
 
       <section class='section'>
-        <h2 class='section-title'>Host Routing Rules</h2>
+        <h2 class='section-title'>Routes</h2>
         {{#if @model.hostRoutingRules.length}}
           <ul class='rules' data-test-routing-rules>
             {{#each @fields.hostRoutingRules as |Rule|}}
@@ -1797,7 +1799,7 @@ class RealmConfigIsolated extends Component<typeof RealmConfig> {
           </ul>
         {{else}}
           <p class='empty' data-test-routing-rules-empty>
-            No routing rules configured.
+            No routes yet.
           </p>
         {{/if}}
       </section>

@@ -115,9 +115,9 @@ const KIND_DESCRIPTIONS: Record<RouteKind, string> = {
 
 // Which form a route has, from its data alone, as the server reads it: a
 // redirect target wins, then a card id template, then a field match, and a
-// route with none of these is a fixed card route. Switching form seeds the new
-// form's key (an empty string or an empty map), so a route keeps the form the
-// author picked before they fill it in.
+// route with none of these is a fixed card route. A route type the author
+// picked but has not filled in is kept in the form only (`RouteDrafts.kind`),
+// so no key is ever saved blank to hold it.
 export function routeKind(rule: RoutingRuleField): RouteKind {
   if (rule.redirectTo != null) {
     return 'redirect';
@@ -985,6 +985,9 @@ export class HostRoutesEditor extends GlimmerComponent<HostRoutesEditorSignature
             </Chip>
           {{/if}}
         </div>
+      {{else}}
+        <p class='empty' data-test-routes-empty>No routes yet. A route gives a
+          card an address on your published site, such as /about.</p>
       {{/if}}
       <RouteList
         @items={{@items}}
@@ -995,6 +998,11 @@ export class HostRoutesEditor extends GlimmerComponent<HostRoutesEditorSignature
       />
     </div>
     <style scoped>
+      .empty {
+        margin: 0;
+        font-size: var(--boxel-font-size-sm);
+        color: var(--muted-foreground, var(--boxel-450));
+      }
       .host-routes-editor {
         display: grid;
         gap: var(--boxel-sp-sm);
@@ -1075,6 +1083,11 @@ function missingTarget(rule: RoutingRuleField): string | undefined {
     }
   }
   if (!missing && segments && !segmentsComplete(segments)) {
+    if (!segments.some((s) => s.isValue)) {
+      return kind === 'card-id'
+        ? 'Add the file name to the address.'
+        : 'Add a card value to the address.';
+    }
     return 'Fill in every part of the address.';
   }
   if (!missing && kind === 'field-match') {
@@ -1445,10 +1458,12 @@ interface AddressSegment {
   field?: string;
 }
 
-// Whether every part of an address is filled in.
+// Whether an address can be saved: every part is filled in, and it has a
+// card value, without which a route of many cards shows none of them.
 function segmentsComplete(segments: AddressSegment[]): boolean {
-  return segments.every((s) =>
-    s.isValue ? Boolean(s.param) : s.text.trim() !== '',
+  return (
+    segments.some((s) => s.isValue && s.param) &&
+    segments.every((s) => (s.isValue ? Boolean(s.param) : s.text.trim() !== ''))
   );
 }
 
@@ -1958,7 +1973,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     // The address built while the route type was not saved.
     let segments = draft.segments;
     if (segments && segmentsComplete(segments)) {
-      draft.segments = segments.length === 0 ? [] : undefined;
+      draft.segments = undefined;
       this.writeSegments(segments, kind);
     }
   }
@@ -2194,16 +2209,24 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         ];
   }
 
+  // The saved address a route keeps while the address in the form is not
+  // complete.
+  private get keptAddress(): string | undefined {
+    let segments = draftsFor(this.rule).segments;
+    return !this.isNew &&
+      !this.isKindPending &&
+      segments &&
+      !segmentsComplete(segments)
+      ? this.fullPath
+      : undefined;
+  }
+
   private get showAddressBuilder(): boolean {
     return (
       isDynamicCardKind(this.kind) &&
       (draftsFor(this.rule).segments !== undefined ||
         this.parsedSegments !== undefined)
     );
-  }
-
-  private get hasValueSegment(): boolean {
-    return this.addressSegments.some((s) => s.isValue && s.param);
   }
 
   // A card by file path route has one card value: the file name.
@@ -2280,9 +2303,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       this.maybeApplyKind();
       return;
     }
-    // An address with no parts keeps showing no parts, rather than the two
-    // empty parts a new route starts with.
-    draft.segments = segments.length === 0 ? [] : undefined;
+    draft.segments = undefined;
     this.writeSegments(segments, this.kind);
   }
 
@@ -2340,10 +2361,12 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
 
   // A sample address and the card file it shows, made from the author's own
   // settings by putting a sample value in for each :name.
+  // None while the address in the form is not complete: the route still
+  // has its saved address, which `keptAddress` names.
   private get cardIdExample(): { address: string; file: string } | undefined {
     let template = this.rule.card?.trim();
     let names = this.addressNames;
-    if (!template || names.length === 0) {
+    if (!template || names.length === 0 || this.keptAddress) {
       return undefined;
     }
     // The :name that is the file name gets the name of a real card file.
@@ -2372,7 +2395,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       }
     | undefined {
     let type = this.shownType;
-    if (!namesType(type)) {
+    if (!namesType(type) || this.keptAddress) {
       return undefined;
     }
     let conditions = this.matchRows
@@ -2430,15 +2453,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     if (!read) {
       return undefined;
     }
-    if (read === 'checking') {
-      return 'Checking the card type…';
-    }
-    if (read.status === 'loaded') {
-      return read.info.isCardType
-        ? `${read.displayName}: a card type with ${Object.keys(read.info.fields).length} fields.`
-        : undefined;
-    }
-    return undefined;
+    return read === 'checking' ? 'Checking the card type…' : undefined;
   }
 
   private get typeInfo(): HostRouteTypeInfo | undefined {
@@ -2451,7 +2466,10 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   private get matchFieldOptions(): string[] {
     let fields = this.typeInfo?.fields ?? {};
     return Object.entries(fields)
-      .filter(([, field]) => field.isPrimitive && field.type === 'contains')
+      .filter(
+        ([name, field]) =>
+          field.isPrimitive && field.type === 'contains' && name !== 'id',
+      )
       .map(([name]) => name);
   }
 
@@ -2530,12 +2548,18 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     );
   }
 
+  // The fields a condition can test: the card type's fields that hold a
+  // plain value. The card's id is its URL, which no filter needs.
+  private get filterFields(): string[] {
+    return Object.keys(this.valueKinds).filter((name) => name !== 'id');
+  }
+
   private get filterIsJson(): boolean {
     return this.filterConditions === undefined;
   }
 
   private get noFilterFields(): boolean {
-    return Object.keys(this.valueKinds).length === 0;
+    return this.filterFields.length === 0;
   }
 
   private get filterHint(): string {
@@ -2568,7 +2592,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   // plain value, and the condition's own field.
   @action
   conditionFields(index: number): string[] {
-    let fields = Object.keys(this.valueKinds);
+    let fields = this.filterFields;
     let own = this.filterConditions?.[index]?.field;
     return own && !fields.includes(own) ? [own, ...fields] : fields;
   }
@@ -2700,10 +2724,12 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   // Parent link
 
   // A dynamic route under a dynamic route needs the link between their
-  // cards.
+  // cards, which is known only once the route has a card type.
   private get showParentLink(): boolean {
     return (
-      isDynamicCardKind(this.kind) && isDynamicCardKind(this.parentEntry?.kind)
+      isDynamicCardKind(this.kind) &&
+      isDynamicCardKind(this.parentEntry?.kind) &&
+      (this.kind === 'card-id' || namesType(this.shownType))
     );
   }
 
@@ -3203,6 +3229,11 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                     {{/if}}
                   </div>
                 {{/unless}}
+                {{#if this.keptAddress}}
+                  <span class='hint bad' data-test-address-kept>Until the
+                    address is complete, the route keeps the address
+                    <code>{{this.keptAddress}}</code>.</span>
+                {{/if}}
                 <span class='hint'>Fixed text is the same for every card, such
                   as posts. A card value is different for each card, such as its
                   slug, so each card gets its own address.</span>
@@ -3215,11 +3246,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                       <code>{{this.cardIdExample.file}}</code>.
                     </span>
                   {{/if}}
-                  {{#unless this.hasValueSegment}}
-                    <span class='hint bad' data-test-route-card-no-name>The
-                      address has no card value, so this route can't tell the
-                      cards apart. Add the card's file name to it.</span>
-                  {{/unless}}
                 {{else}}
                   {{#if this.fieldMatchExample}}
                     <span class='example' data-test-route-match-example>
