@@ -1509,10 +1509,17 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
       </div>
     </PermissionsConsumer>
     <style scoped>
+      /* One column for the routes and one for their buttons, shared by
+         every row, so a route that "Add route" opened is as wide as the
+         saved routes and its form has the same layout. */
       .route-list {
         display: grid;
-        gap: var(--boxel-sp-xs);
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: var(--boxel-sp-xs) var(--boxel-sp-xxs);
         justify-items: start;
+      }
+      .route-list > * {
+        grid-column: 1;
       }
       .removed-note {
         display: flex;
@@ -1522,18 +1529,20 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
         font-size: var(--boxel-font-size-sm);
         color: var(--muted-foreground, var(--boxel-450));
       }
-      .routes {
+      .route-list > .routes {
+        grid-column: 1 / -1;
         list-style: none;
         margin: 0;
         padding: 0;
         display: grid;
-        gap: var(--boxel-sp-xs);
+        grid-template-columns: subgrid;
+        row-gap: var(--boxel-sp-xs);
         width: 100%;
       }
       .route-item {
+        grid-column: 1 / -1;
         display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
-        gap: var(--boxel-sp-xxs);
+        grid-template-columns: subgrid;
         align-items: start;
       }
       .controls {
@@ -1551,9 +1560,6 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
         display: grid;
         gap: var(--boxel-sp-xs);
         width: 100%;
-        padding: var(--boxel-sp-xs);
-        border: 1px dashed var(--border, var(--boxel-300));
-        border-radius: var(--boxel-border-radius);
       }
       .new-route-actions {
         display: flex;
