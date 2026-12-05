@@ -1082,6 +1082,11 @@ module(
       assert
         .dom('[data-test-route-form]')
         .hasText('Card by file path', 'the header shows the picked type');
+      assert
+        .dom('[data-test-route-kind-kept]')
+        .hasText(
+          'Choose where the cards are, and add the file name to the address. Until then, the route stays a one-card route.',
+        );
 
       // A save for another reason writes the route as it was.
       await fillIn('[data-test-route-name-input]', 'start');
@@ -1100,6 +1105,7 @@ module(
       // Picking the saved type again shows its settings again.
       await click(cardRadio);
       assert.dom('[data-test-route-change-card]').exists();
+      assert.dom('[data-test-route-kind-kept]').doesNotExist();
 
       // The first value of the new type saves the type.
       await click(cardIdRadio);

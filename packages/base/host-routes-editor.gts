@@ -1581,6 +1581,21 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return this.kind !== this.savedKind;
   }
 
+  // What a saved route switched to another type still is on the site,
+  // until the new type has what it needs.
+  private get keptKindNote(): string | undefined {
+    if (this.isNew || !this.isKindPending) {
+      return undefined;
+    }
+    let saved = {
+      card: 'a one-card route',
+      redirect: 'a redirect',
+      'card-id': 'a card by file path route',
+      'field-match': 'a card by field value route',
+    }[this.savedKind];
+    return `${missingTarget(this.rule) ?? ''} Until then, the route stays ${saved}.`.trim();
+  }
+
   private get kindLabel(): string {
     return KIND_LABELS[this.kind];
   }
@@ -2887,6 +2902,10 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return hasCardLink(this.rule);
   }
 
+  private get showChooseCard(): boolean {
+    return this.isKindPending || !this.hasCard;
+  }
+
   @action
   changeCard() {
     this.chooseCard.perform();
@@ -3025,6 +3044,11 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
               <span class='hint' data-test-route-kind-description>
                 {{this.kindDescription}}
               </span>
+              {{#if this.keptKindNote}}
+                <span class='hint pending' data-test-route-kind-kept>
+                  {{this.keptKindNote}}
+                </span>
+              {{/if}}
               {{#if (eq this.kind 'field-match')}}
                 <details class='how-it-works' data-test-route-match-how>
                   <summary class='how-title'>How does this work?</summary>
@@ -3230,7 +3254,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                   </div>
                 {{/unless}}
                 {{#if this.keptAddress}}
-                  <span class='hint bad' data-test-address-kept>Until the
+                  <span class='hint pending' data-test-address-kept>Until the
                     address is complete, the route keeps the address
                     <code>{{this.keptAddress}}</code>.</span>
                 {{/if}}
@@ -3299,8 +3323,9 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                   data-test-redirect-input
                 />
                 {{#if this.keptRedirectTo}}
-                  <span class='hint bad' data-test-redirect-kept>Enter where to
-                    send visitors. Until you do, the route keeps sending them to
+                  <span class='hint pending' data-test-redirect-kept>Enter where
+                    to send visitors. Until you do, the route keeps sending them
+                    to
                     {{this.keptRedirectTo}}.</span>
                 {{else}}
                   <span class='hint'>A path on this site or a full URL. It can
@@ -3534,10 +3559,10 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                   role='group'
                   aria-labelledby='{{this.guid}}-card-label'
                 >
-                  {{#if this.isKindPending}}
-                    {{! The link field would save the card without the route
-                      type, so the route is given a card with the chooser,
-                      which saves both. }}
+                  {{#if this.showChooseCard}}
+                    {{! A route with no card gets one from the chooser, which
+                      also saves a route type that is not saved yet. The link
+                      field only shows a chosen card. }}
                     <Button
                       @tone='neutral'
                       @appearance='outlined'
@@ -3964,6 +3989,10 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       }
       .hint.bad {
         color: var(--destructive-ink, var(--boxel-danger));
+      }
+      /* An edit the route waits for before it changes. */
+      .hint.pending {
+        color: var(--warning-ink, var(--boxel-warning-300, #8a5a00));
       }
       .children {
         display: grid;
