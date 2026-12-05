@@ -580,7 +580,7 @@ module(
       assert
         .dom('[data-test-redirect-warning]')
         .containsText(
-          'Redirect target must be a path starting with / or a full http(s) URL',
+          'Start the address with /, such as /about, or enter a full http(s) URL.',
           'a slash-less target warns',
         );
 
@@ -1826,6 +1826,86 @@ module(
       assert
         .dom('[data-test-route="1"] [data-test-route-closed-problem]')
         .doesNotExist();
+    });
+
+    test('an address that is not valid is not saved, and the route says what it keeps', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([
+        { path: '/go/:id', redirectTo: '/p/:id' },
+      ]);
+      let storedRules = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules;
+      };
+
+      await fillIn('[data-test-path-input] input', 'go/:id/:id');
+      assert.dom('[data-test-path-warning]').exists();
+      assert
+        .dom('[data-test-path-kept]')
+        .hasText('Until then, the route keeps the address /go/:id.');
+      assert.dom('[data-test-path-input] input').hasValue('go/:id/:id');
+
+      await fillIn('[data-test-path-input] input', 'go me');
+      assert.dom('[data-test-path-warning]').exists();
+      await settled();
+      assert.deepEqual(
+        await storedRules(),
+        [{ path: '/go/:id', redirectTo: '/p/:id' }],
+        'realm.json keeps the last address that works',
+      );
+      assert
+        .dom('[data-test-route-warning]')
+        .doesNotExist('the route is still served');
+
+      await fillIn('[data-test-path-input] input', 'go2/:id');
+      assert.dom('[data-test-path-warning]').doesNotExist();
+      assert.dom('[data-test-path-kept]').doesNotExist();
+      await waitUntil(async () => (await storedRules())[0].path === '/go2/:id');
+    });
+
+    test('a wrong redirect target is not saved, and the route says what it keeps', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([
+        { path: '/go/:id', redirectTo: '/p/:id' },
+      ]);
+      let storedRules = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules;
+      };
+
+      await fillIn('[data-test-redirect-input]', 'foo');
+      assert
+        .dom('[data-test-redirect-warning]')
+        .hasText(
+          'Start the address with /, such as /about, or enter a full http(s) URL.',
+        );
+      assert
+        .dom('[data-test-redirect-kept]')
+        .hasText('Until then, the route keeps sending visitors to /p/:id.');
+      assert
+        .dom('[data-test-route-warning]')
+        .doesNotExist('the route is still served');
+
+      await fillIn('[data-test-redirect-input]', '/p/:nope');
+      assert
+        .dom('[data-test-redirect-warning]')
+        .hasText('The address /go/:id has no :nope part to use.');
+      await settled();
+      assert.deepEqual(
+        await storedRules(),
+        [{ path: '/go/:id', redirectTo: '/p/:id' }],
+        'realm.json keeps the last target that works',
+      );
+
+      await fillIn('[data-test-redirect-input]', '/q/:id');
+      assert.dom('[data-test-redirect-warning]').doesNotExist();
+      assert.dom('[data-test-redirect-kept]').doesNotExist();
+      await waitUntil(
+        async () => (await storedRules())[0].redirectTo === '/q/:id',
+      );
+      assert.deepEqual(await storedRules(), [
+        { path: '/go/:id', redirectTo: '/q/:id' },
+      ]);
     });
 
     test('an emptied redirect target is not saved, and the route says what it keeps', async function (assert) {
