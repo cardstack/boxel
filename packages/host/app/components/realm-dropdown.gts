@@ -6,6 +6,7 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import { and, not } from '@cardstack/pretui/helpers';
 import { ignoredByPasswordManagers } from '@cardstack/pretui/password-managers';
 import { modifier } from 'ember-modifier';
 import { trackedFunction } from 'reactiveweb/function';
@@ -17,7 +18,7 @@ import {
   Menu,
   RealmIcon,
 } from '@cardstack/boxel-ui/components';
-import { MenuItem, and, not } from '@cardstack/boxel-ui/helpers';
+import { MenuItem } from '@cardstack/boxel-ui/helpers';
 import { DropdownArrowDown } from '@cardstack/boxel-ui/icons';
 
 import { RealmPaths, ri } from '@cardstack/runtime-common';
