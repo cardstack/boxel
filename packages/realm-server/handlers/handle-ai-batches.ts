@@ -67,6 +67,10 @@ import { verifyRunToken } from '../lib/run-token.ts';
 import { aiBatchSubmitsEnabled } from '../lib/ai-batch-submits-config.ts';
 import { runTokenOf } from '@cardstack/runtime-common/run-token';
 import { countRunCall } from '@cardstack/runtime-common/automation-run-limits';
+import {
+  boxelCreditsText,
+  creditsText,
+} from '@cardstack/runtime-common/automation-spend';
 import { RUN_MILESTONE_MAX_NAME_CHARS } from '@cardstack/runtime-common/automation-run-milestones';
 import { logRunPlatformLine } from '@cardstack/runtime-common/automation-run-log';
 import {
@@ -936,9 +940,10 @@ async function reserveBatch(
       let { aiCreditsSpent, aiCreditsReserved } = reservation.run;
       await sendResponseForForbiddenRequest(
         ctxt,
-        `This batch of ${requestCount} requests could cost up to ${formatCredits(credits)} credits (twice its most at the listed price, since it is batched). ` +
-          `The run has spent ${formatCredits(aiCreditsSpent)} and holds ${formatCredits(aiCreditsReserved)} for requests in flight, ` +
-          `against an AI spending cap of ${aiCreditsCap} credits`,
+        `This run will reach its AI spending limit of ${boxelCreditsText(aiCreditsCap)}. ` +
+          `This batch of ${requestCount} requests could cost up to ${creditsText(credits, { roundUp: true })} (twice its most at the listed price, since it is batched), ` +
+          `which would bring the run’s AI spending to ${creditsText(aiCreditsSpent + aiCreditsReserved + credits, { roundUp: true })}. ` +
+          `A realm administrator can raise the AI spending limit in this automation.`,
       );
       return undefined;
     }
@@ -952,10 +957,6 @@ async function reserveBatch(
       await sendResponseForForbiddenRequest(ctxt, 'There is no such run');
       return undefined;
   }
-}
-
-function formatCredits(credits: number): string {
-  return Number(credits.toFixed(3)).toString();
 }
 
 async function readSubmit(ctxt: Koa.Context): Promise<

@@ -969,7 +969,9 @@ module(basename(import.meta.filename), function () {
 
       assert.strictEqual(response.status, 403);
       assert.ok(
-        response.body.errors[0].startsWith('This batch of 2 requests'),
+        response.body.errors[0].startsWith(
+          'This run will reach its AI spending limit of 4 Boxel credits. This batch of 2 requests could cost up to',
+        ),
         response.body.errors[0],
       );
       assert.strictEqual(sent.length, 0, 'nothing went to OpenRouter');
@@ -2592,6 +2594,7 @@ module(basename(import.meta.filename), function () {
         'https://openrouter.ai/api/v1/batches',
         'https://openrouter.ai/api/v1/batches/batch_123',
         'https://openrouter.ai/api/v1/%62atches',
+        'https://openrouter.ai./api/v1/batches',
         'https://openrouter.ai/api/v1/batche%73/batch_123',
         'https://openrouter.ai/api/v1/%E0%A4%A',
       ]) {

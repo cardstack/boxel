@@ -34,6 +34,11 @@ import {
 } from './helpers/index.ts';
 import { AllowedProxyDestinations } from '../lib/allowed-proxy-destinations.ts';
 import { settleAIBatches } from '../lib/ai-batch-settle.ts';
+import { UNRECORDED_AI_BATCH_MESSAGE } from '../lib/openrouter-batches.ts';
+import {
+  startSentryCapture,
+  type SentryEvent,
+} from './helpers/sentry-capture.ts';
 
 const REALM_URL = 'http://127.0.0.1:4444/payroll/';
 const REALM = ri(REALM_URL);
@@ -689,9 +694,34 @@ module(basename(import.meta.filename), function (hooks) {
       },
     ];
 
-    let result = await settleAIBatches(dbAdapter);
+    let sentry = startSentryCapture({ tracing: false });
+    let result: Awaited<ReturnType<typeof settleAIBatches>>;
+    let reported: SentryEvent[];
+    try {
+      result = await settleAIBatches(dbAdapter);
+      reported = await sentry.flushedEvents();
+    } finally {
+      await sentry.stop();
+    }
 
     assert.strictEqual(result.unrecorded, 1, 'one batch has no row');
+    assert.deepEqual(
+      reported.map((event) => ({
+        message: event.message,
+        fingerprint: event.fingerprint,
+        tag: (event.tags as Record<string, string>)['ai-batch-id'],
+        batchId: (event.extra as Record<string, unknown>).batchId,
+      })),
+      [
+        {
+          message: UNRECORDED_AI_BATCH_MESSAGE,
+          fingerprint: ['unrecorded-ai-batch'],
+          tag: 'batch_orphan',
+          batchId: 'batch_orphan',
+        },
+      ],
+      'the batch is reported under one fixed message, its id a tag, so every unrecorded batch groups into one issue',
+    );
     let listCalls = sent.filter((url) =>
       url.startsWith('https://openrouter.ai/api/v1/batches?'),
     );

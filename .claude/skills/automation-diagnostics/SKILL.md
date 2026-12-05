@@ -789,8 +789,8 @@ A probe batch is submitted straight to OpenRouter, so it has no `ai_batches`
 row. About 30 minutes after it is submitted, the settle job's reconcile pass
 in each environment that shares the workspace records it in
 `unrecorded_ai_batches` and raises a Sentry error titled
-`OpenRouter batch <id> has no ai_batches row, so nothing bills it` (the
-`pricing` skill, _Batches the settle job reports_). The check prints the probe's id and the cleanup for it.
+`An OpenRouter batch has no ai_batches row, so nothing bills it`, tagged
+`ai-batch-id:<id>` (the `pricing` skill, _Batches the settle job reports_). The check prints the probe's id and the cleanup for it.
 Once the reconcile pass has run, dismiss it in each environment, from
 `packages/realm-server`:
 
@@ -804,6 +804,7 @@ GRAFANA_SECRET=<production Grafana secret> \
 which calls `POST /_grafana-dismiss-unrecorded-ai-batch` with the reason
 `webhook signing-secret probe`. It exits non-zero unless every batch is
 dismissed or was resolved already; a `404` means the reconcile pass has not
-recorded the batch. Then resolve the Sentry issue each environment raised
-for the batch, with a comment naming the probe. The issue's title carries the
-batch id, so each probe opens an issue of its own.
+recorded the batch. The probe's Sentry events belong to the one issue that
+holds every unrecorded batch, so resolve that issue only once the
+_OpenRouter Batched AI with no record_ panel lists no other unresolved batch
+in that environment.
