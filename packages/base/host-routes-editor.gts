@@ -2292,9 +2292,32 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   }
 
   private get valuePlaceholder(): string {
-    return this.kind === 'field-match' && this.matchFieldOptions.length === 0
-      ? 'Choose a card type first'
-      : 'Choose a card value';
+    if (this.kind !== 'field-match' || this.matchFieldOptions.length > 0) {
+      return 'Choose a card value';
+    }
+    switch (this.typeState) {
+      case 'none':
+        return 'Choose a card type first';
+      case 'checking':
+        return 'Checking the card type…';
+      case 'unreadable':
+        return 'The card type can’t be read';
+      default:
+        return 'The card type has no fields';
+    }
+  }
+
+  // Where the shown card type is: not chosen, being read, read, or not
+  // readable (its module or its definition is missing or has an error).
+  private get typeState(): 'none' | 'checking' | 'loaded' | 'unreadable' {
+    if (!namesType(this.shownType)) {
+      return 'none';
+    }
+    let read = this.typeRead;
+    if (!read || read === 'checking') {
+      return 'checking';
+    }
+    return read.status === 'loaded' ? 'loaded' : 'unreadable';
   }
 
   // The values a card value part can hold: the card's file name, or the
@@ -2609,6 +2632,12 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return Object.keys(this.valueKinds).filter((name) => name !== 'id');
   }
 
+  // A condition is written as its field's kind of value, which is known
+  // only once the card type is read.
+  private get conditionsLocked(): boolean {
+    return this.readOnly || this.typeState !== 'loaded';
+  }
+
   private get filterIsJson(): boolean {
     return this.filterConditions === undefined;
   }
@@ -2619,7 +2648,16 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
 
   private get filterHint(): string {
     if (this.noFilterFields) {
-      return 'Choose a card type first. Then you can give an address only to the cards that pass a condition.';
+      switch (this.typeState) {
+        case 'none':
+          return 'Choose a card type first. Then you can give an address only to the cards that pass a condition.';
+        case 'checking':
+          return 'Checking the card type…';
+        case 'unreadable':
+          return 'The card type can’t be read, so no condition can be added or changed.';
+        default:
+          return 'The card type has no fields that a condition can test.';
+      }
     }
     let conditions = this.filterConditions ?? [];
     if (conditions.length === 0) {
@@ -3480,7 +3518,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                         @selected={{if condition.field condition.field}}
                         @onChange={{fn this.setConditionField index}}
                         @placeholder='Choose a field'
-                        @disabled={{this.readOnly}}
+                        @disabled={{this.conditionsLocked}}
                         aria-label='Field'
                         class='filter-field'
                         data-test-filter-field={{index}}
@@ -3492,7 +3530,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                         @options={{this.negateChoices}}
                         @selected={{condition.negate}}
                         @onChange={{fn this.setConditionNegate index}}
-                        @disabled={{this.readOnly}}
+                        @disabled={{this.conditionsLocked}}
                         aria-label='Is or is not'
                         class='filter-negate'
                         data-test-filter-negate={{index}}
@@ -3505,7 +3543,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                           @options={{this.booleanChoices}}
                           @selected={{condition.value}}
                           @onChange={{fn this.setConditionValue index}}
-                          @disabled={{this.readOnly}}
+                          @disabled={{this.conditionsLocked}}
                           aria-label='Value'
                           class='filter-value'
                           data-test-filter-value={{index}}
@@ -3523,7 +3561,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                           @value={{condition.value}}
                           @onInput={{fn this.setConditionValue index}}
                           @placeholder='Value'
-                          @disabled={{this.readOnly}}
+                          @disabled={{this.conditionsLocked}}
                           aria-label='Value'
                           class='filter-value'
                           {{ignoredByPasswordManagers}}

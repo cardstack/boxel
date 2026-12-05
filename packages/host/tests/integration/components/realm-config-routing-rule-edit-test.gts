@@ -874,6 +874,27 @@ module(
       assert.dom('[data-test-filter-condition]').doesNotExist();
     });
 
+    test('a route whose card type cannot be read says so and locks its filter', async function (assert) {
+      await renderRealmConfigEdit([
+        {
+          path: '/stars/:id',
+          type: { module: './star', name: 'Star' },
+          where: { eq: { featured: true } },
+        },
+      ]);
+      await waitUntil(() =>
+        document
+          .querySelector('[data-test-filter-hint]')
+          ?.textContent?.includes('can’t be read'),
+      );
+      assert
+        .dom('[data-test-address-value="1"]')
+        .containsText('The card type can’t be read');
+      assert.dom('[data-test-filter-add]').isDisabled();
+      assert.dom('[data-test-filter-value="0"]').isDisabled();
+      assert.dom('[data-test-filter-remove="0"]').exists();
+    });
+
     test('a filter the conditions cannot show is shown as JSON', async function (assert) {
       let { adapter } = await renderRealmConfigEdit([
         {
