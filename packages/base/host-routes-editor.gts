@@ -320,7 +320,7 @@ export class HostRoutesEditorState {
   // The read of each card type a route names, by `typeLookupKey`. Written
   // only when a read finishes, never while a render reads it.
   private typeReads = new TrackedMap<string, TypeRead>();
-  private requestedTypes = new Set<string>();
+  private requestedTypes = new Map<string, Promise<void>>();
   @tracked private realmTypes: RealmTypeOption[] | undefined;
   private requestedRealmTypes = false;
   @tracked private realmFolders: RealmFolderOption[] | undefined;
@@ -433,16 +433,30 @@ export class HostRoutesEditorState {
       : undefined;
   }
 
-  private requestType(ref: ResolvedCodeRef): void {
+  // Resolves when the read of a card type has finished, so an action can
+  // decide with the type's fields (`typeInfoFor`) rather than a render.
+  async typeLoaded(
+    rule: RoutingRuleField,
+    type: { module?: string; name?: string },
+  ): Promise<void> {
+    let ref = this.typeRefFor(rule, type);
+    if (ref) {
+      await this.requestType(ref);
+    }
+  }
+
+  private requestType(ref: ResolvedCodeRef): Promise<void> | undefined {
     let key = typeLookupKey(ref);
     let virtualNetwork = this.virtualNetwork;
-    if (this.requestedTypes.has(key) || !virtualNetwork) {
-      return;
+    let request = this.requestedTypes.get(key);
+    if (request || !virtualNetwork) {
+      return request;
     }
-    this.requestedTypes.add(key);
-    void readRouteType(ref, virtualNetwork).then((read) =>
-      this.typeReads.set(key, read),
-    );
+    request = readRouteType(ref, virtualNetwork).then((read) => {
+      this.typeReads.set(key, read);
+    });
+    this.requestedTypes.set(key, request);
+    return request;
   }
 
   // A route as the server reads it from realm.json's search document
@@ -1188,6 +1202,11 @@ function missingTarget(rule: RoutingRuleField): string | undefined {
     if (!isBlank(draft.where) && !usableWhere(draft.where)) {
       return 'Fix the filter, or clear it.';
     }
+    // A card type picked for a saved route stays in the form only while
+    // the address or the filter does not fit it (see `maybeApplyType`).
+    if (saved && draft.pendingType) {
+      return 'Choose fields of the new card type.';
+    }
   }
   return missing;
 }
@@ -1626,6 +1645,39 @@ function conditionComplete(condition: FilterCondition): boolean {
   return condition.field !== '' && condition.value.trim() !== '';
 }
 
+// Whether a card type has a field, as validation reads a field name: a
+// dotted path is known by its first part. A card value of the address
+// (`asMatch`) can only be a field that holds a plain value, or a dotted
+// path into a link or a compound field.
+function typeHasField(
+  info: HostRouteTypeInfo,
+  field: string,
+  asMatch = false,
+): boolean {
+  let [top, ...rest] = field.split('.');
+  let found = Object.prototype.hasOwnProperty.call(info.fields, top!)
+    ? info.fields[top!]
+    : undefined;
+  return Boolean(found) && (!asMatch || rest.length > 0 || found!.isPrimitive);
+}
+
+// The fields a filter tests. A part that names its own card type (`on`)
+// tests the fields of that type, so they are not counted.
+function whereFields(where: unknown): string[] {
+  if (!isPlainObject(where) || 'on' in where) {
+    return [];
+  }
+  return Object.entries(where).flatMap(([key, value]) =>
+    key === 'every' || key === 'any'
+      ? (Array.isArray(value) ? value : []).flatMap(whereFields)
+      : key === 'not'
+        ? whereFields(value)
+        : isPlainObject(value)
+          ? Object.keys(value)
+          : [],
+  );
+}
+
 // The filter the conditions make. Every condition must hold.
 function whereFromConditions(
   conditions: FilterCondition[],
@@ -1696,7 +1748,9 @@ class RouteDrafts {
   // or a card value not picked yet). The path is saved when every part is
   // filled in.
   @tracked segments: AddressSegment[] | undefined;
-  // The card type picked while the route type is not saved yet.
+  // The card type picked while the route type is not saved yet, or, for a
+  // saved card by field value route, while the address or the filter uses
+  // a field that the picked type does not have.
   @tracked pendingType: ResolvedCodeRef | undefined;
   // The redirect type or the old-address choice made while the route type
   // is not saved yet. Saved with the type.
@@ -1806,6 +1860,37 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       'field-match': 'a card by field value route',
     }[this.savedKind];
     return `${missingTarget(this.rule) ?? ''} Until then, the route stays ${saved}.`.trim();
+  }
+
+  // A card type picked for a card by field value route that is not saved
+  // yet: the address or the filter does not fit it (see `maybeApplyType`).
+  private get isTypePending(): boolean {
+    return (
+      !this.isKindPending && draftsFor(this.rule).pendingType !== undefined
+    );
+  }
+
+  // What a saved route with another card type picked still shows on the
+  // site. A new route's save button says what is missing.
+  private get keptTypeNote(): string | undefined {
+    let state = this.typeState;
+    if (this.isNew || !this.isTypePending || state === 'checking') {
+      return undefined;
+    }
+    let editor = this.routesEditor;
+    let name = (type: { module?: string; name?: string } | undefined) => {
+      let read = editor?.typeReadFor(this.rule, type);
+      return read && read !== 'checking' && read.status === 'loaded'
+        ? read.displayName
+        : (type?.name ?? '');
+    };
+    let picked = name(this.shownType);
+    let kept = namesType(this.rule.type)
+      ? `the route keeps showing ${name(this.rule.type)} cards`
+      : 'the card type is not saved';
+    return state === 'unreadable'
+      ? `The card type ${picked} can’t be read. Until it can, ${kept}.`
+      : `Until the address and the filter use fields of ${picked}, ${kept}.`;
   }
 
   private get kindLabel(): string {
@@ -1999,11 +2084,13 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
             : 'No cards chosen';
       }
       case 'field-match': {
-        let type = this.shownType;
+        // A card type that is not saved yet (`isTypePending`) is not what
+        // the route shows.
+        let type = this.isKindPending ? this.shownType : this.rule.type;
         if (!namesType(type)) {
           return 'No card type';
         }
-        let read = this.typeRead;
+        let read = this.routesEditor?.typeReadFor(this.rule, type);
         let name =
           read && read !== 'checking' && read.status === 'loaded'
             ? read.displayName
@@ -2145,8 +2232,8 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     draft.redirectTo = undefined;
   }
 
-  // The card type the form shows: the one picked for a route type that is
-  // not saved yet, or else the saved one.
+  // The card type the form shows: the one picked that is not saved yet, or
+  // else the saved one.
   private get shownType(): { module?: string; name?: string } | undefined {
     return draftsFor(this.rule).pendingType ?? this.rule.type;
   }
@@ -2174,6 +2261,87 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       }
     }
   }
+
+  // Saves a card type picked for a saved card by field value route once
+  // the address and the filter in the form fit it: every field they use is
+  // a field of the type, and no part is left to fill in. The type, the
+  // address and the filter are saved together, so the route is never saved
+  // with a field its card type does not have (validation drops such a
+  // route). Returns whether the type was saved.
+  private maybeApplyType(): boolean {
+    let draft = draftsFor(this.rule);
+    let type = draft.pendingType;
+    let info = this.isTypePending ? this.typeInfo : undefined;
+    if (!type || !info) {
+      return false;
+    }
+    let has = (field: string) => typeHasField(info!, field);
+    let segments = draft.segments ?? this.parsedSegments;
+    let matchFields = segments
+      ? segments.flatMap((s) => (s.isValue && s.field ? [s.field] : []))
+      : Object.keys(this.rule.match ?? {});
+    let conditions = this.filterConditions;
+    let where = conditions
+      ? whereFromConditions(conditions, this.valueKinds)
+      : usableWhere(this.whereText);
+    let fits =
+      matchFields.every((field) => typeHasField(info!, field, true)) &&
+      (!draft.segments ||
+        (segmentsComplete(draft.segments) &&
+          draft.segments.every((s) => !s.isValue || s.field))) &&
+      (conditions
+        ? conditions.every((c) => c.field === '' || has(c.field)) &&
+          (!draft.conditions || conditions.every(conditionComplete))
+        : (where !== undefined || isBlank(this.whereText)) &&
+          whereFields(where).every(has));
+    if (!fits) {
+      return false;
+    }
+    draft.pendingType = undefined;
+    this.args.model.type = type;
+    if (draft.segments) {
+      this.writeSegments(draft.segments, 'field-match');
+      draft.segments = undefined;
+    }
+    if (draft.conditions || draft.where !== undefined) {
+      this.args.model.where = where;
+      draft.conditions = undefined;
+    }
+    return true;
+  }
+
+  // Decides about a picked card type once its fields are read: the type is
+  // saved when the address and the filter fit it. Otherwise each field the
+  // type does not have is cleared in the form, for the author to choose
+  // again, and the route keeps what it is saved with.
+  private settleType = restartableTask(async (type: ResolvedCodeRef) => {
+    let rule = this.rule;
+    let draft = draftsFor(rule);
+    await this.routesEditor?.typeLoaded(rule, type);
+    // A reorder can hand this editor another route, and the author can
+    // pick again, while the type is read.
+    if (this.rule !== rule || draft.pendingType !== type) {
+      return;
+    }
+    let info = this.typeInfo;
+    if (this.maybeApplyType() || !info) {
+      return;
+    }
+    let segments = draft.segments ?? this.parsedSegments;
+    draft.segments = segments?.map((s) =>
+      s.field && !typeHasField(info!, s.field, true)
+        ? { ...s, field: undefined }
+        : s,
+    );
+    let conditions = this.filterConditions;
+    if (conditions) {
+      draft.conditions = conditions.map((c) =>
+        c.field === '' || typeHasField(info!, c.field)
+          ? c
+          : { ...c, field: '', value: '' },
+      );
+    }
+  });
 
   // The address and match from the address parts.
   private writeSegments(segments: AddressSegment[], kind: RouteKind) {
@@ -2642,11 +2810,17 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   // parts are kept as a draft.
   private commitSegments(segments: AddressSegment[]) {
     let draft = draftsFor(this.rule);
-    if (!segmentsComplete(segments) || this.isKindPending) {
-      // Kept until every part is filled in, and, for a route type that is
-      // not saved yet, until the route has all that the type needs.
+    if (
+      !segmentsComplete(segments) ||
+      this.isKindPending ||
+      this.isTypePending
+    ) {
+      // Kept until every part is filled in, and, for a route type or a
+      // card type that is not saved yet, until the route has all that the
+      // type needs.
       draft.segments = segments;
       this.maybeApplyKind();
+      this.maybeApplyType();
       return;
     }
     draft.segments = undefined;
@@ -2741,7 +2915,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       }
     | undefined {
     let type = this.shownType;
-    if (!namesType(type) || this.keptAddress) {
+    if (!namesType(type) || this.keptAddress || this.isTypePending) {
       return undefined;
     }
     let conditions = this.matchRows
@@ -2775,15 +2949,36 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     );
   }
 
-  // Saves the picked card type, or, while the route type is not saved yet,
-  // keeps it until the route has a card value in its address too.
+  // Keeps the picked card type in the form until the route can be saved
+  // with it: while the route type is not saved yet, until the route has a
+  // card value in its address too; for a saved route, until the address
+  // and the filter use only fields of the type (see `settleType`).
   private setType(ref: ResolvedCodeRef) {
+    let draft = draftsFor(this.rule);
     if (this.isKindPending) {
-      draftsFor(this.rule).pendingType = ref;
+      draft.pendingType = ref;
       this.maybeApplyKind();
       return;
     }
-    this.args.model.type = ref;
+    let editor = this.routesEditor;
+    if (!editor) {
+      this.args.model.type = ref;
+      return;
+    }
+    let saved = editor.typeRefFor(this.rule);
+    let picked = editor.typeRefFor(this.rule, ref);
+    if (saved && picked && typeLookupKey(saved) === typeLookupKey(picked)) {
+      // The saved type again: the form shows the saved route again.
+      if (draft.pendingType) {
+        draft.pendingType = undefined;
+        draft.segments = undefined;
+        draft.conditions = undefined;
+        draft.where = undefined;
+      }
+      return;
+    }
+    draft.pendingType = ref;
+    this.settleType.perform(ref);
   }
 
   private get realmTypeOptions() {
@@ -2852,6 +3047,11 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     if (this.isKindPending) {
       // A filter alone does not make a route. It is saved with the route
       // type, when the card type or a match is entered.
+      return;
+    }
+    if (this.isTypePending) {
+      // Saved with the card type, when it fits the type.
+      this.maybeApplyType();
       return;
     }
     let text = (value ?? '').trim();
@@ -2942,8 +3142,15 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   private commitConditions(conditions: FilterCondition[]) {
     let draft = draftsFor(this.rule);
     draft.where = undefined;
-    if (this.isKindPending || !conditions.every(conditionComplete)) {
+    if (
+      this.isKindPending ||
+      this.isTypePending ||
+      !conditions.every(conditionComplete)
+    ) {
       draft.conditions = conditions;
+      // A card type that is not saved yet is saved with the filter, when
+      // the filter fits it.
+      this.maybeApplyType();
       return;
     }
     draft.conditions = undefined;
@@ -3060,7 +3267,8 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     }
     draft.whereAsJson = undefined;
     draft.where = undefined;
-    draft.conditions = this.isKindPending ? conditions : undefined;
+    draft.conditions =
+      this.isKindPending || this.isTypePending ? conditions : undefined;
   }
 
   private get whereStatus(): { ok: boolean; message: string } | undefined {
@@ -3582,6 +3790,10 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                 {{#if this.typeHint}}
                   <span class='hint' data-test-route-type-hint>
                     {{this.typeHint}}
+                  </span>
+                {{else if this.keptTypeNote}}
+                  <span class='hint pending' data-test-route-type-kept>
+                    {{this.keptTypeNote}}
                   </span>
                 {{else}}
                   <span class='hint'>The card type of this workspace whose cards
