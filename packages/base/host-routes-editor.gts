@@ -33,26 +33,35 @@ import {
   type CardContext,
   type CardDef,
 } from './card-api';
+import * as cardApi from './card-api';
 import { restartableTask } from 'ember-concurrency';
 import {
   baseCardRef,
+  baseRealmRRI,
   CardContextName,
   chooseCard,
   isCardInstance,
   codeRefFromInternalKey,
   getAncestor,
+  definitionKind,
+  getFieldDefinitions,
+  hostRouteMatchFieldProblem,
+  hostRouteTypeInfo,
   hostRouteParentLinkCandidates,
   hostRouteTypeRefs,
   hostRouteWhereProblem,
   identifyCard,
   internalKeyFor,
   isBaseDef,
-  isCardDef,
   isLocalId,
   isUrlLike,
   joinRoutingPaths,
+  encodeRouteSegment,
   normalizeRoutingPath,
+  parseCardIdPattern,
+  parseRedirectTargetTemplate,
   parseRoutePathPattern,
+  redirectTargetHasParam,
   REDIRECT_STATUS_CODES,
   DEFAULT_REDIRECT_STATUS,
   resolveRRIReference,
@@ -65,7 +74,6 @@ import {
   type CardIdPattern,
   type CodeRef,
   type HostRoute,
-  type HostRouteTypeField,
   type HostRouteTypeInfo,
   type HostRouteWarning,
   type RawHostRoutingRule,
@@ -93,10 +101,17 @@ import { PermissionsConsumer } from './field-component';
 import type { RoutingRuleField } from './realm-config';
 import BooleanField from './boolean';
 
-export const HostRoutesEditorContextName = 'host-routes-editor-context';
+const HostRoutesEditorContextName = 'host-routes-editor-context';
+
+// Base types that the realm's `_types` lists but no route shows.
+const TYPE_PICKER_EXCLUDED_IDS = [
+  `${baseRealmRRI}card-api/CardDef`,
+  `${baseRealmRRI}cards-grid/CardsGrid`,
+  `${baseRealmRRI}realm-config/RealmConfig`,
+];
 
 // The four forms a route can take (spec D3).
-export type RouteKind = 'card' | 'redirect' | 'card-id' | 'field-match';
+type RouteKind = 'card' | 'redirect' | 'card-id' | 'field-match';
 
 const KIND_LABELS: Record<RouteKind, string> = {
   card: 'One card',
@@ -120,7 +135,7 @@ const KIND_DESCRIPTIONS: Record<RouteKind, string> = {
 // route with none of these is a fixed card route. A route type the author
 // picked but has not filled in is kept in the form only (`RouteDrafts.kind`),
 // so no key is ever saved blank to hold it.
-export function routeKind(rule: RoutingRuleField): RouteKind {
+function routeKind(rule: RoutingRuleField): RouteKind {
   if (rule.redirectTo != null) {
     return 'redirect';
   }
@@ -201,6 +216,35 @@ function cardFolder(card: CardIdPattern): string | undefined {
     : undefined;
 }
 
+// A card file path as the server parses it, or nothing when it doesn't
+// parse.
+function parsedCardPath(card: string | undefined): CardIdPattern | undefined {
+  let parsed = parseCardIdPattern((card ?? '').trim());
+  return parsed.ok ? parsed.pattern : undefined;
+}
+
+// The match field whose value is `:param`.
+function fieldForParam(
+  match: Record<string, unknown> | undefined,
+  param: string,
+): string | undefined {
+  return Object.entries(match ?? {}).find(
+    ([, value]) => typeof value === 'string' && value.trim() === `:${param}`,
+  )?.[0];
+}
+
+// An example of an address or a card path: each `:name` that `value`
+// gives a sample for is filled with it.
+function fillExample(
+  text: string,
+  value: (name: string) => string | undefined,
+): string {
+  return text.replace(
+    /:([A-Za-z_][A-Za-z0-9_]*)/g,
+    (whole, name: string) => value(name) ?? whole,
+  );
+}
+
 function positionKey(position: readonly number[]): string {
   return position.join('.');
 }
@@ -210,7 +254,7 @@ function codeRefText(ref: { module?: string; name?: string } | undefined) {
 }
 
 // One route of the tree, where it is and what it is.
-export interface RouteEntry {
+interface RouteEntry {
   rule: RoutingRuleField;
   position: number[];
   key: string;
@@ -243,10 +287,17 @@ function loaded(
     : undefined;
 }
 
-export interface RouteStatus {
+interface RouteStatus {
   state: 'served' | 'warned' | 'dropped' | 'checking';
   warnings: HostRouteWarning[];
   notes: string[];
+}
+
+// What the routes editor reads from the realm config card.
+interface EditorInputs {
+  rules: RoutingRuleField[];
+  configId: string | undefined;
+  realmURL: URL | undefined;
 }
 
 // A route that "Add route" opened, judged as if it were at the end of the
@@ -312,44 +363,25 @@ async function readRouteType(
         break;
       }
     }
-    let fields: Record<string, HostRouteTypeField> = {};
     let valueKinds: Record<string, FilterValueKind> = {};
     for (let [name, field] of Object.entries(
       getFields(def, { includeComputeds: true }),
     )) {
-      let entry: HostRouteTypeField = {
-        type: field.fieldType,
-        isPrimitive: primitive in field.card,
-      };
-      if (entry.isPrimitive) {
+      if (primitive in field.card) {
         valueKinds[name] = filterValueKind(field.card);
       }
-      if (field.fieldType === 'linksTo' || field.fieldType === 'linksToMany') {
-        let target = identifyCard(field.card);
-        if (target) {
-          try {
-            entry.target = keyFor(target);
-          } catch {
-            // A target the key can't spell is a link to no type a route names.
-          }
-        }
-        if (field.queryDefinition) {
-          entry.isQueryBacked = true;
-        }
-      }
-      fields[name] = entry;
     }
-    let key = types[0] ?? keyFor(ref);
+    let definition = {
+      ...getFieldDefinitions(cardApi, def),
+      codeRef: ref,
+      type: definitionKind(def),
+      displayName: def.displayName,
+    };
     return {
       status: 'loaded',
       displayName: def.displayName,
       valueKinds,
-      info: {
-        key,
-        types: types.length > 0 ? types : [key],
-        isCardType: isCardDef(def),
-        fields,
-      },
+      info: hostRouteTypeInfo({ definition, types }, keyFor),
     };
   } catch (e: unknown) {
     return {
@@ -361,7 +393,7 @@ async function readRouteType(
 
 // The state every route editor of one realm config shares: where each route
 // is, how validation judges it, and the card types the routes name.
-export class HostRoutesEditorState {
+class HostRoutesEditorState {
   // The read of each card type a route names, by `typeLookupKey`. Written
   // only when a read finishes, never while a render reads it.
   private typeReads = new TrackedMap<string, TypeRead>();
@@ -371,19 +403,9 @@ export class HostRoutesEditorState {
   @tracked private realmFolders: RealmFolderOption[] | undefined;
   private requestedRealmFolders = false;
 
-  private read: () => {
-    rules: RoutingRuleField[];
-    configId: string | undefined;
-    realmURL: URL | undefined;
-  };
+  private read: () => EditorInputs;
 
-  constructor(
-    read: () => {
-      rules: RoutingRuleField[];
-      configId: string | undefined;
-      realmURL: URL | undefined;
-    },
-  ) {
+  constructor(read: () => EditorInputs) {
     this.read = read;
   }
 
@@ -550,10 +572,7 @@ export class HostRoutesEditorState {
         raw[key] = value;
       }
     }
-    let slot = getRelationshipMembershipState(
-      rule as unknown as CardDef,
-      'instance',
-    ).membership?.[0];
+    let slot = instanceSlot(rule);
     if (slot && slot.kind !== 'not-set' && slot.reference) {
       // A card the chooser has just created has a local id until its realm
       // saves it. The chooser creates it in this realm, so it stands in as
@@ -966,11 +985,7 @@ export class HostRoutesEditorState {
           continue;
         }
         let ref = codeRefFromInternalKey(summary.id);
-        if (
-          !ref ||
-          ['CardDef', 'CardsGrid', 'RealmConfig'].includes(ref.name) ||
-          (ref.module as string).endsWith('/realm-config')
-        ) {
+        if (!ref || TYPE_PICKER_EXCLUDED_IDS.includes(summary.id)) {
           continue;
         }
         let module: string = ref.module;
@@ -1017,14 +1032,6 @@ export class HostRoutesEditor extends GlimmerComponent<HostRoutesEditorSignature
     return this.state;
   }
 
-  private get rules(): RoutingRuleField[] {
-    return this.args.config.hostRoutingRules ?? [];
-  }
-
-  private get analysis() {
-    return this.state.analysis;
-  }
-
   @action private setRules(rules: RoutingRuleField[]) {
     this.args.config.hostRoutingRules = rules;
   }
@@ -1037,29 +1044,29 @@ export class HostRoutesEditor extends GlimmerComponent<HostRoutesEditorSignature
             {{this.state.entries.size}}
             {{if (eq this.state.entries.size 1) 'route' 'routes'}}
           </span>
-          {{#if this.analysis.served}}
+          {{#if this.state.analysis.served}}
             <Chip @tone='success' data-test-routes-served>
-              {{this.analysis.served}}
+              {{this.state.analysis.served}}
               served
             </Chip>
           {{/if}}
-          {{#if this.analysis.dropped}}
+          {{#if this.state.analysis.dropped}}
             <Chip @tone='danger' data-test-routes-dropped>
-              {{this.analysis.dropped}}
+              {{this.state.analysis.dropped}}
               not served
             </Chip>
           {{/if}}
-          {{#if this.analysis.warned}}
+          {{#if this.state.analysis.warned}}
             <Chip @tone='warning' data-test-routes-warned>
-              {{this.analysis.warned}}
+              {{this.state.analysis.warned}}
               with
-              {{if (eq this.analysis.warned 1) 'a warning' 'warnings'}}
+              {{if (eq this.state.analysis.warned 1) 'a warning' 'warnings'}}
             </Chip>
           {{/if}}
-          {{#if this.analysis.checking}}
+          {{#if this.state.analysis.checking}}
             <Chip data-test-routes-checking>
               checking
-              {{this.analysis.checking}}
+              {{this.state.analysis.checking}}
             </Chip>
           {{/if}}
         </div>
@@ -1069,7 +1076,7 @@ export class HostRoutesEditor extends GlimmerComponent<HostRoutesEditorSignature
       {{/if}}
       <RouteList
         @items={{@items}}
-        @rules={{this.rules}}
+        @rules={{this.state.rules}}
         @onChange={{this.setRules}}
         @createRule={{@createRule}}
         @addLabel='Add route'
@@ -1101,12 +1108,15 @@ const newRules = new WeakSet<RoutingRuleField>();
 // The route each new child route will be added under.
 const newRuleParents = new WeakMap<RoutingRuleField, RoutingRuleField>();
 
+// The state of a fixed card route's link to its card.
+function instanceSlot(rule: RoutingRuleField) {
+  return getRelationshipMembershipState(rule as unknown as CardDef, 'instance')
+    .membership?.[0];
+}
+
 // Whether a fixed card route has a card, or a link to one that is missing.
 function hasCardLink(rule: RoutingRuleField): boolean {
-  let slot = getRelationshipMembershipState(
-    rule as unknown as CardDef,
-    'instance',
-  ).membership?.[0];
+  let slot = instanceSlot(rule);
   return Boolean(
     slot &&
     slot.kind !== 'not-set' &&
@@ -1138,11 +1148,15 @@ const NAME_PARENT_LINK =
 // Whether a route links a card that could not be loaded: one that no
 // longer exists, or one whose file has an error.
 function cardLinkMissing(rule: RoutingRuleField): boolean {
-  let slot = getRelationshipMembershipState(
-    rule as unknown as CardDef,
-    'instance',
-  ).membership?.[0];
+  let slot = instanceSlot(rule);
   return slot?.kind === 'not-found' || slot?.kind === 'error';
+}
+
+// One sentence of the steps still to do, such as "Choose a card type, and
+// add a card value to the address.", or nothing when none are left.
+function stepsToDo(...steps: (string | false)[]): string | undefined {
+  let text = steps.filter(Boolean).join(', and ');
+  return text ? `${text[0]!.toUpperCase()}${text.slice(1)}.` : undefined;
 }
 
 // What a route still needs before it can be saved, or undefined when it
@@ -1188,14 +1202,10 @@ function missingTarget(rule: RoutingRuleField): string | undefined {
       let hasPath = saved && !isBlank(rule.card);
       let hasFolder = hasPath || Boolean(draft.cardFolder);
       let hasFileName = hasPath || Boolean(draft.cardParam);
-      missing =
-        !hasFolder && !hasFileName
-          ? 'Choose where the cards are, and add the file name to the address.'
-          : !hasFolder
-            ? 'Choose where the cards are.'
-            : !hasFileName
-              ? 'Add the file name to the address.'
-              : undefined;
+      missing = stepsToDo(
+        !hasFolder && 'choose where the cards are',
+        !hasFileName && 'add the file name to the address',
+      );
       break;
     }
     case 'field-match': {
@@ -1203,14 +1213,10 @@ function missingTarget(rule: RoutingRuleField): string | undefined {
       let hasField = segments
         ? segments.some((s) => s.isValue && s.field)
         : saved && Object.keys(rule.match ?? {}).length > 0;
-      missing =
-        !hasType && !hasField
-          ? 'Choose a card type, and add a card value to the address.'
-          : !hasType
-            ? 'Choose a card type.'
-            : !hasField
-              ? 'Add a card value to the address.'
-              : undefined;
+      missing = stepsToDo(
+        !hasType && 'choose a card type',
+        !hasField && 'add a card value to the address',
+      );
       break;
     }
   }
@@ -1570,6 +1576,9 @@ function cardFileName(cardId: string): string {
   return path.endsWith('.json') ? path : `${path}.json`;
 }
 
+const isPlainObject = (value: unknown): value is Record<string, any> =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
 // The text of a `where` filter as an object, or undefined when it is blank
 // or does not parse to one.
 function parseWhere(text: string | undefined): Record<string, any> | undefined {
@@ -1579,9 +1588,7 @@ function parseWhere(text: string | undefined): Record<string, any> | undefined {
   }
   try {
     let parsed = JSON.parse(trimmed);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? parsed
-      : undefined;
+    return isPlainObject(parsed) ? parsed : undefined;
   } catch {
     return undefined;
   }
@@ -1623,9 +1630,6 @@ interface FilterCondition {
   negate: boolean;
   value: string;
 }
-
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 // The conditions a filter has, or undefined when the filter has a part
 // the condition rows can't show, such as `any` or `range`.
@@ -1673,20 +1677,12 @@ function conditionComplete(condition: FilterCondition): boolean {
   return condition.field !== '' && condition.value.trim() !== '';
 }
 
-// Whether a card type has a field, as validation reads a field name: a
-// dotted path is known by its first part. A card value of the address
-// (`asMatch`) can only be a field that holds a plain value, or a dotted
-// path into a link or a compound field.
-function typeHasField(
-  info: HostRouteTypeInfo,
-  field: string,
-  asMatch = false,
-): boolean {
-  let [top, ...rest] = field.split('.');
-  let found = Object.prototype.hasOwnProperty.call(info.fields, top!)
-    ? info.fields[top!]
-    : undefined;
-  return Boolean(found) && (!asMatch || rest.length > 0 || found!.isPrimitive);
+// Whether a card type has the field that a dotted path starts with.
+function typeHasTopField(info: HostRouteTypeInfo, field: string): boolean {
+  return Object.prototype.hasOwnProperty.call(
+    info.fields,
+    field.split('.')[0]!,
+  );
 }
 
 // The fields a filter tests. A part that names its own card type (`on`)
@@ -1795,6 +1791,9 @@ class RouteDrafts {
   // saved.
   @tracked name: string | undefined;
 }
+
+// The text fields whose value is kept in the form while it can't be saved.
+type DraftText = 'path' | 'redirectTo' | 'name';
 
 const drafts = new WeakMap<RoutingRuleField, RouteDrafts>();
 
@@ -2078,10 +2077,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   private get summary(): string {
     switch (this.kind) {
       case 'card': {
-        let slot = getRelationshipMembershipState(
-          this.rule as unknown as CardDef,
-          'instance',
-        ).membership?.[0];
+        let slot = instanceSlot(this.rule);
         if (slot?.kind === 'present') {
           return `Shows ${slot.value.cardTitle ?? cardFileName(slot.reference)}`;
         }
@@ -2139,17 +2135,15 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   // Whether the path is read as a pattern with `:name` segments. A top-level
   // fixed route or redirect keeps the path rules it always had, unless it is
   // a redirect whose target uses a `:name` too.
-  private get isPatternPath(): boolean {
+  private isPatternPath(path = this.rule.path): boolean {
     if (this.parentEntry || isDynamicCardKind(this.kind)) {
       return true;
     }
-    if (this.kind === 'redirect') {
-      return (
-        pathParamNames(this.rule.path).length > 0 &&
-        /(^|\/):/.test(this.rule.redirectTo ?? '')
-      );
-    }
-    return false;
+    return (
+      this.kind === 'redirect' &&
+      pathParamNames(path).length > 0 &&
+      redirectTargetHasParam(this.rule.redirectTo)
+    );
   }
 
   get pathWarning(): string | undefined {
@@ -2162,7 +2156,30 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   // The address in the field: the one typed, while it is not valid, or else
   // the saved one.
   private get shownPath(): string | undefined {
-    return draftsFor(this.rule).path ?? this.rule.path;
+    return this.shown('path');
+  }
+
+  // A text field shows the value typed while it can't be saved, or else
+  // the saved one.
+  private shown(key: DraftText): string | undefined {
+    return draftsFor(this.rule)[key] ?? this.rule[key];
+  }
+
+  // Saves a typed value, or, when it is `rejected`, keeps it in the form
+  // only, so the route keeps its last value.
+  private keepOrSave(
+    key: DraftText,
+    value: string,
+    rejected: boolean,
+    save: () => void,
+  ) {
+    let draft = draftsFor(this.rule);
+    if (rejected) {
+      draft[key] = value;
+      return;
+    }
+    draft[key] = undefined;
+    save();
   }
 
   // What is wrong with an address, or nothing. A top-level fixed route or
@@ -2171,13 +2188,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     if (isBlank(path)) {
       return undefined;
     }
-    let pattern =
-      Boolean(this.parentEntry) ||
-      isDynamicCardKind(this.kind) ||
-      (this.kind === 'redirect' &&
-        pathParamNames(path).length > 0 &&
-        /(^|\/):/.test(this.rule.redirectTo ?? ''));
-    if (!pattern) {
+    if (!this.isPatternPath(path)) {
       return validateRoutingPath(path);
     }
     let parentNames = this.parentEntry
@@ -2208,7 +2219,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   // An example address, shown while the route has none: a route that "Add
   // route" opened starts with no address.
   private get pathPlaceholder(): string | undefined {
-    if (this.isPatternPath) {
+    if (this.isPatternPath()) {
       return 'posts/:slug';
     }
     if (!isBlank(this.rule.path)) {
@@ -2222,13 +2233,9 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   @action
   setPathFromInput(value: string) {
     let path = `/${(value ?? '').replace(/^\/+/, '')}`;
-    let draft = draftsFor(this.rule);
-    if (this.pathProblem(path)) {
-      draft.path = path;
-      return;
-    }
-    draft.path = undefined;
-    this.args.model.path = path;
+    this.keepOrSave('path', path, Boolean(this.pathProblem(path)), () => {
+      this.args.model.path = path;
+    });
   }
 
   // A click on a route type only changes the form. The route keeps the
@@ -2293,7 +2300,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     if (!type || !info) {
       return false;
     }
-    let has = (field: string) => typeHasField(info!, field);
+    let has = (field: string) => typeHasTopField(info!, field);
     let segments = draft.segments ?? this.parsedSegments;
     let matchFields = segments
       ? segments.flatMap((s) => (s.isValue && s.field ? [s.field] : []))
@@ -2303,7 +2310,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       ? whereFromConditions(conditions, this.valueKinds)
       : usableWhere(this.whereText);
     let fits =
-      matchFields.every((field) => typeHasField(info!, field, true)) &&
+      matchFields.every((field) => !hostRouteMatchFieldProblem(info!, field)) &&
       (!draft.segments ||
         (segmentsComplete(draft.segments) &&
           draft.segments.every((s) => !s.isValue || s.field))) &&
@@ -2347,14 +2354,14 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     }
     let segments = draft.segments ?? this.parsedSegments;
     draft.segments = segments?.map((s) =>
-      s.field && !typeHasField(info!, s.field, true)
+      s.field && hostRouteMatchFieldProblem(info!, s.field)
         ? { ...s, field: undefined }
         : s,
     );
     let conditions = this.filterConditions;
     if (conditions) {
       draft.conditions = conditions.map((c) =>
-        c.field === '' || typeHasField(info!, c.field)
+        c.field === '' || typeHasTopField(info!, c.field)
           ? c
           : { ...c, field: '', value: '' },
       );
@@ -2443,21 +2450,18 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   // Redirect
 
   get redirectToValue(): string {
-    return draftsFor(this.rule).redirectTo ?? this.rule.redirectTo ?? '';
+    return this.shown('redirectTo') ?? '';
   }
 
   // An empty or a wrong target is never saved: it stays in the form, and
   // the route keeps the last target it had.
   @action
   setRedirectTo(value: string) {
-    let draft = draftsFor(this.rule);
-    if (isBlank(value) || this.redirectProblem(value)) {
-      draft.redirectTo = value ?? '';
-      return;
-    }
-    draft.redirectTo = undefined;
-    this.applyKind();
-    this.args.model.redirectTo = value;
+    let rejected = isBlank(value) || Boolean(this.redirectProblem(value));
+    this.keepOrSave('redirectTo', value ?? '', rejected, () => {
+      this.applyKind();
+      this.args.model.redirectTo = value;
+    });
   }
 
   // What is wrong with a target, in the words of the form: one the server
@@ -2472,10 +2476,15 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         ? 'Start the address with a single /, or enter a full http(s) URL.'
         : 'Start the address with /, such as /about, or enter a full http(s) URL.';
     }
+    if (!redirectTargetHasParam(target)) {
+      return undefined;
+    }
+    let parsed = parseRedirectTargetTemplate(target);
+    if (typeof parsed === 'string') {
+      return parsed;
+    }
     let own = pathParamNames(this.fullPath);
-    let unknown = [...target.matchAll(/\/:([A-Za-z_]\w*)/g)]
-      .map((m) => m[1]!)
-      .find((name) => !own.includes(name));
+    let unknown = parsed.pattern.paramNames.find((name) => !own.includes(name));
     return unknown
       ? `The address ${this.fullPath} has no :${unknown} part to use.`
       : undefined;
@@ -2488,14 +2497,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       !isBlank(this.rule.redirectTo)
       ? this.rule.redirectTo
       : undefined;
-  }
-
-  private get showPathHelp(): boolean {
-    return !this.pathWarning;
-  }
-
-  private get showRedirectHelp(): boolean {
-    return !this.redirectWarning;
   }
 
   private get redirectToIsBlank(): boolean {
@@ -2543,10 +2544,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
 
   // Card id template and field match
 
-  get cardValue(): string {
-    return this.rule.card ?? '';
-  }
-
   @action
   setCard(value: string) {
     if (isBlank(value)) {
@@ -2558,10 +2555,11 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
 
   // A card file path the pickers can show: `./<folder>/:<name>`.
   private get cardPathParts(): { folder: string; param: string } | undefined {
-    let match = /^\.\/(.+)\/:([A-Za-z_][A-Za-z0-9_]*)$/.exec(
-      (this.rule.card ?? '').trim(),
-    );
-    return match ? { folder: match[1]!, param: match[2]! } : undefined;
+    let pattern = parsedCardPath(this.rule.card);
+    let folder = pattern ? cardFolder(pattern) : undefined;
+    return folder
+      ? { folder, param: pattern!.paramNames[pattern!.paramNames.length - 1]! }
+      : undefined;
   }
 
   // A saved file path the pickers can't show, which the form shows as text.
@@ -2681,24 +2679,22 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   // The route's own path as builder parts, or undefined when the path has
   // a part the builder can't show, such as `:slug.html`.
   private get parsedSegments(): AddressSegment[] | undefined {
-    let parts = (this.rule.path ?? '/').split('/').filter(Boolean);
-    let match = (this.rule.match ?? {}) as Record<string, unknown>;
-    let segments: AddressSegment[] = [];
-    for (let part of parts) {
-      let param = /^:([A-Za-z_][A-Za-z0-9_]*)$/.exec(part)?.[1];
-      if (param) {
-        let field = Object.entries(match).find(
-          ([, value]) =>
-            typeof value === 'string' && value.trim() === `:${param}`,
-        )?.[0];
-        segments.push({ isValue: true, text: '', param, field });
-      } else if (/^[A-Za-z0-9._~%-]+$/.test(part)) {
-        segments.push({ isValue: false, text: part });
-      } else {
-        return undefined;
-      }
+    let path = normalizeRoutingPath(this.rule.path ?? '/');
+    let parsed = parseRoutePathPattern(path);
+    if (!parsed.ok) {
+      return undefined;
     }
-    return segments;
+    let parts = path.split('/').filter(Boolean);
+    return parsed.pattern.segments.map((segment, index) =>
+      segment.kind === 'param'
+        ? {
+            isValue: true,
+            text: '',
+            param: segment.name,
+            field: fieldForParam(this.rule.match, segment.name),
+          }
+        : { isValue: false, text: parts[index]! },
+    );
   }
 
   // The parts the builder shows. A route with no parts yet starts with an
@@ -2912,15 +2908,18 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     let realName = parts
       ? this.cardFolderOptions.find((o) => o.folder === parts!.folder)?.names[0]
       : undefined;
-    let fill = (text: string) =>
-      text.replace(/:([A-Za-z_][A-Za-z0-9_]*)/g, (whole, name: string) =>
-        !names.includes(name)
-          ? whole
-          : realName && name === parts?.param
-            ? realName
-            : `example-${name}`,
-      );
-    return { address: fill(this.fullPath), file: cardFileName(fill(template)) };
+    let value = (name: string, encode: (v: string) => string = (v) => v) =>
+      !names.includes(name)
+        ? undefined
+        : realName && name === parts?.param
+          ? encode(realName)
+          : `example-${name}`;
+    return {
+      address: fillExample(this.fullPath, (name) =>
+        value(name, encodeRouteSegment),
+      ),
+      file: cardFileName(fillExample(template, value)),
+    };
   }
 
   // A sample address and the card it shows, made from the author's own
@@ -2943,13 +2942,17 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       return undefined;
     }
     let names = this.addressNames;
-    let address = this.fullPath.replace(
-      /:([A-Za-z_][A-Za-z0-9_]*)/g,
-      (whole, name: string) =>
-        names.includes(name) ? `example-${name}` : whole,
+    let address = fillExample(this.fullPath, (name) =>
+      names.includes(name) ? `example-${name}` : undefined,
     );
     let typeName = this.loadedType?.displayName ?? type?.name ?? 'matching';
     return { address, typeName, conditions: conditions.join(' and ') };
+  }
+
+  // A card by file path or card by field value route, which can be an
+  // old address of its cards.
+  private get isDynamicCard(): boolean {
+    return isDynamicCardKind(this.kind);
   }
 
   get isAlias(): boolean {
@@ -3017,14 +3020,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     );
   }
 
-  private get typeHint(): string | undefined {
-    let read = this.typeRead;
-    if (!read) {
-      return undefined;
-    }
-    return read === 'checking' ? 'Checking the card type…' : undefined;
-  }
-
   private get typeInfo(): HostRouteTypeInfo | undefined {
     return this.loadedType?.info;
   }
@@ -3045,14 +3040,9 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
 
   // The `:name`s of the route's own path, each with the field it matches.
   private get matchRows(): { param: string; field: string }[] {
-    let match = (this.rule.match ?? {}) as Record<string, unknown>;
     return pathParamNames(this.rule.path).map((param) => ({
       param,
-      field:
-        Object.entries(match).find(
-          ([, value]) =>
-            typeof value === 'string' && value.trim() === `:${param}`,
-        )?.[0] ?? '',
+      field: fieldForParam(this.rule.match, param) ?? '',
     }));
   }
 
@@ -3443,9 +3433,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       // A card path that uses a :name of the parent's address finds the
       // card without a link.
       let parentNames = pathParamNames(parent?.fullPath);
-      let cardNames = [
-        ...(this.rule.card ?? '').matchAll(/:([A-Za-z_]\w*)/g),
-      ].map((m) => m[1]!);
+      let cardNames = parsedCardPath(this.rule.card)?.paramNames ?? [];
       return !cardNames.some((name) => parentNames.includes(name));
     }
     return parent?.kind === 'card-id';
@@ -3470,20 +3458,16 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   // Name (spec D12)
 
   get nameValue(): string {
-    return draftsFor(this.rule).name ?? this.rule.name ?? '';
+    return this.shown('name') ?? '';
   }
 
   // A name another route has is never saved: the server would stop serving
   // the route. It stays in the form, and the route keeps its last name.
   @action
   setName(value: string) {
-    let draft = draftsFor(this.rule);
-    if (this.nameTakenBy(value)) {
-      draft.name = value;
-      return;
-    }
-    draft.name = undefined;
-    this.args.model.name = isBlank(value) ? undefined : value;
+    this.keepOrSave('name', value, Boolean(this.nameTakenBy(value)), () => {
+      this.args.model.name = isBlank(value) ? undefined : value;
+    });
   }
 
   // The number of the other route that has this name, if one has it.
@@ -3810,9 +3794,9 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                 >
                   {{typeOption.label}}
                 </BoxelSelect>
-                {{#if this.typeHint}}
+                {{#if (eq this.typeRead 'checking')}}
                   <span class='hint' data-test-route-type-hint>
-                    {{this.typeHint}}
+                    Checking the card type…
                   </span>
                 {{else if this.keptTypeNote}}
                   <span class='hint pending' data-test-route-type-kept>
@@ -3971,7 +3955,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                   <span class='hint pending' data-test-path-kept>Until then, the
                     route keeps the address
                     {{this.keptPath}}.</span>
-                {{else if this.showPathHelp}}
+                {{else if (not this.pathWarning)}}
                   <span class='hint'>{{this.pathHelp}}</span>
                 {{/if}}
               </div>
@@ -4009,7 +3993,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                       {{this.keptRedirectTo}}.
                     {{/if}}
                   </span>
-                {{else if this.showRedirectHelp}}
+                {{else if (not this.redirectWarning)}}
                   <span class='hint'>A path on this site or a full URL. It can
                     use the :name parts of the address, such as /p/:id.</span>
                 {{/if}}
@@ -4037,24 +4021,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                 </div>
                 <span class='hint'>Permanent tells browsers and search engines
                   that the page moved for good. Temporary keeps the old address.</span>
-              </div>
-            </div>
-          {{else if (eq this.kind 'card-id')}}
-            <div class='field-row'>
-              <span class='form-label'>Old address</span>
-              <div class='form-value'>
-                <label class='checkbox-row'>
-                  <input
-                    type='checkbox'
-                    checked={{this.isAlias}}
-                    disabled={{this.readOnly}}
-                    {{on 'change' this.toggleAlias}}
-                    data-test-route-alias
-                  />
-                  Redirect to the card's main address (301)
-                </label>
-                <span class='hint'>Turn this on for an address that you replaced
-                  with a new one. Links to the old address keep working.</span>
               </div>
             </div>
           {{else if (eq this.kind 'field-match')}}
@@ -4124,7 +4090,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                         @placeholder='Choose a field'
                         @disabled={{this.conditionsLocked}}
                         aria-label='Field'
-                        class='filter-field'
                         data-test-filter-field={{index}}
                         as |field|
                       >
@@ -4136,7 +4101,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                         @onChange={{fn this.setConditionNegate index}}
                         @disabled={{this.conditionsLocked}}
                         aria-label='Is or is not'
-                        class='filter-negate'
                         data-test-filter-negate={{index}}
                         as |negate|
                       >
@@ -4149,7 +4113,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                           @onChange={{fn this.setConditionValue index}}
                           @disabled={{this.conditionsLocked}}
                           aria-label='Value'
-                          class='filter-value'
                           data-test-filter-value={{index}}
                           as |value|
                         >
@@ -4167,7 +4130,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                           @placeholder='Value'
                           @disabled={{this.conditionsLocked}}
                           aria-label='Value'
-                          class='filter-value'
                           {{ignoredByPasswordManagers}}
                           data-test-filter-value={{index}}
                         />
@@ -4215,24 +4177,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                 {{/if}}
               </div>
             </div>
-            <div class='field-row'>
-              <span class='form-label'>Old address</span>
-              <div class='form-value'>
-                <label class='checkbox-row'>
-                  <input
-                    type='checkbox'
-                    checked={{this.isAlias}}
-                    disabled={{this.readOnly}}
-                    {{on 'change' this.toggleAlias}}
-                    data-test-route-alias
-                  />
-                  Redirect to the card's main address (301)
-                </label>
-                <span class='hint'>Turn this on for an address that you replaced
-                  with a new one. Links to the old address keep working.</span>
-              </div>
-            </div>
-          {{else}}
+          {{else if (eq this.kind 'card')}}
             <div class='field-row'>
               <span class='form-label' id='{{this.guid}}-card-label'>Card</span>
               <div class='form-value'>
@@ -4290,8 +4235,28 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
             </div>
           {{/if}}
 
+          {{#if this.isDynamicCard}}
+            <div class='field-row'>
+              <span class='form-label'>Old address</span>
+              <div class='form-value'>
+                <label class='checkbox-row'>
+                  <input
+                    type='checkbox'
+                    checked={{this.isAlias}}
+                    disabled={{this.readOnly}}
+                    {{on 'change' this.toggleAlias}}
+                    data-test-route-alias
+                  />
+                  Redirect to the card's main address (301)
+                </label>
+                <span class='hint'>Turn this on for an address that you replaced
+                  with a new one. Links to the old address keep working.</span>
+              </div>
+            </div>
+          {{/if}}
+
           {{#if this.showParentLink}}
-            <div class='field-row parent-link' data-test-route-parent>
+            <div class='field-row' data-test-route-parent>
               <span class='form-label'>Parent link</span>
               <div class='form-value'>
                 <BoxelSelect
@@ -4533,8 +4498,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       .card-slot {
         flex: 1 1 16rem;
         min-width: 0;
-      }
-      .card-slot {
         height: 4rem;
         container-type: size;
       }
@@ -4545,7 +4508,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       .name-value {
         max-width: 28rem;
       }
-      .where-input :deep(textarea),
       :deep(.where-input) {
         min-height: 4.5rem;
       }
@@ -4645,9 +4607,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       .how-title {
         font-weight: 600;
         cursor: pointer;
-      }
-      .how-it-works[open] {
-        gap: var(--boxel-sp-xxs);
       }
       .how-it-works:not([open]) {
         background: none;

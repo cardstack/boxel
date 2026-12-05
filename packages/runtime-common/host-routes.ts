@@ -1084,19 +1084,9 @@ class Validator {
       if (byParam.has(param)) {
         return invalid(`:${param} is matched by more than one field`);
       }
-      let [topField, ...rest] = field.split('.');
-      if (!Object.prototype.hasOwnProperty.call(typeInfo.fields, topField!)) {
-        return {
-          code: 'unknown-field',
-          message: `Card type has no field ${topField}`,
-        };
-      }
-      // A path value is one string, so it can only equal a primitive value:
-      // a link or a compound field is matched through a dotted path into it.
-      if (rest.length === 0 && !typeInfo.fields[topField!]!.isPrimitive) {
-        return invalid(
-          `${field} is a link or a compound field; match one of its fields with a dotted path, such as ${field}.slug`,
-        );
+      let problem = hostRouteMatchFieldProblem(typeInfo, field);
+      if (problem) {
+        return problem;
       }
       byParam.set(param, field);
     }
@@ -1521,6 +1511,31 @@ export function hostRouteParentLinkCandidates(
 
 // Why a field-match route's `where` would be dropped, as validation words it,
 // or `undefined` when the filter is one the browser can check.
+// What is wrong with a field that a field-match route's `match` names on a
+// card type, or nothing: a field the type doesn't have, or a link or a
+// compound field without a dotted path into it.
+export function hostRouteMatchFieldProblem(
+  typeInfo: HostRouteTypeInfo,
+  field: string,
+): { code: 'invalid-match' | 'unknown-field'; message: string } | undefined {
+  let [topField, ...rest] = field.split('.');
+  if (!Object.prototype.hasOwnProperty.call(typeInfo.fields, topField!)) {
+    return {
+      code: 'unknown-field',
+      message: `Card type has no field ${topField}`,
+    };
+  }
+  // A path value is one string, so it can only equal a primitive value: a
+  // link or a compound field is matched through a dotted path into it.
+  if (rest.length === 0 && !typeInfo.fields[topField!]!.isPrimitive) {
+    return {
+      code: 'invalid-match',
+      message: `${field} is a link or a compound field; match one of its fields with a dotted path, such as ${field}.slug`,
+    };
+  }
+  return undefined;
+}
+
 export function hostRouteWhereProblem(where: unknown): string | undefined {
   return checkWhere(where);
 }
@@ -1584,7 +1599,9 @@ function redirectTargetPath(redirectTo: unknown): string {
   return target.replace(EXTERNAL_ORIGIN, '');
 }
 
-function redirectTargetHasParam(redirectTo: unknown): boolean {
+// Whether a redirect target's path, without its origin, query and
+// fragment, has a `:name` segment.
+export function redirectTargetHasParam(redirectTo: unknown): boolean {
   return hasParamSegment(redirectTargetPath(redirectTo));
 }
 
@@ -1593,7 +1610,7 @@ const EXTERNAL_ORIGIN = /^(https?:\/\/[^/?#]*)/i;
 // Splits a dynamic redirect target into its origin, its path as a pattern,
 // and its query and fragment. Returns a warning when the path doesn't
 // parse.
-function parseRedirectTargetTemplate(
+export function parseRedirectTargetTemplate(
   target: string,
 ): HostRedirectTargetTemplate | string {
   let origin = target.match(EXTERNAL_ORIGIN)?.[1] ?? '';
