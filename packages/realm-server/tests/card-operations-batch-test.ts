@@ -919,6 +919,172 @@ module(basename(import.meta.filename), function () {
         'nothing is committed, so the entry ahead of the failure never lands',
       );
     });
+    test("a patch that replaces a containsMany settles its items' links", async function (assert) {
+      let stored = eventLog(
+        [{ label: 'first' }, { label: 'second' }, { label: 'third' }],
+        {
+          'events.0.author': { links: { self: './Person/mango' } },
+          'events.2.author': { links: { self: './Person/van-gogh' } },
+          'events.2.witnesses.0': { links: { self: './Person/mango' } },
+        },
+      );
+      let { core, commits } = stub({
+        stored: { 'log-1.json': stored },
+        definitions: {
+          EventLog: eventLogDefinition(),
+          LogEvent: logEventDefinition(),
+          Person: personDefinition(),
+        },
+      });
+      // The first event is removed, so the other two move up a position. The
+      // one now first has no author, and the patch says so by leaving it out.
+      await commitBatch(
+        core,
+        [
+          {
+            op: 'update',
+            href: `${REALM}log-1`,
+            document: {
+              data: {
+                type: 'card',
+                attributes: {
+                  events: [{ label: 'second' }, { label: 'third' }],
+                },
+                relationships: {
+                  'events.1.author': {
+                    links: { self: `${REALM}Person/van-gogh` },
+                  },
+                },
+                meta: { adoptsFrom: EVENT_LOG },
+              },
+            },
+          },
+        ],
+        {},
+      );
+      let { data } = JSON.parse(commits[0].writes['log-1.json']);
+      assert.deepEqual(data.attributes.events, [
+        { label: 'second' },
+        { label: 'third' },
+      ]);
+      assert.deepEqual(
+        data.relationships,
+        {
+          'events.1.author': {
+            links: { self: `${REALM}Person/van-gogh` },
+          },
+        },
+        'the moved event does not take the link stored at its new position, ' +
+          'and no link is left for a position the array no longer has',
+      );
+    });
+    test('a patch that empties a containsMany leaves none of its links', async function (assert) {
+      let stored = eventLog([{ label: 'first' }], {
+        'events.0.author': { links: { self: './Person/mango' } },
+      });
+      let { core, commits } = stub({
+        stored: { 'log-1.json': stored },
+        definitions: {
+          EventLog: eventLogDefinition(),
+          LogEvent: logEventDefinition(),
+          Person: personDefinition(),
+        },
+      });
+      await commitBatch(
+        core,
+        [
+          {
+            op: 'update',
+            href: `${REALM}log-1`,
+            document: {
+              data: {
+                type: 'card',
+                attributes: { events: [] },
+                meta: { adoptsFrom: EVENT_LOG },
+              },
+            },
+          },
+        ],
+        {},
+      );
+      let { data } = JSON.parse(commits[0].writes['log-1.json']);
+      assert.deepEqual(data.attributes.events, []);
+      assert.false(
+        'relationships' in data,
+        'a patch with no relationships at all still speaks for the array it replaces',
+      );
+    });
+    test("a patch of another field keeps a containsMany's links", async function (assert) {
+      let stored = eventLog([{ label: 'first' }, { label: 'second' }], {
+        'events.1.author': { links: { self: './Person/mango' } },
+      });
+      let { core, commits } = stub({
+        stored: { 'log-1.json': stored },
+        definitions: {
+          EventLog: eventLogDefinition(),
+          LogEvent: logEventDefinition(),
+          Person: personDefinition(),
+        },
+      });
+      await commitBatch(
+        core,
+        [
+          {
+            op: 'update',
+            href: `${REALM}log-1`,
+            document: {
+              data: {
+                type: 'card',
+                attributes: { title: 'Renamed' },
+                meta: { adoptsFrom: EVENT_LOG },
+              },
+            },
+          },
+        ],
+        {},
+      );
+      let { data } = JSON.parse(commits[0].writes['log-1.json']);
+      assert.strictEqual(data.attributes.title, 'Renamed');
+      assert.deepEqual(data.relationships, {
+        'events.1.author': { links: { self: './Person/mango' } },
+      });
+    });
+    test('a patch that repeats a containsMany and its links leaves the file alone', async function (assert) {
+      let stored = eventLog([{ label: 'first' }, { label: 'second' }], {
+        'events.1.author': { links: { self: './Person/mango' } },
+      });
+      let { core, commits } = stub({
+        stored: { 'log-1.json': stored },
+        definitions: {
+          EventLog: eventLogDefinition(),
+          LogEvent: logEventDefinition(),
+          Person: personDefinition(),
+        },
+      });
+      await commitBatch(
+        core,
+        [
+          {
+            op: 'update',
+            href: `${REALM}log-1`,
+            document: {
+              data: {
+                type: 'card',
+                attributes: {
+                  events: [{ label: 'first' }, { label: 'second' }],
+                },
+                relationships: {
+                  'events.1.author': { links: { self: './Person/mango' } },
+                },
+                meta: { adoptsFrom: EVENT_LOG },
+              },
+            },
+          },
+        ],
+        {},
+      );
+      assert.strictEqual(commits[0].writes['log-1.json'], stored);
+    });
     test('a patch merges over the stored file, replacing arrays', async function (assert) {
       let { core, commits } = stub({
         stored: {

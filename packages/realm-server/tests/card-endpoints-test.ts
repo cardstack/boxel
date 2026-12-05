@@ -6725,6 +6725,13 @@ module(basename(import.meta.filename), function () {
                     'entries.0.coauthors': {
                       data: [{ id: './author-1', type: 'card' }],
                     },
+                    // The patch replaces `entries`, so it speaks for the
+                    // links of its items too: one it left out would go.
+                    'entries.0.author': {
+                      links: {
+                        self: './author-1',
+                      },
+                    },
                   },
                   meta: {
                     adoptsFrom: {
@@ -6797,6 +6804,72 @@ module(basename(import.meta.filename), function () {
               card.data.attributes?.logTitle,
               'Probe (edited)',
               'patched top-level attribute persisted to disk',
+            );
+          });
+
+          test("PATCH that replaces a containsMany settles its items' links", async function (assert) {
+            let cardFile = join(
+              dir.name,
+              'realm_server_1',
+              'test',
+              'log-1.json',
+            );
+            // A new entry goes in ahead of the stored one, which moves to
+            // position 1 and takes its author with it. The new entry has no
+            // author, and the patch says so by naming none for position 0.
+            let response = await request
+              .patch('/log-1')
+              .send({
+                data: {
+                  type: 'card',
+                  attributes: {
+                    entries: [
+                      { kind: 'phase', headline: 'new first entry' },
+                      {
+                        kind: 'phase',
+                        at: '2026-07-17T02:45:29.259Z',
+                        headline: 'probe entry',
+                      },
+                    ],
+                  },
+                  relationships: {
+                    'entries.1.author': { links: { self: './author-1' } },
+                  },
+                  meta: {
+                    adoptsFrom: { module: rri('./log'), name: 'Log' },
+                  },
+                },
+              })
+              .set('Accept', 'application/vnd.card+json');
+            assert.strictEqual(response.status, 200, 'HTTP 200 status');
+            assert.deepEqual(
+              readJSONSync(cardFile).data.relationships,
+              {
+                owner: { links: { self: './author-1' } },
+                'entries.1.author': { links: { self: './author-1' } },
+              },
+              'the new entry does not take the link stored at its position, ' +
+                "and the card's own link is kept",
+            );
+
+            // Every entry is removed, by a patch with no relationships.
+            response = await request
+              .patch('/log-1')
+              .send({
+                data: {
+                  type: 'card',
+                  attributes: { entries: [] },
+                  meta: {
+                    adoptsFrom: { module: rri('./log'), name: 'Log' },
+                  },
+                },
+              })
+              .set('Accept', 'application/vnd.card+json');
+            assert.strictEqual(response.status, 200, 'HTTP 200 status');
+            assert.deepEqual(
+              readJSONSync(cardFile).data.relationships,
+              { owner: { links: { self: './author-1' } } },
+              'no link is left for an entry the array no longer has',
             );
           });
 
