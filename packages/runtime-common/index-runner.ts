@@ -65,6 +65,7 @@ import {
 } from './error.ts';
 import type { IndexingProgressEvent } from './worker.ts';
 import { progressLaneOf } from './jobs/queue-claim.ts';
+import { throwIfJobReleased } from './queue.ts';
 import { IndexRunnerDependencyManager } from './index-runner/dependency-resolver.ts';
 import { resolveModuleCacheContext } from './index-runner/prewarm-modules.ts';
 import {
@@ -1169,6 +1170,8 @@ export class IndexRunner {
       }
       let outcome = await renders.get(i)!;
       renders.delete(i);
+      // A pass the queue has stopped waiting for renders nothing more.
+      throwIfJobReleased(this.#jobInfo?.reservationId);
       // Kick off the next render now so its round-trip overlaps the finish
       // work below.
       prefetch(i + 1);
