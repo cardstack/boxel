@@ -11,6 +11,7 @@ import {
   linksTo,
   queryableValue,
   realmURL,
+  serialize,
   type CardContext,
   type CardCrudFunctions,
 } from './card-api';
@@ -33,7 +34,6 @@ import {
   PermissionsContextName,
   cardDefComputedFields,
   chooseCard,
-  DEFAULT_REDIRECT_STATUS,
   findDuplicateRoutingPaths,
   findRedirectCycles,
   getField,
@@ -43,12 +43,9 @@ import {
   isLocalId,
   isPrefixForm,
   RealmPaths,
-  REDIRECT_STATUS_CODES,
   realmPolicyRef,
   rri,
   subscribeToRealm,
-  validateRedirectTarget,
-  validateRoutingPath,
   type CodeRef,
   type CreateNewCard,
   type Permissions,
@@ -56,15 +53,12 @@ import {
 import { getCardDirectoryName } from '@cardstack/runtime-common/helpers/card-directory-name';
 import {
   BoxelInput,
-  BoxelInputGroup,
-  BoxelSelect,
   Button,
   FieldContainer,
   Header,
   IconButton,
   LoadingIndicator,
   Pill,
-  RadioInput,
 } from '@cardstack/boxel-ui/components';
 import { eq, not } from '@cardstack/boxel-ui/helpers';
 import {
@@ -92,7 +86,13 @@ import { consume } from 'ember-provide-consume-context';
 import { startCase } from 'lodash-es';
 import type { FieldsTypeFor } from './card-api';
 import { isLiveRender } from './render-context';
+import { Alert } from '@cardstack/pretui/components/alert';
 import RealmApiKeys from './realm-api-keys';
+import {
+  HostRoutesEditor,
+  RoutingRuleEditor,
+  routeKind,
+} from './host-routes-editor';
 import RealmAutomations, {
   RealmAutomationNotices,
   type Automation,
@@ -108,9 +108,24 @@ class RoutingRuleAtom extends Component<typeof RoutingRuleField> {
         <span class='redirect-target' data-test-redirect-target>
           {{@model.redirectTo}}
         </span>
+      {{else if @model.card}}
+        <span class='arrow' aria-hidden='true'>→</span>
+        <span class='redirect-target' data-test-card-pattern>
+          {{@model.card}}
+        </span>
+      {{else if @model.type.name}}
+        <span class='arrow' aria-hidden='true'>→</span>
+        <span data-test-route-type>{{@model.type.name}}</span>
       {{else if @model.instance}}
         <span class='arrow' aria-hidden='true'>→</span>
         <@fields.instance @format='atom' />
+      {{/if}}
+      {{#if @model.routes.length}}
+        <span class='children' data-test-route-children>
+          +
+          {{@model.routes.length}}
+          {{if (eq @model.routes.length 1) 'child route' 'child routes'}}
+        </span>
       {{/if}}
     </span>
     <style scoped>
@@ -123,276 +138,9 @@ class RoutingRuleAtom extends Component<typeof RoutingRuleField> {
       .redirect-target {
         font-family: var(--boxel-font-family-mono, monospace);
       }
-      .arrow {
+      .arrow,
+      .children {
         opacity: 0.6;
-      }
-    </style>
-  </template>
-}
-
-class RoutingRuleEdit extends Component<typeof RoutingRuleField> {
-  private kindItems: { id: 'card' | 'redirect'; text: string }[] = [
-    { id: 'card', text: 'Render a card' },
-    { id: 'redirect', text: 'Redirect' },
-  ];
-
-  private statusCodeOptions = [...REDIRECT_STATUS_CODES];
-
-  constructor(owner: Owner, args: any) {
-    super(owner, args);
-    // The path input renders an empty input alongside a fixed `/`
-    // accessory, so a rule with `path == null` is visually
-    // indistinguishable from one with `path === '/'`. Normalize unset
-    // paths to `/` on mount so the data matches what the user sees —
-    // unset paths have no runtime meaning anyway, and this lets the
-    // duplicate-path warning treat two visually-equal rules as the
-    // conflict they really are.
-    //
-    // The write is deferred past the current render: assigning
-    // synchronously would mutate inside the same tracked computation
-    // that's already read autoSaveState.isSaving via the saving
-    // indicator in the CardHeader, and Glimmer rejects read-then-write
-    // on a tracked cell within one computation.
-    if (this.args.model.path == null) {
-      queueMicrotask(() => {
-        if (this.isDestroying || this.isDestroyed) return;
-        if (this.args.model.path == null) {
-          this.args.model.path = '/';
-        }
-      });
-    }
-  }
-
-  get pathWarning(): string | undefined {
-    return validateRoutingPath(this.args.model.path);
-  }
-
-  // The stored path always carries a leading "/", but the input only
-  // ever shows what comes after it — the "/" is rendered as a fixed
-  // accessory in front of the input. Users can't backspace through it
-  // because it's not part of the editable text.
-  get pathInputValue(): string {
-    let raw = this.args.model.path ?? '';
-    return raw.startsWith('/') ? raw.slice(1) : raw;
-  }
-
-  @action
-  setPathFromInput(value: string) {
-    // Strip any extra leading slashes from typed/pasted input — the
-    // accessory already provides exactly one.
-    let trimmed = (value ?? '').replace(/^\/+/, '');
-    this.args.model.path = `/${trimmed}`;
-  }
-
-  // Which target editor is showing, derived from the data alone: a rule
-  // carrying a `redirectTo` is a redirect rule. `setKind` seeds an empty
-  // string when switching, which reads as a redirect (the field is unset
-  // as `undefined`, and `StringField` has no empty value that would
-  // blur the two) and so survives a reload. Deliberately not mirrored
-  // into component state: field writes notify Glimmer synchronously, so
-  // a copy would buy nothing and would go on shadowing the model after
-  // anything but this toggle changed it.
-  get kind(): 'card' | 'redirect' {
-    return this.args.model.redirectTo != null ? 'redirect' : 'card';
-  }
-
-  get isRedirect(): boolean {
-    return this.kind === 'redirect';
-  }
-
-  // Switching kind clears the other kind's target so a rule is never
-  // ambiguous (the read path prefers `redirectTo` when both are set,
-  // but only a hand-edited realm.json can get into that state).
-  @action
-  setKind(kind: 'card' | 'redirect') {
-    if (kind === 'redirect') {
-      this.args.model.instance = undefined;
-      if (this.args.model.redirectTo == null) {
-        this.args.model.redirectTo = '';
-      }
-    } else {
-      this.args.model.redirectTo = undefined;
-      this.args.model.statusCode = undefined;
-    }
-  }
-
-  get redirectToValue(): string {
-    return this.args.model.redirectTo ?? '';
-  }
-
-  @action
-  setRedirectTo(value: string) {
-    this.args.model.redirectTo = value ?? '';
-  }
-
-  get redirectWarning(): string | undefined {
-    return validateRedirectTarget(this.args.model.redirectTo);
-  }
-
-  get selectedStatusCode(): number {
-    return this.args.model.statusCode ?? DEFAULT_REDIRECT_STATUS;
-  }
-
-  @action
-  setStatusCode(code: number | null) {
-    if (code == null) {
-      return;
-    }
-    this.args.model.statusCode = code;
-  }
-
-  @action
-  statusCodeLabel(code: number): string {
-    return code === 301 ? '301 · permanent' : '302 · temporary';
-  }
-
-  // The chooser is locked to the consuming realm; pass it through
-  // explicitly rather than letting LinksToEditor read it from
-  // `RealmURLContext`. The context is only provided by the operator-mode
-  // stack item, so in code submode (where the realm config renders via
-  // the playground / spec preview, outside any stack item) `this.realmURL`
-  // in LinksToEditor is undefined and the chooser falls back to
-  // unscoped search across every realm. The field's own `[realmURL]`
-  // getter is populated by `propagateRealmContext` when the owning
-  // RealmConfig card loads, so it works in either submode.
-  get consumingRealm(): URL | undefined {
-    return this.args.model[realmURL];
-  }
-
-  <template>
-    <div class='routing-rule-edit' data-test-routing-rule-edit>
-      <div class='kind-toggle' data-test-routing-rule-kind>
-        {{! RadioInput names the group after itself when @name is absent,
-            which is what keeps each rule's pair of radios independent. }}
-        <RadioInput
-          @items={{this.kindItems}}
-          @groupDescription='Routing rule target'
-          @checkedId={{this.kind}}
-          @spacing='compact'
-          @hideBorder={{true}}
-          as |item|
-        >
-          <item.component @onChange={{fn this.setKind item.data.id}}>
-            {{item.data.text}}
-          </item.component>
-        </RadioInput>
-      </div>
-      <div class='row'>
-        <div class='path-cell'>
-          <BoxelInputGroup
-            @value={{this.pathInputValue}}
-            @onInput={{this.setPathFromInput}}
-            {{ignoredByPasswordManagers}}
-            data-test-path-input
-          >
-            <:before as |Accessories|>
-              <Accessories.Text>/</Accessories.Text>
-            </:before>
-          </BoxelInputGroup>
-        </div>
-        <span class='arrow' aria-hidden='true'>→</span>
-        {{#if this.isRedirect}}
-          <div class='redirect-cell'>
-            <BoxelInput
-              @value={{this.redirectToValue}}
-              @onInput={{this.setRedirectTo}}
-              @placeholder='/path or https://example.com/page'
-              {{ignoredByPasswordManagers}}
-              data-test-redirect-input
-            />
-            <div class='status-code-cell'>
-              <BoxelSelect
-                @options={{this.statusCodeOptions}}
-                @selected={{this.selectedStatusCode}}
-                @onChange={{this.setStatusCode}}
-                data-test-status-code-select
-                as |code|
-              >
-                {{this.statusCodeLabel code}}
-              </BoxelSelect>
-            </div>
-          </div>
-        {{else}}
-          <div class='instance-cell'>
-            <@fields.instance
-              @lockConsumingRealm={{true}}
-              @consumingRealm={{this.consumingRealm}}
-            />
-          </div>
-        {{/if}}
-      </div>
-      {{#if this.pathWarning}}
-        <div class='path-warning' role='status' data-test-path-warning>
-          {{this.pathWarning}}
-        </div>
-      {{/if}}
-      {{#if this.redirectWarning}}
-        <div class='path-warning' role='status' data-test-redirect-warning>
-          {{this.redirectWarning}}
-        </div>
-      {{/if}}
-    </div>
-    <style scoped>
-      .routing-rule-edit {
-        display: grid;
-        gap: var(--boxel-sp-xxs);
-      }
-      .row {
-        display: grid;
-        grid-template-columns: minmax(8rem, 14rem) auto 1fr;
-        align-items: center;
-        gap: var(--boxel-sp-sm);
-      }
-      /* Tighten the gap between the leading "/" accessory and the
-         editable text. BoxelInputGroup's accessory + input each carry
-         --boxel-input-group-padding-x on the inner-facing side, but
-         overriding the var on an ancestor is shadowed by the group's
-         own scoped CSS — so the actual consumer classes are
-         pierced directly. */
-      .path-cell :deep(.text-accessory) {
-        padding-right: 0;
-        /* Match the mono input text so the fixed leading "/" reads as part
-           of the same path string rather than a separate label. */
-        font-family: var(--boxel-font-family-mono, monospace);
-      }
-      .path-cell :deep(.form-control) {
-        padding-left: var(--boxel-sp-xxs);
-      }
-      .path-cell :deep(input) {
-        font-family: var(--boxel-font-family-mono, monospace);
-      }
-      .arrow {
-        color: var(--boxel-450);
-        font-size: var(--boxel-font-size);
-        user-select: none;
-      }
-      .instance-cell {
-        min-width: 0;
-      }
-      /* The target cell shares a 1fr track with the path input and the
-         card can render quite narrow (operator-mode stack item), so the
-         status picker stacks BELOW the target input rather than beside
-         it — side-by-side, their combined minimum width overflows the
-         rule container. min-width: 0 (cell and input) lets the track
-         shrink the URL input instead of pushing the row wider. */
-      .redirect-cell {
-        display: grid;
-        gap: var(--boxel-sp-xxs);
-        min-width: 0;
-      }
-      .redirect-cell :deep(input) {
-        font-family: var(--boxel-font-family-mono, monospace);
-        min-width: 0;
-      }
-      .status-code-cell {
-        justify-self: start;
-        min-width: 9rem;
-        max-width: 100%;
-      }
-      .path-warning {
-        font-size: var(--boxel-font-size-xs);
-        color: #92400e;
-        padding-left: var(--boxel-sp-xxs);
       }
     </style>
   </template>
@@ -473,7 +221,39 @@ export class RoutingRuleField extends FieldDef {
   );
 
   static atom = RoutingRuleAtom;
-  static edit = RoutingRuleEdit;
+  static edit = RoutingRuleEditor;
+
+  // A route is saved with only the keys it uses. The default serialization
+  // writes every field: null for an unset one, `{}` for an unset type and
+  // `[]` for no child routes, which buries the route in realm.json. A card
+  // PATCH replaces the `hostRoutingRules` array whole, so a key left out here
+  // is gone from the file, not kept from the stored route. Child routes come
+  // through this hook too, so the whole tree is compact.
+  static [serialize](
+    ...args: Parameters<(typeof FieldDef)[typeof serialize]>
+  ): any {
+    let resource = super[serialize](...args);
+    compactRoutingRule(resource?.attributes);
+    return resource;
+  }
+}
+
+function compactRoutingRule(attributes: Record<string, unknown> | undefined) {
+  if (!attributes) {
+    return;
+  }
+  for (let [key, value] of Object.entries(attributes)) {
+    let unused =
+      value == null ||
+      (key === 'type' &&
+        typeof value === 'object' &&
+        !(value as { module?: unknown }).module &&
+        !(value as { name?: unknown }).name) ||
+      (key === 'routes' && Array.isArray(value) && value.length === 0);
+    if (unused) {
+      delete attributes[key];
+    }
+  }
 }
 
 // The JSON spelling of one setting's value, which is what the table shows and
@@ -1823,8 +1603,28 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
     return Object.fromEntries(fields) as FieldsTypeFor<RealmConfig>;
   }
 
+  // Fixed paths that more than one top-level route takes. Dynamic routes may
+  // share a path: siblings that match the same path are tried in order
+  // (ADR 036 §1.2), so only fixed card routes and redirects take part.
   get duplicatePaths(): string[] {
-    return findDuplicateRoutingPaths(this.args.model.hostRoutingRules);
+    return findDuplicateRoutingPaths(
+      (this.args.model.hostRoutingRules ?? []).filter((rule) => {
+        if (!rule) {
+          return false;
+        }
+        let kind = routeKind(rule as RoutingRuleField);
+        return kind === 'card' || kind === 'redirect';
+      }),
+    );
+  }
+
+  // A new top-level route: a fixed card route at the realm root, until the
+  // author gives it a path and a form.
+  createRoutingRule = (): RoutingRuleField =>
+    new RoutingRuleField({ path: '/' });
+
+  get configRealmURL(): URL | undefined {
+    return this.args.model[realmURL];
   }
 
   // Redirect rules that chain back on themselves. The realm drops these
@@ -1913,33 +1713,33 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
           {{#each-in this.displayFields as |key Field|}}
             {{#if (eq key 'hostRoutingRules')}}
               {{#if this.duplicatePaths.length}}
-                <div
-                  class='warning'
-                  role='status'
+                <Alert
+                  @tone='warning'
+                  class='routes-warning'
                   data-test-duplicate-path-warning
                 >
                   Duplicate paths:
                   {{#each this.duplicatePaths as |p i|}}
                     {{#if i}}, {{/if}}<code>{{p}}</code>
                   {{/each}}
-                </div>
+                </Alert>
               {{/if}}
               {{#if this.danglingRoutingRulePaths.length}}
-                <div
-                  class='warning'
-                  role='status'
+                <Alert
+                  @tone='warning'
+                  class='routes-warning'
                   data-test-dangling-routing-warning
                 >
                   These paths point to a card that no longer exists:
                   {{#each this.danglingRoutingRulePaths as |p i|}}
                     {{#if i}}, {{/if}}<code>{{p}}</code>
                   {{/each}}
-                </div>
+                </Alert>
               {{/if}}
               {{#if this.redirectLoopPaths.length}}
-                <div
-                  class='warning'
-                  role='status'
+                <Alert
+                  @tone='warning'
+                  class='routes-warning'
                   data-test-redirect-loop-warning
                 >
                   These redirects loop back on themselves and will not be
@@ -1947,7 +1747,7 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
                   {{#each this.redirectLoopPaths as |p i|}}
                     {{#if i}}, {{/if}}<code>{{p}}</code>
                   {{/each}}
-                </div>
+                </Alert>
               {{/if}}
             {{/if}}
             <FieldContainer
@@ -1963,6 +1763,13 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
                 <PolicyPointerEditor
                   @config={{this.config}}
                   @context={{@context}}
+                />
+              {{else if (eq key 'hostRoutingRules')}}
+                <HostRoutesEditor
+                  @config={{this.config}}
+                  @realmURL={{this.configRealmURL}}
+                  @items={{@fields.hostRoutingRules}}
+                  @createRule={{this.createRoutingRule}}
                 />
               {{else}}
                 <Field />
@@ -2020,17 +1827,9 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
         padding: var(--realm-config-padding);
         background-color: var(--muted);
       }
-      .warning {
-        background: #fef3c7;
-        color: #78350f;
-        border: 1px solid #fcd34d;
-        border-radius: var(--boxel-border-radius-sm, 6px);
-        padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
-        font-size: var(--boxel-font-size-sm);
-      }
-      .warning code {
+      .routes-warning code {
         font-family: var(--boxel-font-family-mono, monospace);
-        background: rgba(0, 0, 0, 0.05);
+        background: color-mix(in oklch, var(--foreground) 6%, transparent);
         padding: 0 4px;
         border-radius: 3px;
       }
