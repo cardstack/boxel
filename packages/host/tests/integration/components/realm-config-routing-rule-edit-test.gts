@@ -928,10 +928,18 @@ module(
       assert
         .dom('[data-test-route-where-status]')
         .hasAttribute('data-test-route-where-status', 'bad');
-      await waitFor('[data-test-route-warning="invalid-where"]');
+      assert
+        .dom('[data-test-route-where-status]')
+        .containsText('The route keeps the last filter that worked.');
+      await settled();
+      assert.deepEqual(
+        await storedWhere(),
+        { any: [{ eq: { name: 'Mango' } }, { eq: { name: 'Kiwi' } }] },
+        'a filter the server would drop the route for is not saved',
+      );
       assert
         .dom('[data-test-route-status]')
-        .hasAttribute('data-test-route-status', 'dropped');
+        .hasAttribute('data-test-route-status', 'served');
 
       await fillIn('[data-test-route-where-input]', '{ "eq": ');
       assert
