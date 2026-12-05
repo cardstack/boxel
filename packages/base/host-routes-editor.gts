@@ -2175,14 +2175,25 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
 
   private get typeOptions(): RealmTypeOption[] {
     let options = this.realmTypeOptions;
-    let current = codeRefText(this.shownType);
+    let current = this.shownTypeValue;
     return current && !options.some((o) => o.value === current)
       ? [...options, { value: current, label: current }]
       : options;
   }
 
+  // The shown card type as an option's value. A saved type's module is read
+  // back as a full URL, and an option names a module of this realm by its
+  // path in the realm, such as `./pet`.
+  private get shownTypeValue(): string {
+    let text = codeRefText(this.shownType);
+    let realm = this.routesEditor?.realmURL?.href;
+    return realm && text.startsWith(realm)
+      ? `./${text.slice(realm.length)}`
+      : text;
+  }
+
   private get selectedTypeOption(): RealmTypeOption | undefined {
-    let current = codeRefText(this.shownType);
+    let current = this.shownTypeValue;
     return this.typeOptions.find((o) => o.value === current);
   }
 
