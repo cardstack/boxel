@@ -8835,15 +8835,30 @@ module('Acceptance | automation view', function (hooks) {
           'the month in progress keeps its pace a day to the month’s end',
         );
       assert
-        .dom(
-          '[data-test-automation-cost-bar="2030-01"] [data-test-automation-cost-pace]',
-        )
-        .exists();
+        .dom(`${MONTHS} [data-test-automation-cost-pace]`)
+        .exists('a pace under the top of the axis draws as a line');
       assert
-        .dom(
-          '[data-test-automation-cost-bar="2029-12"] [data-test-automation-cost-pace]',
-        )
-        .doesNotExist('a month that has ended has no pace');
+        .dom(`${MONTHS} [data-test-automation-cost-pace-legend]`)
+        .hasText(
+          'On pace for 33 by month’s end',
+          'the legend names the pace line with its figure',
+        );
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-pace-above]`)
+        .doesNotExist();
+      assert
+        .dom(`${DAYS} [data-test-automation-cost-pace]`)
+        .doesNotExist('the day chart has no pace');
+      assert
+        .dom(`${DAYS} [data-test-automation-cost-pace-legend]`)
+        .doesNotExist();
+      assert
+        .dom('[data-test-automation-cost-bar="2029-12"]')
+        .hasAttribute(
+          'aria-label',
+          'December 2029: 300 credits, AI 300, 30 runs',
+          'a month that has ended has no pace',
+        );
       assert
         .dom('[data-test-automation-cost-change="2030-01-10"]')
         .exists('the day the automation paused is marked');
@@ -8875,7 +8890,7 @@ module('Acceptance | automation view', function (hooks) {
           '2030-01-15': span({ ai: 600 }, 2),
         },
         months: {
-          '2030-01': span({ ai: 1020 }, 5),
+          '2030-01': span({ ai: 2100 }, 5),
         },
         dailyCredits: 500,
         monthlyCredits: 3000,
@@ -8894,7 +8909,7 @@ module('Acceptance | automation view', function (hooks) {
         .dom(`${MONTHS} [data-test-automation-cost-limit]`)
         .hasText(
           'Monthly limit 3,000',
-          'a month on pace to come near the monthly limit draws it',
+          'a month whose credits come near the monthly limit draws it',
         );
       assert.deepEqual(
         ticks(MONTHS),
@@ -8902,6 +8917,104 @@ module('Acceptance | automation view', function (hooks) {
         'the axis takes in the limit, with room for the limit’s label',
       );
       assert.dom('[data-test-automation-cost-limit-above]').doesNotExist();
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-pace]`)
+        .doesNotExist('a pace above the top of the axis draws no line');
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-pace-above]`)
+        .hasText(
+          'On pace for 4,340 by month’s end, above the top of the chart',
+        );
+    });
+
+    test('a month whose credits stay under two thirds of the limit draws no limit line, however high its pace', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCost({
+        months: { '2030-01': span({ ai: 1020 }, 5) },
+        monthlyCredits: 3000,
+      });
+      await openCost();
+
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-limit]`)
+        .doesNotExist(
+          'a pace of 2,108, past two thirds of the limit, brings in no limit line',
+        );
+      assert.deepEqual(
+        ticks(MONTHS),
+        ['1,250', '1,000', '750', '500', '250', '0'],
+        'the axis follows the month’s credits',
+      );
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-limit-above]`)
+        .hasText('Monthly limit 3,000, above the top of the chart');
+      assert.dom(`${MONTHS} [data-test-automation-cost-pace]`).doesNotExist();
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-pace-above]`)
+        .hasText(
+          'On pace for 2,108 by month’s end, above the top of the chart',
+        );
+    });
+
+    test('a pace above every bar but under the top of the axis draws as a line', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCost({
+        months: { '2030-01': span({ ai: 1200 }, 5) },
+        monthlyCredits: 1800,
+      });
+      await openCost();
+
+      assert.deepEqual(
+        ticks(MONTHS),
+        ['2,500', '2,000', '1,500', '1,000', '500', '0'],
+        'the axis takes in the limit the month’s credits come near',
+      );
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-limit]`)
+        .hasText('Monthly limit 1,800');
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-pace]`)
+        .exists('a pace past the tallest bar still draws within the axis');
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-pace-legend]`)
+        .hasText('On pace for 2,480 by month’s end');
+    });
+
+    test('the month’s pace never stretches the axis, and a pace above the top of the axis draws no line', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCost({
+        days: { '2030-01-15': span({ ai: 4, runTime: 1, indexing: 1 }, 1) },
+        months: { '2030-01': span({ ai: 4, runTime: 1, indexing: 1 }, 1) },
+        monthlyCredits: 100,
+      });
+      await openCost();
+
+      assert.deepEqual(
+        ticks(MONTHS),
+        ['8', '6', '4', '2', '0'],
+        'the month axis follows the credits charged, not the pace',
+      );
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-pace]`)
+        .doesNotExist('a pace above the top of the axis draws no line');
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-pace-legend]`)
+        .doesNotExist(
+          'the legend shows no key for a line the chart leaves out',
+        );
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-pace-above]`)
+        .hasText('On pace for 12 by month’s end, above the top of the chart');
+      assert
+        .dom('[data-test-automation-cost-bar="2030-01"]')
+        .hasAttribute(
+          'aria-label',
+          /^January 2030 so far: 6 credits, .*on pace for 12 credits/,
+          'the bar’s name still says what the month is on pace for',
+        );
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-limit-above]`)
+        .hasText('Monthly limit 100, above the top of the chart');
     });
 
     test('a limit the bars stay under two thirds of draws no line', async function (assert) {
