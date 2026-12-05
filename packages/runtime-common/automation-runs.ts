@@ -625,8 +625,29 @@ export async function creditsHeldByRunsInFlight(
     | { automationId: RealmResourceIdentifier; actsAs?: undefined }
   ) & { excludeRunId?: string },
 ): Promise<number> {
+  return (await creditHoldOfRunsInFlight(querier, filter)).credits;
+}
+
+// Credits held, and how many runs hold them.
+export interface CreditHold {
+  credits: number;
+  runs: number;
+}
+
+// What `creditsHeldByRunsInFlight` counts, with how many runs hold it, so a
+// refusal can say what holds.
+export async function creditHoldOfRunsInFlight(
+  querier: Querier,
+  filter: (
+    | { actsAs: string; automationId?: undefined }
+    | { automationId: RealmResourceIdentifier; actsAs?: undefined }
+  ) & { excludeRunId?: string },
+): Promise<CreditHold> {
   let [row] = await querier([
-    'SELECT COALESCE(SUM(GREATEST(r.cost_ceiling_credits - COALESCE(ai.charged, 0), 0)), 0) AS held',
+    'SELECT COALESCE(SUM(GREATEST(r.cost_ceiling_credits - COALESCE(ai.charged, 0), 0)), 0) AS held,',
+    // A run whose AI charges have reached its ceiling holds nothing, so it
+    // isn't one of the runs a refusal says hold credits.
+    'COALESCE(SUM(CASE WHEN r.cost_ceiling_credits - COALESCE(ai.charged, 0) > 0 THEN 1 ELSE 0 END), 0) AS runs',
     'FROM automation_runs r LEFT JOIN LATERAL (',
     "SELECT -SUM(l.credit_amount) AS charged FROM credits_ledger l WHERE l.run_id = r.id AND l.charge_kind = 'ai'",
     ') ai ON true',
@@ -644,7 +665,7 @@ export async function creditsHeldByRunsInFlight(
       ? ['AND r.id <>', param(filter.excludeRunId)]
       : []) as Expression),
   ] as Expression);
-  return Number(row?.held ?? 0);
+  return { credits: Number(row?.held ?? 0), runs: Number(row?.runs ?? 0) };
 }
 
 // The condition under which the run aliased `alias` holds its cost ceiling
