@@ -311,6 +311,7 @@ export const BUNDLED_BASE_MODULES: Record<
     import('@cardstack/base/helpers/sanitized-html'),
   'helpers/set-background-image': () =>
     import('@cardstack/base/helpers/set-background-image'),
+  'host-routes-editor': () => import('@cardstack/base/host-routes-editor'),
   'href-to': () => import('@cardstack/base/href-to'),
   'html-file-def': () => import('@cardstack/base/html-file-def'),
   'html-meta-extractor': () => import('@cardstack/base/html-meta-extractor'),
