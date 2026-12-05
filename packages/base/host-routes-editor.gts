@@ -1216,6 +1216,7 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
       return;
     }
     [rules[index], rules[to]] = [rules[to]!, rules[index]!];
+    this.removed = undefined;
     this.args.onChange(rules);
     // The moved route keeps the focus, so the same key moves it again
     // rather than the route that took its place.
@@ -1234,9 +1235,40 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
     });
   }
 
+  // The route removed last, until another change: a removal is saved at
+  // once, so it can be undone.
+  @tracked private removed:
+    | { rule: RoutingRuleField; index: number }
+    | undefined;
+
   @action private remove(index: number) {
+    let rule = this.args.rules?.[index];
     let rules = (this.args.rules ?? []).filter((_rule, at) => at !== index);
+    this.removed = rule ? { rule, index } : undefined;
     this.args.onChange(rules);
+  }
+
+  @action private undoRemove() {
+    let removed = this.removed;
+    if (!removed) {
+      return;
+    }
+    this.removed = undefined;
+    let rules = [...(this.args.rules ?? [])];
+    rules.splice(Math.min(removed.index, rules.length), 0, removed.rule);
+    this.args.onChange(rules);
+  }
+
+  private get removedNote(): string | undefined {
+    let rule = this.removed?.rule;
+    if (!rule) {
+      return undefined;
+    }
+    let path = isBlank(rule.path) ? '/' : rule.path;
+    let children = (rule.routes ?? []).length;
+    return children === 0
+      ? `Removed the route ${path}.`
+      : `Removed the route ${path} and its ${children === 1 ? 'child route' : `${children} child routes`}.`;
   }
 
   // A route that "Add route" opened. It is not in the list, so nothing is
@@ -1268,6 +1300,7 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
   }
 
   @action private add() {
+    this.removed = undefined;
     let rule = this.args.createRule();
     // A new route doesn't start with an address that another route of this
     // level already has, such as a second "/".
@@ -1347,6 +1380,20 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
             {{/each}}
           </ol>
         {{/if}}
+        {{#if this.removedNote}}
+          <div class='removed-note' role='status' data-test-route-removed>
+            <span>{{this.removedNote}}</span>
+            <Button
+              @tone='neutral'
+              @appearance='outlined'
+              @size='s'
+              {{on 'click' this.undoRemove}}
+              data-test-route-undo-remove
+            >
+              Undo
+            </Button>
+          </div>
+        {{/if}}
         {{#if this.NewRuleEditor}}
           <div class='new-route' data-test-new-route>
             <this.NewRuleEditor @format='edit' />
@@ -1399,6 +1446,14 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
         display: grid;
         gap: var(--boxel-sp-xs);
         justify-items: start;
+      }
+      .removed-note {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--boxel-sp-xs);
+        font-size: var(--boxel-font-size-sm);
+        color: var(--muted-foreground, var(--boxel-450));
       }
       .routes {
         list-style: none;
