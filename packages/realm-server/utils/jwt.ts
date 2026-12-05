@@ -5,9 +5,11 @@ import {
 import {
   diagnosticSessionSecret,
   isSessionRevoked,
+  renderSessionSecret,
   SESSION_TOKEN_TTL,
   type DBAdapter,
   type DiagnosticSessionClaim,
+  type RenderSessionClaim,
 } from '@cardstack/runtime-common';
 import jsonwebtoken from 'jsonwebtoken';
 import { isOperatorToken } from './operator-token.ts';
@@ -30,6 +32,11 @@ export interface RealmServerTokenClaim {
   // one, so every route that reads a session with `retrieveTokenClaim` refuses
   // it on its signature.
   diagnostic?: DiagnosticSessionClaim;
+  // Carried by a render session (`TokenClaims.renderSession`), which is signed
+  // under its own key: only `retrieveRenderSessionClaim` verifies one, so
+  // every route that reads a session with `retrieveTokenClaim` refuses it on
+  // its signature.
+  renderSession?: RenderSessionClaim;
   // Carried only by a session signed in on the secure origin: the id of its
   // `secure_sessions` row. Minting a key write ticket requires it, and honours
   // it only while that row exists. `createSecureSessionJWT` is the one place
@@ -75,10 +82,20 @@ export function createSecureSessionJWT(
 // token refresh fired late must still be able to ask for, and for the secure
 // window's renewal, where the `secure_sessions` row the token names, not the
 // token's own expiry, says whether the session stands.
+//
+// `family` names the session family whose key `secretSeed` is: `render` or
+// `diagnostic` for those families' own keys, none for the bare seed. A token
+// that claims another family is refused, so one signed under the bare seed
+// can't carry `realmAuthority` by also claiming to be a render or diagnostic
+// session. Only a holder of the seed could sign one, so this stands behind
+// the separate keys rather than in place of them.
 export function retrieveTokenClaim(
   authorizationString: string,
   secretSeed: string,
-  { expiredWithinSeconds }: { expiredWithinSeconds?: number } = {},
+  {
+    expiredWithinSeconds,
+    family,
+  }: { expiredWithinSeconds?: number; family?: 'render' | 'diagnostic' } = {},
 ): RealmServerTokenClaim & { iat: number; exp: number } {
   let tokenString = authorizationString.replace('Bearer ', '');
   try {
@@ -90,6 +107,9 @@ export function retrieveTokenClaim(
     };
     // An operator token authorizes its operator endpoints and nothing else.
     if (isOperatorToken(claims)) {
+      throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
+    }
+    if (claimedFamily(claims) !== family) {
       throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
     }
     return claims;
@@ -105,6 +125,20 @@ export function retrieveTokenClaim(
   }
 }
 
+// The session family a token's claims say it belongs to.
+function claimedFamily(claims: {
+  renderSession?: unknown;
+  diagnostic?: unknown;
+}): 'render' | 'diagnostic' | undefined {
+  if (claims.renderSession) {
+    return 'render';
+  }
+  if (claims.diagnostic) {
+    return 'diagnostic';
+  }
+  return undefined;
+}
+
 // Verifies a diagnostic session, for the federated read endpoints that accept
 // one for the realms it was issued for. The caller still checks the claim
 // against the realms the request names (`acceptedDiagnosticClaim`).
@@ -115,6 +149,21 @@ export function retrieveDiagnosticSessionClaim(
   return retrieveTokenClaim(
     authorizationString,
     diagnosticSessionSecret(secretSeed),
+    { family: 'diagnostic' },
+  );
+}
+
+// Verifies a render session, for the federated read endpoints, which accept
+// one as the user it reads as. The caller still checks the claim
+// (`acceptedRenderSessionClaim`).
+export function retrieveRenderSessionClaim(
+  authorizationString: string,
+  secretSeed: string,
+): RealmServerTokenClaim & { iat: number; exp: number } {
+  return retrieveTokenClaim(
+    authorizationString,
+    renderSessionSecret(secretSeed),
+    { family: 'render' },
   );
 }
 
