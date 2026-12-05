@@ -617,6 +617,24 @@ export class HostRoutesEditorState {
       warningsByKey.set(key, list);
     }
 
+    // A card route whose card is gone is served, but shows an error. The
+    // index finds this when it renders the route; the editor finds it when
+    // it loads the card.
+    for (let entry of entries) {
+      if (entry.kind === 'card' && cardLinkMissing(entry.rule)) {
+        let list = warningsByKey.get(entry.key) ?? [];
+        list.push({
+          code: 'invalid-instance',
+          message:
+            'The card of this route no longer exists. Visitors to this address see an error. Choose another card.',
+          position: entry.position,
+          path: entry.fullPath,
+          dropped: false,
+        });
+        warningsByKey.set(entry.key, list);
+      }
+    }
+
     let notes = this.orderNotes(entries, kept);
     let served = 0;
     let dropped = 0;
@@ -1035,6 +1053,16 @@ function hasCardLink(rule: RoutingRuleField): boolean {
     slot.kind !== 'not-set' &&
     (slot.reference || slot.kind === 'not-found' || slot.kind === 'error'),
   );
+}
+
+// Whether a route links a card that could not be loaded: one that no
+// longer exists, or one whose file has an error.
+function cardLinkMissing(rule: RoutingRuleField): boolean {
+  let slot = getRelationshipMembershipState(
+    rule as unknown as CardDef,
+    'instance',
+  ).membership?.[0];
+  return slot?.kind === 'not-found' || slot?.kind === 'error';
 }
 
 // What a route still needs before it can be saved, or undefined when it
@@ -1746,19 +1774,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       }
       return message ? { ...w, message } : w;
     });
-    if (this.cardIsMissing) {
-      warnings = [
-        ...warnings,
-        {
-          code: 'invalid-instance',
-          message:
-            'The card of this route no longer exists. Visitors to this address see an error. Choose another card.',
-          position: this.entry?.position ?? [],
-          path: this.fullPath,
-          dropped: false,
-        },
-      ];
-    }
     return warnings;
   }
 
@@ -1784,6 +1799,9 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
           return `Shows ${slot.value.cardTitle ?? cardFileName(slot.reference)}`;
         }
         if (slot?.kind === 'not-loaded') {
+          // Reading the link loads its card, so a closed route, which shows
+          // no card, also finds out whether its card still exists.
+          void this.rule.instance;
           return `Shows ${cardFileName(slot.reference)}`;
         }
         return this.cardIsMissing ? 'Card not found' : 'No card';
@@ -1830,14 +1848,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
 
   // A fixed card route whose card can't be found.
   private get cardIsMissing(): boolean {
-    if (this.kind !== 'card') {
-      return false;
-    }
-    let slot = getRelationshipMembershipState(
-      this.rule as unknown as CardDef,
-      'instance',
-    ).membership?.[0];
-    return slot?.kind === 'not-found' || slot?.kind === 'error';
+    return this.kind === 'card' && cardLinkMissing(this.rule);
   }
 
   // Whether the path is read as a pattern with `:name` segments. A top-level

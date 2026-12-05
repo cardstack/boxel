@@ -400,6 +400,31 @@ module(
         );
     });
 
+    test('a closed route finds out that its card no longer exists', async function (assert) {
+      await renderRealmConfigEdit(
+        [{ path: '/gone' }],
+        {
+          'hostRoutingRules.0.instance': {
+            links: { self: './does-not-exist' },
+          },
+        },
+        { closed: true },
+      );
+
+      await waitUntil(() =>
+        document
+          .querySelector('[data-test-route-summary]')
+          ?.textContent?.includes('Card not found'),
+      );
+      assert
+        .dom('[data-test-route-closed-problem]')
+        .containsText('no longer exists');
+      assert
+        .dom('[data-test-route-status]')
+        .hasAttribute('data-test-route-status', 'warned');
+      assert.dom('[data-test-routes-warned]').exists();
+    });
+
     test('a route with no path says so, and opening the editor writes nothing', async function (assert) {
       let { adapter } = await renderRealmConfigEdit([
         { path: '/', redirectTo: '/a' },
