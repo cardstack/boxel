@@ -1783,6 +1783,99 @@ module(
       assert.deepEqual((await storedRule()).match, { name: ':name' });
     });
 
+    test('another card type is saved only when the address and the filter fit it', async function (assert) {
+      let saved = {
+        path: '/stars/:slug',
+        type: { module: './pet', name: 'Pet' },
+        where: {
+          every: [{ eq: { name: 'published' } }, { eq: { adopted: true } }],
+        },
+        match: { name: ':slug' },
+      };
+      let { adapter } = await renderRealmConfigEdit([saved], undefined, {
+        shop: true,
+      });
+      let storedRule = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules[0];
+      };
+      await waitFor('[data-test-route-status="served"]');
+      assert.dom('[data-test-route-type-kept]').doesNotExist();
+
+      // Category has a slug, but no name and no adopted.
+      await choose('[data-test-route-type-select]', 'Category');
+      await waitFor('[data-test-route-type-kept]');
+      assert
+        .dom('[data-test-route-type-kept]')
+        .hasText(
+          'Until the address and the filter use fields of Category, the route keeps showing Pet cards.',
+        );
+      assert.dom('[data-test-route-type-select]').containsText('Category');
+      assert
+        .dom('[data-test-address-value="1"]')
+        .containsText(
+          'Choose a card value',
+          'a card value that the type does not have is cleared',
+        );
+      assert.dom('[data-test-filter-value="0"]').hasValue('');
+      assert
+        .dom('[data-test-filter-hint]')
+        .containsText('Fill in every condition');
+      await settled();
+      assert.deepEqual(await storedRule(), saved, 'nothing is saved');
+      assert
+        .dom('[data-test-route-status]')
+        .hasAttribute('data-test-route-status', 'served');
+
+      // The saved type again: the form shows the saved route again.
+      await choose('[data-test-route-type-select]', 'Pet');
+      assert.dom('[data-test-route-type-kept]').doesNotExist();
+      assert.dom('[data-test-address-value="1"]').containsText('name');
+      assert.dom('[data-test-filter-value="0"]').hasValue('published');
+
+      await choose('[data-test-route-type-select]', 'Category');
+      await waitFor('[data-test-route-type-kept]');
+      await choose('[data-test-address-value="1"]', 'slug');
+      await click('[data-test-filter-remove="1"]');
+      await choose('[data-test-filter-field="0"]', 'slug');
+      await settled();
+      assert.deepEqual(
+        await storedRule(),
+        saved,
+        'nothing is saved while the filter has a condition to fill in',
+      );
+      assert.dom('[data-test-route-type-kept]').exists();
+
+      await fillIn('[data-test-filter-value="0"]', 'shoes');
+      await waitUntil(
+        async () => (await storedRule())?.type?.name === 'Category',
+      );
+      let fitted = {
+        path: '/stars/:slug',
+        type: { module: './site', name: 'Category' },
+        where: { eq: { slug: 'shoes' } },
+        match: { slug: ':slug' },
+      };
+      assert.deepEqual(
+        await storedRule(),
+        fitted,
+        'the type, the address and the filter are saved together',
+      );
+      assert.dom('[data-test-route-type-kept]').doesNotExist();
+
+      // Product has a slug too: the address and the filter fit it.
+      await choose('[data-test-route-type-select]', 'Product');
+      await waitUntil(
+        async () => (await storedRule())?.type?.name === 'Product',
+      );
+      assert.deepEqual(await storedRule(), {
+        ...fitted,
+        type: { module: './site', name: 'Product' },
+      });
+      assert.dom('[data-test-route-type-kept]').doesNotExist();
+    });
+
     test('a saved route shows a summary line until it is opened', async function (assert) {
       await renderRealmConfigEdit(
         [
