@@ -87,11 +87,14 @@ module(
 
       let { field, contains, linksTo, CardDef } = cardApi;
       let { default: StringField } = string;
+      let { default: BooleanField }: typeof import('@cardstack/base/boolean') =
+        await loader.import('@cardstack/base/boolean');
       let { CardsGrid } = cardsGrid;
 
       class Pet extends CardDef {
         static displayName = 'Pet';
         @field name = contains(StringField);
+        @field adopted = contains(BooleanField);
       }
 
       class Category extends CardDef {
@@ -764,7 +767,7 @@ module(
         .containsText('name', 'the picked field is shown');
     });
 
-    test('a filter example can be used with one click', async function (assert) {
+    test('a filter is built from conditions', async function (assert) {
       let { adapter } = await renderRealmConfigEdit([
         {
           path: '/pets/:slug',
@@ -778,38 +781,70 @@ module(
           .hostRoutingRules[0].where;
       };
 
+      await waitFor('[data-test-route-status="served"]');
       assert
-        .dom('[data-test-route-where-example]')
-        .exists({ count: 3 }, 'the filter shows its examples');
-      assert
-        .dom('[data-test-route-where-example="Every card but drafts"]')
-        .hasAttribute('title', '{ "not": { "eq": { "status": "draft" } } }');
+        .dom('[data-test-filter-hint]')
+        .containsText('Every card of the type gets an address');
+      assert.dom('[data-test-filter-condition]').doesNotExist();
 
-      await click('[data-test-route-where-example="Only published cards"]');
+      await click('[data-test-filter-add]');
       assert
-        .dom('[data-test-route-where-input]')
-        .hasValue(JSON.stringify({ eq: { status: 'published' } }, null, 2));
+        .dom('[data-test-filter-condition="0"]')
+        .containsText('Only cards where');
+      assert
+        .dom('[data-test-filter-hint]')
+        .containsText('Fill in every condition');
+      await choose('[data-test-filter-field="0"]', 'name');
+      assert.strictEqual(
+        await storedWhere(),
+        undefined,
+        'a condition with no value is not saved',
+      );
+      await fillIn('[data-test-filter-value="0"]', 'Mango');
       await waitUntil(async () => (await storedWhere()) !== undefined);
-      assert.deepEqual(await storedWhere(), { eq: { status: 'published' } });
+      assert.deepEqual(await storedWhere(), { eq: { name: 'Mango' } });
+
+      await choose('[data-test-filter-negate="0"]', 'is not');
+      await waitUntil(async () => (await storedWhere())?.not);
+      assert.deepEqual(await storedWhere(), {
+        not: { eq: { name: 'Mango' } },
+      });
+
+      // A yes or no field offers Yes and No, and saves true or false.
+      await click('[data-test-filter-add]');
+      await choose('[data-test-filter-field="1"]', 'adopted');
+      await waitUntil(async () => (await storedWhere())?.every);
+      assert.deepEqual(await storedWhere(), {
+        every: [{ not: { eq: { name: 'Mango' } } }, { eq: { adopted: true } }],
+      });
+      await choose('[data-test-filter-value="1"]', 'No');
+      await waitUntil(
+        async () => (await storedWhere())?.every?.[1]?.eq?.adopted === false,
+      );
+
+      await click('[data-test-filter-remove="1"]');
+      await click('[data-test-filter-remove="0"]');
+      await waitUntil(async () => (await storedWhere()) === undefined);
+      assert.dom('[data-test-filter-condition]').doesNotExist();
     });
 
-    test('a where filter the browser cannot check is flagged', async function (assert) {
-      await renderRealmConfigEdit([
+    test('a filter the conditions cannot show is shown as JSON', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([
         {
           path: '/pets/:slug',
           type: { module: './pet', name: 'Pet' },
           match: { name: ':slug' },
+          where: { any: [{ eq: { name: 'Mango' } }, { eq: { name: 'Kiwi' } }] },
         },
       ]);
+      let storedWhere = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules[0].where;
+      };
       await waitFor('[data-test-route-status="served"]');
-
-      await fillIn(
-        '[data-test-route-where-input]',
-        '{ "eq": { "name": "Mango" } }',
-      );
-      assert
-        .dom('[data-test-route-where-status]')
-        .hasAttribute('data-test-route-where-status', 'ok');
+      assert.dom('[data-test-route-where-input]').exists();
+      assert.dom('[data-test-filter-rows]').doesNotExist();
 
       await fillIn(
         '[data-test-route-where-input]',
@@ -827,6 +862,82 @@ module(
       assert
         .dom('[data-test-route-where-status]')
         .containsText('Not valid JSON');
+      assert
+        .dom('[data-test-route-where-input]')
+        .exists('JSON that is being typed stays JSON');
+
+      await fillIn(
+        '[data-test-route-where-input]',
+        '{ "eq": { "name": "Kiwi" } }',
+      );
+      await waitUntil(async () => (await storedWhere())?.eq?.name === 'Kiwi');
+      await click('[data-test-filter-rows]');
+      assert.dom('[data-test-filter-condition="0"]').exists();
+      assert.dom('[data-test-filter-value="0"]').hasValue('Kiwi');
+      assert.deepEqual(
+        await storedWhere(),
+        { eq: { name: 'Kiwi' } },
+        'showing the filter as conditions changes nothing',
+      );
+    });
+
+    test('a new route is saved only with a finished filter', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([
+        { path: '/docs', redirectTo: '/a' },
+      ]);
+      let storedRules = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules;
+      };
+      let newRoute = '[data-test-new-route]';
+
+      await click('[data-test-route-list] ~ [data-test-add-route]');
+      await click(
+        `${newRoute} [data-test-boxel-radio-option-id="field-match"] input[type="radio"]`,
+      );
+      assert
+        .dom('[data-test-new-route-missing]')
+        .hasText('Choose a card type, and add a card value to the address.');
+      assert.dom(`${newRoute} [data-test-filter-add]`).isDisabled();
+      assert
+        .dom(`${newRoute} [data-test-filter-hint]`)
+        .containsText('Choose a card type first');
+
+      await choose(`${newRoute} [data-test-route-type-select]`, 'Pet');
+      assert
+        .dom('[data-test-new-route-missing]')
+        .hasText('Add a card value to the address.');
+      await fillIn(`${newRoute} [data-test-address-text="0"]`, 'pets');
+      await waitUntil(() =>
+        document
+          .querySelector(`${newRoute} [data-test-address-value="1"]`)
+          ?.textContent?.includes('Choose a card value'),
+      );
+      await choose(`${newRoute} [data-test-address-value="1"]`, 'name');
+      assert.dom('[data-test-new-route-save]').isEnabled();
+
+      await click(`${newRoute} [data-test-filter-add]`);
+      await choose(`${newRoute} [data-test-filter-field="0"]`, 'adopted');
+      await click(`${newRoute} [data-test-filter-add]`);
+      await choose(`${newRoute} [data-test-filter-field="1"]`, 'name');
+      assert.dom('[data-test-new-route-save]').isDisabled();
+      assert
+        .dom('[data-test-new-route-missing]')
+        .hasText('Fill in every condition of the filter, or remove it.');
+      await fillIn(`${newRoute} [data-test-filter-value="1"]`, 'Mango');
+      assert.dom('[data-test-new-route-save]').isEnabled();
+
+      await click('[data-test-new-route-save]');
+      await waitUntil(async () => (await storedRules())?.length === 2);
+      assert.deepEqual((await storedRules())[1], {
+        path: '/pets/:name',
+        type: { module: './pet', name: 'Pet' },
+        match: { name: ':name' },
+        where: {
+          every: [{ eq: { adopted: true } }, { eq: { name: 'Mango' } }],
+        },
+      });
     });
 
     test('a nested field match with one link to its parent leaves parent unset', async function (assert) {

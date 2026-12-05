@@ -25,6 +25,7 @@ import {
   getComponent,
   getFields,
   getRelationshipMembershipState,
+  NumberField,
   primitive,
   realmURL,
   type BaseDef,
@@ -75,7 +76,7 @@ import {
   BoxelSelect,
   RadioInput,
 } from '@cardstack/boxel-ui/components';
-import { and, eq } from '@cardstack/boxel-ui/helpers';
+import { and, eq, not } from '@cardstack/boxel-ui/helpers';
 import ArrowDownIcon from '@cardstack/boxel-icons/arrow-down';
 import ArrowUpIcon from '@cardstack/boxel-icons/arrow-up';
 import PlusIcon from '@cardstack/boxel-icons/plus';
@@ -88,6 +89,7 @@ import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { ignoredByPasswordManagers } from './components/password-managers';
 import { PermissionsConsumer } from './field-component';
 import type { RoutingRuleField } from './realm-config';
+import BooleanField from './boolean';
 
 export const HostRoutesEditorContextName = 'host-routes-editor-context';
 
@@ -192,7 +194,13 @@ export interface RouteEntry {
 }
 
 type TypeRead =
-  | { status: 'loaded'; info: HostRouteTypeInfo; displayName: string }
+  | {
+      status: 'loaded';
+      info: HostRouteTypeInfo;
+      displayName: string;
+      // What a filter compares each plain field with.
+      valueKinds: Record<string, FilterValueKind>;
+    }
   | { status: 'not-found' }
   | { status: 'failed'; error: string };
 
@@ -259,6 +267,7 @@ async function readRouteType(
       }
     }
     let fields: Record<string, HostRouteTypeField> = {};
+    let valueKinds: Record<string, FilterValueKind> = {};
     for (let [name, field] of Object.entries(
       getFields(def, { includeComputeds: true }),
     )) {
@@ -266,6 +275,9 @@ async function readRouteType(
         type: field.fieldType,
         isPrimitive: primitive in field.card,
       };
+      if (entry.isPrimitive) {
+        valueKinds[name] = filterValueKind(field.card);
+      }
       if (field.fieldType === 'linksTo' || field.fieldType === 'linksToMany') {
         let target = identifyCard(field.card);
         if (target) {
@@ -285,6 +297,7 @@ async function readRouteType(
     return {
       status: 'loaded',
       displayName: def.displayName,
+      valueKinds,
       info: {
         key,
         types: types.length > 0 ? types : [key],
@@ -1064,6 +1077,14 @@ function missingTarget(rule: RoutingRuleField): string | undefined {
   if (!missing && segments && !segmentsComplete(segments)) {
     return 'Fill in every part of the address.';
   }
+  if (!missing && kind === 'field-match') {
+    if (draft.conditions && !draft.conditions.every(conditionComplete)) {
+      return 'Fill in every condition of the filter, or remove it.';
+    }
+    if (!isBlank(draft.where) && !parseWhere(draft.where)) {
+      return 'Fix the filter, or clear it.';
+    }
+  }
   return missing;
 }
 
@@ -1314,6 +1335,106 @@ function parseWhere(text: string | undefined): Record<string, any> | undefined {
   }
 }
 
+// What a filter compares a field with, from the field's class.
+type FilterValueKind = 'text' | 'number' | 'boolean';
+
+function filterValueKind(card: typeof BaseDef): FilterValueKind {
+  for (
+    let current: typeof BaseDef | undefined = card;
+    current;
+    current = getAncestor(current) as typeof BaseDef | undefined
+  ) {
+    if (current === (BooleanField as unknown)) {
+      return 'boolean';
+    }
+    if (current === (NumberField as unknown)) {
+      return 'number';
+    }
+  }
+  return 'text';
+}
+
+// One condition of a card by field value route's filter: a field of the
+// card is, or is not, a value. The value is kept as the author typed it,
+// and is written as the field's kind of value.
+interface FilterCondition {
+  field: string;
+  negate: boolean;
+  value: string;
+}
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+// The conditions a filter has, or undefined when the filter has a part
+// the condition rows can't show, such as `any` or `range`.
+function conditionsFromWhere(
+  where: Record<string, unknown> | undefined,
+): FilterCondition[] | undefined {
+  if (!where || Object.keys(where).length === 0) {
+    return [];
+  }
+  let keys = Object.keys(where);
+  let parts =
+    keys.length === 1 && keys[0] === 'every' && Array.isArray(where.every)
+      ? (where.every as unknown[])
+      : [where];
+  let conditions: FilterCondition[] = [];
+  for (let part of parts) {
+    let negate = false;
+    let inner: unknown = part;
+    if (isPlainObject(part) && Object.keys(part).join() === 'not') {
+      negate = true;
+      inner = part.not;
+    }
+    if (
+      !isPlainObject(inner) ||
+      Object.keys(inner).join() !== 'eq' ||
+      !isPlainObject(inner.eq)
+    ) {
+      return undefined;
+    }
+    let entries = Object.entries(inner.eq);
+    if (entries.length === 0 || (negate && entries.length !== 1)) {
+      return undefined;
+    }
+    for (let [field, value] of entries) {
+      if (!['string', 'number', 'boolean'].includes(typeof value)) {
+        return undefined;
+      }
+      conditions.push({ field, negate, value: String(value) });
+    }
+  }
+  return conditions;
+}
+
+function conditionComplete(condition: FilterCondition): boolean {
+  return condition.field !== '' && condition.value.trim() !== '';
+}
+
+// The filter the conditions make. Every condition must hold.
+function whereFromConditions(
+  conditions: FilterCondition[],
+  kinds: Record<string, FilterValueKind>,
+): Record<string, unknown> | undefined {
+  let parts = conditions.map((condition) => {
+    let text = condition.value.trim();
+    let kind = kinds[condition.field] ?? 'text';
+    let value =
+      kind === 'boolean'
+        ? text === 'true'
+        : kind === 'number' && Number.isFinite(Number(text))
+          ? Number(text)
+          : text;
+    let eq = { eq: { [condition.field]: value } };
+    return condition.negate ? { not: eq } : eq;
+  });
+  if (parts.length === 0) {
+    return undefined;
+  }
+  return parts.length === 1 ? parts[0] : { every: parts };
+}
+
 // One part of a dynamic route's address: fixed text, or a card value that
 // a `:name` holds. For a card by field value route, the value is a field
 // of the card; for a card by file path route, it is the card's file name.
@@ -1334,12 +1455,18 @@ function segmentsComplete(segments: AddressSegment[]): boolean {
 // The choice a card by file path route's card value has.
 const FILE_NAME = '\u0000file-name';
 
-// What the author has typed into an input whose text is not yet a value
-// the route can hold: a card type that is still being typed, or `where`
-// JSON that doesn't parse yet. Kept by the route, so a reorder that hands
-// a route editor another route never shows one route's draft on another.
+// What the author has entered that the route can't hold yet: a filter
+// condition with no value, `where` JSON that doesn't parse, an address
+// part that is empty. Kept by the route, so a reorder that hands a route
+// editor another route never shows one route's draft on another.
 class RouteDrafts {
+  // The filter as JSON text, for a filter the condition rows can't show.
   @tracked where: string | undefined;
+  // The filter's conditions while one is not filled in, or while the
+  // route type is not saved yet.
+  @tracked conditions: FilterCondition[] | undefined;
+  // Whether the author chose to write the filter as JSON.
+  @tracked whereAsJson: boolean | undefined;
   // A route type the author picked but has not filled in yet. The route is
   // saved with it only when its first value is entered, so a click on a
   // type never saves a route with a blank value, or drops the settings of
@@ -1393,29 +1520,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
 
   // Bound rather than written inline: the template linter reads braces in
   // template text as markup.
-  private whereExample = '{ "eq": { "status": "published" } }';
-
-  // Filters an author can start from. Each uses a field the card type may
-  // not have, which the author changes to one of its own.
-  private whereExamples = [
-    {
-      label: 'Only published cards',
-      where: { eq: { status: 'published' } },
-    },
-    {
-      label: 'Every card but drafts',
-      where: { not: { eq: { status: 'draft' } } },
-    },
-    {
-      label: 'Published and featured',
-      where: {
-        every: [{ eq: { status: 'published' } }, { eq: { featured: true } }],
-      },
-    },
-  ].map((example) => ({
-    ...example,
-    text: JSON.stringify(example.where, null, 1).replace(/\n\s*/g, ' '),
-  }));
   private nameExample = "{{hrefTo card route='home'}}";
 
   @consume(CardContextName) declare cardContext: CardContext | undefined;
@@ -1745,6 +1849,8 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     let draft = draftsFor(this.rule);
     draft.kind = kind === this.savedKind ? undefined : kind;
     draft.where = undefined;
+    draft.conditions = undefined;
+    draft.whereAsJson = undefined;
     draft.statusCode = undefined;
     draft.pendingType = undefined;
     draft.segments = undefined;
@@ -1828,9 +1934,16 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       rule.where = undefined;
       rule.match = undefined;
     } else {
-      let where = parseWhere(draft.where);
+      let conditions = draft.conditions;
+      let where =
+        conditions && conditions.every(conditionComplete)
+          ? whereFromConditions(conditions, this.valueKinds)
+          : parseWhere(draft.where);
       if (where) {
         rule.where = where;
+      }
+      if (conditions?.every(conditionComplete)) {
+        draft.conditions = undefined;
       }
     }
     if (!isDynamicCardKind(kind)) {
@@ -2381,19 +2494,187 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       this.args.model.where = undefined;
       return;
     }
-    try {
-      let parsed = JSON.parse(text);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        this.args.model.where = parsed;
-      }
-    } catch {
-      // Still being typed.
+    let parsed = parseWhere(text);
+    if (parsed) {
+      this.args.model.where = parsed;
     }
   }
 
+  // Filter conditions
+
+  // What a filter compares each field of the card type with.
+  private get valueKinds(): Record<string, FilterValueKind> {
+    let read = this.routesEditor?.typeReadFor(this.rule, this.shownType);
+    return read && read !== 'checking' && read.status === 'loaded'
+      ? read.valueKinds
+      : {};
+  }
+
+  // The conditions the filter shows, or undefined when the filter is shown
+  // as JSON: the author chose that, or the filter has a part the rows can't
+  // show.
+  private get filterConditions(): FilterCondition[] | undefined {
+    let draft = draftsFor(this.rule);
+    if (draft.whereAsJson) {
+      return undefined;
+    }
+    if (draft.conditions) {
+      return draft.conditions;
+    }
+    if (draft.where !== undefined) {
+      // JSON the author is typing stays JSON.
+      return undefined;
+    }
+    return conditionsFromWhere(
+      this.isKindPending ? undefined : (this.rule.where ?? undefined),
+    );
+  }
+
+  private get filterIsJson(): boolean {
+    return this.filterConditions === undefined;
+  }
+
+  private get noFilterFields(): boolean {
+    return Object.keys(this.valueKinds).length === 0;
+  }
+
+  private get filterHint(): string {
+    if (this.noFilterFields) {
+      return 'Choose a card type first. Then you can give an address only to the cards that pass a condition.';
+    }
+    let conditions = this.filterConditions ?? [];
+    if (conditions.length === 0) {
+      return 'Every card of the type gets an address. Add a condition to give an address only to some cards.';
+    }
+    return conditions.every(conditionComplete)
+      ? 'Only the cards that pass every condition get an address.'
+      : 'Fill in every condition. Until then, the filter is not saved.';
+  }
+
+  // Saves the filter when every condition is filled in. Until then the
+  // conditions are kept as a draft, and the route keeps its last filter.
+  private commitConditions(conditions: FilterCondition[]) {
+    let draft = draftsFor(this.rule);
+    draft.where = undefined;
+    if (this.isKindPending || !conditions.every(conditionComplete)) {
+      draft.conditions = conditions;
+      return;
+    }
+    draft.conditions = undefined;
+    this.args.model.where = whereFromConditions(conditions, this.valueKinds);
+  }
+
+  // The fields a condition can test: the card type's fields that hold a
+  // plain value, and the condition's own field.
   @action
-  useWhereExample(where: Record<string, unknown>) {
-    this.setWhereText(JSON.stringify(where, null, 2));
+  conditionFields(index: number): string[] {
+    let fields = Object.keys(this.valueKinds);
+    let own = this.filterConditions?.[index]?.field;
+    return own && !fields.includes(own) ? [own, ...fields] : fields;
+  }
+
+  @action
+  conditionKind(index: number): FilterValueKind {
+    let field = this.filterConditions?.[index]?.field ?? '';
+    return this.valueKinds[field] ?? 'text';
+  }
+
+  @action
+  addCondition() {
+    let conditions = this.filterConditions ?? [];
+    this.commitConditions([
+      ...conditions,
+      { field: '', negate: false, value: '' },
+    ]);
+  }
+
+  @action
+  removeCondition(index: number) {
+    this.commitConditions(
+      (this.filterConditions ?? []).filter((_c, at) => at !== index),
+    );
+  }
+
+  @action
+  setConditionField(index: number, field: string | null) {
+    if (!field) {
+      return;
+    }
+    let conditions = (this.filterConditions ?? []).map((c) => ({ ...c }));
+    let condition = conditions[index]!;
+    if (condition.field !== field) {
+      // A value for another field may not suit this one.
+      condition.value = this.valueKinds[field] === 'boolean' ? 'true' : '';
+    }
+    condition.field = field;
+    this.commitConditions(conditions);
+  }
+
+  @action
+  setConditionNegate(index: number, negate: boolean | null) {
+    if (negate == null) {
+      return;
+    }
+    let conditions = (this.filterConditions ?? []).map((c) => ({ ...c }));
+    conditions[index]!.negate = negate;
+    this.commitConditions(conditions);
+  }
+
+  @action
+  setConditionValue(index: number, value: string | null) {
+    let conditions = (this.filterConditions ?? []).map((c) => ({ ...c }));
+    conditions[index]!.value = value ?? '';
+    this.commitConditions(conditions);
+  }
+
+  @action
+  negateLabel(negate: boolean): string {
+    return negate ? 'is not' : 'is';
+  }
+
+  @action
+  booleanLabel(value: string): string {
+    return value === 'true' ? 'Yes' : 'No';
+  }
+
+  private negateChoices = [false, true];
+  private booleanChoices = ['true', 'false'];
+
+  @action
+  writeFilterAsJson() {
+    let draft = draftsFor(this.rule);
+    let where = draft.conditions
+      ? whereFromConditions(
+          draft.conditions.filter(conditionComplete),
+          this.valueKinds,
+        )
+      : this.isKindPending
+        ? undefined
+        : this.rule.where;
+    draft.conditions = undefined;
+    draft.where =
+      where && Object.keys(where).length > 0
+        ? JSON.stringify(where, null, 2)
+        : '';
+    draft.whereAsJson = true;
+  }
+
+  // The JSON filter as condition rows, when the rows can show it.
+  private get jsonFilterFitsRows(): boolean {
+    let text = this.whereText.trim();
+    return !text || conditionsFromWhere(parseWhere(text)) !== undefined;
+  }
+
+  @action
+  useFilterRows() {
+    let draft = draftsFor(this.rule);
+    let conditions = conditionsFromWhere(parseWhere(this.whereText));
+    if (!conditions) {
+      return;
+    }
+    draft.whereAsJson = undefined;
+    draft.where = undefined;
+    draft.conditions = this.isKindPending ? conditions : undefined;
   }
 
   private get whereStatus(): { ok: boolean; message: string } | undefined {
@@ -2741,8 +3022,8 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                     <code>/posts/hello-world</code>
                     sees the Post card whose slug is
                     <code>hello-world</code>. The address stays the same when
-                    the card's file is renamed. A filter, such as
-                    {{this.whereExample}}, shows only some cards.</p>
+                    the card's file is renamed. A filter, such as "status is
+                    published", gives an address only to some cards.</p>
                 </details>
               {{/if}}
               {{#if (eq this.kind 'card-id')}}
@@ -3045,51 +3326,160 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
             </div>
           {{else if (eq this.kind 'field-match')}}
             <div class='field-row'>
-              <label class='form-label' for='{{this.guid}}-where'>Filter
-                <span class='optional'>optional</span></label>
-              <div class='form-value'>
-                <BoxelInput
-                  @id='{{this.guid}}-where'
-                  @type='textarea'
-                  @value={{this.whereText}}
-                  @onInput={{this.setWhereText}}
-                  @disabled={{this.readOnly}}
-                  class='where-input'
-                  data-test-route-where-input
-                />
-                {{#if this.whereStatus}}
-                  <span
-                    class='hint {{if this.whereStatus.ok "ok" "bad"}}'
-                    data-test-route-where-status={{if
-                      this.whereStatus.ok
-                      'ok'
-                      'bad'
-                    }}
-                  >{{this.whereStatus.message}}</span>
-                {{else}}
-                  <span class='hint'>Only cards that pass this filter get this
-                    address. Leave it empty to give every card of the type an
-                    address.</span>
-                {{/if}}
-                {{#unless this.readOnly}}
-                  <div class='where-examples' data-test-route-where-examples>
-                    <span class='where-examples-label'>Start from an example:</span>
-                    {{#each this.whereExamples as |example|}}
+              <span class='form-label' id='{{this.guid}}-filter-label'>Filter
+                <span class='optional'>optional</span></span>
+              <div
+                class='form-value'
+                role='group'
+                aria-labelledby='{{this.guid}}-filter-label'
+                data-test-route-filter
+              >
+                {{#if this.filterIsJson}}
+                  <BoxelInput
+                    @type='textarea'
+                    @value={{this.whereText}}
+                    @onInput={{this.setWhereText}}
+                    @disabled={{this.readOnly}}
+                    aria-label='Filter as JSON'
+                    class='where-input'
+                    data-test-route-where-input
+                  />
+                  {{#if this.whereStatus}}
+                    <span
+                      class='hint {{if this.whereStatus.ok "ok" "bad"}}'
+                      data-test-route-where-status={{if
+                        this.whereStatus.ok
+                        'ok'
+                        'bad'
+                      }}
+                    >{{this.whereStatus.message}}</span>
+                  {{else}}
+                    <span class='hint'>Leave it empty to give every card of the
+                      type an address.</span>
+                  {{/if}}
+                  {{#if (and this.jsonFilterFitsRows (not this.readOnly))}}
+                    <div class='address-actions'>
                       <Button
                         @tone='neutral'
                         @appearance='outlined'
                         @size='s'
-                        title={{example.text}}
-                        {{on 'click' (fn this.useWhereExample example.where)}}
-                        data-test-route-where-example={{example.label}}
+                        {{on 'click' this.useFilterRows}}
+                        data-test-filter-rows
                       >
-                        {{example.label}}
+                        Use conditions
                       </Button>
-                    {{/each}}
-                  </div>
-                  <span class='hint'>The example goes into the filter. Then
-                    change status and featured to fields of your card type.</span>
-                {{/unless}}
+                    </div>
+                  {{/if}}
+                {{else}}
+                  {{#each
+                    this.filterConditions key='@index'
+                    as |condition index|
+                  }}
+                    <div
+                      class='filter-condition'
+                      data-test-filter-condition={{index}}
+                    >
+                      <span class='filter-word'>{{if
+                          index
+                          'and'
+                          'Only cards where'
+                        }}</span>
+                      <BoxelSelect
+                        @options={{this.conditionFields index}}
+                        @selected={{if condition.field condition.field}}
+                        @onChange={{fn this.setConditionField index}}
+                        @placeholder='Choose a field'
+                        @disabled={{this.readOnly}}
+                        aria-label='Field'
+                        class='filter-field'
+                        data-test-filter-field={{index}}
+                        as |field|
+                      >
+                        {{field}}
+                      </BoxelSelect>
+                      <BoxelSelect
+                        @options={{this.negateChoices}}
+                        @selected={{condition.negate}}
+                        @onChange={{fn this.setConditionNegate index}}
+                        @disabled={{this.readOnly}}
+                        aria-label='Is or is not'
+                        class='filter-negate'
+                        data-test-filter-negate={{index}}
+                        as |negate|
+                      >
+                        {{this.negateLabel negate}}
+                      </BoxelSelect>
+                      {{#if (eq (this.conditionKind index) 'boolean')}}
+                        <BoxelSelect
+                          @options={{this.booleanChoices}}
+                          @selected={{condition.value}}
+                          @onChange={{fn this.setConditionValue index}}
+                          @disabled={{this.readOnly}}
+                          aria-label='Value'
+                          class='filter-value'
+                          data-test-filter-value={{index}}
+                          as |value|
+                        >
+                          {{this.booleanLabel value}}
+                        </BoxelSelect>
+                      {{else}}
+                        <BoxelInput
+                          @type={{if
+                            (eq (this.conditionKind index) 'number')
+                            'number'
+                            'text'
+                          }}
+                          @value={{condition.value}}
+                          @onInput={{fn this.setConditionValue index}}
+                          @placeholder='Value'
+                          @disabled={{this.readOnly}}
+                          aria-label='Value'
+                          class='filter-value'
+                          {{ignoredByPasswordManagers}}
+                          data-test-filter-value={{index}}
+                        />
+                      {{/if}}
+                      {{#unless this.readOnly}}
+                        <IconButton
+                          @label='Remove this condition'
+                          @icon={{XIcon}}
+                          @appearance='plain'
+                          @size='s'
+                          {{on 'click' (fn this.removeCondition index)}}
+                          data-test-filter-remove={{index}}
+                        />
+                      {{/unless}}
+                    </div>
+                  {{/each}}
+                  {{#unless this.readOnly}}
+                    <div class='address-actions'>
+                      <Button
+                        @tone='neutral'
+                        @appearance='outlined'
+                        @size='s'
+                        @icon={{PlusIcon}}
+                        @disabled={{this.noFilterFields}}
+                        {{on 'click' this.addCondition}}
+                        data-test-filter-add
+                      >
+                        Condition
+                      </Button>
+                      <Button
+                        @tone='neutral'
+                        @appearance='plain'
+                        @size='s'
+                        {{on 'click' this.writeFilterAsJson}}
+                        data-test-filter-json
+                      >
+                        Write as JSON
+                      </Button>
+                    </div>
+                  {{/unless}}
+                  <span
+                    class='hint'
+                    data-test-filter-hint
+                  >{{this.filterHint}}</span>
+                {{/if}}
               </div>
             </div>
             <div class='field-row'>
@@ -3497,15 +3887,18 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         font-family: var(--boxel-font-family-mono, monospace);
         overflow-wrap: anywhere;
       }
-      .where-examples {
-        display: flex;
-        flex-wrap: wrap;
+      /* One condition per row: field, is or is not, value, remove. */
+      .filter-condition {
+        display: grid;
+        grid-template-columns:
+          minmax(0, 1.2fr) minmax(5.5rem, auto) minmax(0, 1fr)
+          auto;
         align-items: center;
         gap: var(--boxel-sp-xxs);
       }
-      .where-examples-label {
-        font-size: var(--boxel-font-size-xs);
-        line-height: var(--boxel-line-height-xs);
+      .filter-word {
+        grid-column: 1 / -1;
+        font-size: var(--boxel-font-size-sm);
         color: var(--muted-foreground, var(--boxel-450));
       }
       .how-title {
