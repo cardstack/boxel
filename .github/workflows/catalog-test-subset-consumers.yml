@@ -224,11 +224,19 @@ jobs:
       caller: catalog-test-subset-consumers-realm-server
       boxel_ref: ${{ needs.plan.outputs.boxel_sha }}
 
+  # One job per manifest filter, so the time limit bounds a single filter's
+  # modules rather than the whole list, and the filters run side by side.
   host:
-    name: Host tests
+    name: Host tests (${{ matrix.filter }})
     needs: [plan, host-web-assets]
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    strategy:
+      # Each filter answers for its own modules, so one failing leaves the
+      # others to report theirs.
+      fail-fast: false
+      matrix:
+        filter: ${{ fromJSON(needs.plan.outputs.host_filters) }}
     env:
       BOXEL_ENVIRONMENT: ci
       CATALOG_SOURCE: test-subset
@@ -308,22 +316,15 @@ jobs:
             stack-started-file=/tmp/test-services.started
 
       # No retry on transient fetch failures, unlike ci-host.yaml's shards:
-      # the manifest's filters select a few modules rather than a shard of the
+      # a manifest filter selects a few modules rather than a shard of the
       # suite, so such a failure is rare here, and re-running the job recovers
       # from it.
       - name: Host tests the subset feeds
         working-directory: packages/host
         env:
           DBUS_SYSTEM_BUS_ADDRESS: unix:path=/run/dbus/system_bus_socket
-          HOST_FILTERS: ${{ needs.plan.outputs.host_filters }}
-        run: |
-          status=0
-          while IFS= read -r filter; do
-            echo "::group::ember test --filter \"$filter\""
-            dbus-run-session -- pnpm exec ember test --path ./dist --filter "$filter" || status=1
-            echo "::endgroup::"
-          done < <(jq -r '.[]' <<<"$HOST_FILTERS")
-          exit $status
+          HOST_FILTER: ${{ matrix.filter }}
+        run: dbus-run-session -- pnpm exec ember test --path ./dist --filter "$HOST_FILTER"
 
       - name: Print realm server logs
         if: ${{ !cancelled() }}
