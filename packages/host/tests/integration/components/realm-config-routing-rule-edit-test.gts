@@ -795,6 +795,14 @@ module(
       };
 
       await waitFor('[data-test-route-status="served"]');
+      await waitUntil(() =>
+        document
+          .querySelector('[data-test-route-type-select]')
+          ?.textContent?.includes('Pet (1 card)'),
+      );
+      assert
+        .dom('[data-test-route-type-select]')
+        .doesNotContainText('http', 'the saved type is shown by its name');
       assert
         .dom('[data-test-filter-hint]')
         .containsText('Every card of the type gets an address');
