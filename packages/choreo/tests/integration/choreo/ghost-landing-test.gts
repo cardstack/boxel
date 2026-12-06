@@ -13,6 +13,7 @@ import type { DragComposition } from '@cardstack/choreo/drag-composition';
 import { composeDrag } from '@cardstack/choreo/drag-composition';
 import type { Carried, Outcome } from '@cardstack/choreo/drag-protocol';
 import { runOf, setupChoreo } from '@cardstack/choreo/test-support';
+import { htmlSafe } from '@ember/template';
 import { find, render, settled, waitUntil } from '@ember/test-helpers';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
@@ -24,8 +25,9 @@ import { module, test } from 'qunit';
 import { setupFixtureViewport } from '../../helpers/layout-fixture';
 import { nextFrame } from '../../helpers/motion';
 
-const COLUMN = 'position:absolute;top:0;width:200px;height:300px';
-const CARD = 'position:absolute;left:20px;top:20px;width:160px;height:80px;background:#3a6';
+const COLUMN_A = htmlSafe('position:absolute;top:0;width:200px;height:300px;left:0');
+const COLUMN_B = htmlSafe('position:absolute;top:0;width:200px;height:300px;left:400px');
+const CARD = htmlSafe('position:absolute;left:20px;top:20px;width:160px;height:80px;background:#3a6');
 const CARRIED: Carrying = { effects: ['move'], items: [{ id: 'card-1' }], kind: 'card' };
 
 const pointer = (type: string, x: number, y: number) =>
@@ -44,11 +46,14 @@ const seize = (b: Board) => {
 
 /** two columns in one region; the card is in one or the other */
 class Board extends Component<{
-  Args: { drag: DragComposition; seize: (self: Board) => void };
+  Args: { composedDrag: DragComposition; seize: (self: Board) => void };
 }> {
   @tracked column: 'a' | 'b' = 'a';
   lifted = 0;
-  constructor(owner: unknown, args: { drag: DragComposition; seize: (self: Board) => void }) {
+  constructor(
+    owner: unknown,
+    args: { composedDrag: DragComposition; seize: (self: Board) => void },
+  ) {
     super(owner as never, args as never);
     args.seize(this);
   }
@@ -57,11 +62,11 @@ class Board extends Component<{
   };
   accepts = (_c: Carried) => 'move' as const;
   get client() {
-    return this.args.drag.surface('board');
+    return this.args.composedDrag.surface('board');
   }
   <template>
     <Choreo class='ghost-stage' style='position:relative;width:600px;height:300px' as |c|>
-      <div id='a' style='{{COLUMN}};left:0' {{this.client.target id='a' accepts=this.accepts}}>
+      <div id='a' style={{COLUMN_A}} {{this.client.target id='a' accepts=this.accepts}}>
         {{#if (this.in 'a')}}
           <div
             class='card'
@@ -71,7 +76,7 @@ class Board extends Component<{
           >card</div>
         {{/if}}
       </div>
-      <div id='b' style='{{COLUMN}};left:400px' {{this.client.target id='b' accepts=this.accepts}}>
+      <div id='b' style={{COLUMN_B}} {{this.client.target id='b' accepts=this.accepts}}>
         {{#if (this.in 'b')}}
           <div
             class='card'
@@ -83,7 +88,7 @@ class Board extends Component<{
       </div>
       <c.Crossing @movers='moved' @duration={{0.4}} @leave={{0.1}} @arrive={{0.1}} />
     </Choreo>
-    <div id='ghost' {{@drag.ghost.host}}></div>
+    <div id='ghost' {{@composedDrag.ghost.host}}></div>
   </template>
   in = (column: 'a' | 'b') => this.column === column;
 }
@@ -110,7 +115,7 @@ module('Integration | choreo | the ghost lands as a run', function (hooks) {
     });
     drag = composed;
     await render(
-      <template><Board @drag={{composed}} @seize={{seize}} /></template>,
+      <template><Board @composedDrag={{composed}} @seize={{seize}} /></template>,
     );
     const region = find('.ghost-stage')!;
     const cardA = find('#a .card')!;

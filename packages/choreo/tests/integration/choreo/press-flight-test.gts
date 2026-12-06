@@ -365,10 +365,15 @@ module('Integration | choreo | press flight', function (hooks) {
     await settled();
     const tile = document.querySelector('.tile:not([data-choreo-face])')!;
 
-    // early: the plate covers the card's own content before the face shows
+    // early: the card itself stays visible with no solid plate flash
     await seekRun(run!, 0.2);
-    assert.strictEqual(opacityOf(plate()), 1, 'the plate covers the card');
+    assert.strictEqual(opacityOf(plate()), 0, 'no early plate flash');
     assert.strictEqual(opacityOf(face()), 0, 'the face is not up yet');
+
+    // late: the face and plate blend in together before hand-off
+    await seekRun(run!, 0.85);
+    assert.strictEqual(opacityOf(plate()), 1, 'plate covers card before hand-off');
+    assert.strictEqual(opacityOf(face()), 1, 'face is full before hand-off');
 
     // landed: the face is the thing exactly, where the thing stands
     await seekRun(run!, 1);
@@ -380,13 +385,13 @@ module('Integration | choreo | press flight', function (hooks) {
       "the face's text is the thing's",
     );
 
-    // the hand-off: the flyer fades out over the thing itself
+    // the hand-off: the flyer fades out over the thing itself across [0.8, 0.98]
     const flyer = document.querySelector('[data-choreo-orphan]');
-    await seekRun(run!, 0.45);
+    await seekRun(run!, 0.75);
     const before = opacityOf(flyer);
-    await seekRun(run!, 0.65);
+    await seekRun(run!, 0.89);
     const during = opacityOf(flyer);
-    await seekRun(run!, 0.9);
+    await seekRun(run!, 0.99);
     const after = opacityOf(flyer);
     assert.strictEqual(before, 1, 'whole before the hand-off');
     assert.ok(during > 0 && during < 1, `fading during it (${during})`);

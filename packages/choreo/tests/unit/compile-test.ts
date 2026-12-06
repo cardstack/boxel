@@ -525,3 +525,118 @@ module('Unit | choreo | stack', function () {
     );
   });
 });
+
+module('Unit | choreo | compile | frame GPU crop', function () {
+  function framedCard(
+    from: [number, number],
+    to: [number, number],
+  ): {
+    centerPin: HTMLElement;
+    layers: HTMLElement[];
+    leftPin: HTMLElement;
+    rightPin: HTMLElement;
+    sprite: Sprite;
+    surface: HTMLElement;
+  } {
+    const s = sprite('card');
+    const surface = document.createElement('div');
+    const layers = [
+      document.createElement('div'),
+      document.createElement('div'),
+      document.createElement('div'),
+    ];
+    const header = document.createElement('header');
+    header.setAttribute('data-stack-item-header', '');
+    const leftPin = document.createElement('div');
+    leftPin.setAttribute('data-choreo-pin', 'left');
+    const centerPin = document.createElement('div');
+    centerPin.setAttribute('data-choreo-pin', 'center');
+    const rightPin = document.createElement('div');
+    rightPin.setAttribute('data-choreo-pin', 'right');
+    header.append(leftPin, centerPin, rightPin);
+    s.element.append(header);
+    s.surface = { element: surface, node: { ...s.node, element: surface, id: null }, radius: 0 };
+    s.crop = layers;
+    const makeBox = (x: number, y: number, width: number, height: number) => ({
+      context: { height, width, x, y },
+      page: { height, width, x, y },
+      parent: { height, width, x, y },
+    });
+    s.initial = makeBox(from[0], 0, from[1], 800);
+    s.final = makeBox(to[0], 0, to[1], 800);
+    return { centerPin, layers, leftPin, rightPin, sprite: s, surface };
+  }
+
+  const frameMove = (): TimelineNode =>
+    ({
+      kind: 'move',
+      ms: 430,
+      of: { id: 'card' },
+      size: 'frame',
+    }) as TimelineNode;
+
+  test('same-column shrink uses GPU crop layers and independent header pins with zero per-frame width tween', function (assert) {
+    // 1200px centered at 720 -> 666px centered at 720
+    const { centerPin, layers, leftPin, rightPin, sprite: s, surface } =
+      framedCard([120, 1200], [387, 666]);
+    const { cues } = compile([frameMove()], new Changeset([], [], [s]));
+
+    const cardMove = cues.find(
+      (c) => c.kind === 'move' && c.sprite.element === s.element,
+    );
+    assert.ok(cardMove, 'emits card move cue');
+    assert.notOk('width' in (cardMove!.target ?? {}), 'no per-frame width animation');
+    assert.notOk('x' in (cardMove!.target ?? {}), 'centered card stays at dx = 0');
+
+    const widthHold = cues.find(
+      (c) => c.kind === 'hold' && c.sprite.element === s.element,
+    );
+    assert.strictEqual(widthHold?.hold?.values['width'], '1200.00px');
+    assert.strictEqual(widthHold?.hold?.values['maxWidth'], 'none');
+
+    const l0Move = cues.find(
+      (c) => c.kind === 'move' && c.sprite.element === layers[0],
+    );
+    assert.deepEqual(l0Move?.target?.['x'], [0, 267], 'left crop layer closes symmetrically');
+
+    const surfaceMove = cues.find(
+      (c) => c.kind === 'move' && c.sprite.element === surface,
+    );
+    assert.deepEqual(surfaceMove?.target?.['x'], [0, 267]);
+
+    const leftMove = cues.find(
+      (c) => c.kind === 'move' && c.sprite.element === leftPin,
+    );
+    const centerMove = cues.find(
+      (c) => c.kind === 'move' && c.sprite.element === centerPin,
+    );
+    const rightMove = cues.find(
+      (c) => c.kind === 'move' && c.sprite.element === rightPin,
+    );
+    assert.deepEqual(leftMove?.target?.['x'], [0, 267], 'realm icon tracks left edge');
+    assert.notOk(centerMove, 'centered title needs no x shift in same-column resize');
+    assert.deepEqual(rightMove?.target?.['x'], [-0, -267], 'actions track right edge');
+  });
+
+  test('side-by-side split pins left edge and glides center title and right actions on GPU', function (assert) {
+    // 1392px at left=24 -> 684px at left=24 (1-stack -> 2-stack left column)
+    const { centerPin, leftPin, rightPin, sprite: s } = framedCard(
+      [24, 1392],
+      [24, 684],
+    );
+    const { cues } = compile([frameMove()], new Changeset([], [], [s]));
+
+    const leftMove = cues.find(
+      (c) => c.kind === 'move' && c.sprite.element === leftPin,
+    );
+    const centerMove = cues.find(
+      (c) => c.kind === 'move' && c.sprite.element === centerPin,
+    );
+    const rightMove = cues.find(
+      (c) => c.kind === 'move' && c.sprite.element === rightPin,
+    );
+    assert.notOk(leftMove, 'realm icon stays pinned at left edge');
+    assert.deepEqual(centerMove?.target?.['x'], [0, -354], 'title glides to left column center');
+    assert.deepEqual(rightMove?.target?.['x'], [-0, -708], 'actions glide with right edge');
+  });
+});
