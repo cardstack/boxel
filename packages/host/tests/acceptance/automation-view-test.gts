@@ -9403,6 +9403,31 @@ module('Acceptance | automation view', function (hooks) {
       );
     });
 
+    test('the embedded view’s spark counts the Run nows and Previews, even for an automation that isn’t switched on', async function (assert) {
+      answer = {
+        status: 200,
+        attributes: { switchedOn: false, lastRun: null, currentRun: null },
+      };
+      answerCost({
+        dailyCredits: null,
+        monthlyCredits: null,
+        days: {
+          '2030-01-15': span({}, 0, {
+            credits: { ai: 9, runTime: 1 },
+            runs: 2,
+          }),
+        },
+        months: {
+          '2030-01': span({}, 0, { credits: { ai: 9, runTime: 1 }, runs: 2 }),
+        },
+      });
+      await openFormat('embedded');
+      await waitFor('[data-test-automation-embedded-cost]', { timeout: 10000 });
+      assert
+        .dom('[data-test-automation-embedded-cost]')
+        .includesText('10 credits today');
+    });
+
     test('the embedded view shows no spark for an automation Boxel hasn’t charged in 30 days', async function (assert) {
       answer = { status: 200, attributes: ACTIVE };
       answerCost({});
