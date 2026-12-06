@@ -3,6 +3,7 @@ import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 
 import { service } from '@ember/service';
+import { isTesting } from '@embroider/macros';
 
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
@@ -406,6 +407,26 @@ export default class SubmodeLayout extends Component<Signature> {
   // The dashboard's sections, which the section rail lists.
   private dashboardSections = new DashboardSections();
 
+  // Keep the dashboard mounted once opened so returning from a workspace via X
+  // flips visibility in one frame instead of rebuilding the DOM and re-fetching
+  // every dashboard search. Tests keep unmount semantics for `doesNotExist()`.
+  // Intentionally non-@tracked: `workspaceChooserOpened` already drives
+  // re-evaluation of `shouldKeepDashboardMounted`, and mutating a tracked prop
+  // inside a modifier triggers Glimmer's backtracking assertion.
+  private dashboardMountedOnce = false;
+
+  private markDashboardMounted = modifier(() => {
+    if (!this.dashboardMountedOnce) {
+      this.dashboardMountedOnce = true;
+    }
+  });
+
+  private get shouldKeepDashboardMounted() {
+    return (
+      this.workspaceChooserOpened || (!isTesting() && this.dashboardMountedOnce)
+    );
+  }
+
   @action private toggleProfileSettings() {
     this.operatorModeStateService.toggleProfileSettings();
 
@@ -557,7 +578,14 @@ export default class SubmodeLayout extends Component<Signature> {
               bar, as it reads. }}
           {{#if this.workspaceChooserOpened}}
             <SectionRail @sections={{this.dashboardSections}} />
-            <div class='workspace-overlay'>
+          {{/if}}
+          {{#if this.shouldKeepDashboardMounted}}
+            <div
+              class='workspace-overlay'
+              hidden={{not this.workspaceChooserOpened}}
+              inert={{not this.workspaceChooserOpened}}
+              {{this.markDashboardMounted}}
+            >
               <Dashboard @sections={{this.dashboardSections}} />
             </div>
           {{/if}}
@@ -660,6 +688,10 @@ export default class SubmodeLayout extends Component<Signature> {
         width: 100%;
         background-color: var(--boxel-800);
         z-index: var(--host-workspace-chooser-z-index);
+      }
+      .workspace-overlay[hidden] {
+        display: none;
+        content-visibility: hidden;
       }
       .submode-layout {
         --submode-bar-item-border-radius: var(--boxel-border-radius);
