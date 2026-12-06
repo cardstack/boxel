@@ -172,6 +172,16 @@ export default class Workspace extends Component<Signature> {
               opens the workspace for a pointer. The pill carries the
               keyboard cursor. }}
           <div class='desk-surface'>
+            {{#if this.wallpaperURL}}
+              <img
+                class='wallpaper-image'
+                src={{this.wallpaperURL}}
+                alt=''
+                loading={{if this.isAboveFold 'eager' 'lazy'}}
+                fetchpriority={{if this.isAboveFold 'high' 'auto'}}
+                decoding='async'
+              />
+            {{/if}}
             <div
               {{! template-lint-disable no-invalid-interactive }}
               class='desk-hit'
@@ -322,6 +332,16 @@ export default class Workspace extends Component<Signature> {
             data-test-workspace-button={{this.workspace.name}}
           >
             <span class='wallpaper'>
+              {{#if this.wallpaperURL}}
+                <img
+                  class='wallpaper-image'
+                  src={{this.wallpaperURL}}
+                  alt=''
+                  loading={{if this.isAboveFold 'eager' 'lazy'}}
+                  fetchpriority={{if this.isAboveFold 'high' 'auto'}}
+                  decoding='async'
+                />
+              {{/if}}
               <RealmURLTooltip @realmURL={{@realmIdentifier}}>
                 <span class='realm-icon-wrapper'>
                   <RealmIcon
@@ -625,11 +645,21 @@ export default class Workspace extends Component<Signature> {
         position: absolute;
         inset: 0;
         background-color: var(--boxel-500);
-        background-image: var(--workspace-background-image-url);
         background-position: center;
         background-size: cover;
         background-repeat: no-repeat;
         transition: opacity var(--boxel-transition);
+      }
+      .wallpaper-image {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        pointer-events: none;
+      }
+      .desk-surface > .wallpaper-image {
+        z-index: -1;
       }
       .realm-icon-wrapper {
         position: relative;
@@ -725,6 +755,7 @@ export default class Workspace extends Component<Signature> {
       }
       .desk-surface {
         position: relative;
+        isolation: isolate;
         box-sizing: border-box;
         display: flex;
         flex-direction: column;
@@ -734,9 +765,6 @@ export default class Workspace extends Component<Signature> {
         overflow: hidden;
         border-radius: var(--_workspace-desk-radius);
         background-color: var(--boxel-500);
-        background-image: var(--workspace-background-image-url);
-        background-position: center;
-        background-size: cover;
         box-shadow:
           0 0.625rem 1.5rem var(--boxel-dark-10),
           inset 0 0 0 1px var(--boxel-light-25);
@@ -1325,6 +1353,14 @@ export default class Workspace extends Component<Signature> {
 
   @action private setHostDropdownOpen(open: boolean) {
     this.isHostDropdownOpen = open;
+  }
+
+  private get wallpaperURL() {
+    return this.workspace.realmInfo.backgroundURL ?? undefined;
+  }
+
+  private get isAboveFold(): boolean {
+    return (this.args.navIndex ?? 99) < 4;
   }
 
   // Private keeps the chip's default gray dot.

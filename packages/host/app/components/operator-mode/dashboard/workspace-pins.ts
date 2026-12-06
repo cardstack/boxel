@@ -20,6 +20,7 @@ import type { RealmEventContent } from '@cardstack/base/matrix-event';
 
 const PIN_FIELD = 'entryPoints';
 const WORKSPACE_TYPE = { module: baseRRI('workspace'), name: 'Workspace' };
+const EMPTY_PINS: RealmResourceIdentifier[] = [];
 
 // A workspace's pins are the `entryPoints` links of its Workspace card, the
 // realm's index card, which its Home shows and lets editors change. They're
@@ -120,7 +121,7 @@ export class BatchedWorkspacePins {
   }
 
   pinsFor(realmURL: string): RealmResourceIdentifier[] {
-    return this.pinsByRealmURL.get(realmURL) ?? [];
+    return this.pinsByRealmURL.get(realmURL) ?? EMPTY_PINS;
   }
 }
 
