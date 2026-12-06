@@ -232,10 +232,7 @@ export default class OperatorModeStackItem extends Component<Signature> {
   }
 
   private get isItemFullWidth() {
-    // Keep wide cards full-width while buried so they step back gently via
-    // maxWidthPercent (100% -> 90% -> 80%) instead of collapsing from 1200px
-    // to 666px (which caused a 1.8x reflow and scale jump on frame 1 of open).
-    return this.isWideFormat;
+    return !this.isBuried && this.isWideFormat;
   }
 
   // The card's place in the stacked layout. It goes to the element through

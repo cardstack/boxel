@@ -311,7 +311,14 @@ export class Move extends StepComponent<
     path?: string;
     /** 'auto' orients along the tangent; a number adds a constant offset */
     rotate?: 'auto' | number;
-    size?: boolean | 'crop' | 'scale' | 'uniform' | 'clip' | 'surface';
+    size?:
+      | boolean
+      | 'crop'
+      | 'scale'
+      | 'uniform'
+      | 'clip'
+      | 'surface'
+      | 'surface-center';
     /** measure the delta in 'page' (default) or the sprite's 'parent' space */
     space?: 'page' | 'parent';
     spring?: SpringSpec;
@@ -859,7 +866,14 @@ export class Crossing extends StepComponent<
      * width, tops pinned, extra height clipped. `'scale'` stretches
      * per-axis; `true` writes layout width/height (reflows a grid row).
      */
-    size?: boolean | 'crop' | 'scale' | 'uniform' | 'clip' | 'surface';
+    size?:
+      | boolean
+      | 'crop'
+      | 'scale'
+      | 'uniform'
+      | 'clip'
+      | 'surface'
+      | 'surface-center';
     spring?: SpringSpec;
     /** the counterpart-skin policy, forwarded to the flight */
     swap?: 'during' | 'none' | 'settle';

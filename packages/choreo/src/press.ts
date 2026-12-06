@@ -99,16 +99,43 @@ let face: {
   width: number;
 } | null = null;
 
+/**
+ * An empty click-overlay `<button>` (e.g. `.tile-open` over `.door-face`,
+ * `.feed-card`, or `.job-cell`) has no visual face of its own. Promote it
+ * to its sibling `[data-boxel-card-id]` or its parent container so the
+ * flight captures the real tile's box, face, and return identity.
+ */
+function promoteOverlayButton(found: Element, root: Element): Element {
+  if (
+    found.tagName === 'BUTTON' &&
+    found.childElementCount === 0 &&
+    !found.textContent?.trim() &&
+    found.parentElement &&
+    found.parentElement.childElementCount > 1 &&
+    root.contains(found.parentElement)
+  ) {
+    return (
+      found.parentElement.querySelector('[data-boxel-card-id]') ??
+      found.parentElement
+    );
+  }
+  return found;
+}
+
 function copyFaceAt(press: Press) {
   face = null;
   const root = press.region;
   const selector = root && faceSources.get(root);
-  const found = selector ? press.target.closest(selector) : null;
-  if (!root || !found || !root.contains(found)) {
+  const matched = selector ? press.target.closest(selector) : null;
+  if (!root || !matched || !root.contains(matched)) {
     return;
   }
+  const found = promoteOverlayButton(matched, root);
   const element = surfaceOf(found);
-  const box = press.boxes.get(element) ?? press.boxes.get(found);
+  const box =
+    press.boxes.get(element) ??
+    press.boxes.get(found) ??
+    press.boxes.get(matched);
   if (!(element instanceof HTMLElement) || !box || box.width < 1) {
     return;
   }
@@ -271,11 +298,25 @@ function pressOn(target: Element): Press {
   // measures, so nothing is read for it.
   const read = () => {
     const boxes = new Map<Element, DOMRect>();
+    const record = (node: Element) => {
+      const raw = node.getBoundingClientRect();
+      boxes.set(node, visibleRect(node, deepest, raw) ?? raw);
+    };
     let el: Element | null = deepest ? target : null;
     for (let i = 0; el && i < SOURCE_DEPTH; i++, el = el.parentElement) {
-      boxes.set(el, el.getBoundingClientRect());
+      record(el);
       if (el === deepest) {
         break;
+      }
+    }
+    if (deepest) {
+      const promoted = promoteOverlayButton(target, deepest);
+      if (promoted !== target) {
+        record(promoted);
+        const promotedSurface = surfaceOf(promoted);
+        if (promotedSurface !== promoted) {
+          record(promotedSurface);
+        }
       }
     }
     return boxes;
@@ -405,15 +446,16 @@ export function takePress(
     if (!root.contains(target)) {
       return null;
     }
-    const found = target.closest(source);
-    if (!found || !root.contains(found)) {
+    const matched = target.closest(source);
+    if (!matched || !root.contains(matched)) {
       return null;
     }
+    const found = promoteOverlayButton(matched, root);
     const surface = surfaceOf(found);
-    const rawBox = boxes.get(surface) ?? boxes.get(found);
+    const box = boxes.get(surface) ?? boxes.get(found) ?? boxes.get(matched);
     last = null;
     return {
-      box: rawBox ? visibleRect(surface, root, rawBox) : undefined,
+      box,
       element: surface,
     };
   }
@@ -486,7 +528,7 @@ export function visibleRect(
   el: Element,
   root: Element | null | undefined,
   raw: DOMRect,
-): DOMRect {
+): DOMRect | null {
   let { bottom, left, right, top } = raw;
   const clips = (v: string) =>
     v === 'hidden' || v === 'auto' || v === 'scroll' || v === 'clip';
@@ -510,7 +552,7 @@ export function visibleRect(
   const w = right - left;
   const h = bottom - top;
   if (w < 1 || h < 1) {
-    return raw;
+    return null;
   }
   return new DOMRect(left, top, w, h);
 }

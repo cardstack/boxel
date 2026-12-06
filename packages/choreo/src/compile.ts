@@ -415,10 +415,15 @@ function resolveMove(
   // corner-to-corner with the real size animating alongside.
   const scaleMode =
     step.size === 'scale' || step.size === 'crop' || step.size === 'uniform';
+  const surfaceCenter = step.size === 'surface-center';
   const cropMode = step.size === 'crop';
   const uniformMode = cropMode || step.size === 'uniform';
   const m = scaleMode ? matchBoxes(initial, final, from, to, z) : null;
-  const dx = m ? centreOf(m.to).x - centreOf(m.from).x : to.x - from.x;
+  const dx = m
+    ? centreOf(m.to).x - centreOf(m.from).x
+    : surfaceCenter
+      ? centreOf(to).x - centreOf(from).x
+      : to.x - from.x;
   // 'crop' and 'uniform' pin the TOPS of the two subjects, not their centres
   const dy = m
     ? uniformMode
@@ -543,7 +548,11 @@ function resolveMove(
     | undefined;
   if (scaleMode) {
     // handled above: the match block owns both translation and scale
-  } else if (step.size === 'surface' && !holdsStart && sprite.surface) {
+  } else if (
+    (step.size === 'surface' || surfaceCenter) &&
+    !holdsStart &&
+    sprite.surface
+  ) {
     // 'surface': the participant is laid out once at its new size and only
     // travels; its change of size is seen whole and no text ever scales.
     // Each axis takes the one mechanism that cannot disagree with itself:
@@ -552,21 +561,38 @@ function resolveMove(
     // paint; on an axis it SHRINKS on, the content already fits and only
     // the paint-only surface scales down from the old box, and the window
     // stands wide open there for the whole flight so it never clips it.
+    //
+    // 'surface-center' is the horizontally-centered variant for centered
+    // stack cards: position travels centre-to-centre horizontally (`dx`),
+    // horizontal growth opens the clip window symmetrically on left and
+    // right, and horizontal shrinkage scales the surface about its
+    // horizontal centre (`x: [dw / 2, 0]` + `scaleX`) so centered cards
+    // never shift left or right while resizing.
     const dw = to.width - from.width;
     const dh = to.height - from.height;
     const px = (v: number) => v.toFixed(2);
     // a shrinking axis keeps its window open by the surface's overflow
-    const openX = dw < 0 ? px(dw) : '0';
+    const openX = dw < 0 ? px(surfaceCenter ? dw / 2 : dw) : '0';
+    const openLeft = surfaceCenter ? openX : '0';
     const openY = dh < 0 ? px(dh) : '0';
     if (dw > 0.5 || dh > 0.5) {
+      const growRight = dw > 0 ? px(surfaceCenter ? dw / 2 : dw) : openX;
+      const growLeft = surfaceCenter
+        ? dw > 0
+          ? px(dw / 2)
+          : openLeft
+        : '0';
       target['clipPath'] = [
-        `inset(0px ${dw > 0 ? px(dw) : openX}px ${dh > 0 ? px(dh) : openY}px 0px)`,
-        `inset(0px ${openX}px ${openY}px 0px)`,
+        `inset(0px ${growRight}px ${dh > 0 ? px(dh) : openY}px ${growLeft}px)`,
+        `inset(0px ${openX}px ${openY}px ${openLeft}px)`,
       ];
     }
     surface = {};
     if (dw < -0.5 && to.width > 0) {
       const sx = from.width / to.width;
+      if (surfaceCenter) {
+        surface['x'] = [dw / 2, 0];
+      }
       surface['scaleX'] = [sx, 1];
       pairs.push([sx, 1]);
     }
@@ -604,7 +630,11 @@ function resolveMove(
     if (from.height !== to.height) {
       pairs.push([from.height, to.height]);
     }
-  } else if (step.size === 'clip' || step.size === 'surface') {
+  } else if (
+    step.size === 'clip' ||
+    step.size === 'surface' ||
+    surfaceCenter
+  ) {
     // 'clip': the element stands at its new size, laid out once, and the
     // frame's change is a window: it starts as big as the old box (where
     // it can, since a clip can only hide) and opens to the new one,
@@ -1257,7 +1287,8 @@ function resolveStep(
               step.size === 'scale' ||
               step.size === 'crop' ||
               step.size === 'clip' ||
-              step.size === 'surface'
+              step.size === 'surface' ||
+              step.size === 'surface-center'
             ) {
               // the old skin rides the same match-box flight as its
               // receiver, mirrored: identity at its own seat, landing with
@@ -1269,7 +1300,8 @@ function resolveStep(
               const crop =
                 step.size === 'crop' ||
                 step.size === 'clip' ||
-                step.size === 'surface';
+                step.size === 'surface' ||
+                step.size === 'surface-center';
               const cpm = matchBoxes(cp.initial, sprite.final, from, to, cpz);
               const mf = centreOf(cpm.from);
               const mt = centreOf(cpm.to);

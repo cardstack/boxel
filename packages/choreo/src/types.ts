@@ -339,7 +339,14 @@ export interface MoveStep extends StepBase {
    * new size and a window the old box's size opens or closes to it, for a
    * frame whose content must lay out once and never scale.
    */
-  size?: boolean | 'crop' | 'scale' | 'uniform' | 'clip' | 'surface';
+  size?:
+    | boolean
+    | 'crop'
+    | 'scale'
+    | 'uniform'
+    | 'clip'
+    | 'surface'
+    | 'surface-center';
   /**
    * Which space the delta is measured in (§6.1). 'page' (default) is the
    * one space two regions agree on; 'parent' resolves the flight against

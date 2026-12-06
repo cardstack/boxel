@@ -667,31 +667,35 @@ export default class OperatorModeStateService extends Service {
   trimItemsFromStack(item: StackItem) {
     let stackIndex = item.stackIndex;
     let stack = this._state.stacks[stackIndex];
-    if (!stack) {
-      return;
-    }
-    let itemIndex = stack.indexOf(item);
+    let itemIndex = stack ? stack.indexOf(item) : -1;
+    // Guard against a stale cached item.stackIndex (e.g. after another stack
+    // was removed): locate the item's actual stack so closing never silently
+    // no-ops.
     if (itemIndex === -1) {
-      return;
+      stackIndex = this._state.stacks.findIndex((s) => s.includes(item));
+      if (stackIndex === -1) {
+        return;
+      }
+      stack = this._state.stacks[stackIndex];
+      itemIndex = stack.indexOf(item);
+      if (itemIndex === -1) {
+        return;
+      }
     }
     stack.splice(itemIndex); // Remove anything above the item
 
-    // If the resulting stack is now empty, remove it
+    // If the resulting stack is now empty, remove it and sync every remaining
+    // stack item's cached stackIndex to its real index in this._state.stacks.
     if (this.stackIsEmpty(stackIndex) && this._state.stacks.length >= 1) {
       this._state.stacks.splice(stackIndex, 1);
 
-      // If we just removed the last item in the stack, and we also removed the stack because of that, we need
-      // to update the stackIndex of all items in the stacks that come after the removed stack.
-      // This is another code smell that the stackIndex should perhaps not not live in the item. For now, we keep it for convenience.
-      this._state.stacks
-        .filter((_, stackIndex) => stackIndex >= item.stackIndex)
-        .forEach((stack, realStackIndex) => {
-          stack.forEach((stackItem: StackItem) => {
-            if (stackItem.stackIndex !== realStackIndex) {
-              stackItem.stackIndex = realStackIndex;
-            }
-          });
+      this._state.stacks.forEach((remainingStack, realStackIndex) => {
+        remainingStack.forEach((stackItem: StackItem) => {
+          if (stackItem.stackIndex !== realStackIndex) {
+            stackItem.stackIndex = realStackIndex;
+          }
         });
+      });
     }
 
     if (this._state.stacks.length === 0) {

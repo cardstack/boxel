@@ -50,7 +50,7 @@ export const STACK_PRESS = {
   role: STACK_ITEM_ROLE,
   skin: false,
   source:
-    '[data-boxel-card-id][data-boxel-card-format="fitted"], [data-boxel-card-id][data-boxel-card-format="embedded"], [data-boxel-card-id][data-boxel-card-format="atom"], [data-cards-grid-item], button, a[href], [role="button"]',
+    '[data-boxel-card-id][data-boxel-card-format="fitted"], [data-boxel-card-id][data-boxel-card-format="embedded"], [data-boxel-card-id][data-boxel-card-format="atom"], [data-cards-grid-item], button:not([data-choreo-press-proxy]), a[href], [role="button"]',
 };
 
 // Declarative depth layers for the stack region: monotonic plane order from
@@ -188,12 +188,15 @@ export default class StackMotion extends Component<Signature> {
         >
           {{yield}}
           {{! Cards staying on the stack (covered, uncovered, expanded,
-              restored) scale uniformly (`uniform`) pinned at their top-center
-              with no `clip-path`, locked to the exact same duration and ease
-              as the front card so front and back always settle together. }}
+              restored) animate their surface symmetrically around horizontal
+              center (`surface-center`) while content stays centered at 1:1
+              scale (never shifting left/right, stretching, or blowing up 1.8x
+              when a wide card buries to 666px), locked to the same duration
+              and ease as the front card so front and back always settle
+              together. }}
           <c.Crossing
             @movers='moved'
-            @size='uniform'
+            @size='surface-center'
             @duration={{FLIGHT_DURATION}}
             @ease={{FLIGHT_EASE}}
             @leave={{DURATION.enter}}

@@ -2035,12 +2035,18 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
       }
       const { at } = address;
       const rawLive = thing.getBoundingClientRect();
-      const live =
-        rawLive.width >= 1 && rawLive.height >= 1
-          ? visibleRect(thing, this.element, rawLive)
-          : rawLive;
+      let live: DOMRect | null = rawLive;
+      if (rawLive.width >= 1 && rawLive.height >= 1) {
+        live = visibleRect(thing, this.element, rawLive);
+        // If the tile is now completely scrolled out of its scroll container,
+        // skip the return flight so the card departs cleanly instead of flying
+        // to an off-screen location.
+        if (!live) {
+          continue;
+        }
+      }
       const targetRect =
-        live.width >= 1 && live.height >= 1
+        live && live.width >= 1 && live.height >= 1
           ? live
           : new DOMRect(after.x + at.x, after.y + at.y, at.width, at.height);
       const liveAt = {
