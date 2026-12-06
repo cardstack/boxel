@@ -12,20 +12,28 @@ import { modifier } from 'ember-modifier';
 // from the frame's untransformed box.
 const fitPage = modifier((element: HTMLElement, [pageWidth]: [number]) => {
   element.style.setProperty('--page-width', `${pageWidth}px`);
-  let apply = () => {
-    let width = element.offsetWidth;
-    if (width > 0) {
+  let lastWidth = -1;
+  let lastHeight = -1;
+  let applyBox = (width: number, height: number) => {
+    if (width > 0 && (width !== lastWidth || height !== lastHeight)) {
+      lastWidth = width;
+      lastHeight = height;
       let zoom = width / pageWidth;
       element.style.setProperty('--page-zoom', String(zoom));
-      element.style.setProperty(
-        '--page-height',
-        `${element.offsetHeight / zoom}px`,
-      );
+      element.style.setProperty('--page-height', `${height / zoom}px`);
     }
   };
-  let observer = new ResizeObserver(apply);
+  let observer = new ResizeObserver((entries) => {
+    let entry = entries[entries.length - 1];
+    if (!entry) {
+      return;
+    }
+    let box = entry.borderBoxSize?.[0];
+    let width = box ? box.inlineSize : entry.contentRect.width;
+    let height = box ? box.blockSize : entry.contentRect.height;
+    applyBox(width, height);
+  });
   observer.observe(element);
-  apply();
   return () => observer.disconnect();
 });
 

@@ -2,6 +2,7 @@ import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import { guidFor } from '@ember/object/internals';
 import { service } from '@ember/service';
+import { isTesting } from '@embroider/macros';
 import Component from '@glimmer/component';
 import { cached, tracked } from '@glimmer/tracking';
 
@@ -26,7 +27,13 @@ import {
 } from '@cardstack/boxel-ui/icons';
 import type { Icon } from '@cardstack/boxel-ui/icons';
 
-import { logger, nowDate } from '@cardstack/runtime-common';
+import {
+  baseRRI,
+  logger,
+  nowDate,
+  type RealmIdentifier,
+  type RealmResourceIdentifier,
+} from '@cardstack/runtime-common';
 
 import {
   isHostedRealm,
@@ -34,6 +41,7 @@ import {
   orderedCatalogRealmURLs,
   unreachableRealmServersMessage,
 } from '@cardstack/host/lib/workspace-list';
+import type LoaderService from '@cardstack/host/services/loader-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type NetworkService from '@cardstack/host/services/network';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
@@ -57,6 +65,7 @@ import {
   recentWorkspaceCount,
   sortByUpdatedAtDesc,
 } from './workspace-layout';
+import { BatchedWorkspacePins } from './workspace-pins';
 
 import type DashboardSections from './sections';
 import type { DashboardSection } from './sections';
@@ -79,6 +88,7 @@ const SCOPE_OPTIONS: { value: Scope; label: string }[] = [
 ];
 
 export default class Dashboard extends Component<Signature> {
+  @service declare private loaderService: LoaderService;
   @service declare private matrixService: MatrixService;
   @service declare private network: NetworkService;
   @service declare private operatorModeStateService: OperatorModeStateService;
@@ -98,6 +108,40 @@ export default class Dashboard extends Component<Signature> {
       return undefined;
     }
   }
+
+  // Coalesce pin discovery for all favorited desks into one federated search.
+  private favoritePins = new BatchedWorkspacePins(this, () =>
+    this.favoriteRealmIdentifiers.map((realm) => ({
+      realm,
+      realmURL: this.network.virtualNetwork.toURL(realm).href,
+    })),
+  );
+
+  private favoritePinsFor = (
+    realm: RealmIdentifier,
+  ): RealmResourceIdentifier[] => {
+    let realmURL = this.network.virtualNetwork.toURL(realm).href;
+    return this.favoritePins.pinsFor(realmURL);
+  };
+
+  // Warm @cardstack/base/workspace (and its transitive icons/commands) on idle
+  // so clicking a workspace from the dashboard skips the cold module waterfall.
+  private prewarmWorkspaceModule = modifier(() => {
+    if (isTesting()) {
+      return;
+    }
+    let run = () => {
+      void this.loaderService.loader.import(baseRRI('workspace')).catch(() => {
+        // Best-effort warmup; clicking a workspace will load normally.
+      });
+    };
+    if (typeof requestIdleCallback === 'function') {
+      let id = requestIdleCallback(run, { timeout: 3000 });
+      return () => cancelIdleCallback(id);
+    }
+    let timer = setTimeout(run, 1500);
+    return () => clearTimeout(timer);
+  });
 
   // Read through the clock seam: tests pin it, so a visual comparison of the
   // dashboard doesn't depend on the hour the suite ran at.
@@ -582,6 +626,7 @@ export default class Dashboard extends Component<Signature> {
                   <h1
                     class='greeting'
                     {{this.trackHour}}
+                    {{this.prewarmWorkspaceModule}}
                     data-test-dashboard-greeting
                   >{{this.greeting}}</h1>
                   {{#if getStarted.isReady}}
@@ -660,6 +705,7 @@ export default class Dashboard extends Component<Signature> {
                       @navIndex={{i}}
                       @isSelected={{eq this.cursor.currentIndex i}}
                       @selectionActive={{this.cursor.isRingShown}}
+                      @pinnedCardIds={{this.favoritePinsFor realmIdentifier}}
                     />
                   {{/each}}
                 </div>

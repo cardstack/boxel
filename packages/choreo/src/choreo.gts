@@ -376,24 +376,34 @@ function scrolls(el: Element): boolean {
   );
 }
 
-/** the nearest ancestor that scrolls vertically: what `@inView` calls the view */
-function scrollerOf(el: Element): HTMLElement | null {
-  for (let p = el.parentElement; p; p = p.parentElement) {
-    // while <html> lets its overflow show, <body>'s overflow is the
-    // viewport's: <body> never scrolls, the document does
-    if (
-      p === document.body &&
-      getComputedStyle(document.documentElement).overflowY === 'visible'
-    ) {
-      continue;
+/**
+ * The nearest ancestor that scrolls vertically: what `@inView` calls the view.
+ * Stops at a `position: fixed` boundary (which does not move with the document
+ * scroller) and returns `'fixed'` so `scroller()` knows not to fall back to
+ * `document.scrollingElement`.
+ */
+function scrollerOf(el: Element): HTMLElement | 'fixed' | null {
+  for (let p: Element | null = el; p; p = p.parentElement) {
+    const cs = getComputedStyle(p);
+    if (p !== el) {
+      // while <html> lets its overflow show, <body>'s overflow is the
+      // viewport's: <body> never scrolls, the document does
+      if (
+        p !== document.body ||
+        getComputedStyle(document.documentElement).overflowY !== 'visible'
+      ) {
+        const overflow = cs.overflowY;
+        if (
+          overflow === 'auto' ||
+          overflow === 'scroll' ||
+          overflow === 'overlay'
+        ) {
+          return p as HTMLElement;
+        }
+      }
     }
-    const overflow = getComputedStyle(p).overflowY;
-    if (
-      overflow === 'auto' ||
-      overflow === 'scroll' ||
-      overflow === 'overlay'
-    ) {
-      return p;
+    if (cs.position === 'fixed') {
+      return 'fixed';
     }
   }
   return null;
@@ -589,7 +599,8 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
       return;
     }
     if (!this.viewObserver) {
-      this.viewRoot = this.element ? scrollerOf(this.element) : null;
+      const s = this.element ? scrollerOf(this.element) : null;
+      this.viewRoot = s === 'fixed' ? null : s;
       this.viewMarginUsed = this.viewMargin;
       this.viewObserver = new IntersectionObserver(
         (entries) => {
@@ -973,6 +984,9 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
     return { claimed, host: this, inserted, kept, removed, root };
   }
 
+  private cachedScroller?: HTMLElement | null;
+  private cachedScrollerFor?: Element;
+
   /**
    * the scroller whose scroll height the barrier holds while this region
    * measures: the nearest scrolling ancestor, or the document when there is
@@ -982,10 +996,21 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
     if (!this.element) {
       return null;
     }
-    return (
-      scrollerOf(this.element) ??
-      (document.scrollingElement as HTMLElement | null)
-    );
+    if (
+      this.cachedScrollerFor === this.element &&
+      this.cachedScroller !== undefined &&
+      (this.cachedScroller === null || this.cachedScroller.isConnected)
+    ) {
+      return this.cachedScroller;
+    }
+    const s = scrollerOf(this.element);
+    const found =
+      s === 'fixed'
+        ? null
+        : (s ?? (document.scrollingElement as HTMLElement | null));
+    this.cachedScrollerFor = this.element;
+    this.cachedScroller = found;
+    return found;
   }
 
   /** phase 3: identities are settled — compile this region's timeline and play it */

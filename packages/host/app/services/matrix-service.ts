@@ -1669,17 +1669,25 @@ export default class MatrixService extends Service {
           this.realmServer.availableRealmIdentifiers,
         );
 
-        if (isTesting()) console.warn('[start-phase] initSlidingSync');
-        await this.initSlidingSync({ realms: userRealmURLs });
-        if (isTesting()) console.warn('[start-phase] startClient');
-        await this.client.startClient({ slidingSync: this.slidingSync });
-        if (isTesting())
-          console.warn('[start-phase] getAccountData(systemCard)');
-        let systemCardAccountData = (await this.client.getAccountDataFromServer(
-          APP_BOXEL_SYSTEM_CARD_EVENT_TYPE,
-        )) as { id?: string } | null;
-        if (isTesting()) console.warn('[start-phase] setSystemCard');
-        await this.setSystemCard(systemCardAccountData?.id);
+        let startMatrixSync = async () => {
+          if (isTesting()) console.warn('[start-phase] initSlidingSync');
+          await this.initSlidingSync({ realms: userRealmURLs });
+          if (isTesting()) console.warn('[start-phase] startClient');
+          await this.client.startClient({ slidingSync: this.slidingSync });
+          if (isTesting())
+            console.warn('[start-phase] getAccountData(systemCard)');
+          let systemCardAccountData =
+            (await this.client.getAccountDataFromServer(
+              APP_BOXEL_SYSTEM_CARD_EVENT_TYPE,
+            )) as { id?: string } | null;
+          if (isTesting()) console.warn('[start-phase] setSystemCard');
+          await this.setSystemCard(systemCardAccountData?.id);
+        };
+
+        if (isTesting()) {
+          await startMatrixSync();
+        }
+
         if (noRealmsLoggedIn) {
           // In this case we want to authenticate to all accessible realms in a single request,
           // for performance reasons (otherwise we would make 2 auth requests for
@@ -1716,6 +1724,15 @@ export default class MatrixService extends Service {
         this.setPostLoginCompleted(true, 'start-success');
         loginCompletedThisRun = true;
         if (isTesting()) console.warn('[start-phase] postLoginCompleted=true');
+        if (!isTesting()) {
+          // Defer heavy Matrix sliding-sync + crypto hydration past initial
+          // shell paint so workspaces and cards become interactive immediately.
+          setTimeout(() => {
+            void startMatrixSync().catch((err) => {
+              console.error('Background Matrix sliding sync failed', err);
+            });
+          }, 2000);
+        }
         // Symmetric to logout()'s notifySessionEnded(): tell every session
         // participant a session is now established so they can re-arm the
         // session-scoped state their resetState() tore down. All login paths

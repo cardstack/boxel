@@ -24,7 +24,10 @@ import { BoxelDropdown, Menu, RealmIcon } from '@cardstack/boxel-ui/components';
 import { cn, cssVar, eq, gt, or } from '@cardstack/boxel-ui/helpers';
 import { Star, StarFilled } from '@cardstack/boxel-ui/icons';
 
-import type { RealmIdentifier } from '@cardstack/runtime-common';
+import type {
+  RealmIdentifier,
+  RealmResourceIdentifier,
+} from '@cardstack/runtime-common';
 
 import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import { urlDisplayText } from '@cardstack/host/lib/realm-utils';
@@ -65,6 +68,9 @@ interface Signature {
     // the keyboard.
     selectionActive?: boolean;
     navIndex?: number;
+    // Pre-fetched pin ids from a batched dashboard query; when provided, skips
+    // the per-desk WorkspacePins search.
+    pinnedCardIds?: RealmResourceIdentifier[];
   };
 }
 
@@ -82,7 +88,6 @@ const focusableWhenScrollable = modifier(
     };
     let observer = new ResizeObserver(update);
     observer.observe(element);
-    update();
     return () => observer.disconnect();
   },
 );
@@ -207,7 +212,7 @@ export default class Workspace extends Component<Signature> {
             {{#if this.hasPins}}
               <PinnedCards
                 class='desk-pins'
-                @cardIds={{this.pins.cardIds}}
+                @cardIds={{this.pinnedCardIds}}
                 @realmIdentifier={{@realmIdentifier}}
                 @workspaceName={{this.workspace.name}}
               />
@@ -580,6 +585,8 @@ export default class Workspace extends Component<Signature> {
         flex-direction: column;
         min-width: 0;
         color: var(--boxel-light);
+        content-visibility: auto;
+        contain-intrinsic-size: auto 17rem;
       }
       .workspace.is-loading {
         align-items: center;
@@ -1237,9 +1244,10 @@ export default class Workspace extends Component<Signature> {
     () => this.args.realmIdentifier,
   );
 
-  // Only a desk shows pins, so only a desk reads them.
+  // Only a desk shows pins, and skips its own search when the dashboard
+  // already batched pin discovery across all favorite desks.
   private pins = new WorkspacePins(this, () =>
-    this.args.variant === 'desk'
+    this.args.variant === 'desk' && this.args.pinnedCardIds === undefined
       ? {
           realm: this.args.realmIdentifier,
           realmURL: this.network.virtualNetwork.toURL(this.args.realmIdentifier)
@@ -1247,6 +1255,10 @@ export default class Workspace extends Component<Signature> {
         }
       : undefined,
   );
+
+  private get pinnedCardIds(): RealmResourceIdentifier[] {
+    return this.args.pinnedCardIds ?? this.pins.cardIds;
+  }
 
   private get visibilityDescriptionId() {
     return `${guidFor(this)}-visibility`;
@@ -1341,11 +1353,11 @@ export default class Workspace extends Component<Signature> {
   // A desk counts its pins as well.
   private get tileStats() {
     return this.workspace.tileStatsWith([
-      { label: 'Pinned', count: this.pins.cardIds.length },
+      { label: 'Pinned', count: this.pinnedCardIds.length },
     ]);
   }
 
   private get hasPins() {
-    return this.pins.cardIds.length > 0;
+    return this.pinnedCardIds.length > 0;
   }
 }

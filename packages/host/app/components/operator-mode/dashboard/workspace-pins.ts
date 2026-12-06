@@ -78,6 +78,52 @@ export class WorkspacePins {
   }
 }
 
+// Coalesces pin discovery for every favorited desk on the dashboard into one
+// multi-realm federated search instead of one per desk.
+export class BatchedWorkspacePins {
+  #resource: ReturnType<typeof getSearchEntriesResource>;
+
+  constructor(
+    parent: object,
+    getRealms: () => { realm: string; realmURL: string }[],
+  ) {
+    this.#resource = getSearchEntriesResource(
+      parent,
+      () => {
+        let targets = getRealms();
+        if (targets.length === 0) {
+          return undefined;
+        }
+        return {
+          realms: targets.map((t) => t.realm),
+          cardUrls: targets.map((t) => indexCardURL(t.realmURL)),
+          filter: { 'item.on': WORKSPACE_TYPE },
+          scope: 'cards',
+          fields: { entry: [`item.${PIN_FIELD}`] },
+        };
+      },
+      {
+        refreshOn: (event) =>
+          getRealms().some((t) => indexCardReindexed(event, t.realmURL)),
+        refreshPromptly: true,
+      },
+    );
+  }
+
+  @cached
+  get pinsByRealmURL(): Map<string, RealmResourceIdentifier[]> {
+    let byRealm = new Map<string, RealmResourceIdentifier[]>();
+    for (let entry of this.#resource.entries) {
+      byRealm.set(entry.realmUrl, pinnedCardIds(entry.item));
+    }
+    return byRealm;
+  }
+
+  pinsFor(realmURL: string): RealmResourceIdentifier[] {
+    return this.pinsByRealmURL.get(realmURL) ?? [];
+  }
+}
+
 // The index card alone, when it's a Workspace, with only its pins: a sparse item carries the links
 // without expanding the cards they point to.
 function indexCardQuery(realm: string, realmURL: string): SearchEntryWireQuery {
