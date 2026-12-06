@@ -9120,7 +9120,7 @@ module('Acceptance | automation view', function (hooks) {
         .exists('Escape on a bar leaves the card open');
     });
 
-    test('Run nows and Previews stack by kind above a rule over the charges the limits count, and the limit and the pace read those charges alone', async function (assert) {
+    test('Run nows and Previews stack by kind, faded and hatched, above the charges the limits count, and the limit and the pace read those charges alone', async function (assert) {
       answer = { status: 200, attributes: ACTIVE };
       answerCost({
         dailyCredits: 20,
@@ -9151,9 +9151,6 @@ module('Acceptance | automation view', function (hooks) {
         .dom(`${day} [data-test-automation-cost-segment]`)
         .exists({ count: 1 }, 'the AI the limits count');
       assert.dom(`${day} [data-test-automation-cost-segment="ai"]`).exists();
-      assert
-        .dom(`${day} [data-test-automation-cost-rule]`)
-        .exists('a rule parts the Run nows and Previews from the rest');
       assert
         .dom(`${day} [data-test-automation-cost-by-hand-segment]`)
         .exists({ count: 1 });
@@ -9198,7 +9195,7 @@ module('Acceptance | automation view', function (hooks) {
       assert
         .dom(`${DAYS} [data-test-automation-cost-by-hand-legend]`)
         .hasText(
-          'Above the rule: Run now and Preview, which Boxel charges to the person who clicks',
+          'Faded and hatched: Run now and Preview, which Boxel charges to the person who clicks',
         );
       assert
         .dom(`${MONTHS} [data-test-automation-cost-pace-legend]`)
@@ -9266,9 +9263,9 @@ module('Acceptance | automation view', function (hooks) {
         .doesNotExist();
       assert
         .dom(
-          `${DAYS} [data-test-automation-cost-bar="2030-01-15"] [data-test-automation-cost-rule]`,
+          `${DAYS} [data-test-automation-cost-bar="2030-01-15"] [data-test-automation-cost-by-hand-segment="ai"]`,
         )
-        .exists('the rule shows nothing under it that the limits count');
+        .exists();
       assert.dom(`${DAYS} [data-test-automation-cost-limit]`).doesNotExist();
       assert
         .dom(`${DAYS} [data-test-automation-cost-limit-above]`)
@@ -9278,13 +9275,12 @@ module('Acceptance | automation view', function (hooks) {
         .doesNotExist('nothing the limits count, so no pace');
     });
 
-    test('a server that gives no Run nows or Previews shows no rule, Run now and Preview segment or legend entry', async function (assert) {
+    test('a server that gives no Run nows or Previews shows no Run now and Preview segment or legend entry', async function (assert) {
       answer = { status: 200, attributes: ACTIVE };
       answerCharged();
       await openCost();
 
       assert.dom('[data-test-automation-cost-by-hand-segment]').doesNotExist();
-      assert.dom('[data-test-automation-cost-rule]').doesNotExist();
       assert.dom('[data-test-automation-cost-by-hand-legend]').doesNotExist();
       assert
         .dom('[data-test-automation-cost-summary]')
