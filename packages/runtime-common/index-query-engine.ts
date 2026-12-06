@@ -89,6 +89,7 @@ import {
   isSyntheticSearchDocKey,
 } from './search-doc-keys.ts';
 import {
+  DefinitionReadScope,
   isFilterRefersToNonexistentTypeError,
   isTransientDefinitionLookupError,
   type DefinitionLookup,
@@ -361,7 +362,21 @@ export type QueryOptions = WIPOptions & {
   // instance rows by their `.json` file URL, file rows by their canonical URL.
   cardUrls?: string[];
   timings?: RequestTimings;
+  // Run the data query first, and count the matches only when its page comes
+  // back full. A page that comes back short holds the last match, so the
+  // total is the page's offset plus its rows and needs no `COUNT(*)`. The
+  // total is the same either way; a caller that expects few matches, such as
+  // a host route's search, saves a statement, and one that fills its page
+  // waits for the count after the data query rather than beside it.
+  totalFromShortPage?: true;
+  // The read scope the search's definition lookups share (see
+  // `DefinitionReadScope`). A search without one makes its own, so a caller
+  // sets this only to share the reads of several searches.
+  definitionReadScope?: DefinitionReadScope;
 };
+
+// The part of a definition lookup the engine calls.
+type EngineDefinitionLookup = Pick<DefinitionLookup, 'lookupDefinition'>;
 
 // Selects which columns `search()` projects, and which error state keeps an
 // instance row out. `dataOnly` projects the live serialization only
@@ -458,17 +473,38 @@ function flipPolarity(polarity: FilterPolarity): FilterPolarity {
 // queries compile or adding a filter operator / synthetic search-doc key.
 export class IndexQueryEngine {
   #dbAdapter: DBAdapter;
-  #definitionLookup: DefinitionLookup;
+  #definitionLookup: EngineDefinitionLookup;
   #virtualNetwork: VirtualNetwork;
 
   constructor(
     dbAdapter: DBAdapter,
-    definitionLookup: DefinitionLookup,
+    definitionLookup: EngineDefinitionLookup,
     virtualNetwork: VirtualNetwork,
   ) {
     this.#dbAdapter = dbAdapter;
     this.#definitionLookup = definitionLookup;
     this.#virtualNetwork = virtualNetwork;
+  }
+
+  // This engine with every definition lookup reading through one read scope:
+  // the one `opts` names, or a new one. A search compiles its filter for the
+  // data query and again for the count, and each type and field the filter
+  // names is a definition lookup, so without a scope every one of them reads
+  // the realm's permissions and the module's cached definitions again.
+  #inReadScope(opts: QueryOptions): IndexQueryEngine {
+    let readScope = opts.definitionReadScope ?? new DefinitionReadScope();
+    let definitionLookup = this.#definitionLookup;
+    return new IndexQueryEngine(
+      this.#dbAdapter,
+      {
+        lookupDefinition: (codeRef, lookupOpts) =>
+          definitionLookup.lookupDefinition(codeRef, {
+            ...lookupOpts,
+            readScope,
+          }),
+      },
+      this.#virtualNetwork,
+    );
   }
 
   async #query(expression: Expression) {
@@ -1337,6 +1373,14 @@ export class IndexQueryEngine {
         ') AS distinct_entries',
       ];
 
+      if (opts.totalFromShortPage) {
+        let results = await this.#queryCards(query, opts.timings);
+        let total =
+          (page ? totalOfShortPage(page, results.length) : results.length) ??
+          Number((await this.#queryCards(queryCount, opts.timings))[0].total);
+        return { results, meta: { page: { total } } };
+      }
+
       let [results, totalResults] = await Promise.all([
         this.#queryCards(query, opts.timings),
         this.#queryCards(queryCount, opts.timings),
@@ -1453,7 +1497,7 @@ export class IndexQueryEngine {
         entryType !== 'instance' ? [`${renderSet}${fileColumns}`] : [renderSet];
     }
 
-    return (await this._search(
+    return (await this.#inReadScope(opts)._search(
       realmURL,
       { filter, sort, page },
       opts,
@@ -1495,7 +1539,7 @@ export class IndexQueryEngine {
     { filter, sort, page }: Query,
     opts: QueryOptions = {},
   ): Promise<{ files: IndexedFile[]; meta: QueryResultsMeta }> {
-    let { results, meta } = await this._search(
+    let { results, meta } = await this.#inReadScope(opts)._search(
       realmURL,
       { filter, sort, page },
       opts,
@@ -2741,7 +2785,7 @@ function seedSearchableRoutesFromDefinition(
 async function getField(
   definition: Definition,
   pathTraveled: string,
-  definitionLookup: DefinitionLookup,
+  definitionLookup: EngineDefinitionLookup,
 ): Promise<FieldDefinition> {
   let cleansedPath = removeBrackets(pathTraveled);
   let field = await getFieldDef(definition, cleansedPath, async (codeRef) => {
@@ -2995,6 +3039,22 @@ const PRERENDERED_HTML_SELECTS = [
 // first, but none of those checks is the engine's own, and a query-backed
 // field's page is written in a card definition, so the engine renders only a
 // finite number and refuses anything else.
+// The match count a page of `rows` rows gives when it came back short of its
+// size, so it holds the last match: its offset plus its rows. `undefined` when
+// the page is full, or empty past the first page, where the rows don't say how
+// many matches there are.
+function totalOfShortPage(
+  page: NonNullable<Query['page']>,
+  rows: number,
+): number | undefined {
+  let size = Number(page.size);
+  let offset = Number(page.number ?? 0) * size;
+  if (rows >= size || (rows === 0 && offset > 0)) {
+    return undefined;
+  }
+  return offset + rows;
+}
+
 function pageLimitClause(page: NonNullable<Query['page']>): string {
   let size = Number(page.size);
   let offset = Number(page.number ?? 0) * size;

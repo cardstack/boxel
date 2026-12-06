@@ -7,6 +7,7 @@ import type {
 import {
   CLIENT_CLASS_HEADER,
   CLIENT_IP_HEADER,
+  DefinitionReadScope,
   hostRouteLookups,
 } from '@cardstack/runtime-common';
 import { SEARCH_SHED_RETRY_AFTER_SECONDS } from '../middleware/index.ts';
@@ -48,6 +49,12 @@ export class HostRouteLookupError extends Error {
 // or a search the ceiling sheds answers 429, and any other error 503, rather
 // than a not-found page.
 //
+// The searches of one set of lookups share one definition read scope, so a
+// route that searches after its siblings missed reads each realm's lookup
+// context and each module's definitions once between them. A caller makes one
+// set per page request. A route takes its card from the first matches, so a
+// search counts its matches only when its page comes back full.
+//
 // Card ids and links come back as the realm writes them, which can be a
 // prefix-form identifier or a relative link; each is turned into the served
 // URL the resolver compares (`HostRouteCard`).
@@ -70,11 +77,16 @@ export function visitorHostRouteLookups({
       headers[name] = value;
     }
   }
+  let search = {
+    definitionReadScope: new DefinitionReadScope(),
+    totalFromShortPage: true as const,
+  };
   return hostRouteLookups({
     realmURL: realm.url,
     virtualNetwork: realm.virtualNetwork,
     headers,
-    send: async (request) => (await realm.handle(request)) ?? undefined,
+    send: async (request) =>
+      (await realm.handle(request, { search })) ?? undefined,
     withSearchSlot: async (run) => {
       let release = await admitSearch();
       if (!release) {

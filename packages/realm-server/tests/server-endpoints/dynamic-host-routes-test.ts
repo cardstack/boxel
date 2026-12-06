@@ -1,10 +1,14 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import pg from 'pg';
 import type { Test, SuperTest } from 'supertest';
 import {
   HostRoutesReadError,
   param,
+  parseSearchEntryQueryFromPayload,
+  searchEntryWireQueryFromQuery,
   query,
   rri,
 } from '@cardstack/runtime-common';
@@ -252,6 +256,50 @@ async function markRealmPublished(dbAdapter: PgAdapter, url: URL) {
   );
 }
 
+// The SQL statements `run` sends to the database, from any connection, while
+// it runs. Work that other code starts meanwhile is not counted.
+async function statementsOf<T>(
+  run: () => Promise<T>,
+): Promise<{ result: T; statements: string[] }> {
+  let storage = new AsyncLocalStorage<string[]>();
+  let client = pg.Client.prototype as unknown as {
+    query: (...args: unknown[]) => unknown;
+  };
+  let original = client.query;
+  client.query = function (this: unknown, ...args: unknown[]) {
+    let statements = storage.getStore();
+    if (statements) {
+      let sql = args[0];
+      statements.push(
+        typeof sql === 'string'
+          ? sql
+          : String((sql as { text?: unknown })?.text),
+      );
+    }
+    return original.apply(this, args);
+  };
+  try {
+    let statements: string[] = [];
+    let result = await storage.run(statements, run);
+    return { result, statements };
+  } finally {
+    client.query = original;
+  }
+}
+
+// How many of `statements` read a realm's permissions, read a module's
+// cached definitions, or count a search's matches.
+function permissionReads(statements: string[]) {
+  return statements.filter((sql) => sql.includes('realm_user_permissions'))
+    .length;
+}
+function moduleReads(statements: string[]) {
+  return statements.filter((sql) => /\bFROM\s+modules\b/i.test(sql)).length;
+}
+function counts(statements: string[]) {
+  return statements.filter((sql) => sql.includes('COUNT(*)')).length;
+}
+
 module(`server-endpoints/${basename(import.meta.filename)}`, function () {
   module('serving a page through dynamic host routes', function (hooks) {
     let request: SuperTest<Test>;
@@ -296,6 +344,151 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
     function page(path: string) {
       return request.get(`${realmPath}${path}`).set('Accept', 'text/html');
     }
+
+    test('a search reads no more permissions or definitions for a filter that names more fields', async function (assert) {
+      let postsWhere = (...conditions: { eq: Record<string, string> }[]) =>
+        parseSearchEntryQueryFromPayload(
+          searchEntryWireQueryFromQuery(
+            {
+              filter: {
+                on: { module: rri(`${realmURL.href}site`), name: 'Post' },
+                every: conditions,
+              },
+              page: { size: 10 },
+            },
+            { fields: ['item'] },
+          ),
+        );
+      let slug = { eq: { slug: 'hello' } };
+      let status = { eq: { status: 'published' } };
+      // A search first, so the definitions are in the database's cache.
+      await testRealm.searchEntries(postsWhere(slug, status));
+
+      let oneField = await statementsOf(() =>
+        testRealm.searchEntries(postsWhere(slug)),
+      );
+      let twoFields = await statementsOf(() =>
+        testRealm.searchEntries(postsWhere(slug, status)),
+      );
+      assert.strictEqual(oneField.result.meta?.page?.total, 2, 'one field');
+      assert.strictEqual(twoFields.result.meta?.page?.total, 2, 'two fields');
+      assert.ok(
+        permissionReads(oneField.statements) > 0,
+        `a search reads permissions: ${JSON.stringify(oneField.statements, null, 2)}`,
+      );
+      assert.ok(
+        moduleReads(oneField.statements) > 0,
+        'a search reads definitions',
+      );
+      // Each field of a filter is more definition lookups, in the data query
+      // and in the count. They share the search's read scope.
+      assert.strictEqual(
+        permissionReads(twoFields.statements),
+        permissionReads(oneField.statements),
+        `the permission reads of two fields: ${JSON.stringify(twoFields.statements, null, 2)}`,
+      );
+      assert.strictEqual(
+        moduleReads(twoFields.statements),
+        moduleReads(oneField.statements),
+        'the definition reads of two fields',
+      );
+    });
+
+    test('the route searches of one page request share their definition reads, and count no matches on a short page', async function (assert) {
+      let post = { module: rri(`${realmURL.href}site`), name: 'Post' };
+      let page = { module: rri(`${realmURL.href}site`), name: 'Page' };
+      let searchPost = (
+        search: ReturnType<typeof visitorHostRouteLookups>['search'],
+      ) =>
+        search({
+          type: post,
+          filter: {
+            on: post,
+            every: [{ eq: { slug: 'hello' } }, { eq: { status: 'published' } }],
+          },
+          linkFields: [],
+        });
+      // Another page request's search first, so the definitions are in
+      // the database's cache.
+      await searchPost(
+        visitorHostRouteLookups({ realm: testRealm, visitorHeaders: {} })
+          .search,
+      );
+
+      let { search } = visitorHostRouteLookups({
+        realm: testRealm,
+        visitorHeaders: {},
+      });
+      let first = await statementsOf(() => searchPost(search));
+      assert.deepEqual(
+        first.result.map((card) => card.cardHref),
+        [`${realmURL.href}Post/a`, `${realmURL.href}Post/b`],
+        'the search finds both posts with the slug',
+      );
+      assert.ok(
+        moduleReads(first.statements) > 0,
+        `the first search reads the definitions: ${JSON.stringify(first.statements, null, 2)}`,
+      );
+      assert.strictEqual(counts(first.statements), 0, 'no count');
+      // A sibling's search in the same page request, on another type in
+      // the same module.
+      let second = await statementsOf(() =>
+        search({
+          type: page,
+          filter: { on: page, every: [{ eq: { slug: 'about' } }] },
+          linkFields: [],
+        }),
+      );
+      assert.deepEqual(
+        second.result.map((card) => card.cardHref),
+        [`${realmURL.href}Page/about`],
+        'the second search finds the page',
+      );
+      // The definitions and the realms' lookup contexts come from the first
+      // search's reads. The realm still reads its permissions to admit the
+      // request.
+      assert.strictEqual(
+        moduleReads(second.statements),
+        0,
+        `the second search reads no definitions: ${JSON.stringify(second.statements, null, 2)}`,
+      );
+      assert.ok(
+        permissionReads(second.statements) < permissionReads(first.statements),
+        'the second search reads no lookup context',
+      );
+      assert.strictEqual(counts(second.statements), 0, 'no count');
+    });
+
+    test('a search that takes its total from a short page counts only a full page', async function (assert) {
+      let postsWithSlug = (size: number) =>
+        parseSearchEntryQueryFromPayload(
+          searchEntryWireQueryFromQuery(
+            {
+              filter: {
+                on: { module: rri(`${realmURL.href}site`), name: 'Post' },
+                eq: { slug: 'hello' },
+              },
+              page: { size },
+            },
+            { fields: ['item'] },
+          ),
+        );
+      let short = await statementsOf(() =>
+        testRealm.searchEntries(postsWithSlug(10), {
+          totalFromShortPage: true,
+        }),
+      );
+      assert.strictEqual(short.result.meta?.page?.total, 2, 'a short page');
+      assert.strictEqual(counts(short.statements), 0, 'no count');
+
+      let full = await statementsOf(() =>
+        testRealm.searchEntries(postsWithSlug(1), {
+          totalFromShortPage: true,
+        }),
+      );
+      assert.strictEqual(full.result.meta?.page?.total, 2, 'a full page');
+      assert.strictEqual(counts(full.statements), 1, 'one count');
+    });
 
     test('a card id template serves its card', async function (assert) {
       let response = await page('people/robin');
