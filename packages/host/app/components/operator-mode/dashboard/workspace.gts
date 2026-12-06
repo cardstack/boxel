@@ -605,8 +605,6 @@ export default class Workspace extends Component<Signature> {
         flex-direction: column;
         min-width: 0;
         color: var(--boxel-light);
-        content-visibility: auto;
-        contain-intrinsic-size: auto 17rem;
       }
       .workspace.is-loading {
         align-items: center;
