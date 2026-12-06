@@ -1075,6 +1075,9 @@ export default class OperatorModeStackItem extends Component<Signature> {
         --stack-item-header-height: 2.5rem;
         --realm-icon-border-radius: 4px;
       }
+      .item.buried .stack-item-content {
+        content-visibility: hidden;
+      }
 
       .item.expanded,
       .item.phone-layout {
