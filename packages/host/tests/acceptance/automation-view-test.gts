@@ -5336,6 +5336,13 @@ module('Acceptance | automation view', function (hooks) {
           writes: 5,
           seconds: 1200,
         };
+        // The run's batch, answered before its deadline.
+        const ANSWERED_BATCH = {
+          ...BATCH,
+          state: 'completed',
+          finalizedAt: '2030-01-01T09:10:00.000Z',
+          outcome: 'completed',
+        };
         const WAITED_TIMINGS = {
           createdAt: '2030-01-01T08:30:00.000Z',
           startedAt: '2030-01-01T08:30:05.000Z',
@@ -5362,7 +5369,7 @@ module('Acceptance | automation view', function (hooks) {
                 tabMs: 180_000,
                 passStartedAt: null,
               },
-              batches: [{ ...BATCH, outcome: 'read', state: 'completed' }],
+              batches: [ANSWERED_BATCH],
               heldCaps: HELD_20_MIN,
             }),
           );
@@ -5396,7 +5403,7 @@ module('Acceptance | automation view', function (hooks) {
                 tabMs: 1_200_000,
                 passStartedAt: null,
               },
-              batches: [{ ...BATCH, outcome: 'read', state: 'completed' }],
+              batches: [ANSWERED_BATCH],
               heldCaps: HELD_20_MIN,
             }),
           );
@@ -5439,7 +5446,7 @@ module('Acceptance | automation view', function (hooks) {
                 tabMs: 1_140_000,
                 passStartedAt: new Date(Date.now() - 120_000).toISOString(),
               },
-              batches: [{ ...BATCH, outcome: 'read', state: 'completed' }],
+              batches: [ANSWERED_BATCH],
               heldCaps: HELD_20_MIN,
             }),
           );
@@ -5462,7 +5469,7 @@ module('Acceptance | automation view', function (hooks) {
             report({
               milestones: ENDED,
               timings: WAITED_TIMINGS,
-              batches: [{ ...BATCH, outcome: 'read', state: 'completed' }],
+              batches: [ANSWERED_BATCH],
               heldCaps: HELD_20_MIN,
             }),
           );
