@@ -8685,16 +8685,30 @@ module('Acceptance | automation view', function (hooks) {
       );
     });
 
-    type Span = {
+    type Charges = {
       credits: Record<string, number>;
       total: number;
       runs: number;
     };
-    function span(credits: Record<string, number> = {}, runs = 0): Span {
+    type Span = Charges & { byHand?: Charges };
+    function charges(credits: Record<string, number>, runs: number): Charges {
       return {
         credits,
         total: Object.values(credits).reduce((sum, n) => sum + n, 0),
         runs,
+      };
+    }
+    // A span's charges the limits count, and with `byHand`, its Previews'
+    // and Run nows'. A span without `byHand` is what a server that doesn't
+    // give the Previews' and Run nows' charges answers.
+    function span(
+      credits: Record<string, number> = {},
+      runs = 0,
+      byHand?: { credits: Record<string, number>; runs: number },
+    ): Span {
+      return {
+        ...charges(credits, runs),
+        ...(byHand ? { byHand: charges(byHand.credits, byHand.runs) } : {}),
       };
     }
 
@@ -9106,6 +9120,175 @@ module('Acceptance | automation view', function (hooks) {
         .exists('Escape on a bar leaves the card open');
     });
 
+    test('Run nows and Previews stack by kind, faded and hatched, above the charges the limits count, and the limit and the pace read those charges alone', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCost({
+        dailyCredits: 20,
+        days: {
+          '2030-01-14': span({ ai: 6 }, 1, { credits: { ai: 30 }, runs: 3 }),
+          '2030-01-15': span({ ai: 4 }, 1, {
+            credits: { ai: 45, runTime: 5 },
+            runs: 2,
+          }),
+        },
+        months: {
+          '2030-01': span({ ai: 10 }, 2, {
+            credits: { ai: 75, runTime: 5 },
+            runs: 5,
+          }),
+        },
+      });
+      await openCost();
+
+      assert
+        .dom('[data-test-automation-cost-summary]')
+        .hasText(
+          'This month: 10 credits of 10,000 · Yesterday: 6 · Average day: 6 · Run now and Preview this month: 80',
+          'the month’s, yesterday’s and the average figures are what the limits count',
+        );
+      let day = `${DAYS} [data-test-automation-cost-bar="2030-01-14"]`;
+      assert
+        .dom(`${day} [data-test-automation-cost-segment]`)
+        .exists({ count: 1 }, 'the AI the limits count');
+      assert.dom(`${day} [data-test-automation-cost-segment="ai"]`).exists();
+      assert
+        .dom(`${day} [data-test-automation-cost-by-hand-segment]`)
+        .exists({ count: 1 });
+      assert
+        .dom(`${day} [data-test-automation-cost-by-hand-segment="ai"]`)
+        .exists('the Run nows’ and Previews’ AI, in the AI color');
+      let today = `${DAYS} [data-test-automation-cost-bar="2030-01-15"]`;
+      assert.deepEqual(
+        Array.from(
+          document.querySelectorAll(
+            `${today} [data-test-automation-cost-by-hand-segment]`,
+          ),
+        ).map((segment) =>
+          segment.getAttribute('data-test-automation-cost-by-hand-segment'),
+        ),
+        ['ai', 'runTime'],
+        'the Run nows and Previews split by kind',
+      );
+      assert.deepEqual(
+        ticks(DAYS),
+        ['60', '40', '20', '0'],
+        'the axis takes in the Run nows and Previews on top of each bar',
+      );
+      assert
+        .dom(`${day} [data-test-automation-cost-stack]`)
+        .hasAttribute('style', 'height: 60%');
+      assert
+        .dom(`${DAYS} [data-test-automation-cost-limit]`)
+        .hasText(
+          'Daily limit 20',
+          'the Run nows and Previews bring the bars near the limit, so the chart takes the limit in',
+        );
+      assert
+        .dom(`${DAYS} [data-test-automation-cost-limit-above]`)
+        .doesNotExist();
+      assert
+        .dom(day)
+        .hasAttribute(
+          'aria-label',
+          'Monday, January 14: 6 credits the limits count, AI 6, 1 run, Run now and Preview 30 credits, AI 30, 3 Run nows and Previews, which Boxel charges to the person who clicks',
+        );
+      assert
+        .dom(`${DAYS} [data-test-automation-cost-by-hand-legend]`)
+        .hasText(
+          'Faded and hatched: Run now and Preview, which Boxel charges to the person who clicks',
+        );
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-pace-legend]`)
+        .hasText(
+          'On pace for 21 by month’s end',
+          'the pace projects the charges the limits count alone',
+        );
+
+      let tip = `${DAYS} [data-test-automation-cost-tip]`;
+      await focus(day);
+      let words = text(tip) ?? '';
+      for (let expected of [
+        '6 credits the limits count',
+        'AI 6 100%',
+        '1 run',
+      ]) {
+        assert.ok(words.includes(expected), `${expected} in ${words}`);
+      }
+      assert
+        .dom(`${tip} [data-test-automation-cost-tip-by-hand]`)
+        .hasText(
+          '30 credits Run now and Preview AI 30 3 Run nows and Previews, which Boxel charges to the person who clicks',
+        );
+
+      let byHandCells = Array.from(
+        document.querySelectorAll(
+          `${DAYS} [data-test-automation-cost-table-by-hand]`,
+        ),
+      ).map((cell) => cell.textContent?.trim());
+      assert.deepEqual(
+        byHandCells.slice(-3),
+        ['0', '30', '50'],
+        'the table gives the Run nows and Previews apart',
+      );
+    });
+
+    test('a month with Run nows and Previews alone isn’t empty, and draws no limit the bars stay far under', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCost({
+        days: {
+          '2030-01-15': span({}, 0, { credits: { ai: 12 }, runs: 1 }),
+        },
+        months: {
+          '2030-01': span({}, 0, { credits: { ai: 12 }, runs: 1 }),
+        },
+      });
+      await openCost();
+
+      assert.dom('[data-test-automation-cost-empty]').doesNotExist();
+      assert
+        .dom('[data-test-automation-cost-summary]')
+        .hasText(
+          'This month: 0 credits of 10,000 · Yesterday: 0 · Run now and Preview this month: 12',
+        );
+      assert
+        .dom('[data-test-automation-cost-bar="2030-01-15"]')
+        .hasAttribute(
+          'aria-label',
+          'Today, Tuesday, January 15: 0 credits the limits count, 0 runs, Run now and Preview 12 credits, AI 12, 1 Run now or Preview, which Boxel charges to the person who clicks',
+        );
+      assert
+        .dom(
+          `${DAYS} [data-test-automation-cost-bar="2030-01-15"] [data-test-automation-cost-segment]`,
+        )
+        .doesNotExist();
+      assert
+        .dom(
+          `${DAYS} [data-test-automation-cost-bar="2030-01-15"] [data-test-automation-cost-by-hand-segment="ai"]`,
+        )
+        .exists();
+      assert.dom(`${DAYS} [data-test-automation-cost-limit]`).doesNotExist();
+      assert
+        .dom(`${DAYS} [data-test-automation-cost-limit-above]`)
+        .hasText('Daily limit 500, above the top of the chart');
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-pace]`)
+        .doesNotExist('nothing the limits count, so no pace');
+    });
+
+    test('a server that gives no Run nows or Previews shows no Run now and Preview segment or legend entry', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCharged();
+      await openCost();
+
+      assert.dom('[data-test-automation-cost-by-hand-segment]').doesNotExist();
+      assert.dom('[data-test-automation-cost-by-hand-legend]').doesNotExist();
+      assert
+        .dom('[data-test-automation-cost-summary]')
+        .hasText(
+          'This month: 16 credits of 10,000 · Yesterday: 10 · Average day: 2',
+        );
+    });
+
     test('an automation Boxel hasn’t charged says so, and limits the payer didn’t set draw no line', async function (assert) {
       answer = { status: 200, attributes: ACTIVE };
       answerCost({ dailyCredits: null, monthlyCredits: null });
@@ -9154,6 +9337,47 @@ module('Acceptance | automation view', function (hooks) {
       assert.dom('[data-test-automation-cost-unreachable]').doesNotExist();
     });
 
+    test('an automation that isn’t switched on shows the cost once Boxel has charged a Preview or a Run now', async function (assert) {
+      answer = {
+        status: 200,
+        attributes: { switchedOn: false, lastRun: null, currentRun: null },
+      };
+      answerCost({
+        dailyCredits: null,
+        monthlyCredits: null,
+        days: {
+          '2030-01-15': span({}, 0, { credits: { ai: 7 }, runs: 1 }),
+        },
+        months: {
+          '2030-01': span({}, 0, { credits: { ai: 7 }, runs: 1 }),
+        },
+      });
+      await openCost();
+
+      assert
+        .dom('[data-test-automation-cost-summary]')
+        .hasText(
+          'This month: 0 credits · Yesterday: 0 · Run now and Preview this month: 7',
+        );
+      assert
+        .dom(
+          `${DAYS} [data-test-automation-cost-bar="2030-01-15"] [data-test-automation-cost-by-hand-segment="ai"]`,
+        )
+        .exists();
+    });
+
+    test('an automation that isn’t switched on and has no Previews or Run nows shows no cost', async function (assert) {
+      answer = {
+        status: 200,
+        attributes: { switchedOn: false, lastRun: null, currentRun: null },
+      };
+      answerCost({ dailyCredits: null, monthlyCredits: null });
+      await openIsolated();
+      await waitUntil(() => costAsked > 0, { timeout: 10000 });
+      await settled();
+      assert.dom('[data-test-automation-cost]').doesNotExist();
+    });
+
     test("a viewer who isn't a direct writer sees no cost", async function (assert) {
       answerCharged();
       await openIsolated();
@@ -9177,6 +9401,31 @@ module('Acceptance | automation view', function (hooks) {
         'days',
         'the spark reads the days alone',
       );
+    });
+
+    test('the embedded view’s spark counts the Run nows and Previews, even for an automation that isn’t switched on', async function (assert) {
+      answer = {
+        status: 200,
+        attributes: { switchedOn: false, lastRun: null, currentRun: null },
+      };
+      answerCost({
+        dailyCredits: null,
+        monthlyCredits: null,
+        days: {
+          '2030-01-15': span({}, 0, {
+            credits: { ai: 9, runTime: 1 },
+            runs: 2,
+          }),
+        },
+        months: {
+          '2030-01': span({}, 0, { credits: { ai: 9, runTime: 1 }, runs: 2 }),
+        },
+      });
+      await openFormat('embedded');
+      await waitFor('[data-test-automation-embedded-cost]', { timeout: 10000 });
+      assert
+        .dom('[data-test-automation-embedded-cost]')
+        .includesText('10 credits today');
     });
 
     test('the embedded view shows no spark for an automation Boxel hasn’t charged in 30 days', async function (assert) {
