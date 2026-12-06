@@ -10,12 +10,14 @@ import {
   hasExecutableExtension,
   invalidationsMayChangeHostRoutes,
   hostRouteLink,
+  hostRoutesReadURL,
   isCardInstance,
   logger,
   recordUnresolvedHostRouteLink,
   registerHostRouteLinks,
   resolveHostRoute,
   runtimeNonQueryDependencyContext,
+  trackRuntimeFileDependency,
   UNRESOLVED_HOST_ROUTE_LINKS_GLOBAL,
   type CardAPIForMatching,
   type HostRoute,
@@ -112,8 +114,8 @@ type RenderGlobals = {
 //
 // The endpoint serves the routes the realm's last index validated and
 // stored, so nothing here validates them again. That tree can lack routes
-// the realm's next index restores, and nothing runs the HTML visits that
-// read it again then (the ADR 036 remediation file lists this). An HTML
+// the realm's next index restores. The index that stores other routes has
+// the stored HTML that read the routes rendered again (see `routes`). An HTML
 // visit reads once for each indexing job, and waits for the read. Only two
 // answers are kept for the job: a 200, which is the routes, and a 404, which
 // is no routes, so links fall back.
@@ -405,7 +407,18 @@ export default class HostRouteLinksService
       void this.openRealmRoutes();
     }
     let realmURL = this.visitedRealmURL();
-    return realmURL ? this.routesOfRealm(realmURL) : undefined;
+    if (!realmURL) {
+      return undefined;
+    }
+    // The row this visit renders depends on the realm's routes from here
+    // on, whether or not they give this link an address: a route added
+    // later can give it one. The index that stores other routes renders
+    // again the rows that hold this dependency.
+    trackRuntimeFileDependency(
+      hostRoutesReadURL(realmURL),
+      runtimeNonQueryDependencyContext({ source: 'host-route-links:routes' }),
+    );
+    return this.routesOfRealm(realmURL);
   }
 
   // The URL of the realm of the card an HTML visit renders.
@@ -495,7 +508,7 @@ export default class HostRouteLinksService
   // One request to a realm's routes endpoint. Only a 200 (the routes) and a
   // 404 (no routes) are answers; anything else is a failure to read them.
   private async requestRoutes(realmURL: string): Promise<RoutesRead> {
-    let url = `${realmURL}_host-routes`;
+    let url = hostRoutesReadURL(realmURL);
     try {
       let response = await this.network.authedFetch(url, {
         headers: {
