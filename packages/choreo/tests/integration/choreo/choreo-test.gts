@@ -859,6 +859,70 @@ module('Integration | choreo', function (hooks) {
     );
   });
 
+  /**
+   * A landing with nowhere to go: the leaver already stands on its beacon (a
+   * card let go where it was picked up). The move has nothing to animate, but
+   * it still names the leaver for its duration, so whatever waits on the
+   * landing never waits with nothing on screen.
+   */
+  test('a removed sprite already on its beacon stays for the move', async function (assert) {
+    class App extends Component {
+      @tracked show = true;
+      constructor(o: unknown, a: object) {
+        super(o as never, a);
+        app = this;
+      }
+      <template>
+        <div
+          id='seat'
+          style='position:absolute;left:20px;top:20px;width:100px;height:30px'
+          {{beacon 'seat'}}
+        ></div>
+        <Choreo class='stage' style='width:400px;height:300px' as |c|>
+          <div style='padding:20px'>
+            {{#if this.show}}
+              <div
+                id='hand'
+                style='width:100px;height:30px;background:#0af'
+                {{motion id='hand' role='hand'}}
+              ></div>
+            {{/if}}
+          </div>
+          <c.Move
+            @of={{c.removed 'hand'}}
+            @to={{c.beacon 'seat'}}
+            @duration={{0.4}}
+          />
+        </Choreo>
+      </template>
+    }
+    let app: App | undefined;
+    await render(<template><App /></template>);
+    await nextFrame();
+    const seat = (find('#seat') as HTMLElement).getBoundingClientRect();
+    const start = (find('#hand') as HTMLElement).getBoundingClientRect();
+    assert.deepEqual(
+      [start.left, start.top],
+      [seat.left, seat.top],
+      'the hand starts on its beacon',
+    );
+
+    app!.show = false;
+    await settled();
+    await sleep(200);
+    assert.ok(
+      find('[data-choreo-orphan][data-motion-memory]'),
+      'halfway through the move, the hand is still there, as a memory',
+    );
+
+    await sleep(400);
+    await nextFrame();
+    assert.notOk(
+      find('[data-choreo-orphan][data-motion-memory]'),
+      'and it is released when the move ends',
+    );
+  });
+
   test('a beacon nothing claimed leaves the move alone', async function (assert) {
     class App extends Component {
       @tracked wide = false;

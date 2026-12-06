@@ -2,6 +2,7 @@
  * boxel-motion's Changeset: the sprites one render pass produced, and the
  * spritesFor / spriteFor queries its transitions selected them with.
  */
+import type { Depth } from './stack.ts';
 import type { Bounds, ChangesetLike, Query, Sprite } from './types.ts';
 
 /**
@@ -57,6 +58,9 @@ export class Changeset implements ChangesetLike {
    * this before it is animated. 1 when the frame is at rest.
    */
   readonly measureZoom: number;
+
+  /** the region's declared depth, set by the region (ChangesetLike.depth) */
+  depth?: Depth;
 
   /** the frame's own size in local pixels, from the same final layout */
   readonly frame?: { height: number; width: number };
@@ -116,6 +120,18 @@ export class Changeset implements ChangesetLike {
   }
 
   sprites(query: Query | Query[]): Sprite[] {
+    if (!Array.isArray(query) && query.state) {
+      const { state, ...rest } = query;
+      const one = (want: string | string[] | undefined, got: string | null) =>
+        want === undefined ||
+        (Array.isArray(want) ? want.includes(got ?? '') : want === got);
+      return this.sprites(rest).filter(
+        (s) =>
+          s.state !== undefined &&
+          one(state.from, s.state.from) &&
+          one(state.to, s.state.to),
+      );
+    }
     if (Array.isArray(query)) {
       const out: Sprite[] = [];
       for (const q of query) {
@@ -142,7 +158,7 @@ export class Changeset implements ChangesetLike {
         pool = this.kept.filter(isStill);
         break;
       case 'moved':
-        pool = this.kept.filter((s) => !isStill(s));
+        pool = this.kept.filter((s) => !isStill(s) && !s.origin);
         break;
       case 'received':
         // the receiving half of a counterpart / far match: kept, but only
@@ -153,6 +169,23 @@ export class Changeset implements ChangesetLike {
         // the removed half that was claimed — the old element, orphaned so a
         // step can cross-fade it while its replacement flies
         pool = this.removed.filter((s) => s.claimed);
+        break;
+      case 'returning':
+        // a leaver with somewhere to go back into: what it came out of
+        pool = this.removed.filter((s) => !s.claimed && !s.sent && s.home);
+        break;
+      case 'departing':
+        // a leaver with nowhere to go back into: the rest of the LEAVES
+        pool = this.removed.filter((s) => !s.claimed && !s.sent && !s.home);
+        break;
+      case 'opening':
+        // an arrival that came out of a press (or one continuing its opening
+        // crop across a mid-flight layout change): it opens out of that thing
+        pool = [...this.inserted, ...this.kept].filter((s) => s.origin);
+        break;
+      case 'arriving':
+        // an arrival with nothing on screen it came out of
+        pool = this.inserted.filter((s) => !s.origin);
         break;
       case 'departed':
         // what only the old scene had: removed, claimed by nobody, not

@@ -351,6 +351,8 @@ export default class HydratableCard extends Component<Signature> {
         @format={{this.format}}
         @codeRef={{@renderType}}
         @displayContainer={{this.displayContainer}}
+        data-boxel-card-id={{@cardId}}
+        data-boxel-card-format={{this.format}}
         data-hydration={{this.hydrationState}}
         data-test-hydratable-card={{@cardId}}
         ...attributes
@@ -365,6 +367,8 @@ export default class HydratableCard extends Component<Signature> {
           fieldType=undefined
           fieldName=undefined
         }}
+        data-boxel-card-id={{@cardId}}
+        data-boxel-card-format={{this.format}}
         data-hydration={{this.hydrationState}}
         data-test-hydratable-card={{@cardId}}
         ...attributes

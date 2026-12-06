@@ -107,7 +107,7 @@ const snapshotOf = (el: Element): Snapshot => ({
   // skin is detached DOM by the time a crossing asks what color it wore
   paint: getComputedStyle(el).backgroundColor,
   parent: offsetBox(el),
-  // Keynote matches OBJECTS, not slide frames: an element may declare its
+  // A crossing matches OBJECTS, not slide frames: an element may declare its
   // visible subject with [data-choreo-substance], or pack="content" (the
   // shrink-wrap / ink, no extra node). Captured with the geometry for
   // the same reason paint is.

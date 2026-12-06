@@ -7,6 +7,9 @@ import type { MotionParticipant } from 'glimmer-motion';
 import type { AnchorRef } from './anchors.ts';
 import type { BeaconRef } from './beacons.ts';
 import type { GestureRef } from './gesture.ts';
+import type { ReturnRef } from './press.ts';
+import type { Scope } from './scope.ts';
+import type { Depth } from './stack.ts';
 
 export type SpriteType = 'inserted' | 'kept' | 'removed';
 
@@ -36,7 +39,7 @@ export interface Bounds {
    * The box of the element's declared subject at measure time, in page
    * space: a `[data-choreo-substance]` descendant, or the shrink-wrap
    * (`pack="content"`) of the element itself. A shape-matched flight
-   * aligns the SUBSTANCE when either end declares one — Keynote matches
+   * aligns the SUBSTANCE when either end declares one — a crossing matches
    * objects, not slide frames — deriving the undeclared end by fraction.
    */
   substance?: Rect;
@@ -50,18 +53,84 @@ export interface Sprite {
   claimed?: boolean;
   /** the removed element an inserted id replaced in the same pass */
   counterpart?: Sprite;
+  /**
+   * The participant's crop (`data-choreo-crop`): four nested layers, its
+   * direct-child chain, sharing its box and corners. A 'clip' move crops
+   * with them, translated on the compositor, instead of a clip-path
+   */
+  crop?: HTMLElement[];
   /** final − initial, parent-relative (kept sprites) */
   delta?: Rect;
   element: HTMLElement;
+  /**
+   * A copy of the face of the thing a press opened this sprite out of (an
+   * opening sprite's origin, a returning one's home), carried inside it,
+   * pinned to its top-left corner where its window is pinned: the engine's
+   * own, mounted only while a flight to or from that thing plays it
+   */
+  face?: Sprite;
   /** measured after the render pass (kept, inserted) */
   final?: Bounds;
+  /**
+   * A raster counterpart's header, travelling on its own (`PressSpec.header`):
+   * the old header's face, locked where it was at the press, and a copy of
+   * the receiver's new header, locked where it lands; the two cross while
+   * one moves from the old box to the new
+   */
+  header?: { fresh: Sprite; old: Sprite };
+  /**
+   * A removed sprite's return address: the box of the thing it came out of
+   * (a `@press` arrival's source), measured this pass, when that thing is
+   * still on screen to go back into
+   */
+  home?: Bounds;
   id: string | null;
   /** measured before the render pass (kept, removed) */
   initial?: Bounds;
   node: ChoreoNode;
+  /**
+   * An inserted sprite's origin: the box of the thing a press opened it out
+   * of (a `@press` arrival's source), as it stood at the press
+   */
+  origin?: Bounds;
+  /**
+   * A solid plate in the colour the face's thing is filled with, mounted
+   * under the face: an open fades the face's own content out over it
+   * before the plate fades to the card, and a close runs that backwards, so
+   * the thing's text and the card's never share a frame (fade through)
+   */
+  plate?: HTMLElement;
+  /**
+   * A counterpart that is a still of its own receiver, taken at the press
+   * before the pass changed it (`PressSpec.still`): it flies as one unit in
+   * the receiver's place and hands over at the landing, never during
+   */
+  raster?: boolean;
   role: string | null;
+  /**
+   * The scope it belongs to (ADR 018): a leaver's as it stood before the
+   * pass, anything else's as it stands after; absent outside any scope
+   */
+  scope?: Scope;
   /** far matching: this sprite's identity was received by another region, so its own region lets it go */
   sent?: boolean;
+  /**
+   * the participant's declared state (`data-choreo-state`) before the
+   * pass and after it, when it changed: `null` on the side it had none
+   */
+  state?: { from: string | null; to: string | null };
+  /**
+   * The participant's paint-only surface, a direct child marked
+   * `data-choreo-surface` (its background, edge and corners): under
+   * `size: 'surface'` it scales from the old box to the new while the
+   * participant's content only travels
+   */
+  surface?: {
+    element: HTMLElement;
+    node: ChoreoNode;
+    /** its corner radius, px: every window over the participant keeps it */
+    radius: number;
+  };
   type: SpriteType;
 }
 
@@ -77,7 +146,7 @@ export interface Sprite {
 export interface Query {
   id?: string;
   /**
-   * Keynote's slide rule (§4.7): only animate what a viewport can see.
+   * The slide rule (§4.7): only animate what a viewport can see.
    * A removed sprite is judged against where it stood when the old scene
    * was on screen (its initial box, measured before any crossing scroll);
    * everything else against where it will stand (its final box, measured
@@ -87,6 +156,14 @@ export interface Query {
    */
   onstage?: boolean;
   role?: string;
+  /**
+   * Only sprites whose declared state (`data-choreo-state`) changed this
+   * pass, from one of `from` to one of `to` where given: a pane's
+   * presence layer going from away to placed takes a timing of its own,
+   * and the generic crossing beside it yields the sprite (the yield rule)
+   * without the role changing per render.
+   */
+  state?: { from?: string | string[]; to?: string | string[] };
   type?:
     | SpriteType
     | 'moved'
@@ -94,7 +171,14 @@ export interface Query {
     | 'received'
     | 'counterpart'
     /** removed and claimed by nobody: what only the old scene had */
-    | 'departed';
+    | 'departed'
+    /** removed, unclaimed, with a return address to go back into */
+    | 'returning'
+    | 'departing'
+    /** inserted out of a press: it opens out of the thing pressed */
+    | 'opening'
+    /** inserted from nowhere on screen: the rest of the ARRIVES */
+    | 'arriving';
 }
 
 export type PropValue = number | string;
@@ -103,12 +187,15 @@ export type PropTarget = PropValue | PropValue[];
 /** a step property: a target, or a function of the sprite and the whole changeset */
 export type PropSource =
   | PropTarget
-  | ((sprite: Sprite, changeset: ChangesetLike) => PropTarget);
+  /** computed per sprite; `undefined` declines it: no cue this pass */
+  | ((sprite: Sprite, changeset: ChangesetLike) => PropTarget | undefined);
 
 export interface ChangesetLike {
   all: Sprite[];
   /** the box a `{{beacon}}` claimed this pass, or null */
   beacon(name: string): Bounds | null;
+  /** the region's declared depth (`<Choreo @depth>`, ADR 014 §1.4); absent, the default */
+  depth?: Depth;
   /** something happened this pass a choreography could animate */
   dirty: boolean;
   /**
@@ -154,6 +241,14 @@ interface StepBase {
   /** start against a named step instead of this step's place in its block */
   at?: AnchorRef;
   /**
+   * Sprites this step takes from the generic steps beside it without
+   * naming them in `of`: a declared claim under the yield rule. A face
+   * that arrives inside its card is claimed from the crossing, which would
+   * fade it in a second time inside the card, by the step that plays the
+   * face's own swap, and nothing else has to be said about it.
+   */
+  claims?: Query | Query[];
+  /**
    * Milliseconds before the step starts, inside its slot. The template speaks
    * seconds (`@delay={{0.2}}`, as Motion does); the step components convert at
    * the boundary, and everything from here down is one ms clock.
@@ -187,7 +282,7 @@ interface StepBase {
 /** a named engine easing, a cubic-bezier as four numbers, or any function of 0..1 */
 export type Easing = string | readonly number[] | ((t: number) => number);
 
-/** Keynote's delivery panel: what the unit of delivery is, and in what order */
+/** Delivery: what the unit of delivery is, and in what order */
 export type DeliveryBy = 'character' | 'item' | 'paragraph' | 'word';
 export type DeliveryOrder = 'center' | 'forward' | 'random' | 'reverse';
 
@@ -214,8 +309,11 @@ export interface SpringStep extends StepBase {
 }
 export interface MoveStep extends StepBase {
   ease?: Easing;
-  /** borrow a beacon's box — or the live gesture — as the start of the move */
-  from?: BeaconRef | GestureRef;
+  /**
+   * borrow a beacon's box — or the live gesture, or the thing a press opened
+   * the sprite out of — as the start of the move
+   */
+  from?: BeaconRef | GestureRef | ReturnRef;
   kind: 'move';
   ms?: number;
   /**
@@ -233,12 +331,15 @@ export interface MoveStep extends StepBase {
    * centre instead of animating layout width/height — a flight that must
    * not reflow the scene around it (the crossing's receiver was
    * stretching its whole grid row). Content distorts through the flight
-   * exactly as a Magic Move's does; the crossfade hides it. `'crop'` is
+   * exactly as a crossing's does; the crossfade hides it. `'crop'` is
    * iOS's rule instead: UNIFORM scale, matched by cover, with the aspect
    * mismatch carried by an animated crop window — the old box at liftoff,
    * the element's own at landing — so nothing ever stretches.
+   * `'clip'` neither scales nor writes layout: the element stands at its
+   * new size and a window the old box's size opens or closes to it, for a
+   * frame whose content must lay out once and never scale.
    */
-  size?: boolean | 'crop' | 'scale';
+  size?: boolean | 'crop' | 'scale' | 'uniform' | 'clip' | 'surface';
   /**
    * Which space the delta is measured in (§6.1). 'page' (default) is the
    * one space two regions agree on; 'parent' resolves the flight against
@@ -248,8 +349,11 @@ export interface MoveStep extends StepBase {
   spring?: SpringSpec;
   /** the counterpart-skin policy: cross mid-flight, carry to the landing, or neither (§6.3) */
   swap?: 'during' | 'none' | 'settle';
-  /** borrow a beacon's box as the end of the move instead of where the sprite landed */
-  to?: BeaconRef;
+  /**
+   * borrow a beacon's box as the end of the move instead of where the sprite
+   * landed, or its return address: the thing it came out of
+   */
+  to?: BeaconRef | ReturnRef;
 }
 export interface HoldStep extends StepBase {
   /** keep the values after the window instead of releasing them */
@@ -410,6 +514,16 @@ export interface Camera3DState {
  * the previous waypoint (and, for the first, from the pose in force), the
  * way keyframe holds work everywhere else.
  */
+/** a camera3d cue's curve, for a host to play as platform animations (run.ts) */
+export interface Camera3DFlight {
+  /** ms into the window the flight begins at: where the run's clock stands */
+  at: number;
+  /** the window's length in ms */
+  ms: number;
+  /** the shot at even times over the window, the first at its start and the last at its end */
+  samples: Camera3DState[];
+}
+
 export interface Camera3DWaypoint {
   /**
    * A SPLICE. This waypoint is the first frame of a NEW SHOT: the path
@@ -609,6 +723,8 @@ export interface Block {
    */
   at?: AnchorRef;
   children: TimelineNode[];
+  /** sprites the block takes from the generic steps beside it (see StepBase) */
+  claims?: Query | Query[];
   /**
    * Milliseconds before the block's contents start, inside its slot. The
    * template speaks seconds; the block component converts at the boundary.
@@ -703,6 +819,45 @@ export interface Cue {
       y?: number;
       yaw?: number;
     };
+  };
+  /**
+   * A 'clip' move over a participant with a crop: the window runs from one
+   * size to another, pinned top-left in the participant's own box, and the
+   * travel, the crop's layers and any carried face play as one platform
+   * animation group on one baked clock (run.ts, startCrop)
+   */
+  crop?: {
+    /** the participant's laid-out size: the crop's layers are this big */
+    box: { height: number; width: number };
+    /** the face carried inside, its scale and its fade */
+    face?: {
+      element: HTMLElement;
+      fade: { delay: number; duration: number };
+      opacity: [number, number];
+      /** the solid plate under the face, and its own fade */
+      plate?: {
+        element: HTMLElement;
+        fade: { delay: number; duration: number };
+      };
+      scale: [number, number];
+    };
+    /**
+     * A close's hand-off: the flyer itself fades out over the end of its
+     * flight, over the thing it goes back into, standing beneath it at
+     * home, so the thing's own type, colour and corners cross in rather
+     * than switching on at the landing
+     */
+    handOff?: { delay: number; duration: number };
+    layers: HTMLElement[];
+    /**
+     * the participant's paint-only surface, outside the crop: it scales
+     * with the window, so its edge and cast shade go with the card
+     */
+    surface?: HTMLElement;
+    window: [
+      { height: number; width: number },
+      { height: number; width: number },
+    ];
   };
   /** text delivery: the run splits the sprite and plays the slots inside `duration` */
   delivery?: { by: DeliveryBy; order: DeliveryOrder; stagger: number };

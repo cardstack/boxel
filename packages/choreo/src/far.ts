@@ -19,7 +19,8 @@
  *   1. MEASURE — every region builds its changeset. Nobody has run anything,
  *      so nobody's in-flight values are polluting anybody else's measurement.
  *   2. MATCH   — inserted ids are paired against removed ids in OTHER regions.
- *   3. RUN     — every region compiles and plays its own timeline.
+ *   3. RUN     — every region compiles its own timeline and reads what its
+ *                run starts from; then every region plays.
  *
  * All three are synchronous, so no frame is painted between a region measuring
  * and a region pinning its start values. That matters: the whole reason cues
@@ -38,25 +39,77 @@
  */
 import { registerBusyProbe } from 'glimmer-motion';
 
+import { mayPair } from './scope.ts';
 import type { ChoreoNode, Sprite } from './types.ts';
 
 /** one region's measured pass, waiting for the others before it runs */
 export interface Pass {
+  /** the region's box as the measure read it, so the finish reads no layout of its own */
+  after?: DOMRect;
   claimed: ChoreoNode[];
   host: PassHost;
   inserted: Sprite[];
   kept: Sprite[];
   removed: Sprite[];
+  /**
+   * the region keeps its run as it is: the pass changed nothing but what is
+   * inside something the run is flying (ADR 018 §1.4), decided before
+   * anything was released. Its leavers are still here for the match, so a
+   * region elsewhere can receive one; nothing of its own is measured or
+   * played
+   */
+  ride?: boolean;
   root: HTMLElement;
+  /** and its layout size then, for the same reason */
+  rootSize?: { height: number; width: number };
 }
 
 export interface PassHost {
-  /** phase 3: compile and play, now that identities have been reconciled */
-  finishPass(pass: Pass): void;
+  /**
+   * a region that freezes what is inside it for the span of its run
+   * (`@freeze`): a pass of its that will play holds every region inside it
+   */
+  freezes?(): boolean;
+  /**
+   * a pass measured inside a region that is freezing: it plays nothing, and
+   * lands what it measured at rest
+   */
+  holdPass?(pass: Pass): void;
   /** phase 1: snapshot vs. now, into a changeset — no animation started yet */
   measurePass(): Pass | undefined;
+  /**
+   * phase 3, now that identities have been reconciled: compile and read,
+   * writing nothing, and return the writes (the play) — run once every
+   * region has read
+   */
+  planPass(pass: Pass): (() => void) | void;
   /** the nearest element the region scrolls inside, if any */
   scroller?(): HTMLElement | null;
+}
+
+/**
+ * The roots of the regions freezing right now (`@freeze`): while one's run
+ * flies, every region inside it sits its passes out, as `@idle` does, and
+ * wakes once the run lands, at rest, with nothing replayed.
+ */
+const frozen = new Set<HTMLElement>();
+
+/** hold everything inside `root`; returns the release */
+export function hold(root: HTMLElement): () => void {
+  frozen.add(root);
+  return () => {
+    frozen.delete(root);
+  };
+}
+
+/** is `el` inside a region that is freezing (not that region itself)? */
+export function isHeld(el: Element): boolean {
+  for (const root of frozen) {
+    if (root !== el && root.contains(el)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 const intents = new Set<PassHost>();
@@ -79,15 +132,6 @@ export function join(host: PassHost) {
     booked = true;
     schedule(runBarrier);
   }
-}
-
-/**
- * Has a region announced a pass in this render yet? The first to announce is
- * the first region the render reaches, which is the moment every region takes
- * its "before" (see `snapshotEvery` in choreo.gts).
- */
-export function passOpen(): boolean {
-  return booked;
 }
 
 export function leave(host: PassHost) {
@@ -142,11 +186,18 @@ export function registerSettle(fn: () => void): () => void {
   };
 }
 
+/** which barrier is running: the devtools group one pass's regions by it */
+let barriers = 0;
+export function currentBarrier(): number {
+  return barriers;
+}
+
 /** each scroller the barrier holds while its regions measure, with its strut */
 const held = new Map<Element, HTMLElement>();
 
 function runBarrier() {
   booked = false;
+  barriers++;
   const hosts = [...intents];
   intents.clear();
   beforeMeasure();
@@ -186,18 +237,37 @@ function runBarrier() {
     }
   }
   try {
-    const passes: Pass[] = [];
+    let passes: Pass[] = [];
     for (const host of hosts) {
       const pass = host.measurePass();
       if (pass) {
         passes.push(pass);
       }
     }
+    // a freezing region about to play holds what is inside it from this very
+    // pass: a card that mounts with the crossing lands at rest, not on a
+    // flight of its own under the one that carries it
+    const freezing = passes
+      .filter((p) => !p.ride && p.host.freezes?.() && moves(p))
+      .map((p) => p.root);
+    const inside = (p: Pass) =>
+      Boolean(p.host.holdPass) &&
+      (isHeld(p.root) ||
+        freezing.some((r) => r !== p.root && r.contains(p.root)));
+    if (passes.some(inside)) {
+      for (const p of passes.filter(inside)) {
+        p.host.holdPass!(p);
+      }
+      passes = passes.filter((p) => !inside(p));
+    }
     if (passes.length > 1) {
       match(passes);
     }
-    for (const pass of passes) {
-      pass.host.finishPass(pass);
+    // every region reads before any region writes: a region that read after
+    // another's play would lay the whole page out again for its own reads
+    const plays = passes.map((pass) => pass.host.planPass(pass));
+    for (const play of plays) {
+      play?.();
     }
   } finally {
     for (const el of held.values()) {
@@ -262,6 +332,22 @@ function strut(scroller: HTMLElement): HTMLElement | undefined {
   return el;
 }
 
+/** a pass that changes what is on screen: something comes, goes or moves */
+function moves(pass: Pass): boolean {
+  return (
+    pass.inserted.length > 0 ||
+    pass.removed.length > 0 ||
+    pass.kept.some(
+      (s) =>
+        s.delta !== undefined &&
+        (s.delta.x !== 0 ||
+          s.delta.y !== 0 ||
+          s.delta.width !== 0 ||
+          s.delta.height !== 0),
+    )
+  );
+}
+
 const deltaOf = (s: Sprite) =>
   s.initial && s.final
     ? {
@@ -271,6 +357,24 @@ const deltaOf = (s: Sprite) =>
         y: s.final.page.y - s.initial.page.y,
       }
     : undefined;
+
+/**
+ * Inside something arriving on a flight of its own (a card opening out of
+ * a press, or arriving paired with its old face), a participant arrives
+ * with it, as one unit (ADR 018 §1.4): it is not paired with its namesake
+ * in another region, which would fly it in on a flight of its own, from
+ * wherever that region stands, inside the card that is already flying. A
+ * card that only appears lets what is in it fly in from elsewhere.
+ */
+function ridesArrival(s: Sprite, pass: Pass): boolean {
+  return pass.inserted.some(
+    (o) =>
+      o !== s &&
+      (o.origin !== undefined || o.counterpart !== undefined) &&
+      o.element !== s.element &&
+      o.element.contains(s.element),
+  );
+}
 
 /**
  * Pair an id inserted in one region against the same id removed in another.
@@ -284,7 +388,28 @@ const deltaOf = (s: Sprite) =>
 function match(passes: Pass[]) {
   for (const pass of passes) {
     for (const s of pass.inserted) {
-      if (s.id === null || s.counterpart) {
+      if (s.id === null || ridesArrival(s, pass)) {
+        continue;
+      }
+      // A drop under way: the ghost layer's face is where the carried item
+      // IS on screen, and it takes precedence over where the item was
+      // before the lift, which a same-region counterpart (the held source
+      // leaving) would otherwise fly it from (ADR 012 §1.7). The held
+      // source is let go quietly instead.
+      const ghost = s.counterpart
+        ? passes
+            .filter((other) => other !== pass)
+            .flatMap((other) => other.removed)
+            .find((r) => r.role === 'ghost' && r.id === s.id && !r.sent)
+        : undefined;
+      if (ghost) {
+        ghost.sent = true;
+        s.counterpart = ghost;
+        s.initial = ghost.initial;
+        s.delta = deltaOf(s);
+        continue;
+      }
+      if (s.counterpart) {
         continue;
       }
       for (const other of passes) {
@@ -292,7 +417,7 @@ function match(passes: Pass[]) {
           continue;
         }
         const sender = other.removed.find(
-          (r) => r.id === s.id && !r.counterpart && !r.sent,
+          (r) => r.id === s.id && !r.counterpart && !r.sent && mayPair(r, s),
         );
         if (sender) {
           sender.sent = true;

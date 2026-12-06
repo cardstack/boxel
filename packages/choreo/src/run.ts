@@ -21,11 +21,13 @@ import {
   type FrameData,
   generateLinearEasing,
   mix,
+  positionalKeys,
   spring as springGenerator,
   time,
 } from 'motion-dom';
 import { easingDefinitionToFunction } from 'motion-utils';
 
+import { carryContext } from './copy.ts';
 import {
   cssEasing,
   deliver,
@@ -35,7 +37,9 @@ import {
 } from './deliver.ts';
 import { sampleThrough, settleThrough } from './path.ts';
 import { choreoHostById } from './registry.ts';
+import { type MeasureSpace, within } from './space.ts';
 import type {
+  Camera3DFlight,
   Camera3DState,
   CameraState,
   ChoreoNode,
@@ -101,7 +105,10 @@ export interface Run {
   /** open the gate the run is parked at; mid-segment, complete the segment and park (§4.1) */
   advance(): void;
   /** stop everything; removed sprites are released unless a next run is keeping them (`keep`) */
-  cancel(keep?: Set<ChoreoNode>): void;
+  cancel(
+    keep?: Set<ChoreoNode>,
+    continuing?: Map<ChoreoNode, Set<string>>,
+  ): void;
   cues: Cue[];
   /** the run's full length in seconds at 1×, gates included */
   readonly duration: number;
@@ -152,14 +159,12 @@ export interface Run {
    */
   readonly paused: boolean;
   play(): void;
-  /** a pass measured and decided to keep this run: put the picture back */
-  reassert(): void;
   /** put every element this run has touched back to its resting layout NOW */
   releaseForMeasure(): void;
   /** stand back up rested tween values the replacement drives itself (see ChoreoRun.restoreRested) */
   restoreRested(drives: (ve: VisualElement, key: string) => boolean): void;
   /**
-   * One build backwards — Keynote's rule. Land PARKED at the previous
+   * One build backwards — a presentation's rule. Land PARKED at the previous
    * gate with everything ahead re-closed, and HOLD: a retreat never
    * plays, never self-opens a @delay gate, and the next advance() replays
    * the un-built segment forward. False when nothing stands behind the
@@ -182,6 +187,16 @@ export interface Run {
   time: number;
   /** what every driven value was doing at the moment of interruption */
   velocities: Velocities;
+  /**
+   * Read the layout as the stylesheet asks for it, with this run's size
+   * writes lifted for the span of `read` and put back before anything
+   * paints: the inline width and height it borrowed, and the platform
+   * animations playing them. Nothing is cancelled, jumped or seeked (ADR
+   * 019 §1.3). What else the run writes is transforms and clips, which no
+   * offset reads, so a pass can decide a keep from offsets while the run
+   * flies or holds.
+   */
+  withRestSizes<T>(read: () => T): T;
 }
 
 interface RunOptions {
@@ -225,6 +240,14 @@ interface RunOptions {
    */
   onCamera3D?(state: Camera3DState): void;
   /**
+   * A `c.Camera3D` cue began while playing: its whole curve, sampled at
+   * even times over its window, for the host to play as platform
+   * animations and follow (ADR 007 §1.4). The animations it returns are
+   * the cue's: the run cancels them on a scrub, a landing or a
+   * replacement, and the host's next write is inline.
+   */
+  onCamera3DFlight?(flight: Camera3DFlight): Animation[] | undefined;
+  /**
    * A `c.Perform` command entered the folded set: dispatch it (§C4).
    * Deferred past the render pass, in time order, once per fold entry.
    */
@@ -236,6 +259,8 @@ interface RunOptions {
    */
   onPerformReset?(): void;
   onSpriteDone(sprite: Sprite): void;
+  /** what a cue's origin reads, taken before the pass wrote (`readOrigins`) */
+  origins?: Map<Cue, Record<string, PropValue>>;
   /** the region's elevated layer, where c.Raise promotes the living */
   raisedLayer?: HTMLElement;
   /**
@@ -249,6 +274,8 @@ interface RunOptions {
    */
   reduced?: boolean;
   removed: Sprite[];
+  /** the space the region measures in; the run's own reads use it too */
+  space?: MeasureSpace;
   /** the svg the tethers draw into */
   tetherLayer?: SVGSVGElement;
 }
@@ -266,6 +293,49 @@ function isSpring(transition: Record<string, unknown> | undefined): boolean {
     'stiffness' in transition ||
     'visualDuration' in transition
   );
+}
+
+/** hand a crop back: its layers clip nothing and stand where they are laid out */
+function cropContent(crop: NonNullable<Cue['crop']>): HTMLElement | undefined {
+  const inner = crop.layers[crop.layers.length - 1];
+  if (!inner) {
+    return undefined;
+  }
+  for (const child of inner.children) {
+    if (
+      child instanceof HTMLElement &&
+      !child.hasAttribute('data-choreo-face')
+    ) {
+      return child;
+    }
+  }
+  return undefined;
+}
+
+function releaseCrop(crop: NonNullable<Cue['crop']>) {
+  for (const layer of crop.layers) {
+    layer.style.removeProperty('overflow');
+    layer.style.removeProperty('transform');
+  }
+  crop.surface?.style.removeProperty('transform');
+  crop.surface?.style.removeProperty('opacity');
+  const content = cropContent(crop);
+  content?.style.removeProperty('transform');
+  content?.style.removeProperty('transform-origin');
+}
+
+/**
+ * A value as it stands once its cue has landed: a window that ends wide
+ * open (a frame's `size: 'surface'` or `'clip'` window, `inset(0px)`) is
+ * no clip at all, and is written as none, since an inset of nothing still
+ * clips whatever the frame paints past its edge (its shadow, its ring)
+ */
+function landed(key: string, value: unknown): unknown {
+  return key === 'clipPath' &&
+    typeof value === 'string' &&
+    /^inset\((0(px)?\s*)+(round [^)]*)?\)$/.test(value.trim())
+    ? 'none'
+    : value;
 }
 
 /**
@@ -335,7 +405,70 @@ function carryVelocity(
 const dash = (key: string) =>
   key.replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
 
+/**
+ * What each element's fades and springs last left on it, across runs, with
+ * the state the element declared when they did (`data-choreo-state`): a
+ * run's end values stand as the author's end state, until the element's
+ * declared state changes and no score sets them again (`releaseStale`).
+ */
+const tweened = new WeakMap<
+  VisualElement,
+  Map<string, { el: HTMLElement; state: string | null }>
+>();
+
+/**
+ * Hand back to the stylesheet what a fade or a spring left on these
+ * elements for a state they no longer declare, where `targeted` (the keys
+ * this pass's score sets on each) does not set it again. Left behind, such
+ * a value is an end state the stylesheet does not say, and it stands until
+ * something else writes it: a pane faded out and shown again by a render
+ * that selected no fade stayed invisible.
+ */
+export function releaseStale(
+  sprites: { element: HTMLElement; node: ChoreoNode }[],
+  targeted: Map<ChoreoNode, Set<string>>,
+): void {
+  for (const { element, node } of sprites) {
+    const ve = node.visualElement;
+    const keys = ve && tweened.get(ve);
+    if (!ve || !keys) {
+      continue;
+    }
+    const state = element.getAttribute('data-choreo-state');
+    let released = false;
+    for (const [key, left] of keys) {
+      if (left.state === state || targeted.get(node)?.has(key)) {
+        continue;
+      }
+      ve.removeValue(key);
+      left.el.style.removeProperty(dash(key));
+      keys.delete(key);
+      released = true;
+    }
+    if (!keys.size) {
+      tweened.delete(ve);
+    }
+    if (released) {
+      ve.render();
+    }
+  }
+}
+
 const noop = () => {};
+
+/**
+ * `key`'s computed value on `el`, as the number it is when it is one: a
+ * keyframe pair of a string and a number (`['1', 0]`) is one motion will
+ * not animate between, and lands at once
+ */
+function computedValue(el: HTMLElement, key: string): PropValue {
+  const value = getComputedStyle(el).getPropertyValue(dash(key));
+  if (!value) {
+    return 0;
+  }
+  const number = Number(value);
+  return Number.isNaN(number) ? value : number;
+}
 
 const SIZES: Record<string, true> = { height: true, width: true };
 
@@ -382,12 +515,56 @@ function releaseHold(ve: VisualElement, el: HTMLElement, held: HeldValue[]) {
   ve.scheduleRender();
 }
 
+/**
+ * Set a platform animation to `at` ms into its window. Seeked while it is
+ * pending, it starts from that time at the first frame the platform
+ * paints it, however late that frame comes (a card's slow first render):
+ * the first frame shows where the run starts. Until that frame it is
+ * behind the run's clock by the wait, which is why a baked track lands
+ * when the platform says it has, not when the clock does (platformDone).
+ */
+function startOn(anim: Animation, at: number, rate: number) {
+  anim.playbackRate = rate;
+  anim.currentTime = at;
+}
+
+/**
+ * Whether every platform animation a track plays has reached its end: a
+ * finished animation holds its last frame (`fill: both`), so landing the
+ * finals inline and cancelling it then is invisible, while cancelling it
+ * on the run's clock, while it is still a frame behind, lands it early.
+ */
+/** two camera shots the same to well under a pixel or a degree */
+function sameShot(a: Camera3DState, b: Camera3DState): boolean {
+  const near = (x: number, y: number) => Math.abs(x - y) < 1e-6;
+  return (
+    near(a.dolly, b.dolly) &&
+    near(a.pitch, b.pitch) &&
+    near(a.x, b.x) &&
+    near(a.y, b.y) &&
+    near(a.yaw, b.yaw) &&
+    near(a.look?.x ?? 0, b.look?.x ?? 0) &&
+    near(a.look?.y ?? 0, b.look?.y ?? 0) &&
+    near(a.look?.z ?? 0, b.look?.z ?? 0)
+  );
+}
+
+function platformDone(t: Track): boolean {
+  return (t.platform ?? []).every((a) => a.playState === 'finished');
+}
+
 /** what one cue is doing right now */
 interface Track {
   /** camera: the aim point in force when this step began */
   aimFrom?: { x: number; y: number };
   /** camera: this step's own aim point, frozen at its start */
   aimTo?: { x: number; y: number };
+  /**
+   * target: the pairs playing as platform animations (bakeTarget), each
+   * with its eased progress over its own window, so an interruption can
+   * read how fast it was going without a motion value having moved
+   */
+  baked?: Map<string, BakedValue>;
   /** camera: the platform animation flying the region's frame (§6.3) */
   cameraAnimation?: Animation;
   /** camera: where the frame stood when this step began */
@@ -397,6 +574,8 @@ interface Track {
   /** camera: the resolved absolute target — relative cues (`by`) resolve
    * against the pose in force at start, absolute cues fill from it */
   cameraTo?: CameraState;
+  /** the computed values its origin would read, taken before the pass wrote (`readOrigins`) */
+  computed?: Record<string, PropValue>;
   controls?: AnimationPlaybackControls[];
   cue: Cue;
   delivery?: Delivery;
@@ -430,10 +609,193 @@ interface Track {
   };
   start: number;
   started: boolean;
+  /** camera3d: the shot holds still for the cue's whole span, so nothing is flown */
+  still?: boolean;
   /** camera3d: the resolved absolute shot this cue lands on */
   to3d?: Camera3DState;
   /** tether: the wire this step draws */
   wire?: SVGPathElement;
+}
+
+/** the values a track writes into the element's transform */
+const TRANSFORMS = new Set([
+  'x',
+  'y',
+  'z',
+  'scale',
+  'scaleX',
+  'scaleY',
+  'rotate',
+  'rotateX',
+  'rotateY',
+]);
+
+/**
+ * The parts of an element's transform in the order motion composes them,
+ * so a transform the platform animates composes exactly as the one motion
+ * renders inline before and after it
+ */
+const TRANSFORM_ORDER = [
+  'x',
+  'y',
+  'z',
+  'translateX',
+  'translateY',
+  'translateZ',
+  'scale',
+  'scaleX',
+  'scaleY',
+  'rotate',
+  'rotateX',
+  'rotateY',
+  'rotateZ',
+  'skew',
+  'skewX',
+  'skewY',
+] as const;
+
+const TRANSFORM_FUNCTION: Record<string, string> = {
+  x: 'translateX',
+  y: 'translateY',
+  z: 'translateZ',
+};
+
+/** one transform part as CSS: motion's default units for a bare number */
+function transformPart(key: string, value: unknown): string {
+  const fn = TRANSFORM_FUNCTION[key] ?? key;
+  let v = String(value);
+  if (typeof value === 'number') {
+    if (key.startsWith('rotate') || key.startsWith('skew')) {
+      v += 'deg';
+    } else if (!key.startsWith('scale')) {
+      v += 'px';
+    }
+  }
+  return `${fn}(${v})`;
+}
+
+/** the values a cue's target may play as platform animations (bakeTarget) */
+const PLATFORM_KEYS = new Set([
+  ...TRANSFORMS,
+  'opacity',
+  'clipPath',
+  'filter',
+  'backgroundColor',
+  'color',
+  'width',
+  'height',
+]);
+
+const UNITLESS = new Set(['opacity', 'scale', 'scaleX', 'scaleY']);
+
+/** a non-transform value as CSS: a bare number is px unless unitless */
+function cssValue(key: string, value: unknown): string {
+  return typeof value === 'number' && !UNITLESS.has(key)
+    ? `${value}px`
+    : String(value);
+}
+
+/** a target value playing on the platform: its keyframes and its clock */
+interface BakedValue {
+  /** the platform animation playing it, whose time is the frame being drawn */
+  animation?: Animation;
+  /** the value `ms` into its window, for numeric keyframes; undefined otherwise */
+  at: (ms: number) => number | undefined;
+  /** ms into the track's window before it starts */
+  delay: number;
+  /** its length in ms */
+  ms: number;
+}
+
+/**
+ * How a target value's transition is read: the cue's, or the one the value
+ * has of its own (`transition[key]`: a delayed fade, a carried velocity)
+ */
+function transitionFor(
+  transition: Record<string, unknown>,
+  key: string,
+): Record<string, unknown> {
+  const own = transition[key];
+  return own && typeof own === 'object' && !Array.isArray(own)
+    ? (own as Record<string, unknown>)
+    : transition;
+}
+
+/**
+ * A target value's keyframes as the platform plays them: their offsets
+ * (`times`, else evenly spaced), the easing between each pair of them as a
+ * linear() over that segment, and the value at any ms for numeric frames.
+ * A spring is sampled on the pair's own distance, so a carried velocity
+ * (in the value's units per second) means what it says
+ */
+function bakeFrames(
+  transition: Record<string, unknown>,
+  frames: PropValue[],
+  ms: number,
+): { at: BakedValue['at']; easings: string[]; offsets: number[] } | null {
+  const n = frames.length;
+  // a frame read off the computed style is a string ('12px', '45deg'): its
+  // number is the value the platform draws, in motion's default unit
+  const numeric = frames.map((f) =>
+    typeof f === 'number'
+      ? f
+      : typeof f === 'string' && /^-?\d*\.?\d+(px|deg)?$/.test(f)
+        ? Number.parseFloat(f)
+        : Number.NaN,
+  );
+  const isNumeric = numeric.every((v) => !Number.isNaN(v));
+  if (isSpring(transition)) {
+    if (n !== 2) {
+      return null;
+    }
+    const a = isNumeric ? numeric[0]! : 0;
+    const b = isNumeric ? numeric[1]! : 1;
+    const generator = springGenerator({
+      ...transition,
+      keyframes: [a, b === a ? a + 1 : b],
+    } as never);
+    const distance = b - a || 1;
+    const progress = (t: number) => (generator.next(t).value - a) / distance;
+    return {
+      at: isNumeric
+        ? (t) => a + (b - a) * progress(Math.min(ms, Math.max(0, t)))
+        : () => undefined,
+      easings: [generateLinearEasing((p: number) => progress(p * ms), ms)],
+      offsets: [0, 1],
+    };
+  }
+  const times = transition['times'] as number[] | undefined;
+  const offsets =
+    times && times.length === n
+      ? times
+      : frames.map((_, i) => (n > 1 ? i / (n - 1) : 1));
+  const ease = easingDefinitionToFunction(
+    (transition['ease'] as never) ?? 'easeInOut',
+  );
+  const easings = offsets.slice(0, -1).map((from, i) => {
+    const segment = Math.max(1, (offsets[i + 1]! - from) * ms);
+    return generateLinearEasing(ease, segment);
+  });
+  return {
+    at: isNumeric
+      ? (t) => {
+          const p = ms > 0 ? Math.min(1, Math.max(0, t / ms)) : 1;
+          let i = 0;
+          while (i < n - 2 && p >= offsets[i + 1]!) {
+            i++;
+          }
+          const span = offsets[i + 1]! - offsets[i]!;
+          const local = span > 0 ? (p - offsets[i]!) / span : 1;
+          return (
+            numeric[i]! +
+            (numeric[i + 1]! - numeric[i]!) *
+              ease(Math.min(1, Math.max(0, local)))
+          );
+        }
+      : () => undefined,
+    easings,
+    offsets,
+  };
 }
 
 let warnedPrivateFields = false;
@@ -491,25 +853,26 @@ export class ChoreoRun implements Run {
     rest?: PropValue;
     ve: VisualElement;
   }[] = [];
-  /** what the last releaseForMeasure retired, so a kept pass can put it back */
+  /**
+   * the transforms in-flight tweens carry, which the last releaseForMeasure
+   * rested, so a replacement that drives one can stand it back up
+   * (restoreRested)
+   */
   private retired: {
-    borrowed: {
-      el: HTMLElement;
-      key: string;
-      prior: string;
-      value: unknown;
-      ve: VisualElement;
-    }[];
-    moved: {
-      key: string;
-      rest?: PropValue;
-      value: unknown;
-      ve: VisualElement;
-    }[];
-    /** transforms in-flight tweens carry, rested for the measure */
     tweened: { key: string; value: unknown; ve: VisualElement }[];
-  } = { borrowed: [], moved: [], tweened: [] };
-  private owned: { el: HTMLElement; key: string; ve: VisualElement }[] = [];
+  } = { tweened: [] };
+  /**
+   * every value this run pinned, for the span of the run and after it: a
+   * size carries what the style attribute said before the pin, so a read
+   * at rest (withRestSizes) can lift the run's write however the run was
+   * driven since (played, released at its end, scrubbed back)
+   */
+  private owned: {
+    el: HTMLElement;
+    key: string;
+    prior?: string;
+    ve: VisualElement;
+  }[] = [];
   private cancelled = false;
   private ended = false;
   private resolveFinished!: () => void;
@@ -575,6 +938,7 @@ export class ChoreoRun implements Run {
       const start = cue.start * s;
       const duration = cue.duration * s;
       this.tracks.push({
+        computed: options.origins?.get(cue),
         cue,
         end: start + duration,
         passed: false,
@@ -617,7 +981,37 @@ export class ChoreoRun implements Run {
     this.evaluate();
     this.startTicking();
     activeRuns.add(this);
-    void this.finished.then(() => activeRuns.delete(this));
+    void this.finished.then(() => {
+      activeRuns.delete(this);
+      this.unlayer();
+    });
+  }
+
+  /**
+   * Elements promoted to their own compositor layer while they fly, with
+   * the will-change each had before. A transform the engine writes each
+   * frame on an unpromoted element makes the browser repaint and re-raster
+   * it at every step (a scaling sheet with a whole card in it measured ten
+   * times the raster); promoted, it is rastered once and the GPU moves the
+   * texture. Released when the run settles or is cancelled.
+   */
+  private layered = new Map<HTMLElement, string>();
+
+  private layer(el: HTMLElement) {
+    if (this.layered.has(el)) {
+      return;
+    }
+    this.layered.set(el, el.style.willChange);
+    if (!el.style.willChange) {
+      el.style.willChange = 'transform';
+    }
+  }
+
+  private unlayer() {
+    for (const [el, prior] of this.layered) {
+      el.style.willChange = prior;
+    }
+    this.layered.clear();
   }
 
   /* ---- the public face, in seconds at 1× ---- */
@@ -788,6 +1182,64 @@ export class ChoreoRun implements Run {
   hasIntegrator(): boolean {
     return this.tracks.some((t) => t.cue.kind === 'spring' || !!t.cue.derive);
   }
+  /**
+   * Live visible crop-window rects (plus any carried tile face/plate) for
+   * in-flight opening crop tracks (non-handOff). Read right before
+   * `releaseForMeasure()` so a mid-flight layout change (e.g. a fresh-loaded
+   * card resolving `prefersWideFormat` and widening from 800px to 100%)
+   * continues its opening crop and tile-face crossfade seamlessly from the
+   * current visible window rather than unclipping or dropping the tile face.
+   */
+  openingCropRects(): Map<
+    ChoreoNode,
+    { face?: HTMLElement; plate?: HTMLElement; rect: DOMRect }
+  > {
+    const out = new Map<
+      ChoreoNode,
+      { face?: HTMLElement; plate?: HTMLElement; rect: DOMRect }
+    >();
+    if (this.cancelled || this.ended) {
+      return out;
+    }
+    for (const t of this.tracks) {
+      const crop = t.cue.crop;
+      if (!crop || crop.handOff) {
+        continue;
+      }
+      const span = Math.max(1, t.end - t.start);
+      const platformTime = t.platform?.[0]?.currentTime;
+      const ms =
+        typeof platformTime === 'number'
+          ? Math.min(span, Math.max(0, platformTime))
+          : Math.min(span, Math.max(0, this.master - t.start));
+      if (ms >= span) {
+        continue;
+      }
+      const base = t.cue.sprite.final?.page;
+      if (!base) {
+        continue;
+      }
+      const p = this.cropProgress(t, ms);
+      const q = Math.min(1, p);
+      const frame = this.cropFrame(t, p);
+      const [from, to] = crop.window;
+      const w = from.width + (to.width - from.width) * q;
+      const h = from.height + (to.height - from.height) * q;
+      if (w >= 1 && h >= 1) {
+        out.set(t.cue.sprite.node, {
+          face: crop.face
+            ? (crop.face.element.cloneNode(true) as HTMLElement)
+            : undefined,
+          plate: crop.face?.plate
+            ? (crop.face.plate.element.cloneNode(true) as HTMLElement)
+            : undefined,
+          rect: new DOMRect(base.x + frame.x, base.y + frame.y, w, h),
+        });
+      }
+    }
+    return out;
+  }
+
   isDone(): boolean {
     return this.ended || this.cancelled;
   }
@@ -959,7 +1411,7 @@ export class ChoreoRun implements Run {
       return;
     }
     // mid-segment: complete it instantly and park at the gate (§4.1) —
-    // Keynote's click-through. Past the last gate, complete the run.
+    // a presenter's click-through. Past the last gate, complete the run.
     const next = this.gates.find((g) => !g.opened && g.at >= this.master);
     this.seekTo(next ? next.at : this.total);
     if (!next && this.master >= this.total && !this.standing) {
@@ -1144,7 +1596,14 @@ export class ChoreoRun implements Run {
     // A standing run has played everything it has and still is not over:
     // its open cues are the picture, and they hold until something replaces
     // them. It keeps ticking so the wires it draws keep following.
-    if (this.master >= this.total && !this.standing) {
+    // …and not before the platform has: an animation a stalled frame
+    // started late is still a frame short of its end when the clock is
+    // past it, and landing it then is the pop it was baked to avoid
+    if (
+      this.master >= this.total &&
+      !this.standing &&
+      this.tracks.every((t) => !t.started || t.passed || platformDone(t))
+    ) {
       this.finish();
     }
   };
@@ -1207,7 +1666,7 @@ export class ChoreoRun implements Run {
     this.scheduleRestill();
     // a @delay gate opens itself only when the clock ARRIVES forward: a
     // park reached by stepping back holds until the user advances — the
-    // Keynote rule. Without this, backing onto a self-opening gate
+    // presentation rule. Without this, backing onto a self-opening gate
     // replayed the build on its own a beat later.
     if (auto && gate.auto !== undefined) {
       this.autoTimer = setTimeout(() => {
@@ -1410,6 +1869,8 @@ export class ChoreoRun implements Run {
      * rather than by bookkeeping.
      */
     let shot: Camera3DState | null = null;
+    // a camera flight the platform played has ended: the landing is written
+    let landed3d = false;
     for (const t of this.tracks) {
       const { cue } = t;
       // a completed track scrubbed back into range plays again; its
@@ -1503,81 +1964,47 @@ export class ChoreoRun implements Run {
       }
       if (cue.camera3d) {
         const from: Camera3DState = shot ?? { ...this.initial3d };
-        const through = cue.camera3d.through;
-        if (through?.length) {
-          /**
-           * A PATH: the pose in force and the waypoints are the control
-           * points of a Catmull-Rom spline, sampled at the cue's eased
-           * progress. One clock over the whole chain, so the camera
-           * CROSSES each waypoint with continuous velocity instead of
-           * parking at it — and it stays a pure function of the clock,
-           * which no per-frame integrator can claim.
-           */
-          if (now <= t.start) {
-            shot = from;
-          } else {
-            const p = now >= t.end ? 1 : this.cameraProgress(t, now - t.start);
-            const settle = cue.camera3d.settle;
-            const span = t.end - t.start;
-            shot =
-              settle && span > 0
-                ? settleThrough(
-                    from,
-                    through,
-                    p,
-                    cue.camera3d.tension,
-                    (settle * 1000) / span,
-                  )
-                : sampleThrough(from, through, p, cue.camera3d.tension);
+        shot = this.shot3dAt(t, from, now);
+        // the platform draws the flight while playing (ADR 007 §1.4): the
+        // whole curve, sampled from the same function, is handed to the
+        // host once as a flight it plays as platform animations; the shot
+        // reported each frame is the host's bookkeeping, not its writes.
+        // A scrub, a landing or a replacement cancels the flight, and the
+        // host's next write is inline
+        const span = t.end - t.start;
+        if (
+          this.playing &&
+          now >= t.start &&
+          now < t.end &&
+          !t.platform &&
+          !t.still &&
+          span > 0 &&
+          this.options.onCamera3DFlight
+        ) {
+          const count = 48;
+          const samples = Array.from({ length: count + 1 }, (_, i) =>
+            this.shot3dAt(t, from, t.start + (span * i) / count),
+          );
+          // a shot that holds still (the score replayed with the pose it
+          // stands at) flies nothing: a flight puts the host's planes in
+          // motion for its span, and leaving rest and coming back to it
+          // lays the whole page out, twice, for a camera that never moved
+          if (samples.every((s) => sameShot(s, samples[0]!))) {
+            t.still = true;
+            continue;
           }
-          continue;
-        }
-        const want = cue.camera3d.to;
-        const fromLook = from.look;
-        const to = cue.camera3d.by
-          ? {
-              dolly: from.dolly * (want.dolly ?? 1),
-              look: want.look
-                ? {
-                    x: (fromLook?.x ?? 0) + want.look.x,
-                    y: (fromLook?.y ?? 0) + want.look.y,
-                    z: (fromLook?.z ?? 0) + want.look.z,
-                  }
-                : fromLook,
-              pitch: from.pitch + (want.pitch ?? 0),
-              x: from.x + (want.x ?? 0),
-              y: from.y + (want.y ?? 0),
-              yaw: from.yaw + (want.yaw ?? 0),
-            }
-          : {
-              dolly: want.dolly ?? from.dolly,
-              look: want.look ?? fromLook,
-              pitch: want.pitch ?? from.pitch,
-              x: want.x ?? from.x,
-              y: want.y ?? from.y,
-              yaw: want.yaw ?? from.yaw,
-            };
-        if (now <= t.start) {
-          shot = from; // not yet: the walk passes straight through
-        } else {
-          const p = now >= t.end ? 1 : this.cameraProgress(t, now - t.start);
-          shot = {
-            dolly: from.dolly + (to.dolly - from.dolly) * p,
-            pitch: from.pitch + (to.pitch - from.pitch) * p,
-            x: from.x + (to.x - from.x) * p,
-            y: from.y + (to.y - from.y) * p,
-            yaw: from.yaw + (to.yaw - from.yaw) * p,
-          };
-          // the aim tweens with the pose: one clock, no side-channel
-          if (to.look || fromLook) {
-            const a = fromLook ?? { x: 0, y: 0, z: 0 };
-            const b = to.look ?? a;
-            shot.look = {
-              x: a.x + (b.x - a.x) * p,
-              y: a.y + (b.y - a.y) * p,
-              z: a.z + (b.z - a.z) * p,
-            };
+          const flight = this.options.onCamera3DFlight({
+            at: now - t.start,
+            ms: span,
+            samples,
+          });
+          if (flight?.length) {
+            t.platform = flight;
           }
+        } else if (t.platform && (!this.playing || now >= t.end)) {
+          t.platform.forEach((a) => a.cancel());
+          t.platform = undefined;
+          landed3d = true;
         }
         continue;
       }
@@ -1613,8 +2040,8 @@ export class ChoreoRun implements Run {
           t.started = true;
           // the keys this cue drives are registered as MOVED, with the
           // rest the author declared: releaseForMeasure then jumps them
-          // back before a measurement, and reassert() puts them again —
-          // the same contract every flight already lives under
+          // back before a measurement, the same contract every flight
+          // already lives under
           const ve = cue.sprite.node.visualElement;
           if (ve) {
             for (const [key, rest] of Object.entries(cue.derive.rest)) {
@@ -1709,6 +2136,20 @@ export class ChoreoRun implements Run {
         if (t.origin) {
           rewinds.push(t);
         }
+      } else if (
+        t.started &&
+        now >= t.end &&
+        (cue.crop || t.baked) &&
+        !t.passed &&
+        (!this.playing || platformDone(t))
+      ) {
+        // a crop flight lands: its platform animations end, the landing is
+        // written inline, and a window back to the whole box stands down,
+        // so the crop clips nothing at rest. A baked target lands the same
+        // way: its finals go onto the motion values in the task that
+        // cancels its animations, so a release after its window (a keep's
+        // measurement) finds the values where the platform left the picture
+        this.completeTrack(t);
       } else if (t.started && now >= t.end && !cue.loop && !this.playing) {
         // scrubbed (or parked) past its end: hold the finals
         this.completeTrack(t);
@@ -1749,6 +2190,7 @@ export class ChoreoRun implements Run {
     if (shot) {
       const was = this.camera3d;
       if (
+        landed3d ||
         was.yaw !== shot.yaw ||
         was.pitch !== shot.pitch ||
         was.dolly !== shot.dolly ||
@@ -1926,6 +2368,90 @@ export class ChoreoRun implements Run {
       zoom:
         by?.zoom !== undefined ? from.zoom * by.zoom : (to.zoom ?? from.zoom),
     };
+  }
+
+  /**
+   * A camera3d cue's shot at `now`: a pure function of the clock, from
+   * the pose in force as the cue began (`from`), so it is sampled the
+   * same way for a frame, a seek, and the flight the platform plays
+   */
+  private shot3dAt(t: Track, from: Camera3DState, now: number): Camera3DState {
+    const { cue } = t;
+    const camera3d = cue.camera3d!;
+    const through = camera3d.through;
+    if (through?.length) {
+      /**
+       * A PATH: the pose in force and the waypoints are the control
+       * points of a Catmull-Rom spline, sampled at the cue's eased
+       * progress. One clock over the whole chain, so the camera
+       * CROSSES each waypoint with continuous velocity instead of
+       * parking at it — and it stays a pure function of the clock,
+       * which no per-frame integrator can claim.
+       */
+      if (now <= t.start) {
+        return from;
+      } else {
+        const p = now >= t.end ? 1 : this.cameraProgress(t, now - t.start);
+        const settle = camera3d.settle;
+        const span = t.end - t.start;
+        return settle && span > 0
+          ? settleThrough(
+              from,
+              through,
+              p,
+              camera3d.tension,
+              (settle * 1000) / span,
+            )
+          : sampleThrough(from, through, p, camera3d.tension);
+      }
+    }
+    const want = camera3d.to;
+    const fromLook = from.look;
+    const to = camera3d.by
+      ? {
+          dolly: from.dolly * (want.dolly ?? 1),
+          look: want.look
+            ? {
+                x: (fromLook?.x ?? 0) + want.look.x,
+                y: (fromLook?.y ?? 0) + want.look.y,
+                z: (fromLook?.z ?? 0) + want.look.z,
+              }
+            : fromLook,
+          pitch: from.pitch + (want.pitch ?? 0),
+          x: from.x + (want.x ?? 0),
+          y: from.y + (want.y ?? 0),
+          yaw: from.yaw + (want.yaw ?? 0),
+        }
+      : {
+          dolly: want.dolly ?? from.dolly,
+          look: want.look ?? fromLook,
+          pitch: want.pitch ?? from.pitch,
+          x: want.x ?? from.x,
+          y: want.y ?? from.y,
+          yaw: want.yaw ?? from.yaw,
+        };
+    if (now <= t.start) {
+      return from; // not yet: the walk passes straight through
+    }
+    const p = now >= t.end ? 1 : this.cameraProgress(t, now - t.start);
+    const result: Camera3DState = {
+      dolly: from.dolly + (to.dolly - from.dolly) * p,
+      pitch: from.pitch + (to.pitch - from.pitch) * p,
+      x: from.x + (to.x - from.x) * p,
+      y: from.y + (to.y - from.y) * p,
+      yaw: from.yaw + (to.yaw - from.yaw) * p,
+    };
+    // the aim tweens with the pose: one clock, no side-channel
+    if (to.look || fromLook) {
+      const a = fromLook ?? { x: 0, y: 0, z: 0 };
+      const b = to.look ?? a;
+      result.look = {
+        x: a.x + (b.x - a.x) * p,
+        y: a.y + (b.y - a.y) * p,
+        z: a.z + (b.z - a.z) * p,
+      };
+    }
+    return result;
   }
 
   private cameraProgress(t: Track, ms: number): number {
@@ -2114,8 +2640,7 @@ export class ChoreoRun implements Run {
         fill: 'both',
       },
     );
-    anim.playbackRate = this.rate;
-    anim.currentTime = Math.max(0, now - t.start);
+    startOn(anim, Math.max(0, now - t.start), this.rate);
     t.cameraAnimation = anim;
   }
 
@@ -2211,10 +2736,8 @@ export class ChoreoRun implements Run {
     const sources: FollowSource[] = derive.sources.map(
       ({ from, sprite, to }) => {
         const sv = sprite.node.visualElement;
-        const num = (key: string): number | undefined => {
-          const value = sv?.getValue(key)?.get();
-          return typeof value === 'number' ? value : undefined;
-        };
+        const num = (key: string): number | undefined =>
+          sv ? this.driving(sv, key) : undefined;
         // composed about the centre (motion's default origin): a scaling
         // source reports the box it paints, not the box it laid out
         const sx = num('scaleX') ?? num('scale') ?? 1;
@@ -2250,6 +2773,29 @@ export class ChoreoRun implements Run {
     ve.render();
   }
 
+  /**
+   * What `key` on `ve` is this frame: the value the platform is drawing,
+   * when a baked target is driving it (the motion value stands at the
+   * start until the track completes), else the motion value's own
+   */
+  private driving(ve: VisualElement, key: string): number | undefined {
+    for (const t of this.tracks) {
+      const b = t.baked?.get(key);
+      if (
+        !b ||
+        !t.started ||
+        t.passed ||
+        t.cue.sprite.node.visualElement !== ve
+      ) {
+        continue;
+      }
+      const at = (b.animation?.currentTime as number | null) ?? 0;
+      return b.at(at - b.delay);
+    }
+    const value = ve.getValue(key)?.get();
+    return typeof value === 'number' ? value : undefined;
+  }
+
   /** the window closed (or was scrubbed out of): put the declared rest back */
   private restDerived(t: Track) {
     const rest = t.cue.derive?.rest;
@@ -2272,6 +2818,17 @@ export class ChoreoRun implements Run {
     // the svg rides the camera with the scene, so client coordinates are
     // mapped through its screen CTM — a wire drawn in user units lands on
     // its sprites at any zoom, not only at identity
+    const wire = t.wire;
+    within(this.options.space, () =>
+      this.drawTetherInSpace(layer, tether, wire),
+    );
+  }
+
+  private drawTetherInSpace(
+    layer: SVGSVGElement,
+    tether: NonNullable<Track['cue']['tether']>,
+    wire: SVGPathElement,
+  ) {
     const inverse = layer.getScreenCTM()?.inverse();
     const box = layer.getBoundingClientRect();
     const toLocal = (clientX: number, clientY: number) => {
@@ -2299,7 +2856,7 @@ export class ChoreoRun implements Run {
     const a = rectOf(tether.from);
     const b = rectOf(tether.to);
     if (a && b) {
-      t.wire.setAttribute('d', tether.path(a, b));
+      wire.setAttribute('d', tether.path(a, b));
     }
   }
 
@@ -2330,8 +2887,10 @@ export class ChoreoRun implements Run {
     if (!layer || !el.isConnected || t.perch) {
       return;
     }
-    const box = el.getBoundingClientRect();
-    const layerBox = layer.getBoundingClientRect();
+    const [box, layerBox] = within(this.options.space, () => [
+      el.getBoundingClientRect(),
+      layer.getBoundingClientRect(),
+    ]);
     const s = ChoreoRun.layerScale(layer, layerBox);
     const width = box.width / s.x;
     const height = box.height / s.y;
@@ -2340,6 +2899,9 @@ export class ChoreoRun implements Run {
     placeholder.setAttribute('aria-hidden', 'true');
     placeholder.style.cssText = `visibility:hidden;width:${width}px;height:${height}px;margin:0;flex:none`;
     const prior = el.style.cssText;
+    // lifted, it keeps what its place gave it; put back, its style is
+    // restored (ADR 007 §1.7)
+    carryContext(el, { deep: false });
     el.parentNode?.insertBefore(placeholder, el);
     layer.appendChild(el);
     el.style.position = 'absolute';
@@ -2381,8 +2943,10 @@ export class ChoreoRun implements Run {
     if (!container) {
       return;
     }
-    const box = el.getBoundingClientRect();
-    const cBox = container.getBoundingClientRect();
+    const [box, cBox] = within(this.options.space, () => [
+      el.getBoundingClientRect(),
+      container.getBoundingClientRect(),
+    ]);
     // scrollTop/scrollLeft are LAYOUT pixels; the rect deltas carry every
     // transform above the container (the region's camera, a crossing
     // scaling the whole stage) and must have it divided back out — the
@@ -2439,6 +3003,10 @@ export class ChoreoRun implements Run {
     t.controls = undefined;
     t.platform?.forEach((a) => a.cancel());
     t.platform = undefined;
+    t.baked = undefined;
+    if (t.cue.crop) {
+      releaseCrop(t.cue.crop);
+    }
     const ve = t.cue.sprite.node.visualElement;
     if (ve && t.cue.target) {
       for (const key in t.cue.target) {
@@ -2463,6 +3031,9 @@ export class ChoreoRun implements Run {
         return;
       }
     }
+    if (cue.crop) {
+      this.applyCrop(t, cue.duration * this.scale);
+    }
     if (!t.origin) {
       // capture where things stood first, so a scrub back can undo this
       const origin: Record<string, PropValue> = {};
@@ -2475,12 +3046,11 @@ export class ChoreoRun implements Run {
           origin[key] =
             held !== undefined
               ? (held as PropValue)
-              : getComputedStyle(cue.sprite.element).getPropertyValue(
-                  dash(key),
-                ) || 0;
+              : (t.computed?.[key] ?? computedValue(cue.sprite.element, key));
         }
       }
       t.origin = origin;
+      t.computed = undefined;
     }
     t.passed = true;
     for (const key in cue.target) {
@@ -2499,6 +3069,12 @@ export class ChoreoRun implements Run {
     }
     t.started = true;
     t.passed = false;
+    if (
+      cue.flight ||
+      (cue.target && Object.keys(cue.target).some((k) => TRANSFORMS.has(k)))
+    ) {
+      this.layer(cue.sprite.element);
+    }
     if (cue.target && !t.origin) {
       const origin: Record<string, PropValue> = {};
       for (const key in cue.target) {
@@ -2515,12 +3091,11 @@ export class ChoreoRun implements Run {
               ? (held as PropValue)
               : latest !== undefined
                 ? latest
-                : getComputedStyle(cue.sprite.element).getPropertyValue(
-                    dash(key),
-                  ) || 0;
+                : (t.computed?.[key] ?? computedValue(cue.sprite.element, key));
         }
       }
       t.origin = origin;
+      t.computed = undefined;
     }
     if (cue.delivery) {
       // The sprite has stood pinned at its FIRST keyframes since the run
@@ -2586,6 +3161,10 @@ export class ChoreoRun implements Run {
       this.startFlight(t);
       return;
     }
+    if (cue.crop) {
+      this.startCrop(t);
+      return;
+    }
     if (!cue.target) {
       return;
     }
@@ -2607,20 +3186,499 @@ export class ChoreoRun implements Run {
       cue,
       this.options.inherit,
     );
-    // Playback rides the platform: plain tweens and springs are left free
-    // to accelerate onto WAAPI, off the main thread — a gallery of live
-    // demos cannot afford a JS driver for every value. The cost is one
-    // race: a finished accelerated animation commits its finals
-    // asynchronously, which can land AFTER a scrub's jump and overwrite
-    // it. Stills pay for the acceleration by re-asserting themselves on
-    // the frames after they are entered (scheduleRestill).
+    // Playback rides the platform (ADR 007 §1.4): every pair the platform
+    // can animate plays as a platform animation, baked from the cue's
+    // spring or curve into one linear() easing and set to the run's clock,
+    // like a flight's travel and a crop's window, so a blocked main thread
+    // delays nothing the compositor owns (a card stepping forward under a
+    // card closing, written per frame by the value engine, froze for the
+    // length of every stall). What the platform cannot take is left to the
+    // engine, which accelerates what it can of it. The cost is one race:
+    // a finished accelerated animation commits its finals asynchronously,
+    // which can land AFTER a scrub's jump and overwrite it. Stills pay for
+    // the acceleration by re-asserting themselves on the frames after they
+    // are entered (scheduleRestill).
+    if (this.bakeTarget(t, transition)) {
+      return;
+    }
+    const target: Record<string, unknown> = { ...cue.target };
     t.controls = animateTarget(ve, {
-      ...cue.target,
+      ...target,
       transition,
     } as never);
     for (const c of t.controls) {
       c.speed = this.rate;
     }
+  }
+
+  /**
+   * Play a cue's target as platform animations, when every pair of it can
+   * be one: a transform part, an opacity, a clip path, a filter, a colour
+   * or a size, from one value to another. The transform parts compose into
+   * one `transform` animation in motion's own order, with every other part
+   * the element holds carried along as a constant, so the platform's
+   * transform is the one motion renders inline before and after it. Each
+   * pair takes the cue's spring or curve, or its own (`transition[key]`),
+   * as a linear() easing over its own window; a spring is sampled on the
+   * pair's distance, so a carried velocity holds. The motion values stay
+   * where the start pinned them until the track completes, which lands the
+   * finals on them in the same task that cancels the animations.
+   */
+  private bakeTarget(
+    t: Track,
+    transition: Record<string, unknown> | undefined,
+  ): boolean {
+    const { cue } = t;
+    const ve = cue.sprite.node.visualElement;
+    const target = cue.target;
+    if (
+      !ve ||
+      !target ||
+      !transition ||
+      // a capped clock is the engine's: the platform runs on real time
+      this.options.maxFrameStep !== undefined ||
+      transition['repeat'] !== undefined
+    ) {
+      return false;
+    }
+    const values = new Map<string, PropValue[]>();
+    for (const key in target) {
+      const raw = target[key];
+      if (!PLATFORM_KEYS.has(key)) {
+        return false;
+      }
+      let frames: PropValue[] = Array.isArray(raw)
+        ? (raw as PropValue[])
+        : [t.origin?.[key] as PropValue, raw as PropValue];
+      if (frames.length < 2 || frames.some((f) => f === undefined)) {
+        return false;
+      }
+      if (this.reduced && positionalKeys.has(key)) {
+        // reduced motion: a value that moves a box lands as the window
+        // opens, and holds there, on the platform like the fades beside it
+        frames = [frames[frames.length - 1]!, frames[frames.length - 1]!];
+      }
+      values.set(key, frames);
+    }
+    if (!values.size) {
+      return false;
+    }
+    const span = Math.max(1, t.end - t.start);
+    const at = Math.max(0, this.master - t.start);
+    const el = cue.sprite.element;
+    const windows = new Map<
+      string,
+      BakedValue & { easings: string[]; offsets: number[] }
+    >();
+    for (const [key, frames] of values) {
+      const own = transitionFor(transition, key);
+      const delay = ((own['delay'] as number | undefined) ?? 0) * 1000;
+      const ms = Math.max(
+        1,
+        own['duration'] !== undefined
+          ? (own['duration'] as number) * 1000
+          : span - delay,
+      );
+      const baked = bakeFrames(own, frames, ms);
+      if (!baked) {
+        return false;
+      }
+      windows.set(key, { delay, ms, ...baked });
+    }
+    const transforms = [...values.keys()].filter((k) => TRANSFORMS.has(k));
+    // one animation composes every transform part, so they share one clock
+    // and one set of keyframes. Parts on windows of their own (a spring is
+    // baked on each part's distance, so x and y ease differently) are
+    // sampled onto one: every part's own value at each shared keyframe,
+    // linear between them, close enough together to read as the curve
+    let shared:
+      | (BakedValue & {
+          easings: string[];
+          offsets: number[];
+          value: (key: string, i: number) => number | undefined;
+        })
+      | undefined;
+    if (transforms.length > 1) {
+      const first = windows.get(transforms[0]!)!;
+      const apart = transforms.slice(1).some((key) => {
+        const w = windows.get(key)!;
+        return (
+          w.delay !== first.delay ||
+          w.ms !== first.ms ||
+          w.offsets.join() !== first.offsets.join() ||
+          w.easings.join() !== first.easings.join()
+        );
+      });
+      if (apart) {
+        if (transforms.some((key) => windows.get(key)!.at(0) === undefined)) {
+          return false;
+        }
+        const parts = transforms.map((key) => windows.get(key)!);
+        const start = Math.min(...parts.map((w) => w.delay));
+        const end = Math.max(...parts.map((w) => w.delay + w.ms));
+        const ms = Math.max(1, end - start);
+        const count = Math.max(2, Math.min(120, Math.ceil(ms / 8)));
+        const offsets = Array.from({ length: count + 1 }, (_, i) => i / count);
+        shared = {
+          at: () => undefined,
+          delay: start,
+          easings: ['linear'],
+          ms,
+          offsets,
+          value: (key, i) => {
+            const w = windows.get(key)!;
+            return w.at(start + offsets[i]! * ms - w.delay);
+          },
+        };
+      }
+    }
+    const play = (
+      frames: Keyframe[],
+      window: BakedValue & { easings: string[]; offsets: number[] },
+    ): Animation => {
+      const anim = el.animate(
+        frames.map((frame, i) => ({
+          ...frame,
+          // the easing between each keyframe and the next, baked
+          easing: window.easings[Math.min(i, window.easings.length - 1)],
+          offset: window.offsets[i],
+        })),
+        { delay: window.delay, duration: window.ms, fill: 'both' },
+      );
+      startOn(anim, at, this.rate);
+      (t.platform ??= []).push(anim);
+      return anim;
+    };
+    const baked = new Map<string, BakedValue>();
+    if (transforms.length) {
+      const window = shared ?? windows.get(transforms[0]!)!;
+      const latest = ve.latestValues as Record<string, unknown>;
+      const compose = (i: number) =>
+        TRANSFORM_ORDER.map((key) => {
+          const frames = values.get(key);
+          const value = !frames
+            ? latest[key]
+            : shared
+              ? shared.value(key, i)
+              : frames[Math.min(i, frames.length - 1)];
+          return value === undefined ? '' : transformPart(key, value);
+        })
+          .filter(Boolean)
+          .join(' ') || 'none';
+      const animation = play(
+        window.offsets.map((_, i) => ({ transform: compose(i) })),
+        window,
+      );
+      for (const key of transforms) {
+        baked.set(key, { ...windows.get(key)!, animation });
+      }
+    }
+    for (const [key, frames] of values) {
+      if (TRANSFORMS.has(key)) {
+        continue;
+      }
+      const window = windows.get(key)!;
+      // a keyframe names its property as the style object does
+      // (`clipPath`): the dashed name is silently no property at all, and
+      // the animation plays nothing (a card widening to its full width at
+      // once, its window never opening)
+      window.animation = play(
+        frames.map((value) => ({ [key]: cssValue(key, value) })),
+        window,
+      );
+      baked.set(key, window);
+    }
+    t.baked = baked;
+    t.controls = (t.platform ?? []).map(platformControls);
+    return true;
+  }
+
+  /**
+   * A crop flight's eased progress, `ms` (run clock) into its window: the
+   * spring or curve of the move, one value for everything in the flight
+   */
+  private cropProgress(t: Track, ms: number): number {
+    if (this.reduced) {
+      return ms > 0 ? 1 : 0;
+    }
+    const span = t.end - t.start;
+    const transition = t.cue.transition as
+      | (Record<string, unknown> & { ease?: unknown })
+      | undefined;
+    if (isSpring(transition)) {
+      const generator = springGenerator({
+        keyframes: [0, 1000],
+        ...(transition ?? {}),
+        velocity: 0,
+      } as never);
+      return generator.next(Math.max(0, ms) / this.scale).value / 1000;
+    }
+    const raw = span > 0 ? Math.min(1, Math.max(0, ms / span)) : 1;
+    return easingDefinitionToFunction(
+      (transition?.ease as never) ?? 'easeInOut',
+    )(raw);
+  }
+
+  /**
+   * Everything a crop flight writes at progress `p`: the travel, each layer
+   * translated so one of its corners sits on that corner of the window, and
+   * the carried face's scale. All transforms, so the compositor plays them
+   */
+  private cropFrame(t: Track, p: number) {
+    const crop = t.cue.crop!;
+    // the travel takes the spring's overshoot; a size cannot, since the
+    // window can never be bigger than the box its layers are cut from
+    const q = Math.min(1, p);
+    const lerp = (a: number, b: number, by = q) => a + (b - a) * by;
+    const [from, to] = crop.window;
+    const dx = lerp(from.width, to.width) - crop.box.width;
+    const dy = lerp(from.height, to.height) - crop.box.height;
+    const leg = (key: 'x' | 'y') => {
+      const raw = t.cue.target?.[key];
+      return Array.isArray(raw)
+        ? lerp(Number(raw[0]), Number(raw[raw.length - 1]), p)
+        : 0;
+    };
+    const w = lerp(from.width, to.width);
+    const h = lerp(from.height, to.height);
+    const contentScale = w / (crop.box.width || 1);
+    return {
+      contentScale,
+      face: crop.face && lerp(crop.face.scale[0], crop.face.scale[1]),
+      surface: `scale(${contentScale}, ${h / (crop.box.height || 1)})`,
+      layers: [
+        [dx, 0],
+        [0, dy],
+        [-dx, 0],
+        [0, -dy],
+      ].map(([x, y]) => `translate(${x}px, ${y}px)`),
+      x: leg('x'),
+      y: leg('y'),
+    };
+  }
+
+  /**
+   * An opacity on a fade inside a crop flight (the face's, the plate's),
+   * `ms` (run clock) in; the fade is in ms of the cue's own duration
+   */
+  private cropFadeAt(
+    t: Track,
+    fade: { delay: number; duration: number },
+    [a, b]: [number, number],
+    ms: number,
+  ): number {
+    const k = (t.end - t.start) / (t.cue.duration || 1);
+    const local = (ms - fade.delay * k) / Math.max(1, fade.duration * k);
+    const q = Math.min(1, Math.max(0, local));
+    const eased = easingDefinitionToFunction([0.33, 0, 0.2, 1] as never)(q);
+    return a + (b - a) * eased;
+  }
+
+  /** the same fade as platform keyframes, on the flight's linear clock */
+  private cropFadeFrames(
+    t: Track,
+    fade: { delay: number; duration: number },
+    [a, b]: [number, number],
+  ): Keyframe[] {
+    const span = Math.max(1, t.end - t.start);
+    const k = span / (t.cue.duration || 1);
+    const from = Math.min(1, (fade.delay * k) / span);
+    const to = Math.min(1, ((fade.delay + fade.duration) * k) / span);
+    return [
+      { offset: 0, opacity: a },
+      { easing: 'cubic-bezier(0.33, 0, 0.2, 1)', offset: from, opacity: a },
+      { offset: Math.max(from, to), opacity: b },
+      { offset: 1, opacity: b },
+    ];
+  }
+
+  /** draw a crop flight `ms` (run clock) in, inline: stills and landings */
+  private applyCrop(t: Track, ms: number) {
+    const crop = t.cue.crop!;
+    const ve = t.cue.sprite.node.visualElement;
+    const span = t.end - t.start;
+    const p = ms >= span ? 1 : this.cropProgress(t, ms);
+    const frame = this.cropFrame(t, p);
+    ve?.getValue('x', frame.x)!.jump(frame.x);
+    ve?.getValue('y', frame.y)!.jump(frame.y);
+    ve?.render();
+    const landed =
+      p >= 1 &&
+      crop.window[1].width >= crop.box.width &&
+      crop.window[1].height >= crop.box.height;
+    // the face stands where the flight leaves it, landed too: its platform
+    // animations are gone, and it stays in the card until the run is
+    // replaced, so a landed open must leave it faded out
+    if (crop.face) {
+      const { face } = crop;
+      face.element.style.transform = `scale(${frame.face})`;
+      // landed by the clock: the travel's spring passes 1 before it ends
+      face.element.style.opacity = String(
+        ms >= span
+          ? face.opacity[1]
+          : this.cropFadeAt(t, face.fade, face.opacity, ms),
+      );
+      if (face.plate) {
+        face.plate.element.style.opacity = String(
+          ms >= span
+            ? face.opacity[1]
+            : this.cropFadeAt(t, face.plate.fade, face.opacity, ms),
+        );
+      }
+    }
+    if (crop.handOff) {
+      t.cue.sprite.element.style.opacity = String(
+        ms >= span ? 0 : this.cropFadeAt(t, crop.handOff, [1, 0], ms),
+      );
+    }
+    if (landed) {
+      // the window is the whole box again: the crop stands down
+      releaseCrop(crop);
+      return;
+    }
+    if (crop.surface) {
+      crop.surface.style.transform = frame.surface;
+    }
+    const content = cropContent(crop);
+    if (content && Math.abs(frame.contentScale - 1) > 0.001) {
+      content.style.transformOrigin = '0 0';
+      content.style.transform = `scale(${frame.contentScale})`;
+    }
+    crop.layers.forEach((layer, i) => {
+      layer.style.overflow = 'hidden';
+      layer.style.transform = frame.layers[i]!;
+    });
+  }
+
+  /**
+   * Play a crop flight (Cue.crop) on the platform: the travel, the four
+   * layers and the carried face as transform and opacity animations, baked
+   * from one eased clock into one linear() easing and set to one time, so
+   * the compositor runs them together and a blocked main thread can never
+   * pull them apart
+   */
+  private startCrop(t: Track) {
+    const { cue } = t;
+    const crop = cue.crop!;
+    if (!this.playing) {
+      this.applyCrop(t, this.master - t.start);
+      return;
+    }
+    const span = Math.max(1, t.end - t.start);
+    const easing = generateLinearEasing(
+      (p: number) => this.cropProgress(t, p * span),
+      span,
+    );
+    // sizes stop at the end of the window; the travel overshoots and settles
+    const sized = generateLinearEasing(
+      (p: number) => Math.min(1, this.cropProgress(t, p * span)),
+      span,
+    );
+    const at = Math.min(span, Math.max(0, this.master - t.start));
+    const [start, end] = [this.cropFrame(t, 0), this.cropFrame(t, 1)];
+    const play = (el: HTMLElement, frames: Keyframe[], ease = easing) => {
+      const anim = el.animate(frames, {
+        duration: span,
+        easing: ease,
+        fill: 'both',
+      });
+      startOn(anim, at, this.rate);
+      (t.platform ??= []).push(anim);
+      return anim;
+    };
+    const move = (f: { x: number; y: number }) =>
+      `translate(${f.x}px, ${f.y}px)`;
+    play(cue.sprite.element, [
+      { transform: move(start) },
+      { transform: move(end) },
+    ]);
+    if (crop.surface) {
+      play(
+        crop.surface,
+        [{ transform: start.surface }, { transform: end.surface }],
+        sized,
+      );
+      // On open (lifting off a flat tile), bloom the elevated card surface &
+      // shadow smoothly from 0 -> 1 instead of snapping a heavy drop shadow
+      // onto the flat tile on frame 0. On close, dissolve the elevation shadow
+      // smoothly to 0 as the card descends to desk level, before hand-off.
+      if (!crop.handOff) {
+        play(
+          crop.surface,
+          [
+            { offset: 0, opacity: 0 },
+            { easing: 'cubic-bezier(0.33, 0, 0.2, 1)', offset: 0.38, opacity: 1 },
+            { offset: 1, opacity: 1 },
+          ],
+          'linear',
+        );
+      } else {
+        play(
+          crop.surface,
+          [
+            { offset: 0, opacity: 1 },
+            { offset: 0.45, opacity: 1 },
+            { easing: 'cubic-bezier(0.4, 0, 0.2, 1)', offset: 0.85, opacity: 0 },
+            { offset: 1, opacity: 0 },
+          ],
+          'linear',
+        );
+      }
+    }
+    // Width-locked uniform scale on the card content inside the rounded-corner
+    // window: the entire card width fits cleanly inside the tile from frame 0
+    // with zero clipped right-edge controls and zero text stretching.
+    const content = cropContent(crop);
+    if (content && Math.abs(start.contentScale - end.contentScale) > 0.001) {
+      content.style.transformOrigin = '0 0';
+      play(
+        content,
+        [
+          { transform: `scale(${start.contentScale})` },
+          { transform: `scale(${end.contentScale})` },
+        ],
+        sized,
+      );
+    }
+    crop.layers.forEach((layer, i) => {
+      layer.style.overflow = 'hidden';
+      play(
+        layer,
+        [{ transform: start.layers[i] }, { transform: end.layers[i] }],
+        sized,
+      );
+    });
+    if (crop.face) {
+      const face = crop.face;
+      play(
+        face.element,
+        [
+          { transform: `scale(${start.face})` },
+          { transform: `scale(${end.face})` },
+        ],
+        sized,
+      );
+      play(
+        face.element,
+        this.cropFadeFrames(t, face.fade, face.opacity),
+        'linear',
+      );
+      if (face.plate) {
+        play(
+          face.plate.element,
+          this.cropFadeFrames(t, face.plate.fade, face.opacity),
+          'linear',
+        );
+      }
+    }
+    if (crop.handOff) {
+      play(
+        cue.sprite.element,
+        this.cropFadeFrames(t, crop.handOff, [1, 0]),
+        'linear',
+      );
+    }
+    t.controls = (t.platform ?? []).map(platformControls);
   }
 
   /** put the sprite at progress `p` of its sampled flight path (§4.4) */
@@ -2728,19 +3786,29 @@ export class ChoreoRun implements Run {
       ),
       fill: 'both',
     });
-    anim.playbackRate = this.rate;
-    anim.currentTime = Math.min(span, Math.max(0, this.master - t.start));
+    startOn(
+      anim,
+      Math.min(span, Math.max(0, this.master - t.start)),
+      this.rate,
+    );
     (t.platform ??= []).push(anim);
     controls.push(platformControls(anim));
-    // size pairs still ride the engine; position rides the sampled path
+    // the size pairs ride the platform with it (bakeTarget); what the
+    // platform cannot take rides the engine
     if (cue.target && Object.keys(cue.target).length) {
       const transition = scaleTransition(
         { ...cue.transition, onUpdate: noop } as never,
         this.scale,
       ) as Record<string, unknown>;
-      controls.push(
-        ...animateTarget(ve, { ...cue.target, transition } as never),
-      );
+      if (this.bakeTarget(t, transition)) {
+        // bakeTarget took every platform animation, the travel included
+        controls.length = 0;
+        controls.push(...t.controls!);
+      } else {
+        controls.push(
+          ...animateTarget(ve, { ...cue.target, transition } as never),
+        );
+      }
     }
     for (const c of controls) {
       c.speed = this.rate;
@@ -2753,6 +3821,10 @@ export class ChoreoRun implements Run {
     const { cue } = t;
     const ve = cue.sprite.node.visualElement;
     if (!ve || (!cue.target && !cue.flight)) {
+      return;
+    }
+    if (cue.crop) {
+      this.applyCrop(t, now - t.start);
       return;
     }
     if (cue.flight) {
@@ -2772,10 +3844,44 @@ export class ChoreoRun implements Run {
       ? null
       : easingDefinitionToFunction((transition?.ease as never) ?? 'easeInOut');
     for (const key in cue.target) {
+      // a value with a transition of its own (`transition[key]`, a delayed
+      // fade inside a flight) is drawn on that one, as playback draws it,
+      // so a still matches the frame a live run would show
+      const own = transition?.[key];
+      const keyed =
+        own && typeof own === 'object' && !Array.isArray(own)
+          ? (own as Record<string, unknown> & { ease?: unknown })
+          : null;
+      const kt = keyed ?? transition;
+      const kSprung = keyed ? isSpring(keyed) : sprung;
+      const kEase = keyed
+        ? kSprung
+          ? null
+          : easingDefinitionToFunction((keyed.ease as never) ?? 'easeInOut')
+        : ease;
+      const delay = keyed
+        ? ((keyed['delay'] as number | undefined) ?? 0) * 1000 * this.scale
+        : 0;
+      const kElapsed = Math.max(0, now - t.start - delay);
+      const kSpan =
+        keyed?.['duration'] !== undefined
+          ? (keyed['duration'] as number) * 1000 * this.scale
+          : span - delay;
+      const kP = keyed
+        ? kSpan > 0
+          ? Math.min(1, Math.max(0, kElapsed / kSpan))
+          : 1
+        : p;
       const raw = cue.target[key];
-      const frames: PropValue[] = Array.isArray(raw)
+      let frames: PropValue[] = Array.isArray(raw)
         ? (raw as PropValue[])
         : [t.origin?.[key] ?? 0, raw as PropValue];
+      if (this.reduced && positionalKeys.has(key)) {
+        // reduced motion: a still draws what playback plays (bakeTarget),
+        // a value that moves a box already at its end once its window opens
+        const end = frames[frames.length - 1]!;
+        frames = [end, end];
+      }
       const numeric = frames.map((f) => parseFloat(String(f)));
       if (numeric.some((n) => Number.isNaN(n))) {
         // colors and complex strings mix as playback mixes them (motion's
@@ -2787,14 +3893,14 @@ export class ChoreoRun implements Run {
           continue;
         }
         let at: number;
-        if (sprung) {
+        if (kSprung) {
           const generator = springGenerator({
             keyframes: [0, segments],
-            ...(transition ?? {}),
+            ...(kt ?? {}),
           } as never);
-          at = generator.next(now - t.start).value;
+          at = generator.next(kElapsed).value;
         } else {
-          at = (ease ? ease(p) : p) * segments;
+          at = (kEase ? kEase(kP) : kP) * segments;
         }
         at = Math.min(segments - 1e-9, Math.max(0, at));
         const index = Math.floor(at);
@@ -2806,30 +3912,30 @@ export class ChoreoRun implements Run {
         continue;
       }
       let value: number;
-      if (sprung) {
+      if (kSprung) {
         const generator = springGenerator({
           keyframes: [numeric[0]!, numeric[numeric.length - 1]!],
-          ...(transition ?? {}),
+          ...(kt ?? {}),
         } as never);
-        value = generator.next(now - t.start).value;
+        value = generator.next(kElapsed).value;
       } else {
         const times = Array.isArray(raw)
-          ? (transition?.times as number[] | undefined)
+          ? (kt?.['times'] as number[] | undefined)
           : undefined;
-        const eased = ease ? ease(p) : p;
+        const eased = kEase ? kEase(kP) : kP;
         const segments = numeric.length - 1;
         const at = Math.min(segments - 1e-9, eased * segments);
         const index = times
-          ? p >= 1
+          ? kP >= 1
             ? segments - 1
-            : Math.max(0, times.findIndex((time) => time > p) - 1)
+            : Math.max(0, times.findIndex((time) => time > kP) - 1)
           : Math.max(0, Math.floor(at));
         const progress = times
-          ? p >= 1
+          ? kP >= 1
             ? 1
-            : (p - times[index]!) / (times[index + 1]! - times[index]!)
+            : (kP - times[index]!) / (times[index + 1]! - times[index]!)
           : at - index;
-        const local = times && ease ? ease(progress) : progress;
+        const local = times && kEase ? kEase(progress) : progress;
         value =
           numeric[index]! + (numeric[index + 1]! - numeric[index]!) * local;
       }
@@ -2867,10 +3973,13 @@ export class ChoreoRun implements Run {
     if (ve && cue.target) {
       for (const key in cue.target) {
         const raw = cue.target[key];
-        const end = Array.isArray(raw) ? raw[raw.length - 1] : raw;
+        const end = landed(key, Array.isArray(raw) ? raw[raw.length - 1] : raw);
         ve.getValue(key, end as PropValue)!.jump(end as PropValue);
       }
       ve.render();
+    }
+    if (cue.crop) {
+      this.applyCrop(t, t.end - t.start);
     }
   }
 
@@ -2901,6 +4010,23 @@ export class ChoreoRun implements Run {
       if (!cue.target) {
         continue;
       }
+      // what a fade or a spring leaves on an element that stays is its end
+      // state for the state the element declares now (`releaseStale`)
+      if (
+        (cue.kind === 'tween' || cue.kind === 'spring') &&
+        !cue.borrow &&
+        !cue.delivery &&
+        cue.sprite.type !== 'removed'
+      ) {
+        let keys = tweened.get(ve);
+        if (!keys) {
+          tweened.set(ve, (keys = new Map()));
+        }
+        const state = cue.sprite.element.getAttribute('data-choreo-state');
+        for (const key in cue.target) {
+          keys.set(key, { el: cue.sprite.element, state });
+        }
+      }
       for (const key in cue.target) {
         const value = cue.target[key];
         if (!Array.isArray(value) || value[0] === undefined) {
@@ -2911,7 +4037,15 @@ export class ChoreoRun implements Run {
           continue;
         }
         pinned.add(seen);
-        this.owned.push({ el: cue.sprite.element, key, ve });
+        this.owned.push({
+          el: cue.sprite.element,
+          key,
+          prior:
+            key in SIZES
+              ? cue.sprite.element.style.getPropertyValue(dash(key))
+              : undefined,
+          ve,
+        });
         if (cue.kind === 'move') {
           if (key in SIZES) {
             if (!ve.hasValue(key)) {
@@ -2952,12 +4086,39 @@ export class ChoreoRun implements Run {
   }
 
   private sampleVelocities() {
+    // a value the platform is animating has not moved its motion value: its
+    // speed is read off its baked clock instead, where the run stands now
+    const baked = new Map<HTMLElement, Map<string, number>>();
+    for (const t of this.tracks) {
+      if (!t.baked || !t.started || t.passed) {
+        continue;
+      }
+      const el = t.cue.sprite.element;
+      const elapsed = this.master - t.start;
+      for (const [key, b] of t.baked) {
+        const local = elapsed - b.delay;
+        if (local <= 0 || local >= b.ms) {
+          continue;
+        }
+        const now = b.at(local);
+        const next = b.at(local + 1);
+        if (now === undefined || next === undefined) {
+          continue;
+        }
+        let byKey = baked.get(el);
+        if (!byKey) {
+          baked.set(el, (byKey = new Map()));
+        }
+        byKey.set(key, (next - now) * 1000);
+      }
+    }
     for (const { ve, el, key } of this.owned) {
       let byKey = this.velocities.get(el);
       if (byKey?.has(key)) {
         continue;
       }
-      const velocity = ve.getValue(key)?.getVelocity();
+      const velocity =
+        baked.get(el)?.get(key) ?? ve.getValue(key)?.getVelocity();
       if (!velocity) {
         continue;
       }
@@ -2968,8 +4129,82 @@ export class ChoreoRun implements Run {
     }
   }
 
+  withRestSizes<T>(read: () => T): T {
+    const inline: { el: HTMLElement; key: string; was: string }[] = [];
+    for (const { el, key, prior, ve } of this.owned) {
+      if (!(key in SIZES) || prior === undefined) {
+        continue;
+      }
+      // the inline declaration is lifted only while it is the run's own
+      // write: a render that rewrote the style attribute since (an inline
+      // width the template sets) left the stylesheet's new rest there, and
+      // the run's write with it
+      const was = el.style.getPropertyValue(dash(key));
+      const written = parseFloat(String(ve.getValue(key)?.get() ?? ''));
+      if (
+        !was.endsWith('px') ||
+        Number.isNaN(written) ||
+        Math.abs(parseFloat(was) - written) > 0.01
+      ) {
+        continue;
+      }
+      inline.push({ el, key, was });
+      if (prior) {
+        el.style.setProperty(dash(key), prior);
+      } else {
+        el.style.removeProperty(dash(key));
+      }
+    }
+    const lifted: { animation: Animation; effect: AnimationEffect | null }[] =
+      [];
+    for (const t of this.tracks) {
+      if (!t.baked) {
+        continue;
+      }
+      for (const [key, b] of t.baked) {
+        if (key in SIZES && b.animation && b.animation.effect) {
+          lifted.push({ animation: b.animation, effect: b.animation.effect });
+          b.animation.effect = null;
+        }
+      }
+    }
+    try {
+      return read();
+    } finally {
+      for (const { animation, effect } of lifted) {
+        animation.effect = effect;
+      }
+      for (const { el, key, was } of inline) {
+        if (was) {
+          el.style.setProperty(dash(key), was);
+        } else {
+          el.style.removeProperty(dash(key));
+        }
+      }
+    }
+  }
+
   releaseForMeasure() {
     this.sampleVelocities();
+    // a baked target is drawn by the platform while its motion value
+    // stands at the start: before its animation goes, the value takes what
+    // is painted, so whatever carries it on (a continuation, a carried-on
+    // fade, a tween that drives it again) starts where it is seen
+    for (const t of this.tracks) {
+      const ve = t.cue.sprite.node.visualElement;
+      if (!t.baked || !t.started || t.passed || !ve) {
+        continue;
+      }
+      const elapsed = this.master - t.start;
+      for (const [key, b] of t.baked) {
+        const local = elapsed - b.delay;
+        const painted = local > 0 && local < b.ms ? b.at(local) : undefined;
+        if (painted !== undefined) {
+          // a value the platform alone has drawn has no motion value yet
+          ve.getValue(key, painted)!.jump(painted);
+        }
+      }
+    }
     // platform animations override inline style, and a measurement must see
     // the resting layout — every native is cancelled before anything reads
     for (const t of this.tracks) {
@@ -2978,15 +4213,8 @@ export class ChoreoRun implements Run {
       this.dropCameraAnimation(t);
     }
     const touched = new Set<VisualElement>();
-    this.retired = { borrowed: [], moved: [], tweened: [] };
+    this.retired = { tweened: [] };
     for (const { ve, el, key, prior } of this.borrowedValues.splice(0)) {
-      this.retired.borrowed.push({
-        el,
-        key,
-        prior,
-        value: ve.getValue(key)?.get(),
-        ve,
-      });
       ve.removeValue(key);
       if (prior) {
         el.style.setProperty(dash(key), prior);
@@ -2996,12 +4224,6 @@ export class ChoreoRun implements Run {
       touched.add(ve);
     }
     for (const { ve, key, rest } of this.movedValues.splice(0)) {
-      this.retired.moved.push({
-        key,
-        rest,
-        value: ve.getValue(key)?.get(),
-        ve,
-      });
       ve.getValue(key)?.jump(rest ?? 0);
       touched.add(ve);
     }
@@ -3009,7 +4231,7 @@ export class ChoreoRun implements Run {
     // a slide's y) is part of the picture, not of the layout: measured with
     // it on, the final box would be the one it paints mid-way, and a move
     // the next score plays from it would land short and snap. So it rests
-    // for the measurement too. A kept run stands it back up (reassert); a
+    // for the measurement too. A keep is decided before the release (the ride, the fast keep), so a kept run is never rested; a
     // replacement either moves the sprite from its painted box, carries it
     // on to rest (the region's continuity cues), or, when a new tween drives
     // the same value, stands it back up for that tween to carry on from
@@ -3038,6 +4260,7 @@ export class ChoreoRun implements Run {
         }
         rested.add(seen);
         const value = ve.getValue(key)!;
+        // a baked target's value took what is painted above
         this.retired.tweened.push({ key, value: value.get(), ve });
         value.jump(rest);
         touched.add(ve);
@@ -3066,79 +4289,17 @@ export class ChoreoRun implements Run {
   }
 
   /**
-   * A pass measured this run's world at rest and then decided to KEEP the
-   * run — but the measurement itself was destructive: releaseForMeasure
-   * cancels platform animations, returns borrowed values, and jumps every
-   * moved value to rest, and a MotionValue.jump() STOPS the animation
-   * driving it. Left like that, a kept run keeps its clock and its landing
-   * but loses its picture: the flight freezes at rest until the finals
-   * land — which on a busy page (the gallery: neighbours re-pass the
-   * region every render) is every crossing, every time. So the keep path
-   * calls this: moved and borrowed values are stood back where they were,
-   * their bookkeeping is re-registered, every in-flight track's animation
-   * is retired so evaluate re-enters it — the machinery a scrub-then-play
-   * already uses — and the re-entered animations are seeked back onto the
-   * run's own clock, so a keep is invisible rather than a restart.
+   * `keep`: the elements the run replacing this one names, whose leavers
+   * stay. `continuing`: the keys that run sets on each, which it carries on
+   * from where they stand; every other fade or spring cut off here lands.
    */
-  reassert() {
-    const { borrowed, moved, tweened } = this.retired;
-    this.retired = { borrowed: [], moved: [], tweened: [] };
-    // first, so a value a move also writes ends on the move's own
-    for (const { key, value, ve } of tweened) {
-      if (value !== undefined) {
-        ve.getValue(key)?.jump(value as PropValue);
-      }
-    }
-    for (const { el, key, prior, value, ve } of borrowed) {
-      if (value !== undefined) {
-        ve.getValue(key, value as PropValue)!.jump(value as PropValue);
-      }
-      this.borrowedValues.push({ el, key, prior, ve });
-    }
-    for (const { key, rest, value, ve } of moved) {
-      if (value !== undefined) {
-        ve.getValue(key)?.jump(value as PropValue);
-      }
-      this.movedValues.push({ key, rest, ve });
-    }
-    if (!this.playing) {
-      // a paused run is a still, and stills re-assert themselves (restill)
-      return;
-    }
-    const now = this.master;
-    const restarted: Track[] = [];
-    for (const t of this.tracks) {
-      if (
-        t.started &&
-        !t.passed &&
-        now >= t.start &&
-        (now < t.end || t.cue.loop) &&
-        (t.cue.target || t.cue.flight)
-      ) {
-        flushKeyframeResolvers();
-        this.stopTrack(t);
-        restarted.push(t);
-      }
-    }
-    this.evaluate();
-    for (const t of restarted) {
-      // startFlight seeks its platform animation itself; engine tweens and
-      // springs are stood at the window's elapsed time here
-      if (!t.cue.flight) {
-        const at = Math.max(0, now - t.start) / 1000;
-        t.controls?.forEach((c) => {
-          c.time = at;
-        });
-      }
-    }
-  }
-
-  cancel(keep?: Set<ChoreoNode>) {
+  cancel(keep?: Set<ChoreoNode>, continuing?: Map<ChoreoNode, Set<string>>) {
     if (this.cancelled) {
       return;
     }
     this.cancelled = true;
     activeRuns.delete(this);
+    this.unlayer();
     this.stopTicking();
     clearTimeout(this.autoTimer);
     // a cancelled run's queued commands die with it: the replacement run
@@ -3152,6 +4313,29 @@ export class ChoreoRun implements Run {
     this.sampleVelocities();
     for (const t of this.tracks) {
       this.stopTrack(t);
+      // an arrival that was still fading, sliding or springing in lands:
+      // the run that replaces this one sees it as already there and never
+      // finishes it, so a half-arrived value would stand for good. A
+      // receiver is an arrival too (a card that received its identity from
+      // another screenset, crossfading in over the face it replaced): the
+      // replacement reads it as kept, with no fade of its own to finish
+      //
+      // So does every other fade or spring on an element that stays, unless
+      // the replacement carries that value on: cut off where it stood, the
+      // value is one no run owns and no stylesheet says, half a fade for
+      // good (a pane half faded out, a card half faded in)
+      if (
+        (t.cue.kind === 'tween' || t.cue.kind === 'spring') &&
+        !t.cue.loop &&
+        (t.cue.sprite.type === 'inserted' ||
+          t.cue.sprite.counterpart !== undefined ||
+          (t.cue.sprite.type !== 'removed' &&
+            !Object.keys(t.cue.target ?? {}).every((key) =>
+              continuing?.get(t.cue.sprite.node)?.has(key),
+            )))
+      ) {
+        this.jumpFinals(t);
+      }
       t.delivery?.cancel();
       t.loopAnimation?.cancel();
       this.dropCameraAnimation(t);
@@ -3183,4 +4367,51 @@ export const activeRuns = new Set<ChoreoRun>();
 
 export function execute(compiled: Compiled, options: RunOptions): ChoreoRun {
   return new ChoreoRun(compiled, options);
+}
+
+/**
+ * Where every cue with a target stands now, for the keys the engine holds
+ * no value of: read by the region before the pass writes anything (the
+ * lifts, the run's start), while the page is clean from the measure, and
+ * handed to the run as `RunOptions.origins`. A track's origin read at its
+ * start, after another track's write, laid the page's style out again:
+ * 31 ms of a switch's start over thirty tracks. A track whose key is held
+ * or latest by its start takes that instead, so only a value the engine
+ * never touched comes from here.
+ */
+export function readOrigins(
+  compiled: Compiled,
+  origins = new Map<Cue, Record<string, PropValue>>(),
+): Map<Cue, Record<string, PropValue>> {
+  for (const cue of compiled.cues) {
+    const ve = cue.sprite.node.visualElement;
+    // a leaver already out of the document is lifted back in by the pass
+    // (placeOrphan), and read by a second call once the lifts stand: the
+    // cues read already are passed in, and only the rest are read
+    if (
+      !cue.target ||
+      !ve ||
+      !cue.sprite.element.isConnected ||
+      origins.has(cue)
+    ) {
+      continue;
+    }
+    let computed: Record<string, PropValue> | undefined;
+    for (const key in cue.target) {
+      if (
+        Array.isArray(cue.target[key]) ||
+        ve.getValue(key)?.get() !== undefined ||
+        (ve.latestValues as Record<string, PropValue | undefined>)[key] !==
+          undefined
+      ) {
+        continue;
+      }
+      computed ??= {};
+      computed[key] = computedValue(cue.sprite.element, key);
+    }
+    if (computed) {
+      origins.set(cue, computed);
+    }
+  }
+  return origins;
 }

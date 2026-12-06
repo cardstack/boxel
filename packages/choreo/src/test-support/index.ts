@@ -37,6 +37,9 @@ import {
 import { frame, visualElementStore } from 'motion-dom';
 
 import { resetBeacons } from '../beacons.ts';
+
+export type { PassPath, PassRecord } from '../devtools.ts';
+export { nextRun, observePasses, runOf, seekRun } from '../devtools.ts';
 import { resetBarrier } from '../far.ts';
 import { resetGestures } from '../gesture.ts';
 import { activeRuns, resetRunWarnings } from '../run.ts';
@@ -85,10 +88,9 @@ const testRoot = () =>
 
 /** how many leavers are parked in a <Choreo> orphan layer right now */
 export function orphanCount(root: HTMLElement = testRoot()): number {
-  return [...root.querySelectorAll('[data-choreo-orphans]')].reduce(
-    (n, layer) => n + layer.children.length,
-    0,
-  );
+  // a leaver is locked in the orphan layer, or inside the crop scope it
+  // left (data-choreo-clip); either way it carries data-choreo-orphan
+  return root.querySelectorAll('[data-choreo-orphan]').length;
 }
 
 /**

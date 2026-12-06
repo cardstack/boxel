@@ -1,3 +1,4 @@
+import { array } from '@ember/helper';
 import { htmlSafe } from '@ember/template';
 import Component from '@glimmer/component';
 
@@ -11,40 +12,60 @@ import {
   motionEnabled,
 } from '../../ai-assistant/motion/tokens';
 
-import type { PropSource, Query } from '@cardstack/choreo';
+import type { Depth, PropSource, Query } from '@cardstack/choreo';
 
-// A stack's motion, as one Choreo region around its cards (ADR 007 §1.2:
-// one engine reacts to rendered changes; nothing here is started by a
-// caller). Opening, closing and reordering cards are the state service's
-// plain changes to the stack; the region watches the render pass they land
-// in and plays this score over what was inserted, removed and moved (§1.1:
-// state never waits on it). In tests the region is not rendered and the same
-// markup stands in a plain box, so the DOM is the same either way.
-//
-// Participants (declared where the markup lives, in stack-item.gts):
-//   role='stack-item'  a card's root, with an id that survives the item's
-//                      clones, so a card that takes its saved id or moves
-//                      stacks is kept, not re-entered.
+// A stack's motion, as one declarative Choreo region around its cards:
+// opening, closing, expanding, and reflowing cards are plain state changes;
+// Choreo observes the render pass and plays this score over what opened out
+// of a pressed tile, what returns to its tile, and what moved on the stack.
+// Components carry only `{{motion id= role=}}`, `data-choreo-surface`, and
+// `data-choreo-crop` — zero animation logic in components or state services.
 
 type Changeset = Parameters<Extract<PropSource, Function>>[1];
 type Sprite = Parameters<Extract<PropSource, Function>>[0];
 
 export const STACK_ITEM_ROLE = 'stack-item';
 
-/**
- * A card leaving the stack: removed, and claimed by no card that carries its
- * identity on. The old element of a clone (a card replaced in place by its
- * copy) is the claimed half of that pair, and leaves with no motion of its
- * own, since its replacement stands where it stood.
- */
+const SPRING = {
+  arrive: { stiffness: 360, damping: 30, mass: 1 },
+} as const;
+
+// Shared deterministic flight duration + iOS-style ease-out curve so the front
+// card (tile <-> stack item) and the back card (receding/uncovering parent)
+// start and finish on the exact same frame with zero trailing background motion.
+const FLIGHT_DURATION = 0.38;
+const FLIGHT_EASE = [0.22, 1, 0.36, 1] as const;
+
+const FADE = [0.33, 0, 0.2, 1] as const;
+
+// What a card on a stack opens from and returns to: any fitted, embedded, or
+// atom card tile (live or prerendered), a cards-grid item, or a control.
+// Choreo captures the pressed element's box and face at pointerdown and keeps
+// it as the card's `returnAddress`, so closing the card flies it right back
+// into the tile it came from. The covered parent card stays as its single live
+// DOM element (no `still` clone) at its resting z-index so click-frame latency
+// stays low and z-index order is strictly monotonic through settle.
+export const STACK_PRESS = {
+  identity: 'data-boxel-card-id',
+  role: STACK_ITEM_ROLE,
+  skin: false,
+  source:
+    '[data-boxel-card-id][data-boxel-card-format="fitted"], [data-boxel-card-id][data-boxel-card-format="embedded"], [data-boxel-card-id][data-boxel-card-format="atom"], [data-cards-grid-item], button, a[href], [role="button"]',
+};
+
+// Declarative depth layers for the stack region: monotonic plane order from
+// frame 0 through settle — covered parent stays at its resting z-index (1),
+// opening card holds strictly above it (2001), and a returning card (`home`,
+// 3001) always flies above everything it crosses.
+export const STACK_DEPTH: Depth = {
+  within: ['live', 'still', 'header'],
+  over: ['counterpart', 'received', 'home'],
+};
+
+const OPENING_Z = 2001;
+
 const DEPARTED: Query = { role: STACK_ITEM_ROLE, type: 'departed' };
 
-/**
- * The card on top of its stack: the last of the cards standing after the
- * pass, in document order. Cards under it are inserted alongside it only as
- * a stack is restored whole, and those are covered, so only the top card
- * plays the entrance.
- */
 const isTopCard = (sprite: Sprite, changeset: Changeset) =>
   !changeset
     .sprites([
@@ -60,25 +81,10 @@ const isTopCard = (sprite: Sprite, changeset: Changeset) =>
         ),
     );
 
-/**
- * Motion is reduced, by the policy the region follows (glimmer-motion's
- * MotionConfig 'user', the host's default). Read as each pass compiles. A
- * reduced run lands every positional value at its end as its step opens, so
- * a value that travels has to stand still here for the card to fade where
- * it is.
- */
 const reducesMotion = () =>
   typeof matchMedia === 'function' &&
   matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-// Every positional value here is ONE transform string, never separate x, y
-// or scale values and never a size: a whole transform keyframe pair rides
-// the platform's own animation (WAAPI, off the main thread), where separate
-// values and sizes are written by script every frame and a size re-lays out
-// the card's content each time. That is what keeps the stack smooth while
-// the card under the motion is still rendering.
-
-/** the translation a card is painted with right now, mid-flight or at rest */
 const paintedTranslation = (sprite: Sprite) => {
   const matrix = new DOMMatrixReadOnly(
     getComputedStyle(sprite.element).transform,
@@ -88,29 +94,14 @@ const paintedTranslation = (sprite: Sprite) => {
 
 const STILL = ['none', 'none'];
 
-// An opened card lifts into place from just below it as it fades in. Text
-// and card content should not scale in motion (§1.5), so the entrance moves
-// it, a short distance, and the fade carries the arrival.
-const LIFT = 24;
-const liftInOnTop: PropSource = (sprite, changeset) =>
-  isTopCard(sprite, changeset) && !reducesMotion()
-    ? [`translate(0px, ${LIFT}px)`, 'none']
-    : STILL;
-const fadeInOnTop: PropSource = (sprite, changeset) =>
-  isTopCard(sprite, changeset) ? [0, 1] : [1, 1];
-// A phone card slides up from below the viewport: its own height. Under
-// reduced motion it fades in where it stands instead.
 const slideUpOnTop: PropSource = (sprite, changeset) =>
   isTopCard(sprite, changeset) && !reducesMotion()
     ? [`translate(0px, ${sprite.final?.page.height ?? 0}px)`, 'none']
     : STILL;
-const fadeInOnTopWhenReduced: PropSource = (sprite, changeset) =>
-  reducesMotion() ? fadeInOnTop(sprite, changeset) : [1, 1];
 
-// A leaving card drops a little below where it is painted as it fades, so
-// a card closed mid-glide drops from where it is, not to a fixed place. It
-// eases in, as a leaving element should (ADR 007 §1.5). Under reduced
-// motion it fades where it stood.
+const fadeInOnTopWhenReduced: PropSource = (sprite, changeset) =>
+  reducesMotion() && isTopCard(sprite, changeset) ? [0, 1] : [1, 1];
+
 const DROP = 18;
 const dropOut: PropSource = (sprite) => {
   const { x, y } = paintedTranslation(sprite);
@@ -120,22 +111,7 @@ const dropOut: PropSource = (sprite) => {
     : [from, `translate(${x}px, ${y + DROP}px)`];
 };
 
-/**
- * A card whose place changed (covered, uncovered, expanded) glides from the
- * center it was painted at to its new one, by transform alone. Its size
- * lands at once: the card is laid out once at its new width, and only
- * travels, so its content never re-lays out frame by frame. Center to
- * center, because the stack centers its cards: a card that narrows stays
- * under its own middle. Measured against the painted translation, so a
- * card caught mid-flight (or measured with its transform still on) carries
- * on from where it is seen.
- *
- * Under reduced motion it lands at once. The region's reduced motion lands
- * only the separate positional values (x, y, scale, width, height); a whole
- * transform string is not one of them, so this value has to stand still
- * itself, as the entrance and the exit do.
- */
-const reflow: PropSource = (sprite, changeset) => {
+const reflowPhone: PropSource = (sprite, changeset) => {
   const from = sprite.initial?.page;
   const to = sprite.final?.page;
   if (!from || !to || reducesMotion()) {
@@ -151,12 +127,6 @@ const reflow: PropSource = (sprite, changeset) => {
     : [`translate(${x}px, ${y}px)`, 'none'];
 };
 
-// How long a phone card stays in view under a card opening over it, read by
-// the stylesheet as a transition delay (see stack-item.gts). The slide runs
-// on the region's clock, which `@maxFrameStep` slows behind long frames,
-// and the delay runs on the wall clock, so it outlasts the slide by
-// SLOW_FRAME_ALLOWANCE. Holding the covered card a little longer costs
-// nothing to see: the phone card on top paints its own background.
 const SLOW_FRAME_ALLOWANCE = 0.5;
 const COVERED_CARD_STYLE = htmlSafe(
   `--stack-item-covered-delay: ${DURATION.space + SLOW_FRAME_ALLOWANCE}s`,
@@ -171,39 +141,20 @@ interface Signature {
   Blocks: { default: [] };
 }
 
-/**
- * A card opening into a stack is a card-sized change of place (§1.5,
- * 300–500 ms), and the cards under it move on the same clock, so the stack
- * reads as one change.
- *
- * - the inserted top card lifts into place and fades in, easing out; on a
- *   phone it slides up from below the viewport instead;
- * - a departing card fades and drops a little, over the exit duration;
- * - a card whose box changed (uncovered, covered, or expanded) takes its
- *   new size at once and glides by transform from the center it was painted
- *   at to its new one, so its content is laid out once and only travels.
- *   A fade the card was still playing (an entrance cut short) is carried on
- *   by the region itself, so this step names only the transform.
- *
- * Under reduced motion every move lands at once, and a card fades in or out
- * where it stands, on a phone as on a wide screen (§1.5). Each transform
- * value here checks for it itself: the region's MotionConfig ('user') lands
- * separate positional values, never a whole transform string.
- */
 export default class StackMotion extends Component<Signature> {
   private enabled = motionEnabled('boxel-stack-motion');
 
   <template>
     {{#if this.enabled}}
-      <Choreo
-        @maxFrameStep={{MAX_FRAME_STEP}}
-        style={{COVERED_CARD_STYLE}}
-        ...attributes
-        as |c|
-      >
-        {{yield}}
-        <c.Parallel>
-          {{#if @phone}}
+      {{#if @phone}}
+        <Choreo
+          @maxFrameStep={{MAX_FRAME_STEP}}
+          style={{COVERED_CARD_STYLE}}
+          ...attributes
+          as |c|
+        >
+          {{yield}}
+          <c.Parallel>
             <c.Tween
               @of={{c.inserted STACK_ITEM_ROLE}}
               @transform={{slideUpOnTop}}
@@ -211,30 +162,86 @@ export default class StackMotion extends Component<Signature> {
               @duration={{DURATION.space}}
               @ease={{EASE}}
             />
-          {{else}}
             <c.Tween
-              @of={{c.inserted STACK_ITEM_ROLE}}
-              @transform={{liftInOnTop}}
-              @opacity={{fadeInOnTop}}
+              @of={{DEPARTED}}
+              @opacity={{0}}
+              @transform={{dropOut}}
+              @duration={{DURATION.exit}}
+              @ease={{EASE_IN}}
+            />
+            <c.Tween
+              @of={{c.kept STACK_ITEM_ROLE}}
+              @transform={{reflowPhone}}
               @duration={{DURATION.space}}
               @ease={{EASE}}
             />
-          {{/if}}
+          </c.Parallel>
+        </Choreo>
+      {{else}}
+        <Choreo
+          @press={{STACK_PRESS}}
+          @depth={{STACK_DEPTH}}
+          @maxFrameStep={{MAX_FRAME_STEP}}
+          style={{COVERED_CARD_STYLE}}
+          ...attributes
+          as |c|
+        >
+          {{yield}}
+          {{! Cards staying on the stack (covered, uncovered, expanded,
+              restored) scale uniformly (`uniform`) pinned at their top-center
+              with no `clip-path`, locked to the exact same duration and ease
+              as the front card so front and back always settle together. }}
+          <c.Crossing
+            @movers='moved'
+            @size='uniform'
+            @duration={{FLIGHT_DURATION}}
+            @ease={{FLIGHT_EASE}}
+            @leave={{DURATION.enter}}
+            @arrive={{DURATION.enter}}
+          />
+          {{! Tile -> stacked card: opens out of the pressed tile on the same
+              duration/ease clock as the receding parent card. }}
+          <c.Hold @of={{c.opening STACK_ITEM_ROLE}} @zIndex={{OPENING_Z}} />
+          <c.Move
+            @of={{c.opening STACK_ITEM_ROLE}}
+            @from={{c.returnAddress}}
+            @size='clip'
+            @duration={{FLIGHT_DURATION}}
+            @ease={{FLIGHT_EASE}}
+          />
+          {{! Fallback when a card opens from nothing on screen: lifts gently
+              into place on the arrive spring. }}
+          <c.Spring
+            @of={{c.arriving STACK_ITEM_ROLE}}
+            @y={{array 24 0}}
+            @spring={{SPRING.arrive}}
+          />
           <c.Tween
-            @of={{DEPARTED}}
+            @of={{c.arriving STACK_ITEM_ROLE}}
+            @opacity={{array 0 1}}
+            @duration={{DURATION.enter}}
+            @ease={{FADE}}
+          />
+          {{! Fallback when a card closes with no return tile visible: drops
+              and fades cleanly. }}
+          <c.Tween
+            @of={{c.departing STACK_ITEM_ROLE}}
+            @y={{array 0 18}}
             @opacity={{0}}
-            @transform={{dropOut}}
             @duration={{DURATION.exit}}
             @ease={{EASE_IN}}
           />
-          <c.Tween
-            @of={{c.kept STACK_ITEM_ROLE}}
-            @transform={{reflow}}
-            @duration={{DURATION.space}}
-            @ease={{EASE}}
+          {{! Stacked card -> tile: shrinks back into the exact tile it opened
+              from, above the stack, synchronized with the uncovering parent. }}
+          <c.Move
+            @of={{c.returning STACK_ITEM_ROLE}}
+            @to={{c.returnAddress}}
+            @size='clip'
+            @duration={{FLIGHT_DURATION}}
+            @ease={{FLIGHT_EASE}}
           />
-        </c.Parallel>
-      </Choreo>
+        </Choreo>
+      {{/if}}
     {{else}}
       <div ...attributes>{{yield}}</div>
     {{/if}}
