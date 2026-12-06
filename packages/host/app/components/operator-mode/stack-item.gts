@@ -1036,6 +1036,7 @@ export default class OperatorModeStackItem extends Component<Signature> {
           above it. }}
                   <div
                     class='stack-item-content'
+                    data-choreo-content
                     inert={{this.isBuried}}
                     {{keepScrollWhileBuried buried=this.isBuried}}
                     data-test-stack-item-content

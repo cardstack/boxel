@@ -74,6 +74,7 @@ export default class CardHeader extends Component<Signature> {
         <div class='boxel-card-header__inner'>
           <div
             class='realm-icon-container'
+            data-choreo-pin='left'
             style={{if
               @headerColor
               (cssVar
@@ -115,7 +116,11 @@ export default class CardHeader extends Component<Signature> {
             {{/if}}
           </div>
 
-          <div class='card-type-display-name' data-test-boxel-card-header-title>
+          <div
+            class='card-type-display-name'
+            data-choreo-pin='center'
+            data-test-boxel-card-header-title
+          >
             {{#if @cardTypeIcon}}<@cardTypeIcon />{{/if}}
             {{#if @cardTypeDisplayName}}<span
                 class='card-type-display-name-text'
@@ -139,7 +144,11 @@ export default class CardHeader extends Component<Signature> {
             {{/if}}
           </div>
 
-          <div class='actions' data-test-boxel-card-header-actions>
+          <div
+            class='actions'
+            data-choreo-pin='right'
+            data-test-boxel-card-header-actions
+          >
             {{#if @utilityMenu}}
               <div class='utility-menu-positioner'>
                 <SelectionMenu

@@ -49,11 +49,9 @@ const FADE = [0.33, 0, 0.2, 1] as const;
 // opening card—avoiding any `1.8x` text blowup, bottom overflow, or surface
 // mismatch.
 export const STACK_PRESS = {
-  header: '[data-stack-item-header]',
   identity: 'data-boxel-card-id',
   role: STACK_ITEM_ROLE,
   skin: false,
-  still: '[data-stack-item]',
   source:
     '[data-boxel-card-id][data-boxel-card-format="fitted"], [data-boxel-card-id][data-boxel-card-format="embedded"], [data-boxel-card-id][data-boxel-card-format="atom"], [data-cards-grid-item], button:not([data-choreo-press-proxy]), a[href], [role="button"]',
 };
@@ -192,14 +190,15 @@ export default class StackMotion extends Component<Signature> {
           as |c|
         >
           {{yield}}
-          {{! Cards staying on the stack (covered, uncovered, expanded,
-              restored) scale uniformly pinned to top-center (`crop` clips any
-              bottom overflow so cards stay contained inside the viewport and
-              never crop on uncover). Covered parents fly as a `still` scaling
-              down from 1.0 -> 0.555 so wide cards never pop to 1.8x. }}
+          {{! Cards staying on the stack (covered, uncovered, side-by-side split,
+              expanded, restored) animate their containing frame width/height
+              (`frame`) so the header (realm icon, title, actions) flows as live
+              CSS objects while `[data-choreo-content]` below stays locked at
+              its full width (zero internal reflow) and is cleanly cropped by
+              the card's `overflow: hidden`. }}
           <c.Crossing
             @movers='moved'
-            @size='crop'
+            @size='frame'
             @duration={{BACK_DURATION}}
             @ease={{FLIGHT_EASE}}
             @leave={{DURATION.enter}}

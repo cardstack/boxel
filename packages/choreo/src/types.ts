@@ -346,7 +346,8 @@ export interface MoveStep extends StepBase {
     | 'uniform'
     | 'clip'
     | 'surface'
-    | 'surface-center';
+    | 'surface-center'
+    | 'frame';
   /**
    * Which space the delta is measured in (§6.1). 'page' (default) is the
    * one space two regions agree on; 'parent' resolves the flight against

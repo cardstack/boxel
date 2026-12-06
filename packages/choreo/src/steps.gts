@@ -318,7 +318,8 @@ export class Move extends StepComponent<
       | 'uniform'
       | 'clip'
       | 'surface'
-      | 'surface-center';
+      | 'surface-center'
+      | 'frame';
     /** measure the delta in 'page' (default) or the sprite's 'parent' space */
     space?: 'page' | 'parent';
     spring?: SpringSpec;
@@ -873,7 +874,8 @@ export class Crossing extends StepComponent<
       | 'uniform'
       | 'clip'
       | 'surface'
-      | 'surface-center';
+      | 'surface-center'
+      | 'frame';
     spring?: SpringSpec;
     /** the counterpart-skin policy, forwarded to the flight */
     swap?: 'during' | 'none' | 'settle';

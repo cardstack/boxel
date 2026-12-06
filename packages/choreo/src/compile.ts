@@ -425,6 +425,7 @@ function resolveMove(
     Math.abs(to.height - from.height) < 2 &&
     Math.abs(to.width - from.width) > 1;
   const effectiveSize = sideBySideResize ? 'surface' : step.size;
+  const frameMode = effectiveSize === 'frame';
   const scaleMode =
     effectiveSize === 'scale' ||
     effectiveSize === 'crop' ||
@@ -435,7 +436,7 @@ function resolveMove(
   const m = scaleMode ? matchBoxes(initial, final, from, to, z) : null;
   const dx = m
     ? centreOf(m.to).x - centreOf(m.from).x
-    : surfaceCenter
+    : surfaceCenter || frameMode
       ? centreOf(to).x - centreOf(from).x
       : to.x - from.x;
   // 'crop' and 'uniform' pin the TOPS of the two subjects, not their centres
@@ -562,6 +563,42 @@ function resolveMove(
     | undefined;
   if (scaleMode) {
     // handled above: the match block owns both translation and scale
+  } else if (frameMode && !holdsStart) {
+    // 'frame': 100% GPU-composited card resize (zero per-frame width/height
+    // layout animation). When crop layers are present, the outer card holds
+    // the wider box once for the flight while GPU transforms crop the body
+    // below the header, scale the paint-only surface, and translate each
+    // `[data-choreo-pin]` header element (realm icon, title, actions)
+    // independently at 1:1 scale.
+    if (sprite.crop && sprite.crop.length >= 3) {
+      const W = Math.max(from.width, to.width);
+      const sameColumn = Math.abs(centreOf(to).x - centreOf(from).x) <= 5;
+      const toCenterX = to.x + to.width / 2;
+      const boxLeft = toCenterX - W / 2;
+      const x0 = sameColumn ? 0 : from.x - boxLeft;
+      const x1 = sameColumn ? 0 : to.x - boxLeft;
+      if (Math.abs(x0) > 0.5 || Math.abs(x1) > 0.5) {
+        target['x'] = [x0, x1];
+        pairs.push([x0, x1]);
+      } else {
+        delete target['x'];
+      }
+      if (Math.abs(from.width - to.width) > 0.5) {
+        pairs.push([from.width, to.width]);
+      }
+      if (Math.abs(from.height - to.height) > 0.5) {
+        pairs.push([from.height, to.height]);
+      }
+    } else {
+      if (Math.abs(from.width - to.width) > 0.5) {
+        target['width'] = [from.width, to.width];
+        pairs.push([from.width, to.width]);
+      }
+      if (Math.abs(from.height - to.height) > 0.5) {
+        target['height'] = [from.height, to.height];
+        pairs.push([from.height, to.height]);
+      }
+    }
   } else if (surfaceCenter && !holdsStart && sprite.surface) {
     // 'surface-center': horizontally-centered sizing for centered stack cards.
     // - Growing horizontally (uncovering a buried card, e.g. 666px -> 1200px):
@@ -820,23 +857,27 @@ function headerCues(
       offset,
       sprite: header.old,
       target: { opacity: [1, 1, 0, 0] },
-      transition: { ...across, times: [0, 0.35, 0.65, 1] },
+      transition: { ...across, times: [0, 0.08, 0.32, 1] },
     },
-    {
-      duration: longest,
-      kind: 'tween',
-      offset,
-      sprite: header.fresh,
-      target: { scale: [1 / k, 1], x: [-dx, 0], y: [-dy, 0] },
-      transition,
-    },
+    ...(dy !== 0
+      ? [
+          {
+            duration: longest,
+            kind: 'tween' as const,
+            offset,
+            sprite: header.fresh,
+            target: { y: [-dy, 0] },
+            transition,
+          },
+        ]
+      : []),
     {
       duration: longest,
       kind: 'tween',
       offset,
       sprite: header.fresh,
       target: { opacity: [0, 0, 1, 1] },
-      transition: { ...across, times: [0, 0.2, 0.55, 1] },
+      transition: { ...across, times: [0, 0.16, 0.45, 1] },
     },
     {
       duration: HAND_OVER_MS,
@@ -1185,6 +1226,160 @@ function resolveStep(
           }
           if (face && !(r.crop && sprite.crop)) {
             cues.push(face);
+          }
+          if (
+            step.size === 'frame' &&
+            sprite.type !== 'removed' &&
+            sprite.initial &&
+            sprite.final
+          ) {
+            const z = cs.measureZoom ?? 1;
+            const from = descale(sprite.initial.page, z);
+            const to = descale(sprite.final.page, z);
+            const W = Math.max(from.width, to.width);
+            const H = Math.max(from.height, to.height);
+            if (
+              sprite.crop &&
+              sprite.crop.length >= 3 &&
+              (Math.abs(from.width - to.width) > 0.5 ||
+                Math.abs(from.height - to.height) > 0.5) &&
+              W > 0 &&
+              H > 0
+            ) {
+              const sameColumn =
+                Math.abs(centreOf(to).x - centreOf(from).x) <= 5;
+              const l0 = sameColumn ? (W - from.width) / 2 : 0;
+              const r0 = sameColumn ? (W - from.width) / 2 : W - from.width;
+              const l1 = sameColumn ? (W - to.width) / 2 : 0;
+              const r1 = sameColumn ? (W - to.width) / 2 : W - to.width;
+              const b0 = H - from.height;
+              const b1 = H - to.height;
+
+              // Hold the card at its wider/taller box once for the flight so
+              // zero width/height layout runs per frame.
+              if (to.width < from.width - 0.5 || to.height < from.height - 0.5) {
+                const holdValues: Record<string, PropValue> = {
+                  maxWidth: 'none',
+                };
+                if (to.width < from.width - 0.5) {
+                  holdValues['width'] = `${W.toFixed(2)}px`;
+                }
+                if (to.height < from.height - 0.5) {
+                  holdValues['height'] = `${H.toFixed(2)}px`;
+                }
+                cues.push({
+                  duration: r.longest,
+                  hold: { fill: false, values: holdValues },
+                  kind: 'hold',
+                  offset,
+                  sprite,
+                });
+              }
+
+              const childSprite = (el: HTMLElement): Sprite => ({
+                element: el,
+                id: null,
+                node: { ...sprite.node, element: el, id: null },
+                role: null,
+                type: 'kept',
+              });
+
+              // GPU crop layers 0 (left), 1 (right + bottom), 2 (counter-translate)
+              const [layer0, layer1, layer2] = sprite.crop;
+              const s0 = childSprite(layer0!);
+              const s1 = childSprite(layer1!);
+              const s2 = childSprite(layer2!);
+              cues.push(
+                {
+                  duration: r.longest,
+                  hold: { fill: false, values: { overflow: 'hidden' } },
+                  kind: 'hold',
+                  offset,
+                  sprite: s0,
+                },
+                {
+                  duration: r.longest,
+                  kind: 'move',
+                  offset,
+                  sprite: s0,
+                  target: { x: [l0, l1] },
+                  transition,
+                },
+                {
+                  duration: r.longest,
+                  hold: { fill: false, values: { overflow: 'hidden' } },
+                  kind: 'hold',
+                  offset,
+                  sprite: s1,
+                },
+                {
+                  duration: r.longest,
+                  kind: 'move',
+                  offset,
+                  sprite: s1,
+                  target: {
+                    x: [-(l0 + r0), -(l1 + r1)],
+                    y: [-b0, -b1],
+                  },
+                  transition,
+                },
+                {
+                  duration: r.longest,
+                  kind: 'move',
+                  offset,
+                  sprite: s2,
+                  target: { x: [r0, r1], y: [b0, b1] },
+                  transition,
+                },
+              );
+
+              // Paint-only card surface carries rounded border + shadow on GPU
+              if (sprite.surface) {
+                cues.push({
+                  duration: r.longest,
+                  kind: 'move',
+                  offset,
+                  sprite: childSprite(sprite.surface.element),
+                  target: {
+                    scaleX: [(W - l0 - r0) / W, (W - l1 - r1) / W],
+                    scaleY: [(H - b0) / H, (H - b1) / H],
+                    x: [l0, l1],
+                  },
+                  transition,
+                });
+              }
+
+              // Independent GPU translateX for each pinned header element
+              // (realm icon left, title center, actions right) at 1:1 scale
+              const headerEl = sprite.element.querySelector<HTMLElement>(
+                '[data-stack-item-header]',
+              );
+              if (headerEl) {
+                const pinMoves: [string, number, number][] = [
+                  ['left', l0, l1],
+                  ['center', (l0 - r0) / 2, (l1 - r1) / 2],
+                  ['right', -r0, -r1],
+                ];
+                for (const [pin, startX, endX] of pinMoves) {
+                  if (Math.abs(startX) < 0.5 && Math.abs(endX) < 0.5) {
+                    continue;
+                  }
+                  const el = headerEl.querySelector<HTMLElement>(
+                    `[data-choreo-pin="${pin}"]`,
+                  );
+                  if (el) {
+                    cues.push({
+                      duration: r.longest,
+                      kind: 'move',
+                      offset,
+                      sprite: childSprite(el),
+                      target: { x: [startX, endX] },
+                      transition,
+                    });
+                  }
+                }
+              }
+            }
           }
           if (r.surface && sprite.surface) {
             // the surface is its own participant for the run: a move whose
