@@ -5,11 +5,11 @@ import { isTesting } from '@embroider/macros';
 import { restartableTask, timeout } from 'ember-concurrency';
 import Modifier from 'ember-modifier';
 
-import * as MonacoSDK from 'monaco-editor';
-
 import config from '@cardstack/host/config/environment';
 import type MonacoService from '@cardstack/host/services/monaco-service';
 import { createMonacoWaiterManager } from '@cardstack/host/utils/editor/monaco-test-waiter';
+
+import type * as MonacoSDK from 'monaco-editor';
 
 interface Signature {
   Args: {
@@ -110,7 +110,7 @@ export default class Monaco extends Modifier<Signature> {
     this.lastContentArg = content;
 
     if (initialCursorPosition != null) {
-      this.initializeCursorPosition.perform(initialCursorPosition);
+      this.initializeCursorPosition.perform(monacoSDK, initialCursorPosition);
     }
     this.onDispose = onDispose;
   }
@@ -232,10 +232,10 @@ export default class Monaco extends Modifier<Signature> {
   // If this affects other elements, there is a potential double update to a value in the same computation,
   // leading to an infinite Glimmer invalidation error.
   private initializeCursorPosition = restartableTask(
-    async (position?: MonacoSDK.Position) => {
+    async (monacoSDK: typeof MonacoSDK, position?: MonacoSDK.Position) => {
       await timeout(monacoCursorDebounceMs);
       if (!position) {
-        position = new MonacoSDK.Position(1, 1);
+        position = new monacoSDK.Position(1, 1);
       }
       if (!this.lastCursorPosition) {
         this.monacoService.updateCursorPosition(position);
