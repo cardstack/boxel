@@ -910,6 +910,7 @@ export default class OperatorModeStackItem extends Component<Signature> {
                         @viewInCodeMode={{this.codeSubmodeOffered}}
                         @headerOptions={{this.cardErrorHeaderOptions}}
                         class='stack-item-header'
+                        data-stack-item-header
                         style={{cssVar
                           boxel-card-header-icon-container-min-width='95px'
                           boxel-card-header-actions-min-width='95px'
@@ -1000,6 +1001,7 @@ export default class OperatorModeStackItem extends Component<Signature> {
                         @finishEditingShortcutHint={{this.keyboardShortcutLabels.finishEditing}}
                         @closeShortcutHint={{this.keyboardShortcutLabels.close}}
                         class='stack-item-header'
+                        data-stack-item-header
                         style={{cssVar
                           boxel-card-header-icon-container-min-width='95px'
                           boxel-card-header-actions-min-width='95px'

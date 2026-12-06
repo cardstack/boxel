@@ -49,6 +49,7 @@ const FADE = [0.33, 0, 0.2, 1] as const;
 // opening card—avoiding any `1.8x` text blowup, bottom overflow, or surface
 // mismatch.
 export const STACK_PRESS = {
+  header: '[data-stack-item-header]',
   identity: 'data-boxel-card-id',
   role: STACK_ITEM_ROLE,
   skin: false,

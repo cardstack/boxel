@@ -413,11 +413,25 @@ function resolveMove(
   // centre-to-centre over the MATCH boxes — the declared subjects when
   // either end has one, the frames otherwise. Layout modes run
   // corner-to-corner with the real size animating alongside.
+  // A live framed card shifting horizontally into a side-by-side column at the
+  // same height (e.g. 1-stack <-> 2-stack split/merge) keeps full height via
+  // `surface` instead of uniform-scaling its height in half.
+  const sideBySideResize =
+    step.size === 'crop' &&
+    sprite.type !== 'removed' &&
+    !sprite.counterpart &&
+    Boolean(sprite.surface) &&
+    Math.abs(centreOf(to).x - centreOf(from).x) > 5 &&
+    Math.abs(to.height - from.height) < 2 &&
+    Math.abs(to.width - from.width) > 1;
+  const effectiveSize = sideBySideResize ? 'surface' : step.size;
   const scaleMode =
-    step.size === 'scale' || step.size === 'crop' || step.size === 'uniform';
-  const surfaceCenter = step.size === 'surface-center';
-  const cropMode = step.size === 'crop';
-  const uniformMode = cropMode || step.size === 'uniform';
+    effectiveSize === 'scale' ||
+    effectiveSize === 'crop' ||
+    effectiveSize === 'uniform';
+  const surfaceCenter = effectiveSize === 'surface-center';
+  const cropMode = effectiveSize === 'crop';
+  const uniformMode = cropMode || effectiveSize === 'uniform';
   const m = scaleMode ? matchBoxes(initial, final, from, to, z) : null;
   const dx = m
     ? centreOf(m.to).x - centreOf(m.from).x
@@ -587,7 +601,7 @@ function resolveMove(
         surface = undefined;
       }
     }
-  } else if (step.size === 'surface' && !holdsStart && sprite.surface) {
+  } else if (effectiveSize === 'surface' && !holdsStart && sprite.surface) {
     // 'surface': the participant is laid out once at its new size and only
     // travels; its change of size is seen whole and no text ever scales.
     // Each axis takes the one mechanism that cannot disagree with itself:
@@ -805,8 +819,8 @@ function headerCues(
       kind: 'tween',
       offset,
       sprite: header.old,
-      target: { opacity: [1, 0, 0] },
-      transition: { ...across, times: [0, 0.45, 1] },
+      target: { opacity: [1, 1, 0, 0] },
+      transition: { ...across, times: [0, 0.35, 0.65, 1] },
     },
     {
       duration: longest,
@@ -821,8 +835,8 @@ function headerCues(
       kind: 'tween',
       offset,
       sprite: header.fresh,
-      target: { opacity: [0, 0, 1] },
-      transition: { ...across, times: [0, 0.3, 0.75] },
+      target: { opacity: [0, 0, 1, 1] },
+      transition: { ...across, times: [0, 0.2, 0.55, 1] },
     },
     {
       duration: HAND_OVER_MS,

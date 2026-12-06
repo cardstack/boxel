@@ -1899,16 +1899,37 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
       const held = this.stillFor.get(s.node);
       const old = held && removed.find((r) => r.node === held.still);
       if (old && !s.counterpart) {
-        old.claimed = true;
-        old.raster = true;
-        s.counterpart = old;
+        const stillWidth = old.initial?.page.width ?? 0;
+        const targetWidth = s.final?.page.width ?? 0;
         const parts = held.header;
         const from = parts && removed.find((r) => r.node === parts.old);
         const to = parts && removed.find((r) => r.node === parts.fresh);
-        if (from && to) {
-          from.claimed = true;
-          to.claimed = true;
-          old.header = { fresh: to, old: from };
+        if (stillWidth > targetWidth + 1 && old.initial) {
+          // Carry the still's current painted box onto `s.initial` so `s`
+          // stays in `c.moved` and both the still and its header crossfade
+          // finish cleanly across a mid-flight re-render.
+          s.initial = old.initial;
+          old.claimed = true;
+          old.raster = true;
+          s.counterpart = old;
+          if (from && to) {
+            from.claimed = true;
+            to.claimed = true;
+            old.header = { fresh: to, old: from };
+          }
+        } else {
+          // Still has already reached target width: drop it and its headers
+          // immediately so the live buried card and header are never covered
+          // by a stranded still across a mid-flight re-render.
+          for (const orphan of [old, from, to]) {
+            if (orphan) {
+              this.drop(orphan.node);
+              const idx = removed.indexOf(orphan);
+              if (idx !== -1) {
+                removed.splice(idx, 1);
+              }
+            }
+          }
         }
       }
     }
@@ -1918,6 +1939,17 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
         continue;
       }
       if (final.page.width >= initial.page.width - 0.5) {
+        continue;
+      }
+      // A card shifting sideways into a side-by-side column at the same height
+      // (e.g. 1-stack -> 2-stack split) is a responsive panel resize, not an
+      // in-place bury: skip taking a still so it stays full-height live DOM.
+      const cxFrom = initial.page.x + initial.page.width / 2;
+      const cxTo = final.page.x + final.page.width / 2;
+      if (
+        Math.abs(cxTo - cxFrom) > 5 &&
+        Math.abs(final.page.height - initial.page.height) < 2
+      ) {
         continue;
       }
       const taken = takeStill(root, s.element);
@@ -3394,6 +3426,7 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
     el.style.top = `${top}px`;
     el.style.width = `${width}px`;
     el.style.minWidth = '0';
+    el.style.maxWidth = 'none';
     el.style.height = `${height}px`;
     el.style.boxSizing = 'border-box';
     el.style.margin = '0';
