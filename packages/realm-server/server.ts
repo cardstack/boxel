@@ -1096,6 +1096,9 @@ export class RealmServer {
         leaveCORSToOAuthProvider(
           cors({
             origin: '*',
+            // Cache CORS preflight answers so browsers do not re-preflight
+            // cross-origin realm requests every 5 seconds.
+            maxAge: 86400,
             // Range/If-Range are here for native media playback: <audio>/<video>
             // elements cannot attach Authorization, so the host's auth service
             // worker re-issues their requests as mode:'cors' with the token

@@ -369,6 +369,8 @@ import {
   parseScopedCSSRequest,
   scopedCSSInjectorSource,
   SCOPED_CSS_SERVING_PREFIX,
+  SCOPED_CSS_BATCH_PATH,
+  SCOPED_CSS_HASH_PATTERN,
   authorizationMiddleware,
   internalKeyFor,
   unixTime,
@@ -10960,6 +10962,13 @@ export class Realm {
         handle: () => this.serveHashedScopedCSS(request, requestContext),
       };
     }
+    if (request.method === 'POST' && localPath === SCOPED_CSS_BATCH_PATH) {
+      return {
+        ...APPLIES_ARCHIVED_SEAL,
+        anonymous: ANONYMOUS_STYLESHEET,
+        handle: () => this.serveBatchedScopedCSS(request, requestContext),
+      };
+    }
     // A run's write to a reserved path is refused as the run's commit
     // refuses it (see `#runFileRefusal`), whichever route the request names.
     // The route takes the run's write, so the refusal is this answer rather
@@ -13174,6 +13183,80 @@ export class Realm {
         headers: {
           'content-type': 'text/javascript',
           'cache-control': `${mediaCacheVisibility(requestContext)}, max-age=31536000, immutable`,
+        },
+      },
+      requestContext,
+      varyOnAccept: false,
+    });
+  }
+
+  // Batched counterpart to `serveHashedScopedCSS`: serves up to 1000 hashed
+  // stylesheets from this realm's `scoped_css` table in one SQL query and one
+  // JSON response, preserving the same realm-scoped visibility and archived-seal
+  // invariants.
+  private async serveBatchedScopedCSS(
+    request: Request,
+    requestContext: RequestContext,
+  ): Promise<ResponseWithNodeStream> {
+    let parsedBody: unknown;
+    try {
+      parsedBody = await request.json();
+    } catch {
+      return badRequest({
+        message: 'Expected JSON body with a "hashes" array',
+        requestContext,
+      });
+    }
+    if (
+      !parsedBody ||
+      typeof parsedBody !== 'object' ||
+      !Array.isArray((parsedBody as { hashes?: unknown }).hashes)
+    ) {
+      return badRequest({
+        message: 'Expected JSON body with a "hashes" array',
+        requestContext,
+      });
+    }
+    let rawHashes = (parsedBody as { hashes: unknown[] }).hashes;
+    if (rawHashes.length > 1000) {
+      return badRequest({
+        message: 'At most 1000 hashes may be requested per batch',
+        requestContext,
+      });
+    }
+    let hashes = [
+      ...new Set(
+        rawHashes.filter(
+          (h): h is string =>
+            typeof h === 'string' && SCOPED_CSS_HASH_PATTERN.test(h),
+        ),
+      ),
+    ];
+    let stylesheets: Record<string, string> = {};
+    if (hashes.length > 0) {
+      let rows = (await query(this.#dbAdapter, [
+        `SELECT hash, css FROM scoped_css WHERE realm_url =`,
+        param(this.url),
+        `AND hash IN (`,
+        ...hashes.flatMap((h, i) => (i === 0 ? [param(h)] : [', ', param(h)])),
+        `)`,
+      ])) as { hash: string; css: string }[];
+      if (rows.length > 0 && requestContext.archivedSeal) {
+        throw requestContext.archivedSeal;
+      }
+      for (let row of rows) {
+        if (typeof row.css === 'string') {
+          stylesheets[row.hash] = row.css;
+        }
+      }
+    }
+    return createResponse({
+      body: JSON.stringify({ stylesheets }),
+      init: {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'cache-control': 'no-store',
         },
       },
       requestContext,

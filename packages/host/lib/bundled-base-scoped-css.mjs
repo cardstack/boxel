@@ -18,9 +18,30 @@
 // the loader is actually asked for get served, and one reached from inside an
 // already-bundled chunk never is, so a served module has to answer for the
 // stylesheets of everything it pulls in as well as its own.
+import { createHash } from 'node:crypto';
 import { sep } from 'node:path';
 
 const REGISTRY = '__boxelBundledBaseScopedCSS';
+const BUNDLED_HASHES_REGISTRY = '__boxelBundledBaseScopedCSSHashes';
+
+// Matches the inline glimmer-scoped-css request shape `<fromFile>.<encoded>.glimmer-scoped.css`
+// and computes the same MD5 content hash `index-writer` stores in `scoped_css`.
+const INLINE_SCOPED_CSS = /^(.*)\.([^.]*)\.glimmer-scoped\.css$/;
+
+function md5OfScopedCSSSpecifier(specifier) {
+  let m = INLINE_SCOPED_CSS.exec(specifier);
+  if (!m) {
+    return null;
+  }
+  try {
+    let binString = atob(decodeURIComponent(m[2]));
+    let bytes = Uint8Array.from(binString, (c) => c.codePointAt(0));
+    let css = new TextDecoder().decode(bytes);
+    return createHash('md5').update(css, 'utf8').digest('hex');
+  } catch {
+    return null;
+  }
+}
 
 // `<fromFile>.<encoded stylesheet>.glimmer-scoped.css` wherever it appears as
 // a string in the compiled module. A stylesheet is imported for its side
@@ -157,6 +178,12 @@ export function bundledBaseScopedCSS() {
       let registration =
         `\n;(globalThis.${REGISTRY} ??= {})[${JSON.stringify(name)}] = ` +
         `${JSON.stringify({ css, imports })};\n`;
+      let hashes = css.map(md5OfScopedCSSSpecifier).filter(Boolean);
+      if (hashes.length) {
+        registration +=
+          `;(function(s){for(let h of ${JSON.stringify(hashes)})s.add(h)})` +
+          `(globalThis.${BUNDLED_HASHES_REGISTRY} ??= new Set());\n`;
+      }
       return { code: code + registration, map: null };
     },
   };

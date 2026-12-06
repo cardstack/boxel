@@ -44,6 +44,17 @@ export function encodeHashedScopedCSSRequest(
 // Path prefix under a realm where hashed scoped-CSS requests are served; the
 // realm's dispatch admits only hashed-shaped GETs under it.
 export const SCOPED_CSS_SERVING_PREFIX = '_scoped-css/';
+// Exact path under a realm that serves batched hashed scoped-CSS lookups via POST.
+export const SCOPED_CSS_BATCH_PATH = '_scoped-css';
+export const SCOPED_CSS_HASH_PATTERN = /^[0-9a-f]{32}$/;
+
+export function scopedCSSRealmURL(href: string): string | undefined {
+  let idx = href.indexOf(SCOPED_CSS_SERVING_PREFIX);
+  if (idx === -1) {
+    return undefined;
+  }
+  return href.slice(0, idx);
+}
 
 // The URL clients load a hashed scoped-CSS dep from: rooted under
 // `servingRealmURL` — the realm whose index row carries the dep. Interning is
@@ -105,13 +116,113 @@ export function decodeScopedCSSRequest(request: string): {
 
 const SCOPED_CSS_ATTR = 'data-boxel-scoped-css';
 const SCOPED_CSS_REGISTRY_KEY = '__boxelScopedCSSRegistry';
+const SCOPED_CSS_CONTENT_REGISTRY_KEY = '__boxelScopedCSSByContent';
+const SCOPED_CSS_HASH_REGISTRY_KEY = '__boxelScopedCSSHashes';
+const BUNDLED_BASE_SCOPED_CSS_HASHES_KEY = '__boxelBundledBaseScopedCSSHashes';
+
+function getGlobalMap(key: string): Map<string, HTMLStyleElement> {
+  let globals = globalThis as Record<string, unknown>;
+  let map = globals[key];
+  if (!(map instanceof Map)) {
+    map = new Map<string, HTMLStyleElement>();
+    globals[key] = map;
+  }
+  return map as Map<string, HTMLStyleElement>;
+}
+
+// Returns true when `cssHash` is already present in the document — either
+// compiled into the host bundle (registered by `bundled-base-scoped-css`) or
+// already injected into `document.head`.
+export function isScopedCSSHashLoaded(cssHash: string): boolean {
+  let bundled = (globalThis as Record<string, unknown>)[
+    BUNDLED_BASE_SCOPED_CSS_HASHES_KEY
+  ];
+  if (bundled instanceof Set && bundled.has(cssHash)) {
+    return true;
+  }
+  if (typeof document === 'undefined') {
+    return false;
+  }
+  let hashRegistry = (globalThis as Record<string, unknown>)[
+    SCOPED_CSS_HASH_REGISTRY_KEY
+  ];
+  if (hashRegistry instanceof Map) {
+    let existing = hashRegistry.get(cssHash);
+    if (existing && document.head.contains(existing)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Injects a batch of scoped stylesheets into `document.head` in a single
+// DocumentFragment append, deduplicating by pathname key, content hash, and
+// stylesheet body so hashed and inline forms never create duplicate `<style>`
+// nodes and Blink recalculates styles once for the whole batch.
+export function injectScopedCSSBatch(
+  entries: { key: string; cssHash?: string; css: string }[],
+): void {
+  if (typeof document === 'undefined' || entries.length === 0) {
+    return;
+  }
+  let registry = getGlobalMap(SCOPED_CSS_REGISTRY_KEY);
+  let byContent = getGlobalMap(SCOPED_CSS_CONTENT_REGISTRY_KEY);
+  let byHash = getGlobalMap(SCOPED_CSS_HASH_REGISTRY_KEY);
+  let fragment = document.createDocumentFragment();
+  let appended = 0;
+
+  for (let { key, cssHash, css } of entries) {
+    let existingByKey = registry.get(key);
+    if (existingByKey && document.head.contains(existingByKey)) {
+      if (cssHash) {
+        byHash.set(cssHash, existingByKey);
+      }
+      byContent.set(css, existingByKey);
+      continue;
+    }
+    if (cssHash) {
+      let existingByHash = byHash.get(cssHash);
+      if (existingByHash && document.head.contains(existingByHash)) {
+        registry.set(key, existingByHash);
+        byContent.set(css, existingByHash);
+        continue;
+      }
+    }
+    let existingByContent = byContent.get(css);
+    if (existingByContent && document.head.contains(existingByContent)) {
+      registry.set(key, existingByContent);
+      if (cssHash) {
+        byHash.set(cssHash, existingByContent);
+      }
+      continue;
+    }
+    let styleNode = document.createElement('style');
+    styleNode.setAttribute(SCOPED_CSS_ATTR, key);
+    styleNode.appendChild(document.createTextNode(css));
+    fragment.appendChild(styleNode);
+    registry.set(key, styleNode);
+    byContent.set(css, styleNode);
+    if (cssHash) {
+      byHash.set(cssHash, styleNode);
+    }
+    appended++;
+  }
+
+  if (appended > 0) {
+    document.head.appendChild(fragment);
+  }
+}
 
 function resetScopedCSSRegistry() {
-  let registry = (globalThis as Record<string, unknown>)[
-    SCOPED_CSS_REGISTRY_KEY
-  ];
-  if (registry instanceof Map) {
-    registry.clear();
+  for (let key of [
+    SCOPED_CSS_REGISTRY_KEY,
+    SCOPED_CSS_CONTENT_REGISTRY_KEY,
+    SCOPED_CSS_HASH_REGISTRY_KEY,
+  ]) {
+    let registry = (globalThis as Record<string, unknown>)[key];
+    if (registry instanceof Map) {
+      registry.clear();
+    }
   }
 }
 
@@ -265,26 +376,47 @@ export function clearInjectedScopedCSS() {
 }
 
 // The JS module body that injects a scoped stylesheet into `document.head`
-// (once per pathname, tracked in a global registry). Served for both request
-// forms: built locally for inline requests, and by the realm's hashed-request
-// route after it looks the CSS up by hash.
+// (once per stylesheet body or pathname, tracked in global registries). Served
+// for both request forms: built locally for inline requests, and by the realm's
+// hashed-request route after it looks the CSS up by hash.
 export function scopedCSSInjectorSource(pathname: string, css: string): string {
   let escapedPathname = jsEscapeString(pathname);
+  let escapedCss = jsEscapeString(css);
+  let cssHash = scopedCSSContentHash(pathname);
+  let hashRegistration = cssHash
+    ? `
+          let byHash = globalThis.${SCOPED_CSS_HASH_REGISTRY_KEY};
+          if (!(byHash instanceof Map)) {
+            byHash = new Map();
+            globalThis.${SCOPED_CSS_HASH_REGISTRY_KEY} = byHash;
+          }
+          byHash.set('${cssHash}', styleNode);`
+    : '';
   return `
           let registry = globalThis.${SCOPED_CSS_REGISTRY_KEY};
           if (!(registry instanceof Map)) {
             registry = new Map();
             globalThis.${SCOPED_CSS_REGISTRY_KEY} = registry;
           }
+          let byContent = globalThis.${SCOPED_CSS_CONTENT_REGISTRY_KEY};
+          if (!(byContent instanceof Map)) {
+            byContent = new Map();
+            globalThis.${SCOPED_CSS_CONTENT_REGISTRY_KEY} = byContent;
+          }
           let key = '${escapedPathname}';
-          let existingStyleNode = registry.get(key);
+          let cssText = '${escapedCss}';
+          let existingStyleNode = registry.get(key) || byContent.get(cssText);
           if (!existingStyleNode || !document.head.contains(existingStyleNode)) {
             let styleNode = document.createElement('style');
-            let styleText = document.createTextNode('${jsEscapeString(css)}');
+            let styleText = document.createTextNode(cssText);
             styleNode.setAttribute('${SCOPED_CSS_ATTR}', key);
             styleNode.appendChild(styleText);
             document.head.appendChild(styleNode);
             registry.set(key, styleNode);
+            byContent.set(cssText, styleNode);${hashRegistration}
+          } else {
+            registry.set(key, existingStyleNode);
+            byContent.set(cssText, existingStyleNode);${cssHash ? `\n            let byHash = globalThis.${SCOPED_CSS_HASH_REGISTRY_KEY};\n            if (!(byHash instanceof Map)) { byHash = new Map(); globalThis.${SCOPED_CSS_HASH_REGISTRY_KEY} = byHash; }\n            byHash.set('${cssHash}', existingStyleNode);` : ''}
           }
         `;
 }

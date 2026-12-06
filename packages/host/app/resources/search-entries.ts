@@ -20,15 +20,19 @@ import {
   htmlQueryRenderingSelection,
   HashedScopedCSSLoadError,
   importHashedScopedCSS,
+  injectScopedCSSBatch,
   isCardResource,
   isCssResource,
   isFileMetaResource,
   isHtmlResource,
   isIconResource,
+  isScopedCSSHashLoaded,
   logger as runtimeLogger,
   resourceIdentity,
   rri,
+  SCOPED_CSS_BATCH_PATH,
   scopedCSSContentHash,
+  scopedCSSRealmURL,
   stringifyErrorForLog,
   wireFilterHasMatches,
   wireFilterTypeAnchors,
@@ -1044,6 +1048,9 @@ export class SearchEntriesResource extends Resource<Args> {
     let importModule = (href: string) => loader.import(href);
     let hrefsByHash = new Map<string, Set<string>>();
     let loads: { label: string; load: Promise<ScopedCSSCopyFailure[]> }[] = [];
+    let isPrerender = (globalThis as any).__boxelRenderContext === true;
+    let canBatchFetch = !isPrerender && typeof document !== 'undefined';
+
     for (let resource of (doc.included ?? []).filter(isCssResource)) {
       let { href } = resource.attributes;
       let cssHash = scopedCSSContentHash(href);
@@ -1052,17 +1059,33 @@ export class SearchEntriesResource extends Resource<Args> {
           label: href,
           load: importModule(href).then(() => []),
         });
+      } else if (canBatchFetch && isScopedCSSHashLoaded(cssHash)) {
+        // Already bundled into the host CSS or injected into document.head
+        // under this content hash — skip network fetch and duplicate injection.
+        continue;
       } else {
         let hrefs = hrefsByHash.get(cssHash) ?? new Set<string>();
         hrefs.add(href);
         hrefsByHash.set(cssHash, hrefs);
       }
     }
-    for (let [cssHash, hrefs] of hrefsByHash) {
-      loads.push({
-        label: [...hrefs].join(', '),
-        load: importHashedScopedCSS(cssHash, [...hrefs], importModule),
-      });
+
+    if (canBatchFetch && hrefsByHash.size > 0) {
+      let remainingByHash =
+        await this.loadHashedStylesheetsBatched(hrefsByHash);
+      for (let [cssHash, hrefs] of remainingByHash) {
+        loads.push({
+          label: [...hrefs].join(', '),
+          load: importHashedScopedCSS(cssHash, [...hrefs], importModule),
+        });
+      }
+    } else {
+      for (let [cssHash, hrefs] of hrefsByHash) {
+        loads.push({
+          label: [...hrefs].join(', '),
+          load: importHashedScopedCSS(cssHash, [...hrefs], importModule),
+        });
+      }
     }
     let results = await Promise.allSettled(loads.map(({ load }) => load));
     for (let [i, result] of results.entries()) {
@@ -1090,6 +1113,91 @@ export class SearchEntriesResource extends Resource<Args> {
         );
       }
     }
+  }
+
+  // Fetches uncached hashed stylesheets in one POST per realm and injects all
+  // returned CSS in a single DocumentFragment append. Returns any hashes that
+  // could not be fetched via the batch endpoint (e.g. an older realm server
+  // without POST /_scoped-css, or a hash missing on the first realm) so the
+  // caller falls back to `importHashedScopedCSS`.
+  private async loadHashedStylesheetsBatched(
+    hrefsByHash: Map<string, Set<string>>,
+  ): Promise<Map<string, Set<string>>> {
+    let byRealm = new Map<string, { hash: string; href: string }[]>();
+    let fallback = new Map<string, Set<string>>();
+
+    for (let [hash, hrefs] of hrefsByHash) {
+      let firstHref = hrefs.values().next().value;
+      let realmUrl = firstHref ? scopedCSSRealmURL(firstHref) : undefined;
+      if (!realmUrl || !firstHref) {
+        fallback.set(hash, hrefs);
+        continue;
+      }
+      let list = byRealm.get(realmUrl) ?? [];
+      list.push({ hash, href: firstHref });
+      byRealm.set(realmUrl, list);
+    }
+
+    let toInject: { key: string; cssHash: string; css: string }[] = [];
+    await Promise.all(
+      [...byRealm.entries()].map(async ([realmUrl, items]) => {
+        try {
+          let response = await this.network.authedFetch(
+            `${realmUrl}${SCOPED_CSS_BATCH_PATH}`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+              },
+              body: JSON.stringify({ hashes: items.map((item) => item.hash) }),
+            },
+          );
+          if (!response.ok) {
+            for (let { hash } of items) {
+              let hrefs = hrefsByHash.get(hash);
+              if (hrefs) {
+                fallback.set(hash, hrefs);
+              }
+            }
+            return;
+          }
+          let payload = (await response.json()) as {
+            stylesheets?: Record<string, string>;
+          };
+          let stylesheets = payload?.stylesheets ?? {};
+          for (let { hash, href } of items) {
+            let css = stylesheets[hash];
+            if (typeof css === 'string') {
+              let key: string;
+              try {
+                key = new URL(href).pathname;
+              } catch {
+                key = href;
+              }
+              toInject.push({ key, cssHash: hash, css });
+            } else {
+              let hrefs = hrefsByHash.get(hash);
+              if (hrefs) {
+                fallback.set(hash, hrefs);
+              }
+            }
+          }
+        } catch {
+          for (let { hash } of items) {
+            let hrefs = hrefsByHash.get(hash);
+            if (hrefs) {
+              fallback.set(hash, hrefs);
+            }
+          }
+        }
+      }),
+    );
+
+    if (toInject.length > 0) {
+      injectScopedCSSBatch(toInject);
+    }
+    return fallback;
   }
 
   // Resolves a URL to the searched realm holding it, in the form entry rows
