@@ -3,7 +3,9 @@ import { hash } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import type Owner from '@ember/owner';
+import { cancel, scheduleOnce } from '@ember/runloop';
 import { service } from '@ember/service';
+import { isTesting } from '@embroider/macros';
 
 import Component from '@glimmer/component';
 
@@ -12,6 +14,7 @@ import { tracked, cached } from '@glimmer/tracking';
 import DeselectIcon from '@cardstack/boxel-icons/deselect';
 import Maximize from '@cardstack/boxel-icons/maximize';
 import SelectAllIcon from '@cardstack/boxel-icons/select-all';
+import { modifier } from 'ember-modifier';
 import { provide, consume } from 'ember-provide-consume-context';
 import { motion } from 'glimmer-motion';
 
@@ -30,11 +33,21 @@ import {
   getContrastColor,
   type MenuItemOptions,
 } from '@cardstack/boxel-ui/helpers';
-import { cn, cssVar, optional, not } from '@cardstack/boxel-ui/helpers';
+import {
+  and,
+  cn,
+  cssVar,
+  optional,
+  not,
+  or,
+} from '@cardstack/boxel-ui/helpers';
 
 import { IconLink, IconTrash } from '@cardstack/boxel-ui/icons';
 
-import type { ToolContext } from '@cardstack/runtime-common';
+import type {
+  SearchEntryWireQuery,
+  ToolContext,
+} from '@cardstack/runtime-common';
 import {
   type Permissions,
   type getCard,
@@ -70,7 +83,12 @@ import keepScrollWhileBuried from '../../modifiers/keep-scroll-while-buried';
 import ElementTracker, {
   type RenderedCardForOverlayActions,
 } from '../../resources/element-tracker';
+import {
+  getRenderableSearchEntries,
+  type RenderableSearchEntry,
+} from '../../resources/renderable-search-entries';
 import { copyOpenableURLToClipboard } from '../../utils/clipboard';
+import { REALM_INDEX_BOILERPLATE_HTML } from '../../utils/realm-index-boilerplate';
 import { removeCardJsonExtension } from '../../utils/search/types';
 import CardRenderer from '../card-renderer';
 
@@ -97,6 +115,35 @@ import type {
 
 export interface StackItemComponentAPI {
   deselectCard: (cardId: string) => void;
+}
+
+// Grace period before fetching prerendered isolated HTML for a loading stack
+// card, so cards that resolve from cache or local realms never fire an extra
+// search request.
+const PRERENDER_PREVIEW_DELAY_MS = 50;
+
+function isLikelyRealmIndexUrl(cardId: string): boolean {
+  try {
+    let { pathname } = new URL(cardId);
+    return (
+      pathname.endsWith('/') ||
+      pathname.endsWith('/index') ||
+      pathname.endsWith('/index.json')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isHttpUrl(value: string): boolean {
+  return value.startsWith('http://') || value.startsWith('https://');
+}
+
+function isRealmIndexBoilerplateHtml(html: string): boolean {
+  return (
+    html.trim() === REALM_INDEX_BOILERPLATE_HTML.trim() ||
+    html.includes('data-boxel-realm-index')
+  );
 }
 
 // A card's identity for its stack's motion region (motion/stack-motion.gts).
@@ -167,6 +214,156 @@ export default class OperatorModeStackItem extends Component<Signature> {
   @tracked private isDeletingCards = false;
   @tracked private deleteError: string | undefined;
   @tracked private cardResource: ReturnType<getCard> | undefined;
+  @tracked private prerenderArmedForId: string | undefined;
+  private lastPreviewScrollTop = 0;
+  private pendingScrollElement: Element | undefined;
+
+  private prerenderEntries = getRenderableSearchEntries(
+    this,
+    () => this.prerenderQuery,
+    () => 'none',
+    () => false,
+    () => true,
+  );
+
+  private restorePreviewScroll() {
+    let element = this.pendingScrollElement;
+    let target = this.lastPreviewScrollTop;
+    this.pendingScrollElement = undefined;
+    if (!element || target <= 0) {
+      return;
+    }
+    this.lastPreviewScrollTop = 0;
+    let scroller =
+      element.scrollHeight > element.clientHeight
+        ? element
+        : (element.querySelector('[data-stack-item-preview]') ?? element);
+    if (
+      scroller.scrollTop === 0 &&
+      scroller.scrollHeight > scroller.clientHeight
+    ) {
+      scroller.scrollTop = target;
+    }
+  }
+
+  private preserveScrollOnHydration = modifier(
+    (element: Element, [isLive, isPreview]: [boolean, boolean]) => {
+      if (isPreview) {
+        let onScroll = () => {
+          this.lastPreviewScrollTop = element.scrollTop;
+        };
+        element.addEventListener('scroll', onScroll, { passive: true });
+        return () => {
+          if (element.scrollTop > 0) {
+            this.lastPreviewScrollTop = element.scrollTop;
+          }
+          element.removeEventListener('scroll', onScroll);
+        };
+      }
+      if (isLive && this.lastPreviewScrollTop > 0) {
+        this.pendingScrollElement = element;
+        let token = scheduleOnce(
+          'afterRender',
+          this,
+          this.restorePreviewScroll,
+        );
+        return () => {
+          cancel(token);
+          this.pendingScrollElement = undefined;
+        };
+      }
+      return undefined;
+    },
+  );
+
+  private armPrerenderPreview = modifier(
+    (_element: Element, [canArm, cardId]: [boolean, string]) => {
+      if (!canArm) {
+        return;
+      }
+      let timer = setTimeout(() => {
+        this.prerenderArmedForId = cardId;
+      }, PRERENDER_PREVIEW_DELAY_MS);
+      return () => clearTimeout(timer);
+    },
+  );
+
+  private get canArmPrerenderPreview(): boolean {
+    if (isTesting()) {
+      return false;
+    }
+    let { item } = this.args;
+    if (
+      item.format !== 'isolated' ||
+      item.type !== 'card' ||
+      item.useBaseTemplate ||
+      this.isBuried ||
+      this.cardResource?.isLoaded ||
+      this.card ||
+      this.cardError
+    ) {
+      return false;
+    }
+    let cardId = item.id;
+    if (!isHttpUrl(cardId) || isLikelyRealmIndexUrl(cardId)) {
+      return false;
+    }
+    if (this.store.peek(cardId) || this.store.peekError(cardId)) {
+      return false;
+    }
+    return true;
+  }
+
+  private get prerenderQuery(): SearchEntryWireQuery | undefined {
+    if (
+      !this.canArmPrerenderPreview ||
+      this.prerenderArmedForId !== this.args.item.id
+    ) {
+      return undefined;
+    }
+    let cardId = this.args.item.id;
+    let cardUrl = cardId.endsWith('.json') ? cardId : `${cardId}.json`;
+    return {
+      cardUrls: [cardUrl],
+      scope: 'cards',
+      filter: { eq: { htmlQuery: { eq: { format: 'isolated' } } } },
+      fields: { entry: ['html'] },
+    };
+  }
+
+  private get prerenderedPreviewEntry(): RenderableSearchEntry | undefined {
+    if (!this.canArmPrerenderPreview || !this.prerenderQuery) {
+      return undefined;
+    }
+    let targetId = removeCardJsonExtension(this.args.item.id);
+    let entry = this.prerenderEntries.entries.find(
+      (candidate) => removeCardJsonExtension(candidate.id) === targetId,
+    );
+    if (!entry || entry.isError) {
+      return undefined;
+    }
+    let html = entry.html?.html;
+    if (!html || html.trim() === '' || isRealmIndexBoilerplateHtml(html)) {
+      return undefined;
+    }
+    return entry;
+  }
+
+  private get hasPrerenderedPreview(): boolean {
+    return Boolean(this.prerenderedPreviewEntry);
+  }
+
+  private get isLiveCardReady(): boolean {
+    return (
+      Boolean(this.cardResource?.isLoaded) &&
+      !this.showError &&
+      Boolean(this.card)
+    );
+  }
+
+  private get liveCard(): CardDef | undefined {
+    return this.isLiveCardReady ? this.card : undefined;
+  }
 
   @provide(PermissionsContextName)
   get permissions(): Permissions | undefined {
@@ -783,9 +980,13 @@ export default class OperatorModeStackItem extends Component<Signature> {
   }
 
   // Loading and error states have no body of their own to paint a
-  // background, so an expanded card keeps its container's.
+  // background, so an expanded card keeps its container's. A prerendered
+  // preview paints the card's own body, so it counts as showing the card.
   private get isShowingCard() {
-    return Boolean(this.cardResource?.isLoaded) && !this.showError;
+    return (
+      (Boolean(this.cardResource?.isLoaded) && !this.showError) ||
+      this.hasPrerenderedPreview
+    );
   }
 
   private get showError() {
@@ -854,6 +1055,7 @@ export default class OperatorModeStackItem extends Component<Signature> {
         role=STACK_ITEM_ROLE
         style=this.stackedCardStyle
       }}
+      {{this.armPrerenderPreview this.canArmPrerenderPreview @item.id}}
     >
       <CardContainer
         class={{cn 'stack-item-card' showing-card=this.isShowingCard}}
@@ -861,12 +1063,7 @@ export default class OperatorModeStackItem extends Component<Signature> {
           card-error-header-height='var(--stack-item-header-height)'
         }}
       >
-        {{#if (not this.cardResource.isLoaded)}}
-          <div class='loading' data-test-stack-item-loading-card>
-            <LoadingIndicator @color='var(--boxel-dark)' />
-            <span class='loading__message'>Loading card...</span>
-          </div>
-        {{else if this.showError}}
+        {{#if (and this.cardResource.isLoaded this.showError)}}
           {{! this is for types--this.cardError is always true in this case !}}
           {{#if this.cardError}}
             {{#if this.isArchivedRealmError}}
@@ -930,14 +1127,41 @@ export default class OperatorModeStackItem extends Component<Signature> {
               />
             {{/if}}
           {{/if}}
-        {{else if this.card}}
-          {{this.setWindowTitle}}
-          {{#let (this.realm.info this.urlForRealmLookup) as |realmInfo|}}
-            {{#if this.expandedCardHeaderSlot}}
-              {{#in-element this.expandedCardHeaderSlot}}
+        {{else if (or this.isLiveCardReady this.hasPrerenderedPreview)}}
+          {{#if this.liveCard}}
+            {{this.setWindowTitle}}
+            {{#let (this.realm.info this.urlForRealmLookup) as |realmInfo|}}
+              {{#if this.expandedCardHeaderSlot}}
+                {{#in-element this.expandedCardHeaderSlot}}
+                  <CardHeader
+                    @cardTypeDisplayName={{this.headerType}}
+                    @cardTypeIcon={{cardTypeIcon this.liveCard}}
+                    @cardTitle={{this.headerTitle}}
+                    @isSaving={{this.cardResource.autoSaveState.isSaving}}
+                    @isTopCard={{this.isTopCard}}
+                    @lastSavedMessage={{this.cardResource.autoSaveState.lastSavedErrorMsg}}
+                    @moreOptionsMenuItems={{this.moreOptionsMenuItems}}
+                    @realmInfo={{realmInfo}}
+                    @realmURLText={{this.realm.realmURLTextOf
+                      this.urlForRealmLookup
+                    }}
+                    @utilityMenu={{this.utilityMenu}}
+                    @onEdit={{if
+                      this.canEdit
+                      (fn this.cardCrudFunctions.editCard this.liveCard)
+                    }}
+                    @onExpand={{this.onToggleExpanded}}
+                    @isExpanded={{this.isExpanded}}
+                    @onFinishEditing={{if this.isEditing this.doneEditing}}
+                    @onClose={{unless this.isBuried this.closeItem}}
+                    class='expanded-card-header-pill'
+                    data-test-stack-card-header
+                  />
+                {{/in-element}}
+              {{else}}
                 <CardHeader
                   @cardTypeDisplayName={{this.headerType}}
-                  @cardTypeIcon={{cardTypeIcon this.card}}
+                  @cardTypeIcon={{cardTypeIcon this.liveCard}}
                   @cardTitle={{this.headerTitle}}
                   @isSaving={{this.cardResource.autoSaveState.isSaving}}
                   @isTopCard={{this.isTopCard}}
@@ -950,11 +1174,53 @@ export default class OperatorModeStackItem extends Component<Signature> {
                   @utilityMenu={{this.utilityMenu}}
                   @onEdit={{if
                     this.canEdit
-                    (fn this.cardCrudFunctions.editCard this.card)
+                    (fn this.cardCrudFunctions.editCard this.liveCard)
                   }}
                   @onExpand={{this.onToggleExpanded}}
                   @isExpanded={{this.isExpanded}}
                   @onFinishEditing={{if this.isEditing this.doneEditing}}
+                  @onClose={{unless this.isBuried this.closeItem}}
+                  @editShortcutHint={{this.keyboardShortcutLabels.edit}}
+                  @finishEditingShortcutHint={{this.keyboardShortcutLabels.finishEditing}}
+                  @closeShortcutHint={{this.keyboardShortcutLabels.close}}
+                  class='stack-item-header'
+                  style={{cssVar
+                    boxel-card-header-icon-container-min-width=(if
+                      this.isBuried '50px' '95px'
+                    )
+                    boxel-card-header-actions-min-width=(if
+                      this.isBuried '50px' '95px'
+                    )
+                    boxel-card-header-background-color=this.headerColor
+                    boxel-card-header-text-color=(getContrastColor
+                      this.headerColor
+                    )
+                    realm-icon-background-color=(getContrastColor
+                      this.headerColor 'transparent'
+                    )
+                    realm-icon-border-color=(getContrastColor
+                      this.headerColor 'transparent' 'rgba(0 0 0 / 15%)'
+                    )
+                  }}
+                  role={{if this.isBuried 'button' 'banner'}}
+                  {{on
+                    'click'
+                    (optional
+                      (if this.isBuried (fn @dismissStackedCardsAbove @index))
+                    )
+                  }}
+                  data-test-stack-card-header
+                />
+              {{/if}}
+            {{/let}}
+          {{else if this.prerenderedPreviewEntry}}
+            {{#if this.expandedCardHeaderSlot}}
+              {{#in-element this.expandedCardHeaderSlot}}
+                <CardHeader
+                  @cardTypeDisplayName={{this.prerenderedPreviewEntry.displayName}}
+                  @isTopCard={{this.isTopCard}}
+                  @onExpand={{this.onToggleExpanded}}
+                  @isExpanded={{this.isExpanded}}
                   @onClose={{unless this.isBuried this.closeItem}}
                   class='expanded-card-header-pill'
                   data-test-stack-card-header
@@ -962,29 +1228,11 @@ export default class OperatorModeStackItem extends Component<Signature> {
               {{/in-element}}
             {{else}}
               <CardHeader
-                @cardTypeDisplayName={{this.headerType}}
-                @cardTypeIcon={{cardTypeIcon this.card}}
-                @cardTitle={{this.headerTitle}}
-                @isSaving={{this.cardResource.autoSaveState.isSaving}}
+                @cardTypeDisplayName={{this.prerenderedPreviewEntry.displayName}}
                 @isTopCard={{this.isTopCard}}
-                @lastSavedMessage={{this.cardResource.autoSaveState.lastSavedErrorMsg}}
-                @moreOptionsMenuItems={{this.moreOptionsMenuItems}}
-                @realmInfo={{realmInfo}}
-                @realmURLText={{this.realm.realmURLTextOf
-                  this.urlForRealmLookup
-                }}
-                @utilityMenu={{this.utilityMenu}}
-                @onEdit={{if
-                  this.canEdit
-                  (fn this.cardCrudFunctions.editCard this.card)
-                }}
                 @onExpand={{this.onToggleExpanded}}
                 @isExpanded={{this.isExpanded}}
-                @onFinishEditing={{if this.isEditing this.doneEditing}}
                 @onClose={{unless this.isBuried this.closeItem}}
-                @editShortcutHint={{this.keyboardShortcutLabels.edit}}
-                @finishEditingShortcutHint={{this.keyboardShortcutLabels.finishEditing}}
-                @closeShortcutHint={{this.keyboardShortcutLabels.close}}
                 class='stack-item-header'
                 style={{cssVar
                   boxel-card-header-icon-container-min-width=(if
@@ -992,16 +1240,6 @@ export default class OperatorModeStackItem extends Component<Signature> {
                   )
                   boxel-card-header-actions-min-width=(if
                     this.isBuried '50px' '95px'
-                  )
-                  boxel-card-header-background-color=this.headerColor
-                  boxel-card-header-text-color=(getContrastColor
-                    this.headerColor
-                  )
-                  realm-icon-background-color=(getContrastColor
-                    this.headerColor 'transparent'
-                  )
-                  realm-icon-border-color=(getContrastColor
-                    this.headerColor 'transparent' 'rgba(0 0 0 / 15%)'
                   )
                 }}
                 role={{if this.isBuried 'button' 'banner'}}
@@ -1014,29 +1252,58 @@ export default class OperatorModeStackItem extends Component<Signature> {
                 data-test-stack-card-header
               />
             {{/if}}
-          {{/let}}
+          {{/if}}
           {{! A buried card's content is covered: inert keeps focus and Tab out
           of it, while its header stays the control that closes the cards
-          above it. }}
+          above it. The scroll container stays mounted across the handoff from
+          prerendered HTML to live CardRenderer so scrollTop is preserved. }}
           <div
             class='stack-item-content'
             inert={{this.isBuried}}
             {{keepScrollWhileBuried buried=this.isBuried}}
+            {{this.preserveScrollOnHydration
+              this.isLiveCardReady
+              this.hasPrerenderedPreview
+            }}
             data-test-stack-item-content
           >
-            <CardRenderer
-              class='stack-item-preview'
-              @card={{this.card}}
-              @format={{this.cardFormat}}
-              @codeRef={{this.defaultCodeRef}}
-            />
-            <OperatorModeOverlays
-              @renderedCardsForOverlayActions={{this.renderedCardsForOverlayActions}}
-              @requestDeleteCard={{@requestDeleteCard}}
-              @toggleSelect={{this.toggleSelect}}
-              @selectedCards={{this.selectedCards}}
-              @viewCard={{this.cardCrudFunctions.viewCard}}
-            />
+            {{#if this.liveCard}}
+              <CardRenderer
+                class='stack-item-preview'
+                data-stack-item-preview
+                @card={{this.liveCard}}
+                @format={{this.cardFormat}}
+                @codeRef={{this.defaultCodeRef}}
+              />
+              <OperatorModeOverlays
+                @renderedCardsForOverlayActions={{this.renderedCardsForOverlayActions}}
+                @requestDeleteCard={{@requestDeleteCard}}
+                @toggleSelect={{this.toggleSelect}}
+                @selectedCards={{this.selectedCards}}
+                @viewCard={{this.cardCrudFunctions.viewCard}}
+              />
+            {{else if this.prerenderedPreviewEntry}}
+              <div
+                class='prerender-hydrating-bar'
+                role='status'
+                aria-label='Loading interactive card'
+                data-test-stack-item-hydrating-bar
+              ></div>
+              <div
+                class='stack-item-prerendered-preview'
+                inert
+                aria-busy='true'
+                data-prerendered-preview
+                data-test-stack-item-prerendered-preview
+              >
+                <this.prerenderedPreviewEntry.component />
+              </div>
+            {{/if}}
+          </div>
+        {{else if (not this.cardResource.isLoaded)}}
+          <div class='loading' data-test-stack-item-loading-card>
+            <LoadingIndicator @color='var(--boxel-dark)' />
+            <span class='loading__message'>Loading card...</span>
           </div>
         {{/if}}
       </CardContainer>
@@ -1167,13 +1434,41 @@ export default class OperatorModeStackItem extends Component<Signature> {
       }
 
       .stack-item-content {
+        position: relative;
         overflow: auto;
       }
 
-      .stack-item-preview {
+      .stack-item-preview,
+      .stack-item-prerendered-preview {
         border-radius: 0;
         box-shadow: none;
         overflow: auto;
+      }
+
+      .prerender-hydrating-bar {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        height: 2px;
+        width: 100%;
+        background: linear-gradient(
+          90deg,
+          transparent 0%,
+          var(--ring, var(--boxel-highlight)) 50%,
+          transparent 100%
+        );
+        background-size: 200% 100%;
+        animation: prerender-hydrating-sweep 1.2s ease-in-out infinite;
+        pointer-events: none;
+      }
+
+      @keyframes prerender-hydrating-sweep {
+        0% {
+          background-position: 200% 0;
+        }
+        100% {
+          background-position: -200% 0;
+        }
       }
 
       .buried > .stack-item-card {
