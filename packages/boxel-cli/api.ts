@@ -26,6 +26,12 @@ export {
 
 export { setQuiet, isQuiet } from './src/lib/cli-log.ts';
 
+export { AiCreditsNotAllowedError } from './src/lib/oauth-refusals.ts';
+
+export { SignInAsYouNotAllowedError } from './src/lib/auth.ts';
+
+export { OAuthConnectionEndedError } from './src/lib/oauth-login.ts';
+
 export {
   runRealmQunit,
   runTestsForRealm,

@@ -1,15 +1,9 @@
 import type Koa from 'koa';
-import type { DBAdapter } from '@cardstack/runtime-common';
+import type { DBAdapter, Querier } from '@cardstack/runtime-common';
 import { logger, param, query } from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres';
 import { fullRequestURL } from '../middleware/index.ts';
-import {
-  domainHostFromKey,
-  domainHostOf,
-  isOnDomain,
-  parseDomainHost,
-  type DomainHost,
-} from './domain-host.ts';
+import { domainHostOf } from './domain-host.ts';
 
 // Host URLs: the addresses a realm is served at besides its own URL
 // (ADR 033). A host URL is a host and a path prefix stored in
@@ -37,13 +31,20 @@ const DEFAULT_MAX_HOSTS = 10_000;
 // What a request on a host URL resolved to. `hostURL` is the host URL itself,
 // with the request's protocol, ending in `/`. `canonicalHostURL` is the
 // realm's canonical host URL in the same form, undefined when the realm has
-// none.
+// none. `renderedAgainstURLs` are the URLs other than the realm's that the
+// realm's stored HTML was rendered against (ADR 033 §1.8), in order.
 export interface HostURLMatch {
   hostURL: string;
   realmURL: string;
   isCanonical: boolean;
   canonicalHostURL?: string;
+  renderedAgainstURLs?: readonly string[];
 }
+
+// For each realm whose stored HTML was rendered against a URL other than its
+// own, those URLs, in order. A realm whose HTML names only its own URL has no
+// entry.
+export type RenderedAgainstURLs = ReadonlyMap<string, readonly string[]>;
 
 interface HostEntry {
   pathPrefix: string;
@@ -62,43 +63,6 @@ function canSubscribe(
   dbAdapter: DBAdapter,
 ): dbAdapter is DBAdapter & Subscribable {
   return typeof (dbAdapter as Partial<Subscribable>).subscribe === 'function';
-}
-
-// The domains a host URL can be on, as `realm_host_urls` kinds give them out:
-// a Boxel Space or a site name is a subdomain of its configured domain, and a
-// custom domain is one the deployment lists. Domains may carry a port, as they
-// do in local development (`localhost:4201`).
-export interface HostURLDomains {
-  boxelSpace?: string;
-  boxelSite?: string;
-  customDomains?: string[];
-}
-
-// Whether a host could carry a host URL under the given domains. Undefined
-// when no domain is configured, which means every host is looked up. `host`
-// is a request's host as `hostKey` gives it. Every domain is parsed as
-// publishing parses a custom domain (`parseDomainHost`). A custom domain with
-// no port admits its hostname on any port, as publishing does.
-export function hostURLDomainFilter(
-  domains: HostURLDomains,
-): ((host: string) => boolean) | undefined {
-  let parents = [domains.boxelSpace, domains.boxelSite]
-    .map((domain) => (domain ? parseDomainHost(domain) : undefined))
-    .filter((domain): domain is DomainHost => domain !== undefined)
-    .map((domain) => `.${domain.host}`);
-  let custom = (domains.customDomains ?? [])
-    .map(parseDomainHost)
-    .filter((domain): domain is DomainHost => domain !== undefined);
-  if (parents.length === 0 && custom.length === 0) {
-    return undefined;
-  }
-  return (host) => {
-    if (parents.some((parent) => host.endsWith(parent))) {
-      return true;
-    }
-    let requestHost = domainHostFromKey(host);
-    return custom.some((domain) => isOnDomain(requestHost, domain));
-  };
 }
 
 // The key a host is cached and stored under: its lowercased host, without a
@@ -121,6 +85,13 @@ export class HostURLResolver {
   // have committed after the query read the table.
   #invalidations = 0;
   #subscribing: Promise<void> | undefined;
+  // The URLs each realm's stored HTML was rendered against, for every realm
+  // at once: one read serves every request until it expires or a change is
+  // announced.
+  #renderedAgainst:
+    | { urls: RenderedAgainstURLs; expiresAt: number }
+    | undefined;
+  #renderedAgainstLoad: Promise<RenderedAgainstURLs> | undefined;
 
   constructor(
     dbAdapter: DBAdapter,
@@ -128,7 +99,8 @@ export class HostURLResolver {
       ttlMs?: number;
       maxHosts?: number;
       // Hosts this returns false for are never looked up, so a request naming
-      // an arbitrary host costs no query. See `hostURLDomainFilter`.
+      // an arbitrary host costs no query. See `hostURLDomainFilter`
+      // (`realm-host-urls-domains.ts`).
       mayHaveHostURLs?: (host: string) => boolean;
       now?: () => number;
     } = {},
@@ -157,6 +129,9 @@ export class HostURLResolver {
     if (!entry) {
       return undefined;
     }
+    let renderedAgainstURLs = (await this.renderedAgainstURLs()).get(
+      entry.realmURL,
+    );
     return {
       hostURL: `${requestURL.protocol}//${host}${entry.pathPrefix}`,
       realmURL: entry.realmURL,
@@ -164,20 +139,71 @@ export class HostURLResolver {
       canonicalHostURL: entry.canonical
         ? `${requestURL.protocol}//${entry.canonical}`
         : undefined,
+      ...(renderedAgainstURLs ? { renderedAgainstURLs } : {}),
     };
+  }
+
+  // The URLs other than its own that each realm's stored HTML was rendered
+  // against, as `prerendered_html.rendered_against_url` records them
+  // (ADR 033 §1.8). Read for all realms at once and cached like a host's
+  // entries: until a change to any host URL is announced, or for the same
+  // fixed time. A render can record a new URL after this was read. Until it
+  // is read again, a response on a host URL still translates from the
+  // realm's canonical host URL, but a response on the realm's own URL can
+  // name the new URL for up to that fixed time.
+  async renderedAgainstURLs(): Promise<RenderedAgainstURLs> {
+    this.#ensureSubscribed();
+    let cached = this.#renderedAgainst;
+    if (cached && cached.expiresAt > this.#now()) {
+      return cached.urls;
+    }
+    if (!this.#renderedAgainstLoad) {
+      let invalidationsBefore = this.#invalidations;
+      let load = loadRenderedAgainstURLs(this.#dbAdapter).then((urls) => {
+        if (this.#invalidations === invalidationsBefore) {
+          this.#renderedAgainst = {
+            urls,
+            expiresAt: this.#now() + this.#ttlMs,
+          };
+        }
+        return urls;
+      });
+      this.#renderedAgainstLoad = load;
+      load.then(
+        () => {
+          if (this.#renderedAgainstLoad === load) {
+            this.#renderedAgainstLoad = undefined;
+          }
+        },
+        () => {
+          if (this.#renderedAgainstLoad === load) {
+            this.#renderedAgainstLoad = undefined;
+          }
+        },
+      );
+    }
+    return await this.#renderedAgainstLoad;
   }
 
   // Drops a host's cached entries in this process. A writer calls this, as
   // well as `notifyHostURLsChanged`, so its own change takes effect before
   // its response is sent (ADR 033 §1.3).
+  // A change to any host URL can be followed by a render against another
+  // URL, so it also drops the URLs stored HTML was rendered against.
   forget(host: string): void {
-    this.#invalidations++;
+    this.#forgetRenderedAgainstURLs();
     this.#entries.delete(host.toLowerCase());
   }
 
   #forgetAll(): void {
-    this.#invalidations++;
+    this.#forgetRenderedAgainstURLs();
     this.#entries.clear();
+  }
+
+  #forgetRenderedAgainstURLs(): void {
+    this.#invalidations++;
+    this.#renderedAgainst = undefined;
+    this.#renderedAgainstLoad = undefined;
   }
 
   async #entriesFor(host: string): Promise<HostEntry[]> {
@@ -259,6 +285,30 @@ export class HostURLResolver {
   }
 }
 
+// Reads, for every realm, the distinct URLs other than its own that its live
+// stored HTML was rendered against. The predicate is the one of the partial
+// index `prerendered_html_rendered_against_url_index`, so the read touches
+// only those rows. A null `rendered_against_url` is the realm's URL.
+async function loadRenderedAgainstURLs(
+  dbAdapter: DBAdapter,
+): Promise<RenderedAgainstURLs> {
+  let rows = (await query(dbAdapter, [
+    `SELECT DISTINCT realm_url, rendered_against_url FROM prerendered_html`,
+    `WHERE rendered_against_url <> realm_url AND is_deleted IS NOT TRUE`,
+    `ORDER BY realm_url, rendered_against_url`,
+  ])) as { realm_url: string; rendered_against_url: string }[];
+  let urls = new Map<string, string[]>();
+  for (let row of rows) {
+    let list = urls.get(row.realm_url);
+    if (!list) {
+      list = [];
+      urls.set(row.realm_url, list);
+    }
+    list.push(row.rendered_against_url);
+  }
+  return urls;
+}
+
 // Tells every process that a host's host URLs changed. Best effort, like the
 // registry's notifications: a lost one is covered by the cache's expiry.
 export async function notifyHostURLsChanged(
@@ -324,4 +374,33 @@ export function resolveHostURLs(
     }
     await next();
   };
+}
+
+// Drops each host from this process's cache, and announces the change to
+// every other process (ADR 033 §1.3). A writer calls it after its change is
+// stored and before it answers.
+export async function announceHostURLChanges(
+  dbAdapter: DBAdapter,
+  resolver: HostURLResolver | undefined,
+  hosts: Iterable<string>,
+): Promise<void> {
+  for (let host of new Set(hosts)) {
+    resolver?.forget(host);
+    await notifyHostURLsChanged(dbAdapter, host);
+  }
+}
+
+// Deletes every host URL of a realm, and returns their hosts so the caller
+// can announce the change once it is stored. Deleting the realm's registry
+// row deletes them too, but leaves no list of hosts to announce.
+export async function deleteRealmHostURLs(
+  querier: Querier,
+  realmId: string,
+): Promise<string[]> {
+  let rows = await querier([
+    `DELETE FROM realm_host_urls WHERE realm_id =`,
+    param(realmId),
+    `RETURNING host`,
+  ]);
+  return rows.map((row) => String(row.host));
 }

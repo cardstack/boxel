@@ -1,8 +1,13 @@
 import { withholdsErrorStacks } from './create-response.ts';
-import { isOperationFailure } from './card-operations/types.ts';
+import {
+  transientDefinitionRefusal,
+  isOperationFailure,
+} from './card-operations/types.ts';
 import { CardError, responseWithError } from './error.ts';
 import type { RequestContext } from './index.ts';
 import { RealmPaths, logger } from './index.ts';
+import { isTransientDefinitionLookupError } from './definition-lookup.ts';
+import { isDefinitionNotReadyError } from './search-bounds.ts';
 
 export class AuthenticationError extends Error {}
 export class AuthorizationError extends Error {}
@@ -343,8 +348,17 @@ export interface AnonymousRouteOptions {
   counted: 'once-served' | 'by-handler' | 'never';
 }
 
+// A route as its router registered it, which an OAuth controller matches a
+// scope's route map against (ADR 021 §1.3).
+export interface RegisteredRoute {
+  method: Method;
+  mimeType: SupportedMimeType;
+  path: string;
+}
+
 export interface Route {
   handler: Handler;
+  registered: RegisteredRoute;
   consumesCoarseOutcome: boolean;
   coarseReadOnly: boolean;
   appliesArchivedSeal: boolean;
@@ -454,6 +468,7 @@ export class Router {
     }
     routes.set(path, {
       handler,
+      registered: { method, mimeType, path },
       consumesCoarseOutcome: opts.consumesCoarseOutcome === true,
       coarseReadOnly: opts.coarseReadOnly === true,
       appliesArchivedSeal: opts.appliesArchivedSeal === true,
@@ -523,24 +538,34 @@ export class Router {
         );
         return responseWithError(err, requestContext);
       }
+      // A definition the request needed could not be read just now: its
+      // module's prerender timed out or its server was unavailable. That says
+      // nothing about the card, so it is answered as the card operations
+      // answer a definition still being rendered, by the branch below: a
+      // `definition-not-ready` 503 with `Retry-After`.
+      let refusal =
+        isTransientDefinitionLookupError(err) || isDefinitionNotReadyError(err)
+          ? transientDefinitionRefusal(err.codeRef)
+          : err;
       // A refusal from the operation core that reaches a route answering in
       // statuses rather than an operations envelope, saying the realm can't do
-      // this now but can shortly — a write that gave up waiting for its locks.
-      // It is answered as its 503, with the `Retry-After` its `meta` names,
-      // since retrying is what the caller should do. Any other refusal is the
-      // route's own to shape, and one that reaches here stays an unexpected
-      // exception, logged with its stack below.
-      if (isOperationFailure(err) && err.error.status === 503) {
+      // this now but can shortly — a write that gave up waiting for its locks,
+      // or a definition the request could not read. It is answered as its
+      // 503, with the `Retry-After` its `meta` names, since retrying is what
+      // the caller should do. Any other refusal is the route's own to shape,
+      // and one that reaches here stays an unexpected exception, logged with
+      // its stack below.
+      if (isOperationFailure(refusal) && refusal.error.status === 503) {
         this.log.warn(
-          `handler for ${request.method} ${request.url} threw ${err.error.code} ` +
-            `(status ${err.error.status}): ${err.error.detail}`,
+          `handler for ${request.method} ${request.url} threw ${refusal.error.code} ` +
+            `(status ${refusal.error.status}): ${refusal.error.detail}`,
         );
-        let cardError = new CardError(err.error.detail, {
-          status: err.error.status,
-          title: err.error.title,
+        let cardError = new CardError(refusal.error.detail, {
+          status: refusal.error.status,
+          title: refusal.error.title,
         });
-        if (err.error.meta) {
-          cardError.meta = err.error.meta;
+        if (refusal.error.meta) {
+          cardError.meta = refusal.error.meta;
         }
         return responseWithError(cardError, requestContext);
       }

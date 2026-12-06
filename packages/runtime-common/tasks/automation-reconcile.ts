@@ -8,7 +8,11 @@ import {
 } from '../queue.ts';
 import { taskAutomationChangeReporter } from '../automation-change-events.ts';
 import { taskRunChangeReporter } from '../automation-run-events.ts';
-import { reconcileAutomations } from '../automation-reconcile.ts';
+import {
+  AUTOMATION_RECONCILE_GRACE_SECONDS,
+  reconcileAutomations,
+} from '../automation-reconcile.ts';
+import { finishDecidedRunCommits } from './run-automation.ts';
 import { readRunDeclaration } from '../automation-run-limits.ts';
 
 // The cron enqueues this job with no arguments; each pass reconciles
@@ -16,6 +20,8 @@ import { readRunDeclaration } from '../automation-run-limits.ts';
 export type AutomationReconcileArgs = JSONTypes.Object;
 
 export interface AutomationReconcileResult extends JSONTypes.Object {
+  // Realms of decided commits whose batch this pass wrote.
+  finishedCommits: number;
   // Runs whose job was gone, by what reconcile did with each.
   requeued: number;
   ended: number;
@@ -57,6 +63,7 @@ const automationReconcile: Task<
   definitionLookup,
   virtualNetwork,
   meteredCharges,
+  mintRunToken,
   log,
   reportStatus,
   reportRealmEvent,
@@ -93,7 +100,25 @@ const automationReconcile: Task<
             automationId,
           }),
       });
+      // A run's commit decided for every realm together is never undone: the
+      // realms whose batch hasn't landed are written here until every one
+      // has (ADR 026 §1.6).
+      let finishedCommits = 0;
+      if (mintRunToken) {
+        try {
+          finishedCommits = await finishDecidedRunCommits({
+            dbAdapter,
+            virtualNetwork,
+            mintRunToken,
+            log,
+            graceSeconds: AUTOMATION_RECONCILE_GRACE_SECONDS,
+          });
+        } catch (error) {
+          log.error(`${tag}: finishing decided commits failed:`, error);
+        }
+      }
       let result: AutomationReconcileResult = {
+        finishedCommits,
         requeued: 0,
         ended: 0,
         failed: 0,
@@ -113,6 +138,11 @@ const automationReconcile: Task<
             result.ended++;
             log.warn(
               `${tag}: run ${outcome.run.id} of automation ${outcome.run.automationId} (trigger ${outcome.run.trigger}, slot ${outcome.run.slot}) had no live job and ended ${outcome.run.state}: ${outcome.why}`,
+            );
+            break;
+          case 'held':
+            log.info(
+              `${tag}: run ${outcome.run.id} of automation ${outcome.run.automationId}, which waited on a batch, had no live job; it waits again`,
             );
             break;
           case 'failed':

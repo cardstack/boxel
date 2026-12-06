@@ -7,15 +7,12 @@ import {
   type Profile,
   type ProfileManager,
 } from '../lib/profile-manager.ts';
-import {
-  requestLoginToken as defaultRequestLoginToken,
-  MatrixAuthError,
-  MatrixRateLimitError,
-} from '../lib/auth.ts';
+import { MatrixRateLimitError, type LoginToken } from '../lib/auth.ts';
 import { resolveAnonymousBrowseUrl as defaultResolveAnonymousBrowseUrl } from '../lib/published-realm.ts';
 import { openBrowser } from '../lib/open-browser.ts';
 import { FG_RED, RESET } from '../lib/colors.ts';
 import { cliLog } from '../lib/cli-log.ts';
+import { OAUTH_HELP_NOTES } from '../lib/oauth-refusals.ts';
 
 // The standard local dev URLs. The realm server and the host app dev server run
 // on different ports, and the browser session lives in origin-scoped storage,
@@ -111,7 +108,9 @@ export interface BrowseOptions {
   wait?: boolean;
   // Injectable seams for testing.
   profileManager?: ProfileManager;
-  requestLoginToken?: typeof defaultRequestLoginToken;
+  // Mints the single-use login token for the profile; defaults to the
+  // profile manager's.
+  mintLoginToken?: (profileId: string) => Promise<LoginToken>;
   resolveAnonymousBrowseUrl?: typeof defaultResolveAnonymousBrowseUrl;
   openBrowserFn?: (url: string) => Promise<boolean>;
   log?: (message: string) => void;
@@ -124,7 +123,6 @@ export async function browse(
   options: BrowseOptions = {},
 ): Promise<void> {
   let pm = options.profileManager ?? getProfileManager();
-  let requestLoginToken = options.requestLoginToken ?? defaultRequestLoginToken;
   let resolveAnonymousBrowseUrl =
     options.resolveAnonymousBrowseUrl ?? defaultResolveAnonymousBrowseUrl;
   let openBrowserFn = options.openBrowserFn ?? openBrowser;
@@ -178,25 +176,19 @@ export async function browse(
   }
   let { id: profileId, profile } = resolved;
 
-  // Mint the login token, recovering once from a rejected access token via the
-  // profile manager's interactive re-auth (same pattern as the other commands).
-  let mintToken = async () => {
-    try {
-      return await requestLoginToken(pm.getStoredMatrixAuth(profileId));
-    } catch (err) {
-      if (!(err instanceof MatrixAuthError)) {
-        throw err;
-      }
-      let freshAuth = await pm.reAuthenticate(profileId);
-      return await requestLoginToken(freshAuth);
-    }
-  };
+  // Mint the login token. An OAuth profile asks the realm server for one,
+  // which needs its connection to hold `boxel:sign-in-as-you`; a password
+  // profile mints it from a Matrix sign-in of its own (ADR 021 §1.6).
+  let mintToken = () =>
+    options.mintLoginToken
+      ? options.mintLoginToken(profileId)
+      : pm.mintLoginToken();
 
-  // A 429 rate limit is separate from the auth recovery above: re-auth wouldn't
-  // help (the limit is per account). Wait+retry once when the wait is short or
-  // `--wait` was given; otherwise surface a clear, actionable message. We never
-  // fall back to opening the app without a fresh token — the CLI can't tell which
-  // account the browser holds, so a tokenless open could land on the wrong one.
+  // A 429 rate limit is per account, so signing in again wouldn't help.
+  // Wait+retry once when the wait is short or `--wait` was given; otherwise
+  // surface a clear, actionable message. `browse` never falls back to opening
+  // the app without a fresh token: the CLI can't tell which account the
+  // browser holds, so a tokenless open could land on the wrong one.
   let token;
   try {
     token = await mintToken();
@@ -287,10 +279,11 @@ export function registerBrowseCommand(program: Command): void {
   program
     .command('browse')
     .description(
-      'Open the Boxel app in your browser, already signed in as your active ' +
+      'Open the Boxel app in your browser already signed in as your active ' +
         'profile or the one --profile names (a published-realm card URL opens ' +
         'directly, no sign-in needed)',
     )
+    .addHelpText('after', OAUTH_HELP_NOTES.browse)
     .argument(
       '[card-path]',
       'Card to open: a realm-relative path (opens signed in) or a ' +
@@ -298,11 +291,12 @@ export function registerBrowseCommand(program: Command): void {
     )
     .option(
       '--host-url <url>',
-      'Override the host app URL the token is redeemed against',
+      'Override the host app URL to open (where the login token is redeemed)',
     )
     .option(
       '--print-url',
-      'Print the authenticated URL instead of opening a browser (for remote shells / agents)',
+      'Print the URL instead of opening a browser (for remote shells / ' +
+        'agents); it carries a single-use login token',
     )
     .option(
       '--wait',

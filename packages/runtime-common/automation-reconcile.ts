@@ -15,7 +15,9 @@
 //   the make-up's slot is the missed instant and its trigger's count and
 //   cursor don't change. Its card's `seconds` cap sets the job's timeout; a
 //   card that can't be read gets the longest a run may take, and the run's
-//   admission then ends it with the reason the card doesn't read.
+//   admission then ends it with the reason the card doesn't read. A run that
+//   has waited on a batch is enqueued again with the input its first pass's
+//   job carried, kept with its journal.
 //
 //   A **running** run is ended: an attempt had started it, and a retry gets
 //   only what is left of the run's time limit, counted from that first start,
@@ -27,8 +29,24 @@
 //   pauses if its own runs have failed too many times in a row
 //   (`pauseAfterRepeatedFailures`). A pending run
 //   whose extra job was lost too is ended the same way, as is a scheduled run
-//   whose automation is paused or no longer switched on, or whose trigger is
+//   whose automation is paused, waiting for key approval or no longer switched on, or whose trigger is
 //   gone from its card.
+//
+//   A run that has waited on a batch goes back to waiting instead, never
+//   ended (`holdWaitedAutomationRuns`, ADR 030 §1.5), when its automation is
+//   paused or waiting for key approval: the tick starts its next pass again
+//   once the automation is active. Otherwise it is enqueued again, with the
+//   input its first pass's job carried, or ended, as any lost run is, its
+//   batches still billed. A waiting run waits for the tick, not for a job, so
+//   the search for lost runs passes over it.
+//
+//   A webhook delivery's run is ended too, never enqueued again: its
+//   delivery's payload lived only in its job, so a job made again would run
+//   the script without it. A delivery's run that has waited on a batch kept
+//   the payload with its journal, and is enqueued again with it. Its slot says it is a delivery's
+//   (`isWebhookDeliverySlot`), whatever its card says now. A cron trigger on
+//   the same card is what makes up a delivery that was lost (see
+//   `automation-webhook-runs.ts`).
 // - **A due time that passed with nothing enqueued.** An automation whose
 //   next run is `graceSeconds` or more behind is one the minute tick missed
 //   (the tick was down, or its worker manager just started). Reconcile hands
@@ -44,15 +62,16 @@
 // An outage costs at most one late run per trigger, and because the realm is
 // the state, that run catches up on everything since.
 //
-// Other kinds of missed work, such as a batch's follow-up whose deadline
-// passed with nothing enqueued, register a step with
+// Other kinds of missed work register a step with
 // `registerAutomationReconcileStep`; each pass runs every registered step
-// after its own.
+// after its own. A waiting run whose batch is answered or due needs none: the
+// minute tick reads every such run on each pass (`startDueWaitingRuns`).
 
 import {
   MANUAL_RUN_TRIGGER,
   MAX_RUN_SECONDS,
 } from './automation-declaration.ts';
+import type { AutomationJobInput } from './automation-run-command.ts';
 import { chargeAutomationRun } from './automation-run-charge.ts';
 import type { ReportAutomationChange } from './automation-change-events.ts';
 import type { ReportRunChange } from './automation-run-events.ts';
@@ -60,6 +79,7 @@ import { logRunPlatformLine } from './automation-run-log.ts';
 import {
   abandonAutomationRun,
   getAutomationRun,
+  holdWaitedAutomationRuns,
   type AutomationRun,
 } from './automation-runs.ts';
 import {
@@ -69,8 +89,9 @@ import {
 } from './automation-tick.ts';
 import { pauseAfterRepeatedFailures } from './automations.ts';
 import type { DBAdapter } from './db.ts';
-import { param, query } from './expression.ts';
+import { param, query, type Querier } from './expression.ts';
 import { enqueueAutomationRunJob } from './jobs/run-command.ts';
+import { isWebhookDeliverySlot } from './automation-run-command.ts';
 import type { MeteredCharges } from './metered-charges.ts';
 import { ensureTrailingSlash } from './paths.ts';
 import type { QueuePublisher } from './queue.ts';
@@ -143,6 +164,12 @@ export type AutomationLostRunOutcome =
       kind: 'ended';
       run: AutomationRun;
       why: string;
+    }
+  | {
+      kind: 'held';
+      // The run that had waited on a batch, back to waiting
+      // (`holdWaitedAutomationRuns`).
+      run: AutomationRun;
     }
   | {
       kind: 'failed';
@@ -302,6 +329,22 @@ async function reconcileLostRun(
       return undefined;
     }
     let run = (await getAutomationRun(dbAdapter, runId))!;
+    // A run that has waited on a batch, and whose next pass's job is lost.
+    // While its automation is stopped it waits again; otherwise it is
+    // enqueued again or ended as any lost run is, so a pass whose jobs keep
+    // being lost can't go round for good.
+    let waited = run.overlayBaseAttempt !== null;
+    if (
+      waited &&
+      automation &&
+      (automation.state === 'paused' ||
+        automation.state === 'waiting-for-key-approval')
+    ) {
+      let [held] = await holdWaitedAutomationRuns(txQuery, automationId, {
+        runId,
+      });
+      return held ? ({ kind: 'held', run: held } as const) : undefined;
+    }
     if (row.reconciled_at != null) {
       return await end(
         run,
@@ -315,12 +358,26 @@ async function reconcileLostRun(
       );
     }
     let scheduled = run.trigger !== MANUAL_RUN_TRIGGER;
-    if (scheduled && (!automation || automation.state === 'paused')) {
+    if (
+      scheduled &&
+      (!automation ||
+        automation.state === 'paused' ||
+        automation.state === 'waiting-for-key-approval')
+    ) {
       return await end(
         run,
-        automation
-          ? 'its automation is paused'
-          : 'its automation is no longer switched on',
+        !automation
+          ? 'its automation is no longer switched on'
+          : automation.state === 'paused'
+            ? 'its automation is paused'
+            : 'its automation is waiting for key approval',
+      );
+    }
+    let journal = waited ? await waitedJobInput(txQuery, runId) : undefined;
+    if (scheduled && isWebhookDeliverySlot(run.slot) && !journal) {
+      return await end(
+        run,
+        "it is a webhook delivery's run, and the delivery's payload lived only in its job",
       );
     }
     // A card that can't be read still gets its run enqueued: the run's
@@ -330,6 +387,7 @@ async function reconcileLostRun(
     let declaration = read.ok ? read.declaration : undefined;
     if (
       scheduled &&
+      !journal &&
       declaration &&
       !declaration.triggers.some(
         ({ label, kind }) =>
@@ -355,14 +413,16 @@ async function reconcileLostRun(
       trigger: run.trigger,
       slot: run.slot,
       secondsCap: declaration?.caps.seconds ?? MAX_RUN_SECONDS,
-      input: scheduled
-        ? { runId, scheduledAt: run.slot, dryRun: false }
-        : {
-            runId,
-            scheduledAt: run.createdAt,
-            dryRun: run.dryRun,
-            triggerKind: 'manual',
-          },
+      input: journal
+        ? journal
+        : scheduled
+          ? { runId, scheduledAt: run.slot, dryRun: false }
+          : {
+              runId,
+              scheduledAt: run.createdAt,
+              dryRun: run.dryRun,
+              triggerKind: 'manual',
+            },
     });
     return {
       kind: 'requeued',
@@ -382,7 +442,16 @@ async function reconcileLostRun(
     return ended ? ({ kind: 'ended', run: ended, why } as const) : undefined;
   }
 
-  if (decided?.kind === 'requeued') {
+  if (decided?.kind === 'held') {
+    await logRunPlatformLine(dbAdapter, decided.run.id, {
+      kind: 'trigger',
+      level: 'info',
+      message:
+        'Reconcile found this run without a job for its next pass, so it waits on its batch again: the pass starts again once its automation is active',
+      data: { reconciled: true, held: true },
+    });
+    await options.reportRunChange?.(decided.run.id);
+  } else if (decided?.kind === 'requeued') {
     await logRunPlatformLine(dbAdapter, runId, {
       kind: 'trigger',
       level: 'warn',
@@ -450,4 +519,26 @@ function noLiveJob(): string[] {
     "AND j.job_type = 'run-command'",
     "AND j.args->>'dedupeKey' = 'automation:' || r.automation_id || ':' || r.trigger || ':' || r.slot)",
   ];
+}
+
+// The job input a run that has waited on a batch kept with its journal, or
+// undefined when it kept none.
+async function waitedJobInput(
+  txQuery: Querier,
+  runId: string,
+): Promise<AutomationJobInput | undefined> {
+  let [row] = await txQuery([
+    'SELECT job_input FROM automation_run_journals WHERE run_id =',
+    param(runId),
+  ]);
+  let input = row?.job_input;
+  if (input == null) {
+    return undefined;
+  }
+  return {
+    ...((typeof input === 'string'
+      ? JSON.parse(input)
+      : input) as unknown as AutomationJobInput),
+    runId,
+  };
 }

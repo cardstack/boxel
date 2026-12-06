@@ -762,7 +762,7 @@ class PRReviewWatcherIsolated extends Component<typeof PRReviewWatcher> {
             Once you've signed in to GitHub, allow the watcher's two calls to
             send your sign-in when you open the card. Choose
             <strong>On a schedule and when the card is opened</strong>
-            in Boxel's secure window.
+            in the Boxel popup.
           </:default>
           <:action>
             <Button
@@ -821,7 +821,7 @@ class PRReviewWatcherIsolated extends Component<typeof PRReviewWatcher> {
         >
           <:default>
             You have a GitHub key in Boxel. Allow the watcher's two requests to
-            send it, when you open the card, in Boxel's secure window.
+            send it, when you open the card, in the Boxel popup.
           </:default>
           <:action>
             <Button

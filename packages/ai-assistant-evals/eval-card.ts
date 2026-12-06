@@ -15,6 +15,7 @@ import {
 import { evaluationSeed } from './eval-seeds/index.ts';
 import type { ExpectedReads } from './routing.ts';
 import {
+  TEXT_FILE,
   ensureTrailingSlash,
   realmPaths,
   waitForCard,
@@ -48,6 +49,8 @@ export interface Evaluation {
   secondsPerPrompt?: number;
   // Operations approved for automations only before the first prompt.
   automationApprovals: AutomationApproval[];
+  // The runner clicks Confirm on each automation gate.
+  confirmAutomations: boolean;
   // A conversation-only evaluation: the run passes when every prompt was sent
   // and nothing was written, with no card to render.
   expectsNoWrites: boolean;
@@ -58,6 +61,9 @@ export interface Evaluation {
   // Per prompt, the skill files any one of which covers it (routing.ts).
   // Empty when the evaluation sets no expectations.
   expectedReads: ExpectedReads[];
+  // Groups of skill files, each met by any one of its files, that must all be
+  // read before the run's first write. Empty means no such check.
+  readBeforeFirstWrite: ExpectedReads[];
   adoptsFrom: { module: string; name: string };
 }
 
@@ -85,8 +91,6 @@ export interface BundledFile {
 export interface EvaluationBundle extends Evaluation {
   files: BundledFile[];
 }
-
-const TEXT_EXTENSIONS = /\.(gts|gjs|ts|js|json|md|txt|css|html|csv|svg)$/i;
 
 function linkedIds(
   doc: CardDocument,
@@ -204,9 +208,14 @@ export async function loadEvaluation(
         ? attributes.secondsPerPrompt
         : undefined,
     automationApprovals,
+    confirmAutomations: attributes.confirmAutomations === true,
     expectsNoWrites: attributes.expectsNoWrites === true,
     seedScript,
     expectedReads,
+    // An empty group can't be met or missed, so it is dropped.
+    readBeforeFirstWrite: expectedReadsOf(
+      attributes.readBeforeFirstWrite,
+    ).filter((group) => group.length > 0),
     adoptsFrom: doc.data.meta.adoptsFrom,
   };
 }
@@ -291,7 +300,9 @@ export async function loadEvaluationBundle(
         : {},
     ).map(([path, doc]) => [
       path,
-      new TextEncoder().encode(`${JSON.stringify(doc, null, 2)}\n`),
+      new TextEncoder().encode(
+        typeof doc === 'string' ? doc : `${JSON.stringify(doc, null, 2)}\n`,
+      ),
     ]),
   );
 
@@ -368,7 +379,7 @@ export async function prepopulate(
     let url = testRealm.fileURL(file.path).href;
     let id = testRealm.fileRRI(file.path);
     let bytes = Buffer.from(file.content, 'base64');
-    if (TEXT_EXTENSIONS.test(file.path)) {
+    if (TEXT_FILE.test(file.path)) {
       await client.putSource(testRealmUrl, url, bytes.toString('utf8'));
     } else {
       await client.putBinary(testRealmUrl, url, new Uint8Array(bytes));

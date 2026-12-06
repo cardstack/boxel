@@ -3,6 +3,11 @@ import { isFilterRefersToNonexistentTypeError } from '../definition-lookup.ts';
 import type { Definition, FieldDefinition } from '../definitions.ts';
 import type { InstanceOrError } from '../index-query-engine.ts';
 import type { LocalPath } from '../paths.ts';
+import {
+  pathSpecifierMatches,
+  type PathKind,
+  type PathSpecifier,
+} from '../path-specifier.ts';
 import { isCardResource } from '../card-document-shape.ts';
 import { now } from '../clock.ts';
 import { logger } from '../log.ts';
@@ -214,7 +219,9 @@ export interface OperationPolicyAccess {
 // nothing the caller named.
 export type GateSubject =
   // A stored card, matched on the adoption chain its index row records.
-  | { kind: 'card'; url: URL }
+  // `landing` is set where the operation is a create anchored on the card, and
+  // is where the card it mints will be stored.
+  | { kind: 'card'; url: URL; landing?: CreateLanding }
   // A type a create mints from, matched on the adoption chain the definition
   // cache records beside the definition the type resolved to: the type and
   // every type it descends from up to the root of its family, `CardDef` for a
@@ -225,7 +232,11 @@ export type GateSubject =
   // `unknown-operation`. A rule on any field def fares the same, but for an
   // operation that def declares itself. A type the realm cannot resolve never
   // gets here. Resolution refuses it first, as not found.
-  | { kind: 'type'; types: string[] }
+  //
+  // `landing` is where the card the create mints will be stored, which is
+  // what a grant's and its rule's paths are matched against. Without one, only
+  // a grant with no path limit, in a rule with none, can admit the create.
+  | { kind: 'type'; types: string[]; landing?: CreateLanding }
   // A stored path that names no card. Only a stored-bytes read and an update
   // that replaces the file's bytes are matched against one, and each resolves
   // what the path actually holds for itself: the extension table names a
@@ -235,6 +246,25 @@ export type GateSubject =
   | { kind: 'file'; url: URL }
   // A target no rule is matched against: a URL that does not parse.
   | { kind: 'unmatched' };
+
+// Where a create's card will be stored, as the realm works it out from what
+// the create sends, before anything is written: the directory the card's file
+// lands in (`blog/BlogPost/`, or `BlogPost/` at the realm's root), and the file
+// itself where its id is already fixed. The realm computes it with the same
+// path math that stages the card (`createLanding` in `executors.ts`), so the
+// gate judges the path the card is stored at, never one the caller claims.
+export interface CreateLanding {
+  directory: string;
+  file?: string;
+}
+
+// A target's path in the realm, as a grant's paths are matched against it: a
+// card by its stored `.json`, a file by its own path, and a create by where
+// its card lands. `kind` says whether `path` names a file or a directory.
+export interface TargetPath {
+  path: string;
+  kind: PathKind;
+}
 
 // What the gate reads of an invocation's scope: who the caller is, what the
 // realm ACL declined, and the index rows a card's chain comes from. A create's
@@ -279,9 +309,7 @@ type Admission = MatchedGrant | typeof GATE_REFUSED | typeof GATE_FAULTED;
 
 // One grant the gate matched, with the rule and the compiled policy it came
 // from.
-export interface MatchedGrant {
-  rule: CompiledPolicyRule;
-  grant: CompiledOperationGrant;
+export interface MatchedGrant extends PolicyRuleGrant {
   policy: CompiledRealmPolicy;
 }
 
@@ -390,6 +418,20 @@ export interface PolicyGateStats {
 }
 
 const statsByCore = new WeakMap<OperationCore, PolicyGateStats>();
+
+// What an operation reads of its target before acting on it, per core: each
+// index row an operation scope peeks, once per URL, and each path whose
+// stored bytes the gate reads to type them. A test reads it to show that a
+// target refused for its path costs neither read.
+const targetReadsByCore = new WeakMap<OperationCore, number>();
+
+export function noteTargetRead(core: OperationCore): void {
+  targetReadsByCore.set(core, (targetReadsByCore.get(core) ?? 0) + 1);
+}
+
+export function policyTargetReads(core: OperationCore): number {
+  return targetReadsByCore.get(core) ?? 0;
+}
 
 export function policyGateStats(core: OperationCore): PolicyGateStats {
   let stats = statsByCore.get(core);
@@ -637,11 +679,38 @@ async function decide(
   ) {
     return refuse('authorization-infrastructure');
   }
-  // Every other behavior is matched on its card's index row, which is peeked
-  // before the policy loads. A stored-bytes read, and a file's update, are
-  // typed from the bytes stored at the path instead, which costs a file read
-  // and a definition lookup, so none of that is paid until a policy is known
-  // to be there.
+  // The policy loads before anything about the target is read, so a target's
+  // path is matched against the grants first (ADR 038 §1.3). A path doesn't
+  // change while a write waits for its lock, so nothing read later can change
+  // this answer.
+  let { policy } = loaded ?? (await loadPolicy(core));
+  if (!policy) {
+    return refuse('no-grant');
+  }
+  let target = targetPathOf(core, subject, base);
+  // A target no grant naming the operation covers is refused here, with no
+  // row or byte read, so a request outside every grant's paths costs nothing
+  // and its timing doesn't tell whether the target is there. An explain reads
+  // on anyway: it reports which rules match the target's type, and the
+  // matching below refuses it the same way.
+  if (!trace?.explains) {
+    let named = grantsNaming(policy, name);
+    if (named.length === 0) {
+      return refuse('no-grant');
+    }
+    if (!named.some((entry) => grantCoversPath(entry, target))) {
+      return refuse('outside-paths');
+    }
+  }
+  // No grant reaches a path the realm ignores, whatever its paths say. A
+  // stored target there has no index row either, but a create into an ignored
+  // directory would otherwise be admitted.
+  if (target && (await core.isIgnored(pathsFor(core).fileURL(target.path)))) {
+    return refuse('unmatchable-target');
+  }
+  // Every other behavior is matched on its card's index row. A stored-bytes
+  // read, and a file's update, are typed from the bytes stored at the path
+  // instead, which costs a file read and a definition lookup.
   let rowMatched: MatchedSubject | undefined;
   if (base !== 'readSource' && subject.kind !== 'file') {
     let indexed = await indexedSubject(scope, subject);
@@ -652,10 +721,6 @@ async function decide(
       return GATE_MISSING;
     }
     rowMatched = indexed;
-  }
-  let { policy } = loaded ?? (await loadPolicy(core));
-  if (!policy) {
-    return refuse('no-grant');
   }
   let matchOn =
     rowMatched ??
@@ -681,6 +746,19 @@ async function decide(
     core.policy,
     notes ? notes.alongside(trace) : trace,
   );
+  // A grant applies only where its paths and its rule's cover the target, as
+  // its rule's type must cover the target's type.
+  let typeMatched = matched.length;
+  matched = matched.filter((entry) => {
+    let covers = grantCoversPath(entry, target);
+    if (!covers) {
+      trace?.outsidePaths(entry.grant);
+    }
+    return covers;
+  });
+  if (typeMatched > 0 && matched.length === 0) {
+    return refuse('outside-paths');
+  }
   // A caller who isn't signed in is admitted only by a grant whose `where`
   // names them, and only by one whose blocklist and rate limit let their
   // address in. Every other grant was written for signed-in callers, and
@@ -830,8 +908,11 @@ class DecisionNotes {
     this.targetType ??= type;
   }
 
-  ruleMatched(rule: CompiledPolicyRule, grants: CompiledOperationGrant[]) {
-    this.rules.push(rule.path);
+  policyRuleMatched(
+    policyRule: CompiledPolicyRule,
+    grants: CompiledOperationGrant[],
+  ) {
+    this.rules.push(policyRule.path);
     for (let grant of grants) {
       this.grants.push(grant.path);
     }
@@ -845,12 +926,12 @@ class DecisionNotes {
   }
 
   // These notes and `trace` both hearing which rules matched.
-  alongside(trace: GateTrace | undefined): RuleMatchRecorder {
+  alongside(trace: GateTrace | undefined): PolicyRuleMatchRecorder {
     return trace
       ? {
-          ruleMatched: (rule, grants) => {
-            trace.ruleMatched(rule, grants);
-            this.ruleMatched(rule, grants);
+          policyRuleMatched: (policyRule, grants) => {
+            trace.policyRuleMatched(policyRule, grants);
+            this.policyRuleMatched(policyRule, grants);
           },
         }
       : this;
@@ -858,7 +939,7 @@ class DecisionNotes {
 }
 
 // What hears which rules `matchingGrants` matched.
-type RuleMatchRecorder = Pick<GateTrace, 'ruleMatched'>;
+type PolicyRuleMatchRecorder = Pick<GateTrace, 'policyRuleMatched'>;
 
 // Notes for a decision this scope records, or undefined for one it does not:
 // a capability check's, which decides nothing and is counted on its own line.
@@ -934,7 +1015,7 @@ function recordDecision(
       decidedAt: how.decidedAt,
       outcome,
       reason,
-      rule: admitted?.rule.path ?? null,
+      rule: admitted?.policyRule.path ?? null,
       grant: admitted?.grant.path ?? null,
       rules: notes.rules.join(','),
       grants: notes.grants.join(','),
@@ -1099,6 +1180,7 @@ async function storedBytesSubject(
   if (await core.isIgnored(fileURL)) {
     return undefined;
   }
+  noteTargetRead(core);
   if (extensionOfName(localPath) === '.json') {
     let content = await core.readFileAsText(localPath);
     if (content === undefined) {
@@ -1426,9 +1508,11 @@ function recordLockDecision(
       for (let { grant } of decision.grants) {
         notes.grants.push(grant.path);
       }
-      notes.rules = [...new Set(decision.grants.map(({ rule }) => rule.path))];
+      notes.rules = [
+        ...new Set(decision.grants.map(({ policyRule }) => policyRule.path)),
+      ];
     } else {
-      notes.rules = [decision.grant.rule.path];
+      notes.rules = [decision.grant.policyRule.path];
       notes.grants = [decision.grant.grant.path];
     }
     recordDecision(core, scope, name, matchedOn?.base ?? null, notes, started, {
@@ -1669,8 +1753,8 @@ async function firstHolding(
         actor: scope.caller.kind === 'user' ? scope.caller.actor : null,
         operation: candidate.grant.operation,
         targetType: {
-          module: candidate.rule.targetType.module,
-          name: candidate.rule.targetType.name,
+          module: candidate.policyRule.targetType.module,
+          name: candidate.policyRule.targetType.name,
         },
         grant: candidate.grant.path,
         decidedAt: lane,
@@ -2028,9 +2112,9 @@ export async function matchingGrants(
   name: string,
   access: OperationPolicyAccess,
   // What hears the rules matched: an explain's trace, or a decision record.
-  trace?: RuleMatchRecorder,
+  trace?: PolicyRuleMatchRecorder,
 ): Promise<MatchedGrant[]> {
-  let byType = await rulesByTypeKey(policy, access);
+  let byType = await policyRulesByTypeKey(policy, access);
   let positions = new Set<number>();
   for (let type of types) {
     for (let position of byType.get(type) ?? []) {
@@ -2040,14 +2124,103 @@ export async function matchingGrants(
   let matched: MatchedGrant[] = [];
   // In policy order, which is the order an explain reports rules in.
   for (let position of [...positions].sort((a, b) => a - b)) {
-    let rule = policy.rules[position];
-    let grants = rule.grants.filter((grant) => grant.operation === name);
-    trace?.ruleMatched(rule, grants);
+    let policyRule = policy.rules[position];
+    let grants = policyRule.grants.filter((grant) => grant.operation === name);
+    trace?.policyRuleMatched(policyRule, grants);
     for (let grant of grants) {
-      matched.push({ rule, grant, policy });
+      matched.push({ policyRule, grant, policy });
     }
   }
   return matched;
+}
+
+// Every grant in the policy that names `name`, whatever its rule's type, with
+// its rule: the grants whose paths, and their rules', decide whether the gate
+// reads the target at all.
+export function grantsNaming(
+  policy: CompiledRealmPolicy,
+  name: string,
+): PolicyRuleGrant[] {
+  return policy.rules.flatMap((policyRule) =>
+    policyRule.grants
+      .filter((grant) => grant.operation === name)
+      .map((grant) => ({ policyRule, grant })),
+  );
+}
+
+// A grant with the rule it is in. A grant's paths are only half of where it
+// applies, so whatever matches a grant's paths takes its rule too.
+export interface PolicyRuleGrant {
+  policyRule: CompiledPolicyRule;
+  grant: CompiledOperationGrant;
+}
+
+// Whether a grant's paths, and its rule's, cover a target (ADR 038 §1.1). A
+// grant and rule with no path limit cover every target. Where either has a
+// limit, they cover only a target whose path is known and falls under one of
+// the prefixes of each, so a target the realm can't place is admitted only
+// by a grant with no limit in a rule with none.
+export function grantCoversPath(
+  { policyRule, grant }: PolicyRuleGrant,
+  target: TargetPath | undefined,
+): boolean {
+  return (
+    specifierCovers(policyRule.paths, target) &&
+    specifierCovers(grant.paths, target)
+  );
+}
+
+function specifierCovers(
+  paths: PathSpecifier | undefined,
+  target: TargetPath | undefined,
+): boolean {
+  if (!paths) {
+    return true;
+  }
+  return (
+    target !== undefined &&
+    pathSpecifierMatches(paths, target.path, target.kind)
+  );
+}
+
+// Where a subject's target is in the realm for an operation on `base`, or
+// undefined where the realm can't place it: a URL outside the realm, an
+// unmatched target, or a create with no landing. A create is placed where its
+// card lands, whether it is invoked on a type or anchored on a card, and never
+// at its anchor. A read of stored bytes is placed at the path it reads, which
+// is the target's own, whatever its extension. Anything else on a card is
+// placed at the card's stored `.json`, the realm's root naming its index card,
+// and on a file at the file's path.
+export function targetPathOf(
+  core: OperationCore,
+  subject: GateSubject,
+  base: BaseOperation,
+): TargetPath | undefined {
+  if (base === 'create') {
+    let landing =
+      subject.kind === 'type' || subject.kind === 'card'
+        ? subject.landing
+        : undefined;
+    if (!landing) {
+      return undefined;
+    }
+    return landing.file !== undefined
+      ? { path: landing.file, kind: 'file' }
+      : { path: landing.directory, kind: 'directory' };
+  }
+  if (subject.kind !== 'card' && subject.kind !== 'file') {
+    return undefined;
+  }
+  let local: string;
+  try {
+    local = localPathFor(core, subject.url);
+  } catch {
+    return undefined;
+  }
+  if (subject.kind === 'file' || base === 'readSource') {
+    return local === '' ? undefined : { path: local, kind: 'file' };
+  }
+  return { path: `${local === '' ? 'index' : local}.json`, kind: 'file' };
 }
 
 // Each rule's position in its policy, under every key its type is recorded
@@ -2062,7 +2235,7 @@ export async function matchingGrants(
 // next invocation asks again.
 const typeIndexes = new WeakMap<CompiledRealmPolicy, Map<string, number[]>>();
 
-async function rulesByTypeKey(
+async function policyRulesByTypeKey(
   policy: CompiledRealmPolicy,
   access: OperationPolicyAccess,
 ): Promise<Map<string, number[]>> {
@@ -2071,11 +2244,11 @@ async function rulesByTypeKey(
     return index;
   }
   let keys = await Promise.all(
-    policy.rules.map((rule) => ruleTypeKeys(rule, access)),
+    policy.rules.map((policyRule) => policyRuleTypeKeys(policyRule, access)),
   );
   index = new Map();
-  for (let [position, ruleKeys] of keys.entries()) {
-    for (let key of ruleKeys ?? []) {
+  for (let [position, policyRuleKeys] of keys.entries()) {
+    for (let key of policyRuleKeys ?? []) {
       let positions = index.get(key);
       if (positions) {
         positions.push(position);
@@ -2095,18 +2268,18 @@ async function rulesByTypeKey(
 // failed asks again for that rule alone.
 const typeKeys = new WeakMap<CompiledPolicyRule, string[]>();
 
-async function ruleTypeKeys(
-  rule: CompiledPolicyRule,
+async function policyRuleTypeKeys(
+  policyRule: CompiledPolicyRule,
   access: OperationPolicyAccess,
 ): Promise<string[] | undefined> {
-  let keys = typeKeys.get(rule);
+  let keys = typeKeys.get(policyRule);
   if (!keys) {
     try {
-      keys = await access.typeKeys(rule.targetType);
+      keys = await access.typeKeys(policyRule.targetType);
     } catch {
       return undefined;
     }
-    typeKeys.set(rule, keys);
+    typeKeys.set(policyRule, keys);
   }
   return keys;
 }
@@ -2579,6 +2752,8 @@ async function evaluate(
   where: CompiledPolicyPredicate,
   subject: PredicateSubject,
   actor: string | undefined,
+  // What a throw is logged as having been judging, where it isn't a card.
+  judging?: string,
 ): Promise<'holds' | 'fails' | 'threw'> {
   let bxl = await loadBxlTransform();
   let realmConfig = where.canonical.includes('realmConfig')
@@ -2605,12 +2780,38 @@ async function evaluate(
       core,
       matched,
       where,
-      typeof judged === 'string' ? judged : 'its target',
+      typeof judged === 'string' ? judged : (judging ?? 'its target'),
       actor,
       e,
     );
     return 'threw';
   }
+}
+
+// Whether the `where` of a query grant that carries a settled filter holds
+// for the caller of one search. Such a predicate reads nothing of the card
+// (see `readsNothingOfTheCard`), so it is run once, against no card, with the
+// caller, the realm's settings and the policy card's fields, exactly as the
+// gate runs it for any card. `actor` is the caller's user id, or
+// `ANONYMOUS_ACTOR` for a caller who isn't signed in. Only `true` holds, and a
+// throw is logged as any predicate's is.
+export async function settleForSearch(
+  core: OperationCore,
+  matched: MatchedGrant,
+  actor: string,
+): Promise<'holds' | 'fails' | 'threw'> {
+  let where = matched.grant.where;
+  if (!where) {
+    return 'fails';
+  }
+  return await evaluate(
+    core,
+    matched,
+    where,
+    { input: null },
+    actor,
+    `the cards of ${matched.policyRule.targetType.name} a search would find`,
+  );
 }
 
 // Each predicate's program, parsed and checked once and run for every subject
@@ -2738,7 +2939,6 @@ function cardResourceIn(content: string): CardResource | undefined {
 let bxlMutation: Promise<BxlMutationModule> | undefined;
 
 function loadBxlMutation(): Promise<BxlMutationModule> {
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
   bxlMutation ??= import('@cardstack/bxl/mutation' as string).then(
     (module) => module as BxlMutationModule,
   );

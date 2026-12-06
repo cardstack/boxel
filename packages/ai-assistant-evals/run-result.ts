@@ -1,7 +1,7 @@
 import type { RealmResourceIdentifier } from '@cardstack/runtime-common/realm-identifiers';
 
 import type { RoomAnalysis } from './room-analysis.ts';
-import type { RoutingResult } from './routing.ts';
+import type { ReadBeforeWriteResult, RoutingResult } from './routing.ts';
 
 // The shape of one run's JSON in the results directory, and the grade read
 // off it. Shared by the spec that writes it and run-eval.ts that turns it
@@ -54,6 +54,9 @@ export interface RunResult {
   // Whether each question's covering skill was opened, when the evaluation
   // sets `expectedReads`.
   routing?: RoutingResult;
+  // Whether each group of skill files was read before the first write, when
+  // the evaluation sets `readBeforeFirstWrite`.
+  readBeforeWrite?: ReadBeforeWriteResult;
   username: string;
   stoppedBy:
     | 'idle'
@@ -68,6 +71,9 @@ export interface RunResult {
   // How often a tool (listing-remix, for one) moved the assistant panel to a
   // room of its own and the runner reopened the evaluation's room.
   roomReturns: number;
+  // Automation gates the runner confirmed for the person, in an evaluation
+  // with `confirmAutomations` (a Preview, a Run now or a switch-on).
+  automationConfirmations?: number;
   // File name, next to this result, of what the workspace held when the run
   // ended: every source file and every indexed card document.
   workspaceSnapshot?: string;

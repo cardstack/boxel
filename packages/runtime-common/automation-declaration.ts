@@ -7,11 +7,13 @@ import {
   type WebhookTrigger,
 } from './automation-schedule.ts';
 import type { ResolvedCodeRef } from './code-ref.ts';
-import { RealmPaths } from './paths.ts';
+import { ensureTrailingSlash, RealmPaths } from './paths.ts';
 import {
+  isAbsoluteIdentifier,
   resolveRRIReference,
   ri,
   rri,
+  type RealmIdentifier,
   type RealmResourceIdentifier,
 } from './realm-identifiers.ts';
 import type { CardResource } from './resource-types.ts';
@@ -56,7 +58,7 @@ export interface ReadAutomationOptions {
   // Tells whether a script in prefix form (`@cardstack/catalog/...`) is inside
   // a realm known by its URL, and the reverse. Without it, only a script in
   // the same form as `realmURL` is found inside the realm.
-  virtualNetwork?: Pick<VirtualNetwork, 'toURL' | 'toURLHref'>;
+  virtualNetwork?: Pick<VirtualNetwork, 'toURL' | 'toURLHref' | 'unresolveURL'>;
 }
 
 // Values the automation hands the script.
@@ -71,6 +73,31 @@ export interface AutomationOperationDeclaration {
   targetType: ResolvedCodeRef;
   operation: string;
 }
+
+// What a run may do in another realm its card names: read it, or read it and
+// stage writes there that commit with the run (ADR 026 §1.6). A card entry
+// without an access reads.
+export type AutomationRealmAccess = 'read' | 'write';
+export const AUTOMATION_REALM_ACCESS: readonly AutomationRealmAccess[] = [
+  'read',
+  'write',
+];
+
+// Another realm the automation's runs may reach, as the card names it (a URL
+// or a prefix such as `@cardstack/catalog/`), ending in a slash, and what the
+// runs may do there. The payer must be a direct writer of it whatever the
+// access (ADR 026 §1.6).
+export interface AutomationRealmDeclaration {
+  realm: RealmIdentifier;
+  access: AutomationRealmAccess;
+}
+
+// The realms every run reads, whatever its card declares: the base and
+// catalog realms its cards' modules load from (ADR 026 §1.2).
+export const ALWAYS_READABLE_REALMS: readonly RealmIdentifier[] = [
+  ri('@cardstack/base/'),
+  ri('@cardstack/catalog/'),
+];
 
 export interface AutomationCaps {
   callApiCalls: number;
@@ -112,11 +139,18 @@ const CAP_LABELS: Record<keyof AutomationCaps, string> = {
 export interface AutomationDeclaration {
   url: string;
   realmURL: string;
+  // The card's title (`cardInfo.name`), when it has one. Switch-on and resume
+  // record it on the automation's row, so a realm the runs read can name the
+  // automation without reading its card.
+  title?: string;
   // The script file, inside `realmURL`, in the form of the card's id. A
   // prefix-form id is resolved to a URL where the run fetches the script.
   script: RealmResourceIdentifier;
   triggers: AutomationTriggerDeclaration[];
   operations: AutomationOperationDeclaration[];
+  // The other realms the automation's runs may read, each once, in the
+  // card's order.
+  realms: AutomationRealmDeclaration[];
   caps: AutomationCaps;
   params: AutomationParams;
   batchedAI: boolean;
@@ -153,7 +187,19 @@ export type AutomationProblemCode =
   | 'seconds-cap-too-high'
   | 'daily-credits-above-monthly'
   | 'invalid-param'
-  | 'invalid-batch-deadline';
+  | 'invalid-batch-deadline'
+  | 'invalid-realm'
+  | 'invalid-realm-access'
+  | 'own-realm'
+  | 'always-readable-realm'
+  | 'duplicate-realm'
+  // A realm the card names isn't one this realm server serves, is archived,
+  // or the payer isn't a direct writer of it. The reader never reports these, since it
+  // reads the card alone; switch-on and resume check them against the
+  // database (`unadministeredRealmProblems`).
+  | 'unknown-realm'
+  | 'archived-realm'
+  | 'realm-not-administered';
 
 export interface AutomationProblem {
   code: AutomationProblemCode;
@@ -161,6 +207,9 @@ export interface AutomationProblem {
   // `triggers.0.expression` or `caps.seconds`.
   path: string;
   message: string;
+  // The realm a problem with one of the card's `realms` names, as the card
+  // spells it, so a pause that records the problem can say which.
+  realm?: string;
 }
 
 export type AutomationReadResult =
@@ -199,6 +248,12 @@ export function readAutomationDeclaration(
   let script = readScript(entry, cardId, virtualNetwork, report);
   let triggers = readTriggers(attributes.triggers, report);
   let operations = readOperations(attributes.operations, cardId, report);
+  let realms = readRealms(
+    attributes.realms,
+    entry.realmURL,
+    virtualNetwork,
+    report,
+  );
   let caps = readCaps(attributes.caps, report);
   let params = readParams(attributes.params, 'params', report);
   let batchDeadlineMinutes = readBatchDeadline(
@@ -214,15 +269,25 @@ export function readAutomationDeclaration(
     declaration: {
       url: entry.url,
       realmURL: entry.realmURL,
+      ...readTitle(attributes.cardInfo),
       script: script!,
       triggers,
       operations,
+      realms,
       caps: caps!,
       params,
       batchedAI: attributes.batchedAI === true,
       batchDeadlineMinutes,
     },
   };
+}
+
+function readTitle(cardInfo: unknown): { title?: string } {
+  let name =
+    cardInfo && typeof cardInfo === 'object'
+      ? (cardInfo as Record<string, unknown>).name
+      : undefined;
+  return typeof name === 'string' && name.trim() ? { title: name.trim() } : {};
 }
 
 type Report = (
@@ -530,6 +595,95 @@ function readOperations(
     });
   }
   return operations;
+}
+
+function readRealms(
+  raw: unknown,
+  realmURL: string,
+  virtualNetwork: ReadAutomationOptions['virtualNetwork'],
+  report: Report,
+): AutomationRealmDeclaration[] {
+  // One spelling per realm, its canonical identifier (ADR 002 §1.3), so a
+  // realm's URL and its prefix compare equal.
+  let spelling = (realm: string): string => {
+    try {
+      return ensureTrailingSlash(
+        virtualNetwork
+          ? virtualNetwork.unresolveURL(virtualNetwork.toURLHref(realm))
+          : realm,
+      );
+    } catch {
+      return realm;
+    }
+  };
+  let own = spelling(ensureTrailingSlash(realmURL));
+  let alwaysReadable = new Set(ALWAYS_READABLE_REALMS.map(spelling));
+  let seen = new Set<string>();
+  let realms: AutomationRealmDeclaration[] = [];
+  for (let [index, item] of asList(raw).entries()) {
+    let path = `realms.${index}.realm`;
+    let value = text(asRecord(item).realm);
+    if (value === undefined || !isAbsoluteIdentifier(value)) {
+      report(
+        'invalid-realm',
+        path,
+        value === undefined
+          ? 'Every workspace the automation reads or writes needs the workspace URL'
+          : `"${value}" is not a workspace URL; give the URL of the workspace the automation reads or writes`,
+      );
+      continue;
+    }
+    // A reader with a network keeps the realm's canonical identifier, which
+    // the caps snapshot stores and the run token carries.
+    let realm = ri(spelling(ensureTrailingSlash(value)));
+    let key = realm as string;
+    if (key === own) {
+      report(
+        'own-realm',
+        path,
+        `Every run reads the automation's own workspace already; remove ${realm} from the workspaces the automation reads or writes`,
+      );
+      continue;
+    }
+    if (alwaysReadable.has(key)) {
+      report(
+        'always-readable-realm',
+        path,
+        `Every run reads ${realm} already; remove ${realm} from the workspaces the automation reads or writes`,
+      );
+      continue;
+    }
+    if (seen.has(key)) {
+      report(
+        'duplicate-realm',
+        path,
+        `The workspaces the automation reads or writes name ${realm} more than once`,
+      );
+      continue;
+    }
+    seen.add(key);
+    // Only an entry that gives no access reads by default; any other value
+    // that isn't `read` or `write`, a non-string included, is refused.
+    let rawAccess = asRecord(item).access;
+    let access =
+      rawAccess === undefined ||
+      rawAccess === null ||
+      (typeof rawAccess === 'string' && rawAccess.trim() === '')
+        ? 'read'
+        : typeof rawAccess === 'string'
+          ? rawAccess.trim()
+          : JSON.stringify(rawAccess);
+    if (!AUTOMATION_REALM_ACCESS.includes(access as AutomationRealmAccess)) {
+      report(
+        'invalid-realm-access',
+        `realms.${index}.access`,
+        `"${access}" is not an access to ${realm}; give read or write`,
+      );
+      continue;
+    }
+    realms.push({ realm, access: access as AutomationRealmAccess });
+  }
+  return realms;
 }
 
 // A relative module is relative to the card's id, and keeps its form; a URL

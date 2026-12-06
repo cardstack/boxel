@@ -334,6 +334,8 @@ export async function renderFileForIndexing({
     logWarn(
       `${jobIdentity(jobInfo)} index visit prerender of ${url.href} threw: ${(err as Error)?.message}`,
     );
+    // A rejection the prerender client found transient carries its
+    // `markVisitRequestFailure` marker, which the error path records.
     throw err;
   }
 
@@ -360,6 +362,9 @@ export async function renderFileForIndexing({
       fileDefCodeRef,
       loaderEpoch: batch.loaderEpoch,
       ...(needCardRender ? { cardRender: true } : {}),
+      ...(needCardRender && batch.prerenderDefaultIndex
+        ? { prerenderDefaultIndex: true }
+        : {}),
       ...(needFileHtml ? { fileRender: true } : {}),
     };
     try {
@@ -489,16 +494,40 @@ export async function routeIndexVisitResult(
     });
   }
 
-  // Route file extract + file render to the file indexer. The file indexer's
-  // existing error-path handling runs even if extractResult is missing; that
-  // behavior is preserved by passing undefined through.
+  // Route file extract + file render to the file indexer. When the page died
+  // before the extract ran (a card render that timed out or crashed evicts the
+  // tab, and the fused visit has no page left to extract on), the reason is the
+  // page's error, so the file half records that error, markers included: a
+  // render timeout is transient for the file as it is for the card, and a
+  // genuine crash still errors with its own message. That crash is the card's,
+  // not the file's: the file's bytes were never extracted, yet its row is in
+  // error and `_indexing-errors` lists it until the card stops crashing. The
+  // page's error names the card instance in its `id`; the file row's copy
+  // drops it, so the error isn't read as the instance's. With no extract and
+  // no page error the file indexer's own error-path handling runs on
+  // undefined.
+  let extractResult: RenderVisitResponse['fileExtract'] =
+    fileExtract ??
+    (pageUnusableError
+      ? {
+          id: pageUnusableError.error.id ?? localPath,
+          nonce: '',
+          status: 'error',
+          searchDoc: null,
+          deps: pageUnusableError.error.deps ?? [],
+          error: {
+            type: 'file-error',
+            error: { ...pageUnusableError.error, id: undefined },
+          },
+        }
+      : undefined);
   await indexFileWithResults({
     path: localPath,
     lastModified,
     resourceCreatedAt,
     hasModulePrerender: isModule,
     isCardInstance: Boolean(parsedCardResource),
-    extractResult: fileExtract,
+    extractResult,
     renderResult: fileRender,
     diagnostics,
   });
@@ -637,6 +666,7 @@ function mergeVisitDiagnostics(
     // taking one visit's value would leave the other visit's plumbing
     // looking like measured step time.
     'unattributedMs',
+    'postRenderResetMs',
   ] as const) {
     let total = sum(index[key], html[key]);
     if (total !== undefined) {

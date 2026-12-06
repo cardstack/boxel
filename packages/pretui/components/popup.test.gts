@@ -51,4 +51,44 @@ module('Pretui | components/popup', function (hooks) {
     assert.strictEqual(document.querySelector('.pretui-popup'), null, 'flipping @open removes the panel; the anchor stays');
     assert.ok(document.querySelector('.pretui-popup-anchor [data-test-anchor]'));
   });
+
+  test('a panel whose @scale returns to 1 while open is unscaled and placed for the size it paints', async function (assert) {
+    class State {
+      @tracked scale = 2;
+    }
+    let state = new State();
+    // This harness applies no component styles. The panel's own make it
+    // fixed: out of its anchor's flow, and a box a transform scales.
+    let fixed = document.createElement('style');
+    fixed.textContent = 'span:has(> [data-test-panel]) { position: fixed; }';
+    document.head.append(fixed);
+    try {
+      await render(
+        <template>
+          {{! template-lint-disable no-inline-styles }}
+          <div style='padding-inline-start: 40rem'>
+            <Popup @open={{true}} @placement='bottom-end' @scale={{state.scale}}>
+              <:anchor><button type='button' data-test-anchor>Open</button></:anchor>
+              <:default><div data-test-panel style='width: 10rem; height: 4rem'>panel</div></:default>
+            </Popup>
+          </div>
+        </template>,
+      );
+      let panel = (document.querySelector('[data-test-panel]') as HTMLElement).parentElement as HTMLElement;
+      let anchor = document.querySelector('[data-test-anchor]') as HTMLElement;
+      // `bottom-end` lines the panel's right edge up with the anchor's.
+      let placedFor = () => anchor.getBoundingClientRect().right - parseFloat(panel.style.left);
+      let painted = () => panel.getBoundingClientRect().width;
+      let scaledWidth = painted();
+      assert.ok(Math.abs(placedFor() - scaledWidth) <= 1, `placed for ${placedFor()}px at scale 2, paints ${scaledWidth}px`);
+
+      state.scale = 1;
+      await settled();
+      assert.strictEqual(panel.style.transform, '', 'the scale it set is gone');
+      assert.ok(Math.abs(painted() - scaledWidth / 2) <= 1, `paints ${painted()}px, half its scaled width`);
+      assert.ok(Math.abs(placedFor() - painted()) <= 1, `placed for ${placedFor()}px, paints ${painted()}px`);
+    } finally {
+      fixed.remove();
+    }
+  });
 });

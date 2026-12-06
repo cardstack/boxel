@@ -4,6 +4,7 @@ import {
   RELEASE_SYNC,
 } from 'quickjs-emscripten';
 
+import { describeError } from '@cardstack/runtime-common/describe-error';
 import {
   describeScriptError,
   REALM_RUNNER_SCRIPT_FILE_NAME,
@@ -15,9 +16,11 @@ import {
   FOUND_CARD_SHAPE,
   MAX_MILESTONE_CHARS,
   MAX_MILESTONES,
+  MAX_TASK_CHARS,
   MAX_RUN_NOTIFICATION_CHARS,
   MAX_RUN_NOTIFICATIONS,
   NOTIFY_METHODS,
+  sandboxMemoryBytes,
   surfaceMethods,
 } from './surfaces';
 
@@ -58,9 +61,7 @@ async function loadQuickJS(wasmURL: string): Promise<QuickJSWASMModule> {
     return QuickJS;
   } catch (error) {
     throw new Error(
-      `Realm runner failed to load QuickJS: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
+      `Realm runner failed to load QuickJS: ${describeError(error)}`,
     );
   }
 }
@@ -143,7 +144,20 @@ const BOOTSTRAP = `
         const name = prefix + key;
         if (typeof value === 'function') {
           if (allowed.has(name)) {
-            kept[key] = value;
+            // A method may carry methods of its own, each kept only when its
+            // own name is on the surface.
+            const own = Object.entries(value);
+            if (own.length === 0) {
+              kept[key] = value;
+            } else {
+              const method = (...args) => value(...args);
+              for (const [subKey, sub] of own) {
+                if (typeof sub === 'function' && allowed.has(name + '.' + subKey)) {
+                  method[subKey] = sub;
+                }
+              }
+              kept[key] = Object.freeze(method);
+            }
           }
         } else {
           const group = onSurface(value, name + '.');
@@ -162,14 +176,19 @@ const BOOTSTRAP = `
       }
       return name.trim();
     };
-    const wholeNumber = (value, name) => {
-      if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+    const taskText = (text) => {
+      if (typeof text !== 'string' || !text.trim() || text.length > ${MAX_TASK_CHARS}) {
         throw new TypeError(
-          'realm.progress.count ' + name + ' must be a whole number of 0 or more',
+          'realm.progress.task expects a task of 1 to ${MAX_TASK_CHARS} characters',
         );
       }
-      return value;
+      return text.trim();
     };
+    // A task belongs to the milestone the script is in, so the script marks
+    // one first. realm.progress.count records nothing: a run says once in
+    // its log that tasks take its place, and the script runs on.
+    let inMilestone = false;
+    let countRetired = false;
     // The script's own line that made the call: the first frame of the
     // script in the stack, less the line the wrapper adds above it.
     const scriptLine = () => {
@@ -244,6 +263,18 @@ const BOOTSTRAP = `
             create: (options) => call('workspaces.create', [options ?? {}]),
             delete: (url) => call('workspaces.delete', [url]),
           },
+          automations: {
+            estimate: (path) => call('automations.estimate', [path]),
+            preview: (path) => call('automations.preview', [path]),
+            runNow: (path) => call('automations.runNow', [path]),
+            switchOn: (path) => call('automations.switchOn', [path]),
+            readRun: (run) => call('automations.readRun', [run]),
+            readPreviewFile: (run, path, realm) =>
+              call(
+                'automations.readPreviewFile',
+                realm === undefined ? [run, path] : [run, path, realm],
+              ),
+          },
           ui: {
             switchSubmode: (submode) => call('ui.switchSubmode', [submode]),
             openFile: (path) => call('ui.openFile', [path]),
@@ -285,18 +316,25 @@ const BOOTSTRAP = `
             },
             milestone: (name) => {
               notify('progress.milestone', [milestoneName(name, 'milestone')]);
+              inMilestone = true;
             },
-            count: (done, total) => {
-              wholeNumber(done, 'done');
-              if (total !== undefined && total !== null) {
-                wholeNumber(total, 'total');
-                if (done > total) {
-                  throw new TypeError(
-                    'realm.progress.count done cannot be more than total',
-                  );
-                }
+            task: (text) => {
+              const task = taskText(text);
+              if (!inMilestone) {
+                throw new TypeError(
+                  'realm.progress.task reports a task inside a milestone: call realm.progress.milestone first',
+                );
               }
-              notify('progress.count', [done, total ?? null]);
+              notify('progress.task', [task]);
+            },
+            count: () => {
+              if (!countRetired) {
+                countRetired = true;
+                notify('console.warn', [
+                  'realm.progress.count records nothing. Report each notable task inside a milestone with realm.progress.task instead.',
+                  scriptLine(),
+                ]);
+              }
             },
           },
         },
@@ -350,6 +388,36 @@ class ScriptFailure extends Error {
   }
 }
 
+// Moves the script's clock by `offsetMs`: `Date.now()`, `new Date()` and
+// `Date()` read the shifted time, and a Date made from a given time is
+// that time. A later pass of a run reads the time its first pass started,
+// plus the time it has spent itself (ADR 030 §1.6).
+function shiftedClock(offsetMs: number): string {
+  return `
+    (() => {
+      const RealDate = Date;
+      const offset = ${Number(offsetMs)};
+      const now = () => RealDate.now() + offset;
+      function ShiftedDate(...args) {
+        if (!new.target) {
+          return new RealDate(now()).toString();
+        }
+        return args.length === 0 ? new RealDate(now()) : new RealDate(...args);
+      }
+      ShiftedDate.prototype = RealDate.prototype;
+      ShiftedDate.now = now;
+      ShiftedDate.parse = RealDate.parse;
+      ShiftedDate.UTC = RealDate.UTC;
+      Object.defineProperty(RealDate.prototype, 'constructor', {
+        value: ShiftedDate,
+        writable: true,
+        configurable: true,
+      });
+      globalThis.Date = ShiftedDate;
+    })();
+  `;
+}
+
 // The script location of each error the script threw (see `scriptLocation`).
 const locations = new WeakMap<object, RealmScriptLocation>();
 
@@ -388,7 +456,8 @@ function scriptFailure(
   let line = scriptLineOf(error, code);
   return new ScriptFailure(message, {
     name,
-    message: error.message ?? String(dumped),
+    message:
+      typeof error.message === 'string' ? error.message : describeError(dumped),
     ...(line !== undefined ? { line } : {}),
     phase,
   });
@@ -515,6 +584,17 @@ function settleCall(
   }
   deferred.dispose();
   drain?.();
+  reportIdle();
+}
+
+// Tells the host which calls the script is waiting on, once QuickJS has run
+// every job it can: a run whose script waits on nothing but AI requests can
+// send them as one batch (ADR 030 §1.2). Messages keep their order, so every
+// call the drain made reaches the host before this does.
+function reportIdle() {
+  if (vm && pending.size > 0) {
+    worker.postMessage({ type: 'idle', waiting: [...pending.keys()] });
+  }
 }
 
 worker.onmessage = async (event: MessageEvent<RealmRunnerRequest>) => {
@@ -525,7 +605,7 @@ worker.onmessage = async (event: MessageEvent<RealmRunnerRequest>) => {
     } catch (error) {
       worker.postMessage({
         type: 'error',
-        error: error instanceof Error ? error.message : String(error),
+        error: describeError(error),
       });
     }
     return;
@@ -537,7 +617,8 @@ worker.onmessage = async (event: MessageEvent<RealmRunnerRequest>) => {
   try {
     let QuickJS = await loadQuickJS(request.wasmURL);
     let runtime = QuickJS.newRuntime();
-    runtime.setMemoryLimit(8 * 1024 * 1024);
+    let surface = request.surface ?? 'interactive';
+    runtime.setMemoryLimit(sandboxMemoryBytes(surface));
     runtime.setMaxStackSize(512 * 1024);
     deadlineAt = Date.now() + request.timeoutMs;
     runtime.setInterruptHandler(() => Date.now() > deadlineAt);
@@ -552,7 +633,6 @@ worker.onmessage = async (event: MessageEvent<RealmRunnerRequest>) => {
       }
     };
 
-    let surface = request.surface ?? 'interactive';
     let methods = surfaceMethods(surface);
     let hostCall = context.newFunction(
       '__hostCall',
@@ -609,6 +689,11 @@ worker.onmessage = async (event: MessageEvent<RealmRunnerRequest>) => {
       handle.dispose();
     }
     context.unwrapResult(context.evalCode(BOOTSTRAP)).dispose();
+    if (request.clockOffsetMs) {
+      context
+        .unwrapResult(context.evalCode(shiftedClock(request.clockOffsetMs)))
+        .dispose();
+    }
 
     let evaluated = context.evalCode(
       wrapRealmRunnerScript(request.code),
@@ -626,6 +711,7 @@ worker.onmessage = async (event: MessageEvent<RealmRunnerRequest>) => {
     let promise = evaluated.value;
     let resolvedPromise = context.resolvePromise(promise);
     drain();
+    reportIdle();
     let resolved = await resolvedPromise;
     promise.dispose();
     if (resolved.error) {
@@ -655,7 +741,7 @@ worker.onmessage = async (event: MessageEvent<RealmRunnerRequest>) => {
     let location = locations.get(error as object);
     worker.postMessage({
       type: 'error',
-      error: error instanceof Error ? error.message : String(error),
+      error: describeError(error),
       ...(error instanceof ScriptFailure ? { scriptError: error.info } : {}),
       ...(location ? { scriptLocation: location } : {}),
       ...(error instanceof RealmCallEscaped ? { realmCallFailed: true } : {}),

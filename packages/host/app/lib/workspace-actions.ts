@@ -10,7 +10,6 @@ import CopyIcon from '@cardstack/boxel-icons/copy';
 import FileSettingsIcon from '@cardstack/boxel-icons/file-settings';
 import RefreshIcon from '@cardstack/boxel-icons/refresh-cw';
 import IconTrash from '@cardstack/boxel-icons/trash-2';
-import PublishIcon from '@cardstack/boxel-icons/world-upload';
 
 import { format as formatDate } from 'date-fns';
 import { didCancel, dropTask, task } from 'ember-concurrency';
@@ -33,13 +32,13 @@ import {
   type RealmIdentifier,
 } from '@cardstack/runtime-common';
 
+import { automationNoticeCount } from '@cardstack/host/components/operator-mode/dashboard/automation-notice-count';
 import {
   realmURLDisplayText,
   urlDisplayText,
 } from '@cardstack/host/lib/realm-utils';
 import { publishedRealmURLsFromInfo } from '@cardstack/host/lib/utils';
 import { wallpaperImage } from '@cardstack/host/lib/workspace-list';
-import type HostModeService from '@cardstack/host/services/host-mode-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type NetworkService from '@cardstack/host/services/network';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
@@ -61,7 +60,10 @@ export const WORKSPACE_TILE_TARGET = '[data-workspace-tile] [data-nav-index]';
 // they return belong to that one item, and keeps only its markup.
 //
 // The component's element goes in `captureTile`, the options menu's trigger in
-// `captureMenuTrigger`, and `returnFocusTarget` to each modal.
+// `captureMenuTrigger`, and `returnFocusTarget` to each modal. Every list of
+// these workspaces is marked `data-workspace-list`, since each sits in a list
+// item of its own; the parent element stands in only for a workspace rendered
+// outside any list.
 export class WorkspaceActions {
   @service declare private workspaceDuplication: WorkspaceDuplicationService;
   @service declare private operatorModeStateService: OperatorModeStateService;
@@ -70,7 +72,6 @@ export class WorkspaceActions {
   @service declare private recentFilesService: RecentFilesService;
   @service declare private realm: RealmService;
   @service declare private realmServer: RealmServerService;
-  @service declare private hostModeService: HostModeService;
 
   @tracked showDeleteModal = false;
   @tracked deleteError: string | undefined;
@@ -86,6 +87,13 @@ export class WorkspaceActions {
   @tracked reindexError: string | undefined;
 
   #getRealmIdentifier: () => RealmIdentifier;
+
+  // The count of the workspace's automation notices under Realm Settings,
+  // made once, so the menu doesn't remount it on every read of its items.
+  @cached
+  private get automationNoticeCount() {
+    return automationNoticeCount(this.realmIdentifier);
+  }
 
   // Destroyed with `parent`, which cancels its tasks.
   constructor(parent: object, getRealmIdentifier: () => RealmIdentifier) {
@@ -149,7 +157,9 @@ export class WorkspaceActions {
   }
 
   private rememberFocusContext() {
-    let list = this.tileElement?.parentElement;
+    let list =
+      this.tileElement?.closest<HTMLElement>('[data-workspace-list]') ??
+      this.tileElement?.parentElement;
     if (!list) {
       this.focusContext = undefined;
       return;
@@ -268,17 +278,9 @@ export class WorkspaceActions {
         label: 'Realm Settings',
         icon: FileSettingsIcon,
         action: this.openRealmConfig,
+        subtextComponent: this.automationNoticeCount,
       }),
     );
-    if (this.canPublish) {
-      items.push(
-        new MenuItem({
-          label: 'Publish',
-          icon: PublishIcon,
-          action: this.openToPublish,
-        }),
-      );
-    }
     if (this.canAdminister) {
       items.push(
         new MenuItem({
@@ -384,15 +386,6 @@ export class WorkspaceActions {
 
   private get canAdminister() {
     return this.realm.canAdminister(this.realmIdentifier);
-  }
-
-  private get canPublish() {
-    return this.realm.canPublish(this.realmIdentifier);
-  }
-
-  // Publishing happens in host mode, which shows the site it publishes.
-  @action private openToPublish() {
-    this.hostModeService.openToPublishTask.perform(this.realmIdentifier);
   }
 
   private get canDuplicateWorkspace() {

@@ -3,11 +3,20 @@ import { Sha256 } from '@aws-crypto/sha256-js';
 import {
   admitRunIdentity,
   admitRunOperations,
-  scriptParseError,
+  scriptRefusal,
+  type AdmissionRefusal,
   type AdmittedRunKind,
   type AutomationAdmissionChecks,
 } from '../automation-admission.ts';
+import {
+  listAIBatchesForRun,
+  recordAIBatchUnreadable,
+  runBatchingOf,
+  unbatchedAILogLine,
+} from '../ai-batches.ts';
+import { MAX_RUN_BATCHES, getRunJournal } from '../automation-run-journal.ts';
 import { MAX_RUN_SECONDS } from '../automation-declaration.ts';
+import { automationVersion, versionKeyOf } from '../automation-key-approval.ts';
 import {
   type AutomationJobInput,
   type AutomationRunTriggerKind,
@@ -15,14 +24,18 @@ import {
   type AutomationScriptOutcome,
   AUTOMATION_COMMAND,
   AUTOMATION_TAB_GRACE_MS,
-  MAX_AUTOMATION_SCRIPT_CHARS,
   automationRunDedupeKey,
+  isWebhookDeliverySlot,
   isAutomationScriptOutcome,
+  MAX_WEBHOOK_PAYLOAD_CHARS,
+  scriptErrorText,
+  WEBHOOK_PAYLOAD_TOO_LARGE_REASON,
 } from '../automation-run-command.ts';
 import type { ReportAutomationChange } from '../automation-change-events.ts';
 import type { ReportRunChange } from '../automation-run-events.ts';
 import { readRunLimits, readRunDeclaration } from '../automation-run-limits.ts';
-import { pauseAfterRepeatedFailures } from '../automations.ts';
+import { getAutomation, pauseAfterRepeatedFailures } from '../automations.ts';
+import { JOB_LOST_REASON } from '../automation-reconcile.ts';
 import { logRunPlatformLine } from '../automation-run-log.ts';
 import {
   automationRunLogTag,
@@ -35,16 +48,20 @@ import {
   addAutomationRunTabTime,
   finishAutomationRun,
   getAutomationRun,
+  returnAutomationRunToWaiting,
   recordAutomationRunAdmitted,
   recordAutomationRunScript,
+  recordAutomationRunScriptEnded,
+  recordAutomationRunVersion,
   startAutomationRunAttempt,
+  waitAutomationRun,
   type AutomationRun,
   type AutomationRunOutcome,
 } from '../automation-runs.ts';
 import type { DBAdapter } from '../db.ts';
 import type { MeteredCharges } from '../metered-charges.ts';
 import type { DefinitionLookup } from '../definition-lookup.ts';
-import { param, query } from '../expression.ts';
+import { dbAdapterQuerier, param, query } from '../expression.ts';
 import {
   ensureTrailingSlash,
   uint8ArrayToHex,
@@ -53,7 +70,16 @@ import {
   type RunCommandResponse,
 } from '../index.ts';
 import { renderTabMs } from '../run-indexing.ts';
-import { RUN_COMMIT_PATH } from '../run-overlay.ts';
+import {
+  RUN_COMMIT_CHECK_PATH,
+  RUN_COMMIT_PATH,
+  decideRunCommit,
+  forgetDeletedRealmCommits,
+  pendingDecidedRunCommits,
+  recordRunRealmTried,
+  runRealmCommitted,
+  stagedRunOverlayRealms,
+} from '../run-overlay.ts';
 import { SupportedMimeType } from '../supported-mime-type.ts';
 import type { VirtualNetwork } from '../virtual-network.ts';
 import type { JobInfo } from '../worker.ts';
@@ -66,13 +92,34 @@ export type MintRunToken = (args: {
   // The URL the automation's realm is served at.
   realmURL: string;
   readRealms: string[];
+  // The other realms the automation's card names for its runs to reach.
+  grantedRealms?: string[];
+  // Those of them the card gives `write`.
+  writeRealms?: string[];
   writesCap: number;
   timeLimitSeconds: number;
+  // Mints the token that finishes a commit decided for every realm together
+  // instead (`mintRunCommitApplyToken`): the attempt whose overlay holds the
+  // commit's files. Such a token admits only `/_run-commit`, and outlasts
+  // the run's time limit.
+  applyOnly?: { attempt: number };
 }) => string;
 
 // The realms a run's cards' modules load from, which its token lets it read.
 // Each realm resolves the prefix form through its own mappings.
 export const RUN_READ_REALMS = ['@cardstack/base/', '@cardstack/catalog/'];
+
+// Why a run went back to waiting after a later pass's tab answered without
+// replaying the run's journal.
+export const REPLAY_TAB_TOO_OLD_REASON = 'replay-tab-too-old';
+// Why a run went back to waiting after its pass found its batch completed but
+// couldn't read its results.
+export const BATCH_UNREADABLE_REASON = 'batch-unreadable';
+// Why a run went back to waiting after its pass found its batch still being
+// answered and not yet due.
+export const BATCH_NOT_DUE_REASON = 'batch-not-due';
+// Why a run that waited on a batch ended when its script changed meanwhile.
+export const SCRIPT_CHANGED_REASON = 'script-changed';
 
 // How many times a commit is sent again when a write was staged while it
 // started (`overlay-changed`).
@@ -113,8 +160,9 @@ export interface AutomationAttemptContext {
 
 export interface AutomationAttemptResult {
   // What became of the run: the state this attempt left it in, or `left`
-  // when this attempt didn't own the run and left it alone.
-  state: 'complete' | 'error' | 'left';
+  // when this attempt didn't own the run and left it alone, or put it back
+  // to waiting.
+  state: 'complete' | 'error' | 'waiting' | 'left';
   reason?: string;
   message?: string;
 }
@@ -258,6 +306,32 @@ async function attemptRun(
     case 'committed':
       return await finish(ctx, tag, runId, attempt, { state: 'complete' });
     case 'commit-interrupted':
+      // A commit decided for every realm together is finished, never
+      // abandoned: the attempt that takes the run over writes the realms
+      // still to land.
+      if (
+        (await pendingDecidedRunCommits(dbAdapter, { runId, limit: 1 }))
+          .length > 0
+      ) {
+        if (ctx.mintRunToken) {
+          await finishDecidedRunCommits({
+            dbAdapter,
+            virtualNetwork: ctx.virtualNetwork,
+            mintRunToken: ctx.mintRunToken,
+            log,
+            scope: { runId },
+          });
+        }
+        let after = await getAutomationRun(dbAdapter, runId);
+        return after?.committedAt
+          ? await finish(ctx, tag, runId, attempt, { state: 'complete' })
+          : await finish(ctx, tag, runId, attempt, {
+              state: 'error',
+              reason: COMMIT_PENDING_REASON,
+              message:
+                "Boxel decided to save the run's writes in every realm, and hasn't saved them in every realm yet; Boxel keeps trying",
+            });
+      }
       return await finish(ctx, tag, runId, attempt, {
         state: 'error',
         reason: 'commit-interrupted',
@@ -273,6 +347,38 @@ async function attemptRun(
   let run = start.run;
   let fail = (reason: string, message: string) =>
     finish(ctx, tag, runId, attempt, { state: 'error', reason, message });
+  // An earlier run's commit decided for every realm together lands before
+  // this run reads anything, so this run never works from realms missing
+  // those writes, and its own writes never land under the older ones.
+  let earlier = async () =>
+    (
+      await pendingDecidedRunCommits(dbAdapter, {
+        automationId: run.automationId,
+        limit: 20,
+      })
+    ).filter((pending) => pending.runId !== runId);
+  if ((await earlier()).length > 0) {
+    if (ctx.mintRunToken) {
+      await finishDecidedRunCommits({
+        dbAdapter,
+        virtualNetwork: ctx.virtualNetwork,
+        mintRunToken: ctx.mintRunToken,
+        log,
+        scope: { automationId: run.automationId },
+      });
+    }
+    let still = await earlier();
+    if (still.length > 0) {
+      return await fail(
+        EARLIER_COMMIT_PENDING_REASON,
+        `An earlier run of the automation is still saving its writes in ${[
+          ...new Set(still.flatMap(({ realmURLs }) => realmURLs)),
+        ].join(
+          ', ',
+        )}, so Boxel didn't start this run; the next run starts once every realm has the earlier run's writes`,
+      );
+    }
+  }
   let admitted = (reason?: string) =>
     emitAutomationRunEvent({
       kind: 'admitted',
@@ -283,14 +389,34 @@ async function attemptRun(
       admissionMs: Date.now() - claimedAt,
     });
   // A refusal at admission: the run ends with the refusal's code, and its
-  // log says admission refused it.
-  let refuse = async (reason: string, message: string) => {
+  // log says admission refused it, naming the declared operation, its type
+  // and the share that refused it, when the refusal names them.
+  let refuse = async (
+    reason: string,
+    message: string,
+    refused: Pick<
+      AdmissionRefusal,
+      'operation' | 'targetType' | 'shareId'
+    > = {},
+  ) => {
     admitted(reason);
     await logRunPlatformLine(dbAdapter, runId, {
       kind: 'admission',
       level: 'error',
       message: `Admission refused the run (${reason}): ${message}`,
-      data: { admitted: false, reason, actsAs: run.actsAs },
+      data: {
+        admitted: false,
+        reason,
+        actsAs: run.actsAs,
+        ...(refused.operation ? { operation: refused.operation } : {}),
+        ...(refused.targetType
+          ? {
+              targetModule: refused.targetType.module,
+              targetName: refused.targetType.name,
+            }
+          : {}),
+        ...(refused.shareId ? { shareId: refused.shareId } : {}),
+      },
     });
     return await fail(reason, message);
   };
@@ -303,6 +429,30 @@ async function attemptRun(
     return await fail(
       'dry-run-mismatch',
       `The run's job ${input.dryRun ? 'is' : "isn't"} a Preview and its row ${dryRun ? 'is' : "isn't"}, so the run didn't start`,
+    );
+  }
+
+  // A delivery whose body was too large to send to the tab ends its run
+  // before anything else, so a redelivery of the same body ends the same way.
+  if (input.webhookPayloadChars !== undefined) {
+    return await fail(
+      WEBHOOK_PAYLOAD_TOO_LARGE_REASON,
+      `The webhook delivery's body is ${input.webhookPayloadChars} characters, more than the ${MAX_WEBHOOK_PAYLOAD_CHARS} a run takes, so the script didn't run`,
+    );
+  }
+
+  // A webhook delivery's run needs the delivery's payload, which only its
+  // job carries. A job without one (made again by something other than the
+  // delivery) would run the script on nothing, so the run ends as lost, as
+  // reconcile ends a webhook run whose job is gone.
+  if (
+    input.triggerKind === undefined &&
+    isWebhookDeliverySlot(run.slot) &&
+    input.webhookPayload === undefined
+  ) {
+    return await fail(
+      JOB_LOST_REASON,
+      "The webhook delivery's run has no payload in its job, so it didn't start",
     );
   }
 
@@ -322,11 +472,9 @@ async function attemptRun(
   // The job says how the run was started; a run without a `triggerKind` is
   // a trigger's, even when the card no longer names its trigger.
   let kind: AdmittedRunKind =
-    input.triggerKind === 'manual'
-      ? 'manual'
-      : input.triggerKind === 'batch'
-        ? 'batch'
-        : 'trigger';
+    input.triggerKind === 'manual' ? 'manual' : 'trigger';
+  // A later pass of a run that waited on a batch (ADR 030 §1.2).
+  let waited = run.overlayBaseAttempt !== null;
   let admission = {
     dbAdapter,
     virtualNetwork: ctx.virtualNetwork,
@@ -335,7 +483,74 @@ async function attemptRun(
     reportRunChange: ctx.reportRunChange,
     reportAutomationChange: ctx.reportAutomationChange,
   };
-  let identity = await admitRunIdentity(admission, run, { kind });
+  // Puts a run that has waited on a batch back to waiting rather than ending
+  // it, once its automation is paused or waiting for a key approval (ADR 030
+  // §1.5), or once its pass couldn't go on: the run starts its next pass
+  // once its automation is active and the tick finds it due.
+  let hold = async (
+    reason: string,
+    message: string,
+    { atAdmission = true }: { atAdmission?: boolean } = {},
+  ): Promise<AutomationAttemptResult> => {
+    if (atAdmission) {
+      admitted(reason);
+    }
+    let held = await returnAutomationRunToWaiting(dbAdapter, runId, attempt);
+    if (!held) {
+      // A pause this attempt's own refusal made may already have put the
+      // run back to waiting, keeping this attempt as its last.
+      let current = await getAutomationRun(dbAdapter, runId);
+      if (current?.state === 'waiting' && current.attempt === attempt) {
+        held = current;
+      }
+    }
+    if (!held) {
+      log.info(`${tag} left alone: another attempt owns the run, or it ended`);
+      return { state: 'left', reason: 'superseded' };
+    }
+    await logRunPlatformLine(dbAdapter, runId, {
+      kind: 'admission',
+      level: 'info',
+      message: atAdmission
+        ? `Admission held the run (${reason}): ${message}`
+        : `The run was held (${reason}): ${message}`,
+      data: { admitted: false, held: true, reason },
+    });
+    await ctx.reportRunChange?.(runId);
+    log.info(`${tag} held: ${message}`);
+    return { state: 'waiting', reason };
+  };
+  // Whether the run's automation is now paused or waiting for a key
+  // approval, as a refusal of a run that has waited can leave it.
+  let automationStopped = async () => {
+    let now = await getAutomation(dbAdapter, run.automationId);
+    return now?.state === 'paused' || now?.state === 'waiting-for-key-approval';
+  };
+
+  let identity = await admitRunIdentity(admission, run, {
+    kind,
+    waited,
+    declaration: declaration.declaration,
+  });
+  if (!identity.ok && identity.hold) {
+    return await hold(identity.reason, identity.message);
+  }
+  if (!identity.ok && waited && identity.pause) {
+    // The payer lost access, so the automation pauses, and a pause holds a
+    // run that has waited: this one too, rather than ending with the
+    // refusal's code.
+    try {
+      await identity.pause();
+    } catch (e: any) {
+      log.error(
+        `${tag} couldn't pause the automation after its payer lost access: ${e?.message ?? e}`,
+      );
+    }
+    if (await automationStopped()) {
+      return await hold(identity.reason, identity.message);
+    }
+    return await refuse(identity.reason, identity.message);
+  }
   if (!identity.ok) {
     let refused = await refuse(identity.reason, identity.message);
     // The payer lost access: the automation pauses, which cancels its other
@@ -353,15 +568,22 @@ async function attemptRun(
   }
 
   let { caps } = limits;
-  let timeLimitSeconds = Math.min(caps.seconds, MAX_RUN_SECONDS);
-  // A retry keeps the run's first start, so it gets what is left of the
-  // run's time, never a fresh limit.
-  let deadline = Date.parse(run.startedAt!) + timeLimitSeconds * 1000;
+  let runLimitSeconds = Math.min(caps.seconds, MAX_RUN_SECONDS);
+  // The passes of a run that waits on batches share its time limit: this
+  // pass gets what the earlier passes' tab time left of it (ADR 030 §1.2),
+  // so the run costs no more than one run's ceiling. A retry keeps its
+  // pass's start, so it gets what is left of the pass's time, never a fresh
+  // limit.
+  let timeLimitSeconds = runLimitSeconds - run.passesTabMs / 1000;
+  let deadline =
+    Date.parse(run.passStartedAt ?? run.startedAt!) + timeLimitSeconds * 1000;
   let remainingMs = deadline - Date.now();
-  if (remainingMs <= 0) {
+  if (timeLimitSeconds <= 0 || remainingMs <= 0) {
     return await fail(
       'timed-out',
-      `The automation run reached its time limit of ${timeLimitSeconds} s (its seconds cap) before this attempt started`,
+      run.passesTabMs > 0
+        ? `The automation run used its time limit of ${runLimitSeconds} s (its seconds cap) across its passes before this attempt started`
+        : `The automation run reached its time limit of ${runLimitSeconds} s (its seconds cap) before this attempt started`,
     );
   }
   if (!ctx.mintRunToken) {
@@ -370,10 +592,36 @@ async function attemptRun(
       'This worker has no way to mint a run token, so it runs no automation',
     );
   }
+  // The realms the token lets the run reach besides its own: the card's, held
+  // to the ones the payer agreed to for a run that acts as the payer, so a
+  // card edit the index hook hasn't paused the automation for yet reaches no
+  // realm the payer didn't agree to. The same holds for writing: the token
+  // lets the run write a realm only where both the card and the snapshot
+  // give `write`. A run someone started by hand acts as them, and admission
+  // checked that they administer each realm the card names. The list keeps
+  // the card's order, which is the order the realms commit in.
+  let agreed =
+    kind !== 'manual' && identity.ok && identity.automation
+      ? identity.automation.capsSnapshot
+      : undefined;
+  let agreedRealms = agreed ? new Set(agreed.readRealms) : undefined;
+  let agreedWrites = agreed ? new Set(agreed.writeRealms) : undefined;
+  let granted = declaration.declaration.realms.filter(
+    ({ realm }) => !agreedRealms || agreedRealms.has(realm),
+  );
+  let grantedRealms = granted.map(({ realm }) => realm as string);
+  let writeRealms = granted
+    .filter(
+      ({ realm, access }) =>
+        access === 'write' && (!agreedWrites || agreedWrites.has(realm)),
+    )
+    .map(({ realm }) => realm as string);
   let token = ctx.mintRunToken({
     run,
     realmURL,
     readRealms: RUN_READ_REALMS,
+    grantedRealms,
+    writeRealms,
     writesCap: caps.writes,
     timeLimitSeconds,
   });
@@ -403,18 +651,33 @@ async function attemptRun(
       redact(`The script ${scriptURL} could not be read: ${e?.message ?? e}`),
     );
   }
-  if (!code.trim() || code.length > MAX_AUTOMATION_SCRIPT_CHARS) {
-    return await refuse(
-      'script-error',
-      `The script ${scriptURL} must be between 1 and ${MAX_AUTOMATION_SCRIPT_CHARS} characters`,
-    );
+  let unrunnable = scriptRefusal(code, scriptURL);
+  if (unrunnable) {
+    return await refuse(unrunnable.reason, unrunnable.message);
   }
-  let parseError = scriptParseError(code);
-  if (parseError) {
-    return await refuse(
-      'script-error',
-      `The script ${scriptURL} doesn't parse: ${parseError}`,
-    );
+  // The automation's version as this attempt read its card and script, with
+  // the run's identity as payer, and the operations the card declared: the
+  // realm admits those operations and compares each binding's automation
+  // approval with that version, at admission and at every call the run
+  // makes, so an edit landing after these reads never decides what the run
+  // is served by.
+  let version = await versionKeyOf(
+    await automationVersion(declaration.declaration, {
+      payer: run.actsAs,
+      script: code,
+    }),
+  );
+  if (
+    !(await recordAutomationRunVersion(
+      dbAdapter,
+      runId,
+      attempt,
+      version,
+      declaration.declaration.operations,
+    ))
+  ) {
+    log.info(`${tag} left alone: another attempt owns the run, or it ended`);
+    return { state: 'left', reason: 'superseded' };
   }
   let operationsAdmitted = await admitRunOperations(admission, run, {
     automation: identity.automation,
@@ -424,9 +687,23 @@ async function attemptRun(
     token,
   });
   if (!operationsAdmitted.ok) {
-    return await refuse(operationsAdmitted.reason, operationsAdmitted.message);
+    // A refusal that moved the automation to waiting for a key approval
+    // holds a run that has waited, as the wait holds its pending ones.
+    if (waited && (await automationStopped())) {
+      return await hold(operationsAdmitted.reason, operationsAdmitted.message);
+    }
+    return await refuse(
+      operationsAdmitted.reason,
+      operationsAdmitted.message,
+      operationsAdmitted,
+    );
   }
-  if (!(await recordAutomationRunAdmitted(dbAdapter, runId, attempt))) {
+  if (
+    !(await recordAutomationRunAdmitted(dbAdapter, runId, attempt, {
+      ...caps,
+      seconds: runLimitSeconds,
+    }))
+  ) {
     log.info(`${tag} left alone: another attempt owns the run, or it ended`);
     return { state: 'left', reason: 'superseded' };
   }
@@ -435,20 +712,56 @@ async function attemptRun(
   await logRunPlatformLine(dbAdapter, runId, {
     kind: 'admission',
     level: 'info',
-    message: `Admitted the run as ${run.actsAs}, with ${operationsAdmitted.operations} declared ${operationsAdmitted.operations === 1 ? 'operation' : 'operations'} checked`,
+    message: `Admitted the run, with ${operationsAdmitted.operations} declared ${operationsAdmitted.operations === 1 ? 'operation' : 'operations'} checked${
+      grantedRealms.length > 0
+        ? `, reading ${grantedRealms.join(', ')} besides its own realm`
+        : ''
+    }${writeRealms.length > 0 ? `, and writing ${writeRealms.join(', ')}` : ''}`,
     data: {
       admitted: true,
       actsAs: run.actsAs,
       operations: operationsAdmitted.operations,
+      ...(grantedRealms.length > 0 ? { readRealms: grantedRealms } : {}),
+      ...(writeRealms.length > 0 ? { writeRealms } : {}),
     },
   });
+  let codeHash = await scriptHash(code);
+  if (waited) {
+    // A later pass replays the journal its earlier passes made, which only
+    // the same script would make again (ADR 030 §1.6).
+    let journal = await getRunJournal(dbAdapter, runId);
+    if (journal?.scriptHash && journal.scriptHash !== codeHash) {
+      return await fail(
+        SCRIPT_CHANGED_REASON,
+        "The automation's script changed while the run waited on its batch, so the run can't pick up where it stopped. The next run starts from the realm with the new script",
+      );
+    }
+  }
   let recorded = await recordAutomationRunScript(dbAdapter, runId, attempt, {
     scriptId: declaration.declaration.script,
-    scriptHash: await scriptHash(code),
+    scriptHash: codeHash,
   });
   if (!recorded) {
     log.info(`${tag} left alone: another attempt owns the run, or it ended`);
     return { state: 'left', reason: 'superseded' };
+  }
+
+  let batching = runBatchingOf({
+    cardBatchedAI: declaration.declaration.batchedAI,
+    dryRun,
+    automation: identity.automation,
+    batchesSent: (await listAIBatchesForRun(dbAdapter, runId)).length,
+    maxBatches: MAX_RUN_BATCHES,
+  });
+  if (!batching.batching && batching.unbatched) {
+    // A card that turns batched AI on and a pass that can't batch: the log
+    // says why its AI requests go at the normal price, and the run's report
+    // reads the reason from this line.
+    await logRunPlatformLine(
+      dbAdapter,
+      runId,
+      unbatchedAILogLine(batching.unbatched),
+    );
   }
 
   let scriptInput: AutomationScriptInput = {
@@ -470,6 +783,9 @@ async function attemptRun(
     },
     secondsCap: remainingMs / 1000,
     endsAt: new Date(deadline).toISOString(),
+    batchDeadlineMinutes: declaration.declaration.batchDeadlineMinutes,
+    batching: batching.batching,
+    replayFrom: waited ? run.startedAt : null,
   };
 
   let outcome: AutomationScriptOutcome;
@@ -507,13 +823,78 @@ async function attemptRun(
   emitAutomationRunEvent(() =>
     scriptEvent(ids, tabStartedAt, tabMs, answered, answer),
   );
+  if (
+    waited &&
+    result?.status === 'ready' &&
+    outcome.replayedFrom !== scriptInput.replayFrom
+  ) {
+    // The tab answered without replaying the run's journal: it runs a host
+    // that predates replays, as a tab warmed before a deploy does. Nothing
+    // its script staged lands; the run waits again, and the tick starts its
+    // pass again on another tab.
+    return await hold(
+      REPLAY_TAB_TOO_OLD_REASON,
+      "the run's tab didn't replay the run's journal, so its script ran from the start",
+      { atAdmission: false },
+    );
+  }
+  if (outcome.state === 'waiting' && outcome.batchNotDue) {
+    // A pass that started before its batch was due, as an attempt that took
+    // the pass over right after its submit does: nothing it staged lands,
+    // and the run waits on the batch again.
+    return await hold(
+      BATCH_NOT_DUE_REASON,
+      "the run's batch is still being answered, and its deadline hasn't come",
+      { atAdmission: false },
+    );
+  }
+  if (outcome.state === 'waiting' && outcome.batchUnreadable) {
+    // The run's batch completed, and OpenRouter couldn't be read for its
+    // results, which the run must use. Nothing the pass staged lands; the
+    // tick starts the pass again once the batch's backoff has passed, which
+    // grows with each try.
+    let [latest] = (await listAIBatchesForRun(dbAdapter, runId)).slice(-1);
+    if (latest) {
+      await recordAIBatchUnreadable(dbAdapter, latest.batchId);
+    }
+    return await hold(
+      BATCH_UNREADABLE_REASON,
+      "the run's batch completed, and its results couldn't be read from OpenRouter",
+      { atAdmission: false },
+    );
+  }
+  if (outcome.state === 'waiting') {
+    // The pass sent the AI requests its script waits on as one batch: the
+    // run waits on it, keeping what the pass staged as the base of its next
+    // pass (ADR 030 §1.2).
+    let waiting = await waitAutomationRun(dbAdapter, runId, attempt, {
+      runId,
+      scheduledAt: input.scheduledAt,
+      dryRun: input.dryRun,
+      ...(input.triggerKind ? { triggerKind: input.triggerKind } : {}),
+      ...(input.webhookPayload !== undefined
+        ? { webhookPayload: input.webhookPayload }
+        : {}),
+    });
+    if (!waiting) {
+      log.info(`${tag} left alone: another attempt owns the run, or it ended`);
+      return { state: 'left', reason: 'superseded' };
+    }
+    await logRunPlatformLine(dbAdapter, runId, {
+      kind: 'trigger',
+      level: 'info',
+      message: `The run sent its AI requests as batch ${outcome.batchId}, and waits for it`,
+      data: { batch: outcome.batchId ?? null, waiting: true },
+    });
+    await ctx.reportRunChange?.(runId);
+    return { state: 'waiting' };
+  }
   if (outcome.state === 'error') {
     // The finish discards the overlay, so nothing the script staged lands.
-    let message =
-      outcome.line !== undefined
-        ? `line ${outcome.line}: ${outcome.message}`
-        : outcome.message;
-    return await fail(outcome.reason, message);
+    return await fail(
+      outcome.reason,
+      scriptErrorText(outcome.message, outcome.line),
+    );
   }
   if (dryRun) {
     // A Preview stops before the commit. Its finish keeps a copy of what it
@@ -521,7 +902,27 @@ async function attemptRun(
     // reaches the realm.
     return await finish(ctx, tag, runId, attempt, { state: 'complete' });
   }
-  return await commit(ctx, tag, ids, run, attempt, realmURL, token);
+  // The script is over, and what follows is the commit, whichever way it
+  // ends: a realm can refuse it before the run claims it, or release the
+  // claim, and the run's last milestone still ends here. An attempt that no
+  // longer owns the running run records no end; the commit refuses it too.
+  if (await recordAutomationRunScriptEnded(dbAdapter, runId, attempt)) {
+    await ctx.reportRunChange?.(runId);
+  } else {
+    log.info(
+      `${tag} recorded no script end: another attempt owns the run, or it ended`,
+    );
+  }
+  return await commit(
+    ctx,
+    tag,
+    ids,
+    run,
+    attempt,
+    realmURL,
+    token,
+    writeRealms,
+  );
 }
 
 // Records the tab time the script took on the run's row, where the run's
@@ -543,6 +944,18 @@ async function addTabTime(
   }
 }
 
+// Commits what the run staged. A run that writes only its own realm commits
+// that realm's batch, which lands whole or not at all.
+//
+// A run that writes other realms commits every realm together, all or
+// nothing (ADR 026 §1.6). It asks each realm it will commit in whether the
+// realm would commit the run's files (`/_run-commit-check`); one that would
+// refuse ends the run with nothing saved anywhere. Otherwise the commit is
+// decided for every realm in one transaction (`decideRunCommit`), and from
+// then on never undone: each realm writes its batch from the run's overlay,
+// in the card's order and then the automation's own realm, and a realm whose
+// batch doesn't land is written again, here and by later passes
+// (`finishDecidedRunCommits`), until every realm's batch has landed.
 async function commit(
   ctx: AutomationAttemptContext,
   tag: string,
@@ -551,8 +964,369 @@ async function commit(
   attempt: number,
   realmURL: string,
   token: string,
+  writeRealms: string[],
 ): Promise<AutomationAttemptResult> {
+  let staged = new Set(
+    await stagedRunOverlayRealms(ctx.dbAdapter, { runId: run.id, attempt }),
+  );
+  let others = writeRealms
+    .map((realm) => ensureTrailingSlash(ctx.virtualNetwork.toURLHref(realm)))
+    .filter((url) => staged.has(url));
+  if (others.length === 0) {
+    let answer = await commitRealm(ctx, ids, realmURL, token, true);
+    return answer.ok
+      ? await finish(ctx, tag, run.id, attempt, { state: 'complete' })
+      : await finishAfterCommit(ctx, tag, run.id, attempt, answer.outcome);
+  }
+  let order = [...others, realmURL];
+  for (let realm of order) {
+    let checked = await checkRealmCommit(ctx, realm, token, realm === realmURL);
+    if (!checked.ok) {
+      await logRunPlatformLine(ctx.dbAdapter, run.id, {
+        kind: 'commit',
+        level: 'error',
+        message: `Boxel saved nothing in any realm: ${realm} would refuse the run's writes`,
+        data: {
+          refusedBy: realm,
+          committedRealms: [],
+          notCommittedRealms: order,
+        },
+      });
+      return await finish(ctx, tag, run.id, attempt, checked.outcome);
+    }
+  }
+  let decision = await decideRunCommit(
+    ctx.dbAdapter,
+    { runId: run.id, attempt },
+    order,
+  );
+  if (decision !== 'decided') {
+    return await finishAfterCommit(ctx, tag, run.id, attempt, {
+      state: 'error',
+      reason: decision === 'not-running' ? 'not-running' : 'commit-failed',
+      message:
+        decision === 'not-running'
+          ? 'The run stopped running before its commit was decided, so Boxel saved nothing'
+          : 'The run staged writes in another realm while its commit was being decided, so Boxel saved nothing',
+    });
+  }
+  await logRunPlatformLine(ctx.dbAdapter, run.id, {
+    kind: 'commit',
+    level: 'info',
+    message: `Boxel decided to save the run's writes in ${order.join(', ')}, and saves every one`,
+    data: { decidedRealms: order },
+  });
+  // The run's own token expires at its time limit; the commit, once
+  // decided, is written whatever the time.
+  let applyToken = ctx.mintRunToken!({
+    run,
+    realmURL,
+    readRealms: [],
+    grantedRealms: others,
+    writeRealms: others,
+    writesCap: 0,
+    timeLimitSeconds: 1,
+    applyOnly: { attempt },
+  });
+  let { pending } = await applyDecidedRealms(
+    ctx,
+    ids,
+    run.id,
+    order,
+    realmURL,
+    applyToken,
+  );
+  if (pending.length === 0) {
+    return await finish(ctx, tag, run.id, attempt, { state: 'complete' });
+  }
+  await logRunPlatformLine(ctx.dbAdapter, run.id, {
+    kind: 'commit',
+    level: 'warn',
+    message: `Boxel hasn't saved the run's writes in ${pending.join(', ')} yet, and keeps trying until every realm has them`,
+    data: { pendingRealms: pending },
+  });
+  return await finishAfterCommit(ctx, tag, run.id, attempt, {
+    state: 'error',
+    reason: COMMIT_PENDING_REASON,
+    message: `Boxel decided to save the run's writes in every realm, and hasn't saved them in ${pending.join(', ')} yet; Boxel keeps trying`,
+  });
+}
+
+// Why a run ended whose commit was decided and whose realms haven't all
+// landed yet. A later pass writes the rest, and the run becomes complete
+// once every realm has landed.
+export const COMMIT_PENDING_REASON = 'commit-pending';
+
+// Why a run ended without running its script: an earlier run of the
+// automation has a decided commit that hasn't landed in every realm yet.
+export const EARLIER_COMMIT_PENDING_REASON = 'earlier-commit-pending';
+
+// Writes each realm of a decided commit that hasn't landed, in `order`,
+// each tried a few times, the automation's own realm only once every other
+// realm has landed. Answers the realms still to write, and the realms that
+// dropped out because Boxel no longer serves them.
+async function applyDecidedRealms(
+  ctx: {
+    dbAdapter: DBAdapter;
+    virtualNetwork: Pick<VirtualNetwork, 'fetch'>;
+  },
+  ids: AutomationRunIds | undefined,
+  runId: string,
+  order: string[],
+  ownRealmURL: string,
+  applyToken: string,
+): Promise<{ pending: string[]; dropped: string[] }> {
+  let pending: string[] = [];
+  let dropped: string[] = [];
+  for (let realm of order) {
+    if (await runRealmCommitted(ctx.dbAdapter, runId, realm)) {
+      continue;
+    }
+    // The automation's own realm lands last, so what the run keeps there
+    // (a cursor, a "synced at" card) never gets ahead of the other realms.
+    if (realm === ownRealmURL && pending.length > 0) {
+      pending.push(realm);
+      continue;
+    }
+    let landed = false;
+    let gone = false;
+    for (let round = 0; round < MAX_APPLY_ROUNDS && !landed; round++) {
+      if (round > 0) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, APPLY_RETRY_MS * round),
+        );
+      }
+      let answer = await commitRealm(
+        ctx,
+        ids,
+        realm,
+        applyToken,
+        realm === ownRealmURL,
+      );
+      landed =
+        answer.ok || (await runRealmCommitted(ctx.dbAdapter, runId, realm));
+      // A realm deleted after the commit was decided, before its delete could
+      // take it out of the commit, serves nothing and never will: it drops
+      // out as a delete drops it, so the commit's other realms can land.
+      if (
+        !landed &&
+        !answer.ok &&
+        answer.status === 404 &&
+        realm !== ownRealmURL &&
+        !(await servesUnarchived(ctx, realm))
+      ) {
+        await forgetDeletedRealmCommits(dbAdapterQuerier(ctx.dbAdapter), realm);
+        await logRunPlatformLine(ctx.dbAdapter, runId, {
+          kind: 'commit',
+          level: 'warn',
+          message: `Boxel no longer serves a workspace at ${realm}, so the run's writes there are dropped`,
+          data: { droppedRealm: realm },
+        });
+        gone = true;
+        break;
+      }
+    }
+    if (gone) {
+      dropped.push(realm);
+      continue;
+    }
+    if (!landed) {
+      await recordRunRealmTried(ctx.dbAdapter, runId, realm);
+      pending.push(realm);
+    }
+  }
+  return { pending, dropped };
+}
+
+// How many rounds of tries an attempt gives each realm of a decided commit,
+// and the pause that grows between them. A realm still not landed after
+// them is left to a later pass.
+const MAX_APPLY_ROUNDS = 3;
+const APPLY_RETRY_MS = 1000;
+
+// How long a reconcile pass leaves a decided realm that failed to land
+// before writing it again.
+const COMMIT_RETRY_BACKOFF_SECONDS = 5 * 60;
+
+// Finishes decided commits whose realms haven't all landed: a run whose
+// attempt ran out of tries, or whose attempt stopped while it wrote. Each
+// realm still to write is written again with a commit token, and a run whose
+// realms have all landed becomes complete (`recordAutomationRunCommitted`).
+// Answers how many realms landed.
+export async function finishDecidedRunCommits(ctx: {
+  dbAdapter: DBAdapter;
+  virtualNetwork: Pick<VirtualNetwork, 'fetch' | 'toURLHref'>;
+  mintRunToken: MintRunToken;
+  log: Log;
+  // Seconds after its decision a commit of a run that hasn't ended is left
+  // to its own attempt; a reconcile pass's.
+  graceSeconds?: number;
+  // Only the commits of one automation's runs, or of one run, whatever their
+  // age; an attempt's, before it runs its script or when it takes over a
+  // decided run.
+  scope?: { automationId: string } | { runId: string };
+}): Promise<number> {
+  let landed = 0;
+  let commits = await pendingDecidedRunCommits(ctx.dbAdapter, {
+    olderThanSeconds: ctx.graceSeconds ?? 0,
+    // A realm that failed to land is left alone for a while by reconcile
+    // passes, so a realm that keeps refusing doesn't hold every pass.
+    backoffSeconds: COMMIT_RETRY_BACKOFF_SECONDS,
+    limit: ctx.scope ? 20 : 25,
+    ...(ctx.scope ?? {}),
+  });
+  for (let { runId, attempt, realmURLs } of commits) {
+    let run = await getAutomationRun(ctx.dbAdapter, runId);
+    if (!run) {
+      continue;
+    }
+    let realmURL = ensureTrailingSlash(ctx.virtualNetwork.toURLHref(run.realm));
+    // The automation's own realm last, as the attempt writes it.
+    let order = [
+      ...realmURLs.filter((realm) => realm !== realmURL),
+      ...realmURLs.filter((realm) => realm === realmURL),
+    ];
+    let applyToken = ctx.mintRunToken({
+      run,
+      realmURL,
+      readRealms: [],
+      grantedRealms: order.filter((realm) => realm !== realmURL),
+      writeRealms: order.filter((realm) => realm !== realmURL),
+      writesCap: 0,
+      timeLimitSeconds: 1,
+      applyOnly: { attempt },
+    });
+    let { pending, dropped } = await applyDecidedRealms(
+      ctx,
+      undefined,
+      runId,
+      order,
+      realmURL,
+      applyToken,
+    );
+    let saved = order.filter(
+      (realm) => !pending.includes(realm) && !dropped.includes(realm),
+    );
+    landed += saved.length;
+    if (saved.length > 0) {
+      await logRunPlatformLine(ctx.dbAdapter, runId, {
+        kind: 'commit',
+        level: pending.length > 0 ? 'warn' : 'info',
+        message:
+          pending.length > 0
+            ? `Boxel saved the run's writes in ${saved.join(', ')}, and keeps trying ${pending.join(', ')}`
+            : `Boxel finished saving the run's writes in ${saved.join(', ')}`,
+        data: { committedRealms: saved, pendingRealms: pending },
+      });
+    } else {
+      ctx.log.warn(
+        `run ${runId}'s decided commit still waits on ${pending.join(', ')}`,
+      );
+    }
+  }
+  return landed;
+}
+
+type RealmCommitAnswer =
+  | { ok: true }
+  | { ok: false; outcome: AutomationRunOutcome; status?: number };
+
+// Asks one realm whether it would commit the run's files now, again while
+// the request can't be sent. A realm that answers 404 serves no check route
+// (it runs a revision that predates the route), and its commit makes the
+// same checks, so it counts as willing.
+async function checkRealmCommit(
+  ctx: Pick<AutomationAttemptContext, 'dbAdapter' | 'virtualNetwork'>,
+  realmURL: string,
+  token: string,
+  own: boolean,
+): Promise<RealmCommitAnswer> {
+  let checkURL = new URL(RUN_COMMIT_CHECK_PATH.replace(/^\//, ''), realmURL)
+    .href;
+  let where = own ? '' : ` in ${realmURL}`;
+  for (let tries = 1; ; tries++) {
+    let response: Response;
+    try {
+      response = await ctx.virtualNetwork.fetch(checkURL, {
+        method: 'POST',
+        headers: {
+          Accept: SupportedMimeType.JSONAPI,
+          Authorization: `Bearer ${token}`,
+        },
+      });
+    } catch (e: any) {
+      if (tries < MAX_COMMIT_ATTEMPTS) {
+        continue;
+      }
+      return {
+        ok: false,
+        outcome: {
+          state: 'error',
+          reason: 'commit-failed',
+          message: `The commit check${where} could not be sent, so Boxel saved nothing: ${e?.message ?? e}`,
+        },
+      };
+    }
+    // A 404 also comes from a realm that's gone, so it counts as willing
+    // only from a realm this server still serves, unarchived.
+    if (
+      response.ok ||
+      (response.status === 404 && (await servesUnarchived(ctx, realmURL)))
+    ) {
+      await response.body?.cancel();
+      return { ok: true };
+    }
+    if (response.status === 404) {
+      await response.body?.cancel();
+      return {
+        ok: false,
+        outcome: {
+          state: 'error',
+          reason: 'commit-failed',
+          message: `Boxel serves no workspace at ${realmURL}, so Boxel saved nothing in any realm`,
+        },
+      };
+    }
+    let { code, detail } = await refusalOf(response);
+    return {
+      ok: false,
+      outcome: {
+        state: 'error',
+        reason:
+          code ?? (response.status === 401 ? 'not-running' : 'commit-failed'),
+        message: `The commit${where} would be refused (${response.status}), so Boxel saved nothing in any realm: ${detail}`,
+      },
+    };
+  }
+}
+
+// Whether this realm server serves the realm at `realmURL` and the realm
+// isn't archived.
+async function servesUnarchived(
+  ctx: Pick<AutomationAttemptContext, 'dbAdapter'>,
+  realmURL: string,
+): Promise<boolean> {
+  let [row] = await query(ctx.dbAdapter, [
+    'SELECT 1 FROM realm_registry r WHERE r.url =',
+    param(realmURL),
+    'AND NOT EXISTS (SELECT 1 FROM realm_metadata m WHERE m.url = r.url AND m.archived_at IS NOT NULL)',
+  ]);
+  return Boolean(row);
+}
+
+// Sends one realm's commit, again while whether it landed is unknown or the
+// run's overlay changed under it, and answers whether it landed.
+async function commitRealm(
+  ctx: { virtualNetwork: Pick<VirtualNetwork, 'fetch'> },
+  // The run's telemetry ids, for an attempt's commit; a later pass that
+  // finishes a decided commit emits no commit event.
+  ids: AutomationRunIds | undefined,
+  realmURL: string,
+  token: string,
+  own: boolean,
+): Promise<RealmCommitAnswer> {
   let commitURL = new URL(RUN_COMMIT_PATH.replace(/^\//, ''), realmURL).href;
+  let where = own ? '' : ` in ${realmURL}`;
   let sentAt = Date.now();
   let answered = (
     tries: number,
@@ -560,9 +1334,13 @@ async function commit(
     details: { code?: string; status?: number } = {},
   ) => {
     let answeredAt = Date.now();
+    if (!ids) {
+      return;
+    }
     emitAutomationRunEvent({
       kind: 'commit',
       ...ids,
+      ...(own ? {} : { realm: realmURL }),
       outcome,
       ...(details.code ? { code: details.code } : {}),
       ...(details.status !== undefined ? { status: details.status } : {}),
@@ -586,20 +1364,23 @@ async function commit(
       // Whether the batch landed is unknown. The realm answers this
       // attempt's commit again with the same success once it has landed, so
       // it is sent again; when every try fails, the run's row says whether
-      // it landed.
+      // its own realm's batch landed.
       if (tries < MAX_COMMIT_ATTEMPTS) {
         continue;
       }
       answered(tries, 'failed');
-      return await finishAfterCommit(ctx, tag, run.id, attempt, {
-        state: 'error',
-        reason: 'commit-failed',
-        message: `The commit could not be sent: ${e?.message ?? e}`,
-      });
+      return {
+        ok: false,
+        outcome: {
+          state: 'error',
+          reason: 'commit-failed',
+          message: `The commit${where} could not be sent: ${e?.message ?? e}`,
+        },
+      };
     }
     if (response.ok) {
       answered(tries, 'committed', { status: response.status });
-      return await finish(ctx, tag, run.id, attempt, { state: 'complete' });
+      return { ok: true };
     }
     let { code, detail } = await refusalOf(response);
     if (code === 'overlay-changed' && tries < MAX_COMMIT_ATTEMPTS) {
@@ -607,14 +1388,18 @@ async function commit(
     }
     answered(tries, 'refused', { code, status: response.status });
     // A 401 means the run stopped running (a cancel, a cap, a newer
-    // attempt) or its time ran out; the finish below is refused unless this
+    // attempt) or its time ran out; the finish is refused unless this
     // attempt still owns a running run.
-    return await finishAfterCommit(ctx, tag, run.id, attempt, {
-      state: 'error',
-      reason:
-        code ?? (response.status === 401 ? 'not-running' : 'commit-failed'),
-      message: `The commit was refused (${response.status}): ${detail}`,
-    });
+    return {
+      ok: false,
+      status: response.status,
+      outcome: {
+        state: 'error',
+        reason:
+          code ?? (response.status === 401 ? 'not-running' : 'commit-failed'),
+        message: `The commit${where} was refused (${response.status}): ${detail}`,
+      },
+    };
   }
 }
 
@@ -817,7 +1602,9 @@ function triggerKind(
   return triggers.find((t) => t.label === run.trigger)?.kind ?? 'manual';
 }
 
-// When the automation's last complete run started, other than this one. A
+// When the automation's last complete run started, other than this one,
+// counting only runs that had finished when this run first started, so every
+// pass of a run that waits on a batch sees the same answer (ADR 030 §1.6). A
 // Preview wrote nothing, so it never counts.
 async function lastSuccessAt(
   dbAdapter: DBAdapter,
@@ -828,6 +1615,9 @@ async function lastSuccessAt(
     param(run.automationId),
     "AND state = 'complete' AND NOT dry_run AND started_at IS NOT NULL AND id <>",
     param(run.id),
+    ...(run.startedAt
+      ? ['AND finished_at <=', param(run.startedAt), '::timestamptz']
+      : []),
     'ORDER BY started_at DESC LIMIT 1',
   ]);
   let startedAt = row?.started_at;

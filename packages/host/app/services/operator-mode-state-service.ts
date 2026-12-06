@@ -73,6 +73,8 @@ import {
 import { normalizeDirPath } from '../utils/normalized-dir-path';
 import { removeCardJsonExtension } from '../utils/search/types';
 
+import type { Stack } from '../components/operator-mode/interact-submode';
+import type IndexController from '../controllers';
 import type CardService from './card-service';
 import type CodeSemanticsService from './code-semantics-service';
 import type ErrorDisplayService from './error-display';
@@ -82,9 +84,7 @@ import type { RecentFile } from './recent-files-service';
 import type SessionService from './session';
 import type SpecPanelService from './spec-panel-service';
 import type StoreService from './store';
-import type { Stack } from '../components/operator-mode/interact-submode';
 
-import type IndexController from '../controllers';
 import type { CardDef, Format } from '@cardstack/base/card-api';
 import type {
   BoxelContext,
@@ -1943,22 +1943,22 @@ export default class OperatorModeStateService extends Service {
     // A rule whose type isn't a module and a name, and a grant that names no
     // operation, are left out: the realm compiles neither, so neither grants
     // anything.
-    let rules: NonNullable<RealmPolicyForContext['rules']> = [];
-    for (let rule of (policy as RealmPolicyCard).rules ?? []) {
-      if (!rule?.targetType) {
+    let policyRules: NonNullable<RealmPolicyForContext['rules']> = [];
+    for (let policyRule of (policy as RealmPolicyCard).rules ?? []) {
+      if (!policyRule?.targetType) {
         continue;
       }
       // A rule's type is stored as its author wrote it, so a relative module
       // is resolved against the policy card.
       let targetType = codeRefWithAbsoluteIdentifier(
-        rule.targetType,
+        policyRule.targetType,
         card,
         undefined,
       );
       if (!isResolvedCodeRef(targetType)) {
         continue;
       }
-      let grants = (rule.grants ?? []).flatMap((grant) =>
+      let grants = (policyRule.grants ?? []).flatMap((grant) =>
         grant?.operation
           ? [
               {
@@ -1969,10 +1969,10 @@ export default class OperatorModeStateService extends Service {
           : [],
       );
       if (grants.length > 0) {
-        rules.push({ targetType, grants });
+        policyRules.push({ targetType, grants });
       }
     }
-    return { card, rules };
+    return { card, rules: policyRules };
   }
 
   private async storeGetQuietly(id: RealmResourceIdentifier) {

@@ -16,10 +16,8 @@
 import type Koa from 'koa';
 import type Provider from 'oidc-provider';
 import { logger, type DBAdapter } from '@cardstack/runtime-common';
-import { AuthenticationError } from '@cardstack/runtime-common/router';
 import { OAUTH_PROVIDER_PATH } from '../request-telemetry.ts';
-import { secureSessionClient, type AccountContact } from '../secure-session.ts';
-import { retrieveUserSessionClaim } from '../../utils/jwt.ts';
+import type { AccountContact } from '../secure-session.ts';
 import { appName, type AppName } from './app-name.ts';
 import { clientIdForLogs } from './client-metadata-document.ts';
 import {
@@ -30,9 +28,17 @@ import {
 import {
   CONSENT_TICKET_TTL_SECONDS,
   decideFlow,
-  findConsentDecision,
+  endUndecidedFlow,
+  isFlowDecided,
 } from './objects.ts';
+import {
+  CONFIRMATION_CODE,
+  CONFIRMATION_CODE_PARAM,
+} from '@cardstack/secure-origin/security/confirmation-code.js';
+import { logOAuthEvent, networkOf, userPseudonym } from './events.ts';
+import type { PreRegisteredClients } from './pre-registered-clients.ts';
 import type { OAuthResource, OAuthScope } from './registry.ts';
+import { respond, secureWindowUser } from './secure-window-user.ts';
 
 const log = logger('boxel:oauth-provider');
 
@@ -70,6 +76,11 @@ export interface ConsentDetails {
   // Whether the page offers to keep the connection for 30 days: only when
   // the client may use the refresh grant.
   renewalOffered: boolean;
+  // The code the app showed where the user started signing in, which the
+  // page asks them to check. Only a pre-registered app on the user's
+  // computer sends one (the secure origin's `security/confirmation-code.js`);
+  // for device sign-in it is the user code the user typed (`device.ts`).
+  confirmationCode?: string;
 }
 
 // The body of `POST /_oauth-provider/consent/:uid`.
@@ -82,7 +93,10 @@ export interface ConsentDecisionRequest {
 interface Flow {
   client: LibraryClient;
   redirectUri: string | undefined;
+  // The client's `state`, which an error the flow ends with returns to it.
+  state: string | undefined;
   resources: { resource: OAuthResource; scopes: OAuthScope[] }[];
+  confirmationCode: string | undefined;
   // Seconds until the interaction expires.
   remainingSeconds: number;
 }
@@ -90,7 +104,7 @@ interface Flow {
 export interface ConsentDeps {
   provider: Provider;
   registry: readonly OAuthResource[];
-  preRegistered: ReadonlySet<string>;
+  preRegistered: PreRegisteredClients;
   dbAdapter: DBAdapter;
   secureOriginURL: URL;
   realmSecretSeed: string;
@@ -110,7 +124,7 @@ export function consentDetailsHandler(deps: ConsentDeps): Koa.Middleware {
       return respond(ctxt, 404, { error: FIXED_ERROR_PAGES.expired });
     }
     // A decided flow shows no consent: the page says it was answered.
-    if (await findConsentDecision(deps.dbAdapter, ctxt.params.uid)) {
+    if (await isFlowDecided(deps.dbAdapter, ctxt.params.uid)) {
       return respond(ctxt, 409, { error: 'decided' });
     }
     let account: AccountContact;
@@ -125,24 +139,13 @@ export function consentDetailsHandler(deps: ConsentDeps): Koa.Middleware {
       return respond(ctxt, 503, { error: 'unavailable' });
     }
     let app = nameOf(flow, deps.preRegistered);
-    let details: ConsentDetails = {
+    let details = consentDetails({
       app,
-      outsideApp: app.kind !== 'pre-registered',
-      resources: flow.resources.map(({ resource, scopes }) => ({
-        id: resource.id,
-        name: resource.name,
-        description: resource.description,
-        coverage: resource.coverage,
-        scopes: scopes.map(({ name, description, label, caution }) => ({
-          name,
-          description,
-          label,
-          caution,
-        })),
-      })),
+      client: flow.client,
+      resources: flow.resources,
       account,
-      renewalOffered: renewalOffered(flow.client),
-    };
+      confirmationCode: flow.confirmationCode,
+    });
     log.info(`consent shown: ${describe(flow, app)}`);
     respond(ctxt, 200, details);
   };
@@ -151,20 +154,31 @@ export function consentDetailsHandler(deps: ConsentDeps): Koa.Middleware {
 // `POST /_oauth-provider/consent/:uid`: Allow or Deny, and whether to renew.
 // Answers a ticket that finishes the flow. A flow is decided once, and the
 // decision and its ticket are stored together or not at all, so a failure
-// leaves the flow open to decide again.
+// leaves the flow open to decide again. The same user sending the same
+// decision again gets a new ticket (`decideFlow`); any other decision is
+// refused with 409 `decided`.
+//
+// An answer that can't be read ends the flow, since the page sent it and
+// would send it again: the app is owed an error, not a wait until its own
+// timeout. The flow can't finish after that, and the answer, 400
+// `bad-request`, carries the reference of an error the authorize page's error
+// page shows, whose "Return" sends the app `server_error` (ADR 021 §1.8). A
+// flow that already has a decision, or was finished or cancelled, isn't
+// ended, and answers 409 `decided`: the window that decided it may still be
+// finishing the flow.
 export function consentDecisionHandler(deps: ConsentDeps): Koa.Middleware {
   return async function handleConsentDecision(ctxt) {
     let user = await secureWindowUser(ctxt, deps);
     if (!user) {
       return;
     }
-    let request = await readDecision(ctxt);
-    if (!request) {
-      return respond(ctxt, 400, { error: 'bad-request' });
-    }
     let flow = await findFlow(deps, ctxt.params.uid);
     if (!flow) {
       return respond(ctxt, 404, { error: FIXED_ERROR_PAGES.expired });
+    }
+    let request = await readDecision(ctxt);
+    if (!request) {
+      return endUnreadable(ctxt, deps, flow);
     }
     let allowed = request.decision === 'allow';
     let renew = allowed && request.renew && renewalOffered(flow.client);
@@ -194,7 +208,16 @@ export function consentDecisionHandler(deps: ConsentDeps): Koa.Middleware {
     if (!ticket) {
       return respond(ctxt, 409, { error: 'decided' });
     }
-    log.info(
+    logOAuthEvent(
+      'info',
+      {
+        event: 'consent',
+        outcome: allowed ? 'allowed' : 'denied',
+        client: clientIdForLogs(flow.client.clientId),
+        user: await userPseudonym(deps.dbAdapter, user),
+        network: networkOf(ctxt),
+        renew,
+      },
       `consent ${allowed ? 'allowed' : 'denied'}: ${describe(
         flow,
         nameOf(flow, deps.preRegistered),
@@ -204,38 +227,35 @@ export function consentDecisionHandler(deps: ConsentDeps): Koa.Middleware {
   };
 }
 
-// The secure window's user, or undefined once the request has been answered.
-// Only the secure origin's pages are answered: a browser always sends
-// `Origin` on these requests, and page script can't change it. Only the
-// secure window's own session is accepted, never the app's session, and never
-// the CLI's, whose requests can claim any `Origin`.
-async function secureWindowUser(
-  ctxt: Koa.Context,
-  { dbAdapter, secureOriginURL, realmSecretSeed }: ConsentDeps,
-): Promise<string | undefined> {
-  if (ctxt.get('Origin') !== secureOriginURL.origin) {
-    respond(ctxt, 403, { error: 'forbidden' });
-    return undefined;
+// Ends a flow whose answer couldn't be read, and answers the reference of the
+// error the authorize page shows for it.
+async function endUnreadable(ctxt: Koa.Context, deps: ConsentDeps, flow: Flow) {
+  let reference = await endUndecidedFlow(
+    deps.dbAdapter,
+    ctxt.params.uid,
+    flow.remainingSeconds,
+    {
+      error: 'server_error',
+      reason: 'unreadable-decision',
+      clientId: flow.client.clientId,
+      ...(flow.redirectUri !== undefined
+        ? {
+            redirectUri: flow.redirectUri,
+            ...(flow.state !== undefined ? { state: flow.state } : {}),
+          }
+        : {}),
+    },
+  );
+  if (!reference) {
+    return respond(ctxt, 409, { error: 'decided' });
   }
-  let authorization = ctxt.get('Authorization');
-  if (authorization) {
-    try {
-      let token = await retrieveUserSessionClaim(
-        authorization,
-        realmSecretSeed,
-        dbAdapter,
-      );
-      if ((await secureSessionClient(dbAdapter, token)) === 'window') {
-        return token.user;
-      }
-    } catch (error) {
-      if (!(error instanceof AuthenticationError)) {
-        throw error;
-      }
-    }
-  }
-  respond(ctxt, 401, { error: 'signed-out' });
-  return undefined;
+  log.info(
+    `consent refused: unreadable decision, flow ended: ${describe(
+      flow,
+      nameOf(flow, deps.preRegistered),
+    )}`,
+  );
+  respond(ctxt, 400, { error: 'bad-request', reference });
 }
 
 // The flow an interaction ID names, while it can still be decided. Its
@@ -280,16 +300,60 @@ async function findFlow(
   if (resources.length === 0) {
     return undefined;
   }
+  let code = params[CONFIRMATION_CODE_PARAM];
   return {
     client,
     redirectUri:
       typeof params.redirect_uri === 'string' ? params.redirect_uri : undefined,
+    state: typeof params.state === 'string' ? params.state : undefined,
     resources,
+    // Checked when the flow started, and checked again here, so the page
+    // only ever shows a value of the code's form.
+    confirmationCode:
+      typeof code === 'string' && CONFIRMATION_CODE.test(code)
+        ? code
+        : undefined,
     remainingSeconds,
   };
 }
 
-function nameOf(flow: Flow, preRegistered: ReadonlySet<string>): AppName {
+// What consent shows, for a flow from the authorize page or a device code from
+// the device page (`device.ts`): the same consent for both (ADR 021 §1.7).
+export function consentDetails({
+  app,
+  client,
+  resources,
+  account,
+  confirmationCode,
+}: {
+  app: AppName;
+  client: LibraryClient;
+  resources: readonly { resource: OAuthResource; scopes: OAuthScope[] }[];
+  account: AccountContact;
+  confirmationCode?: string;
+}): ConsentDetails {
+  return {
+    app,
+    outsideApp: app.kind !== 'pre-registered',
+    resources: resources.map(({ resource, scopes }) => ({
+      id: resource.id,
+      name: resource.name,
+      description: resource.description,
+      coverage: resource.coverage,
+      scopes: scopes.map(({ name, description, label, caution }) => ({
+        name,
+        description,
+        label,
+        caution,
+      })),
+    })),
+    account,
+    renewalOffered: renewalOffered(client),
+    ...(confirmationCode ? { confirmationCode } : {}),
+  };
+}
+
+function nameOf(flow: Flow, preRegistered: PreRegisteredClients): AppName {
   return appName({
     clientId: flow.client.clientId,
     clientName: flow.client.clientName,
@@ -298,7 +362,7 @@ function nameOf(flow: Flow, preRegistered: ReadonlySet<string>): AppName {
   });
 }
 
-function renewalOffered(client: LibraryClient): boolean {
+export function renewalOffered(client: LibraryClient): boolean {
   return client.grantTypes?.includes('refresh_token') ?? false;
 }
 
@@ -318,6 +382,25 @@ function describe(flow: Flow, app: AppName): string {
 async function readDecision(
   ctxt: Koa.Context,
 ): Promise<ConsentDecisionRequest | undefined> {
+  let body = await readJSONObject(ctxt);
+  if (!body) {
+    return undefined;
+  }
+  let { decision, renew } = body;
+  if (
+    (decision !== 'allow' && decision !== 'deny') ||
+    typeof renew !== 'boolean'
+  ) {
+    return undefined;
+  }
+  return { decision, renew };
+}
+
+// A small JSON object body, as the secure origin's pages send one, or
+// undefined when the body isn't one.
+export async function readJSONObject(
+  ctxt: Koa.Context,
+): Promise<Record<string, unknown> | undefined> {
   if (!ctxt.is('application/json')) {
     return undefined;
   }
@@ -340,18 +423,5 @@ async function readDecision(
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
     return undefined;
   }
-  let { decision, renew } = body as Record<string, unknown>;
-  if (
-    (decision !== 'allow' && decision !== 'deny') ||
-    typeof renew !== 'boolean'
-  ) {
-    return undefined;
-  }
-  return { decision, renew };
-}
-
-function respond(ctxt: Koa.Context, status: number, body: object) {
-  ctxt.status = status;
-  ctxt.set('Cache-Control', 'no-store');
-  ctxt.body = body;
+  return body as Record<string, unknown>;
 }

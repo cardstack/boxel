@@ -4,9 +4,12 @@ import './lib/wtfnode-on-signal.ts';
 import { DEFAULT_GOOGLE_ISSUER } from './lib/google-sign-in.ts';
 import {
   readAuthorizationLimit,
+  readDeviceCodeLimit,
+  readLoopbackNetworkCheck,
   readTokenLimit,
   readNewClientLimit,
   readOAuthProviderConfig,
+  readUnconnectedClientCap,
 } from './lib/oauth-provider/config.ts';
 import { writeSync } from 'node:fs';
 import {
@@ -77,6 +80,7 @@ import { createCallApiSender } from './lib/outbound/call-api-sender.ts';
 import { publishedMountOf } from './lib/published-realm.ts';
 import { createPolicyWriteAuditor } from './lib/policy-share-audit.ts';
 import { setKeyLimitNoticeSender } from './lib/key-limits.ts';
+import { setKeyApprovalNoticeSender } from './lib/automation-key-approval-notices.ts';
 import { createSendEvent } from '@cardstack/runtime-common/send-event';
 import { realmPolicyPointer } from './lib/realm-policy-pointer.ts';
 import { probeIntervalFromEnv } from './lib/key-grant-rejection.ts';
@@ -100,6 +104,10 @@ import {
 } from './utils/matrix-server-name.ts';
 import { systemInitiatedIndexPriority } from '@cardstack/runtime-common/jobs/indexing';
 import { checkPricingAtStartup } from './lib/pricing.ts';
+import { recordCurrentPricing } from './lib/metered-charge.ts';
+import { transpilerIdentity } from './lib/transpiler-identity.ts';
+import { boxelApi, boxelApiForRealms } from './lib/oauth-provider/boxel-api.ts';
+import { buildRegistry, oauthIssuer } from './lib/oauth-provider/registry.ts';
 
 // FD-level synchronous stderr write — `writeSync(2, ...)` calls the
 // write(2) syscall directly, bypassing Node's stream layer.
@@ -492,7 +500,8 @@ const secureOriginURL =
       ? `${serviceURL(secureServiceName)}/secure`
       : `https://localhost:${secureListenerPort}/secure`);
 
-// Boxel's OAuth provider, on only where BOXEL_OAUTH_PROVIDER_ENABLED=true.
+// Boxel's OAuth provider, on only where BOXEL_OAUTH_PROVIDER_ENABLED is `true`
+// or `pre-registered`.
 // Read before anything starts, so a missing or malformed configuration stops
 // the server at boot instead of at the first OAuth request.
 const oauthProvider = readOAuthProviderConfig(process.env, {
@@ -501,10 +510,19 @@ const oauthProvider = readOAuthProviderConfig(process.env, {
 const oauthNewClientLimit = oauthProvider
   ? readNewClientLimit(process.env)
   : undefined;
+const oauthUnconnectedClientCap = oauthProvider
+  ? readUnconnectedClientCap(process.env)
+  : undefined;
 const oauthAuthorizationLimit = oauthProvider
   ? readAuthorizationLimit(process.env)
   : undefined;
 const oauthTokenLimit = oauthProvider ? readTokenLimit(process.env) : undefined;
+const oauthDeviceCodeLimit = oauthProvider
+  ? readDeviceCodeLimit(process.env)
+  : undefined;
+const oauthLoopbackNetworkCheck = oauthProvider
+  ? readLoopbackNetworkCheck(process.env)
+  : undefined;
 
 let hrefs = urlMappings.map(([from, to]) => [from.href, to.href]);
 let publishableRealms = publishableRealmURLs.map((url) => new URL(String(url)));
@@ -700,6 +718,11 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   let queue = new PgQueuePublisher(dbAdapter);
   await reportPlaintextCensus(dbAdapter);
   await reportSealedCensus(dbAdapter, secretsKeyring());
+  // The AI charges this process writes record its pricing version, so it
+  // records what the version stands for, as every worker does. Not awaited, so
+  // a slow or failing insert never holds up the start; `recordCurrentPricing`
+  // logs any failure.
+  void recordCurrentPricing(dbAdapter, 'realm-server');
   // DB-backed job-scoped search cache, shared across replicas via Postgres.
   // One instance per process, shared between the request handlers (via
   // RealmServer → createRoutes) and the JobsFinishedListener so a
@@ -784,6 +807,21 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   // of it.
   let cardDocumentCache = new CardDocumentCache();
 
+  // Names the installed packages that compile modules, so a module compiled
+  // under other ones isn't served from a cache. The same installation gives
+  // the same value in every process, so peers serving the same realm share
+  // their compiles. Without it the server still serves, with only
+  // `TRANSPILE_VERSION` to tell one transpiler from another.
+  let transpilerId: string | undefined;
+  try {
+    transpilerId = transpilerIdentity();
+    log.info(`Transpiler identity: ${transpilerId}`);
+  } catch (e) {
+    log.error(
+      `Could not compute the transpiler identity; cached module compiles are checked against TRANSPILE_VERSION alone: ${String(e)}`,
+    );
+  }
+
   if (SKIP_MODULES_CACHE_CLEAR_ON_STARTUP) {
     log.info('Skipping modules cache clear on startup (opted out via env)');
   } else {
@@ -859,6 +897,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   // they have open shows that one is waiting.
   let sendKeyNoticeEvent = createSendEvent({ matrixClient, dbAdapter });
   setKeyLimitNoticeSender(sendKeyNoticeEvent);
+  setKeyApprovalNoticeSender(sendKeyNoticeEvent);
 
   // One for every realm this process serves: a policy card in one realm can
   // govern another, so the audit of a write looks across all of them.
@@ -879,6 +918,20 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
         : null,
     sendEvent: sendKeyNoticeEvent,
   });
+
+  // Each realm is one of the Boxel API's controllers while the OAuth provider
+  // is on (ADR 021 §1.5): it gets the realm routes the API's scopes map, and
+  // the shared lookup.
+  let realmOAuth = oauthProvider
+    ? boxelApiForRealms(
+        boxelApi(dbAdapter, {
+          issuer: oauthIssuer(serverURL),
+          registry: buildRegistry(oauthIssuer(serverURL), [], {
+            mode: oauthProvider.mode,
+          }),
+        }),
+      )
+    : undefined;
 
   // Construct the reconciler before the server so the server can hold a
   // reference to it. The reconciler doesn't begin its background poll
@@ -920,6 +973,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
           // crosstalk between the two flows is a benign hash miss in
           // each direction.
           transpileCoordinator: moduleCacheCoordinator,
+          transpilerIdentity: transpilerId,
           cardSizeLimitBytes: Number(
             process.env.CARD_SIZE_LIMIT_BYTES ?? DEFAULT_CARD_SIZE_LIMIT_BYTES,
           ),
@@ -947,6 +1001,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
               : {}),
           }),
           policyWriteAuditor,
+          ...(realmOAuth ? { oauth: realmOAuth } : {}),
           ...(changeJournal ? { history: { journal: changeJournal } } : {}),
         },
         {
@@ -1029,8 +1084,11 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
       ? {
           oauthProvider,
           oauthNewClientLimit,
+          oauthUnconnectedClientCap,
           oauthAuthorizationLimit,
           oauthTokenLimit,
+          oauthDeviceCodeLimit,
+          oauthLoopbackNetworkCheck,
         }
       : {}),
   });

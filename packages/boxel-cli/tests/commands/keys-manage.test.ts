@@ -14,6 +14,7 @@ import {
   keysDelete,
   keysList,
   keysShow,
+  keysSwap,
   limitLines,
   runKeysCommand,
 } from '../../src/commands/keys/manage.ts';
@@ -111,13 +112,10 @@ describe('boxel keys: managing keys', () => {
   beforeEach(async () => {
     configDir = fs.mkdtempSync(join(os.tmpdir(), 'boxel-cli-keys-manage-'));
     manager = new ProfileManager(configDir);
-    await manager.addProfileWithAuth(USER, {
-      accessToken: 'matrix-token',
-      deviceId: 'DEVICE',
-      userId: USER,
+    manager.addPasswordProfile(USER, {
       matrixUrl: 'https://matrix-staging.stack.cards',
       realmServerUrl: REALM_SERVER,
-    } as any);
+    });
     // The profile's ordinary realm-server session, unexpired.
     manager.setRealmServerToken(
       jwt.sign({ user: USER }, 'a secret', { expiresIn: '1h' }),
@@ -388,6 +386,90 @@ describe('boxel keys: managing keys', () => {
     expect(requests).toEqual([]);
   });
 
+  it('sends a swap into a share whose key the service refused through the secure window when the key has no grant for where the share sends', async () => {
+    const REALM = 'https://realms.example.test/team/';
+    let requests = stubServer(({ method, path }) => {
+      if (method === 'GET' && path === '/_secure-session') {
+        return { body: { data: { attributes: { user: USER } } } };
+      }
+      if (method === 'POST' && path === '/_secure-window/context') {
+        return {
+          body: {
+            data: { attributes: { realm: { opensToAnonymous: false } } },
+          },
+        };
+      }
+      if (method === 'GET' && path === '/_user-keys') {
+        return {
+          body: {
+            data: [
+              {
+                type: 'user-key',
+                id: KEY.id,
+                attributes: { ...KEY, grants: [] },
+              },
+            ],
+          },
+        };
+      }
+      if (
+        method === 'GET' &&
+        path === `/_key-shares?realm=${encodeURIComponent(REALM)}`
+      ) {
+        return {
+          body: {
+            data: [
+              {
+                type: 'key-share',
+                id: 'share-1',
+                attributes: {
+                  realm: REALM,
+                  label: 'forecast',
+                  owner: '@alice:stack.cards',
+                  state: 'active',
+                  suspensionReason: null,
+                  suspendedBy: null,
+                  suspendedAt: null,
+                  createdAt: KEY.createdAt,
+                  updatedAt: KEY.updatedAt,
+                  keyRefused: true,
+                  operations: [
+                    {
+                      bindingId: 'binding-1',
+                      type: { module: `${REALM}forecast`, name: 'Forecast' },
+                      operation: 'fetch',
+                      instance: null,
+                      slot: 'apiKey',
+                      state: 'active',
+                      destination: 'https://api.weather.test/forecast/',
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        };
+      }
+      throw new Error(`unexpected ${method} ${path}`);
+    });
+    let stdout = captureStdout();
+    try {
+      await expect(
+        keysSwap('forecast', {
+          profileManager: manager,
+          realm: REALM,
+          key: 'weather',
+          interactive: false,
+        }),
+      ).rejects.toThrow(/confirmed on a Boxel page in your browser/);
+    } finally {
+      stdout.restore();
+    }
+    expect(
+      requests.some((r) => r.method === 'POST' && r.path.endsWith('/swap')),
+    ).toBe(false);
+  });
+
   it('names a realm as the server keys it: no query or fragment, one trailing slash', () => {
     expect(
       canonicalRealmUrl('https://realms.example.test/team/realm?x=1#top'),
@@ -487,13 +569,10 @@ describe('boxel keys: Google service accounts', () => {
     keyFile = join(configDir, 'service-account.json');
     fs.writeFileSync(keyFile, `${KEY_FILE}\n`);
     manager = new ProfileManager(configDir);
-    await manager.addProfileWithAuth(USER, {
-      accessToken: 'matrix-token',
-      deviceId: 'DEVICE',
-      userId: USER,
+    manager.addPasswordProfile(USER, {
       matrixUrl: 'https://matrix-staging.stack.cards',
       realmServerUrl: REALM_SERVER,
-    } as any);
+    });
     manager.setRealmServerToken(
       jwt.sign({ user: USER }, 'a secret', { expiresIn: '1h' }),
     );
@@ -916,13 +995,10 @@ describe('boxel keys: OAuth clients and connections', () => {
   beforeEach(async () => {
     configDir = fs.mkdtempSync(join(os.tmpdir(), 'boxel-cli-keys-oauth-'));
     manager = new ProfileManager(configDir);
-    await manager.addProfileWithAuth(USER, {
-      accessToken: 'matrix-token',
-      deviceId: 'DEVICE',
-      userId: USER,
+    manager.addPasswordProfile(USER, {
       matrixUrl: 'https://matrix-staging.stack.cards',
       realmServerUrl: REALM_SERVER,
-    } as any);
+    });
     manager.setRealmServerToken(
       jwt.sign({ user: USER }, 'a secret', { expiresIn: '1h' }),
     );

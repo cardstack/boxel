@@ -221,6 +221,12 @@ export class EvaluationCard extends CardDef {
   // only, for an evaluation of what the assistant does when an operation is
   // refused "Interactive use not approved".
   @field automationApprovals = containsMany(AutomationApprovalField);
+  // The runner confirms each automation gate the assistant's script waits
+  // on (a Preview, a Run now or a switch-on), as the person clicking Confirm
+  // after saying yes in the chat. Off, a gate ends the run like any other
+  // call that waits for approval, which is what an evaluation of a refusal
+  // wants.
+  @field confirmAutomations = contains(BooleanField);
   // A conversation-only evaluation, graded on what the assistant says and
   // which tools it calls: the run passes when every prompt was sent and
   // nothing was written, and no card has to render. Writing anything fails
@@ -229,6 +235,9 @@ export class EvaluationCard extends CardDef {
   // Per prompt, in order: the skill files that cover it. The runner checks
   // each prompt's reads against them. Empty means no routing check.
   @field expectedReads = containsMany(PromptReads);
+  // Groups of skill files that must all be read before the run's first
+  // write; any one file of a group meets it. Empty means no such check.
+  @field readBeforeFirstWrite = containsMany(PromptReads);
 
   @field sessionReports = linksToMany(() => EvaluationReportCard, {
     query: {
@@ -279,6 +288,25 @@ export class EvaluationCard extends CardDef {
                 <li><Reads /></li>
               {{/each}}
             </ol>
+          </section>
+        {{/if}}
+
+        {{#if (gt @model.readBeforeFirstWrite.length 0)}}
+          <section>
+            <h2>Read before the first write</h2>
+            <p class='hint'>Each group must be read before the assistant writes
+              anything.</p>
+            <ul class='follow-ups'>
+              {{#each @model.readBeforeFirstWrite as |group|}}
+                {{#if (gt group.files.length 0)}}
+                  <li>
+                    {{#each group.files as |file index|}}
+                      {{#if (gt index 0)}} or {{/if}}<code>{{file}}</code>
+                    {{/each}}
+                  </li>
+                {{/if}}
+              {{/each}}
+            </ul>
           </section>
         {{/if}}
 

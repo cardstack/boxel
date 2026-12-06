@@ -1,9 +1,9 @@
 // The `job` realm event: what tells a realm's direct writers that one of its
 // automation runs moved. A run moves through its states (`automation-runs.ts`),
 // through three steps within an attempt (admission, the script, the commit),
-// and through the run milestones its script reports. Each process that moves a
-// run reports it with a `ReportRunChange`, which reads the run's row and
-// sends the event.
+// and through the run milestones and the tasks inside them its script
+// reports. Each process that moves a run reports it with a
+// `ReportRunChange`, which reads the run's row and sends the event.
 //
 // The event is delivered by `Realm.broadcastJobEvent`, which sends it only to
 // the realm's direct writers' session rooms: the run's progress is theirs to
@@ -26,20 +26,31 @@ import type { VirtualNetwork } from './virtual-network.ts';
 
 export type AutomationRunStep = NonNullable<JobEventContent['step']>;
 
-// Reports that a run moved: its state, its step or its run milestone changed.
+// Reports that a run moved: its state, its step or its run milestone changed,
+// or its script reported a task inside a milestone.
 // It never rejects, since a run's progress doesn't depend on anyone hearing
 // about it; a report that fails is logged.
 export type ReportRunChange = (runId: string) => Promise<void>;
 
 // The step the run's row says it is in, or for an ended run the step it got
 // to. A run no attempt has started has none. An attempt admits the run before
-// it runs the script and claims the commit after, and an attempt that takes
-// the run over from another clears the admission (unless the commit was
-// claimed), so the row tells the three apart.
+// it runs the script and records the script's end as its commit begins
+// (`scriptEndedAt`, or for a row without it the commit's claim), and an
+// attempt that takes the run over from another clears the admission (unless
+// the commit was claimed), so the row tells the three apart. A run waiting on
+// a batch is in its script, which its next pass picks up (ADR 030 §1.2).
 export function automationRunStep(
-  run: Pick<AutomationRun, 'startedAt' | 'admittedAt' | 'commitStartedAt'>,
+  run: Pick<
+    AutomationRun,
+    'startedAt' | 'admittedAt' | 'scriptEndedAt' | 'commitStartedAt'
+  > & {
+    state?: AutomationRun['state'];
+  },
 ): AutomationRunStep | null {
-  if (run.commitStartedAt) {
+  if (run.state === 'waiting') {
+    return 'script';
+  }
+  if (run.scriptEndedAt || run.commitStartedAt) {
     return 'commit';
   }
   if (run.admittedAt) {

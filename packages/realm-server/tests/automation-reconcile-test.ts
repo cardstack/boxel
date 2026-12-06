@@ -4,15 +4,18 @@ import { basename } from 'path';
 import {
   claimAutomationRunCommit,
   createAutomationRun,
+  dbAdapterQuerier,
   finishAutomationRun,
   getAutomationRun,
   insertPermissions,
   query,
+  recordAIBatch,
   recordAutomationRunCommitted,
   ri,
   rri,
   startAutomationRunAttempt,
   VirtualNetwork,
+  waitAutomationRun,
   type AutomationRun,
   type DBAdapter,
   type QueuePublisher,
@@ -28,7 +31,12 @@ import {
   type AutomationCaps,
   type AutomationDeclaration,
 } from '@cardstack/runtime-common/automation-declaration';
-import { automationJobTimeoutSec } from '@cardstack/runtime-common/automation-run-command';
+import {
+  automationJobTimeoutSec,
+  type AutomationJobInput,
+} from '@cardstack/runtime-common/automation-run-command';
+import { saveRunJournal } from '@cardstack/runtime-common/automation-run-journal';
+import { startDueWaitingRuns } from '@cardstack/runtime-common/ai-batch-waits';
 import {
   tickAutomations,
   type AutomationDeclarationRead,
@@ -89,6 +97,7 @@ function declaration(
     script: rri(`${REALM_URL}scripts/hourly-sync.js`),
     triggers: [HOURLY],
     operations: [],
+    realms: [],
     caps: CAPS,
     params: {},
     batchedAI: false,
@@ -562,6 +571,234 @@ module(basename(import.meta.filename), function (hooks) {
     });
   });
 
+  module('runs that waited on a batch', function () {
+    // A run whose first pass, attempt 1, ended on a batch due back at 12:05,
+    // keeping `jobInput` for its next pass; at 12:06 the tick made it pending
+    // and enqueued its next pass's job, which the queue then gave up on.
+    async function lostWaitedRun(
+      run: AutomationRun,
+      jobInput: AutomationJobInput = {
+        runId: run.id,
+        scheduledAt: run.slot,
+        dryRun: false,
+      },
+    ): Promise<AutomationRun> {
+      let start = await startAutomationRunAttempt(dbAdapter, run.id, 1);
+      if (start.kind !== 'run') {
+        throw new Error(`expected the first pass to start, got ${start.kind}`);
+      }
+      await recordAIBatch(dbAdapter, {
+        batchId: 'batch_1',
+        runId: run.id,
+        actsAs: run.actsAs,
+        realm: REALM,
+        automationId: AUTOMATION,
+        model: 'openai/gpt-4.1-mini',
+        requestCount: 2,
+        estimatedUsd: 0.01,
+        runAIReservation: 'reservation-1',
+        reservedCredits: 2,
+        deadline: new Date('2026-11-10T12:05:00.000Z'),
+        expiresAt: null,
+        state: 'in_progress',
+      });
+      await saveRunJournal(dbAdapterQuerier(dbAdapter), run.id, [
+        { method: 'resolve', args: '[{"prompt":"summarize"}]', customId: 'r1' },
+      ]);
+      if (!(await waitAutomationRun(dbAdapter, run.id, 1, jobInput))) {
+        throw new Error('expected the run to wait on its batch');
+      }
+      let [started] = await startDueWaitingRuns(dbAdapter, {
+        queue: publisher,
+        virtualNetwork,
+        now: at('2026-11-10T12:06:00Z'),
+      });
+      if (started?.kind !== 'started') {
+        throw new Error('expected the tick to start the run’s next pass');
+      }
+      await loseJobs();
+      await madeAt(NOON + 30);
+      return (await getAutomationRun(dbAdapter, run.id))!;
+    }
+
+    // The noon slot's run, as the tick made it.
+    async function noonRun(): Promise<AutomationRun> {
+      await tick(NOON + 30);
+      let [run] = await runs();
+      return run;
+    }
+
+    function jobsOf(run: AutomationRun) {
+      return queuedRuns().then((jobs) =>
+        jobs.filter((job) => job.input.runId === run.id),
+      );
+    }
+
+    test('a lost pass of a run that waited on a batch is enqueued again as the run’s own job, with the input its first pass kept', async function (assert) {
+      await switchOn();
+      // A Run now clicked at 11:58, whose run row reads as made at noon.
+      let clicked = await createAutomationRun(dbAdapter, {
+        automationId: AUTOMATION,
+        realm: REALM,
+        trigger: 'manual',
+        slot: 'click-1',
+        actsAs: CLICKER,
+      });
+      let input: AutomationJobInput = {
+        runId: clicked.id,
+        scheduledAt: '2026-11-10T11:58:00.000Z',
+        dryRun: false,
+        triggerKind: 'manual',
+      };
+      let run = await lostWaitedRun(clicked, input);
+      await madeAt(NOON);
+      let jobsBefore = (await jobsOf(run)).length;
+
+      let outcome = (await reconcile(NOON + 10 * 60)).lostRuns.find(
+        (o) => 'runId' in o && o.runId === run.id,
+      );
+
+      assert.strictEqual(outcome?.kind, 'requeued');
+      let jobs = await jobsOf(run);
+      assert.strictEqual(jobs.length, jobsBefore + 1, 'a new job is enqueued');
+      let job = jobs[jobs.length - 1];
+      assert.strictEqual(
+        job.dedupeKey,
+        `automation:${AUTOMATION}:manual:click-1`,
+      );
+      assert.deepEqual(
+        job.input,
+        { ...input },
+        'the job carries what the first pass’s job carried, not what the run row reads',
+      );
+      let after = (await getAutomationRun(dbAdapter, run.id))!;
+      assert.deepEqual(
+        [after.state, after.overlayBaseAttempt],
+        ['pending', 1],
+        'the run is pending for its new job, keeping its base',
+      );
+      assert.ok(await reconciledAt(run.id), 'the new job is recorded');
+    });
+
+    test('a run that waited on a batch, whose pass’s job is lost again after reconcile enqueued it, is ended as any lost run is', async function (assert) {
+      await switchOn();
+      let run = await lostWaitedRun(await noonRun());
+
+      let [requeued] = (await reconcile(NOON + 10 * 60)).lostRuns;
+      assert.deepEqual(
+        [requeued.kind, 'runId' in requeued ? requeued.runId : undefined],
+        ['requeued', run.id],
+      );
+      let jobCount = (await jobsOf(run)).length;
+      assert.deepEqual(
+        (await jobsOf(run))[jobCount - 1].input,
+        { runId: run.id, scheduledAt: NOON_SLOT, dryRun: false },
+        'the job carries the input the first pass kept',
+      );
+
+      await loseJobs();
+      let outcomes = (await reconcile(NOON + 12 * 60)).lostRuns;
+
+      assert.deepEqual(
+        outcomes.map((o) => [o.kind, 'run' in o ? o.run.id : undefined]),
+        [['ended', run.id]],
+        'a pass whose jobs keep being lost does not go round for good',
+      );
+      let ended = (await getAutomationRun(dbAdapter, run.id))!;
+      assert.deepEqual(
+        [ended.state, ended.errorReason],
+        ['error', JOB_LOST_REASON],
+      );
+      assert.strictEqual(
+        (await jobsOf(run)).length,
+        jobCount,
+        'no job is added',
+      );
+    });
+
+    test('a lost pass of a waited webhook delivery’s run is enqueued again with the payload its journal kept', async function (assert) {
+      await switchOn();
+      let delivery = await createAutomationRun(dbAdapter, {
+        automationId: AUTOMATION,
+        realm: REALM,
+        trigger: 'deliveries',
+        slot: 'delivery:delivery-1',
+        actsAs: OWNER,
+      });
+      let input: AutomationJobInput = {
+        runId: delivery.id,
+        scheduledAt: '2026-11-10T11:59:00.000Z',
+        dryRun: false,
+        webhookPayload: { event: 'invoice.paid' },
+      };
+      let run = await lostWaitedRun(delivery, input);
+      await madeAt(NOON);
+
+      let outcome = (await reconcile(NOON + 10 * 60)).lostRuns.find(
+        (o) => 'runId' in o && o.runId === run.id,
+      );
+
+      assert.strictEqual(outcome?.kind, 'requeued');
+      let jobs = await jobsOf(run);
+      assert.deepEqual(
+        jobs[jobs.length - 1].input,
+        input as unknown as Record<string, unknown>,
+        'the job carries the delivery’s payload again',
+      );
+    });
+
+    test("a paused automation's lost pass of a run that waited on a batch goes back to waiting, and the search passes over it after", async function (assert) {
+      await switchOn();
+      let run = await lostWaitedRun(await noonRun());
+      await query(dbAdapter, [
+        `UPDATE automations SET state = 'paused', pause_reason = 'requested'`,
+      ]);
+
+      let outcomes = (await reconcile(NOON + 10 * 60)).lostRuns;
+
+      assert.deepEqual(
+        outcomes.map((o) => [o.kind, 'run' in o ? o.run.id : undefined]),
+        [['held', run.id]],
+      );
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, run.id))?.state,
+        'waiting',
+        'it is not ended',
+      );
+      assert.deepEqual(
+        (await queuedRuns()).filter(
+          (job) => job.input.runId === run.id && job.status === 'unfulfilled',
+        ),
+        [],
+        'no job is added',
+      );
+      assert.deepEqual(
+        (await reconcile(NOON + 20 * 60)).lostRuns,
+        [],
+        'a waiting run has no job by design, so it isn’t lost',
+      );
+    });
+
+    test('a running pass of a run that waited on a batch, whose job is lost, is ended as any lost running run is', async function (assert) {
+      await switchOn();
+      let run = await lostWaitedRun(await noonRun());
+      let start = await startAutomationRunAttempt(dbAdapter, run.id, 2);
+      assert.strictEqual(start.kind, 'run');
+
+      let outcomes = (await reconcile(NOON + 10 * 60)).lostRuns;
+
+      assert.deepEqual(
+        outcomes.map((o) => [o.kind, 'run' in o ? o.run.id : undefined]),
+        [['ended', run.id]],
+        'it does not stay running for good',
+      );
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, run.id))?.errorReason,
+        JOB_LOST_REASON,
+      );
+    });
+  });
+
   test("a paused automation's lost run is ended, not enqueued again", async function (assert) {
     await switchOn();
     await tick(NOON + 30);
@@ -578,6 +815,38 @@ module(basename(import.meta.filename), function (hooks) {
       JOB_LOST_REASON,
     );
     assert.strictEqual((await queuedRuns()).length, 1, 'no job is added');
+  });
+
+  test("a webhook delivery's lost run is ended, not enqueued again without its payload, even when its card can't be read", async function (assert) {
+    await switchOn();
+    // The card can't be read when reconcile runs, so only the run's slot says
+    // the run is a delivery's.
+    card = { ok: false, message: 'the card failed to index' };
+    let run = await createAutomationRun(dbAdapter, {
+      automationId: AUTOMATION,
+      realm: REALM,
+      trigger: 'deliveries',
+      slot: 'delivery:delivery-lost',
+      actsAs: OWNER,
+    });
+    // Made past the grace, and reconciled before the hourly trigger's first
+    // slot, so the pass has only the lost run to handle.
+    await madeAt(SWITCHED_ON - 5 * 60);
+    let [outcome] = (await reconcile(SWITCHED_ON + 30)).lostRuns;
+    assert.strictEqual(outcome.kind, 'ended');
+    assert.strictEqual(
+      (await getAutomationRun(dbAdapter, run.id))?.errorReason,
+      JOB_LOST_REASON,
+    );
+    assert.deepEqual(
+      (await queuedRuns()).filter(
+        ({ dedupeKey }) =>
+          dedupeKey ===
+          `automation:${AUTOMATION}:deliveries:delivery:delivery-lost`,
+      ),
+      [],
+      'no job is made again',
+    );
   });
 
   test('a lost run whose trigger is gone from the card is ended', async function (assert) {

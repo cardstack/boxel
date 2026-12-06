@@ -33,6 +33,8 @@ describe('endpoint labels', () => {
       ['_key-policy-notices/42/decline', '_key-policy-notices/:id/decline'],
       ['_key-limit-notices', '_key-limit-notices'],
       ['_key-limit-notices/read', '_key-limit-notices/read'],
+      ['_key-approval-notices', '_key-approval-notices'],
+      ['_key-approval-notices/read', '_key-approval-notices/read'],
       [`_user-keys/${KEY}/usage`, '_user-keys/:id/usage'],
       [`_user-keys/${KEY}/limits`, '_user-keys/:id/limits'],
       ['_key-write-tickets', '_key-write-tickets'],
@@ -42,6 +44,19 @@ describe('endpoint labels', () => {
       ],
       ['_oauth/connections', '_oauth/connections'],
       ['_oauth/connections/complete', '_oauth/connections/complete'],
+      [
+        '_oauth-provider/consent/an-interaction-id',
+        '_oauth-provider/consent/:id',
+      ],
+      [
+        '_oauth-provider/error/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+        '_oauth-provider/error/:id',
+      ],
+      ['_oauth-provider/connections', '_oauth-provider/connections'],
+      [
+        '_oauth-provider/connections/7f0c2a4e-grant-id',
+        '_oauth-provider/connections/:id',
+      ],
       ['_secure-window/context', '_secure-window/context'],
       ['_secure-window/realms', '_secure-window/realms'],
       ['_secure-origin', '_secure-origin'],
@@ -99,6 +114,8 @@ describe('endpoint labels', () => {
     assert.equal(pageLabel('sign-in'), 'sign-in');
     assert.equal(pageLabel('connect'), 'connect');
     assert.equal(pageLabel('connected'), 'connected');
+    assert.equal(pageLabel('authorize'), 'authorize');
+    assert.equal(pageLabel('connected-apps'), 'connected-apps');
     assert.equal(pageLabel('nowhere'), 'other');
     assert.equal(pageLabel('constructor'), 'other');
     assert.equal(pageLabel(undefined), 'other');

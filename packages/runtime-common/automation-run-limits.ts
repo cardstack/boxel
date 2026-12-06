@@ -17,6 +17,7 @@
 
 import {
   automationRef,
+  MANUAL_RUN_TRIGGER,
   readAutomationDeclaration,
   type AutomationCaps,
   type AutomationDeclaration,
@@ -24,7 +25,12 @@ import {
   type AutomationProblem,
 } from './automation-declaration.ts';
 import type { ReportRunChange } from './automation-run-events.ts';
-import { getAutomation, type AutomationCapsSnapshot } from './automations.ts';
+import type { ReportAutomationChange } from './automation-change-events.ts';
+import {
+  getAutomation,
+  waitForKeyApproval,
+  type AutomationCapsSnapshot,
+} from './automations.ts';
 import {
   addAutomationRunCounts,
   countAutomationRunCall,
@@ -129,10 +135,17 @@ export async function readRunDeclaration({
 // What a run is held to: the operations its automation declares, and the
 // per-run caps. Each cap is the card's, but never more than the automation's
 // caps snapshot, what its payer agreed to when they switched it on or last
-// resumed it. Raising a cap pauses the automation, which stops new runs, but
-// a run already going reads the card as it is now, so the snapshot is what
-// keeps that run to what was agreed. A run of an automation with no row (a
-// Preview) is held to the card's caps.
+// resumed it. A run of an automation with no row (a Preview) is held to the
+// card's caps.
+//
+// An attempt's admission reads them from the card and records them on the
+// run (`held_caps`); given the run (`runId`), every call the run makes is
+// held to the caps recorded there. So a card edited while a run goes changes
+// later runs and not that one, and the automation's view judges a run
+// against the caps the run was held to. The same goes for the caps snapshot:
+// a run admitted within what the payer had agreed to keeps those caps, and a
+// snapshot lowered after it holds the runs admitted after it. Raising a cap
+// above the snapshot pauses the automation, which stops new runs.
 export interface RunLimits {
   operations: AutomationOperationDeclaration[];
   caps: AutomationCaps;
@@ -147,12 +160,21 @@ export async function readRunLimits(args: {
   definitionLookup: DefinitionLookup;
   virtualNetwork: VirtualNetwork;
   automationId: RealmResourceIdentifier;
+  // The run whose calls are held: its recorded caps, once admission has
+  // recorded them, take the place of the card's per-run caps.
+  runId?: string;
 }): Promise<RunLimitsRead> {
   let read = await readRunDeclaration(args);
   if (!read.ok) {
     return read;
   }
   let { operations, caps } = read.declaration;
+  let held = args.runId
+    ? (await getAutomationRun(args.dbAdapter, args.runId))?.heldCaps
+    : undefined;
+  if (held) {
+    return { ok: true, operations, caps: { ...caps, ...held } };
+  }
   let row = await getAutomation(args.dbAdapter, args.automationId);
   return {
     ok: true,
@@ -212,8 +234,9 @@ export function runCapReached(cap: string): OperationError {
   };
 }
 
-// Counts one call of a run against its cap on `counter`. A call past the cap
-// ends the run, which `reportRunChange` is told, and is refused with
+// Counts one call of a run against its cap on `counter`, or `calls` calls
+// made together, such as a batch's requests. A call past the cap ends the
+// run, which `reportRunChange` is told, and is refused with
 // `runCapReached`; a run that is no longer running is refused as one.
 export async function countRunCall(
   dbAdapter: DBAdapter,
@@ -221,6 +244,7 @@ export async function countRunCall(
   counter: AutomationRunCallCounter,
   cap: number,
   reportRunChange?: ReportRunChange,
+  calls = 1,
 ): Promise<{ ok: true } | { ok: false; error: OperationError }> {
   let count = await countAutomationRunCall(
     dbAdapter,
@@ -228,6 +252,7 @@ export async function countRunCall(
     run.attempt,
     counter,
     cap,
+    calls,
   );
   switch (count.kind) {
     case 'counted':
@@ -308,13 +333,17 @@ export function automationRunCallApiMeter({
   virtualNetwork,
   run,
   reportRunChange,
+  reportAutomationChange,
 }: {
   dbAdapter: DBAdapter;
   definitionLookup: DefinitionLookup;
   virtualNetwork: VirtualNetwork;
   run: LimitedRun;
-  // Told when a call ends the run at a cap.
+  // Told when a call ends the run at a cap, or on a key approval it lacks.
   reportRunChange?: ReportRunChange;
+  // Told when a call's refusal moves the automation to waiting for key
+  // approval.
+  reportAutomationChange?: ReportAutomationChange;
 }): CallApiRunMeter {
   let limits: Promise<RunLimitsRead> | undefined;
   let declared = async (): Promise<RunLimits> => {
@@ -323,6 +352,7 @@ export function automationRunCallApiMeter({
       definitionLookup,
       virtualNetwork,
       automationId: run.automationId,
+      runId: run.runId,
     }));
     if (!read.ok) {
       log.warn(`run ${run.runId}'s callApi refused: ${read.message}`);
@@ -404,6 +434,40 @@ export function automationRunCallApiMeter({
     async isRunning() {
       let current = await getAutomationRun(dbAdapter, run.runId);
       return current?.state === 'running' && current.attempt === run.attempt;
+    },
+    async endOnKeyApproval(refusal) {
+      let ended = await finishAutomationRun(dbAdapter, run.runId, run.attempt, {
+        state: 'error',
+        reason: refusal.code,
+        message: refusal.detail,
+      });
+      if (!ended) {
+        log.info(
+          `run ${run.runId} attempt ${run.attempt} of ${run.automationId} was refused a key approval (${refusal.code}) after it stopped running`,
+        );
+        return;
+      }
+      log.info(
+        `run ${run.runId} attempt ${run.attempt} of ${run.automationId} ended on a key approval it lacks (${refusal.code})`,
+      );
+      // Only a run of the automation's triggers that acts as its payer speaks
+      // for the automation's approvals, as at admission; a Preview or a Run
+      // now leaves it as it is.
+      if (ended.trigger === MANUAL_RUN_TRIGGER) {
+        return;
+      }
+      try {
+        await waitForKeyApproval(
+          dbAdapter,
+          run.automationId,
+          { payer: ended.actsAs },
+          { reportRunChange, reportAutomationChange },
+        );
+      } catch (e: any) {
+        log.error(
+          `run ${run.runId}: couldn't move automation ${run.automationId} to waiting for key approval: ${e?.message ?? e}`,
+        );
+      }
     },
     async endOnCredential(refusal, subject) {
       let ended = await finishAutomationRun(dbAdapter, run.runId, run.attempt, {

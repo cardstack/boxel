@@ -1,11 +1,11 @@
 import {
+  applyFederatedRowBudget,
   applyServerSearchPageBound,
   buildSearchErrorResponse,
   baseRealm,
   DURING_PRERENDER_HEADER,
   emptySearchEntryDocument,
   ensureTrailingSlash,
-  isItemLegSearch,
   markPolicyScoped,
   parseRealmsFromPayload,
   parseSearchEntryQueryFromPayload,
@@ -99,6 +99,26 @@ export function registerDefaultRoutes() {
   registerAuthRoutes();
   registerArchiveRoutes();
   registerPublishRoutes();
+  registerOAuthProviderRoutes();
+}
+
+// The OAuth provider's discovery document, which the app reads to learn
+// whether the provider is on (`services/oauth-provider.ts`): the profile menu
+// asks when it opens, until the realm server has given a definite answer. The realm server answers 404 while the provider is
+// off, as it is here. A test that turns it on stands in its own route for the
+// test's duration and puts this one back.
+export const OAUTH_DISCOVERY_PATH = '/.well-known/oauth-authorization-server';
+
+function registerOAuthProviderRoutes() {
+  registerRealmServerRoute({
+    path: OAUTH_DISCOVERY_PATH,
+    handler: async (req) => {
+      if (req.method !== 'GET') {
+        return null;
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
 }
 
 // The test environment points `ENV.realmServerURL` at the fake `http://test-realm`
@@ -295,13 +315,19 @@ function registerSearchRoutes() {
         throw e;
       }
 
-      // Mirror the realm-server's `handle-search` page bounds: a live item-leg
-      // search with no page is clamped to the default page, and an explicit
-      // page above the absolute maximum is clamped to it. A render's search
-      // is exempt, as it is there.
-      if (isItemLegSearch(parsed.fieldset) && !duringRender) {
-        parsed.itemQuery = applyServerSearchPageBound(parsed.itemQuery);
-      }
+      // Mirror the realm-server's `handle-search` page bounds: a search with
+      // no page is clamped to the default page, and an explicit page above the
+      // absolute maximum is clamped to it — on either leg, and during a render
+      // too, as it is there.
+      parsed.itemQuery = applyServerSearchPageBound(parsed.itemQuery);
+      // The realms then share the absolute maximum, as there. The server
+      // counts the realms that contribute rows; whether a permission-checking
+      // realm contributes is known here only once it answers, so this counts
+      // every realm the request names.
+      parsed.itemQuery = applyFederatedRowBudget(
+        parsed.itemQuery,
+        new Set(realmList).size,
+      );
 
       // Mirror the realm-server's `handle-search`: read the client's
       // correlation id off the request and thread it into searchEntryRealms,
@@ -695,9 +721,13 @@ function registerAuthRoutes() {
   });
 
   // The app asks how many key notices the user hasn't seen when a session
-  // starts, from both listings. The mock keeps none, so the badge stays
+  // starts, from every listing. The mock keeps none, so the badge stays
   // hidden unless a test stands in its own listing.
-  for (let path of ['/_key-policy-notices', '/_key-limit-notices']) {
+  for (let path of [
+    '/_key-policy-notices',
+    '/_key-limit-notices',
+    '/_key-approval-notices',
+  ]) {
     registerRealmServerRoute({
       path,
       handler: async (req) =>
@@ -709,6 +739,41 @@ function registerAuthRoutes() {
           : null,
     });
   }
+
+  // The app reads the user's automation notices when a session starts, for
+  // the dashboard's badges. The mock keeps none, so nothing is badged unless
+  // a test stands in its own listing.
+  registerRealmServerRoute({
+    path: '/_automation-notices',
+    handler: async (req) =>
+      req.method === 'GET'
+        ? new Response(JSON.stringify({ data: [], meta: { total: 0 } }), {
+            status: 200,
+            headers: { 'content-type': 'application/vnd.api+json' },
+          })
+        : null,
+  });
+
+  // The realm server edits a user's workspace list only when its Synapse
+  // keeps an account for them. The mock keeps none, so it answers as the
+  // server does for a user of another homeserver, and the app writes the list
+  // to its mock Matrix itself. A test that wants the server to make the edit
+  // stands in its own route.
+  registerRealmServerRoute({
+    path: '/_user-realms',
+    handler: async (req) =>
+      req.method === 'PATCH'
+        ? new Response(
+            JSON.stringify({
+              errors: [{ status: '404', title: 'Not Found' }],
+            }),
+            {
+              status: 404,
+              headers: { 'content-type': SupportedMimeType.JSONAPI },
+            },
+          )
+        : null,
+  });
 
   registerRealmServerRoute({
     path: '/_delete-realm',

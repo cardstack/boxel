@@ -61,7 +61,9 @@ query. Staged files MUST NOT be indexed.
 
 When the script finishes, the overlay MUST be committed as one batch, all or
 none, under one write lock and one index pass. A run that fails, is canceled or times out, and every
-Preview, MUST discard its overlay. The batch MUST NOT contain a `callApi`
+Preview, MUST discard its overlay, except a run whose commit across several
+realms is decided and hasn't landed in every realm, which keeps it until
+every realm has its writes (ADR 026 §1.6). The batch MUST NOT contain a `callApi`
 entry. A run MUST commit at most once, also when its job is retried.
 
 ## 2. Rationale

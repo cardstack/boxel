@@ -2756,6 +2756,21 @@ Current date and time: 2025-06-11T11:43:00.533Z
       systemPrompt.includes('mode `replace-key` with the card and operation'),
       'the prompt sends a rejected key to the secure window to be replaced',
     );
+    assert.true(
+      systemPrompt.includes('click "Open the popup"'),
+      'the prompt points a blocked popup at the dialog\'s "Open the popup" button',
+    );
+    // "secure window" is an internal name: the prompt mentions the name only
+    // inside the instruction that forbids saying the name to the user.
+    assert.strictEqual(
+      systemPrompt.match(/secure window/gi)?.length,
+      1,
+      'the prompt never calls the key popup "the secure window"',
+    );
+    assert.true(
+      systemPrompt.includes('never "the secure window"'),
+      'the one mention of "secure window" forbids the name',
+    );
   });
 
   test('should support skill cards without ids', async () => {
@@ -11682,8 +11697,9 @@ module('absolutizeSkillLinks', () => {
 });
 
 module('skill feature sections', (hooks) => {
-  // No feature is registered, so the tests register a stand-in one, and put
-  // back what the registries held for it. They are read-only by type.
+  // The tests register a stand-in feature of their own, so they hold whatever
+  // features are registered, and put back what the registries held for it.
+  // They are read-only by type.
   const FEATURE = 'stand-in-feature';
   let features = SKILL_FEATURES as Record<string, string>;
   let featureRealms = SKILL_FEATURE_REALMS as Record<string, string[]>;

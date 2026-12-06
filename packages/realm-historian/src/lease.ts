@@ -13,7 +13,12 @@
 // the launch configuration, a second task waits for the first to release or
 // to expire.
 
-import { logger, type DBAdapter } from '@cardstack/runtime-common';
+import {
+  logger,
+  param,
+  type DBAdapter,
+  type Querier,
+} from '@cardstack/runtime-common';
 
 const log = logger('realm-historian:lease');
 
@@ -57,6 +62,27 @@ export function shardOf(realmId: string, shardCount: number): number {
   return hash % shardCount;
 }
 
+// Locks the shard's lease row for the rest of the transaction, and throws
+// `LeaseLostError` unless `holder` holds it. Every write a task makes for a
+// realm checks this first, in the write's own transaction, so a task that has
+// lost the shard writes nothing more for its realms.
+export async function checkLease(
+  query: Querier,
+  shard: number,
+  holder: string,
+): Promise<void> {
+  let lease = await query([
+    'SELECT 1 FROM realm_historian_leases WHERE shard =',
+    param(String(shard)),
+    'AND holder =',
+    param(holder),
+    'AND expires_at > now() FOR SHARE',
+  ]);
+  if (lease.length === 0) {
+    throw new LeaseLostError([shard]);
+  }
+}
+
 export class LeaseManager {
   #db: DBAdapter;
   #options: LeaseOptions;
@@ -69,6 +95,9 @@ export class LeaseManager {
   #timer: ReturnType<typeof setInterval> | undefined;
   #deadline: ReturnType<typeof setTimeout> | undefined;
   #ticking: Promise<void> | undefined;
+  // The tick in progress: when it started and which query it is waiting on,
+  // so that a missed deadline can say what was pending.
+  #tickInFlight: TickInFlight | undefined;
   // Set once the manager stops renewing, after a stop, an abandon or a loss.
   #stopped = false;
   #onLost: ((error: LeaseLostError) => void) | undefined;
@@ -146,7 +175,21 @@ export class LeaseManager {
   // Renews every held shard, then claims free shards up to the share. Throws
   // `LeaseLostError` when a held shard's renewal returns no row.
   async tick(): Promise<void> {
-    let startedAt = performance.now();
+    let inFlight: TickInFlight = {
+      startedAt: performance.now(),
+      phase: 'renewal',
+    };
+    this.#tickInFlight = inFlight;
+    try {
+      await this.#tick(inFlight);
+    } finally {
+      if (this.#tickInFlight === inFlight) {
+        this.#tickInFlight = undefined;
+      }
+    }
+  }
+
+  async #tick(inFlight: TickInFlight): Promise<void> {
     if (this.#claimed.size > 0) {
       await this.#renew();
     }
@@ -157,6 +200,7 @@ export class LeaseManager {
     if (this.#claimed.size < this.share) {
       // Shards claimed as the manager stops are kept, so that a stop releases
       // them.
+      inFlight.phase = 'claim';
       gained = await this.#claim(this.share - this.#claimed.size);
       for (let shard of gained) {
         this.#claimed.add(shard);
@@ -167,7 +211,7 @@ export class LeaseManager {
       }
     }
     if (this.#claimed.size > 0) {
-      this.#armDeadline(startedAt);
+      this.#armDeadline(inFlight.startedAt);
     }
     if (gained.length > 0) {
       this.#onGain?.();
@@ -256,23 +300,36 @@ export class LeaseManager {
   }
 
   // The lease of every held shard runs at least `expiryMs` from the start of
-  // the tick that renewed or claimed it. The next tick starts `renewMs` in;
-  // if it hasn't finished halfway from there to the expiry, the task gives up
-  // the shards rather than record while another task may take them.
+  // the tick that renewed or claimed it. The next tick starts `renewMs` in.
+  // After the first tick from `start()` it starts `renewMs` after that tick
+  // finished, and after a tick slower than `renewMs` it starts at the first
+  // interval slot after that tick finished. If it hasn't finished halfway
+  // from `renewMs` to the expiry, the task gives up the shards rather than
+  // record while another task may take them.
   #armDeadline(tickStartedAt: number): void {
     let { renewMs, expiryMs } = this.#options;
     let windowMs = (renewMs + expiryMs) / 2;
+    let due = tickStartedAt + windowMs;
+    let armingTickMs = performance.now() - tickStartedAt;
     clearTimeout(this.#deadline);
     this.#deadline = setTimeout(
-      () =>
+      () => {
+        let timing = missedDeadlineTiming({
+          now: performance.now(),
+          lastTickStartedAt: tickStartedAt,
+          lastTickMs: armingTickMs,
+          due,
+          inFlight: this.#tickInFlight,
+        });
         this.#lost(
           new LeaseLostError(this.held, {
             cause: new Error(
-              `no renewal finished within ${windowMs}ms of the last`,
+              `no renewal finished within ${windowMs}ms of the last (${timing})`,
             ),
           }),
-        ),
-      Math.max(0, tickStartedAt + windowMs - performance.now()),
+        );
+      },
+      Math.max(0, due - performance.now()),
     );
   }
 
@@ -300,6 +357,43 @@ export class LeaseManager {
       this.#timer = undefined;
     }
   }
+}
+
+interface TickInFlight {
+  startedAt: number;
+  // The query the tick is waiting on: the renewal of the held shards, then
+  // the claim of free ones up to the share.
+  phase: 'renewal' | 'claim';
+}
+
+// How a missed deadline came about. A slow last tick delays the next one by
+// its own database time: after the first tick from `start()` the next starts
+// `renewMs` after it finished, and after a tick slower than `renewMs` the
+// interval skips a slot. So a tick that started no later than the last
+// tick's duration plus `renewMs`, then waited on its renewal or claim for most
+// of the window under a deadline timer that fired on time, points at the
+// database. A start later than that, no tick in flight, or a deadline timer
+// that fired well past its due time points at a stalled process (a blocked
+// event loop or a starved CPU).
+function missedDeadlineTiming({
+  now,
+  lastTickStartedAt,
+  lastTickMs,
+  due,
+  inFlight,
+}: {
+  now: number;
+  lastTickStartedAt: number;
+  lastTickMs: number;
+  due: number;
+  inFlight: TickInFlight | undefined;
+}): string {
+  let pending = inFlight
+    ? `tick started ${Math.round(inFlight.startedAt - lastTickStartedAt)}ms after the last, ${Math.round(now - inFlight.startedAt)}ms in and waiting on its ${inFlight.phase}`
+    : 'no tick in flight';
+  // Timers can fire a millisecond early.
+  let late = Math.max(0, Math.round(now - due));
+  return `${pending}; the last tick took ${Math.round(lastTickMs)}ms; deadline timer fired ${late}ms late`;
 }
 
 function sorted(shards: Iterable<number>): number[] {

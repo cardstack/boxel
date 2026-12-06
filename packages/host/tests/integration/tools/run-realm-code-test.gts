@@ -1455,7 +1455,7 @@ return { saved, exists: await realm.fs.exists('images/dot.png') };`,
         roomId: '!room:example.com',
         code: `await realm.fs.writeBytes('big.bin', 'AAAA'.repeat(700000));`,
       }),
-      /at most 2000000 bytes per file.*No file was saved/,
+      /realm\.fs\.writeBytes can write at most 2,000,000 bytes in one file; the content for big\.bin is 2,100,000 bytes.*No file was saved/s,
     );
   });
 
@@ -4101,6 +4101,7 @@ module(
     setupRenderingTest(hooks);
     setupLocalIndexing(hooks);
     let mockMatrixUtils = setupMockMatrix(hooks, {
+      loggedInAs: '@testuser:localhost',
       autostart: true,
       activeRealms: [testRealmURL, readOnlyRealmURL],
       realmPermissions: {
@@ -5632,6 +5633,29 @@ return errors;`);
     assert.strictEqual(forwarded.length, 0, 'nothing was forwarded');
   });
 
+  test('realm.resolve in a chat run refuses the options that choose a model, and sends nothing', async function (assert) {
+    answer = () => chat('{"title":"Chili","servings":4}');
+
+    for (let option of [
+      "model: 'anthropic/claude-haiku-5.5'",
+      "reasoning: { effort: 'high' }",
+      "system: 'Normalize recipes.'",
+      'schemaInPrompt: true',
+    ]) {
+      await assert.rejects(
+        run(`await realm.resolve({
+  ${option},
+  instruction: 'Normalize this recipe header.',
+  input: { name: 'beef chili' },
+  outputSchema: ${JSON.stringify(RECIPE_SCHEMA)},
+});`),
+        /only in an automation run/,
+        option,
+      );
+    }
+    assert.strictEqual(forwarded.length, 0, 'nothing was forwarded');
+  });
+
   test('realm.resolve may be called at most 3 times per run', async function (assert) {
     answer = () => chat('{"title":"Chili","servings":4}');
 
@@ -5862,6 +5886,12 @@ return reasons;`);
       `a program that does not parse says so: ${parse}`,
     );
     assert.true(
+      [loop, parse].every((reason) =>
+        reason.includes('@cardstack/skills/source-code-editing/SKILL.md'),
+      ),
+      'an error the program caused names the skill that teaches the dialect',
+    );
+    assert.true(
       spelling.includes('"jq" (the default) or "readable"'),
       `an unknown spelling names the ones there are: ${spelling}`,
     );
@@ -5876,6 +5906,29 @@ return reasons;`);
     assert.true(
       inherited.includes('"jq" (the default) or "readable"'),
       `a name every object inherits is not a spelling: ${inherited}`,
+    );
+  });
+
+  test('realm.transform says what the input was when the program fails on it', async function (assert) {
+    // A program written for the array inside a response, run on the
+    // response itself.
+    await assert.rejects(
+      run(
+        `await realm.transform({ orders: [{ id: 1 }], page_info: {} }, 'map(.id)');`,
+      ),
+      /realm\.transform: the program failed: .*\. The input is an object with keys "orders" \(an array of 1 item\), "page_info" \(an object\)\.\nBefore the next program, read the realm\.transform section of @cardstack\/skills\/source-code-editing\/SKILL\.md/,
+    );
+    await assert.rejects(
+      run(`await realm.transform([{ id: 1, tags: [] }], '.id');`),
+      /The input is an array of 1 item; the first is an object with keys "id", "tags"\./,
+    );
+    await assert.rejects(
+      run(`await realm.transform([{}], '.id');`),
+      /The input is an array of 1 item; the first is an empty object\./,
+    );
+    await assert.rejects(
+      run(`await realm.transform({ ['k'.repeat(500)]: 1 }, '.[0]');`),
+      /The input is an object with keys "k{40}…" \(a number\)\./,
     );
   });
 
@@ -5912,6 +5965,25 @@ return [out.length, out[39999].b, gauss];`);
       run(`await realm.transform('é'.repeat(300_000), '[., .]');`),
       /realm.transform returns at most 1000000 bytes/,
     );
+  });
+
+  test('an interactive run runs at most 100 transforms', async function (assert) {
+    let result = await run(`
+let ran = 0;
+let refusal;
+for (let i = 0; i < 101; i++) {
+  try {
+    await realm.transform({ i }, '.i');
+    ran++;
+  } catch (e) {
+    refusal = e.message;
+  }
+}
+return { ran, refusal };`);
+    assert.deepEqual(JSON.parse(result.scriptResult!), {
+      ran: 100,
+      refusal: 'Realm code may call realm.transform at most 100 times per run',
+    });
   });
 
   // Auto-fix answers come from the same proxy. `fix` turns the code the

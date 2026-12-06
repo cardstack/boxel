@@ -19,9 +19,10 @@ import {
 // `prerendered_html`. A render can fail on its own — a render that runs past
 // its budget is the usual case — while the index visit that read the card
 // succeeded. Such a card's data is intact, so a read of its data serves it and
-// reports the render failure beside it, and a card linking to it still
-// side-loads it. Readers of the prerendered output (the markdown GET here)
-// still treat the card as errored.
+// reports the render failure beside it, a card linking to it still side-loads
+// it, and a search that reads only data finds it, though not by the markdown
+// its last good render left. Readers of the prerendered output (the markdown
+// GET and a search of renderings here) still treat the card as errored.
 
 const realmURL = testRealmURLFor('test/');
 
@@ -61,15 +62,16 @@ function buildFileSystem(): Record<string, string | LooseSingleCardDocument> {
   };
 }
 
+// A genuine render failure: a transient one (a render timeout, an aborted
+// prerender request) is not the card's render error and is never reported.
 const renderError: SerializedError = {
   status: 500,
-  title: 'Render timeout',
-  message: 'the prerender manager aborted the render after 120000 ms',
+  title: 'Error',
+  message: 'the embedded template threw',
   additionalErrors: null,
   // What the prerender pipeline keeps on a failed render for its own use: the
-  // retry lane's marker and run length, the failing render's dependencies and
-  // its timing diagnostics. None of it is the card reader's business.
-  visitRequestFailure: true,
+  // retry lane's run length, the failing render's dependencies and its timing
+  // diagnostics. None of it is the card reader's business.
   consecutiveVisitFailures: 1,
   deps: ['http://example.test/some-dependency'],
   diagnostics: { renderStage: 'awaiting-render' },
@@ -273,6 +275,182 @@ module(basename(import.meta.filename), function () {
         undefined,
         "a linked card's render error is not reported as the linking card's",
       );
+    });
+
+    function search(body: Record<string, unknown>) {
+      return request
+        .post(path('_search'))
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .send({ fields: { entry: ['item.pet'] }, ...body });
+    }
+
+    function resultIds(response: { body: { data?: { id: string }[] } }) {
+      return (response.body.data ?? []).map((entry) => entry.id);
+    }
+
+    test('a search that reads only its data finds it', async function (assert) {
+      await failRender('pet-owner');
+
+      // Without a scope the search covers cards and files alike, so the
+      // card's own `.json` file can be a result beside it.
+      for (let scope of ['cards', undefined]) {
+        let response = await search({
+          cardUrls: [`${realmHref}pet-owner.json`],
+          ...(scope ? { scope } : {}),
+        });
+
+        assert.strictEqual(
+          response.status,
+          200,
+          `HTTP 200 (scope ${scope}): ${response.text}`,
+        );
+        assert.ok(
+          resultIds(response).includes(`${realmHref}pet-owner`),
+          `the card is a result (scope ${scope}): ${resultIds(response)}`,
+        );
+        let item = (
+          (response.body.included ?? []) as {
+            type: string;
+            id: string;
+            relationships?: Record<string, { links?: { self?: string } }>;
+          }[]
+        ).find((resource) => resource.type === 'card');
+        assert.ok(
+          item?.relationships?.pet?.links?.self?.endsWith('mango'),
+          `with the link the search asked for (scope ${scope}): ${JSON.stringify(item)}`,
+        );
+      }
+    });
+
+    test('a full-text search that reads only data does not find it by the markdown its last good render left', async function (assert) {
+      // A failed render keeps the last good render's markdown on the row,
+      // which no longer describes the card.
+      await dbAdapter.execute(
+        `UPDATE prerendered_html SET markdown = $1
+         WHERE url = $2 AND type = 'instance'`,
+        { bind: ['A garden of sunflowers', `${realmHref}pet-owner.json`] },
+      );
+      let query = { filter: { matches: 'sunflowers' }, scope: 'cards' };
+
+      let healthy = await search(query);
+      assert.strictEqual(healthy.status, 200, `HTTP 200: ${healthy.text}`);
+      assert.deepEqual(
+        resultIds(healthy),
+        [`${realmHref}pet-owner`],
+        'while its render is healthy, its markdown finds it',
+      );
+
+      await failRender('pet-owner');
+      let failed = await search(query);
+      assert.strictEqual(failed.status, 200, `HTTP 200: ${failed.text}`);
+      assert.deepEqual(
+        resultIds(failed),
+        [],
+        'once its render fails, its markdown no longer finds it',
+      );
+    });
+
+    test('a full-text search of renderings still lists it as an error', async function (assert) {
+      await dbAdapter.execute(
+        `UPDATE prerendered_html SET markdown = $1
+         WHERE url = $2 AND type = 'instance'`,
+        { bind: ['A garden of sunflowers', `${realmHref}pet-owner.json`] },
+      );
+      await failRender('pet-owner');
+
+      let response = await search({
+        filter: { matches: 'sunflowers' },
+        scope: 'cards',
+        fields: { entry: ['html'] },
+      });
+      assert.strictEqual(response.status, 200, `HTTP 200: ${response.text}`);
+      assert.deepEqual(
+        resultIds(response),
+        [`${realmHref}pet-owner`],
+        'the card is a result',
+      );
+      let renderings = (
+        (response.body.included ?? []) as {
+          attributes?: { isError?: boolean };
+        }[]
+      ).filter((resource) => resource.attributes?.isError);
+      assert.ok(
+        renderings.length > 0,
+        `its rendering is flagged as an error: ${JSON.stringify(response.body.included)}`,
+      );
+    });
+
+    test('a full-text term beside a data filter does not hide it', async function (assert) {
+      await dbAdapter.execute(
+        `UPDATE prerendered_html SET markdown = $1
+         WHERE url = $2 AND type = 'instance'`,
+        { bind: ['A garden of sunflowers', `${realmHref}pet-owner.json`] },
+      );
+      await failRender('pet-owner');
+      let owner = { module: `${realmHref}owner`, name: 'Owner' };
+
+      let either = await search({
+        filter: {
+          'item.on': owner,
+          any: [
+            { eq: { 'item.name': 'Pet Owner' } },
+            { matches: 'sunflowers' },
+          ],
+        },
+        sort: [{ by: 'item._matchRelevance' }],
+        scope: 'cards',
+      });
+      assert.strictEqual(either.status, 200, `HTTP 200: ${either.text}`);
+      assert.deepEqual(
+        resultIds(either),
+        [`${realmHref}pet-owner`],
+        'its data meets the other branch of an `any`',
+      );
+      let [entry] = either.body.data as {
+        meta?: { _matchRelevance?: number };
+      }[];
+      assert.strictEqual(
+        entry?.meta?._matchRelevance,
+        0,
+        'and the full-text term it no longer matches scores it 0',
+      );
+
+      let without = await search({
+        filter: { 'item.on': owner, not: { matches: 'sunflowers' } },
+        scope: 'cards',
+      });
+      assert.strictEqual(without.status, 200, `HTTP 200: ${without.text}`);
+      assert.deepEqual(
+        resultIds(without),
+        [`${realmHref}pet-owner`],
+        'a term only its last good markdown held does not exclude it',
+      );
+    });
+
+    test('a search that reads only data still leaves out a card whose index visit failed', async function (assert) {
+      await dbAdapter.execute(
+        `UPDATE boxel_index SET has_error = TRUE, error_doc = $1::jsonb
+         WHERE url = $2 AND type = 'instance'`,
+        {
+          bind: [
+            JSON.stringify({
+              status: 500,
+              title: 'Error',
+              message: 'the index visit threw',
+              additionalErrors: null,
+            }),
+            `${realmHref}pet-owner.json`,
+          ],
+        },
+      );
+
+      let response = await search({
+        cardUrls: [`${realmHref}pet-owner.json`],
+        scope: 'cards',
+      });
+      assert.strictEqual(response.status, 200, `HTTP 200: ${response.text}`);
+      assert.deepEqual(resultIds(response), [], 'the card is not a result');
     });
 
     test('its markdown, which is prerendered output, is unavailable', async function (assert) {

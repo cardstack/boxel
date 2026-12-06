@@ -6,6 +6,7 @@ import {
   assertQuery,
   clearReplacedArrayFieldMeta,
   coerceErrorMessage,
+  describeError,
   ensureTrailingSlash,
   isAbsoluteIdentifier,
   isBinaryContentType,
@@ -21,8 +22,10 @@ import {
   ri,
   rri,
   searchEntryWireQueryFromQuery,
+  SKILLS_REALM_PREFIX,
   SupportedMimeType,
   validateWriteSize,
+  writeSizeTypeOf,
   type CapabilityAnswer,
   type CapabilityCheck,
   type CardResource,
@@ -33,7 +36,6 @@ import {
   type LooseSingleCardDocument,
   type Query,
   type RealmIdentifier,
-  type RealmResourceIdentifier,
   type Relationship,
   type ResolvedCodeRef,
   type Saved,
@@ -46,6 +48,10 @@ import {
   realmsOfDisabledFeatures,
   sessionSkillFeatures,
 } from '@cardstack/runtime-common/ai/debug';
+import { createAtomicDocument } from '@cardstack/runtime-common/atomic-document';
+import { DEFAULT_BATCH_DEADLINE_MINUTES } from '@cardstack/runtime-common/automation-declaration';
+import { MAX_AUTOMATION_SCRIPT_CHARS } from '@cardstack/runtime-common/automation-run-command';
+import type { RunJournalRead } from '@cardstack/runtime-common/automation-run-journal';
 import { isWrite } from '@cardstack/runtime-common/card-operations';
 import { LOCAL_SOURCE_URL_PREFIX } from '@cardstack/runtime-common/matrix-constants';
 
@@ -86,6 +92,23 @@ import {
   automationTimeLimitMs,
   redactSecrets,
 } from '../lib/realm-runner/automation';
+import {
+  AUTOMATION_START_CALLS,
+  automationCardURL,
+  automationEstimate,
+  automationIOFor,
+  automationPreviewFile,
+  automationRunReport,
+  keyApprovalReport,
+  loadAutomationConfirmation,
+  namedAutomationCalls,
+  startAutomationRun,
+  switchAutomationOn,
+  type AutomationConfirmation,
+  type AutomationIO,
+  type AutomationStartCall,
+  type NamedAutomationCall,
+} from '../lib/realm-runner/automations';
 import { RealmCaptures, type CaptureURL } from '../lib/realm-runner/captures';
 import { roomCredits, type RoomCredits } from '../lib/realm-runner/credits';
 import {
@@ -111,15 +134,27 @@ import {
   type WebReadResult,
   type WebSearchRequest,
   type WebSearchResult,
+  countText,
+  sizeText,
 } from '../lib/realm-runner/research';
 import {
   RoomActions,
   type RequestedRoomChanges,
 } from '../lib/realm-runner/room-actions';
+import {
+  divergedError,
+  journalFromRead,
+  runReplay,
+  type ResolveChat,
+  type SubmitRunBatch,
+} from '../lib/realm-runner/run-batching';
+import { RunJournal } from '../lib/realm-runner/run-journal';
+import { runRealmOf, runRootURL } from '../lib/realm-runner/run-realm';
 import runRealmCode, {
   DeadlineExtension,
   RealmCallFailure,
   RealmScriptError,
+  RunPassEnded,
   scriptLocationOf,
 } from '../lib/realm-runner/runner';
 import {
@@ -128,17 +163,22 @@ import {
   INTERACTIVE_METHODS,
   MAX_MILESTONE_CHARS,
   MAX_MILESTONES,
+  MAX_TASK_CHARS,
   MAX_RUN_NOTIFICATION_CHARS,
   MAX_RUN_NOTIFICATIONS,
   NOTIFY_METHODS,
   offSurfaceMessage,
 } from '../lib/realm-runner/surfaces';
 import {
+  AUTOMATION_TRANSFORM_LIMITS,
+  INTERACTIVE_TRANSFORM_LIMITS,
   RealmTransformer,
-  transformRequest,
+  type TransformRunLimits,
+  type TransformTally,
 } from '../lib/realm-runner/transform';
 import { STOPPED_BY_USER } from '../lib/realm-runner/types';
 import { canonicalRealmIdentifier } from '../lib/realm-utils';
+import { secureWindowURL } from '../lib/secure-window';
 import { loadSkillSource } from '../lib/skill-tools';
 import {
   captureDeadline,
@@ -195,6 +235,7 @@ import type OperatorModeStateService from '../services/operator-mode-state-servi
 import type RealmService from '../services/realm';
 import type RealmServerService from '../services/realm-server';
 import type RecentFilesService from '../services/recent-files-service';
+import type SecureWindowService from '../services/secure-window';
 import type StoreService from '../services/store';
 import type ToolService from '../services/tool-service';
 import type Base64ImageFieldType from '@cardstack/base/base64-image';
@@ -216,14 +257,21 @@ const MAX_OPERATIONS = 200;
 // Operations realm.operations.capabilities asks about in one run, each check
 // counted on its own. Each check reads index rows on the realm.
 const MAX_CAPABILITY_CHECKS = 500;
-const MAX_FILE_SIZE = 500_000;
-// A UTF-8 character is at most 4 bytes, so a larger body is always too large.
+// The longest text file an interactive script reads or writes, in
+// characters: as long as the longest automation script, so the assistant can
+// write any script an automation runs, building it across calls with
+// `realm.fs.replace`. An automation run's files are bounded by the realm's
+// own file and card limits instead (`RealmFsSession#checkWriteSize`).
+const MAX_FILE_SIZE = MAX_AUTOMATION_SCRIPT_CHARS;
+// A UTF-8 character is at most 4 bytes, so a larger body is always too large
+// for the interactive surface. A read is also never refused below the
+// realm's file limit, the most a file the realm holds can be.
 const MAX_READ_BYTES = MAX_FILE_SIZE * 4;
 // A script that loops by mistake must not fill the user's workspace list.
 const MAX_WORKSPACES = 5;
 // realm.fs.writeBytes limits, in decoded bytes. These are the limits that
-// apply: the 8 MB sandbox memory alone lets a script pass about twice the
-// per-file size.
+// apply on both surfaces: the interactive sandbox's memory alone lets a
+// script pass about twice the per-file size.
 const MAX_BINARY_FILE_SIZE = 2_000_000;
 const MAX_BINARY_BYTES_PER_RUN = 5_000_000;
 const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
@@ -283,6 +331,12 @@ const RESEARCH_TIMEOUT_MS = 30_000;
 // They run beside the run's other calls, a few at a time, so a script can read
 // several pages at once.
 const MAX_PARALLEL_RESEARCH = 4;
+// An automation run's `realm.resolve` may ask a model that reasons for
+// minutes over a long prompt. Each one may take as long as the realm server
+// waits on OpenRouter, and as many go out at once as the realm server lets
+// one person have in flight; a call past that waits there for a slot.
+const AUTOMATION_RESOLVE_TIMEOUT_MS = 10 * 60_000;
+const AUTOMATION_PARALLEL_RESEARCH = 8;
 // A run that names one of these calls gets this much more time, as a run that
 // names realm.images.generate does: a few pages read one after another
 // outlast the usual limit.
@@ -307,6 +361,12 @@ export interface SessionSurface {
     operations: number;
     resolveCalls: number;
     researchBytes: number;
+    // How long one realm.resolve may take.
+    resolveTimeoutMs: number;
+    // How many realm.web and realm.resolve calls run at once.
+    parallelResearch: number;
+    // realm.transform's per-run limits
+    transforms: TransformRunLimits;
     // characters of file content the session holds at once
     heldChars: number;
   };
@@ -326,6 +386,9 @@ export const INTERACTIVE_SURFACE: SessionSurface = {
     operations: MAX_OPERATIONS,
     resolveCalls: MAX_RESOLVE_CALLS,
     researchBytes: MAX_RESEARCH_BYTES_PER_RUN,
+    resolveTimeoutMs: RESEARCH_TIMEOUT_MS,
+    parallelResearch: MAX_PARALLEL_RESEARCH,
+    transforms: INTERACTIVE_TRANSFORM_LIMITS,
     heldChars: Infinity,
   },
   writeTextReplaces: false,
@@ -340,6 +403,10 @@ export const AUTOMATION_SURFACE: SessionSurface = {
     operations: Infinity,
     resolveCalls: Infinity,
     researchBytes: Infinity,
+    resolveTimeoutMs: AUTOMATION_RESOLVE_TIMEOUT_MS,
+    parallelResearch: AUTOMATION_PARALLEL_RESEARCH,
+    // The run's time limit bounds how many transforms it runs.
+    transforms: AUTOMATION_TRANSFORM_LIMITS,
     heldChars: MAX_AUTOMATION_HELD_CHARS,
   },
   writeTextReplaces: true,
@@ -379,6 +446,7 @@ interface Research {
   ): Promise<WebReadResult>;
   resolve(request: ResolveRequest, signal: AbortSignal): Promise<ResolveResult>;
 }
+
 // A file as the realm serves it. `content` is empty unless the file is UTF-8
 // text; `tooLarge` marks a text file whose body was not read.
 type ReadSource = (url: string) => Promise<{
@@ -546,6 +614,58 @@ interface IndexActions {
   cancelJob(): Promise<void>;
 }
 
+// The realm server's automation routes, for the person who started the run.
+// `named` is every start call the script names with a literal card path: the
+// approval panel showed the person each of those cards, and no other card is
+// started or switched on.
+interface AutomationActions {
+  named: NamedAutomationCall[];
+  // The files a run may not write: each named card's `.json` and the script
+  // that card links, as the gate read them. A write to one would change what
+  // the person confirmed.
+  confirmedFiles: Set<string>;
+  estimate(cardURL: string): Promise<unknown>;
+  start(call: AutomationStartCall, cardURL: string): Promise<unknown>;
+  readRun(runId: string): Promise<unknown>;
+  readPreviewFile(
+    runId: string,
+    path: string,
+    stagedRealm?: string,
+  ): Promise<unknown>;
+}
+
+const NO_AUTOMATIONS: AutomationActions = {
+  named: [],
+  confirmedFiles: new Set(),
+  estimate: () =>
+    Promise.reject(
+      new Error('realm.automations is not available to an automation run'),
+    ),
+  start: () =>
+    Promise.reject(
+      new Error('realm.automations is not available to an automation run'),
+    ),
+  readRun: () =>
+    Promise.reject(
+      new Error('realm.automations is not available to an automation run'),
+    ),
+  readPreviewFile: () =>
+    Promise.reject(
+      new Error('realm.automations is not available to an automation run'),
+    ),
+};
+
+// The file each write method changes, by the argument that names it.
+const WRITE_TARGET_ARG: Partial<Record<RealmRunnerCallMethod, number>> = {
+  'fs.replace': 0,
+  'fs.writeText': 0,
+  'fs.writeBytes': 0,
+  'fs.delete': 0,
+  'fs.copy': 1,
+  'fs.download': 1,
+  'cards.update': 0,
+};
+
 const MAX_INVALIDATE_PATHS = 100;
 // The index calls a run may make. Each call starts an index job on the realm
 // server, so a loop must not start many. A reindex or a full reindex covers
@@ -575,6 +695,7 @@ const CLICK_REQUIRED_CALLS = {
   'realm.index.cancelJob': "Cancels the workspace's running index job.",
   'realm.fs.download':
     'Downloads a file from an outside URL into the workspace.',
+  ...AUTOMATION_START_CALLS,
 } as const;
 type ClickRequiredCall = keyof typeof CLICK_REQUIRED_CALLS;
 
@@ -630,6 +751,14 @@ const REQUIRES_WRITE: Record<RealmRunnerCallMethod, boolean> = {
   'images.generate': true,
   'workspaces.create': false,
   'workspaces.delete': false,
+  // The realm server's automation routes answer only a direct writer of the
+  // automation's workspace, and say so themselves.
+  'automations.estimate': false,
+  'automations.preview': false,
+  'automations.runNow': false,
+  'automations.switchOn': false,
+  'automations.readRun': false,
+  'automations.readPreviewFile': false,
   'room.enableSkills': false,
   'room.disableSkills': false,
   'room.setModel': false,
@@ -651,6 +780,7 @@ const REQUIRES_WRITE: Record<RealmRunnerCallMethod, boolean> = {
   ask: false,
   'progress.plan': false,
   'progress.milestone': false,
+  'progress.task': false,
   'progress.count': false,
   'console.log': false,
   'console.info': false,
@@ -684,6 +814,14 @@ const REQUIRES_READ: Record<RealmRunnerCallMethod, boolean> = {
   'images.generate': false,
   'workspaces.create': false,
   'workspaces.delete': false,
+  // The realm server's automation routes answer only a direct writer of the
+  // automation's workspace, and say so themselves.
+  'automations.estimate': false,
+  'automations.preview': false,
+  'automations.runNow': false,
+  'automations.switchOn': false,
+  'automations.readRun': false,
+  'automations.readPreviewFile': false,
   'room.enableSkills': false,
   'room.disableSkills': false,
   'room.setModel': false,
@@ -705,6 +843,7 @@ const REQUIRES_READ: Record<RealmRunnerCallMethod, boolean> = {
   ask: false,
   'progress.plan': false,
   'progress.milestone': false,
+  'progress.task': false,
   'progress.count': false,
   'console.log': false,
   'console.info': false,
@@ -790,6 +929,9 @@ class RealmFsSession {
   readonly createdWorkspaces: string[] = [];
   // Workspaces deleted by this run, in order.
   readonly deletedWorkspaces: string[] = [];
+  // Automation runs this run started and automations it switched on, in
+  // order, one line each.
+  readonly automationActions: string[] = [];
   // Workspaces this run deleted that do not exist again: a later create at
   // the same URL takes the URL out.
   readonly goneWorkspaces = new Set<string>();
@@ -828,7 +970,7 @@ class RealmFsSession {
   // holds in `known` and `edits`: the version first read and the latest one.
   private heldChars = 0;
   private heldByFile = new Map<string, number>();
-  private researchSlots = MAX_PARALLEL_RESEARCH;
+  private researchSlots: number;
   private researchWaiters: (() => void)[] = [];
   // Research calls and transforms run outside the queue: they touch no file,
   // so they cannot race one. `idle` still waits for them.
@@ -868,8 +1010,9 @@ class RealmFsSession {
   // Aborted when the run ends, so a workspace create or an image request
   // still in flight stops holding up the report.
   private inFlight = new AbortController();
-  // Runs realm.transform programs, in a worker started on the first one.
-  private transformer = new RealmTransformer();
+  // Runs realm.transform programs, in a worker started on the first one,
+  // under the surface's per-run limits.
+  private transformer: RealmTransformer;
   // Set once the run has ended. A call that has not started yet is refused,
   // and a write still in flight is not saved, so nothing lands after the tool
   // has reported.
@@ -907,13 +1050,23 @@ class RealmFsSession {
     private access: { mayRead: boolean; mayWrite: boolean },
     // The most bytes a card file may hold, as the realm enforces it.
     private cardSizeLimitBytes: number,
+    // The most bytes any other file may hold, as the realm enforces it.
+    private fileSizeLimitBytes: number,
     readonly room: RoomActions,
     private research: Research,
     private recordEntriesSearch: RecordEntriesSearch,
     private checkCapabilities: CheckCapabilities,
     readonly surface: SessionSurface = INTERACTIVE_SURFACE,
+    private automations: AutomationActions = NO_AUTOMATIONS,
   ) {
     this.captures = new RealmCaptures(captureURL);
+    this.transformer = new RealmTransformer(surface.limits.transforms);
+    this.researchSlots = surface.limits.parallelResearch;
+  }
+
+  // What the run's realm.transform calls came to so far.
+  get transformTally(): Readonly<TransformTally> {
+    return this.transformer.tally;
   }
 
   // Calls, saves and captures refused because the run had already ended.
@@ -956,7 +1109,7 @@ class RealmFsSession {
       let result =
         method === 'transform'
           ? Promise.resolve().then(() =>
-              this.transformer.run(transformRequest(args[0], args[1], args[2])),
+              this.transformer.call(args[0], args[1], args[2]),
             )
           : this.researchCall(method, args);
       let tracked = result.catch(() => undefined);
@@ -973,6 +1126,7 @@ class RealmFsSession {
       if (refusal) {
         throw new Error(refusal);
       }
+      this.refuseConfirmedFileWrite(method, args);
       return this.dispatch(method, args);
     });
     this.queue = result.catch(() => undefined);
@@ -1307,7 +1461,9 @@ class RealmFsSession {
   private async resolveData(raw: unknown) {
     // A refused request asks no model, so it does not count toward the
     // limit.
-    let request = resolveRequest(raw);
+    let request = resolveRequest(raw, {
+      modelOptions: this.surface.name === 'automation',
+    });
     if (this.resolveCalls >= this.surface.limits.resolveCalls) {
       throw new Error(
         `Realm code may call realm.resolve at most ${this.surface.limits.resolveCalls} times per run`,
@@ -1315,8 +1471,10 @@ class RealmFsSession {
     }
     this.resolveCalls += 1;
     try {
-      let result = await this.withResearchTimeout('realm.resolve', (signal) =>
-        this.research.resolve(request, signal),
+      let result = await this.withResearchTimeout(
+        'realm.resolve',
+        (signal) => this.research.resolve(request, signal),
+        this.surface.limits.resolveTimeoutMs,
       );
       this.chargeResearch('realm.resolve', result);
       this.noteActivity(
@@ -1338,6 +1496,50 @@ class RealmFsSession {
       );
     }
     this.webCalls += 1;
+  }
+
+  // The longest text file the session reads, in characters. An automation
+  // run reads any file the realm holds, bounded by the bytes a read takes
+  // and the run's `heldChars`.
+  private get maxTextChars(): number {
+    return this.surface.name === 'interactive' ? MAX_FILE_SIZE : Infinity;
+  }
+
+  // Refuses a write of `content` to `url` that is past the session's limit
+  // for one file, before anything is sent, naming the call, the limit and
+  // the content's size. The interactive surface keeps a file within
+  // MAX_FILE_SIZE characters, and its save goes through the card service,
+  // which holds it to the realm's limits and records a refusal for the
+  // correctness check. An automation run is held here to the realm's limits:
+  // a card document to the card limit, and every other file to the file
+  // limit.
+  private checkWriteSize(
+    method: RealmRunnerCallMethod,
+    url: string,
+    content: string,
+  ) {
+    let call = `realm.${method}`;
+    if (this.surface.name === 'interactive') {
+      if (content.length > MAX_FILE_SIZE) {
+        throw new Error(
+          `${call} can write at most ${countText(MAX_FILE_SIZE)} characters in one file; the content for ${this.relative(url)} is ${countText(content.length)} characters`,
+        );
+      }
+      return;
+    }
+    let card = writeSizeTypeOf(url, content) === 'card';
+    let limit = card ? this.cardSizeLimitBytes : this.fileSizeLimitBytes;
+    // A UTF-8 character is 1 to 4 bytes, so the length alone settles most
+    // contents without encoding them.
+    if (content.length * 3 <= limit) {
+      return;
+    }
+    let size = UTF8_ENCODER.encode(content).byteLength;
+    if (size > limit) {
+      throw new Error(
+        `${call} can write at most ${sizeText(limit)} in one ${card ? "card's file" : 'file'}; the content for ${this.relative(url)} is ${countText(size)} bytes`,
+      );
+    }
   }
 
   // Sets what one file holds in `known` and `edits`, counting only the change
@@ -1370,19 +1572,18 @@ class RealmFsSession {
     }
   }
 
-  // Runs one research request within RESEARCH_TIMEOUT_MS, and stops it when
-  // the run ends.
-  private async withResearchTimeout<T>(
+  // Runs one research request within `timeoutMs`, and stops it when the run
+  // ends.
+  async withResearchTimeout<T>(
     name: string,
     request: (signal: AbortSignal) => Promise<T>,
+    timeoutMs = RESEARCH_TIMEOUT_MS,
   ): Promise<T> {
     let stop = new AbortController();
     let timer = setTimeout(
       () =>
-        stop.abort(
-          new Error(`${name} took longer than ${RESEARCH_TIMEOUT_MS / 1000} s`),
-        ),
-      RESEARCH_TIMEOUT_MS,
+        stop.abort(new Error(`${name} took longer than ${timeoutMs / 1000} s`)),
+      timeoutMs,
     );
     let onRunEnd = () =>
       stop.abort(new Error(`The run has ended; ${name} was stopped`));
@@ -1409,6 +1610,10 @@ class RealmFsSession {
   ): Promise<unknown> {
     switch (method) {
       case 'fs.readText': {
+        let other = this.inOtherRealm(args[0]);
+        if (other) {
+          return await this.readOtherText(other.url);
+        }
         let url = this.resolve(method, args[0]);
         let content = await this.load(url);
         if (content === undefined) {
@@ -1417,6 +1622,20 @@ class RealmFsSession {
         return content;
       }
       case 'fs.exists': {
+        let other = this.inOtherRealm(args[0]);
+        if (other) {
+          this.countOtherFile(other.url);
+          let read = await this.otherRealms!.readSource(other.url);
+          if (read.status === 404) {
+            return false;
+          }
+          if (read.status !== 200) {
+            throw new Error(
+              `realm.fs.exists couldn't read ${other.url}: ${read.status}`,
+            );
+          }
+          return true;
+        }
         let url = this.resolve(method, args[0]);
         let found = (await this.lookup(url)) !== undefined;
         // The realm answers a file the user can't read, and that no grant
@@ -1434,6 +1653,24 @@ class RealmFsSession {
       // A listing reads no file content, so it does not count toward
       // MAX_FILES.
       case 'fs.list': {
+        let other = this.inOtherRealm(args[0]);
+        if (other) {
+          let dirURL = other.url.endsWith('/') ? other.url : `${other.url}/`;
+          let listing = await this.otherRealms!.listDirectory(dirURL);
+          if (listing.status === 404) {
+            throw new Error(`Directory not found: ${dirURL}`);
+          }
+          if (listing.status !== 200) {
+            throw new Error(`Unable to list ${dirURL}: ${listing.status}`);
+          }
+          // A path in another realm is its full URL, which every read there
+          // takes.
+          return listing.entries.map(({ name, kind }) => ({
+            name,
+            path: `${dirURL}${name}${kind === 'directory' ? '/' : ''}`,
+            kind,
+          }));
+        }
         let url = this.resolveDirectory(args[0]);
         let listing = await this.listDirectory(url);
         if (listing.status === 404) {
@@ -1474,6 +1711,7 @@ class RealmFsSession {
           throw new Error(`Search string matched more than once in ${url}`);
         }
         await this.save(
+          method,
           url,
           current.slice(0, first) +
             replacement +
@@ -1490,6 +1728,7 @@ class RealmFsSession {
             'realm.fs.writeText expects a path and a content string',
           );
         }
+        this.checkWriteSize(method, url, content);
         // On the interactive surface it only creates: an edit to an existing
         // file goes through realm.fs.replace. On the automation surface it
         // writes the file whole, whether or not it exists.
@@ -1501,7 +1740,7 @@ class RealmFsSession {
             `File already exists; use realm.fs.replace to edit it: ${url}`,
           );
         }
-        await this.save(url, content, existing as string | undefined);
+        await this.save(method, url, content, existing as string | undefined);
         return { path: this.relative(url), saved: true };
       }
       // Copies the content as it is, the same as a readText then a writeText.
@@ -1519,7 +1758,7 @@ class RealmFsSession {
         if ((await this.lookup(to)) !== undefined) {
           throw new Error(`File already exists: ${to}`);
         }
-        await this.save(to, content, undefined, { lint: false });
+        await this.save(method, to, content, undefined, { lint: false });
         let copied = this.edits.get(to);
         if (copied) {
           copied.copiedFrom = from;
@@ -1535,7 +1774,7 @@ class RealmFsSession {
         let size = decodedSize(base64);
         if (size > MAX_BINARY_FILE_SIZE) {
           throw new Error(
-            `realm.fs.writeBytes accepts at most ${MAX_BINARY_FILE_SIZE} bytes per file: ${url} is ${size} bytes`,
+            `realm.fs.writeBytes can write at most ${sizeText(MAX_BINARY_FILE_SIZE)} in one file; the content for ${this.relative(url)} is ${countText(size)} bytes`,
           );
         }
         if (this.binaryBytes + size > MAX_BINARY_BYTES_PER_RUN) {
@@ -1577,8 +1816,14 @@ class RealmFsSession {
       // model, and not an instance. The sandbox makes reading `.data` from
       // it, or from a card a search found, throw with this shape.
       case 'cards.get': {
-        let id = this.resolve(method, args[0]).replace(/\.json$/, '');
-        let read = await this.readCard(id);
+        let other = this.inOtherRealm(args[0]);
+        let id = (other ? other.url : this.resolve(method, args[0])).replace(
+          /\.json$/,
+          '',
+        );
+        let read = other
+          ? await this.otherRealms!.readCard(id)
+          : await this.readCard(id);
         if (!('doc' in read)) {
           throw new Error(this.cardReadError(id, read));
         }
@@ -1594,7 +1839,7 @@ class RealmFsSession {
         }
         return {
           id,
-          path: `${this.relative(id)}.json`,
+          path: other ? `${id}.json` : `${this.relative(id)}.json`,
           ...(isResolvedCodeRef(adoptsFrom)
             ? { type: { module: adoptsFrom.module, name: adoptsFrom.name } }
             : {}),
@@ -1835,6 +2080,68 @@ class RealmFsSession {
         this.goneWorkspaces.add(deleted.url);
         return { url: deleted.url, deleted: true };
       }
+      case 'automations.estimate':
+        return await this.automations.estimate(
+          this.automationURL('realm.automations.estimate', args[0]),
+        );
+      case 'automations.preview':
+      case 'automations.runNow':
+      case 'automations.switchOn': {
+        let call = `realm.${method}` as AutomationStartCall;
+        if (!this.namedCalls.has(call)) {
+          throw notNamedError(call);
+        }
+        let cardURL = this.automationURL(call, args[0]);
+        let shown = this.automations.named.some(
+          (named) =>
+            named.call === call &&
+            automationCardURL(named.path, this.realmURL) === cardURL,
+        );
+        if (!shown) {
+          throw new Error(
+            `${call} names its automation card by a literal path in the script, such as ${call}('automations/Automation/daily-digest.json'), so the person sees that card's triggers, estimate and monthly cap before the run starts. ${String(args[0])} is not named that way`,
+          );
+        }
+        let started = (await this.automations.start(call, cardURL)) as {
+          run?: string;
+          state?: string;
+        };
+        this.automationActions.push(
+          call === 'realm.automations.switchOn'
+            ? `Switched on ${cardURL} (${started.state ?? 'state unknown'})`
+            : `Started ${call === 'realm.automations.preview' ? 'a Preview of' : 'a run now of'} ${cardURL}, run ${started.run ?? 'unknown'}`,
+        );
+        return started;
+      }
+      case 'automations.readRun': {
+        let runId = args[0];
+        if (typeof runId !== 'string' || !runId) {
+          throw new TypeError(
+            'realm.automations.readRun expects the id of a run that realm.automations.preview or realm.automations.runNow started',
+          );
+        }
+        return await this.automations.readRun(runId);
+      }
+      case 'automations.readPreviewFile': {
+        let [runId, path, stagedRealm] = args;
+        if (
+          typeof runId !== 'string' ||
+          !runId ||
+          typeof path !== 'string' ||
+          !path ||
+          (stagedRealm !== undefined &&
+            (typeof stagedRealm !== 'string' || !stagedRealm))
+        ) {
+          throw new TypeError(
+            'realm.automations.readPreviewFile expects the id of a Preview run, the path of a file the Preview staged, and, for a file staged in another workspace, the realm readRun names for it',
+          );
+        }
+        return await this.automations.readPreviewFile(
+          runId,
+          path,
+          stagedRealm as string | undefined,
+        );
+      }
       case 'room.enableSkills':
         return await this.room.enableSkills(args[0]);
       case 'room.disableSkills':
@@ -1956,6 +2263,47 @@ class RealmFsSession {
       default:
         throw new Error(`Unknown realm call: ${String(method)}`);
     }
+  }
+
+  // A run that starts or switches on an automation never writes the card or
+  // its script: the person confirmed them as the gate read them.
+  private refuseConfirmedFileWrite(
+    method: RealmRunnerCallMethod,
+    args: unknown[],
+  ) {
+    let position = WRITE_TARGET_ARG[method];
+    let { confirmedFiles } = this.automations;
+    if (position === undefined || confirmedFiles.size === 0) {
+      return;
+    }
+    let path = args[position];
+    if (typeof path !== 'string') {
+      return;
+    }
+    let url: string;
+    try {
+      url = this.resolve(method, path);
+    } catch {
+      return;
+    }
+    let file =
+      method === 'cards.update' && !url.endsWith('.json') ? `${url}.json` : url;
+    if (confirmedFiles.has(file)) {
+      throw new Error(
+        `realm.${method} would change ${path}, which this script's automation call names or runs; the person confirmed the automation as Boxel read it before the run. Write the change in one run, then start or switch on the automation in a later one, after the person confirms again`,
+      );
+    }
+  }
+
+  // An automation card's URL in the run's workspace, from the path a script
+  // names.
+  private automationURL(call: string, path: unknown): string {
+    if (typeof path !== 'string' || !path.trim()) {
+      throw new TypeError(
+        `${call} expects the path of an Automation card in this workspace, such as 'automations/Automation/daily-digest.json'`,
+      );
+    }
+    return automationCardURL(path, this.realmURL);
   }
 
   // realm.ask: the script pauses on a question in its own row, and goes on
@@ -2094,7 +2442,7 @@ class RealmFsSession {
     if (source.status !== 200) {
       throw new Error(`Unable to read ${url}: ${source.status}`);
     }
-    if (source.tooLarge || source.content.length > MAX_FILE_SIZE) {
+    if (source.tooLarge || source.content.length > this.maxTextChars) {
       throw new Error(`File is too large: ${url}`);
     }
     return source.content;
@@ -2253,6 +2601,32 @@ class RealmFsSession {
       url = new URL(path, this.realmURL).href;
     }
     if (!url.startsWith(this.realmURL) || url === this.realmURL) {
+      let other = this.inOtherRealm(url);
+      if (other) {
+        // A write the automation surface takes in another realm the card
+        // gives `write` (ADR 026 §1.6): the realm stages it in the run's
+        // overlay, as this realm does, and commits it after the script.
+        if (
+          OTHER_REALM_WRITES.has(method) &&
+          this.otherRealms!.writeRealms.includes(other.realm) &&
+          url !== other.realm
+        ) {
+          return url;
+        }
+        if (this.otherRealms!.writeRealms.includes(other.realm)) {
+          throw new Error(
+            `realm.${method} doesn't reach ${other.realm}: in a realm the automation's card gives write, a run reads, and writes with realm.fs.writeText, realm.fs.writeBytes, realm.fs.replace, realm.fs.copy and realm.cards.update; a run deletes nothing there`,
+          );
+        }
+        let writes = this.otherRealms!.writeRealms.filter(
+          (realm) => realm !== other.realm,
+        );
+        throw new Error(
+          writes.length > 0
+            ? `realm.${method} doesn't reach ${other.realm}: an automation run reads ${other.realm}, and writes only its own realm, ${this.realmURL}, and ${writes.join(', ')}`
+            : `realm.${method} doesn't reach ${other.realm}: an automation run reads ${other.realm}, and writes only its own realm, ${this.realmURL}`,
+        );
+      }
       throw new Error(`Path is outside this realm: ${path}`);
     }
     return url;
@@ -2702,8 +3076,67 @@ class RealmFsSession {
     return { url, path: this.relative(url) };
   }
 
+  // A path as the script names it: relative to the realm root in this realm,
+  // and the full URL in another realm the run writes.
   private relative(url: string): string {
-    return url.slice(this.realmURL.length);
+    return url.startsWith(this.realmURL)
+      ? url.slice(this.realmURL.length)
+      : url;
+  }
+
+  // The other realms this run reads, set for an automation run whose token
+  // admits them.
+  private otherRealms: OtherRealmReads | undefined;
+
+  readsOtherRealms(reads: OtherRealmReads) {
+    this.otherRealms = {
+      ...reads,
+      realms: reads.realms.map((realm) => ensureTrailingSlash(realm)),
+      writeRealms: reads.writeRealms.map((realm) => ensureTrailingSlash(realm)),
+    };
+  }
+
+  // The URL a path names, and the realm holding it, when the path is an
+  // absolute identifier (a URL or a prefix-form path) in another realm this
+  // run reads. A relative path is always this realm's. The network resolves
+  // the identifier, and `RealmPaths` decides which realm holds it (ADR 002
+  // §1.2).
+  private inOtherRealm(
+    path: unknown,
+  ): { url: string; realm: string } | undefined {
+    if (
+      !this.otherRealms ||
+      typeof path !== 'string' ||
+      !isAbsoluteIdentifier(path)
+    ) {
+      return undefined;
+    }
+    let url: URL;
+    try {
+      url = new URL(this.resolveURL(path));
+    } catch {
+      return undefined;
+    }
+    if (new RealmPaths(new URL(this.realmURL)).inRealm(url)) {
+      return undefined;
+    }
+    let realm = this.otherRealms.realms.find((realm) =>
+      new RealmPaths(new URL(realm)).inRealm(url),
+    );
+    return realm ? { url: url.href, realm } : undefined;
+  }
+
+  // The realm a script names in a search, resolved by the network and
+  // ending in a slash, or undefined when the network can't resolve it.
+  private namedRealm(realm: unknown): string | undefined {
+    if (typeof realm !== 'string' || !isAbsoluteIdentifier(realm)) {
+      return undefined;
+    }
+    try {
+      return ensureTrailingSlash(this.resolveURL(realm));
+    } catch {
+      return undefined;
+    }
   }
 
   // Why realm.cards.get found no card, with the next step that helps: a read
@@ -2712,7 +3145,9 @@ class RealmFsSession {
   // is told to wait for a card no pass will add polls, or edits the card to
   // make the realm index it.
   private cardReadError(id: string, read: Exclude<CardRead, { doc: unknown }>) {
-    let path = `${this.relative(id)}.json`;
+    let path = id.startsWith(this.realmURL)
+      ? `${this.relative(id)}.json`
+      : `${id}.json`;
     switch (read.unread) {
       // The realm-level flag can stay set after a pass whose end event was
       // lost, so the read-again advice carries the same way out as an idle
@@ -2766,10 +3201,26 @@ class RealmFsSession {
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
       throw new TypeError('realm.cards.search expects a query object');
     }
-    if ('realm' in raw || 'realms' in raw) {
+    let searchIn: string | undefined;
+    if ('realms' in raw || ('realm' in raw && !this.otherRealms)) {
       throw new Error(
-        'realm.cards.search searches only this realm; to search another realm, run code in that realm',
+        this.otherRealms
+          ? 'realm.cards.search searches one realm; name another realm the automation reads with { realm }'
+          : 'realm.cards.search searches only this realm; to search another realm, run code in that realm',
       );
+    }
+    if ('realm' in raw) {
+      let { realm, ...rest } = raw as Record<string, unknown>;
+      raw = rest;
+      let named = this.namedRealm(realm);
+      if (named !== this.realmURL) {
+        if (named === undefined || !this.otherRealms!.realms.includes(named)) {
+          throw new Error(
+            `realm.cards.search searches this realm or another realm the automation reads (${this.otherRealms!.realms.join(', ')}), not ${String(realm)}`,
+          );
+        }
+        searchIn = named;
+      }
     }
     let query = pruneEmptyQueryParts(raw as Query);
     assertQuery(query);
@@ -2783,12 +3234,14 @@ class RealmFsSession {
       { fields: ['item'], scope: 'cards' },
     );
     wireQuery.page = { ...wireQuery.page, size };
-    let doc = await this.search(wireQuery);
+    let doc = searchIn
+      ? await this.otherRealms!.search(searchIn, wireQuery)
+      : await this.search(wireQuery);
     // A realm that fails to answer is reported in the result, not thrown.
     // Answering with no cards would read as a search that found none.
     if (doc.meta.incomplete) {
       throw new Error(
-        `The search in ${this.realmURL} did not answer; no cards were returned`,
+        `The search in ${searchIn ?? this.realmURL} did not answer; no cards were returned`,
       );
     }
 
@@ -2804,7 +3257,8 @@ class RealmFsSession {
       let itemRef = entry.relationships?.item?.data;
       let item =
         itemRef && items.get(resourceIdentity(itemRef.type, itemRef.id));
-      let card = entry.id && item ? this.foundCard(entry.id, item) : undefined;
+      let card =
+        entry.id && item ? this.foundCard(entry.id, item, searchIn) : undefined;
       if (!card) {
         continue;
       }
@@ -2825,15 +3279,19 @@ class RealmFsSession {
     return { cards, total, truncated };
   }
 
+  // A card a search found, in this realm or in `otherRealm`, another realm
+  // the run reads. A card's path in another realm is its full URL.
   private foundCard(
     entryId: string,
     item: CardResource<Saved>,
+    otherRealm?: string,
   ): FoundCard | undefined {
     let id = this.resolveURL(entryId);
-    if (!id.startsWith(this.realmURL)) {
+    let root = otherRealm ?? this.realmURL;
+    if (!id.startsWith(root)) {
       return undefined;
     }
-    let file = this.relative(id);
+    let file = otherRealm ? id : this.relative(id);
     let path = file.endsWith('.json') ? file : `${file}.json`;
     // An item's references are relative to its own id.
     let adoptsFrom = item.meta.adoptsFrom;
@@ -2902,6 +3360,50 @@ class RealmFsSession {
     }
   }
 
+  // A text file in another realm this run reads. It is read fresh each time
+  // and held nowhere: the run never writes it, so no later write needs its
+  // content to check against.
+  private async readOtherText(url: string): Promise<string> {
+    this.countOtherFile(url);
+    let source = await this.otherRealms!.readSource(url);
+    if (source.status === 404) {
+      throw new Error(`File not found: ${url}`);
+    }
+    if (source.binary) {
+      throw new Error(`${url} is a binary file; realm.fs reads only text`);
+    }
+    if (source.status !== 200) {
+      throw new Error(`Unable to read ${url}: ${source.status}`);
+    }
+    if (source.tooLarge || source.content.length > this.maxTextChars) {
+      throw new Error(`File is too large: ${url}`);
+    }
+    if (!this.readUrls.has(url)) {
+      this.readUrls.add(url);
+      this.bytesRead += source.content.length;
+    }
+    return source.content;
+  }
+
+  // A file another realm holds counts toward the surface's file limit, as a
+  // file in this realm does, the first time the run reads the file.
+  private otherFiles = new Set<string>();
+
+  private countOtherFile(url: string) {
+    if (this.otherFiles.has(url)) {
+      return;
+    }
+    if (
+      this.known.size + this.binary.size + this.otherFiles.size >=
+      this.surface.limits.files
+    ) {
+      throw new Error(
+        `Realm code may touch at most ${this.surface.limits.files} files`,
+      );
+    }
+    this.otherFiles.add(url);
+  }
+
   private async load(url: string): Promise<string | undefined> {
     let content = await this.lookup(url);
     if (content === BINARY) {
@@ -2929,7 +3431,10 @@ class RealmFsSession {
     if (this.binary.has(url)) {
       return BINARY;
     }
-    if (this.known.size + this.binary.size >= this.surface.limits.files) {
+    if (
+      this.known.size + this.binary.size + this.otherFiles.size >=
+      this.surface.limits.files
+    ) {
       throw new Error(
         `Realm code may touch at most ${this.surface.limits.files} files`,
       );
@@ -2946,7 +3451,7 @@ class RealmFsSession {
       throw new Error(`File is too large: ${url}`);
     }
     let content = source.status === 404 ? undefined : source.content;
-    if (content !== undefined && content.length > MAX_FILE_SIZE) {
+    if (content !== undefined && content.length > this.maxTextChars) {
       throw new Error(`File is too large: ${url}`);
     }
     this.holdFile(url, content?.length ?? 0, `reading ${url}`);
@@ -2955,14 +3460,13 @@ class RealmFsSession {
   }
 
   private async save(
+    method: RealmRunnerCallMethod,
     url: string,
     content: string,
     expected: string | undefined,
     options?: { lint?: boolean },
   ) {
-    if (content.length > MAX_FILE_SIZE) {
-      throw new Error(`File is too large after editing: ${url}`);
-    }
+    this.checkWriteSize(method, url, content);
     if (this.closed) {
       this.refused += 1;
       throw new Error(`The run has ended; ${url} was not saved`);
@@ -3026,6 +3530,16 @@ class RealmFsSession {
   }
 }
 
+// The calls that write a file or a card, which the automation surface takes
+// in another realm the card gives `write` as in its own realm.
+const OTHER_REALM_WRITES = new Set([
+  'fs.writeText',
+  'fs.writeBytes',
+  'fs.replace',
+  'fs.copy',
+  'cards.update',
+]);
+
 // The longest console line an automation run reports; the rest is cut and
 // counted.
 const MAX_CONSOLE_LINE_CHARS = 10_000;
@@ -3038,8 +3552,12 @@ function milestoneName(value: unknown): string | undefined {
     : undefined;
 }
 
-function wholeNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+function taskText(value: unknown): string | undefined {
+  return typeof value === 'string' &&
+    value.trim() &&
+    value.length <= MAX_TASK_CHARS
+    ? value.trim()
+    : undefined;
 }
 
 // The progress event a one-way call reports, or undefined for arguments
@@ -3068,17 +3586,9 @@ function progressEvent(
       let name = milestoneName(args[0]);
       return name === undefined ? undefined : { kind: 'milestone', at, name };
     }
-    case 'progress.count': {
-      let [done, total] = args;
-      if (!wholeNumber(done)) {
-        return undefined;
-      }
-      if (total === null || total === undefined) {
-        return { kind: 'count', at, done };
-      }
-      return wholeNumber(total) && done <= total
-        ? { kind: 'count', at, done, total }
-        : undefined;
+    case 'progress.task': {
+      let text = taskText(args[0]);
+      return text === undefined ? undefined : { kind: 'task', at, text };
     }
     case 'console.log':
     case 'console.info':
@@ -3126,7 +3636,9 @@ function redactEvent(
       return { ...event, name: redactSecrets(event.name, secrets) };
     case 'console':
       return { ...event, message: redactSecrets(event.message, secrets) };
-    case 'count':
+    case 'task':
+      return { ...event, text: redactSecrets(event.text, secrets) };
+    case 'transform':
       return event;
     case 'error':
       return {
@@ -3135,6 +3647,27 @@ function redactEvent(
         ...(event.stack ? { stack: redactSecrets(event.stack, secrets) } : {}),
       };
   }
+}
+
+// The other realms an automation run reaches besides its own (ADR 026 §1.6),
+// and how it reads them. A run reads another realm's files as text and its
+// cards as the realm serves them, as data, so no module of that realm loads
+// into the run's tab (ADR 026 §1.2). A run writes only those the card gives
+// `write`, through the same calls as its own realm (`AutomationRealmIO`
+// routes each to its realm with the run's token), and the realm stages the
+// write in the run's overlay.
+export interface OtherRealmReads {
+  // Each realm's URL, ending in a slash.
+  realms: string[];
+  // Those of `realms` the run may write.
+  writeRealms: string[];
+  readSource: ReadSource;
+  listDirectory: ListDirectory;
+  readCard: ReadCard;
+  search: (
+    realmURL: string,
+    query: SearchEntryWireQuery,
+  ) => Promise<EntryCollectionDocument>;
 }
 
 // What an automation run reads and writes through: the realm, as its run's
@@ -3162,9 +3695,24 @@ export interface AutomationRealmIO {
   searchEntries: SearchEntriesFn;
   // The most bytes a card file may hold, as the realm enforces it.
   cardSizeLimitBytes: number;
+  // The most bytes any other file may hold, as the realm enforces it.
+  fileSizeLimitBytes: number;
+  // The other realms the run's token lets it read, and how it reads them.
+  otherRealms?: OtherRealmReads;
   // realm.resolve's model call, billed to the run's identity and counted
   // against the automation's `resolve` cap.
   resolve: Research['resolve'];
+  // Submits the batch a pass ends with, with the run's token (ADR 030 §1.2).
+  // Without it the run sends its AI requests at the normal price.
+  submitBatch?: SubmitRunBatch;
+  // Reads the run's journal with the run's token, before a later pass's
+  // script runs (`RunJournalRead`). It throws `BatchNotReadableYet` for a
+  // batch that completed and whose results couldn't be read yet.
+  readRunJournal?: (signal: AbortSignal) => Promise<RunJournalRead>;
+  // Sends one of a late batch's requests at the normal price, as
+  // `realm.resolve` sends its request: billed to the run's identity and
+  // counted against the automation's `resolve` cap.
+  resolveChat?: ResolveChat;
 }
 
 export interface AutomationRunOptions {
@@ -3175,6 +3723,18 @@ export interface AutomationRunOptions {
   automation: AutomationRunContext;
   // The automation's `seconds` cap; see `automationTimeLimitMs`.
   secondsCap: number;
+  // How long a batch the pass ends with may take, in minutes: the automation
+  // card's `batchDeadlineMinutes`.
+  batchDeadlineMinutes?: number;
+  // Whether the pass may send its AI requests as one batch and end (ADR 030
+  // §1.2): a run, not a Preview, whose card turns batched AI on and that has
+  // batches left. Otherwise each `realm.resolve` goes at the normal price.
+  batching?: boolean;
+  // For a later pass of a run that waited on a batch: when the run's first
+  // pass started. The pass reads the run's journal (`io.readRunJournal`)
+  // before its script runs and replays it, and the script's clock reads this
+  // time plus the time the pass has taken (ADR 030 §1.6).
+  replayFrom?: string;
   io: AutomationRealmIO;
   progress: RunProgressSink;
   // Values the run holds that must never reach its progress, such as its
@@ -3184,27 +3744,50 @@ export interface AutomationRunOptions {
 }
 
 export interface AutomationRunResult {
-  // The script's return value, as JSON.
+  // The script's return value, as JSON. Empty for a pass that ended on a
+  // batch.
   scriptResult: string;
-  // The files the run wrote, in the order of their first write.
+  // The files the pass wrote, in the order of their first write.
   written: string[];
-  // Files the run wrote with the content they already held.
+  // Files the pass wrote with the content they already held.
   unchanged: string[];
+  // Set when the pass sent the AI requests its script waits on as one batch
+  // and ended without finishing the script: the run waits on the batch with
+  // this id (ADR 030 §1.2).
+  waitingOn?: string;
 }
 
-// Runs an automation's script on the automation surface (ADR 025): the
-// interactive surface's engine and method names, with the automation's
-// allowlist of methods, its time limit in place of the 100-second deadline,
-// none of the interactive per-run limits, and its progress and console lines
-// sent to `progress` rather than to a chat. A method off the surface rejects
-// in the script with a message that says so. Writes go out through `io`, to
-// be staged; committing them is the caller's step, once this resolves. The
-// script's result, its error and every progress event are redacted with
-// `secrets` before they leave here.
+// Runs one pass of an automation's script on the automation surface (ADR
+// 025): the interactive surface's engine and method names, with the
+// automation's allowlist of methods, its time limit in place of the
+// 100-second deadline, none of the interactive per-run limits, and its
+// progress and console lines sent to `progress` rather than to a chat. A
+// method off the surface rejects in the script with a message that says so.
+// Writes go out through `io`, to be staged; committing them is the caller's
+// step, once the script finishes. The script's result, its error and every
+// progress event are redacted with `secrets` before they leave here.
+//
+// With `batching`, a script that waits on nothing but `realm.resolve`
+// requests has them sent as one batch, and the pass ends there: the run
+// waits on the batch. A later pass (`replayFrom`) reads the run's journal
+// first, with the batch's answers, and replays it, so the script picks up
+// where the last pass stopped (ADR 030 §1.6, `run-batching.ts`). A Preview
+// never batches: its `realm.resolve` calls go at the normal price, in one
+// pass, as a run without batched AI sends them.
 export async function runAutomationScript(
   options: AutomationRunOptions,
 ): Promise<AutomationRunResult> {
-  let { code, automation, io, progress, signal } = options;
+  return await runAutomationPass(
+    options,
+    automationTimeLimitMs(options.secondsCap),
+  );
+}
+
+async function runAutomationPass(
+  options: AutomationRunOptions,
+  timeoutMs: number,
+): Promise<AutomationRunResult> {
+  let { code, io, progress, signal, automation } = options;
   // The realm server logs each call it makes for the run as it makes it, so
   // the script's lines recorded before a call are sent first, and the run's
   // log keeps one order.
@@ -3220,7 +3803,6 @@ export async function runAutomationScript(
       return await call(...args);
     };
   let secrets = options.secrets ?? [];
-  let timeoutMs = automationTimeLimitMs(options.secondsCap);
   let realmURL = ensureTrailingSlash(options.realmURL);
   let paths = new RealmPaths(new URL(realmURL));
   // Whether a reference, in any form the network resolves, names this realm
@@ -3248,17 +3830,28 @@ export async function runAutomationScript(
     io.readCard,
     afterFlush(io.runOperations),
     io.searchEntries,
-    // Every search stays in the automation's realm.
+    // A search reaches the automation's realm, and the other realms the
+    // run reads that it names.
     (realms) => {
-      let outside = (realms ?? []).filter(
-        (realm) => !inThisRealm(ensureTrailingSlash(realm), true),
+      let readable = new Set(
+        (io.otherRealms?.realms ?? []).map((realm) =>
+          ensureTrailingSlash(realm),
+        ),
+      );
+      let named = (realms ?? []).map((realm) =>
+        ensureTrailingSlash(io.resolveURL(realm, realmURL)),
+      );
+      let outside = named.filter(
+        (realm) => realm !== realmURL && !readable.has(realm),
       );
       if (outside.length > 0) {
         throw new Error(
-          `An automation run searches only its own realm, ${realmURL}, not ${outside.join(', ')}`,
+          readable.size > 0
+            ? `An automation run searches its own realm, ${realmURL}, and the realms it reads (${[...readable].join(', ')}), not ${outside.join(', ')}`
+            : `An automation run searches only its own realm, ${realmURL}, not ${outside.join(', ')}`,
         );
       }
-      return [realmURL];
+      return named.length > 0 ? [...new Set(named)] : [realmURL];
     },
     refused('realm.capture'),
     (reference) => inThisRealm(reference),
@@ -3276,6 +3869,7 @@ export async function runAutomationScript(
     // checks that on every call the run's token carries.
     { mayRead: true, mayWrite: true },
     io.cardSizeLimitBytes,
+    io.fileSizeLimitBytes,
     new RoomActions({
       checkSkill: refused('room.enableSkills'),
       knownModels: refused('room.setModel'),
@@ -3290,8 +3884,17 @@ export async function runAutomationScript(
     refused('realm.operations.capabilities'),
     AUTOMATION_SURFACE,
   );
-  let record = (event: RunProgressEvent) =>
+  if (io.otherRealms) {
+    session.readsOtherRealms(io.otherRealms);
+  }
+  // The milestone the script is in, which a batch the pass ends with names.
+  let milestone: string | undefined;
+  let record = (event: RunProgressEvent) => {
+    if (event.kind === 'milestone') {
+      milestone = event.name;
+    }
     progress.record(redactEvent(event, secrets));
+  };
   session.onProgress = record;
   session.onActivity = (line) =>
     record({ kind: 'activity', at: Date.now(), line });
@@ -3302,6 +3905,13 @@ export async function runAutomationScript(
       session.idle(),
       new Promise((wake) => setTimeout(wake, STOP_GRACE_MS)),
     ]);
+    // One line for the run's transforms rather than one per call: a script
+    // that transforms in a loop would otherwise push its own console and
+    // milestone lines out of the log.
+    let transforms = session.transformTally;
+    if (transforms.calls > 0) {
+      record({ kind: 'transform', at: Date.now(), ...transforms });
+    }
     let dropped = session.progressDropped;
     if (dropped > 0) {
       record({
@@ -3313,28 +3923,99 @@ export async function runAutomationScript(
     }
   };
   let result;
+  let waitingOn: string | undefined;
+  let stop = signal ?? new AbortController().signal;
   try {
-    result = await runRealmCode(
-      {
-        code,
-        realmURL,
-        timeoutMs,
-        surface: 'automation',
-        automation,
+    let journal = new RunJournal();
+    let clockOffsetMs: number | undefined;
+    if (options.replayFrom !== undefined) {
+      let read = await withinTimeLimit(
+        readRunJournal(io, stop, endsAt),
+        endsAt,
+        signal,
+      );
+      let resolveChat = io.resolveChat
+        ? afterFlush(io.resolveChat)
+        : async () => {
+            throw new Error(
+              "This run's tab has no way to send a late batch's requests at the normal price",
+            );
+          };
+      let filled = await withinTimeLimit(
+        journalFromRead(read, resolveChat, stop, (work) =>
+          session.withResearchTimeout(
+            'realm.resolve',
+            work,
+            session.surface.limits.resolveTimeoutMs,
+          ),
+        ),
+        endsAt,
+        signal,
+      );
+      journal = filled.journal;
+      if (filled.line) {
+        record({ kind: 'task', at: Date.now(), text: filled.line });
+      }
+      clockOffsetMs = Date.parse(options.replayFrom) - Date.now();
+    }
+    let replay = runReplay({
+      journal,
+      batching: options.batching === true && !automation.dryRun,
+      submit: io.submitBatch,
+      resolve: (args) => session.call('resolve', args),
+      deadlineSeconds: Math.max(
+        1,
+        Math.round(
+          (options.batchDeadlineMinutes ?? DEFAULT_BATCH_DEADLINE_MINUTES) * 60,
+        ),
+      ),
+      milestone: () => milestone,
+      // A milestone the script entered before the point where the last pass
+      // stopped is the one a batch from here names.
+      observe: (method, args) => {
+        if (method === 'progress.milestone' && typeof args[0] === 'string') {
+          milestone = args[0];
+        }
       },
-      (method, args) => session.call(method, args),
-      signal,
-      (count) => (session.progressDroppedInWorker = count),
-    );
+      flush: flushProgress,
+      note: (line) => record({ kind: 'task', at: Date.now(), text: line }),
+      signal: stop,
+      onSubmitted: (batchId) => (waitingOn = batchId),
+    });
+    try {
+      result = await runRealmCode(
+        {
+          code,
+          // The journal's read and a late batch's requests came out of the
+          // run's time limit.
+          timeoutMs: Math.max(1, endsAt - Date.now()),
+          realmURL,
+          surface: 'automation',
+          automation,
+          ...(clockOffsetMs ? { clockOffsetMs } : {}),
+        },
+        (method, args) => session.call(method, args),
+        signal,
+        (count) => (session.progressDroppedInWorker = count),
+        replay,
+      );
+    } catch (error) {
+      if (error instanceof RunPassEnded && waitingOn !== undefined) {
+        await settle();
+        return { scriptResult: '', written: [], unchanged: [], waitingOn };
+      }
+      throw error;
+    }
+    if (journal.untakenEntries > 0) {
+      throw divergedError(journal);
+    }
     await settle();
     // The card updates the script made are saved after it finishes, still
     // inside the run's time limit. A save that fails is the script's
     // `realm.cards.update` call failing, after the script let go of it.
     await withinTimeLimit(
       session.saveCardUpdates().catch((error: unknown) => {
-        throw new RealmCallFailure(
-          error instanceof Error ? error.message : String(error),
-        );
+        throw new RealmCallFailure(describeError(error));
       }),
       endsAt,
       signal,
@@ -3356,7 +4037,7 @@ export async function runAutomationScript(
     record({
       kind: 'error',
       at: Date.now(),
-      message: failure instanceof Error ? failure.message : String(failure),
+      message: describeError(failure),
       ...(line !== undefined ? { line } : {}),
       ...(location?.stack ? { stack: location.stack } : {}),
     });
@@ -3368,6 +4049,58 @@ export async function runAutomationScript(
     unchanged: [...session.unchanged],
   };
 }
+
+// The run's journal, read with the run's token before a later pass's script
+// runs. A batch that completed and whose results can't be read yet is asked
+// for again, within at most a third of the pass's time left and ten seconds.
+// A read that never succeeds throws `BatchNotReadableYet`, and the run's tool
+// tells the worker, which puts the run back to waiting for the tick to try
+// again: the batch's results must be used while OpenRouter holds them.
+async function readRunJournal(
+  io: AutomationRealmIO,
+  signal: AbortSignal,
+  endsAt: number,
+): Promise<RunJournalRead> {
+  if (!io.readRunJournal) {
+    throw new Error(
+      "This run waited on a batch, and its tab has no way to read the run's journal",
+    );
+  }
+  let retryUntil =
+    Date.now() +
+    Math.min(JOURNAL_READ_RETRY_LIMIT_MS, (endsAt - Date.now()) / 3);
+  for (let retry = 0; ; retry++) {
+    let wait = JOURNAL_READ_BACKOFF_MS[retry];
+    try {
+      return await io.readRunJournal(signal);
+    } catch (error) {
+      if (
+        !(error instanceof BatchNotReadableYet) ||
+        wait === undefined ||
+        Date.now() + wait > retryUntil
+      ) {
+        throw error;
+      }
+      await new Promise((wake) => setTimeout(wake, wait));
+    }
+  }
+}
+
+// How long a pass waits before each retry of a completed batch it couldn't
+// read yet, and the most it spends retrying. The realm server already
+// retries its own read, so the tab asks once more.
+const JOURNAL_READ_BACKOFF_MS = [2_000];
+const JOURNAL_READ_RETRY_LIMIT_MS = 10_000;
+
+// The realm server's answer for a completed batch whose results it couldn't
+// read from OpenRouter: the pass asks again, and the run goes back to
+// waiting when no try reads it.
+export class BatchNotReadableYet extends Error {}
+
+// The realm server's answer for a batch still being answered and not yet
+// due, as for an attempt that took a pass over right after its submit: the
+// run goes back to waiting on it.
+export class BatchNotDueYet extends Error {}
 
 // Settles as `work` does, or rejects once the run's time limit passes or
 // `signal` aborts, whichever comes first.
@@ -3426,13 +4159,13 @@ function redactedError(error: unknown, secrets: readonly string[]): unknown {
   if (error instanceof Error) {
     return new Error(redactSecrets(error.message, secrets));
   }
-  return new Error(redactSecrets(String(error), secrets));
+  return new Error(redactSecrets(describeError(error), secrets));
 }
 
 // A run past its time limit says which limit it reached, whichever of
 // QuickJS's interrupt and the runner's own timer stopped it.
 function automationRunError(error: unknown, timeoutMs: number): unknown {
-  let message = error instanceof Error ? error.message : String(error);
+  let message = describeError(error);
   if (
     error instanceof RealmScriptError ||
     !/interrupted|exceeded the \d+ms time limit/.test(message)
@@ -3546,7 +4279,7 @@ function fileDiff(session: RealmFsSession, url: string): string | undefined {
 function failureReport(session: RealmFsSession, error: unknown): string {
   // Writes are saved as they happen, so a failed run can have saved some
   // files already. Name them, so the model knows what state it left.
-  let message = error instanceof Error ? error.message : String(error);
+  let message = describeError(error);
   let saved = [...session.saved];
   // A call the script did not await either finished before the session
   // closed, and is named as saved, or was refused after it closed. Which
@@ -3574,6 +4307,11 @@ function failureReport(session: RealmFsSession, error: unknown): string {
   // them again. The run failed, so none of them is opened.
   if (session.createdWorkspaces.length > 0) {
     report += ` Workspaces already created by this run: ${session.createdWorkspaces.join(', ')}`;
+  }
+  // An automation run started or an automation switched on spends, so
+  // name each, so a retry does not start or switch it on again.
+  if (session.automationActions.length > 0) {
+    report += ` Automation actions this run already took: ${session.automationActions.join('; ')}`;
   }
   // A delete cannot be undone, so the model must know it happened.
   if (session.deletedWorkspaces.length > 0) {
@@ -3613,6 +4351,7 @@ function failureReport(session: RealmFsSession, error: unknown): string {
 }
 
 const UTF8 = new TextDecoder('utf-8', { fatal: true });
+const UTF8_ENCODER = new TextEncoder();
 
 async function sha256(bytes: Uint8Array): Promise<string> {
   let digest = await crypto.subtle.digest('SHA-256', bytes as BufferSource);
@@ -3732,6 +4471,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
   @service declare private realm: RealmService;
   @service declare private realmServer: RealmServerService;
   @service declare private recentFilesService: RecentFilesService;
+  @service declare private secureWindow: SecureWindowService;
   @service declare private store: StoreService;
   @service declare private toolService: ToolService;
 
@@ -3783,6 +4523,48 @@ export default class RunRealmCodeTool extends HostBaseTool<
     'realm.activity({ message, current, total }) (current is 1-based into the ' +
     'plan; add count and of for progress inside a step, e.g. page 3 of 5), ' +
     'can create workspaces with realm.workspaces.create, ' +
+    "can read an Automation card's estimate, monthly cap and key approvals " +
+    'with realm.automations.estimate(path), and, once the person asks for ' +
+    'it in the chat, can Preview the automation with ' +
+    'realm.automations.preview(path), run it once now with ' +
+    'realm.automations.runNow(path), or switch it on with ' +
+    'realm.automations.switchOn(path), which makes the person its payer (a ' +
+    'one-time run is a once trigger on the card, then a switch-on). Name the ' +
+    'card by a literal path in each of those three calls: the run waits for ' +
+    "the person's click on a panel that shows the card's triggers, Boxel's " +
+    'estimate and the monthly cap, and refuses a card the panel did not ' +
+    'show, a card or script that changed since the panel read it, and a ' +
+    'write in the same script to the card or its script. preview and ' +
+    'runNow answer { run, state }; in a later script, ' +
+    'realm.automations.readRun(run) answers { run, automation, state ' +
+    '(pending, running, complete, error or canceled), dryRun, ' +
+    'errorReason?, errorMessage?, timings, cost, writes, stagedFiles? ' +
+    "(a complete Preview's [{ path, size, realm? }], realm naming another " +
+    "workspace the file was staged in), committedPaths? (a Run now's saved " +
+    'paths in its own workspace), committedRealms? ([{ realm, paths }] ' +
+    'saved in other workspaces), pendingRealms? (workspaces a run still ' +
+    'saving, errorReason commit-pending, has yet to reach: read the run ' +
+    'again later, and never rerun it for that), unbatchedAI? ({ reason, ' +
+    'message }: why Boxel did not let a run whose card turns batched AI on ' +
+    'batch, reason not-switched-on, switched-on-without-batched-ai, ' +
+    'automation-not-active, no-batches-left or preview; its absence does ' +
+    'not mean every request was batched, since requests a run sends at the ' +
+    'normal price for other reasons are named only in logLines), ' +
+    'logLines: [{ level, message, scriptLine? ' +
+    '}], logLinesMore }, and realm.automations.readPreviewFile(run, path, ' +
+    'realm?) answers { path, bytes, text?, truncated? } for one file a ' +
+    'Preview staged, passing the realm stagedFiles names for a file in ' +
+    'another workspace. switchOn answers ' +
+    '{ state, nextRun, keyApprovals: { approved, secureWindow?, forYou, ' +
+    'byOthers, needShare, suspended } }: the Boxel popup opens for the ' +
+    'approvals in forYou, and secureWindow says whether the popup opened ' +
+    '("opened") or the browser blocked the popup ("blocked"); on ' +
+    '"blocked", tell the user to click "Open the popup" in the dialog the ' +
+    'app shows; ' +
+    'tell the person who must approve each one in byOthers, that a realm ' +
+    'administrator must share a key for each operation in needShare, that ' +
+    'each share in suspended waits for its owner to resume the share, and ' +
+    'that the automation runs nothing until every approval lands. ' +
     'can change the skills and model of this room with room.*, can read ' +
     "the user's plan, credit balance and this room's spend with " +
     'room.credits(), and can ' +
@@ -3794,6 +4576,12 @@ export default class RunRealmCodeTool extends HostBaseTool<
     'field path. Neither has the ' +
     ".data of a card's .json file. realm.cards.get throws when it cannot " +
     'read the card, with the reason, so a card it answers was found. ' +
+    'To filter, group, sum or sort a list of more than a few dozen items a ' +
+    'script holds (an API response, a JSON file, the cards a search found), ' +
+    'use realm.transform, not a ' +
+    'JavaScript loop: pass it the array itself, not the response around ' +
+    'it, and return only the result, never the raw data. Before the first ' +
+    `program, read the realm.transform section of ${SKILLS_REALM_PREFIX}source-code-editing/SKILL.md. ` +
     'A card that ' +
     'realm.cards.get reports as not indexed while the workspace is not ' +
     'indexing will not index by waiting: run ' +
@@ -3845,6 +4633,10 @@ export default class RunRealmCodeTool extends HostBaseTool<
   onEdits?: (edits: RealmFileEdit[]) => void;
   // The tool service hands a run a way to ask its reader (realm.ask).
   onAsk?: (request: ScriptAsk) => Promise<{ answer: string; label: string }>;
+  // What the reader confirmed at this call's gate for each automation the
+  // script starts or switches on, as Boxel read the card and the estimate
+  // for the gate. A start call with no confirmation here is refused.
+  confirmedAutomations: AutomationConfirmation[] = [];
   private publishEdits(session: RealmFsSession) {
     this.onEdits?.([...session.edits].map(([url, edit]) => ({ url, ...edit })));
   }
@@ -3906,6 +4698,195 @@ export default class RunRealmCodeTool extends HostBaseTool<
     return commandModule.RunRealmCodeInput;
   }
 
+  private get automationIO(): AutomationIO {
+    return automationIOFor({
+      realmServer: this.realmServer,
+      network: this.network,
+    });
+  }
+
+  // realm.automations.*, for the person who started the run. A Preview, a
+  // Run now or a switch-on goes ahead only for a card the person confirmed at
+  // the gate, and a switch-on agrees to the monthly cap the person saw there.
+  private automationActions(rootURL: string, code: string): AutomationActions {
+    let io = this.automationIO;
+    let confirmed = (call: AutomationStartCall, cardURL: string) => {
+      let confirmation = this.confirmedAutomations.find(
+        (c) => c.call === call && c.cardURL === cardURL,
+      );
+      if (!confirmation) {
+        throw new Error(
+          `${call} needs the person to confirm ${cardURL} at this call's approval panel, which shows the automation's triggers, estimate and monthly cap; the person has not confirmed it, so nothing ran. Ask the person in the chat, then run the call again`,
+        );
+      }
+      if (confirmation.problem) {
+        throw new Error(confirmation.problem);
+      }
+      return confirmation;
+    };
+    // The card and its script must still be what the person confirmed: an
+    // edit from anywhere between the gate's read and the call refuses it.
+    let unchanged = async (confirmation: AutomationConfirmation) => {
+      let now = await loadAutomationConfirmation(
+        io,
+        { call: confirmation.call, path: confirmation.path },
+        rootURL,
+      );
+      if (
+        now.declaration === undefined ||
+        now.declaration !== confirmation.declaration
+      ) {
+        throw new Error(
+          `${confirmation.cardURL} or the script the card runs changed after the person confirmed the automation, so Boxel didn't start or switch on the automation. Show the person the automation as the card is now, and ask again`,
+        );
+      }
+    };
+    let named = namedAutomationCalls(code);
+    let confirmedFiles = new Set<string>();
+    for (let call of named) {
+      try {
+        confirmedFiles.add(`${automationCardURL(call.path, rootURL)}.json`);
+      } catch {
+        // a path outside the workspace names no file of the run's
+      }
+    }
+    for (let confirmation of this.confirmedAutomations) {
+      if (confirmation.scriptURL) {
+        confirmedFiles.add(confirmation.scriptURL);
+      }
+    }
+    let failed = (answer: { error: string; code?: string }) =>
+      new Error(
+        answer.code ? `${answer.error} (${answer.code})` : answer.error,
+      );
+    return {
+      named,
+      confirmedFiles,
+      estimate: async (cardURL) => {
+        let estimate = await automationEstimate(io, cardURL, rootURL);
+        if (!estimate.ok) {
+          throw new Error(estimate.error);
+        }
+        let { switchedOn, monthlyCredits, keyApprovals } = estimate.attributes;
+        return {
+          automation: cardURL,
+          switchedOn,
+          monthlyCredits,
+          estimatedCredits: estimate.attributes.estimate?.credits,
+          perRunCredits: estimate.attributes.estimate?.perRun?.totalCredits,
+          ...(keyApprovals
+            ? { keyApprovals: keyApprovalReport(keyApprovals) }
+            : {}),
+        };
+      },
+      start: async (call, cardURL) => {
+        let confirmation = confirmed(call, cardURL);
+        await unchanged(confirmation);
+        if (call === 'realm.automations.switchOn') {
+          return await this.switchOn(io, confirmation, rootURL, failed);
+        }
+        let kind: 'preview' | 'runNow' =
+          call === 'realm.automations.preview' ? 'preview' : 'runNow';
+        // One click starts one run: the realm server answers the same run
+        // again for the same click id.
+        confirmation.click ??= crypto.randomUUID();
+        let answer = await startAutomationRun(
+          io,
+          kind,
+          cardURL,
+          rootURL,
+          confirmation.click,
+        );
+        if (!answer.ok) {
+          throw failed(answer);
+        }
+        return {
+          automation: cardURL,
+          run: answer.data.id,
+          state: answer.data.attributes?.state,
+          dryRun: answer.data.attributes?.dryRun === true,
+        };
+      },
+      readRun: async (runId) => {
+        let answer = await automationRunReport(io, rootURL, runId);
+        if (!answer.ok) {
+          throw failed(answer);
+        }
+        return answer.data.attributes ?? {};
+      },
+      readPreviewFile: async (runId, path, stagedRealm) => {
+        let answer = await automationPreviewFile(
+          io,
+          rootURL,
+          runId,
+          path,
+          stagedRealm,
+        );
+        if (!answer.ok) {
+          throw new Error(answer.error);
+        }
+        let { ok: _ok, ...file } = answer;
+        return file;
+      },
+    };
+  }
+
+  // Switches the automation on for the person, who becomes its payer, at the
+  // monthly cap the person confirmed. Key approvals the person can give open in the secure
+  // window; the answer names who gives the rest.
+  private async switchOn(
+    io: AutomationIO,
+    confirmation: AutomationConfirmation,
+    rootURL: string,
+    failed: (answer: { error: string; code?: string }) => Error,
+  ) {
+    let { cardURL } = confirmation;
+    if (confirmation.monthlyCredits === null) {
+      throw new Error(
+        `${cardURL} sets no monthly credit cap (caps.monthlyCredits), and an automation switches on only at a monthly cap the person confirms`,
+      );
+    }
+    let answer = await switchAutomationOn(
+      io,
+      cardURL,
+      rootURL,
+      confirmation.monthlyCredits,
+    );
+    if (!answer.ok) {
+      throw failed(answer);
+    }
+    let attributes = answer.data.attributes ?? {};
+    let approvals = keyApprovalReport(answer.meta?.keyApprovals);
+    let secureWindow: string | undefined;
+    if (approvals.forYou.length > 0) {
+      secureWindow = this.secureWindow.open(
+        secureWindowURL({
+          mode: 'approve',
+          automation: cardURL,
+          reason:
+            'Approve the keys the automation calls with, so the automation can run',
+        }),
+      );
+    }
+    return {
+      automation: cardURL,
+      state: attributes.state,
+      nextRun: attributes.nextRun ?? null,
+      monthlyCredits: confirmation.monthlyCredits,
+      estimatedCredits: answer.meta?.estimate?.credits,
+      keyApprovals: {
+        approved: approvals.approved,
+        // The popup opened ("opened"), or the browser blocked the popup and
+        // the app shows the person an "Open the popup" button ("blocked").
+        ...(secureWindow ? { secureWindow } : {}),
+        forYou: approvals.forYou,
+        byOthers: approvals.byOthers,
+        needShare: approvals.needShare,
+        suspended: approvals.suspended,
+      },
+    };
+  }
+
   // `realm` and `roomId` fall back to the workspace and room the call came
   // from, so a model that leaves them out still gets its script run.
   requireInputFields = ['code'];
@@ -3929,7 +4910,10 @@ export default class RunRealmCodeTool extends HostBaseTool<
     // Resolve to the realm's own identifier: the fallback realm URL can come
     // without the trailing slash a realm root has.
     let realmId = rri(realmInput.endsWith('/') ? realmInput : `${realmInput}/`);
-    let realmURL = this.realmOfInput(realmId);
+    let realmURL = runRealmOf(
+      { realm: this.realm, network: this.network },
+      realmInput,
+    );
     // Read and write are separate grants, and either one is enough to run:
     // in a workspace the user can only read, each write is refused on its
     // own. In one the user can only write, the realm refuses each read,
@@ -3961,6 +4945,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
     }
 
     let namedCalls = clickRequiredCallsIn(input.code);
+    let automations = this.automationActions(rootURL, input.code);
     let extraTime = extraRunTimeMs(input.code);
     let runTimeoutMs = RUN_TIMEOUT_MS + extraTime;
     let callDeadlineMs = CALL_DEADLINE_MS + extraTime;
@@ -4038,6 +5023,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
           mayWrite: this.realm.canWrite(realmURL),
         },
         this.environmentService.cardSizeLimitBytes,
+        this.environmentService.fileSizeLimitBytes,
         new RoomActions({
           checkSkill: (id) => this.checkSkill(id),
           knownModels: () => this.matrixService.pickableModelIds(roomId),
@@ -4054,6 +5040,8 @@ export default class RunRealmCodeTool extends HostBaseTool<
             { ...search, tool: 'run-realm-code', realm: rootURL },
           ),
         (checks) => this.capabilities.check(rootURL, checks),
+        INTERACTIVE_SURFACE,
+        automations,
       );
     let session = newSession();
     session.onActivity = this.publishActivity;
@@ -4247,6 +5235,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
       ),
       createdWorkspaces: [...session.createdWorkspaces],
       deletedWorkspaces: [...session.deletedWorkspaces],
+      automationActions: [...session.automationActions],
       indexActions: [...session.indexActions],
       activity: [...fixActivity, ...session.activity, ...summaryLines],
       scriptFixes,
@@ -4421,7 +5410,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
       }
       await new ShowCardTool(this.toolContext).execute({ cardId });
     } catch (error) {
-      let message = error instanceof Error ? error.message : String(error);
+      let message = describeError(error);
       return { showError: `The card was not shown. ${message}` };
     }
     return { shownCard: cardId };
@@ -4480,7 +5469,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
       }
       return { action: action.action, target, status: 'done' };
     } catch (error) {
-      let detail = error instanceof Error ? error.message : String(error);
+      let detail = describeError(error);
       log.debug(`realm.ui.${action.action} failed: ${detail}`);
       return { action: action.action, target, status: 'failed', detail };
     }
@@ -4664,23 +5653,10 @@ export default class RunRealmCodeTool extends HostBaseTool<
       headers: { Accept: SupportedMimeType.CardSource },
       cache: 'no-store',
     });
-    let { status } = response;
-    if (status !== 200) {
-      await response.body?.cancel();
-      return { status, content: '', binary: false };
-    }
-    if (Number(response.headers.get('content-length')) > MAX_READ_BYTES) {
-      await response.body?.cancel();
-      let contentType = response.headers.get('content-type');
-      let binary = !!contentType && isBinaryContentType(contentType);
-      return { status, content: '', binary, tooLarge: !binary };
-    }
-    let bytes = new Uint8Array(await response.arrayBuffer());
-    try {
-      return { status, content: UTF8.decode(bytes), binary: false };
-    } catch {
-      return { status, content: '', binary: true };
-    }
+    return await sourceRead(
+      response,
+      this.environmentService.fileSizeLimitBytes,
+    );
   }
 
   // Checks the file still does not exist, and saves the bytes as they are.
@@ -5001,16 +5977,78 @@ export default class RunRealmCodeTool extends HostBaseTool<
   // room. No write is tracked against a chat, and no file is linted, since a
   // run can't write a module. Each call carries the token this tab holds for
   // the realm, which for an automation run is the run's token.
-  automationRealmIO(realmURL: string): AutomationRealmIO {
+  automationRealmIO(
+    realmURL: string,
+    {
+      runToken,
+      otherRealms = [],
+      writeRealms = [],
+    }: {
+      // The run's token, which a call to another realm carries, since the
+      // tab holds a session for the automation's realm alone (ADR 026 §1.2).
+      runToken?: string;
+      // The other realms the token lets the run read (`run.grantedRealms`,
+      // `run.readRealms`).
+      otherRealms?: string[];
+      // Those of them it lets the run write (`run.writeRealms`).
+      writeRealms?: string[];
+    } = {},
+  ): AutomationRealmIO {
     let rootURL = ensureTrailingSlash(realmURL);
     let send = this.proxySend();
+    let resolveRealm = (realm: string) =>
+      ensureTrailingSlash(
+        this.network.virtualNetwork.resolveURL(realm, rootURL).href,
+      );
+    let reads =
+      otherRealms.length > 0
+        ? this.otherRealmReads(
+            otherRealms.map(resolveRealm),
+            writeRealms.map(resolveRealm),
+            runToken,
+          )
+        : undefined;
+    let writable = reads?.writeRealms ?? [];
+    // The other realm a write or its conflict check reaches, or undefined
+    // for the automation's own realm. Each goes to that realm with the run's
+    // token, which stages the write in the run's overlay there.
+    let writeRealmOf = (url: string) =>
+      url.startsWith(rootURL)
+        ? undefined
+        : writable.find((realm) => url.startsWith(realm));
+    let otherWrites = reads
+      ? this.otherRealmWrites(reads, runToken)
+      : undefined;
     return {
-      readSource: (url) => this.readSource(url),
+      ...(reads ? { otherRealms: reads } : {}),
+      readSource: (url) =>
+        writeRealmOf(url) && reads
+          ? reads.readSource(url)
+          : this.readSource(url),
       writeFile: (url, content, expected) =>
-        this.writeFile(undefined, url, content, expected, { lint: false }),
-      saveCards: (updates) => this.saveCards(undefined, rootURL, updates),
+        writeRealmOf(url) && otherWrites
+          ? otherWrites.writeFile(url, content, expected)
+          : this.writeFile(undefined, url, content, expected, { lint: false }),
+      // Each realm's card updates go to that realm in one atomic request.
+      // The realms commit apart after the script, each all or none.
+      saveCards: async (updates) => {
+        let byRealm = new Map<string | undefined, typeof updates>();
+        for (let update of updates) {
+          let realm = writeRealmOf(update.url);
+          byRealm.set(realm, [...(byRealm.get(realm) ?? []), update]);
+        }
+        for (let [realm, group] of byRealm) {
+          if (realm && otherWrites) {
+            await otherWrites.saveCards(realm, group);
+          } else {
+            await this.saveCards(undefined, rootURL, group);
+          }
+        }
+      },
       writeBinaryFile: (url, bytes) =>
-        this.writeBinaryFile(undefined, url, bytes),
+        writeRealmOf(url) && otherWrites
+          ? otherWrites.writeBinaryFile(url, bytes)
+          : this.writeBinaryFile(undefined, url, bytes),
       listDirectory: (url) => this.listDirectory(url),
       searchCards: (query) =>
         this.searchRealm(rootURL, query, { linksOnly: true }),
@@ -5018,11 +6056,263 @@ export default class RunRealmCodeTool extends HostBaseTool<
         this.network.virtualNetwork.resolveURL(reference, base).href,
       readCard: (id) => this.readCard(id, rootURL),
       runOperations: (entries) => this.runOperations(entries, rootURL),
-      // The run searches only its own realm, which `runAutomationScript`
-      // holds it to before a search is sent.
-      searchEntries: (query) => this.searchRealm(rootURL, query),
+      // The run searches its own realm and the other realms it reads, which
+      // `runAutomationScript` holds it to before a search is sent. Each realm
+      // answers through its own `_search`, and the answers merge as the
+      // realm server's federated search merges them.
+      searchEntries: async (query, realms) => {
+        let targets = realms?.length ? realms : [rootURL];
+        let docs = await Promise.all(
+          targets.map(async (realm) => {
+            try {
+              let doc =
+                realm === rootURL || !reads
+                  ? await this.searchRealm(rootURL, query)
+                  : await reads.search(realm, query);
+              return {
+                ...doc,
+                meta: {
+                  ...doc.meta,
+                  realmTotals: { [realm]: doc.meta.page.total },
+                },
+              };
+            } catch (error) {
+              if (targets.length === 1) {
+                throw error;
+              }
+              return undefined;
+            }
+          }),
+        );
+        return mergeEntryDocuments(docs);
+      },
       cardSizeLimitBytes: this.environmentService.cardSizeLimitBytes,
+      fileSizeLimitBytes: this.environmentService.fileSizeLimitBytes,
       resolve: (request, signal) => resolveJSON(request, send, signal),
+    };
+  }
+
+  // An automation run's reads of other realms. Each request carries the run's
+  // token explicitly, since the tab holds no session for those realms; a
+  // realm the run reads that is public (the base and catalog realms) answers
+  // a run's read the same way. A card is read as the realm serves it, as
+  // card+json data with its computed fields, so the read loads none of the
+  // realm's modules into the tab (ADR 026 §1.2).
+  private otherRealmReads(
+    realms: string[],
+    writeRealms: string[],
+    runToken: string | undefined,
+  ): OtherRealmReads {
+    let authorized = (init: RequestInit = {}): RequestInit =>
+      runToken
+        ? {
+            ...init,
+            headers: { ...(init.headers ?? {}), Authorization: runToken },
+          }
+        : init;
+    return {
+      realms,
+      writeRealms: writeRealms.filter((realm) => realms.includes(realm)),
+      readSource: async (url) => {
+        let response = await this.network.authedFetch(
+          url,
+          authorized({
+            headers: { Accept: SupportedMimeType.CardSource },
+            cache: 'no-store',
+          }),
+        );
+        return await sourceRead(
+          response,
+          this.environmentService.fileSizeLimitBytes,
+        );
+      },
+      listDirectory: async (url) =>
+        directoryListing(
+          await this.network.authedFetch(
+            url,
+            authorized({
+              headers: { Accept: SupportedMimeType.DirectoryListing },
+            }),
+          ),
+        ),
+      readCard: async (id) => {
+        let response = await this.network.authedFetch(
+          id,
+          authorized({
+            headers: { Accept: SupportedMimeType.CardJson },
+            cache: 'no-store',
+          }),
+        );
+        if (response.status === 404) {
+          await response.body?.cancel();
+          return { unread: 'not-found' };
+        }
+        if (!response.ok) {
+          return {
+            unread: 'unreadable',
+            message: `${response.status} ${(await response.text()).slice(0, 500)}`,
+          };
+        }
+        let doc = (await response.json()) as LooseSingleCardDocument;
+        if (!doc?.data || doc.data.type !== 'card') {
+          return { unread: 'not-a-card' };
+        }
+        return { doc: absoluteCardDocument(doc, id) };
+      },
+      search: async (realm, query) => {
+        let response = await this.network.authedFetch(
+          new URL('_search', realm).href,
+          authorized({
+            method: 'QUERY',
+            headers: {
+              Accept: SupportedMimeType.CardJson,
+              'Content-Type': 'application/json',
+              [X_BOXEL_LINK_SHAPE_HEADER]: 'links-only',
+            },
+            body: JSON.stringify(query),
+          }),
+        );
+        if (!response.ok) {
+          throw new Error(
+            `Searching ${realm} failed: ${response.status} ${(await response.text()).slice(0, 500)}`,
+          );
+        }
+        let json = await response.json();
+        if (!isEntryCollectionDocument(json)) {
+          throw new Error(
+            `Searching ${realm} answered with something other than an entry collection`,
+          );
+        }
+        return json;
+      },
+    };
+  }
+
+  // How an automation run writes another realm its card gives `write` (ADR
+  // 026 §1.6): the calls `writeFile`, `saveCards` and `writeBinaryFile` make
+  // in the run's own realm, each sent with the run's token, which the tab
+  // holds no session for. The realm stages each write in the run's overlay
+  // and serves the run's later reads through it, as its own realm does, so
+  // the conflict check before each write reads what the run staged.
+  private otherRealmWrites(
+    reads: OtherRealmReads,
+    runToken: string | undefined,
+  ) {
+    let headers = (more: Record<string, string>): Record<string, string> =>
+      runToken ? { ...more, Authorization: runToken } : more;
+    let refused = async (url: string, response: Response) => {
+      let text = '';
+      try {
+        text = (await response.text()).slice(0, 500);
+      } catch {
+        // The status is enough to report.
+      }
+      return new Error(
+        [`Unable to save ${url}: ${response.status} ${response.statusText}`]
+          .concat(text ? [text] : [])
+          .join(' | '),
+      );
+    };
+    return {
+      writeFile: async (
+        url: string,
+        content: string,
+        expected: string | undefined,
+      ): Promise<string | undefined> => {
+        if (expected !== undefined && content === expected) {
+          return undefined;
+        }
+        let current = await reads.readSource(url);
+        if (expected === undefined) {
+          if (current.status !== 404) {
+            throw new Error(`File appeared while the script ran: ${url}`);
+          }
+        } else if (
+          current.status !== 200 ||
+          current.binary ||
+          current.content !== expected
+        ) {
+          throw new Error(`File changed while the script ran: ${url}`);
+        }
+        let sizeType = writeSizeTypeOf(url, content);
+        validateWriteSize(
+          content,
+          sizeType === 'card'
+            ? this.environmentService.cardSizeLimitBytes
+            : this.environmentService.fileSizeLimitBytes,
+          sizeType,
+        );
+        let response = await this.network.authedFetch(url, {
+          method: 'POST',
+          headers: headers({ Accept: SupportedMimeType.CardSource }),
+          body: content,
+        });
+        if (!response.ok) {
+          throw await refused(url, response);
+        }
+        return content;
+      },
+      saveCards: async (
+        realm: string,
+        updates: { url: string; content: string; expected: string }[],
+      ): Promise<void> => {
+        let changed = (
+          await Promise.all(
+            updates.map(async ({ url, expected }) => {
+              let current = await reads.readSource(url);
+              return current.status !== 200 ||
+                current.binary ||
+                current.content !== expected
+                ? url
+                : undefined;
+            }),
+          )
+        ).filter((url) => url !== undefined);
+        if (changed.length > 0) {
+          throw new Error(
+            `Cards changed while the script ran: ${changed.join(', ')}; no card update was saved`,
+          );
+        }
+        let response = await this.network.authedFetch(`${realm}_atomic`, {
+          method: 'POST',
+          headers: headers({ Accept: SupportedMimeType.JSONAPI }),
+          body: JSON.stringify(
+            createAtomicDocument(
+              updates.map(({ url, content }) => ({
+                op: 'update' as const,
+                href: url,
+                data: {
+                  type: 'source' as const,
+                  attributes: { content },
+                  meta: {},
+                },
+              })),
+            ),
+          ),
+        });
+        let json = await response.json().catch(() => undefined);
+        if (!response.ok || !Array.isArray(json?.['atomic:results'])) {
+          let detail = (json as { errors?: { detail?: string }[] })?.errors?.[0]
+            ?.detail;
+          throw new Error(
+            `The card updates in ${realm} were not saved: ${detail ?? `the realm answered ${response.status}`}`,
+          );
+        }
+      },
+      writeBinaryFile: async (url: string, bytes: Uint8Array) => {
+        let current = await reads.readSource(url);
+        if (current.status !== 404) {
+          throw new Error(`File appeared while the script ran: ${url}`);
+        }
+        let response = await this.network.authedFetch(url, {
+          method: 'POST',
+          headers: headers({ 'Content-Type': 'application/octet-stream' }),
+          body: new Blob([bytes as BlobPart]),
+        });
+        if (!response.ok) {
+          throw await refused(url, response);
+        }
+      },
     };
   }
 
@@ -5131,25 +6421,11 @@ export default class RunRealmCodeTool extends HostBaseTool<
   private async listDirectory(
     url: string,
   ): Promise<{ status: number; entries: DirectoryEntry[] }> {
-    let response = await this.network.authedFetch(url, {
-      headers: { Accept: SupportedMimeType.DirectoryListing },
-    });
-    if (!response.ok) {
-      return { status: response.status, entries: [] };
-    }
-    let { data } = (await response.json()) as {
-      data: {
-        relationships?: Record<string, { meta?: { kind?: string } }>;
-      };
-    };
-    // Directory names carry a trailing slash in the listing.
-    return {
-      status: 200,
-      entries: Object.entries(data.relationships ?? {}).map(([name, info]) => ({
-        name: name.replace(/\/$/, ''),
-        kind: info.meta?.kind === 'directory' ? 'directory' : 'file',
-      })),
-    };
+    return await directoryListing(
+      await this.network.authedFetch(url, {
+        headers: { Accept: SupportedMimeType.DirectoryListing },
+      }),
+    );
   }
 
   // Whether the user may run a script in the realm: they can read or write
@@ -5162,32 +6438,12 @@ export default class RunRealmCodeTool extends HostBaseTool<
     );
   }
 
-  // realmOf matches an identifier only in the form the realm is keyed by, and
-  // the input may name the realm by its prefix or by its URL, so a miss is
-  // retried with the identifier resolved to its URL.
-  private realmOfInput(
-    realmId: RealmResourceIdentifier,
-  ): RealmIdentifier | undefined {
-    let realm = this.realm.realmOf(realmId);
-    if (realm) {
-      return realm;
-    }
-    try {
-      return this.realm.realmOf(this.network.virtualNetwork.toURL(realmId));
-    } catch {
-      // resolves nowhere, so it names no known realm
-      return undefined;
-    }
-  }
-
   // The sandbox resolves relative paths against the realm root, and file URLs
   // are URL-form, so the root must be too — a realm may be registered under
-  // its prefix form.
+  // its prefix form. The approval gate resolves the same root with the same
+  // function, so the cards it confirms match the run's.
   private realmRootURL(realm: string): string {
-    let { virtualNetwork } = this.network;
-    return virtualNetwork.isRegisteredPrefix(realm)
-      ? virtualNetwork.toURL(realm).href
-      : new URL(realm).href;
+    return runRootURL({ realm: this.realm, network: this.network }, realm);
   }
 
   // A realm gated behind a skill feature (SKILL_FEATURE_REALMS) is searched
@@ -5251,3 +6507,135 @@ export default class RunRealmCodeTool extends HostBaseTool<
 }
 
 export { RunRealmCodeTool as RunRealmCodeCommand };
+
+// A file as a source read answers it. A body past both MAX_READ_BYTES and
+// the realm's file limit isn't read.
+async function sourceRead(
+  response: Response,
+  fileSizeLimitBytes: number,
+): ReturnType<ReadSource> {
+  let { status } = response;
+  if (status !== 200) {
+    await response.body?.cancel();
+    return { status, content: '', binary: false };
+  }
+  if (
+    Number(response.headers.get('content-length')) >
+    Math.max(MAX_READ_BYTES, fileSizeLimitBytes)
+  ) {
+    await response.body?.cancel();
+    let contentType = response.headers.get('content-type');
+    let binary = !!contentType && isBinaryContentType(contentType);
+    return { status, content: '', binary, tooLarge: !binary };
+  }
+  let bytes = new Uint8Array(await response.arrayBuffer());
+  try {
+    return { status, content: UTF8.decode(bytes), binary: false };
+  } catch {
+    return { status, content: '', binary: true };
+  }
+}
+
+// A directory listing's entries. Directory names carry a trailing slash in
+// the listing.
+async function directoryListing(
+  response: Response,
+): Promise<{ status: number; entries: DirectoryEntry[] }> {
+  if (!response.ok) {
+    await response.body?.cancel();
+    return { status: response.status, entries: [] };
+  }
+  let { data } = (await response.json()) as {
+    data: {
+      relationships?: Record<string, { meta?: { kind?: string } }>;
+    };
+  };
+  return {
+    status: 200,
+    entries: Object.entries(data.relationships ?? {}).map(([name, info]) => ({
+      name: name.replace(/\/$/, ''),
+      kind: info.meta?.kind === 'directory' ? 'directory' : 'file',
+    })),
+  };
+}
+
+// A card document as a realm serves it, with its type's module and each
+// link made absolute against the card's id, as `readCard` answers a card.
+function absoluteCardDocument(
+  doc: LooseSingleCardDocument,
+  id: string,
+): LooseSingleCardDocument {
+  let absolute = (reference: string) => new URL(reference, id).href;
+  let adoptsFrom = doc.data.meta?.adoptsFrom;
+  let relationships: Record<string, unknown> = {};
+  for (let [field, value] of Object.entries(doc.data.relationships ?? {})) {
+    let self = (value as Relationship | null)?.links?.self;
+    relationships[field] =
+      typeof self === 'string'
+        ? {
+            ...(value as Relationship),
+            links: { ...(value as Relationship).links, self: absolute(self) },
+          }
+        : value;
+  }
+  return {
+    ...doc,
+    data: {
+      ...doc.data,
+      id,
+      relationships:
+        relationships as LooseSingleCardDocument['data']['relationships'],
+      meta: {
+        ...doc.data.meta,
+        ...(isResolvedCodeRef(adoptsFrom) &&
+        (adoptsFrom.module.startsWith('./') ||
+          adoptsFrom.module.startsWith('../'))
+          ? {
+              adoptsFrom: {
+                ...adoptsFrom,
+                module: absolute(adoptsFrom.module),
+              },
+            }
+          : {}),
+      } as LooseSingleCardDocument['data']['meta'],
+    },
+  };
+}
+
+// Realms' answers to one search, as one: their entries in realm order, the
+// included resources each once, the summed total, and `incomplete` when a
+// realm failed to answer.
+function mergeEntryDocuments(
+  docs: (EntryCollectionDocument | undefined)[],
+): EntryCollectionDocument {
+  let merged: EntryCollectionDocument = {
+    data: [],
+    meta: { page: { total: 0 } },
+  };
+  let included = new Map<
+    string,
+    NonNullable<EntryCollectionDocument['included']>[number]
+  >();
+  for (let doc of docs) {
+    if (!doc) {
+      merged.meta.incomplete = true;
+      continue;
+    }
+    merged.data.push(...doc.data);
+    merged.meta.page.total += doc.meta.page.total;
+    merged.meta.realmTotals = {
+      ...merged.meta.realmTotals,
+      ...doc.meta.realmTotals,
+    };
+    if (doc.meta.incomplete) {
+      merged.meta.incomplete = true;
+    }
+    for (let resource of doc.included ?? []) {
+      included.set(resourceIdentity(resource.type, resource.id), resource);
+    }
+  }
+  if (included.size > 0) {
+    merged.included = [...included.values()];
+  }
+  return merged;
+}

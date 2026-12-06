@@ -39,6 +39,7 @@ type ShareRow = {
     | null;
   suspendedBy: string | null;
   operations: OperationRow[];
+  keyRefused?: boolean;
 };
 
 type OperationRow = {
@@ -57,11 +58,12 @@ const CHANNEL = `${testRealmURL}channel`;
 
 // The shares a realm's direct writers see: one of the user's own, active; one
 // of another writer's, active; three suspended shares, one for each reason;
-// and a suspended one whose owner the realm no longer names. The user's own
+// a suspended one whose owner the realm no longer names; and another writer's
+// active share whose key the service refused. The user's own
 // share is approved for an operation on a type and, per card, for one on an
-// instance, one of them awaiting re-approval; another writer's for one; a
-// suspended share keeps its operation, suspended; the rest are approved for
-// none.
+// instance, one of them awaiting re-approval; each of another writer's
+// active shares for one; a suspended share keeps its operation, suspended;
+// the rest are approved for none.
 function fixtureShares(): ShareRow[] {
   return [
     {
@@ -154,6 +156,25 @@ function fixtureShares(): ShareRow[] {
       suspensionReason: 'owner-lost-write',
       suspendedBy: null,
       operations: [],
+    },
+    {
+      id: '00000000-0000-4000-8000-000000000007',
+      label: 'Geocode',
+      owner: OTHER_WRITER,
+      state: 'active',
+      suspensionReason: null,
+      suspendedBy: null,
+      operations: [
+        {
+          bindingId: '00000000-0000-4000-8000-0000000000b5',
+          type: { module: `${testRealmURL}places`, name: 'Place' },
+          operation: 'geocode',
+          instance: null,
+          slot: 'apiKey',
+          state: 'active',
+        },
+      ],
+      keyRefused: true,
     },
   ];
 }
@@ -394,7 +415,15 @@ module('Acceptance | realm config | API Keys', function (hooks) {
         [...document.querySelectorAll('[data-test-realm-key-share]')].map(
           (el) => el.getAttribute('data-test-realm-key-share'),
         ),
-        ['OpenAI', 'Weather', 'Maps', 'Search', 'Translate', 'Calendar'],
+        [
+          'OpenAI',
+          'Weather',
+          'Maps',
+          'Search',
+          'Translate',
+          'Calendar',
+          'Geocode',
+        ],
       );
       assert
         .dom(`${share('OpenAI')} [data-test-realm-key-share-owner]`)
@@ -502,7 +531,7 @@ module('Acceptance | realm config | API Keys', function (hooks) {
         .doesNotExist();
     });
 
-    test('a suspended share shows why, and offers to swap a key in', async function (assert) {
+    test('a suspended share shows why, and offers to replace its key', async function (assert) {
       await visitConfig();
       await waitFor(share('Maps'));
 
@@ -582,7 +611,7 @@ module('Acceptance | realm config | API Keys', function (hooks) {
       );
     });
 
-    test('swapping a key in opens the secure window for that share', async function (assert) {
+    test('replacing a share’s key opens the secure window for that share', async function (assert) {
       let { calls } = stubWindowOpen(window);
       await visitConfig();
       await waitFor(share('Maps'));
@@ -600,6 +629,72 @@ module('Acceptance | realm config | API Keys', function (hooks) {
         '00000000-0000-4000-8000-000000000003',
       );
       assert.deepEqual(api!.changes(), []);
+    });
+
+    test('an active share whose key the service refused says so, and offers to replace its key and to suspend it', async function (assert) {
+      let { calls } = stubWindowOpen(window);
+      await visitConfig();
+      await waitFor(share('Geocode'));
+      assert
+        .dom(`${share('Geocode')} [data-test-realm-key-share-pill]`)
+        .hasText('Key refused');
+      assert
+        .dom(`${share('Geocode')} [data-test-realm-key-share-key-refused]`)
+        .hasText(
+          'The service refused the shared key, so calls that send the shared key to that service fail. A realm administrator can replace the shared key.',
+        );
+      assert
+        .dom(`${share('Geocode')} [data-test-realm-key-share-reason]`)
+        .doesNotExist('nobody suspended the share');
+      assert
+        .dom(`${share('Geocode')} [data-test-realm-key-share-resume]`)
+        .doesNotExist();
+      assert
+        .dom(`${share('Geocode')} [data-test-realm-key-share-change="suspend"]`)
+        .exists('the share is still active, so it can be suspended');
+      assert
+        .dom(`${share('Weather')} [data-test-realm-key-share-key-refused]`)
+        .doesNotExist('a share the service accepts says nothing of it');
+
+      await click(`${share('Geocode')} [data-test-realm-key-share-swap]`);
+      await waitUntil(() => calls.length > 0);
+      let opened = new URL(calls[0].url);
+      assert.true(opened.pathname.endsWith('/swap-key'), 'at the share’s page');
+      let fragment = new URLSearchParams(opened.hash.slice(1));
+      assert.strictEqual(
+        fragment.get('share'),
+        '00000000-0000-4000-8000-000000000007',
+      );
+      assert.strictEqual(
+        fragment.get('reason'),
+        'Replace “Geocode” with one of your keys',
+      );
+      assert.deepEqual(api!.changes(), []);
+    });
+
+    test('a share a realm administrator suspended offers Resume, which opens the secure window for that share', async function (assert) {
+      let { calls } = stubWindowOpen(window);
+      await visitConfig();
+      await waitFor(share('Search'));
+      assert
+        .dom(`${share('Maps')} [data-test-realm-key-share-resume]`)
+        .doesNotExist('a share whose owner lost write takes only another key');
+      assert
+        .dom(`${share('Search')} [data-test-realm-key-share-resume]`)
+        .hasText('Resume the shared key');
+      await click(`${share('Search')} [data-test-realm-key-share-resume]`);
+      await waitUntil(() => calls.length > 0);
+
+      let opened = new URL(calls[0].url);
+      assert.true(opened.pathname.endsWith('/swap-key'), 'at the share’s page');
+      let fragment = new URLSearchParams(opened.hash.slice(1));
+      assert.strictEqual(fragment.get('realm'), testRealmURL);
+      assert.strictEqual(fragment.get('reason'), 'Resume “Search”');
+      assert.deepEqual(
+        api!.changes(),
+        [],
+        'nothing is changed from the app page',
+      );
     });
 
     test('each share shows its usage against its budgets, its callers, refusals by reason and how the service answered', async function (assert) {

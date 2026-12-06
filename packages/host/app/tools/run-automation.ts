@@ -1,10 +1,16 @@
 import { service } from '@ember/service';
 
 import {
+  describeError,
   ensureTrailingSlash,
   isAutomationScriptInput,
   type AutomationScriptOutcome,
 } from '@cardstack/runtime-common';
+import {
+  RUN_JOURNAL_PATH,
+  isRunJournalEntry,
+  type RunJournalRead,
+} from '@cardstack/runtime-common/automation-run-journal';
 import { presentsAsRunToken } from '@cardstack/runtime-common/run-token';
 
 import HostBaseTool from '../lib/host-base-tool';
@@ -16,6 +22,7 @@ import {
 } from '../lib/realm-runner/automation';
 import {
   resolve as resolveJSON,
+  resolveChat,
   type ProxySend,
 } from '../lib/realm-runner/research';
 import { RunLogSink } from '../lib/realm-runner/run-log-sink';
@@ -24,9 +31,13 @@ import { RealmCallFailure, RealmScriptError } from '../lib/realm-runner/runner';
 import { claimsFromRawToken } from '../services/realm';
 
 import RunRealmCodeTool, {
+  BatchNotDueYet,
+  BatchNotReadableYet,
   runAutomationScript,
   type AutomationRealmIO,
 } from './run-realm-code';
+
+import type { SubmitRunBatch } from '../lib/realm-runner/run-batching';
 
 import type NetworkService from '../services/network';
 import type RealmService from '../services/realm';
@@ -85,8 +96,27 @@ export default class RunAutomationTool extends HostBaseTool<
       );
     }
     let secrets = [runToken];
-    let { run } = claimsFromRawToken(runToken) as { run?: { id?: unknown } };
+    let { run } = claimsFromRawToken(runToken) as {
+      run?: {
+        id?: unknown;
+        readRealms?: unknown;
+        grantedRealms?: unknown;
+        writeRealms?: unknown;
+      };
+    };
     let runId = typeof run?.id === 'string' ? run.id : 'unknown';
+    // The other realms the token lets the run read: the realms its cards'
+    // modules load from, and the realms the automation's card names (ADR 026
+    // §1.6). The realm each read reaches checks the token again.
+    let strings = (list: unknown) =>
+      Array.isArray(list)
+        ? list.filter((realm): realm is string => typeof realm === 'string')
+        : [];
+    let otherRealms = [run?.readRealms, run?.grantedRealms].flatMap(strings);
+    // Those of the card's realms it gives `write`, which the run writes the
+    // way it writes its own realm; the realm each write reaches checks the
+    // token again.
+    let writeRealms = strings(run?.writeRealms);
     let endsAt = Date.parse(scriptInput.endsAt);
     // The run's console lines, progress and the error it ends with go to its
     // run log, sent with the run's token through the same network as the
@@ -102,9 +132,34 @@ export default class RunAutomationTool extends HostBaseTool<
     });
     let runner = new RunRealmCodeTool(this.toolContext);
     let send = this.runTokenSend(runToken);
+    let readRunJournal = this.runTokenJournalRead(runToken);
+    // Whether the pass's last read of its journal found the run's batch
+    // completed but unreadable, so the worker puts the run back to waiting
+    // rather than ending it.
+    let batchUnreadable = false;
+    // Whether the read found the run's batch still being answered, so the
+    // run waits on it again.
+    let batchNotDue = false;
     let io: AutomationRealmIO = {
-      ...runner.automationRealmIO(realmURL),
+      ...runner.automationRealmIO(realmURL, {
+        runToken,
+        otherRealms,
+        writeRealms,
+      }),
       resolve: (request, signal) => resolveJSON(request, send, signal),
+      resolveChat: (body, signal) => resolveChat(body, send, signal),
+      submitBatch: this.runTokenBatchSubmit(runToken),
+      readRunJournal: async (signal) => {
+        try {
+          let read = await readRunJournal(signal);
+          batchUnreadable = false;
+          return read;
+        } catch (error) {
+          batchUnreadable = error instanceof BatchNotReadableYet;
+          batchNotDue = error instanceof BatchNotDueYet;
+          throw error;
+        }
+      },
     };
 
     // The run's time limit counts from its start, so the time it waited for
@@ -114,6 +169,7 @@ export default class RunAutomationTool extends HostBaseTool<
       (endsAt - Date.now()) / 1000,
     );
     let outcome: AutomationScriptOutcome;
+    let waitingOn: string | undefined;
     if (secondsCap <= 0) {
       outcome = {
         state: 'error',
@@ -134,17 +190,24 @@ export default class RunAutomationTool extends HostBaseTool<
       try {
         outcome = await watchedScriptOutcome(
           this.network,
-          () =>
-            runAutomationScript({
+          async () => {
+            let result = await runAutomationScript({
               code: scriptInput.code,
               realmURL,
               automation: scriptInput.automation,
               secondsCap,
+              batchDeadlineMinutes: scriptInput.batchDeadlineMinutes,
+              batching: scriptInput.batching === true,
+              ...(typeof scriptInput.replayFrom === 'string'
+                ? { replayFrom: scriptInput.replayFrom }
+                : {}),
               io,
               progress,
               secrets,
               signal: watch.signal,
-            }),
+            });
+            waitingOn = result.waitingOn;
+          },
           secrets,
         );
       } finally {
@@ -159,6 +222,29 @@ export default class RunAutomationTool extends HostBaseTool<
     // anyway.
     await flushBefore(progress, endsAt - FINAL_FLUSH_MARGIN_MS);
 
+    // A pass that ended on a batch, or that couldn't read the batch its run
+    // waited on, leaves the run waiting (ADR 030 §1.2). A tab that answers
+    // neither for a pass the worker sent `replayFrom` never read the run's
+    // journal, so the worker never commits what it did
+    // (`replayedFrom`).
+    if (waitingOn !== undefined && outcome.state === 'complete') {
+      outcome = {
+        state: 'waiting',
+        batchId: waitingOn,
+        timing: outcome.timing,
+      };
+    } else if (batchNotDue && outcome.state === 'error') {
+      outcome = { state: 'waiting', batchNotDue: true, timing: outcome.timing };
+    } else if (batchUnreadable && outcome.state === 'error') {
+      outcome = {
+        state: 'waiting',
+        batchUnreadable: true,
+        timing: outcome.timing,
+      };
+    }
+    if (typeof scriptInput.replayFrom === 'string') {
+      outcome.replayedFrom = scriptInput.replayFrom;
+    }
     let commandModule = await this.loadToolModule();
     return new commandModule.JsonCard({ json: outcome });
   }
@@ -168,13 +254,7 @@ export default class RunAutomationTool extends HostBaseTool<
   // cap, prices it against its `aiCredits` cap and bills it to the run's
   // identity. The token names the realm server that minted it.
   private runTokenSend(runToken: string): ProxySend {
-    let { realmServerURL } = claimsFromRawToken(runToken) as {
-      realmServerURL?: string;
-    };
-    if (!realmServerURL) {
-      throw new Error('The run token names no realm server');
-    }
-    let forwardURL = `${ensureTrailingSlash(realmServerURL)}_request-forward`;
+    let forwardURL = `${realmServerOf(runToken)}_request-forward`;
     return async ({ url, requestBody, signal }) => {
       let response = await this.network.fetch(forwardURL, {
         method: 'POST',
@@ -203,6 +283,124 @@ export default class RunAutomationTool extends HostBaseTool<
       return response;
     };
   }
+
+  // A pass's batch carries the run's token to the realm server's batch path,
+  // which refuses it unless the automation turns on batched AI, counts each
+  // request against the run's `resolve` cap, reserves the batch on its
+  // `aiCredits` cap, keeps the run's journal for its next pass and records
+  // the batch for its bill. A refusal comes back as the submit's error, with
+  // the server's reason.
+  private runTokenBatchSubmit(runToken: string): SubmitRunBatch {
+    let batchesURL = `${realmServerOf(runToken)}_ai-batches`;
+    return async (submit, signal) => {
+      let response = await this.network.fetch(batchesURL, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${runToken}`,
+        },
+        body: JSON.stringify(submit),
+        signal,
+      });
+      let text = await response.text();
+      if (!response.ok) {
+        throw new Error(
+          `The batch of AI requests was refused: ${response.status} - ${batchRefusal(text)}`,
+        );
+      }
+      let id: unknown;
+      try {
+        id = JSON.parse(text)?.id;
+      } catch {
+        id = undefined;
+      }
+      if (typeof id !== 'string' || id.length === 0) {
+        throw new Error('The batch path answered with no batch id');
+      }
+      return { id };
+    };
+  }
+
+  // A later pass reads its run's journal with the run's token, from the
+  // realm server, which answers only the run the token names: the journal,
+  // and the answers of the batch it waits on, or that batch's requests to
+  // send at the normal price.
+  private runTokenJournalRead(
+    runToken: string,
+  ): NonNullable<AutomationRealmIO['readRunJournal']> {
+    let journalURL = `${realmServerOf(runToken)}${RUN_JOURNAL_PATH.slice(1)}`;
+    return async (signal) => {
+      let response = await this.network.fetch(journalURL, {
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${runToken}`,
+        },
+        signal,
+      });
+      let text = await response.text();
+      if (response.status === 425) {
+        throw new BatchNotDueYet(
+          `The run's batch isn't due yet: ${batchRefusal(text)}`,
+        );
+      }
+      if (response.status === 503) {
+        throw new BatchNotReadableYet(
+          `The run couldn't read its batch yet: ${batchRefusal(text)}`,
+        );
+      }
+      if (!response.ok) {
+        throw new Error(
+          `The run couldn't read its journal: ${response.status} - ${batchRefusal(text)}`,
+        );
+      }
+      let read: RunJournalRead;
+      try {
+        read = JSON.parse(text);
+      } catch {
+        throw new Error("The run's journal came back as no JSON");
+      }
+      if (
+        !read ||
+        !Array.isArray(read.entries) ||
+        !read.entries.every(isRunJournalEntry)
+      ) {
+        throw new Error("The run's journal came back with no entries");
+      }
+      return read;
+    };
+  }
+}
+
+// The reason in a refusal from the batch path: its JSON:API `errors`, or the
+// body as it came.
+function batchRefusal(text: string): string {
+  try {
+    let errors = JSON.parse(text)?.errors;
+    if (Array.isArray(errors) && errors.length > 0) {
+      return errors
+        .map((error) =>
+          typeof error === 'string'
+            ? error
+            : (error?.detail ?? JSON.stringify(error)),
+        )
+        .join('; ');
+    }
+  } catch {
+    // not JSON
+  }
+  return text;
+}
+
+// The realm server the run token names, ending in a slash.
+function realmServerOf(runToken: string): string {
+  let { realmServerURL } = claimsFromRawToken(runToken) as {
+    realmServerURL?: string;
+  };
+  if (!realmServerURL) {
+    throw new Error('The run token names no realm server');
+  }
+  return ensureTrailingSlash(realmServerURL);
 }
 
 // Resolves once `progress` has sent what it holds, or at `deadline` (ms since
@@ -277,10 +475,7 @@ function errorOutcome(
   secrets: string[],
   platformFailed: boolean,
 ): AutomationScriptOutcome {
-  let message = redactSecrets(
-    error instanceof Error ? error.message : String(error),
-    secrets,
-  );
+  let message = redactSecrets(describeError(error), secrets);
   if (error instanceof AutomationTimeLimitError) {
     return { state: 'error', reason: 'timed-out', message };
   }

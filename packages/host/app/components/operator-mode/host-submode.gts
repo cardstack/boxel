@@ -2,6 +2,7 @@ import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import { guidFor } from '@ember/object/internals';
+import { getOwner } from '@ember/owner';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
@@ -22,11 +23,14 @@ import { ensureTrailingSlash } from '@cardstack/runtime-common';
 
 import OpenSitePopover from '@cardstack/host/components/operator-mode/host-submode/open-site-popover';
 import PublishingRealmPopover from '@cardstack/host/components/operator-mode/host-submode/publishing-realm-popover';
+import HostURLManager from '@cardstack/host/components/operator-mode/host-url-manager';
 import PublishRealmModal from '@cardstack/host/components/operator-mode/publish-realm-modal';
+import ENV from '@cardstack/host/config/environment';
 import {
   ifConnected,
   modalFocusTrapOptions,
 } from '@cardstack/host/lib/modal-focus-trap';
+import { loadHostURLs } from '@cardstack/host/resources/host-urls';
 
 import type HostModeService from '@cardstack/host/services/host-mode-service';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
@@ -37,6 +41,7 @@ import PublishRealmTool from '@cardstack/host/tools/publish-realm';
 import UnpublishRealmTool from '@cardstack/host/tools/unpublish-realm';
 
 import { idFromCardOrURL } from '@cardstack/host/utils/id-from-card-or-url';
+import type { SearchResultKind } from '@cardstack/host/utils/search/types';
 
 import HostModeContent from '../host-mode/content';
 
@@ -95,8 +100,15 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
   }
 
   // The visible title asks "Where to?"; the name says what is published.
+  // With Host Mode v2 nothing is published: the dialog lists the realm's
+  // host URLs.
   private get publishDialogLabel() {
-    return `Publish ${this.realm.info(this.realmURL).name}`;
+    let name = this.realmName;
+    return this.isHostModeV2 ? `Host URLs for ${name}` : `Publish ${name}`;
+  }
+
+  private get realmName() {
+    return this.realm.info(this.realmURL).name;
   }
 
   // The publish button, which becomes a "Publishing…" button while a publish
@@ -127,9 +139,24 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
     return this.hostModeService.realmURL;
   }
 
-  get isPublishing() {
-    return this.realm.isPublishing(this.realmURL);
+  // Host Mode v2: the dialog manages the realm's host URLs. A host URL serves
+  // the realm live, so there is no publish to wait for.
+  get isHostModeV2() {
+    return Boolean(ENV.featureFlags?.hostModeV2);
   }
+
+  get isPublishing() {
+    return !this.isHostModeV2 && this.realm.isPublishing(this.realmURL);
+  }
+
+  // The unpublish command reports a failure in its result rather than
+  // throwing, so the failure is thrown here for the host URL manager to show.
+  removeV1Site = async (publishedRealmURL: string) => {
+    let result = await this.handleUnpublish.perform(publishedRealmURL);
+    if (result?.status === 'error') {
+      throw new Error(result.error || `Could not remove ${publishedRealmURL}`);
+    }
+  };
 
   // Shown on request while a publish runs, and gone with the publish,
   // whether it succeeds or fails.
@@ -145,12 +172,41 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
     return this.hostModeService.publishedRealmURLs;
   }
 
-  get publishButtonLabel() {
-    return this.hasPublishedSites ? 'Republish Site' : 'Publish Site';
+  // Reads the host URLs of the realm the Open Site button opens, when there
+  // is one (`HostModeService.openSiteRealmURL`).
+  private hostURLs = loadHostURLs(
+    this,
+    getOwner(this)!,
+    () => this.hostModeService.openSiteRealmURL,
+  );
+
+  // The button shows when there is a site to open: a host URL, or a site
+  // published with v1. The resource starts the read of the host URLs when it
+  // is first used, and `openSiteHostURLs` decides which of them the button
+  // opens.
+  get showsOpenSiteButton() {
+    let hasHostURLs =
+      this.hostURLs.hostURLs.length > 0 &&
+      this.hostModeService.openSiteHostURLs.length > 0;
+    return hasHostURLs || this.hasPublishedSites;
   }
 
-  get defaultPublishedRealmURL(): string | undefined {
-    return this.hostModeService.defaultPublishedRealmURL;
+  // With no card open, Host mode falls back to a default realm, such as the
+  // user's personal workspace. The host URL manager would then act on a
+  // realm the user isn't looking at, so it waits for a card.
+  get needsCardForHostURLs() {
+    return (
+      this.isHostModeV2 && !this.operatorModeStateService.hostModePrimaryCard
+    );
+  }
+
+  get publishButtonLabel() {
+    // With Host Mode v2 the realm is mounted at host URLs, not published, so
+    // the button names the dialog it opens.
+    if (this.isHostModeV2) {
+      return 'Host URLs';
+    }
+    return this.hasPublishedSites ? 'Republish Site' : 'Publish Site';
   }
 
   handlePublishTask = restartableTask(async (publishedRealmURLs: string[]) => {
@@ -210,11 +266,16 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
     // Unpublish through the same command exposed to boxel-cli so the UI and
     // headless callers share one path.
     let command = new UnpublishRealmTool(this.toolService.toolContext);
-    await command.execute({ realmURL: this.realmURL, publishedRealmURL });
+    return await command.execute({
+      realmURL: this.realmURL,
+      publishedRealmURL,
+    });
   });
 
-  get defaultPublishedSiteURL(): string | undefined {
-    return this.hostModeService.defaultPublishedSiteURL;
+  // The canonical host URL with Host Mode v2, else the last site published
+  // with v1, at the card on screen.
+  get defaultSiteURL(): string | undefined {
+    return this.hostModeService.defaultSiteURL;
   }
 
   @action
@@ -228,7 +289,7 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
     }
 
     // If there's no default URL, prevent navigation and show popover
-    if (!this.defaultPublishedRealmURL) {
+    if (!this.defaultSiteURL) {
       mouseEvent.preventDefault();
       mouseEvent.stopPropagation();
       this.isOpenSitePopoverOpen = true;
@@ -254,8 +315,32 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
     this.operatorModeStateService.removeFromHostModeStack(cardId);
   };
 
+  // Host submode has no search of its own; the dashboard opened over it does.
+  // A result opens in interact submode, as the dashboard's other cards do.
+  private get onCardSelectFromSearch() {
+    return this.operatorModeStateService.workspaceChooserOpened
+      ? this.openSearchResultInInteract
+      : undefined;
+  }
+
+  private openSearchResultInInteract = (
+    cardId: string,
+    kind?: SearchResultKind,
+  ) => {
+    this.operatorModeStateService.openCardInInteractMode(
+      cardId,
+      'isolated',
+      kind,
+    );
+    this.operatorModeStateService.closeWorkspaceChooser();
+  };
+
   <template>
-    <SubmodeLayout class='host-submode-layout' data-test-host-submode>
+    <SubmodeLayout
+      class='host-submode-layout'
+      @onCardSelectFromSearch={{this.onCardSelectFromSearch}}
+      data-test-host-submode
+    >
       <:topBar>
         <div class='publish-realm-button-container'>
           {{#if this.isPublishing}}
@@ -270,6 +355,32 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
               <Refresh width='22' height='22' class='publish-icon' />
               <span class='top-bar-button-label'>Publishing…</span>
             </BoxelButton>
+          {{else if this.needsCardForHostURLs}}
+            <Tooltip class='host-urls-tooltip'>
+              <:trigger>
+                <BoxelButton
+                  @kind='primary'
+                  @size='tall'
+                  @disabled={{true}}
+                  class='publish-realm-button'
+                  data-test-publish-realm-button
+                >
+                  <PublishSiteIcon
+                    width='22'
+                    height='22'
+                    class='publish-icon'
+                  />
+                  <span
+                    class='top-bar-button-label'
+                  >{{this.publishButtonLabel}}</span>
+                </BoxelButton>
+              </:trigger>
+              <:content>
+                <span data-test-host-urls-needs-card>
+                  Open a card to manage the host URLs of its realm.
+                </span>
+              </:content>
+            </Tooltip>
           {{else}}
             <BoxelButton
               @kind='primary'
@@ -285,12 +396,13 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
               >{{this.publishButtonLabel}}</span>
             </BoxelButton>
           {{/if}}
-          <PublishingRealmPopover
-            @isOpen={{this.showsPublishingRealmPopover}}
-          />
+          {{#unless this.isHostModeV2}}
+            <PublishingRealmPopover
+              @isOpen={{this.showsPublishingRealmPopover}}
+            />
+          {{/unless}}
         </div>
-        {{#if this.hasPublishedSites}}
-
+        {{#if this.showsOpenSiteButton}}
           <div
             class='open-site-button-container'
             {{onClickOutside
@@ -304,7 +416,7 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
                   @as='anchor'
                   @kind='secondary'
                   @size='tall'
-                  @href={{this.defaultPublishedSiteURL}}
+                  @href={{this.defaultSiteURL}}
                   class='open-site-button'
                   target='_blank'
                   rel='noopener noreferrer'
@@ -319,7 +431,10 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
                 Open Site in a New Tab (Shift+Click for options)
               </:content>
             </Tooltip>
-            <OpenSitePopover @isOpen={{this.isOpenSitePopoverOpen}} />
+            <OpenSitePopover
+              @isOpen={{this.isOpenSitePopoverOpen}}
+              @hostURLs={{this.hostModeService.openSiteHostURLs}}
+            />
           </div>
         {{/if}}
 
@@ -338,18 +453,33 @@ export default class HostSubmode extends Component<HostSubmodeSignature> {
 
     {{! Keyed by the realm, so another workspace gets a new dialog: it loads
         a workspace's unlisted link and domains when it's made. }}
-    {{#each this.publishDialogRealms key='@identity' as |_realmURL|}}
-      <PublishRealmModal
-        @isOpen={{this.isPublishRealmModalOpen}}
-        @onClose={{this.closePublishRealmModal}}
-        @handlePublish={{this.handlePublish}}
-        @publishError={{this.handlePublishError}}
-        @handleUnpublish={{perform this.handleUnpublish}}
-        aria-label={{this.publishDialogLabel}}
-        id={{this.publishDialogId}}
-        tabindex='-1'
-        {{focusTrap focusTrapOptions=this.publishFocusTrapOptions}}
-      />
+    {{#each this.publishDialogRealms key='@identity' as |realmURL|}}
+      {{#if this.isHostModeV2}}
+        <HostURLManager
+          @isOpen={{this.isPublishRealmModalOpen}}
+          @onClose={{this.closePublishRealmModal}}
+          @realmURL={{realmURL}}
+          @realmName={{this.realmName}}
+          @v1SiteURLs={{this.publishedRealmURLs}}
+          @removeV1Site={{this.removeV1Site}}
+          aria-label={{this.publishDialogLabel}}
+          id={{this.publishDialogId}}
+          tabindex='-1'
+          {{focusTrap focusTrapOptions=this.publishFocusTrapOptions}}
+        />
+      {{else}}
+        <PublishRealmModal
+          @isOpen={{this.isPublishRealmModalOpen}}
+          @onClose={{this.closePublishRealmModal}}
+          @handlePublish={{this.handlePublish}}
+          @publishError={{this.handlePublishError}}
+          @handleUnpublish={{perform this.handleUnpublish}}
+          aria-label={{this.publishDialogLabel}}
+          id={{this.publishDialogId}}
+          tabindex='-1'
+          {{focusTrap focusTrapOptions=this.publishFocusTrapOptions}}
+        />
+      {{/if}}
     {{/each}}
 
     <style scoped>

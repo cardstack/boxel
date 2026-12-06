@@ -20,6 +20,11 @@ import {
   rri,
 } from '@cardstack/runtime-common';
 
+import {
+  COMMAND_REQUEST_STORAGE_KEY_PREFIX,
+  COMMAND_REQUEST_TTL_MS,
+} from '@cardstack/runtime-common/command-request-storage';
+
 import { registerBoxelTransitionTo } from '../utils/register-boxel-transition';
 
 import type CardService from '../services/card-service';
@@ -27,9 +32,6 @@ import type LoaderService from '../services/loader-service';
 import type RealmService from '../services/realm';
 import type StoreService from '../services/store';
 import type { CardDef, CardDefConstructor } from '@cardstack/base/card-api';
-
-const commandRequestStorageKeyPrefix = 'boxel-command-request:';
-const commandRequestTtlMs = 5 * 60 * 1000;
 
 interface StoredCommandRequest {
   command: string;
@@ -142,8 +144,40 @@ export default class CommandRunnerRoute extends Route<CommandRunnerModel> {
       return model;
     }
 
+    this.#startFromCurrentModules();
     void this.#runCommand(model, command, toolInput);
     return model;
+  }
+
+  // A pooled tab serves one command after another, and nothing tells it that
+  // a realm's modules changed in between: render visits reset on the realm's
+  // loader epoch, which commands don't carry, and no realm events reach a
+  // prerender tab. A loader kept from an earlier command answers with the
+  // modules it evaluated then — one whose evaluation threw stays `broken`, and
+  // an edited one keeps its old code — so every command gets a fresh loader.
+  // Clearing the fetch cache is what makes the reset unconditional:
+  // `resetLoader` skips a reset that comes within 250 ms of the last one
+  // unless it is asked to clear it.
+  //
+  // Every command also gets an empty store, and not only because the
+  // instances it held were built from the old loader's classes. The store
+  // answers a read from an instance it already holds without asking the
+  // realm, and nothing else empties it in this tab, so a card an earlier
+  // command loaded would hide every later write to it, even when no module
+  // changed.
+  //
+  // This relies on the pool leasing a tab to one command at a time. Running
+  // several commands in one tab at once would replace the loader under the
+  // ones already running. A command that times out is the exception: the pool
+  // takes its tab back without waiting for it, and only a command whose
+  // sessions are held in memory loses the tab. Any other keeps running into
+  // the next command on that tab, which resets the loader and store under it.
+  #startFromCurrentModules() {
+    this.loaderService.resetLoader({
+      clearFetchCache: true,
+      reason: 'command-runner: each command loads current modules',
+    });
+    this.store.resetCache();
   }
 
   get toolContext(): ToolContext {
@@ -199,8 +233,9 @@ export default class CommandRunnerRoute extends Route<CommandRunnerModel> {
   }
 
   // The status is the command's answer: the prerender server reads it from
-  // the page. An automation run's sessions, which the tab holds in memory, go
-  // before it, so nothing of the run is left in the tab once it answers.
+  // the page. Sessions the tab holds in memory (an automation run's token, or
+  // an OAuth app's tab tokens) go before it, so none is left in the tab once
+  // it answers.
   #answer(model: CommandRunState, status: 'success' | 'error') {
     this.realm.dropInMemorySessions();
     model.status = status;
@@ -263,7 +298,7 @@ export default class CommandRunnerRoute extends Route<CommandRunnerModel> {
     if (!requestId || typeof requestId !== 'string') {
       return undefined;
     }
-    let key = `${commandRequestStorageKeyPrefix}${requestId}`;
+    let key = `${COMMAND_REQUEST_STORAGE_KEY_PREFIX}${requestId}`;
     let raw = window.localStorage.getItem(key);
     if (!raw) {
       return undefined;
@@ -289,7 +324,7 @@ export default class CommandRunnerRoute extends Route<CommandRunnerModel> {
     }
     if (typeof request.createdAt === 'number') {
       let ageMs = Date.now() - request.createdAt;
-      if (ageMs > commandRequestTtlMs) {
+      if (ageMs > COMMAND_REQUEST_TTL_MS) {
         return undefined;
       }
     }

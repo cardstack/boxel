@@ -1,14 +1,19 @@
 import {
   fetchDirectWriters,
+  fetchRealmPermissions,
   param,
   query,
   type DBAdapter,
 } from '@cardstack/runtime-common';
+import type { AutomationCredentialNotice } from '@cardstack/runtime-common/automation-notices';
 import {
   CREDENTIAL_REJECTED_REASON,
   type AutomationRun,
 } from '@cardstack/runtime-common/automation-runs';
+import RealmPermissionChecker from '@cardstack/runtime-common/realm-permission-checker';
 import { matrixServerNameFromEnv } from '../utils/matrix-server-name.ts';
+import { normalizeRealmURL } from '../utils/realm-url.ts';
+import { shareKeyRefusedSQL } from './key-shares.ts';
 import { mintingFix } from './oauth.ts';
 
 // Who is told about an automation run that ended on a refused credential,
@@ -22,33 +27,35 @@ import { mintingFix } from './oauth.ts';
 // - `reconnect`: the vendor no longer accepts the payer's OAuth connection
 //   (or its access-only token expired). The payer signs in again from the
 //   secure window, opened with `#reconnect=<keyId>` (`reconnectFragment`).
+//   With `cause: 'app-replaced'`, the realm's share the connection signed in
+//   through holds another working sign-in app than the one the connection's
+//   tokens were issued to, so the connection can't mint until the payer
+//   signs in again through the share, which issues tokens from the app the
+//   share holds. A payer who no longer reads the share's realm can't sign in
+//   through it, so the realm's direct writers are told instead (`fix-share`).
 // - `connect-again`: the client the payer's connection signed in through
 //   was deleted, so the connection can never mint again, and a reconnect,
-//   which signs in through the same client, can't help. The payer connects
+//   which signs in through the same client, can't help. With
+//   `cause: 'share-holds-no-app'`, the realm's share the connection signed
+//   in through holds a key nobody signs in through. The payer connects
 //   through a client that exists, from the secure window's connect page, and
 //   approves the operation for the new connection.
-// - `fix-client`: the OAuth client the credential mints through is broken.
-//   Its owner replaces the client's secret.
+// - `fix-client`: the OAuth client the credential mints through is broken:
+//   the connection's own, the sign-in app a share holds, or an `{{apiKey}}`
+//   share's `client_credentials` client. Its owner replaces the client's
+//   secret.
 // - `fix-share`: the realm's share is broken: suspended, unshared, holding no
-//   key or another app, or holding a key the vendor refused, everywhere or at
-//   a destination one of the share's own bindings sends it to. The realm's
-//   direct writers resume it or swap a working key in.
+//   key, or holding a key the vendor refused, everywhere or at a destination
+//   one of the share's own bindings sends it to (`shareKeyRefusedSQL`). The
+//   realm's direct writers resume it or swap a working key in, which the
+//   realm server takes into a suspended share or a refused one.
 //
 // A platform client that is broken is the operators' to fix, and tells no
 // one here. A personal key that isn't a connection, refused at its
 // destination, is the payer's own key: its refusal already leaves its owner
 // the key's own notice (`user_key_grant_notices`).
 
-export type AutomationCredentialNotice =
-  | { kind: 'reconnect'; recipients: string[]; keyId: string }
-  | { kind: 'connect-again'; recipients: string[]; keyId: string }
-  | { kind: 'fix-client'; recipients: string[]; clientKeyId: string }
-  | {
-      kind: 'fix-share';
-      recipients: string[];
-      shareId: string;
-      realmURL: string;
-    };
+export type { AutomationCredentialNotice };
 
 // The URL fragment that opens the secure window's connect page on a
 // connection, to sign it in again.
@@ -82,7 +89,22 @@ async function noticesForKey(
   let fix = await mintingFix(dbAdapter, keyId);
   switch (fix?.kind) {
     case 'connection':
-      return [{ kind: 'reconnect', recipients: [run.actsAs], keyId }];
+      if (
+        fix.cause === 'app-replaced' &&
+        fix.shareId &&
+        fix.realmURL &&
+        !(await readsRealm(dbAdapter, run.actsAs, fix.realmURL))
+      ) {
+        return [await shareNotice(dbAdapter, fix.shareId, fix.realmURL)];
+      }
+      return [
+        {
+          kind: 'reconnect',
+          recipients: [run.actsAs],
+          keyId,
+          ...(fix.cause ? { cause: fix.cause } : {}),
+        },
+      ];
     case 'client':
       return [
         {
@@ -94,7 +116,14 @@ async function noticesForKey(
     case 'share':
       return [await shareNotice(dbAdapter, fix.shareId, fix.realmURL)];
     case 'gone':
-      return [{ kind: 'connect-again', recipients: [run.actsAs], keyId }];
+      return [
+        {
+          kind: 'connect-again',
+          recipients: [run.actsAs],
+          keyId,
+          ...(fix.cause ? { cause: fix.cause } : {}),
+        },
+      ];
     default:
       return [];
   }
@@ -105,11 +134,8 @@ async function noticesForShare(
   shareId: string,
 ): Promise<AutomationCredentialNotice[]> {
   let [share] = await query(dbAdapter, [
-    `SELECT s.realm_url, s.state, s.key_id, k.kind, k.state AS key_state,
-            EXISTS (SELECT 1 FROM key_bindings b
-                      JOIN user_key_grants g ON g.id = b.grant_id
-                     WHERE b.share_id = s.id AND g.key_id = s.key_id
-                       AND g.state = 'rejected') AS grant_rejected
+    `SELECT s.realm_url, s.state, s.key_id, k.kind,
+            ${shareKeyRefusedSQL('s')} AS key_refused
        FROM key_shares s LEFT JOIN user_keys k ON k.id = s.key_id
       WHERE s.id = `,
     param(shareId),
@@ -133,7 +159,7 @@ async function noticesForShare(
         ]
       : [];
   }
-  if (share.key_state === 'rejected' || share.grant_rejected === true) {
+  if (share.key_refused === true) {
     return [await shareNotice(dbAdapter, shareId, realmURL)];
   }
   return [];
@@ -152,6 +178,23 @@ async function shareNotice(
       matrixServerNameFromEnv(),
     ),
     shareId,
-    realmURL,
   };
+}
+
+// Whether `user` reads the realm at `realmURL`, as signing in through one of
+// its shares asks.
+async function readsRealm(
+  dbAdapter: DBAdapter,
+  user: string,
+  realmURL: string,
+): Promise<boolean> {
+  let url = normalizeRealmURL(realmURL);
+  if (!url) {
+    return false;
+  }
+  return await new RealmPermissionChecker(
+    await fetchRealmPermissions(dbAdapter, url),
+    dbAdapter,
+    matrixServerNameFromEnv(),
+  ).can(user, 'read');
 }

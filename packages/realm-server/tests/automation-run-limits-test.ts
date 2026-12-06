@@ -14,6 +14,7 @@ import {
   type VirtualNetwork,
 } from '@cardstack/runtime-common';
 import { HIT_A_CAP_REASON } from '@cardstack/runtime-common/automation-runs';
+import { DEFAULT_RESOLVE_MODEL } from '@cardstack/runtime-common/automation-resolve-models';
 import { switchOnAutomation } from '@cardstack/runtime-common/automations';
 import {
   addToCreditsLedger,
@@ -24,11 +25,15 @@ import {
   ROOMY_AUTOMATION_CAPS,
   automationFixture,
   createAutomationRunToken,
+  insertAutomationModels,
   insertPlan,
+  localCatalogRealm,
   insertProxyEndpoints,
   insertUser,
   setupPermissionedRealmCached,
+  setupProcessPricing,
   setupSecretsKeyring,
+  testPricing,
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 import { startStubVendor, type StubVendor } from './helpers/stub-vendor.ts';
@@ -53,6 +58,8 @@ const OWNER = '@limits-owner:localhost';
 const REALM_USER = '@node-test_realm:localhost';
 const FEED = { module: rri(`${realmURL.href}feed`), name: 'Feed' };
 const MODEL = 'anthropic/claude-limits-test';
+// A model with a listed price that the AI assistant doesn't offer.
+const NOT_OFFERED_MODEL = 'anthropic/claude-not-offered';
 // What the stubbed OpenRouter reports each generation cost: a whole number of
 // credits, so its spend shows on the ledger.
 const GENERATION_COST_USD = 0.003;
@@ -152,9 +159,13 @@ module(basename(import.meta.filename), function (hooks) {
     },
   });
 
-  async function runOf(automation: string) {
+  async function runOf(
+    automation: string,
+    { trigger }: { trigger?: string } = {},
+  ) {
     return await createAutomationRunToken(dbAdapter, realm, OWNER, {
       automation,
+      trigger,
     });
   }
 
@@ -336,6 +347,7 @@ module(basename(import.meta.filename), function (hooks) {
           script: rri(`${realmURL.href}${ROOMY}-script.js`),
           triggers: [],
           operations: [],
+          realms: [],
           caps: { ...ROOMY_AUTOMATION_CAPS, callApiCalls: 1 },
           params: {},
           batchedAI: false,
@@ -390,6 +402,8 @@ module(basename(import.meta.filename), function (hooks) {
         subscriptionCycleId: null,
       });
       await insertModelListing(MODEL, 0.000002, 0.00001);
+      await insertModelListing(NOT_OFFERED_MODEL, 0.000002, 0.00001);
+      await insertAutomationModels(dbAdapter, [MODEL]);
 
       forwarded = [];
       upstreamAnswer = {
@@ -431,8 +445,8 @@ module(basename(import.meta.filename), function (hooks) {
          VALUES ($1, $2, 'instance', 1, $3, $4)`,
         {
           bind: [
-            `${MODELS_REALM_URL}OpenRouterModel/limits-test.json`,
-            `${MODELS_REALM_URL}OpenRouterModel/limits-test`,
+            `${MODELS_REALM_URL}OpenRouterModel/${slugOf(modelId)}.json`,
+            `${MODELS_REALM_URL}OpenRouterModel/${slugOf(modelId)}`,
             MODELS_REALM_URL,
             JSON.stringify({
               attributes: {
@@ -449,12 +463,16 @@ module(basename(import.meta.filename), function (hooks) {
       );
     }
 
+    function slugOf(modelId: string) {
+      return modelId.replace(/[^a-z0-9]+/gi, '-').toLowerCase();
+    }
+
     // The ledger entries charged for the run's AI requests.
     async function aiChargesOf(runId: string) {
       return await getLedgerEntries(dbAdapter, { runId, chargeKind: 'ai' });
     }
 
-    async function resolve(token: string) {
+    async function resolve(token: string, model = MODEL) {
       return await request
         .post('/_request-forward')
         .set('Accept', 'application/json')
@@ -464,7 +482,7 @@ module(basename(import.meta.filename), function (hooks) {
           url: OPENROUTER_CHAT_COMPLETIONS_URL,
           method: 'POST',
           requestBody: JSON.stringify({
-            model: MODEL,
+            model,
             max_tokens: 100,
             messages: [{ role: 'user', content: 'Summarize the feed' }],
           }),
@@ -570,6 +588,25 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('a later pass of a run that waited on a batch counts its requests against the run’s resolveCalls cap, with what its earlier passes counted', async function (assert) {
+      let { token, run } = await runOf(TIGHT);
+      // The run's first pass sent its one request in a batch, which counted
+      // against the cap, and the run waited on it: this is its next pass.
+      await dbAdapter.execute(
+        `UPDATE automation_runs SET overlay_base_attempt = attempt, resolve_calls = 1 WHERE id = $1`,
+        { bind: [run.id] },
+      );
+
+      let refused = await resolve(token);
+      assert.strictEqual(refused.status, 403, JSON.stringify(refused.body));
+      assert.strictEqual(forwarded.length, 0, 'nothing was forwarded');
+      let row = (await getAutomationRun(dbAdapter, run.id))!;
+      assert.strictEqual(row.overlayBaseAttempt, run.attempt);
+      assert.strictEqual(row.state, 'error');
+      assert.strictEqual(row.errorReason, HIT_A_CAP_REASON);
+      assert.strictEqual(row.resolveCalls, 1);
+    });
+
     test('a run whose person loses direct write mid-run is refused its next resolve, which ends the run, and nothing is sent or billed', async function (assert) {
       let { token, run } = await runOf(ROOMY);
       assert.strictEqual((await resolve(token)).status, 200);
@@ -635,6 +672,46 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(forwarded.length, 0);
     });
 
+    test('a resolve to a model the AI assistant does not offer is refused, naming the models it does, and nothing is sent or counted', async function (assert) {
+      let { token, run } = await runOf(ROOMY);
+      let response = await resolve(token, NOT_OFFERED_MODEL);
+      assert.strictEqual(response.status, 422, JSON.stringify(response.body));
+      let message = JSON.stringify(response.body);
+      assert.true(message.includes(NOT_OFFERED_MODEL), message);
+      assert.true(message.includes(MODEL), 'it lists the models offered');
+      assert.strictEqual(forwarded.length, 0, 'nothing is sent');
+
+      let row = (await getAutomationRun(dbAdapter, run.id))!;
+      assert.strictEqual(row.state, 'running', 'the run goes on');
+      assert.strictEqual(row.resolveCalls, 0);
+      assert.strictEqual(row.aiCreditsReserved, 0);
+    });
+
+    test('a resolve to a model the AI assistant offers is forwarded', async function (assert) {
+      let { token } = await runOf(ROOMY);
+      let response = await resolve(token, MODEL);
+      assert.strictEqual(response.status, 200, JSON.stringify(response.body));
+      assert.strictEqual(
+        JSON.parse(forwarded[0]).model,
+        MODEL,
+        'the request goes to the model the script named',
+      );
+    });
+
+    test("with the AI assistant's list of models unreadable, a run may ask only the default model", async function (assert) {
+      await dbAdapter.execute(`DELETE FROM boxel_index WHERE file_alias = $1`, {
+        bind: [`${localCatalogRealm}SystemCard/default`],
+      });
+      let { token } = await runOf(ROOMY);
+      let response = await resolve(token, MODEL);
+      assert.strictEqual(response.status, 503, JSON.stringify(response.body));
+      assert.true(
+        JSON.stringify(response.body).includes(DEFAULT_RESOLVE_MODEL),
+        JSON.stringify(response.body),
+      );
+      assert.strictEqual(forwarded.length, 0);
+    });
+
     test('a run may forward only a chat completion to OpenRouter', async function (assert) {
       let { token } = await runOf(ROOMY);
       let response = await request
@@ -650,6 +727,33 @@ module(basename(import.meta.filename), function (hooks) {
         });
       assert.strictEqual(response.status, 403, JSON.stringify(response.body));
       assert.strictEqual(forwarded.length, 0);
+    });
+
+    module('in a process with prices', function (hooks) {
+      setupProcessPricing(hooks, 'automation-run-limits-test');
+
+      test("a resolve's AI charge records the pricing version of the process that wrote it", async function (assert) {
+        let { token, run } = await runOf(ROOMY);
+        let response = await resolve(token);
+        assert.strictEqual(response.status, 200, JSON.stringify(response.body));
+
+        let charges = await aiChargesOf(run.id);
+        assert.deepEqual(
+          charges.map(({ chargeKind, runId, pricingVersion }) => ({
+            chargeKind,
+            runId,
+            pricingVersion,
+          })),
+          [
+            {
+              chargeKind: 'ai',
+              runId: run.id,
+              pricingVersion: testPricing().version,
+            },
+          ],
+          "the run's AI charge carries the realm server's pricing version",
+        );
+      });
     });
   });
 });

@@ -11,10 +11,13 @@ import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
 import {
+  clearInjectedScopedCSS,
   htmlResourceId,
   CssResourceType,
   HtmlResourceType,
   EntryResourceType,
+  resetSearchBoundsForTests,
+  setSearchBoundsForTests,
   type EntrySingleDocument,
   type Loader,
   type Realm,
@@ -341,6 +344,58 @@ module('Integration | search-entries resource', function (hooks) {
       search.entries.some((entry) => entry.realmUrl === testRealm2URL),
       'realm2 is searched too — the all-realms fallback still fans out',
     );
+  });
+
+  test('a search naming only cards in a realm still being looked up reports loading until the lookup ends, then settles', async function (assert) {
+    const nowhereRealmURL = 'http://test-realm/nowhere/';
+    let lookupStarted = false;
+    let answerLookup = () => {};
+    let lookupAnswered = new Promise<void>((resolve) => {
+      answerLookup = resolve;
+    });
+    let { virtualNetwork } = getService('network');
+    let noRealmAnswers = async (request: Request) => {
+      if (!request.url.startsWith(nowhereRealmURL)) {
+        return null;
+      }
+      if (request.method === 'HEAD') {
+        lookupStarted = true;
+        await lookupAnswered;
+      }
+      return new Response(null, { status: 404 });
+    };
+    virtualNetwork.mount(noRealmAnswers, { prepend: true });
+    try {
+      let query: SearchEntryWireQuery = {
+        cardUrls: [`${nowhereRealmURL}books/1.json`],
+        scope: 'cards',
+      };
+      let search = getResourceForTest(storeService, () => ({
+        named: { query },
+      }));
+      search.isLoading;
+      await waitUntil(() => lookupStarted);
+
+      assert.true(search.isLoading, 'the search is loading during the lookup');
+      assert.strictEqual(
+        search.entriesQuery,
+        undefined,
+        'no answer is recorded during the lookup',
+      );
+
+      answerLookup();
+      await settled();
+
+      assert.false(search.isLoading, 'the search settles once the lookup ends');
+      assert.deepEqual(
+        search.entriesQuery,
+        query,
+        'the search records its answer',
+      );
+      assert.strictEqual(search.entries.length, 0, 'no card matched');
+    } finally {
+      virtualNetwork.unmount(noRealmAnswers);
+    }
   });
 
   test('registers file result URLs so clicks/overlay classify them as files', async function (assert) {
@@ -1291,9 +1346,10 @@ module('Integration | search-entries resource', function (hooks) {
     });
 
     test('an item-only fieldset takes the coarse re-run — render errors can flip its membership', async function (assert) {
-      // Without the html branch the search runs the live-search projection,
-      // which excludes rows with an effective error — and a render error
-      // lands on the prerendered_html channel. So a prerender_html event can
+      // Without the html branch the search runs the data-only projection,
+      // which excludes file rows with an effective error and whose full-text
+      // `matches` reads the render channel — and a render error lands on the
+      // prerendered_html channel. So a prerender_html event can
       // change this query's membership and a per-member refresh would miss
       // that. The doc content is irrelevant to the routing decision under
       // test.
@@ -1800,6 +1856,255 @@ module('Integration | search-entries resource', function (hooks) {
     });
   });
 
+  // Each searched realm names a shared hashed stylesheet under its own
+  // `_scoped-css/` path; the copies carry one content hash.
+  module('stylesheets shared across realms', function () {
+    const sharedHash = '0123456789abcdef0123456789abcdef';
+    let sharedHref = (realmURL: string) =>
+      `${realmURL}_scoped-css/book.md5-${sharedHash}.glimmer-scoped.css`;
+    let specs: BookEntrySpec[] = [
+      {
+        id: `${testRealmURL}books/1`,
+        indexGen: 1,
+        htmlGen: 1,
+        cssHref: sharedHref(testRealmURL),
+      },
+      {
+        id: `${testRealm2URL}books/other`,
+        indexGen: 1,
+        htmlGen: 1,
+        cssHref: sharedHref(testRealm2URL),
+      },
+    ];
+
+    // The rows, and their stylesheets, of the searched realms.
+    function styledDoc(
+      realms: string[],
+      rows: BookEntrySpec[],
+    ): SearchEntryResults {
+      let searched = rows.filter((spec) =>
+        realms.some((realm) => spec.id.startsWith(realm)),
+      );
+      let doc = entryCollectionDoc(searched);
+      doc.included = [...(doc.included ?? []), ...cssResourcesFor(searched)];
+      return doc;
+    }
+
+    function searchRealms(realms = [testRealmURL, testRealm2URL]) {
+      return getResourceForTest(storeService, () => ({
+        named: {
+          query: { filter: { 'item.on': bookRef }, realms },
+        },
+      }));
+    }
+
+    // Records every search and every stylesheet import on the current loader;
+    // `failing` hrefs reject, once `failuresWaitFor` settles when it is given,
+    // and the rest resolve without a fetch. Searches return `rows`.
+    async function withStubbedStylesheets(
+      failing: string[],
+      run: (importCalls: string[], searchCount: () => number) => Promise<void>,
+      {
+        failuresWaitFor,
+        rows = specs,
+      }: { failuresWaitFor?: Promise<void>; rows?: BookEntrySpec[] } = {},
+    ) {
+      let originalSearchEntries = storeService.searchEntries.bind(storeService);
+      let searches = 0;
+      storeService.searchEntries = async (_query, realms) => {
+        searches++;
+        return styledDoc(realms ?? [], rows);
+      };
+      let stubbedLoader = loaderService.loader;
+      let originalImport = stubbedLoader.import.bind(stubbedLoader);
+      let importCalls: string[] = [];
+      stubbedLoader.import = (async (url: string) => {
+        if (!url.endsWith('.glimmer-scoped.css')) {
+          return originalImport(url);
+        }
+        importCalls.push(url);
+        if (failing.includes(url)) {
+          await failuresWaitFor;
+          throw new Error('stylesheet fetch failed');
+        }
+        return {};
+      }) as Loader['import'];
+      try {
+        await run(importCalls, () => searches);
+      } finally {
+        storeService.searchEntries = originalSearchEntries;
+        stubbedLoader.import = originalImport;
+      }
+    }
+
+    test('a stylesheet several realms share loads once', async function (assert) {
+      await withStubbedStylesheets([], async (importCalls) => {
+        let search = searchRealms();
+        await search.loaded;
+        assert.strictEqual(search.entries.length, 2, 'both realms have a row');
+        assert.deepEqual(
+          importCalls,
+          [sharedHref(testRealmURL)],
+          "one realm's copy loads; the other realm's copy is not fetched",
+        );
+
+        // The loader serves this import from its cache; it still runs, so it
+        // records the stylesheet as a dependency of whatever is rendering.
+        let again = searchRealms();
+        await again.loaded;
+        assert.deepEqual(
+          importCalls,
+          [sharedHref(testRealmURL), sharedHref(testRealmURL)],
+          'a later search imports the copy that loaded, never the other copy',
+        );
+      });
+    });
+
+    test('realms whose stylesheets differ each load their own', async function (assert) {
+      let otherHref = `${testRealm2URL}_scoped-css/book.md5-fedcba9876543210fedcba9876543210.glimmer-scoped.css`;
+      let rows = [specs[0], { ...specs[1], cssHref: otherHref }];
+      await withStubbedStylesheets(
+        [],
+        async (importCalls) => {
+          await searchRealms().loaded;
+          assert.deepEqual(importCalls, [sharedHref(testRealmURL), otherHref]);
+        },
+        { rows },
+      );
+    });
+
+    test("a realm whose copy fails to load falls back to another realm's copy", async function (assert) {
+      await withStubbedStylesheets(
+        [sharedHref(testRealmURL)],
+        async (importCalls) => {
+          let search = searchRealms();
+          await search.loaded;
+          assert.deepEqual(importCalls, [
+            sharedHref(testRealmURL),
+            sharedHref(testRealm2URL),
+          ]);
+
+          let again = searchRealms();
+          await again.loaded;
+          assert.deepEqual(
+            importCalls,
+            [
+              sharedHref(testRealmURL),
+              sharedHref(testRealm2URL),
+              sharedHref(testRealm2URL),
+            ],
+            'the copy that loaded serves later searches',
+          );
+        },
+      );
+    });
+
+    test('a stylesheet that no copy could load is tried again by the next search', async function (assert) {
+      await withStubbedStylesheets(
+        [sharedHref(testRealmURL), sharedHref(testRealm2URL)],
+        async (importCalls) => {
+          let search = searchRealms();
+          await search.loaded;
+          assert.strictEqual(
+            search.entries.length,
+            2,
+            'the rows render unstyled',
+          );
+          assert.strictEqual(importCalls.length, 2, 'both copies were tried');
+
+          let again = searchRealms();
+          await again.loaded;
+          assert.strictEqual(importCalls.length, 4, 'both copies tried again');
+        },
+      );
+    });
+
+    test("a search that joined another search's failing load falls back to its own realm's copy", async function (assert) {
+      let releaseFailure!: () => void;
+      let failureHeld = new Promise<void>((resolve) => {
+        releaseFailure = resolve;
+      });
+      await withStubbedStylesheets(
+        [sharedHref(testRealmURL)],
+        async (importCalls, searchCount) => {
+          let first = searchRealms([testRealmURL]).loaded;
+          let second = searchRealms([testRealm2URL]).loaded;
+          await waitUntil(
+            () =>
+              searchCount() === 2 &&
+              importCalls.includes(sharedHref(testRealmURL)),
+          );
+          // Lets the second search reach its stylesheets, joining the first
+          // search's load while that load is still pending.
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          assert.deepEqual(
+            importCalls,
+            [sharedHref(testRealmURL)],
+            'the second search joined the load already running',
+          );
+
+          releaseFailure();
+          await Promise.all([first, second]);
+          assert.deepEqual(importCalls, [
+            sharedHref(testRealmURL),
+            sharedHref(testRealm2URL),
+          ]);
+        },
+        { failuresWaitFor: failureHeld },
+      );
+    });
+
+    test("a search loads its own realm's copy when the copy that loaded earlier stops loading", async function (assert) {
+      let failing: string[] = [];
+      await withStubbedStylesheets(failing, async (importCalls) => {
+        await searchRealms().loaded;
+        failing.push(sharedHref(testRealmURL));
+
+        await searchRealms([testRealm2URL]).loaded;
+        assert.deepEqual(importCalls, [
+          sharedHref(testRealmURL),
+          sharedHref(testRealmURL),
+          sharedHref(testRealm2URL),
+        ]);
+      });
+    });
+
+    test('a copy that failed before another copy loaded is tried again when the loaded copy stops loading', async function (assert) {
+      let failing = [sharedHref(testRealmURL)];
+      await withStubbedStylesheets(failing, async (importCalls) => {
+        await searchRealms().loaded;
+        failing.splice(0, failing.length, sharedHref(testRealm2URL));
+
+        let again = searchRealms();
+        await again.loaded;
+        assert.deepEqual(importCalls, [
+          sharedHref(testRealmURL),
+          sharedHref(testRealm2URL),
+          sharedHref(testRealm2URL),
+          sharedHref(testRealmURL),
+        ]);
+      });
+    });
+
+    test('clearing the injected stylesheets lets the next search load them again', async function (assert) {
+      await withStubbedStylesheets([], async (importCalls) => {
+        let search = searchRealms([testRealm2URL]);
+        await search.loaded;
+        assert.deepEqual(importCalls, [sharedHref(testRealm2URL)]);
+
+        clearInjectedScopedCSS();
+
+        let again = searchRealms();
+        await again.loaded;
+        assert.deepEqual(
+          importCalls,
+          [sharedHref(testRealm2URL), sharedHref(testRealmURL)],
+          'the next search loads its own first copy, not the one loaded before',
+        );
+      });
+    });
+  });
+
   test('an entry with an empty html array upgrades when its rendering lands on a later event', async function (assert) {
     let entryURL = `${testRealmURL}books/1`;
     let renderingId = htmlResourceId({
@@ -1967,6 +2272,70 @@ module('Integration | search-entries resource', function (hooks) {
     }
   });
 
+  test("a realm a refresh leaves out has no total, and the answer stays marked incomplete through another realm's refresh", async function (assert) {
+    let realm1Fails = false;
+    let originalSearchEntries = storeService.searchEntries.bind(storeService);
+    storeService.searchEntries = async (query, realms) => {
+      // As the server answers a search of one realm that fails to mount or
+      // search: a success with no rows, no per-realm totals, marked
+      // incomplete.
+      if (realm1Fails && realms?.length === 1 && realms[0] === testRealmURL) {
+        return { data: [], meta: { page: { total: 0 }, incomplete: true } };
+      }
+      return await originalSearchEntries(query, realms);
+    };
+
+    try {
+      let search = getResourceForTest(storeService, () => ({
+        named: {
+          query: {
+            filter: { 'item.on': bookRef },
+            realms: [testRealmURL, testRealm2URL],
+          },
+        },
+      }));
+      await search.loaded;
+      assert.strictEqual(search.meta.realmTotals?.[testRealmURL], 2);
+      assert.strictEqual(search.meta.realmTotals?.[testRealm2URL], 1);
+
+      realm1Fails = true;
+      await realm.write('books/3.json', bookDoc('Ink'));
+      await waitUntil(() => search.meta.incomplete === true, {
+        timeout: 10_000,
+      });
+      await settled();
+
+      assert.deepEqual(
+        search.entries.map((entry) => entry.realmUrl),
+        [testRealm2URL],
+        'the realm left out has no rows',
+      );
+      assert.strictEqual(
+        search.meta.realmTotals?.[testRealmURL],
+        undefined,
+        'the realm left out has no total',
+      );
+      assert.strictEqual(search.meta.realmTotals?.[testRealm2URL], 1);
+
+      await realm2.write('books/more.json', bookDoc('Quill'));
+      await waitUntil(() => search.entries.length === 2, { timeout: 10_000 });
+      await settled();
+
+      assert.true(
+        search.meta.incomplete,
+        "another realm's full answer leaves the answer marked incomplete",
+      );
+      assert.strictEqual(
+        search.meta.realmTotals?.[testRealmURL],
+        undefined,
+        'the realm left out still has no total',
+      );
+      assert.strictEqual(search.meta.realmTotals?.[testRealm2URL], 2);
+    } finally {
+      storeService.searchEntries = originalSearchEntries;
+    }
+  });
+
   test('a paginated query takes a full re-run on an incremental event, keeping the server total', async function (assert) {
     let fetchedRealms: string[][] = [];
     let originalSearchEntries = storeService.searchEntries.bind(storeService);
@@ -2017,6 +2386,91 @@ module('Integration | search-entries resource', function (hooks) {
     } finally {
       storeService.searchEntries = originalSearchEntries;
     }
+  });
+
+  module('a query naming no page that the server pages', function (hooks) {
+    let fetchedRealms: string[][];
+    let originalSearchEntries: StoreService['searchEntries'];
+
+    hooks.beforeEach(function () {
+      fetchedRealms = [];
+      originalSearchEntries = storeService.searchEntries.bind(storeService);
+      storeService.searchEntries = async (query, realms) => {
+        fetchedRealms.push(realms ?? []);
+        return await originalSearchEntries(query, realms);
+      };
+    });
+
+    hooks.afterEach(function () {
+      storeService.searchEntries = originalSearchEntries;
+      resetSearchBoundsForTests();
+    });
+
+    test('rows short of the total take a full re-run, keeping the server total', async function (assert) {
+      // A default page of one: realm 1 answers one of its two books.
+      setSearchBoundsForTests({ serverMaxPageSize: 1 });
+      let search = getResourceForTest(storeService, () => ({
+        named: {
+          query: {
+            filter: { 'item.on': bookRef },
+            realms: [testRealmURL, testRealm2URL],
+          },
+        },
+      }));
+      await search.loaded;
+      assert.strictEqual(search.entries.length, 2, 'one row per realm');
+      assert.strictEqual(search.meta.page.total, 3, 'the server total');
+
+      await realm.write('books/3.json', bookDoc('Paper'));
+      await waitUntil(() => search.meta.page.total === 4, { timeout: 10_000 });
+
+      assert.deepEqual(
+        fetchedRealms[fetchedRealms.length - 1],
+        [testRealmURL, testRealm2URL],
+        'the refresh re-fetches every realm — no realm-scoped splice',
+      );
+      assert.strictEqual(
+        search.entries.length,
+        2,
+        'each realm still answers one page',
+      );
+    });
+
+    test('a realm-scoped refresh that comes back short re-runs over every realm', async function (assert) {
+      // A default page of two holds every row (two books in realm 1, one in
+      // realm 2) until a third book lands in realm 1.
+      setSearchBoundsForTests({ serverMaxPageSize: 2 });
+      let search = getResourceForTest(storeService, () => ({
+        named: {
+          query: {
+            filter: { 'item.on': bookRef },
+            realms: [testRealmURL, testRealm2URL],
+          },
+        },
+      }));
+      await search.loaded;
+      assert.strictEqual(search.entries.length, 3, 'every row is held');
+      assert.strictEqual(search.meta.page.total, 3);
+
+      await realm.write('books/3.json', bookDoc('Paper'));
+      await waitUntil(() => search.meta.page.total === 4, { timeout: 10_000 });
+
+      assert.deepEqual(
+        fetchedRealms.slice(-2),
+        [[testRealmURL], [testRealmURL, testRealm2URL]],
+        'the realm-scoped fetch came back short, so every realm is re-fetched',
+      );
+      assert.strictEqual(
+        search.entries.length,
+        3,
+        "realm 1's rows stay one page; realm 2's row is kept",
+      );
+      assert.strictEqual(
+        search.meta.page.total,
+        4,
+        'the total stays server-accurate',
+      );
+    });
   });
 
   test('a realm named by a registered prefix is searched, tagged and refreshed by the spelling the caller used', async function (assert) {

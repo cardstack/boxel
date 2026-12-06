@@ -98,8 +98,13 @@ async function simulateNetworkBehaviors(
   // the final URL and the `redirected` property is set to true if the request
   // was redirected. Normally, when using a native fetch, these properties are
   // set automatically by the client, but in this case, we are simulating the
-  // fetch and need to set these properties manually.
-  Object.defineProperty(result, 'url', { value: request.url });
+  // fetch and need to set these properties manually. They stay configurable
+  // because a layer nearer the caller may set them again: the virtual network
+  // gives a URL-mapped request's response the URL the caller asked for.
+  Object.defineProperty(result, 'url', {
+    value: request.url,
+    configurable: true,
+  });
   if (result.status >= 300 && result.status < 400) {
     const location = result.headers.get('location');
     if (location) {
@@ -109,6 +114,7 @@ async function simulateNetworkBehaviors(
       );
       Object.defineProperty(redirectedResponse, 'redirected', {
         value: true,
+        configurable: true,
       });
       return redirectedResponse;
     }

@@ -19,6 +19,12 @@ import {
 } from '@cardstack/runtime-common/card-operations';
 import type { PublishedFrom } from '../published-realm.ts';
 import { automationAdmission, fillSlots } from '../key-bindings.ts';
+import { checkAutomationKeyApprovals } from '../automation-key-approvals.ts';
+import { automationCredentialNotices } from '../automation-credential-notices.ts';
+import {
+  tellKeyApprovalNoticesChanged,
+  writeKeyApprovalNoticesIn,
+} from '../automation-key-approval-notices.ts';
 import {
   clearGrantRejection,
   credentialRejected,
@@ -42,6 +48,7 @@ import {
 } from './client.ts';
 import { CredentialScrubber } from './scrubber.ts';
 import { tokenEndpointAt } from './token-endpoints.ts';
+import { isOpenRouterBatchURL } from '../openrouter-batches.ts';
 import { scrubError } from './scrub-error.ts';
 
 const log = logger('call-api');
@@ -97,7 +104,13 @@ export function safeResponseHeaders(headers: Headers): Record<string, string> {
 // under and is refused `credential-rejected` (see `key-grant-rejection.ts`).
 //
 // A request addressed to one of the platform's token endpoints is refused
-// before anything is sent, key or no key (see `tokenEndpointAt`).
+// before anything is sent, key or no key (see `tokenEndpointAt`). So is one
+// addressed to OpenRouter's batch API: a batch submit answers with no cost
+// and a batch can't be canceled, so a batch sent from here would be paid for
+// by whichever key it carried and recorded nowhere, and the settle job, which
+// lists every batch in the platform's OpenRouter workspace, would report it
+// as unbilled. A script batches its AI requests through batched AI
+// (`/_ai-batches`), which records and bills each batch.
 //
 // Each use of a share or key is recorded against it (`lib/key-uses.ts`): a
 // refusal raised while filling by `fill`, everything after by `recordUse`.
@@ -135,8 +148,29 @@ export function createCallApiSender(
       : {
           admitAutomation: (args) =>
             automationAdmission(dbAdapter, { ...args, probeIntervalMs }),
+          checkAutomationKeyApprovals: (args) =>
+            checkAutomationKeyApprovals(dbAdapter, {
+              ...args,
+              probeIntervalMs,
+            }),
+          automationCredentialNotices: (run) =>
+            automationCredentialNotices(dbAdapter, run),
+          writeKeyApprovalNoticesIn,
+          tellKeyApprovalNoticesChanged,
         }),
     send: async (request, credentials, options) => {
+      if (isOpenRouterBatchURL(request.url)) {
+        log.warn(
+          `callApi refused: ${recordedURL(request.url)} is OpenRouter's batch API, which only batched AI calls`,
+        );
+        throw new OperationFailure({
+          status: 502,
+          code: 'guard-refused',
+          title: 'Destination refused',
+          detail: `the request is addressed to OpenRouter's batch API, which a script reaches only through batched AI`,
+          meta: { reason: 'platform-only' },
+        });
+      }
       if (await tokenEndpointAt(dbAdapter, request.url)) {
         log.warn(
           `callApi refused: ${recordedURL(request.url)} is one of the platform's token endpoints`,
@@ -301,7 +335,14 @@ export async function sendCallApiRequest(
       url: request.url,
       method: request.method,
       headers: request.headers,
-      ...(request.body !== undefined ? { body: request.body } : {}),
+      ...(request.body !== undefined
+        ? {
+            body: request.body,
+            ...(request.bodyEncoding
+              ? { bodyEncoding: request.bodyEncoding }
+              : {}),
+          }
+        : {}),
       sizePath: 'call-api',
       ...(options.responseByteBudget !== undefined
         ? { responseByteBudget: options.responseByteBudget }

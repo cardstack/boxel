@@ -1,6 +1,6 @@
 {
   "repository": "cardstack/boxel-catalog",
-  "revision": "9b1a245d00ce17d26a83a8f878927eb72618cedb",
+  "revision": "ee9defc576e33437bcb21cafe4572d71e5a4c5e8",
   "files": [
     {
       "path": "realm-policy/realm-policy.gts",
@@ -31,7 +31,8 @@
       "Integration | realm policy",
       "Integration | realm config policy standing",
       "Integration | policy-scoped search",
-      "Integration | a realm that checks permissions"
+      "Integration | a realm that checks permissions",
+      "Acceptance | realm config | Automations"
     ],
     "realmServer": [
       "anonymous-home-page-test",
@@ -50,6 +51,8 @@
       "direct-writer-queries-test",
       "google-service-account-keys-test",
       "google-service-account-rejection-test",
+      "host-url-endpoints-policy-test",
+      "host-url-pages-test",
       "interactive-bindings-test",
       "key-bindings-test",
       "key-grant-rejection-test",
@@ -58,7 +61,9 @@
       "oauth-connections-test",
       "policy-share-audit-test",
       "published-realm-shared-key-test",
+      "realm-card-write-override-test",
       "realm-endpoints/search-test",
+      "realm-event-watchers-test",
       "realm-policy-activation-test",
       "realm-policy-anonymous-explain-test",
       "realm-policy-anonymous-named-operation-test",
@@ -81,6 +86,7 @@
       "realm-policy-html-sharing-test",
       "realm-policy-index-read-test",
       "realm-policy-non-grantable-test",
+      "realm-policy-paths-test",
       "realm-policy-publish-test",
       "realm-policy-query-filter-test",
       "realm-policy-query-reach-test",

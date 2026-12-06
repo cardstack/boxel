@@ -34,6 +34,7 @@ import {
   type CaptureRequestSpec,
 } from '@cardstack/runtime-common';
 import {
+  BROWSER_PROTOCOL_TIMEOUT_MS,
   prerenderRenderTimeoutMs,
   resolveRenderTimeoutDiagnosticsBudgetMs,
 } from './prerender-constants.ts';
@@ -66,6 +67,7 @@ import {
 } from './artifact-sink.ts';
 import { PrerenderCancelledError, throwIfAborted } from './prerender-cancel.ts';
 import { raceNodeTimeout, TIMED_OUT } from './node-race.ts';
+import { rendererCrash } from './renderer-crash.ts';
 import { probePageResponsive } from './page-responsiveness.ts';
 import {
   browserPidOf,
@@ -75,7 +77,7 @@ import {
   readChromeProcessMemory,
 } from './chrome-memory.ts';
 
-import type { CDPSession, ElementHandle, Page } from 'puppeteer';
+import type { CDPSession, ElementHandle, EvaluateFunc, Page } from 'puppeteer';
 
 const log = logger('prerenderer');
 
@@ -398,6 +400,14 @@ async function waitForRoutePathSuffix(
       expectedId: string | null,
       expectedNonce: string | null,
     ) => {
+      // `expectedId` is the normalized card id (a card render strips the
+      // `.json` before comparing it against `data-prerender-id`), while the
+      // route segment is the raw url the transition was given — which for an
+      // index visit still carries `.json`. Normalize both ends or every
+      // visit would wait out its timeout here.
+      let withoutJson = (value: string) => value.replace(/\.json$/i, '');
+      // Set when the page is at the expected sub-route of another render.
+      let pathIsAnotherRender = false;
       if (window.location.pathname.endsWith(targetSuffix)) {
         // The suffix names the sub-route (`/html/isolated/0`, `/icon`, …) and
         // nothing else, so every card's render route ends the same way. A
@@ -432,23 +442,39 @@ async function waitForRoutePathSuffix(
             return value;
           }
         };
-        // `expectedId` is the normalized card id (a card render strips the
-        // `.json` before comparing it against `data-prerender-id`), while the
-        // route segment is the raw url the transition was given — which for an
-        // index visit still carries `.json`. Normalize both ends or every
-        // visit would wait out its timeout here.
-        let withoutJson = (value: string) => value.replace(/\.json$/i, '');
-        if (
-          expectedId &&
-          withoutJson(decodeSegment(idSegment)) !== withoutJson(expectedId)
-        ) {
-          return false;
+        let pathIsThisRender =
+          (!expectedId ||
+            withoutJson(decodeSegment(idSegment)) ===
+              withoutJson(expectedId)) &&
+          (!expectedNonce || decodeSegment(nonceSegment) === expectedNonce);
+        if (pathIsThisRender) {
+          return true;
         }
-        if (expectedNonce && decodeSegment(nonceSegment) !== expectedNonce) {
-          return false;
-        }
-        return true;
+        // The path is the previous render's. Don't stop here: when this
+        // render's transition fails in the render route's model hook (for
+        // example, the card's module doesn't compile), the router aborts it
+        // and shows the error route without changing the URL. The path then
+        // never carries this render's id and nonce, and only the terminal
+        // check below can see the error. That check must then accept only an
+        // error that names this render: the page can still show the previous
+        // render's error, which must not end this wait.
+        pathIsAnotherRender = true;
       }
+      let isThisRender = (element: HTMLElement) => {
+        let id = element.dataset.prerenderId;
+        let nonce = element.dataset.prerenderNonce;
+        if (pathIsAnotherRender) {
+          return (
+            (!expectedId ||
+              (id != null && withoutJson(id) === withoutJson(expectedId))) &&
+            (!expectedNonce || nonce === expectedNonce)
+          );
+        }
+        return (
+          (!expectedId || !id || id === expectedId) &&
+          (!expectedNonce || !nonce || nonce === expectedNonce)
+        );
+      };
 
       // If the render has already entered a terminal state (error/unusable),
       // do not wait for a route suffix that may never arrive.
@@ -459,7 +485,10 @@ async function waitForRoutePathSuffix(
         let errorElement = document.querySelector(
           '[data-prerender-error]',
         ) as HTMLElement | null;
-        if (!errorElement) {
+        if (
+          !errorElement ||
+          (pathIsAnotherRender && !isThisRender(errorElement))
+        ) {
           return false;
         }
         let raw = errorElement.textContent ?? errorElement.innerHTML ?? '';
@@ -480,18 +509,7 @@ async function waitForRoutePathSuffix(
         if (!isTerminal) {
           continue;
         }
-        if (
-          expectedId &&
-          element.dataset.prerenderId &&
-          element.dataset.prerenderId !== expectedId
-        ) {
-          continue;
-        }
-        if (
-          expectedNonce &&
-          element.dataset.prerenderNonce &&
-          element.dataset.prerenderNonce !== expectedNonce
-        ) {
+        if (!isThisRender(element)) {
           continue;
         }
         return true;
@@ -3205,6 +3223,96 @@ async function captureTimeoutPathDiagnostics(
   }
 }
 
+// The longest any one `waitForFunction` in `waitForFunctionUntil` runs: well
+// inside the browser's protocol timeout, so the protocol call that carries
+// the wait always ends before Chrome is taken to have stopped answering.
+export const WAIT_SLICE_MS = 60_000;
+
+// `page.waitForFunction` for a wait that may run longer than the browser's
+// protocol timeout (`BROWSER_PROTOCOL_TIMEOUT_MS`). One `waitForFunction` holds
+// a single protocol call open until its predicate passes, and Puppeteer fails
+// that call, as a bare "Waiting failed", once the protocol timeout has gone
+// by. So the wait is made of waits no longer than `WAIT_SLICE_MS`, each
+// starting where the last one timed out, until the predicate passes or
+// `timeoutMs` has gone by; then it throws Puppeteer's `TimeoutError`, as a
+// single wait would. Any other failure is thrown with what caused it (see
+// `describeWaitFailure`).
+export async function waitForFunctionUntil<
+  Params extends unknown[],
+  Func extends EvaluateFunc<Params> = EvaluateFunc<Params>,
+>(
+  page: Pick<Page, 'waitForFunction'>,
+  pageFunction: Func,
+  options: {
+    timeoutMs: number;
+    signal?: AbortSignal;
+    // Tests shrink it along with the browser's protocol timeout.
+    sliceMs?: number;
+  },
+  ...args: Params
+) {
+  let sliceMs = options.sliceMs ?? WAIT_SLICE_MS;
+  let deadline = Date.now() + options.timeoutMs;
+  let signal = options.signal;
+  for (;;) {
+    // Puppeteer hears only an abort that lands while a wait is running, so a
+    // signal that aborted before this slice, or between two slices, is
+    // checked here. An abort ends the wait with the signal's reason, as
+    // Puppeteer's own does, whatever that reason is named.
+    if (signal?.aborted) {
+      throw signal.reason;
+    }
+    let remainingMs = Math.max(1, deadline - Date.now());
+    try {
+      return await page.waitForFunction(
+        pageFunction,
+        {
+          timeout: Math.min(remainingMs, sliceMs),
+          ...(signal ? { signal } : {}),
+        },
+        ...args,
+      );
+    } catch (err) {
+      if (signal?.aborted) {
+        throw signal.reason;
+      }
+      if (isPuppeteerTimeoutError(err) && Date.now() < deadline) {
+        continue;
+      }
+      throw describeWaitFailure(err);
+    }
+  }
+}
+
+function isPuppeteerTimeoutError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'TimeoutError';
+}
+
+// Puppeteer reports a wait whose protocol call failed as "Waiting failed" and
+// keeps the reason in `cause`. The reason is what tells a reader which layer
+// gave up, so it goes into the message; a protocol call that timed out also
+// names the timeout it ran into.
+export function describeWaitFailure(err: unknown): unknown {
+  if (
+    !(err instanceof Error) ||
+    isPuppeteerTimeoutError(err) ||
+    !(err.cause instanceof Error)
+  ) {
+    return err;
+  }
+  let cause = err.cause;
+  let protocolTimeout =
+    cause.name === 'ProtocolError' && /timed out/i.test(cause.message)
+      ? ` (the browser's DevTools protocol timeout is ${BROWSER_PROTOCOL_TIMEOUT_MS} ms)`
+      : '';
+  let described = new Error(
+    `${err.message}: ${cause.name}: ${cause.message}${protocolTimeout}`,
+    { cause },
+  );
+  described.name = err.name;
+  return described;
+}
+
 export async function withTimeout<T>(
   page: Page,
   // The id of the card, module, or file this render is for. A timeout error
@@ -3244,14 +3352,18 @@ export async function withTimeout<T>(
     renderFn = () =>
       runWithAffinityProfile(page, fn, timeoutMs, profileContext);
   }
-  let result!: T | { timeout: true };
+  let result!: T | { timeout: true } | { rendererCrashed: true };
+  let crashWatch = rendererCrash(page);
   // Capture the timeout timer so we can clear it once the race settles —
   // otherwise a render that finishes fast leaves a pending timer holding
   // the event loop for the full `timeoutMs`.
   let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
   let abortListener: (() => void) | undefined;
   try {
-    let racers: Array<Promise<T | { timeout: true }>> = [
+    let racers: Array<
+      Promise<T | { timeout: true } | { rendererCrashed: true }>
+    > = [
+      crashWatch.crashed,
       renderFn().catch((err) => {
         // Puppeteer's own TimeoutError (from waitForFunction/waitForSelector)
         // should be treated the same as our outer timeout
@@ -3306,12 +3418,38 @@ export async function withTimeout<T>(
   } finally {
     activeRenderCount--;
     clearTimeout(timeoutTimer);
+    crashWatch.dispose();
     // The signal spans the whole request while this race is per-step:
     // detach so a multi-step visit doesn't stack one listener per step
     // on the shared signal.
     if (signal && abortListener) {
       signal.removeEventListener('abort', abortListener);
     }
+  }
+  if (
+    result &&
+    typeof result == 'object' &&
+    'rendererCrashed' in (result as { rendererCrashed?: boolean })
+  ) {
+    // No diagnostics: every one of them asks the renderer, which is gone.
+    log.warn(
+      `render of ${renderId} failed: the tab's renderer process exited during the render concurrentRenders=${concurrentRenders}`,
+    );
+    return {
+      type: 'instance-error',
+      error: {
+        id: renderId,
+        status: 500,
+        title: 'Renderer crashed',
+        message:
+          "The tab's renderer process exited before the render finished, usually because the render used more memory than the prerender server allows",
+        additionalErrors: null,
+        // The typed marker the index and prerendered-html writers classify
+        // a transient failure on (`isTransientRenderError`).
+        rendererCrashed: true,
+      },
+      evict: true,
+    };
   }
   if (
     result &&
@@ -3537,6 +3675,9 @@ export async function withTimeout<T>(
         title: 'Render timeout',
         message,
         additionalErrors: null,
+        // The typed marker the index and prerendered-html writers classify
+        // a transient failure on (`isTransientRenderError`).
+        renderTimeout: true,
       },
       evict: true,
       diagnostics,

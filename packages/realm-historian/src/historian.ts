@@ -17,14 +17,23 @@
 // then unless the transaction stayed open past the grace period.
 //
 // The recorders share one semaphore, which caps how many do I/O at once, and
-// a recorder with nothing uncommitted is dropped once it has been idle for a
-// while.
+// another, which caps how many sweeps walk realm directories at once. A
+// recorder with nothing uncommitted and no sweep under way is dropped once it
+// has been idle for a while.
 //
 // Background work, such as reconcile passes and maintenance, is scheduled
 // per realm by `background.ts` over the realms the task loaded, and runs in
 // each realm's recorder at its own, lower concurrency. After every turn the
 // loop starts whatever work has come due; a realm with work due and no
 // recorder gets one.
+//
+// A realm's `delete-realm` event goes to the task rather than to a recorder.
+// The task forgets the realm, stops its recorder and removes its history
+// (`deletion.ts`). A group the recorder still had open is dropped with it,
+// not committed: its revision would go with the repo a moment later, and its
+// files may already have gone with the realm's directory. Each load of the
+// realms also removes the history of a realm deleted while no task read its
+// event, such as while the task was down.
 //
 // The loop exits rather than run degraded: a lost lease or a query that fails
 // ends `run()` with the error, and the process exits non-zero. A lost
@@ -43,7 +52,12 @@ import {
 } from '@cardstack/runtime-common';
 import type { PgAdapter, NotificationSubscription } from '@cardstack/postgres';
 import { LeaseManager, shardOf, type LeaseOptions } from './lease.ts';
-import { Consumer, currentHorizon, positionOfCursors } from './consumer.ts';
+import {
+  Consumer,
+  currentHorizon,
+  positionOfCursors,
+  type RealmRecorder,
+} from './consumer.ts';
 import { cursorsOf, loadRecordedRealms, type RecordedRealm } from './realms.ts';
 import type { Heartbeat } from './health.ts';
 import {
@@ -54,6 +68,7 @@ import {
 import { Semaphore } from './semaphore.ts';
 import type { GroupingLimits } from './grouper.ts';
 import { BackgroundScheduler, type BackgroundOptions } from './background.ts';
+import { findUnregisteredHistories, removeRealmHistory } from './deletion.ts';
 
 const log = logger('realm-historian');
 
@@ -95,9 +110,15 @@ export interface RecordingOptions {
   idleAfterMs?: number;
   // Appended changes to files larger than this become size-only entries.
   sizeOnlyThresholdBytes?: number;
+  // A file a sweep finds different that is larger than this becomes a
+  // size-only entry.
+  sizeOnlyAboveBytes?: number;
+  // How many sweeps walk realm directories at once.
+  walkConcurrency?: number;
 }
 
 const DEFAULT_POLL_MS = 1000;
+const DEFAULT_WALK_CONCURRENCY = 2;
 const DEFAULT_CLOCK_GRACE_MS = 1000;
 const DEFAULT_IDLE_AFTER_MS = 5 * 60_000;
 
@@ -106,16 +127,21 @@ export class Historian {
   #lease: LeaseManager;
   #realms = new Map<string, RecordedRealm>();
   #recorders = new Map<string, ManagedRecorder>();
-  // The stops of recorders dropped while the task runs, which shutdown waits
-  // for too.
-  #stopping = new Set<Promise<void>>();
+  // The stops of recorders dropped while the task runs, with their realms'
+  // ids, which shutdown waits for too, and so does a realm's removal.
+  #stopping = new Map<Promise<void>, string>();
   #io: Semaphore;
+  #walks: Semaphore;
   #background: BackgroundScheduler;
   // The shards whose realms the consumer's position accounts for.
   #loadedShards = new Set<number>();
   // The horizon taken before the realms were last loaded: every event below
   // it had committed when they were read.
   #loadedBelow = 0n;
+  // The ids of the realms the last load found keeping history with no
+  // explanation, joined, so a load that finds the same ones doesn't log them
+  // again.
+  #unexplained = '';
   #realmsStale = true;
   #consumer: Consumer | undefined;
   #stopped = false;
@@ -130,6 +156,9 @@ export class Historian {
     this.#lease = new LeaseManager(options.db, options.lease);
     this.#io = new Semaphore(
       options.recording?.ioConcurrency ?? DEFAULT_IO_CONCURRENCY,
+    );
+    this.#walks = new Semaphore(
+      options.recording?.walkConcurrency ?? DEFAULT_WALK_CONCURRENCY,
     );
     this.#background = new BackgroundScheduler({
       ...options.background,
@@ -233,7 +262,7 @@ export class Historian {
       for (let [id, recorder] of this.#recorders) {
         this.#drop(id, recorder);
       }
-      await Promise.all([background, ...this.#stopping]);
+      await Promise.all([background, ...this.#stopping.keys()]);
       // An unsubscribe that fails, as it can when the database is gone, is
       // logged rather than thrown: the lease is released either way, and the
       // failure that ended the loop stays the one `run()` reports.
@@ -285,6 +314,7 @@ export class Historian {
       }
     }
     this.#background.setRealms(this.#realms);
+    await this.#removeDeletedHistories(held);
     this.#realmsStale = false;
     if (!this.#consumer) {
       let cursors = cursorsOf(this.#realms.values());
@@ -293,7 +323,13 @@ export class Historian {
           ? positionOfCursors(cursors)
           : { xid: horizon, seq: 0 };
       this.#consumer = new Consumer(
-        { db, recorderFor: (event) => this.#recorderFor(event) },
+        {
+          db,
+          recorderFor: (event) =>
+            event.intent?.kind === 'delete-realm'
+              ? this.#removerFor(event)
+              : this.#recorderFor(event),
+        },
         position,
       );
       log.info(
@@ -362,11 +398,13 @@ export class Historian {
       historyRoot,
       holder: lease.holder,
       io: this.#io,
+      walks: this.#walks,
       onFatal: (error) => this.#fail(error),
       beat,
       onCommits,
       limits: recording?.limits,
       sizeOnlyThresholdBytes: recording?.sizeOnlyThresholdBytes,
+      sizeOnlyAboveBytes: recording?.sizeOnlyAboveBytes,
     });
   }
 
@@ -401,7 +439,79 @@ export class Historian {
         );
       })
       .finally(() => this.#stopping.delete(stopping));
-    this.#stopping.add(stopping);
+    this.#stopping.set(stopping, id);
+  }
+
+  // The removal of a deleted realm's history, for its `delete-realm` event,
+  // when the task holds the realm's shard. The task that holds it otherwise
+  // removes it.
+  #removerFor(event: ChangeEvent): RealmRecorder | undefined {
+    let shard = shardOf(event.realmId, this.#options.lease.shardCount);
+    if (!this.#lease.holds(shard)) {
+      return undefined;
+    }
+    return { record: () => this.#removeHistory(event.realmId, shard) };
+  }
+
+  // Removes a deleted realm's history once its registry row is gone. The
+  // realm is forgotten first, so nothing starts a recorder or background
+  // work for it, and then its recorder is stopped, so nothing writes to the
+  // repo or the rows after they go.
+  async #removeHistory(realmId: string, shard: number): Promise<void> {
+    let { db, historyRoot, lease } = this.#options;
+    await removeRealmHistory({
+      db,
+      historyRoot,
+      holder: lease.holder,
+      realmId,
+      shard,
+      beforeRemoval: async () => {
+        if (this.#realms.delete(realmId)) {
+          this.#background.setRealms(this.#realms);
+        }
+        let recorder = this.#recorders.get(realmId);
+        if (recorder) {
+          this.#drop(realmId, recorder);
+        }
+        await Promise.all(
+          [...this.#stopping]
+            .filter(([, id]) => id === realmId)
+            .map(([stopping]) => stopping),
+        );
+      },
+    });
+  }
+
+  // Removes the history of each realm in the held shards that was deleted
+  // while no task read its `delete-realm` event: while this task was down,
+  // or before the realm's shard moved here from a task that had read past
+  // the event. A realm whose registry row is gone with no such event keeps
+  // its history, since nothing says it was deleted, and is logged for an
+  // operator to look into. A realm's first event loads the realms again, so
+  // the list is logged only when it differs from the one last logged.
+  async #removeDeletedHistories(held: Set<number>): Promise<void> {
+    let { db, lease, heartbeat } = this.#options;
+    let unexplained: string[] = [];
+    for (let { realmId, deleted } of await findUnregisteredHistories(db)) {
+      let shard = shardOf(realmId, lease.shardCount);
+      if (!held.has(shard)) {
+        continue;
+      }
+      if (deleted) {
+        await this.#removeHistory(realmId, shard);
+      } else {
+        unexplained.push(realmId);
+      }
+      heartbeat.beat();
+    }
+    heartbeat.beat();
+    let ids = unexplained.join(', ');
+    if (unexplained.length > 0 && ids !== this.#unexplained) {
+      log.error(
+        `${unexplained.length} realm(s) have history but neither a realm_registry row nor a delete-realm event, so their history is kept: ${ids}`,
+      );
+    }
+    this.#unexplained = ids;
   }
 
   #mayBeUnloaded(event: ChangeEvent): boolean {

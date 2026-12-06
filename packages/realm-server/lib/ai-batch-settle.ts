@@ -1,15 +1,18 @@
 import {
   isFinalAIBatchState,
   listUnsettledAIBatches,
+  listWaitingOpenAIBatches,
   logger,
   recordAIBatchSettled,
   recordAIBatchSettleRead,
   recordAIBatchState,
+  recordAIBatchWaitingCheck,
   recordUnrecordedAIBatches,
   resolveRecordedAIBatches,
   type AIBatch,
   type AIBatchSettlement,
   type AIBatchSettlementResult,
+  type AIBatchWaitingCheckResult,
   type DBAdapter,
   type UnrecordedAIBatch,
 } from '@cardstack/runtime-common';
@@ -19,6 +22,7 @@ import {
 } from '@cardstack/billing/ai-billing';
 import * as Sentry from '@sentry/node';
 import { outboundLogContext } from './proxy-forward.ts';
+import { currentPricing, type Pricing } from './pricing.ts';
 import { settleAutomationRunAIRequest } from './automation-ai-spending.ts';
 import {
   callOpenRouterBatchAPI,
@@ -26,6 +30,7 @@ import {
   openRouterBatchURL,
   readOpenRouterBatch,
   readOpenRouterBatchList,
+  UNRECORDED_AI_BATCH_MESSAGE,
   type OpenRouterBatch,
   type OpenRouterBatchCall,
 } from './openrouter-batches.ts';
@@ -61,6 +66,11 @@ const RECONCILE_GRACE_MS = 30 * 60 * 1000;
 // 2. Lists every batch OpenRouter has accepted in the last 48 hours and
 //    records any with no `ai_batches` row as unrecorded: a batch the platform
 //    may pay for that nothing bills. Each is reported to Sentry once.
+//    OpenRouter lists every batch in the workspace of the key that asks,
+//    whichever key submitted it, and nothing in a listed batch says which
+//    server submitted it. So each environment's OpenRouter key needs a
+//    workspace no other environment submits through; environments that
+//    share one each report the others' batches.
 //
 // `onProgress` is called after each batch and each page of the list, so the
 // job can tell the queue it is still making progress.
@@ -69,10 +79,113 @@ const RECONCILE_GRACE_MS = 30 * 60 * 1000;
 // was submitted) is settled at its estimate. A batch OpenRouter doesn't know
 // (`404`), or one it can't answer for, stays unsettled and is read again by
 // the next pass.
+//
+// Each charge records the pricing version this process checked at startup,
+// read when the pass starts (`settleAIBatches` takes another `pricing`). A
+// batch is billed at its provider's cost with no margin whatever the version,
+// so a process whose pricing check failed still settles every batch and
+// records no version.
 export function aiBatchSettlementFor(dbAdapter: DBAdapter): AIBatchSettlement {
   return {
     settle: (opts) => settleAIBatches(dbAdapter, opts),
+    checkWaiting: (opts) => checkWaitingAIBatches(dbAdapter, opts),
   };
+}
+
+// The most open batches one check reads. A batch left for a later check
+// still goes on by its deadline, and the check reads the batches it tried
+// longest ago first, so every batch takes its turn.
+const MAX_WAITING_BATCHES_PER_CHECK = 100;
+
+// How a check is bounded, so an OpenRouter that is slow or unreachable costs
+// the minute tick seconds, not minutes: each read gives up after
+// `readTimeoutMs`, `concurrency` reads run at once, and no read starts once
+// `budgetMs` has passed since the check began. The batches it didn't reach
+// are the next check's.
+export const WAITING_CHECK_READ_TIMEOUT_MS = 10_000;
+export const WAITING_CHECK_BUDGET_MS = 20_000;
+export const WAITING_CHECK_CONCURRENCY = 5;
+
+// The minute tick's backstop for OpenRouter's completion webhook (ADR 030
+// §1.2): reads the status of each open batch a run waits on and records it.
+// The tick then starts the next pass of each run whose batch reads as ended
+// (`startDueWaitingRuns`), so while OpenRouter answers, a lost webhook delays
+// a run by about a minute, and never past its batch's deadline. Every
+// attempt is recorded (`recordAIBatchWaitingCheck`), whatever comes of it.
+// It records the status only; billing is the settle job's.
+export async function checkWaitingAIBatches(
+  dbAdapter: DBAdapter,
+  {
+    now = new Date(),
+    onProgress = () => {},
+    readTimeoutMs = WAITING_CHECK_READ_TIMEOUT_MS,
+    budgetMs = WAITING_CHECK_BUDGET_MS,
+    concurrency = WAITING_CHECK_CONCURRENCY,
+  }: {
+    now?: Date;
+    onProgress?: () => void;
+    readTimeoutMs?: number;
+    budgetMs?: number;
+    concurrency?: number;
+  } = {},
+): Promise<AIBatchWaitingCheckResult> {
+  let result: AIBatchWaitingCheckResult = { ended: 0, open: 0, failed: 0 };
+  let batches = await listWaitingOpenAIBatches(dbAdapter, {
+    now,
+    limit: MAX_WAITING_BATCHES_PER_CHECK,
+  });
+  let stopAt = Date.now() + budgetMs;
+  let next = 0;
+  let reader = async () => {
+    while (next < batches.length && Date.now() < stopAt) {
+      let batch = batches[next++];
+      try {
+        result[await checkWaitingAIBatch(dbAdapter, batch, readTimeoutMs)]++;
+      } catch (error) {
+        result.failed++;
+        log.error(`could not check batch ${batch.batchId}:`, error);
+      }
+      onProgress();
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.max(1, concurrency) }, () => reader()),
+  );
+  if (next < batches.length) {
+    log.warn(
+      `read ${next} of ${batches.length} waiting runs' open batches within ${budgetMs} ms; the rest are the next check's`,
+    );
+  }
+  return result;
+}
+
+async function checkWaitingAIBatch(
+  dbAdapter: DBAdapter,
+  batch: AIBatch,
+  readTimeoutMs: number,
+): Promise<'ended' | 'open' | 'failed'> {
+  await recordAIBatchWaitingCheck(dbAdapter, batch.batchId);
+  let answer = await callOpenRouterBatchAPI(dbAdapter, {
+    url: openRouterBatchURL(batch.batchId),
+    method: 'GET',
+    signal: AbortSignal.timeout(readTimeoutMs),
+  });
+  let read =
+    answer.kind === 'answered' && answer.status >= 200 && answer.status < 300
+      ? readOpenRouterBatch(answer.json)
+      : undefined;
+  if (!read || read.id !== batch.batchId) {
+    log.warn(
+      `could not read the status of batch ${batch.batchId}, which run ${batch.runId} waits on: ${answer.kind === 'answered' ? `OpenRouter answered ${answer.status}` : describeUnanswered(answer)}`,
+    );
+    return 'failed';
+  }
+  let recorded = await recordAIBatchState(dbAdapter, batch.batchId, {
+    state: read.status,
+    expiresAt: read.expiresAt,
+    finalizedAt: read.finalizedAt,
+  });
+  return recorded && isFinalAIBatchState(recorded.state) ? 'ended' : 'open';
 }
 
 export async function settleAIBatches(
@@ -80,7 +193,12 @@ export async function settleAIBatches(
   {
     now = new Date(),
     onProgress = () => {},
-  }: { now?: Date; onProgress?: () => void } = {},
+    pricing = currentPricing,
+  }: {
+    now?: Date;
+    onProgress?: () => void;
+    pricing?: () => Pricing | undefined;
+  } = {},
 ): Promise<AIBatchSettlementResult> {
   let result: AIBatchSettlementResult = {
     settled: 0,
@@ -88,12 +206,13 @@ export async function settleAIBatches(
     failed: 0,
     unrecorded: 0,
   };
+  let pricingVersion = pricing()?.version;
   let batches = await listUnsettledAIBatches(dbAdapter, {
     limit: MAX_BATCHES_PER_PASS,
   });
   for (let batch of batches) {
     try {
-      let outcome = await settleAIBatch(dbAdapter, batch);
+      let outcome = await settleAIBatch(dbAdapter, batch, pricingVersion);
       result[outcome]++;
     } catch (error) {
       result.failed++;
@@ -118,6 +237,7 @@ export async function settleAIBatches(
 async function settleAIBatch(
   dbAdapter: DBAdapter,
   batch: AIBatch,
+  pricingVersion: string | undefined,
 ): Promise<'settled' | 'open' | 'failed'> {
   await recordAIBatchSettleRead(dbAdapter, batch.batchId);
   let answer = await callOpenRouterBatchAPI(dbAdapter, {
@@ -135,7 +255,7 @@ async function settleAIBatch(
     // OpenRouter deletes a batch's results 30 days after it was submitted,
     // long after it ended. What it cost is no longer readable, so it is
     // billed at its estimate.
-    await settle(dbAdapter, batch, undefined);
+    await settle(dbAdapter, batch, undefined, pricingVersion);
     return 'settled';
   }
   // A 402 answers with the batch when the platform's OpenRouter balance
@@ -173,16 +293,18 @@ async function settleAIBatch(
     // is topped up, so it isn't billed at the estimate yet.
     return 'open';
   }
-  await settle(dbAdapter, recorded, read.costUsd ?? undefined);
+  await settle(dbAdapter, recorded, read.costUsd ?? undefined, pricingVersion);
   return 'settled';
 }
 
 // Bills a batch that has ended: `reportedUsd` when OpenRouter reported a
-// cost, otherwise the estimate made at submit.
+// cost, otherwise the estimate made at submit. The charge records
+// `pricingVersion` when the pass has one.
 async function settle(
   dbAdapter: DBAdapter,
   batch: AIBatch,
   reportedUsd: number | undefined,
+  pricingVersion: string | undefined,
 ) {
   let estimated = reportedUsd === undefined;
   let usd = reportedUsd ?? batch.estimatedUsd;
@@ -193,6 +315,7 @@ async function settle(
       realm: batch.realm,
       runId: batch.runId,
       batchId: batch.batchId,
+      ...(pricingVersion ? { pricingVersion } : {}),
     },
     usd,
     estimated,
@@ -278,12 +401,16 @@ async function reconcileOpenRouterBatches(
     after = list.lastId;
   }
   for (let batch of found) {
-    let message = `OpenRouter batch ${batch.batchId} has no ai_batches row, so nothing bills it`;
     log.error(
-      `${message} (${batch.requestCount ?? 'unknown'} requests to ${batch.model ?? 'an unknown model'}, created ${batch.createdAt?.toISOString() ?? 'at an unknown time'}, status ${batch.status ?? 'unknown'}, cost ${batch.costUsd ?? 'not reported'})`,
+      `OpenRouter batch ${batch.batchId} has no ai_batches row, so nothing bills it (${batch.requestCount ?? 'unknown'} requests to ${batch.model ?? 'an unknown model'}, created ${batch.createdAt?.toISOString() ?? 'at an unknown time'}, status ${batch.status ?? 'unknown'}, cost ${batch.costUsd ?? 'not reported'})`,
     );
-    Sentry.captureMessage(message, {
+    // One Sentry issue holds every unrecorded batch: the message and
+    // fingerprint are fixed, and the batch id is a tag, so an issue's events
+    // can be searched and grouped by batch.
+    Sentry.captureMessage(UNRECORDED_AI_BATCH_MESSAGE, {
       level: 'error',
+      fingerprint: ['unrecorded-ai-batch'],
+      tags: { 'ai-batch-id': batch.batchId },
       extra: {
         batchId: batch.batchId,
         model: batch.model,

@@ -433,6 +433,9 @@ function translateFilterNode(
     } else if (key === 'matches') {
       // Full-text match over the whole document — no field path to address.
       out.matches = value;
+    } else if (key === 'paths') {
+      // Realm paths, not field paths, so nothing is `item.`-prefixed.
+      out.paths = value;
     } else if (key === HTML_QUERY) {
       throw invalidHtmlQuery(
         `${pointer}/${HTML_QUERY}: ${HTML_QUERY} is a field — bind it with eq: { "${HTML_QUERY}": … }`,
@@ -1194,6 +1197,8 @@ export type SearchEntryWireFilter = {
   in?: Record<string, unknown>;
   range?: Record<string, unknown>;
   matches?: string;
+  // Realm paths the entries are stored under (see `PathsFilter`).
+  paths?: string[];
 };
 
 export interface SearchEntryWireQuery {
@@ -1230,6 +1235,8 @@ export function wireFilterFromFilter(filter: Filter): SearchEntryWireFilter {
       );
     } else if (key === 'matches') {
       out.matches = value as string;
+    } else if (key === 'paths') {
+      out.paths = value as string[];
     } else {
       throw new Error(
         `cannot translate filter member "${key}" to the entry wire grammar`,
@@ -1578,7 +1585,7 @@ export function buildSparseItemResource<
     resource.relationships ?? {},
   )) {
     if (requestedRoots.has(key.split('.')[0])) {
-      relationships[key] = relationship;
+      setOwnMember(relationships, key, relationship);
     }
   }
   let { fields: _perFieldMeta, ...meta } = resource.meta;
@@ -1595,6 +1602,10 @@ export function buildSparseItemResource<
   return sparse;
 }
 
+// The path segments come from the caller and the keys from stored JSON, so
+// either can name a prototype member (`__proto__`, `constructor`). Both walks
+// follow own members only and write own data properties, so a path never reads
+// an inherited member or writes through to a prototype.
 function pickAttributePath(
   source: Record<string, any> | undefined,
   path: string[],
@@ -1604,7 +1615,7 @@ function pickAttributePath(
     if (value == null || typeof value !== 'object') {
       return undefined;
     }
-    value = value[segment];
+    value = Object.hasOwn(value, segment) ? value[segment] : undefined;
   }
   return value;
 }
@@ -1616,7 +1627,21 @@ function setAttributePath(
 ): void {
   let cursor = target;
   for (let segment of path.slice(0, -1)) {
-    cursor = cursor[segment] ??= {};
+    if (!Object.hasOwn(cursor, segment) || cursor[segment] == null) {
+      setOwnMember(cursor, segment, {});
+    }
+    cursor = cursor[segment];
   }
-  cursor[path[path.length - 1]] = value;
+  setOwnMember(cursor, path[path.length - 1], value);
+}
+
+// An own data property even for `__proto__`, which an assignment would take
+// as the object's prototype.
+function setOwnMember(target: Record<string, any>, key: string, value: any) {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
 }

@@ -98,7 +98,8 @@ export interface AutomationRunAdmittedEvent extends AutomationRunIds {
 
 export interface AutomationRunScriptEvent extends AutomationRunIds {
   kind: 'script';
-  outcome: 'complete' | 'error';
+  // `waiting`: the pass ended on a batch, and the run waits (ADR 030 §1.2).
+  outcome: 'complete' | 'error' | 'waiting';
   reason?: string;
   // When the worker asked for a tab and when the tab answered, by the
   // worker's clock.
@@ -131,6 +132,9 @@ export interface AutomationRunScriptEvent extends AutomationRunIds {
 
 export interface AutomationRunCommitEvent extends AutomationRunIds {
   kind: 'commit';
+  // Another realm the run writes (ADR 026 §1.6), whose batch this commit
+  // sent; absent for the automation's own realm.
+  realm?: string;
   outcome: 'committed' | 'refused' | 'failed';
   code?: string;
   status?: number;

@@ -44,6 +44,7 @@ import {
   PRERENDER_REQUEST_ID_HEADER,
   PRERENDER_SERVER_DRAINING_STATUS_CODE,
   PRERENDER_SERVER_STATUS_DRAINING,
+  PRERENDER_SERVER_STATUS_HEALTHY,
   PRERENDER_SERVER_STATUS_HEADER,
   commandTimeoutMs,
   sanitizePrerenderJobId,
@@ -372,11 +373,11 @@ export function stampStaleShellFailure(
 // file extraction that failed beside it for its own reasons.
 //
 // Keyed on the `gatewayFailure` marker the fetch boundary stamps, not on the
-// error status. The status alone is ambiguous — a render timeout is a
-// card-originated 504 — so inferring the verdict from the number would withhold
-// every render timeout, exactly the failure that most needs to stay visible.
-// The marker is set only where a fetch actually met the network failure, so its
-// presence is the conclusion without any invariant to defend.
+// error status: the marker is set only where a fetch actually met the network
+// failure, so its presence is the conclusion without any invariant to defend.
+// A render timeout (a 504 the render itself produces) is not this verdict; the
+// prerendered-html writer classifies it as a transient render failure
+// (`isTransientRenderError`) and withholds it under its own verdict.
 function gatewayFailureRowTypes(
   response: RenderVisitResponse,
 ): ('instance' | 'file')[] {
@@ -1046,8 +1047,10 @@ export function buildPrerenderApp(options: {
           .join(', ');
         let poolFlagSuffix =
           poolFlags.length > 0 ? ` flags=[${poolFlags}]` : '';
+        let resetSuffix =
+          timings.resetMs !== undefined ? ` reset=${timings.resetMs}ms` : '';
         log.info(
-          '%s %s requestId=%s priority=%d total=%dms launch=%dms (semaphore=%dms, tabQueue=%dms, tabStartup=%dms, tabProbe=%dms) render=%dms pageId=%s affinityType=%s affinityValue=%s%s',
+          '%s %s requestId=%s priority=%d total=%dms launch=%dms (semaphore=%dms, tabQueue=%dms, tabStartup=%dms, tabProbe=%dms) render=%dms pageId=%s affinityType=%s affinityValue=%s%s%s',
           options.infoLabel,
           parsed.logTarget,
           requestId,
@@ -1063,6 +1066,7 @@ export function buildPrerenderApp(options: {
           pool.affinityType,
           pool.affinityValue,
           poolFlagSuffix,
+          resetSuffix,
         );
         decorateRenderErrorDiagnostics(response, requestId);
         // Timings are already embedded inside `response.meta.diagnostics`
@@ -1076,6 +1080,9 @@ export function buildPrerenderApp(options: {
           renderMs: timings.renderMs,
           totalMs,
           waits: timings.waits,
+          ...(timings.resetMs !== undefined
+            ? { resetMs: timings.resetMs }
+            : {}),
         };
         ctxt.status = 201;
         ctxt.set('Content-Type', 'application/vnd.api+json');
@@ -1101,6 +1108,17 @@ export function buildPrerenderApp(options: {
           log.debug(
             `prerender cancelled before completion requestId=${requestId}`,
           );
+          return;
+        }
+        // A transient failure of the prerender path, not a verdict on the
+        // card (see `RendererCrashedTabError`).
+        if ((err as { name?: string })?.name === 'RendererCrashedTabError') {
+          ctxt.status = 503;
+          ctxt.set(
+            PRERENDER_SERVER_STATUS_HEADER,
+            PRERENDER_SERVER_STATUS_HEALTHY,
+          );
+          ctxt.body = { errors: [{ status: 503, message: err.message }] };
           return;
         }
         Sentry.captureException(err);
@@ -1151,7 +1169,9 @@ export function buildPrerenderApp(options: {
       infoLabel: 'command-runner',
       warnTimeoutMessage: (target) => `command run of ${target} timed out`,
       errorContext: '/run-command',
-      errorMessage: 'Error running command',
+      // The caller's run reports this text, so it carries what failed.
+      errorMessage: (err) =>
+        `Error running command: ${err?.message ?? 'Unknown error'}`,
       parseAttributes: parseRunCommandAttributes,
       execute: (args, { signal }) =>
         prerenderer.runCommand({
@@ -1610,8 +1630,10 @@ export function buildPrerenderApp(options: {
       // the renders that succeed, not only on the one that tips the task over.
       let memoryText = formatVisitMemory(memory);
       let memorySuffix = memoryText.length > 0 ? ` ${memoryText}` : '';
+      let resetSuffix =
+        timings.resetMs !== undefined ? ` reset=${timings.resetMs}ms` : '';
       log.info(
-        'visit prerendered %s requestId=%s priority=%d total=%dms launch=%dms (semaphore=%dms, tabQueue=%dms, tabStartup=%dms, tabProbe=%dms) render=%dms pageId=%s affinityType=%s affinityValue=%s%s%s',
+        'visit prerendered %s requestId=%s priority=%d total=%dms launch=%dms (semaphore=%dms, tabQueue=%dms, tabStartup=%dms, tabProbe=%dms) render=%dms pageId=%s affinityType=%s affinityValue=%s%s%s%s',
         url,
         requestId,
         priority ?? 0,
@@ -1626,6 +1648,7 @@ export function buildPrerenderApp(options: {
         pool.affinityType,
         pool.affinityValue,
         poolFlagSuffix,
+        resetSuffix,
         memorySuffix,
       );
       // A gateway/network failure is a statement about the network, not the
@@ -1660,6 +1683,7 @@ export function buildPrerenderApp(options: {
         renderMs: timings.renderMs,
         totalMs,
         waits: timings.waits,
+        ...(timings.resetMs !== undefined ? { resetMs: timings.resetMs } : {}),
       };
       ctxt.status = 201;
       ctxt.set('Content-Type', 'application/vnd.api+json');
@@ -1687,6 +1711,17 @@ export function buildPrerenderApp(options: {
         log.debug(
           `prerender-visit cancelled before completion requestId=${requestId}`,
         );
+        return;
+      }
+      // A transient failure of the prerender path, not a verdict on the
+      // card (see `RendererCrashedTabError`).
+      if ((err as { name?: string })?.name === 'RendererCrashedTabError') {
+        ctxt.status = 503;
+        ctxt.set(
+          PRERENDER_SERVER_STATUS_HEADER,
+          PRERENDER_SERVER_STATUS_HEALTHY,
+        );
+        ctxt.body = { errors: [{ status: 503, message: err.message }] };
         return;
       }
       Sentry.captureException(err);
@@ -1934,6 +1969,14 @@ export function createPrerenderHttpServer(options?: {
     try {
       const managerURL = resolvePrerenderManagerURL();
       const capacity = prerenderer.currentPoolCapacity;
+      const pageCreationFailing = prerenderer.pageCreationFailing;
+      if (pageCreationFailing) {
+        // Not awaited: a restart can take a while, and the heartbeat must
+        // keep reporting meanwhile.
+        void prerenderer.retryFailedPageCreation().catch((e) => {
+          log.error('Failed to recover page creation:', e);
+        });
+      }
       let body = {
         data: {
           type: 'prerender-server',
@@ -1946,6 +1989,9 @@ export function createPrerenderHttpServer(options?: {
             // manager's warm-vacancy-first routing (CS-10758). Additive to
             // warmedAffinities for rolling-deploy back-compat.
             affinityVacancy: prerenderer.getVacancySnapshot(),
+            // The manager sends new work to another server while this is
+            // true. A manager that doesn't read it routes as before.
+            pageCreationFailing,
           },
         },
       };

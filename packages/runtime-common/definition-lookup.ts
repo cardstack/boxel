@@ -10,7 +10,12 @@ import {
   type Expression,
   type Querier,
 } from './expression.ts';
-import { clampSerializedError, type SerializedError } from './error.ts';
+import {
+  clampSerializedError,
+  RENDER_TIMEOUT_TITLE,
+  type SerializedError,
+} from './error.ts';
+import { DEFINITION_RETRY_AFTER_SECONDS } from './definition-not-ready.ts';
 import { readRealmLoaderEpoch } from './loader-epoch.ts';
 import { logger } from './log.ts';
 
@@ -77,6 +82,19 @@ export const MODULE_CACHE_POPULATED_CHANNEL = 'module_cache_populated';
 // is encountered, the prerenderer is called again to get a fresh result.
 // This prevents transient prerender failures from being permanently cached.
 const ERROR_CACHE_TTL_MS = 30_000; // 30 seconds
+// A module error row that records a render failing to finish
+// (`isTransientModuleError`) expires sooner: after the wait that a search or
+// card operation refused over it tells its caller, so the caller's retry finds
+// a fresh render rather than the same row.
+const TRANSIENT_ERROR_CACHE_TTL_MS = DEFINITION_RETRY_AFTER_SECONDS * 1000;
+// How many renders of a module in a row may fail to finish before its error
+// row stops being read as transient. Each re-render of such a module can hold
+// a prerender tab until it times out, and the short TTL above would otherwise
+// queue one every few seconds for as long as anyone searches the type. Past
+// the limit the row is an ordinary error row: it lasts ERROR_CACHE_TTL_MS, and
+// a search over the type answers an empty page. A render that succeeds, or an
+// edit to the module (which deletes the row), starts the count again.
+export const TRANSIENT_MODULE_FAILURE_LIMIT = 3;
 // How long a populate's lease lasts without renewal. The holder renews it
 // on a timer for as long as its populate runs, so this is not a cap on the
 // populate: it bounds how long a holder that died mid-populate keeps its
@@ -260,13 +278,26 @@ interface WriteToDatabaseCacheParams {
 
 export class FilterRefersToNonexistentTypeError extends Error {
   codeRef: ResolvedCodeRef;
+  // Set when the lookup failed for a reason that says nothing about whether
+  // the type exists: its module's prerender timed out or its server was
+  // unavailable (a cached error row of that kind), or every populate was
+  // discarded by an invalidation. A search must not read such a failure as
+  // "this type has no cards" — that answer is a confident `ok, 0` for a type
+  // that may have thousands — so it surfaces as a retryable 503 instead.
+  transient: boolean;
 
-  constructor(codeRef: ResolvedCodeRef, opts?: { cause?: unknown }) {
+  constructor(
+    codeRef: ResolvedCodeRef,
+    opts?: { cause?: unknown; transient?: boolean },
+  ) {
     super(
-      `Your filter refers to a nonexistent type: import { ${codeRef.name} } from "${codeRef.module}". If this type exists, it may be caused by a stale modules cache. Clearing the "modules" table in the database can fix this.`,
+      opts?.transient
+        ? `The definition of ${codeRef.name} in "${codeRef.module}" could not be read just now (its module did not finish loading); retry the request`
+        : `Your filter refers to a nonexistent type: import { ${codeRef.name} } from "${codeRef.module}". If this type exists, it may be caused by a stale modules cache. Clearing the "modules" table in the database can fix this.`,
     );
     this.name = 'FilterRefersToNonexistentTypeError';
     this.codeRef = codeRef;
+    this.transient = Boolean(opts?.transient);
     if (opts?.cause !== undefined) {
       (this as any).cause = opts.cause;
     }
@@ -278,6 +309,46 @@ export function isFilterRefersToNonexistentTypeError(
   error: unknown,
 ): error is FilterRefersToNonexistentTypeError {
   return error instanceof FilterRefersToNonexistentTypeError;
+}
+
+// A lookup failure that is not evidence the type is absent (see
+// `FilterRefersToNonexistentTypeError#transient`).
+export function isTransientDefinitionLookupError(
+  error: unknown,
+): error is FilterRefersToNonexistentTypeError {
+  return isFilterRefersToNonexistentTypeError(error) && error.transient;
+}
+
+// A module error row that records the prerender failing to finish rather than
+// the module failing to load, while the module's renders have failed that way
+// no more than TRANSIENT_MODULE_FAILURE_LIMIT times in a row. A lookup that
+// reads it does not know whether the type exists, and the row expires after
+// TRANSIENT_ERROR_CACHE_TTL_MS rather than ERROR_CACHE_TTL_MS.
+export function isTransientModuleError(error: ErrorEntry | undefined): boolean {
+  return (
+    isTransientModuleFailure(error) &&
+    (error?.error.consecutiveTransientFailures ?? 1) <=
+      TRANSIENT_MODULE_FAILURE_LIMIT
+  );
+}
+
+// A module error that records the prerender failing to finish, however many
+// times in a row: a render timeout (its `renderTimeout` marker, or the title a
+// row stored before the marker existed), a renderer that exited mid-render
+// (its `rendererCrashed` marker), or a 502/503/504 from the prerender
+// path. Those statuses are read bare because nothing stamps a marker for them
+// on a module row. A module whose own load answers one of them is read the
+// same way, and the limit keeps that to a few quick re-renders.
+function isTransientModuleFailure(error: ErrorEntry | undefined): boolean {
+  let status = Number(error?.error?.status);
+  return (
+    error?.error?.renderTimeout === true ||
+    error?.error?.rendererCrashed === true ||
+    error?.error?.title === RENDER_TIMEOUT_TITLE ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  );
 }
 
 // CS-10953 cross-process prerender-coalesce dependency. When provided,
@@ -914,6 +985,9 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     }
 
     for (let candidateURL of this.populationCandidates(moduleURL)) {
+      // The expired row this candidate's render replaces, if any, so a render
+      // that fails to finish again continues its count.
+      let replaced = cached;
       if (candidateURL !== moduleURL) {
         let candidateCached = await this.readFromDatabaseCache(
           candidateURL,
@@ -924,6 +998,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         if (candidateCached && !this.isExpiredErrorEntry(candidateCached)) {
           return candidateCached;
         }
+        replaced = candidateCached ?? cached;
       }
       if (!prerenderMissLogged) {
         keyLog.debug(
@@ -970,6 +1045,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         resolvedRealmURL,
         cacheScope,
         prerenderUserId,
+        replaced?.error,
       );
     }
     return undefined;
@@ -1080,7 +1156,10 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       // No timestamp — treat as expired so we re-validate
       return true;
     }
-    return Date.now() - entry.createdAt > ERROR_CACHE_TTL_MS;
+    let ttl = isTransientModuleError(entry.error)
+      ? TRANSIENT_ERROR_CACHE_TTL_MS
+      : ERROR_CACHE_TTL_MS;
+    return Date.now() - entry.createdAt > ttl;
   }
 
   private populationCandidates(moduleURL: string): string[] {
@@ -1229,6 +1308,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
 
     if (!moduleEntry) {
       throw new FilterRefersToNonexistentTypeError(codeRef, {
+        transient: exhaustedByInvalidation,
         cause: exhaustedByInvalidation
           ? `Module entry not found for URL: ${codeRef.module} — every one of ${POPULATE_RACE_MAX_ATTEMPTS} populate attempts was discarded by a concurrent invalidation, so the module may be readable on disk and this is not evidence that the type is absent`
           : `Module entry not found for URL: ${codeRef.module}`,
@@ -1238,6 +1318,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     if (moduleEntry.error) {
       throw new FilterRefersToNonexistentTypeError(codeRef, {
         cause: moduleEntry.error,
+        transient: isTransientModuleError(moduleEntry.error),
       });
     }
 
@@ -1963,12 +2044,16 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     ]);
   }
 
+  // `replacedError` is the error of the expired row this render replaces, if
+  // any. A render that fails to finish after one that also did continues its
+  // count (`consecutiveTransientFailures`); any other outcome starts afresh.
   private async persistDefinitionCacheEntry(
     moduleUrl: string,
     response: ModuleRenderResponse,
     resolvedRealmURL: string,
     cacheScope: CacheScope,
     userId: string,
+    replacedError?: ErrorEntry,
   ): Promise<DefinitionCacheEntry> {
     keyLog.debug(
       `WRITE ${response.status === 'error' ? '(error) ' : ''}${fmtKey(moduleUrl, cacheScope, cacheScope === 'public' ? '' : userId, resolvedRealmURL)}`,
@@ -1995,6 +2080,18 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         cacheScope,
         cacheScope === 'public' ? '' : userId,
       );
+      if (isTransientModuleFailure(errorEntry)) {
+        let priorRun = isTransientModuleFailure(replacedError)
+          ? (replacedError?.error.consecutiveTransientFailures ?? 1)
+          : 0;
+        errorEntry = {
+          ...errorEntry,
+          error: {
+            ...errorEntry.error,
+            consecutiveTransientFailures: priorRun + 1,
+          },
+        };
+      }
     }
     let deps = normalizedDeps;
     if (errorEntry?.error.deps?.length) {

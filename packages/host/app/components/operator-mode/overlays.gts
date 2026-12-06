@@ -14,12 +14,15 @@ import { isEqual, omit } from 'lodash-es';
 
 import { localId as localIdSymbol, rri } from '@cardstack/runtime-common';
 
+import { linkInside, plainLinkClickURL } from '@cardstack/host/lib/link-clicks';
 import type CardService from '@cardstack/host/services/card-service';
+import type HostRouteLinksService from '@cardstack/host/services/host-route-links';
+import type NetworkService from '@cardstack/host/services/network';
 import type RealmService from '@cardstack/host/services/realm';
 
+import type { RenderedCardForOverlayActions } from '../../resources/element-tracker';
 import type { CardDefOrId } from './stack-item';
 
-import type { RenderedCardForOverlayActions } from '../../resources/element-tracker';
 import type { CardDef, Format, ViewCardFn } from '@cardstack/base/card-api';
 import type { MiddlewareState, ReferenceElement } from '@floating-ui/dom';
 
@@ -168,6 +171,9 @@ export default class Overlays extends Component<OverlaySignature> {
   </template>
 
   @service declare protected cardService: CardService;
+  @service('host-route-links')
+  declare private hostRouteLinks: HostRouteLinksService;
+  @service declare protected network: NetworkService;
   @service declare protected realm: RealmService;
 
   @tracked
@@ -306,9 +312,43 @@ export default class Overlays extends Component<OverlaySignature> {
         this.scheduleHoverClear();
       };
       let click = (e: MouseEvent) => {
+        if (linkInside(e, renderedCard.element)) {
+          // While the overlay selects cards, a click on a link inside the
+          // card selects the card, as a click anywhere else on it does.
+          // Otherwise the click belongs to the link, so the card does not
+          // also open here. The click goes on to the app's link catchers on
+          // the document, which open a routed address in the app, and the
+          // overlays of the cards around this one find the same link inside
+          // their cards and leave it too. Any click the catchers don't take
+          // keeps the browser's default. The one exception: a plain click on
+          // a followable link to this card's own URL, in a realm whose
+          // routes the catchers don't follow, opens the card here, with no
+          // page load, as a click on the card does.
+          if (!this.selectsCards) {
+            let url = plainLinkClickURL(e);
+            if (
+              !url ||
+              url.href !== this.cardURL(renderedCard.cardDefOrId) ||
+              this.hostRouteLinks.holdsRoutesFor(url)
+            ) {
+              return;
+            }
+          }
+          e.preventDefault();
+        }
         // prevent outer nested contains fields from triggering when inner most
         // contained field was clicked
         e.stopPropagation();
+        // A card inside a link opens here, so the browser must not also
+        // follow the link.
+        if (renderedCard.element.closest('a[href]')) {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+            // The browser opens the link in a new tab or window, so the card
+            // does not also open here.
+            return;
+          }
+          e.preventDefault();
+        }
         if (this.shouldSwallowCardClick()) {
           // A subclass is currently holding chrome open (e.g. an overlay
           // dropdown is open). This click is the outside-click that's about
@@ -410,6 +450,28 @@ export default class Overlays extends Component<OverlaySignature> {
    */
   protected shouldSwallowCardClick(): boolean {
     return false;
+  }
+
+  // Whether a click on a card selects it rather than opening it.
+  private get selectsCards(): boolean {
+    return Boolean(
+      (this.args.toggleSelect && this.args.selectedCards?.size) ||
+      this.args.onSelectCard,
+    );
+  }
+
+  // The URL a card is saved at, resolved as a link to it is, or `undefined`
+  // for a card that is not saved.
+  private cardURL(cardDefOrId: CardDefOrId): string | undefined {
+    let id = typeof cardDefOrId === 'string' ? cardDefOrId : cardDefOrId.id;
+    if (!id) {
+      return undefined;
+    }
+    try {
+      return this.network.virtualNetwork.toURL(id).href;
+    } catch {
+      return undefined;
+    }
   }
 
   @action protected openOrSelectCard(

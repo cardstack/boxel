@@ -13,8 +13,8 @@ import type RealmService from '@cardstack/host/services/realm';
 
 import { setupAuthEndpoints } from '../';
 
-import type { MockSDK } from './_sdk';
 import type { Config } from '../mock-matrix';
+import type { MockSDK } from './_sdk';
 import type { RealmEvent } from '@cardstack/base/matrix-event';
 
 import type * as MatrixSDK from 'matrix-js-sdk';
@@ -114,6 +114,12 @@ export class MockUtils {
 
   getDashboardState = () => {
     return this.testState.opts?.dashboardState;
+  };
+
+  // Replaces the dashboard key on the server without syncing it, as login
+  // then reads it.
+  setStoredDashboardState = (content: Record<string, unknown>) => {
+    this.testState.opts!.dashboardState = content;
   };
 
   // Makes the server's next reads of the dashboard key fail.

@@ -45,7 +45,10 @@ import {
 } from '../commands/realm/indexing-errors.ts';
 import { waitForReady as coreWaitForReady } from '../commands/realm/wait-for-ready.ts';
 import { getProfileManager, type ProfileManager } from './profile-manager.ts';
+import { endDroppedSignIns, signInEnders } from '../commands/profile.ts';
 import { resolveRealmNetwork } from './resolve-realm-identifier.ts';
+import { describeFetchError } from './describe-fetch-error.ts';
+import { describeInsufficientScope } from './oauth-refusals.ts';
 import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
 
 export type {
@@ -186,6 +189,13 @@ export class BoxelCLIClient {
     let pm = getProfileManager();
     let result = await pm.migrateFromEnv();
     if (result?.profileId) {
+      // The profile it saved over may have held an OAuth connection or a
+      // Matrix token, which the profiles file no longer names: end them.
+      await endDroppedSignIns(
+        result.replaced,
+        pm.getProfile(result.profileId),
+        signInEnders(),
+      );
       pm.switchProfile(result.profileId);
     }
   }
@@ -304,7 +314,8 @@ export class BoxelCLIClient {
 
   /**
    * Execute a Boxel host command on the realm server via the `_run-command`
-   * endpoint. Uses the server-scoped token.
+   * endpoint, with the profile's realm-server token: a session on a profile
+   * signed in with Matrix, the access token on one signed in with OAuth.
    */
   async runCommand(
     realmServerUrl: string,
@@ -337,11 +348,19 @@ export class BoxelCLIClient {
     } catch (err) {
       return {
         status: 'error',
-        error: `run-command fetch failed: ${err instanceof Error ? err.message : String(err)}`,
+        error: `run-command fetch failed: ${describeFetchError(err)}`,
       };
     }
 
     if (!response.ok) {
+      let insufficientScope = describeInsufficientScope(
+        response,
+        'Running a command',
+        this.pm.signInAgainCommand(),
+      );
+      if (insufficientScope) {
+        return { status: 'error', error: insufficientScope };
+      }
       return {
         status: 'error',
         error: `run-command HTTP ${response.status}: ${await response.text().catch(() => '(no body)')}`,
@@ -499,12 +518,34 @@ export class BoxelCLIClient {
    * Perform an arbitrary fetch against a realm server URL with the server
    * JWT injected. Use for server-level endpoints not exposed as typed
    * helpers (e.g., `_request-forward` for the OpenRouter proxy).
+   *
+   * On a profile signed in with OAuth, a call to a route that spends AI
+   * credits throws `AiCreditsNotAllowedError` when the connection lacks
+   * `boxel:spend-credit`, before the request or in place of the realm
+   * server's refusal.
    */
   async authedServerFetch(
     input: string | URL | Request,
     init?: RequestInit,
   ): Promise<Response> {
     return this.pm.authedRealmServerFetch(input, init);
+  }
+
+  /**
+   * Whether the active profile may spend AI credits: a profile signed in with
+   * Matrix always may, and one signed in with OAuth when it was signed in
+   * with `--allow-ai-credits`. Undefined when an OAuth connection's scopes
+   * aren't known, which leaves the realm server to decide on each call.
+   */
+  canSpendAiCredits(): boolean | undefined {
+    return this.pm.canSpendAiCredits();
+  }
+
+  /**
+   * Whether the active profile is signed in with OAuth.
+   */
+  isOAuthProfile(): boolean {
+    return Boolean(this.pm.getActiveProfile()?.profile.oauth);
   }
 
   /**
@@ -518,6 +559,11 @@ export class BoxelCLIClient {
    * Prefer `authedServerFetch` for server endpoints called from JS — it handles
    * the per-request 401 retries this getter cannot, and so keeps the shorter
    * lifetime.
+   *
+   * On a profile signed in with OAuth the realm server mints it for the
+   * profile's user, which needs the profile's connection to hold
+   * `boxel:sign-in-as-you`, and it lasts a day rather than the long lifetime.
+   * It outlives the OAuth connection: disconnecting the CLI doesn't end it.
    */
   async getServerToken(): Promise<string> {
     return this.pm.mintExtendedServerToken();

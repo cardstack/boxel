@@ -47,6 +47,75 @@ module('Acceptance | dashboard', function (hooks) {
     assert.dom('[data-test-dashboard]').exists();
   });
 
+  test('the card under the open dashboard is inert until the dashboard closes', async function (assert) {
+    await visitOperatorMode({
+      stacks: [[{ id: `${realmURL}index`, format: 'isolated' }]],
+      workspaceChooserOpened: true,
+    });
+    await waitFor('[data-test-stack-card]');
+
+    let card = find('[data-test-stack-card]') as HTMLElement;
+    assert.ok(card.closest('[inert]'), 'the card under the dashboard is inert');
+    card.focus();
+    assert.notStrictEqual(
+      document.activeElement,
+      card,
+      'the card under the dashboard cannot take focus',
+    );
+    assert.notOk(
+      find('[data-test-dashboard]')!.closest('[inert]'),
+      'the dashboard is not',
+    );
+    assert.notOk(
+      find('[data-test-workspace-chooser-toggle]')!.closest('[inert]'),
+      'nor is the top bar',
+    );
+
+    await click('[data-test-workspace-chooser-toggle]');
+    assert.notOk(
+      find('[data-test-stack-card]')!.closest('[inert]'),
+      'closing the dashboard makes the card reachable again',
+    );
+    assert
+      .dom('[data-test-workspace-chooser-toggle]')
+      .isFocused('focus stays on the toggle that closed the dashboard');
+  });
+
+  test('Ctrl+E leaves the card under the open dashboard as it was', async function (assert) {
+    await visitOperatorMode({
+      stacks: [[{ id: `${realmURL}index`, format: 'isolated' }]],
+      workspaceChooserOpened: true,
+    });
+    await waitFor('[data-test-stack-card]');
+    const workspaceButton = '[data-test-workspace-button="Workspace A"]';
+    await waitFor(workspaceButton);
+    await focus(workspaceButton);
+
+    // Numeric keyCode 69 so the helper produces `event.key === 'e'`.
+    await triggerKeyEvent(workspaceButton, 'keydown', 69, { ctrlKey: true });
+
+    assert.strictEqual(
+      operatorModeState().state.stacks[0][0].format,
+      'isolated',
+      'the card is still in isolated format',
+    );
+  });
+
+  test('opening a workspace from the dashboard focuses its index card', async function (assert) {
+    await visitOperatorMode({ workspaceChooserOpened: true });
+    await waitFor('[data-test-workspace-button="Workspace A"]');
+
+    await click('[data-test-workspace-button="Workspace A"]');
+    await waitFor('[data-test-stack-card]');
+    await settled();
+
+    assert.dom('[data-test-dashboard]').doesNotExist();
+    assert.ok(
+      find('[data-test-stack-card]')!.contains(document.activeElement),
+      'focus is in the card',
+    );
+  });
+
   test('greets the user by first name', async function (assert) {
     await visitOperatorMode({ workspaceChooserOpened: true });
     await settled();
@@ -238,10 +307,18 @@ module('Acceptance | dashboard', function (hooks) {
         '[data-test-dashboard-filter] [data-test-pretui-segmented-option="all"]',
       )
       .isNotChecked();
-    assert.dom('[data-test-favorites-empty]').hasText('No matching results');
-    assert.dom('[data-test-workspaces-empty]').hasText('No matching results');
+    assert
+      .dom('[data-test-favorites-empty]')
+      .hasText('None of your favorites are hosted. Switch to All to see them.');
+    assert
+      .dom('[data-test-workspaces-empty]')
+      .hasText(
+        'None of your workspaces are hosted. Switch to All to see them.',
+      );
     assert.dom('[data-test-catalog-list]').doesNotExist();
-    assert.dom('[data-test-catalog-empty]').hasText('No matching results');
+    assert
+      .dom('[data-test-catalog-empty]')
+      .hasText('None of your catalogs are hosted. Switch to All to see them.');
 
     markHosted(realmURL);
     await settled();
@@ -252,6 +329,30 @@ module('Acceptance | dashboard', function (hooks) {
     assert
       .dom('[data-test-workspace-list] [data-test-workspace="Workspace A"]')
       .exists('a hosted workspace stays');
+  });
+
+  test('under Hosted, a section with nothing in it at all says so instead of pointing at All', async function (assert) {
+    await visitOperatorMode({ workspaceChooserOpened: true });
+    let realmServer = getService('realm-server') as any;
+    for (let i = realmServer.availableRealms.length - 1; i >= 0; i--) {
+      if (
+        ['user', 'catalog', 'user-catalog'].includes(
+          realmServer.availableRealms[i].type,
+        )
+      ) {
+        realmServer.availableRealms.splice(i, 1);
+      }
+    }
+    await settled();
+
+    await clickScopeOption('hosted');
+
+    assert
+      .dom('[data-test-workspaces-empty]')
+      .hasText('No workspaces yet. Switch to All to create one.');
+    assert
+      .dom('[data-test-catalog-empty]')
+      .hasText('No catalogs yet. Switch to All to add one.');
   });
 
   test('a favorite that is no longer listed counts as no favorites under either filter', async function (assert) {
@@ -607,8 +708,9 @@ module('Acceptance | dashboard', function (hooks) {
   });
 
   // Removing the workspace open behind the dashboard clears the stacks and
-  // the code path. Each test opens the removed workspace one way only, with
-  // another workspace's card holding the rest of the state.
+  // the code path. The interact-mode tests of how the open workspace is found
+  // open it one way only, with another workspace's card holding the rest of
+  // the state.
   module('removing the workspace open behind the dashboard', function (hooks) {
     const removedRealmURL = 'http://test-realm/testuser/removed-workspace/';
     const keptRealmURL = 'http://test-realm/testuser/kept-workspace/';
@@ -688,17 +790,70 @@ module('Acceptance | dashboard', function (hooks) {
       );
     }
 
+    // In code mode getOpenCardIds() reports the card viewed, not the stacks,
+    // so the stacks are read from the state.
+    function stackItemIds() {
+      return operatorModeState().state.stacks.flatMap((stack) =>
+        stack.map((item) => item.id),
+      );
+    }
+
+    async function visitWithCodePathInRemovedWorkspace(assert: Assert) {
+      await visitOperatorMode({
+        workspaceChooserOpened: true,
+        stacks: [[{ id: `${keptRealmURL}index`, format: 'isolated' }]],
+        codePath: `${removedRealmURL}Person/1.json`,
+      });
+      assert.strictEqual(operatorModeState().realmURL, keptRealmURL);
+      assert.deepEqual(operatorModeState().getOpenCardIds(), [
+        `${keptRealmURL}index`,
+      ]);
+      assert.strictEqual(
+        operatorModeState().state.codePath,
+        `${removedRealmURL}Person/1.json`,
+      );
+    }
+
+    // In code mode the code path can't open the removed workspace one way
+    // only: its file also makes it the current realm and the card viewed. So
+    // the code-mode tests cover leaving from code mode, not which of those
+    // finds the workspace.
+    async function visitCodeModeInRemovedWorkspace(assert: Assert) {
+      await visitOperatorMode({
+        submode: 'code',
+        workspaceChooserOpened: true,
+        stacks: [[{ id: `${keptRealmURL}index`, format: 'isolated' }]],
+        codePath: `${removedRealmURL}Person/1.json`,
+      });
+      // The file can finish loading after the visit settles.
+      await waitUntil(() => operatorModeState().realmURL === removedRealmURL, {
+        timeout: 5000,
+        timeoutMessage: 'the open file makes it the current realm',
+      });
+      assert.strictEqual(operatorModeState().state.submode, 'code');
+      assert.deepEqual(operatorModeState().getOpenCardIds(), [
+        `${removedRealmURL}Person/1`,
+      ]);
+      assert.deepEqual(stackItemIds(), [`${keptRealmURL}index`]);
+      assert.strictEqual(
+        operatorModeState().state.codePath,
+        `${removedRealmURL}Person/1.json`,
+      );
+    }
+
     async function assertLeftRemovedWorkspace(assert: Assert) {
       await waitUntil(
         () =>
+          stackItemIds().length === 0 &&
           operatorModeState().getOpenCardIds().length === 0 &&
           operatorModeState().state.codePath === null,
-        { timeoutMessage: 'the removed workspace is left' },
+        { timeout: 5000, timeoutMessage: 'the removed workspace is left' },
       );
+      assert.deepEqual(stackItemIds(), [], 'the stacks are cleared');
       assert.deepEqual(
         operatorModeState().getOpenCardIds(),
         [],
-        'the stacks are cleared',
+        'no card is open',
       );
       assert.strictEqual(
         operatorModeState().state.codePath,
@@ -750,21 +905,33 @@ module('Acceptance | dashboard', function (hooks) {
     });
 
     test('deleting it clears the stacks and the code path when the code path is in it', async function (assert) {
-      await visitOperatorMode({
-        workspaceChooserOpened: true,
-        stacks: [[{ id: `${keptRealmURL}index`, format: 'isolated' }]],
-        codePath: `${removedRealmURL}Person/1.json`,
-      });
-      assert.strictEqual(operatorModeState().realmURL, keptRealmURL);
-      assert.deepEqual(operatorModeState().getOpenCardIds(), [
-        `${keptRealmURL}index`,
-      ]);
-      assert.strictEqual(
-        operatorModeState().state.codePath,
-        `${removedRealmURL}Person/1.json`,
-      );
+      await visitWithCodePathInRemovedWorkspace(assert);
 
       await deleteRemovedWorkspace();
+
+      await assertLeftRemovedWorkspace(assert);
+    });
+
+    test('archiving it clears the stacks and the code path when the code path is in it', async function (assert) {
+      await visitWithCodePathInRemovedWorkspace(assert);
+
+      await archiveRemovedWorkspace();
+
+      await assertLeftRemovedWorkspace(assert);
+    });
+
+    test('deleting it in code mode clears the stacks and the code path', async function (assert) {
+      await visitCodeModeInRemovedWorkspace(assert);
+
+      await deleteRemovedWorkspace();
+
+      await assertLeftRemovedWorkspace(assert);
+    });
+
+    test('archiving it in code mode clears the stacks and the code path', async function (assert) {
+      await visitCodeModeInRemovedWorkspace(assert);
+
+      await archiveRemovedWorkspace();
 
       await assertLeftRemovedWorkspace(assert);
     });

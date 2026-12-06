@@ -350,11 +350,10 @@ export default class PanelContent extends Component<Signature> {
         cardUrls: this.recentCardUrls,
       });
     }
-    // No selected realm hosts a recent card. The search treats an empty
-    // `realms` array as "search every realm", which — with the `cardUrls`
-    // constraint still matching them — would resurface recents from realms the
-    // user filtered out. Suppress the recents query instead, so a filtered-out
-    // realm's recents never reappear.
+    // No selected realm hosts a recent card. With an empty `realms` array the
+    // search reads each of the `cardUrls` in its own realm, which would
+    // resurface recents from realms the user filtered out. Suppress the
+    // recents query instead, so a filtered-out realm's recents never reappear.
     if (this.recentsSearchRealms.length === 0) {
       return undefined;
     }

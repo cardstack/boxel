@@ -306,7 +306,7 @@ class LayoutControlUsage extends Component {
         />
         <Args.String
           @name='controlHeight'
-          @description='Any CSS length; sets --pretui-row-h and --control-height on the bar. SegmentedControl, FilterChips, Select, Button, IconButton, Input (and the typed inputs, not Textarea), SearchInput and InputGroup size themselves from --pretui-row-h and share that height.'
+          @description='Any CSS length; sets --pretui-row-h and --control-height on the bar. SegmentedControl, FilterChips, Select, Button, IconButton, Input (and the typed inputs, not Textarea), SearchInput, InputGroup and CommandPalette’s trigger size themselves from --pretui-row-h and share that height.'
         />
         <Args.Yield
           @description='Yields { Slot, overflow: { active, folded } }. Slot takes @id, @priority (0 most important), @forms ({ name, minWidth in rem }[], richest first, ending in menu to allow folding), @label, @menuItems (native ⋯ items while folded) and @pinned (never folds), @align (end puts the slot in the end group: the first end-aligned slot takes the free space before it and ⋯ follows it) and yields the chosen form name.'
@@ -327,7 +327,7 @@ class LayoutControlUsage extends Component {
         <Css.Basic
           @name='pretui-row-h'
           @type='length'
-          @description='The height a control that reads it takes: SegmentedControl, FilterChips, Select, Button, IconButton, Input (and the typed inputs), SearchInput and InputGroup. Set by @controlHeight.'
+          @description='The height a control that reads it takes: SegmentedControl, FilterChips, Select, Button, IconButton, Input (and the typed inputs), SearchInput, InputGroup and CommandPalette’s trigger. Set by @controlHeight.'
         />
       </:cssVars>
     </FreestyleUsage>

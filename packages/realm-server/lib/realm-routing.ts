@@ -7,6 +7,7 @@ import type {
   HostRouteLoad,
   HostRouteResolution,
   HostRouteSearch,
+  HostRoutesValidation,
   HostRoutingRule,
   Realm,
   ServedRealm,
@@ -20,6 +21,7 @@ import {
   param,
   query,
   RealmPaths,
+  unavailableRouteMayAnswer,
 } from '@cardstack/runtime-common';
 import {
   indexCandidateExpressions,
@@ -216,6 +218,26 @@ export function hostRoutingRuleFor(
   return routingMap.find((rule) => rule.path === pathInRealm);
 }
 
+// Whether a route dropped because its type's definition couldn't be read
+// when the realm was indexed, or a route under it, matches the request path.
+// The realm's next index may route that path, so it isn't known to be not
+// found.
+export function unavailableRouteMayAnswerRequest(
+  requestURL: URL,
+  realm: Realm,
+  validation: HostRoutesValidation,
+): boolean {
+  let realmURL = new URL(realm.url);
+  realmURL.protocol = requestURL.protocol;
+  let pathInRealm: string;
+  try {
+    pathInRealm = '/' + new RealmPaths(realmURL).local(requestURL);
+  } catch {
+    return false;
+  }
+  return unavailableRouteMayAnswer(validation, pathInRealm);
+}
+
 // Whether a realm's validated host routes hold any route the fixed routing
 // map leaves out: a card id template, a field match, a route or redirect
 // with `:name` segments, or a child route. Only such a realm needs the
@@ -250,16 +272,11 @@ export async function resolveDynamicHostRoute(
   routes: readonly HostRoute[],
   lookups: { load: HostRouteLoad; search: HostRouteSearch },
 ): Promise<ResolvedHostRoute | undefined> {
-  // Only the pathname is compared, so a request under another protocol
-  // than the realm's still matches. Card ids are filled under the realm's
-  // own URL, the form the realm and its index key cards by.
-  let mountPathname = new URL(realm.url).pathname;
-  let pathname = requestURL.pathname;
-  let realmRoot = mountPathname.replace(/\/$/, '');
-  if (pathname !== realmRoot && !pathname.startsWith(mountPathname)) {
+  let path = pathInRealm(requestURL, realm);
+  if (path === undefined) {
     return undefined;
   }
-  let path = '/' + pathname.slice(mountPathname.length);
+  let mountPathname = new URL(realm.url).pathname;
   let resolution = await resolveHostRoute({
     path,
     routes,
@@ -273,6 +290,21 @@ export async function resolveDynamicHostRoute(
     resolution,
     canonicalPathname: mountPathname + stripped.slice(1),
   };
+}
+
+// The request's path relative to the realm's root, still percent-encoded, or
+// undefined when the request is not within the realm. Only the pathname is
+// compared, so a request under another protocol than the realm's still
+// matches. Card ids are filled under the realm's own URL, the form the realm
+// and its index key cards by.
+function pathInRealm(requestURL: URL, realm: Realm): string | undefined {
+  let mountPathname = new URL(realm.url).pathname;
+  let pathname = requestURL.pathname;
+  let realmRoot = mountPathname.replace(/\/$/, '');
+  if (pathname !== realmRoot && !pathname.startsWith(mountPathname)) {
+    return undefined;
+  }
+  return '/' + pathname.slice(mountPathname.length);
 }
 
 export async function getPublishedRealmInfo(

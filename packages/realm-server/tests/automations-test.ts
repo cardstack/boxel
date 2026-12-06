@@ -1,7 +1,9 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
+import { answerAutomationReaderList } from '@cardstack/runtime-common/automation-reader-list';
 import {
+  archiveRealm,
   claimAutomationRunCommit,
   createAutomationRun,
   dbAdapterQuerier,
@@ -15,12 +17,16 @@ import {
   rri,
   recordAutomationRunCommitted,
   startAutomationRunAttempt,
+  unarchiveRealm,
   VirtualNetwork,
   type DBAdapter,
+  type QueuePublisher,
 } from '@cardstack/runtime-common';
+import { startWebhookAutomationRuns } from '@cardstack/runtime-common/automation-webhook-runs';
 import {
   cancelAutomationRunFor,
   capsRaisedAbove,
+  forgetDeletedReadRealm,
   checkAutomationCaps,
   checkAutomationPayer,
   getAutomation,
@@ -31,6 +37,7 @@ import {
   PLATFORM_FAILURE_REASONS,
   SPENDING_REFUSAL_REASONS,
   pauseRealmAutomations,
+  pauseReadersOfRealm,
   readAutomationFailures,
   removeAutomation,
   resumeAutomation,
@@ -61,6 +68,7 @@ import type { DefinitionLookup } from '@cardstack/runtime-common';
 import { zonedDateTimeToUnixSeconds } from '@cardstack/runtime-common/automation-schedule';
 import type { ChangedAutomation } from '@cardstack/runtime-common/automation-change-events';
 import {
+  admitAnyPayer,
   createVirtualNetwork,
   insertIncomingWebhookRow,
   setupDB,
@@ -138,6 +146,7 @@ function declaration(
       },
     ],
     operations: [],
+    realms: [],
     caps: CAPS,
     params: {},
     batchedAI: false,
@@ -151,7 +160,10 @@ function declaration(
 function runCounts(automation: AutomationRow) {
   return Object.fromEntries(
     Object.entries(automation.triggerRuns).map(
-      ([label, { timing: _timing, live: _live, ...counts }]) => [label, counts],
+      ([
+        label,
+        { timing: _timing, live: _live, declared: _declared, ...counts },
+      ]) => [label, counts],
     ),
   );
 }
@@ -436,7 +448,12 @@ module(basename(import.meta.filename), function () {
         );
         let resumed = await resumeAutomation(
           dbAdapter,
-          { automationId: AUTOMATION, user: ADMIN, declaration: declaration() },
+          {
+            automationId: AUTOMATION,
+            user: ADMIN,
+            declaration: declaration(),
+            admit: admitAnyPayer,
+          },
           options,
         );
         assert.true(resumed.ok);
@@ -569,7 +586,7 @@ module(basename(import.meta.filename), function () {
         await startAutomationRunAttempt(dbAdapter, run.id, 1);
         await stageRunOverlayFile(
           dbAdapter,
-          { runId: run.id, attempt: 1 },
+          { runId: run.id, attempt: 1, grantedRealm: '' },
           'staged.json',
           new TextEncoder().encode('{}'),
           10,
@@ -595,7 +612,12 @@ module(basename(import.meta.filename), function () {
               message,
             }),
           ),
-          [{ kind: 'finish', message: `The run was canceled by ${ADMIN}` }],
+          [
+            {
+              kind: 'finish',
+              message: 'A realm administrator canceled the run',
+            },
+          ],
         );
         assert.strictEqual(
           (await getAutomation(dbAdapter, AUTOMATION))?.state,
@@ -770,6 +792,7 @@ module(basename(import.meta.filename), function () {
             automationId: AUTOMATION,
             user: OWNER,
             declaration: declaration(),
+            admit: admitAnyPayer,
           },
           options,
         );
@@ -875,6 +898,8 @@ module(basename(import.meta.filename), function () {
           ...CAPS,
           batchedAI: false,
           webhookPaths: [],
+          readRealms: [],
+          writeRealms: [],
         });
         assert.deepEqual(
           runCounts(automation),
@@ -1023,7 +1048,12 @@ module(basename(import.meta.filename), function () {
         );
         let resumed = await resumeAutomation(
           dbAdapter,
-          { automationId: AUTOMATION, user: ADMIN, declaration: other },
+          {
+            automationId: AUTOMATION,
+            user: ADMIN,
+            declaration: other,
+            admit: admitAnyPayer,
+          },
           options,
         );
         assert.deepEqual(resumed, { ok: false, reason: 'other-card' });
@@ -1056,6 +1086,7 @@ module(basename(import.meta.filename), function () {
               automationId: AUTOMATION,
               user: OUTSIDER,
               declaration: declaration(),
+              admit: admitAnyPayer,
             },
             options,
           ),
@@ -1085,7 +1116,7 @@ module(basename(import.meta.filename), function () {
         await startAutomationRunAttempt(dbAdapter, running.id, 1);
         await stageRunOverlayFile(
           dbAdapter,
-          { runId: running.id, attempt: 1 },
+          { runId: running.id, attempt: 1, grantedRealm: '' },
           'staged.json',
           new TextEncoder().encode('{}'),
           10,
@@ -1117,8 +1148,14 @@ module(basename(import.meta.filename), function () {
         let log = await readRunLog(dbAdapter, running.id);
         assert.deepEqual(
           log?.lines.map(({ kind, message }) => ({ kind, message })),
-          [{ kind: 'finish', message: `The run was canceled by ${ADMIN}` }],
-          'its log ends with who canceled it',
+          [
+            {
+              kind: 'finish',
+              message:
+                'A realm administrator paused the automation, which canceled the run',
+            },
+          ],
+          'its log ends with how the pause canceled it, naming no one',
         );
       });
 
@@ -1137,7 +1174,13 @@ module(basename(import.meta.filename), function () {
           (await readRunLog(dbAdapter, running.id))?.lines.map(
             ({ kind, message }) => ({ kind, message }),
           ),
-          [{ kind: 'finish', message: `The run was canceled by ${ADMIN}` }],
+          [
+            {
+              kind: 'finish',
+              message:
+                'A realm administrator paused the automation, which canceled the run',
+            },
+          ],
           'the rolled-back attempt adds no line of its own',
         );
       });
@@ -1229,6 +1272,7 @@ module(basename(import.meta.filename), function () {
             automationId: AUTOMATION,
             user: ADMIN,
             declaration: declaration({ caps: lowered, batchedAI: true }),
+            admit: admitAnyPayer,
           },
           { ...options, now: later },
         );
@@ -1242,6 +1286,8 @@ module(basename(import.meta.filename), function () {
           ...lowered,
           batchedAI: true,
           webhookPaths: [],
+          readRealms: [],
+          writeRealms: [],
         });
         assert.strictEqual(
           automation.scheduledSince,
@@ -1268,6 +1314,7 @@ module(basename(import.meta.filename), function () {
             automationId: AUTOMATION,
             user: ADMIN,
             declaration: declaration(),
+            admit: admitAnyPayer,
           },
           options,
         );
@@ -1291,10 +1338,143 @@ module(basename(import.meta.filename), function () {
             automationId: AUTOMATION,
             user: READER,
             declaration: declaration(),
+            admit: admitAnyPayer,
           },
           options,
         );
         assert.deepEqual(result, { ok: false, reason: 'not-a-direct-writer' });
+        let automation = await getAutomation(dbAdapter, AUTOMATION);
+        assert.strictEqual(automation?.state, 'paused');
+        assert.strictEqual(automation?.payer, OWNER);
+      });
+
+      test('a resume whose admission refuses its caller leaves the automation paused under its payer', async function (assert) {
+        await switchOn(OWNER);
+        await pauseAutomation(
+          dbAdapter,
+          { automationId: AUTOMATION, user: OWNER },
+          options,
+        );
+        let asked: [string, { at: number | null }][] = [];
+        let result = await resumeAutomation(
+          dbAdapter,
+          {
+            automationId: AUTOMATION,
+            user: ADMIN,
+            declaration: declaration(),
+            admit: async (payer, firstRun) => {
+              asked.push([payer, firstRun]);
+              return { reason: 'insufficient-credits', message: 'short' };
+            },
+          },
+          options,
+        );
+        assert.deepEqual(result, {
+          ok: false,
+          reason: 'not-admitted',
+          refusal: { reason: 'insufficient-credits', message: 'short' },
+        });
+        assert.deepEqual(
+          asked,
+          [[ADMIN, { at: NEXT_DAILY }]],
+          'admission is asked once, of the caller, with when the first run after the resume would start',
+        );
+        let automation = await getAutomation(dbAdapter, AUTOMATION);
+        assert.strictEqual(automation?.state, 'paused');
+        assert.strictEqual(automation?.payer, OWNER);
+      });
+
+      test('admission is not asked of a resume refused for another reason', async function (assert) {
+        await switchOn(OWNER);
+        let asked = 0;
+        let admit = async () => {
+          asked++;
+          return undefined;
+        };
+        let active = await resumeAutomation(
+          dbAdapter,
+          {
+            automationId: AUTOMATION,
+            user: ADMIN,
+            declaration: declaration(),
+            admit,
+          },
+          options,
+        );
+        assert.strictEqual((active as { reason: string }).reason, 'not-paused');
+        await pauseAutomation(
+          dbAdapter,
+          { automationId: AUTOMATION, user: OWNER },
+          options,
+        );
+        let reader = await resumeAutomation(
+          dbAdapter,
+          {
+            automationId: AUTOMATION,
+            user: READER,
+            declaration: declaration(),
+            admit,
+          },
+          options,
+        );
+        assert.strictEqual(
+          (reader as { reason: string }).reason,
+          'not-a-direct-writer',
+        );
+        assert.strictEqual(asked, 0);
+      });
+
+      test('a pause that commits after the resume read the automation as active still has the caller admitted', async function (assert) {
+        await switchOn(OWNER);
+        // The pause commits just before the resume's transaction starts: the
+        // resume read the automation as active, so it didn't admit anyone.
+        let pausedFirst = false;
+        let racing = new Proxy(dbAdapter, {
+          get(target, property) {
+            if (property === 'withTransaction') {
+              return async (...args: unknown[]) => {
+                if (!pausedFirst) {
+                  pausedFirst = true;
+                  await pauseAutomation(
+                    dbAdapter,
+                    { automationId: AUTOMATION, user: OWNER },
+                    options,
+                  );
+                }
+                return (target.withTransaction as Function).apply(target, args);
+              };
+            }
+            let value = Reflect.get(target, property, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        }) as DBAdapter;
+        let asked = 0;
+        let result = await resumeAutomation(
+          racing,
+          {
+            automationId: AUTOMATION,
+            user: ADMIN,
+            declaration: declaration(),
+            admit: async () => {
+              asked++;
+              return { reason: 'binding-not-approved', message: 'no key' };
+            },
+          },
+          options,
+        );
+        assert.true(
+          pausedFirst,
+          'the pause committed between the read and the transaction',
+        );
+        assert.strictEqual(
+          asked,
+          1,
+          'the caller was admitted once the transaction found it paused',
+        );
+        assert.strictEqual(
+          (result as { reason: string }).reason,
+          'not-admitted',
+        );
         let automation = await getAutomation(dbAdapter, AUTOMATION);
         assert.strictEqual(automation?.state, 'paused');
         assert.strictEqual(automation?.payer, OWNER);
@@ -1480,6 +1660,7 @@ module(basename(import.meta.filename), function () {
             automationId: AUTOMATION,
             user: OWNER,
             declaration: declaration({ caps: raised }),
+            admit: admitAnyPayer,
           },
           options,
         );
@@ -1507,6 +1688,9 @@ module(basename(import.meta.filename), function () {
           ...CAPS,
           dailyCredits: null,
           batchedAI: false,
+          webhookPaths: [],
+          readRealms: [],
+          writeRealms: [],
         };
         assert.strictEqual(
           capsRaisedAbove(snapshot, {
@@ -1555,6 +1739,7 @@ module(basename(import.meta.filename), function () {
             automationId: AUTOMATION,
             user: ADMIN,
             declaration: declaration(),
+            admit: admitAnyPayer,
           },
           options,
         );
@@ -1577,6 +1762,7 @@ module(basename(import.meta.filename), function () {
             automationId: AUTOMATION,
             user: OWNER,
             declaration: declaration(),
+            admit: admitAnyPayer,
           },
           options,
         );
@@ -1593,6 +1779,8 @@ module(basename(import.meta.filename), function () {
           caps?: AutomationCaps;
           batchedAI?: boolean;
           types?: string[];
+          // A realm the runs read, or `{ realm, access }`.
+          realms?: (string | { realm: string; access?: string })[];
         } = {},
       ): AutomationIndexEntry {
         return {
@@ -1607,6 +1795,9 @@ module(basename(import.meta.filename), function () {
               operations: [],
               caps: overrides.caps ?? CAPS,
               params: [],
+              realms: (overrides.realms ?? []).map((realm) =>
+                typeof realm === 'string' ? { realm } : realm,
+              ),
               batchedAI: overrides.batchedAI ?? false,
               batchDeadlineMinutes: null,
             },
@@ -1801,6 +1992,84 @@ module(basename(import.meta.filename), function () {
           runCounts(again!.automation).daily.since,
           NOW,
           'indexing the card again without a timing change keeps the cursor',
+        );
+      });
+
+      test('a label the card drops is recorded as not declared, while active and while paused alike', async function (assert) {
+        let hourly = {
+          kind: 'cron' as const,
+          label: 'hourly',
+          expression: '0 * * * *',
+          timeZone: 'America/Chicago',
+        };
+        await switchOn(
+          OWNER,
+          declaration({ triggers: [...declaration().triggers, hourly] }),
+        );
+        let declared = (automation: AutomationRow | undefined) =>
+          Object.fromEntries(
+            Object.entries(automation?.triggerRuns ?? {}).map(
+              ([label, { declared }]) => [label, declared],
+            ),
+          );
+
+        let dropped = await sync(indexed({ triggers: [cronTrigger()] }));
+        assert.strictEqual(dropped?.kind, 'recomputed');
+        assert.deepEqual(
+          declared(dropped?.automation),
+          { daily: true, hourly: false },
+          'an edit that drops a trigger keeps its run state, marked not declared',
+        );
+
+        await pauseAutomation(
+          dbAdapter,
+          { automationId: AUTOMATION, user: OWNER },
+          options,
+        );
+        let restored = await sync(
+          indexed({
+            triggers: [
+              cronTrigger(),
+              cronTrigger({ label: 'hourly', expression: '0 * * * *' }),
+            ],
+          }),
+        );
+        assert.strictEqual(
+          restored?.kind,
+          'unchanged',
+          'a paused automation keeps its schedule',
+        );
+        assert.deepEqual(
+          declared(restored?.automation),
+          { daily: true, hourly: true },
+          'an edit while paused that brings the trigger back marks it declared',
+        );
+        assert.false(
+          restored?.automation.triggerRuns.hourly.live,
+          'the paused row leaves `live` as it was, so the trigger starts at the edit that resumes it',
+        );
+
+        let droppedWhilePaused = await sync(
+          indexed({ triggers: [cronTrigger()] }),
+        );
+        assert.deepEqual(
+          declared(droppedWhilePaused?.automation),
+          { daily: true, hourly: false },
+          'an edit while paused that drops the trigger marks it not declared',
+        );
+
+        let addedWhilePaused = await sync(
+          indexed({
+            triggers: [
+              cronTrigger(),
+              cronTrigger({ label: 'weekly', expression: '0 9 * * 1' }),
+            ],
+          }),
+        );
+        assert.deepEqual(
+          addedWhilePaused?.automation.triggerRuns.weekly,
+          { runs: 0, live: false, declared: true },
+          'an edit while paused that adds a trigger records the trigger as declared, with no cursor and not live',
         );
       });
 
@@ -2070,8 +2339,18 @@ module(basename(import.meta.filename), function () {
         assert.strictEqual(after?.payer, OWNER, 'the payer stays');
         assert.strictEqual(
           after?.scheduledSince,
-          NOW + 3600,
-          'the schedule restarts at the resume, so no slot from the pause runs',
+          paused?.scheduledSince,
+          'scheduled_since stays the payer’s switch-on, the moment a revocation of their sessions is held against',
+        );
+        assert.true(
+          Object.values(after!.triggerRuns).every(
+            ({ since }) => since === NOW + 3600,
+          ),
+          'each trigger’s cursor moves up to the resume, so no slot from the pause runs',
+        );
+        assert.true(
+          (after?.nextRun ?? 0) > NOW + 3600,
+          'the next run comes after the resume',
         );
       });
 
@@ -2147,6 +2426,545 @@ module(basename(import.meta.filename), function () {
       test('a card whose automation is not switched on is left alone', async function (assert) {
         assert.strictEqual(await sync(indexed()), undefined);
         assert.strictEqual(await sync(undefined), undefined);
+      });
+
+      module('other realms the runs read', function (hooks) {
+        const ROSTER_URL = 'http://127.0.0.1:4444/roster/';
+        const CALENDAR_URL = 'http://127.0.0.1:4444/calendar/';
+
+        hooks.beforeEach(async function () {
+          await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
+            [OWNER]: ['read', 'write'],
+            [ADMIN]: ['read', 'write'],
+            [OUTSIDER]: ['read', 'write'],
+          });
+          await insertPermissions(dbAdapter, new URL(CALENDAR_URL), {
+            [OWNER]: ['read', 'write'],
+            [ADMIN]: ['read'],
+          });
+          await registerRealm(ROSTER_URL);
+          await registerRealm(CALENDAR_URL);
+        });
+
+        // A served realm's registry row, written without the notice that
+        // would have the realm server mount it.
+        async function registerRealm(url: string) {
+          await dbAdapter.execute(
+            `INSERT INTO realm_registry (url, kind, disk_id, owner_username, pinned)
+             VALUES ($1, 'source', $2, 'owner', false) ON CONFLICT (url) DO NOTHING`,
+            { bind: [url, `/persistent/${crypto.randomUUID()}`] },
+          );
+        }
+
+        async function resumeAs(user: string, ...realms: string[]) {
+          return await resumeAutomation(
+            dbAdapter,
+            {
+              automationId: AUTOMATION,
+              user,
+              declaration: reading(...realms),
+              admit: admitAnyPayer,
+            },
+            options,
+          );
+        }
+
+        function reading(...realms: string[]) {
+          return declaration({
+            realms: realms.map((realm) => ({
+              realm: ri(realm),
+              access: 'read' as const,
+            })),
+          });
+        }
+
+        // A declaration naming `read` realms and `write` realms, in that
+        // order.
+        function writing(read: string[], write: string[]) {
+          return declaration({
+            realms: [
+              ...read.map((realm) => ({
+                realm: ri(realm),
+                access: 'read' as const,
+              })),
+              ...write.map((realm) => ({
+                realm: ri(realm),
+                access: 'write' as const,
+              })),
+            ],
+          });
+        }
+
+        test('switch-on snapshots the realms a payer administers', async function (assert) {
+          let automation = await switchOn(
+            OWNER,
+            reading(ROSTER_URL, CALENDAR_URL),
+          );
+          assert.deepEqual(automation.capsSnapshot.readRealms, [
+            CALENDAR_URL,
+            ROSTER_URL,
+          ]);
+        });
+
+        test('switch-on refuses a realm the payer only reads, naming the realm', async function (assert) {
+          let result = await switchOnAutomation(
+            dbAdapter,
+            {
+              automationId: AUTOMATION,
+              realm: REALM,
+              user: ADMIN,
+              declaration: reading(ROSTER_URL, CALENDAR_URL),
+            },
+            options,
+          );
+          assert.false(result.ok);
+          let refusal = result as {
+            reason: string;
+            problems: { code: string; path: string; message: string }[];
+          };
+          assert.strictEqual(refusal.reason, 'unadministered-realm');
+          assert.deepEqual(
+            refusal.problems.map(({ code, path }) => ({ code, path })),
+            [{ code: 'realm-not-administered', path: 'realms.1.realm' }],
+          );
+          assert.ok(refusal.problems[0].message.includes(CALENDAR_URL));
+          assert.strictEqual(
+            await getAutomation(dbAdapter, AUTOMATION),
+            undefined,
+            'nothing is switched on',
+          );
+        });
+
+        test('naming another realm pauses a switched-on automation until a resume, and dropping one does not', async function (assert) {
+          await switchOn(OWNER, reading(ROSTER_URL));
+          let narrowed = await sync(indexed({ realms: [] }));
+          assert.notStrictEqual(
+            narrowed?.kind,
+            'paused',
+            'reading fewer realms asks the payer for nothing',
+          );
+
+          let widened = await sync(
+            indexed({ realms: [ROSTER_URL, CALENDAR_URL] }),
+          );
+          assert.strictEqual(widened?.kind, 'paused');
+          assert.strictEqual(widened?.automation.pauseReason, 'realms-changed');
+
+          let refused = await resumeAutomation(
+            dbAdapter,
+            {
+              automationId: AUTOMATION,
+              user: ADMIN,
+              declaration: reading(ROSTER_URL, CALENDAR_URL),
+              admit: admitAnyPayer,
+            },
+            options,
+          );
+          assert.strictEqual(
+            (refused as { reason: string }).reason,
+            'unadministered-realm',
+            'a direct writer who only reads a named realm cannot become the payer',
+          );
+
+          let resumed = await resumeAutomation(
+            dbAdapter,
+            {
+              automationId: AUTOMATION,
+              user: OWNER,
+              declaration: reading(ROSTER_URL, CALENDAR_URL),
+              admit: admitAnyPayer,
+            },
+            options,
+          );
+          assert.true(resumed.ok);
+          assert.deepEqual(
+            (resumed as { automation: AutomationRow }).automation.capsSnapshot
+              .readRealms,
+            [CALENDAR_URL, ROSTER_URL],
+          );
+          let after = await sync(
+            indexed({ realms: [ROSTER_URL, CALENDAR_URL] }),
+          );
+          assert.notStrictEqual(
+            after?.kind,
+            'paused',
+            'the realms the payer agreed to don’t pause the automation again',
+          );
+        });
+
+        test('a realm lists, to its realm administrators, the automations in other realms that read the realm', async function (assert) {
+          await switchOn(OWNER, reading(ROSTER_URL));
+          let listed = await answerAutomationReaderList({
+            dbAdapter,
+            realmURL: new URL(ROSTER_URL),
+            matrixServerName: 'localhost',
+            virtualNetwork: options.virtualNetwork,
+            viewer: ADMIN,
+          });
+          assert.true(listed.document.meta.directWriter);
+          assert.deepEqual(
+            listed.document.data.map(({ id, attributes }) => ({
+              id,
+              realm: attributes.realm,
+              state: attributes.state,
+              payer: attributes.payer,
+              viewerIsPayer: attributes.viewerIsPayer,
+            })),
+            [
+              {
+                id: AUTOMATION,
+                realm: REALM_URL,
+                state: 'active',
+                payer: OWNER,
+                viewerIsPayer: false,
+              },
+            ],
+            'the payer administers the realm too, so the two share a grant and the payer is named',
+          );
+
+          let calendar = await answerAutomationReaderList({
+            dbAdapter,
+            realmURL: new URL(CALENDAR_URL),
+            matrixServerName: 'localhost',
+            virtualNetwork: options.virtualNetwork,
+            viewer: OWNER,
+          });
+          assert.deepEqual(
+            calendar.document.data,
+            [],
+            'a realm the automation doesn’t read lists nothing',
+          );
+
+          let reader = await answerAutomationReaderList({
+            dbAdapter,
+            realmURL: new URL(CALENDAR_URL),
+            matrixServerName: 'localhost',
+            virtualNetwork: options.virtualNetwork,
+            viewer: ADMIN,
+          });
+          assert.deepEqual(
+            reader.document,
+            { data: [], meta: { directWriter: false } },
+            'someone who only reads the realm is listed nothing',
+          );
+        });
+
+        test('switch-on refuses a realm this realm server doesn’t serve', async function (assert) {
+          let elsewhere = 'http://127.0.0.1:4444/no-such-workspace/';
+          // Permission rows alone don't make a realm served: the registry
+          // records the realms the server serves.
+          await insertPermissions(dbAdapter, new URL(elsewhere), {
+            [OWNER]: ['read', 'write'],
+          });
+          let result = await switchOnAutomation(
+            dbAdapter,
+            {
+              automationId: AUTOMATION,
+              realm: REALM,
+              user: OWNER,
+              declaration: reading(ROSTER_URL, elsewhere),
+            },
+            options,
+          );
+          let refusal = result as {
+            reason: string;
+            problems: { code: string; path: string }[];
+          };
+          assert.strictEqual(refusal.reason, 'unadministered-realm');
+          assert.deepEqual(
+            refusal.problems.map(({ code, path }) => ({ code, path })),
+            [{ code: 'unknown-realm', path: 'realms.1.realm' }],
+          );
+        });
+
+        test('dropping a realm from the card drops the realm from the snapshot, so the realm stops listing the automation and naming the realm again pauses', async function (assert) {
+          await switchOn(OWNER, reading(ROSTER_URL, CALENDAR_URL));
+          let narrowed = await sync(indexed({ realms: [ROSTER_URL] }));
+          assert.notStrictEqual(narrowed?.kind, 'paused');
+          assert.deepEqual(
+            (await getAutomation(dbAdapter, AUTOMATION))?.capsSnapshot
+              .readRealms,
+            [ROSTER_URL],
+          );
+          let calendar = await answerAutomationReaderList({
+            dbAdapter,
+            realmURL: new URL(CALENDAR_URL),
+            matrixServerName: 'localhost',
+            virtualNetwork: options.virtualNetwork,
+            viewer: OWNER,
+          });
+          assert.deepEqual(calendar.document.data, []);
+
+          let widened = await sync(
+            indexed({ realms: [ROSTER_URL, CALENDAR_URL] }),
+          );
+          assert.strictEqual(widened?.automation.pauseReason, 'realms-changed');
+        });
+
+        test('switch-on and resume refuse an archived realm, naming it', async function (assert) {
+          await archiveRealm(dbAdapter, new URL(CALENDAR_URL));
+          let result = await switchOnAutomation(
+            dbAdapter,
+            {
+              automationId: AUTOMATION,
+              realm: REALM,
+              user: OWNER,
+              declaration: reading(ROSTER_URL, CALENDAR_URL),
+            },
+            options,
+          );
+          let refusal = result as {
+            reason: string;
+            problems: { code: string; path: string; realm?: string }[];
+          };
+          assert.strictEqual(refusal.reason, 'unadministered-realm');
+          assert.deepEqual(
+            refusal.problems.map(({ code, path, realm }) => ({
+              code,
+              path,
+              realm,
+            })),
+            [
+              {
+                code: 'archived-realm',
+                path: 'realms.1.realm',
+                realm: CALENDAR_URL,
+              },
+            ],
+          );
+        });
+
+        test('archiving a realm pauses the automations that read it, naming the realm, until a resume after the realm is restored', async function (assert) {
+          await switchOn(OWNER, reading(ROSTER_URL, CALENDAR_URL));
+          await archiveRealm(dbAdapter, new URL(CALENDAR_URL));
+          let paused = await pauseReadersOfRealm(dbAdapter, ri(CALENDAR_URL), {
+            reason: 'read-realm-archived',
+          });
+          assert.deepEqual(
+            paused.map(({ automationId }) => automationId),
+            [AUTOMATION],
+          );
+          let automation = await getAutomation(dbAdapter, AUTOMATION);
+          assert.strictEqual(automation?.state, 'paused');
+          assert.strictEqual(automation?.pauseReason, 'read-realm-archived');
+          assert.deepEqual(
+            automation?.pauseProblems?.map(({ code, realm }) => ({
+              code,
+              realm,
+            })),
+            [{ code: 'archived-realm', realm: CALENDAR_URL }],
+          );
+          assert.deepEqual(
+            (
+              await pauseReadersOfRealm(dbAdapter, ri(ROSTER_URL), {
+                reason: 'read-realm-archived',
+              })
+            ).map(({ automationId }) => automationId),
+            [],
+            'an automation already paused keeps its reason',
+          );
+
+          let refused = await resumeAs(OWNER, ROSTER_URL, CALENDAR_URL);
+          assert.strictEqual(
+            (refused as { reason: string }).reason,
+            'unadministered-realm',
+            'the realm is still archived',
+          );
+          await unarchiveRealm(dbAdapter, new URL(CALENDAR_URL));
+          let resumed = await resumeAs(OWNER, ROSTER_URL, CALENDAR_URL);
+          assert.true(resumed.ok);
+          assert.strictEqual(
+            (await getAutomation(dbAdapter, AUTOMATION))?.pauseProblems,
+            null,
+          );
+        });
+
+        test('deleting a realm takes it out of the snapshots of the automations that read it, and they pause naming it', async function (assert) {
+          await switchOn(OWNER, reading(ROSTER_URL, CALENDAR_URL));
+          await dbAdapter.execute(`DELETE FROM realm_registry WHERE url = $1`, {
+            bind: [ROSTER_URL],
+          });
+          let readers = await removeRealmDatabaseArtifacts({
+            dbAdapter,
+            realmURL: ROSTER_URL,
+          });
+          assert.deepEqual(readers, [AUTOMATION]);
+          assert.deepEqual(
+            (await getAutomation(dbAdapter, AUTOMATION))?.capsSnapshot
+              .readRealms,
+            [CALENDAR_URL],
+            'a realm later made at the URL is one no payer agreed to',
+          );
+          let listed = await answerAutomationReaderList({
+            dbAdapter,
+            realmURL: new URL(ROSTER_URL),
+            matrixServerName: 'localhost',
+            virtualNetwork: options.virtualNetwork,
+            viewer: ADMIN,
+          });
+          assert.deepEqual(listed.document.data, []);
+
+          await pauseReadersOfRealm(dbAdapter, ri(ROSTER_URL), {
+            reason: 'read-realm-deleted',
+            automationIds: readers,
+          });
+          let automation = await getAutomation(dbAdapter, AUTOMATION);
+          assert.strictEqual(automation?.pauseReason, 'read-realm-deleted');
+          assert.deepEqual(
+            automation?.pauseProblems?.map(({ realm }) => realm),
+            [ROSTER_URL],
+          );
+          let refused = await resumeAs(OWNER, ROSTER_URL, CALENDAR_URL);
+          assert.deepEqual(
+            (refused as { problems: { code: string }[] }).problems.map(
+              ({ code }) => code,
+            ),
+            ['unknown-realm'],
+            'a card that still names the deleted realm can’t be resumed',
+          );
+          assert.true((await resumeAs(OWNER, CALENDAR_URL)).ok);
+        });
+
+        test('a realm’s list names each automation by the title its payer agreed to, and opens only what the viewer can read', async function (assert) {
+          await switchOn(OWNER, {
+            ...reading(ROSTER_URL),
+            title: 'Nightly roster sync',
+          });
+          let asAdmin = await answerAutomationReaderList({
+            dbAdapter,
+            realmURL: new URL(ROSTER_URL),
+            matrixServerName: 'localhost',
+            virtualNetwork: options.virtualNetwork,
+            viewer: ADMIN,
+          });
+          assert.deepEqual(
+            asAdmin.document.data.map(({ attributes }) => ({
+              title: attributes.title,
+              viewerCanRead: attributes.viewerCanRead,
+              pausedRealms: attributes.pausedRealms,
+            })),
+            [
+              {
+                title: 'Nightly roster sync',
+                viewerCanRead: true,
+                pausedRealms: [],
+              },
+            ],
+          );
+          let asOutsider = await answerAutomationReaderList({
+            dbAdapter,
+            realmURL: new URL(ROSTER_URL),
+            matrixServerName: 'localhost',
+            virtualNetwork: options.virtualNetwork,
+            viewer: OUTSIDER,
+          });
+          assert.deepEqual(
+            asOutsider.document.data.map(({ attributes }) => ({
+              title: attributes.title,
+              viewerCanRead: attributes.viewerCanRead,
+            })),
+            [{ title: 'Nightly roster sync', viewerCanRead: false }],
+            'a realm administrator here who can’t read the automation’s realm sees the title but can’t open the card',
+          );
+        });
+
+        test('switch-on snapshots the realms the runs may write apart from those they read', async function (assert) {
+          let automation = await switchOn(
+            OWNER,
+            writing([CALENDAR_URL], [ROSTER_URL]),
+          );
+          assert.deepEqual(automation.capsSnapshot.readRealms, [
+            CALENDAR_URL,
+            ROSTER_URL,
+          ]);
+          assert.deepEqual(automation.capsSnapshot.writeRealms, [ROSTER_URL]);
+          let access = async (realm: string) =>
+            (
+              await answerAutomationReaderList({
+                dbAdapter,
+                realmURL: new URL(realm),
+                matrixServerName: 'localhost',
+                virtualNetwork: options.virtualNetwork,
+                viewer: OWNER,
+              })
+            ).document.data.map(({ attributes }) => attributes.access);
+          assert.deepEqual(await access(ROSTER_URL), ['write']);
+          assert.deepEqual(await access(CALENDAR_URL), ['read']);
+        });
+
+        test('giving a read realm write pauses a switched-on automation, and lowering it to read narrows the snapshot', async function (assert) {
+          await switchOn(OWNER, writing([CALENDAR_URL], [ROSTER_URL]));
+          let lowered = await sync(
+            indexed({
+              realms: [
+                { realm: CALENDAR_URL, access: 'read' },
+                { realm: ROSTER_URL, access: 'read' },
+              ],
+            }),
+          );
+          assert.notStrictEqual(
+            lowered?.kind,
+            'paused',
+            'lowering a realm to read asks the payer for nothing',
+          );
+          let row = await getAutomation(dbAdapter, AUTOMATION);
+          assert.deepEqual(row?.capsSnapshot.readRealms, [
+            CALENDAR_URL,
+            ROSTER_URL,
+          ]);
+          assert.deepEqual(
+            row?.capsSnapshot.writeRealms,
+            [],
+            'the snapshot stops agreeing to the runs writing the realm',
+          );
+
+          let raised = await sync(
+            indexed({
+              realms: [
+                { realm: CALENDAR_URL, access: 'read' },
+                { realm: ROSTER_URL, access: 'write' },
+              ],
+            }),
+          );
+          assert.strictEqual(raised?.kind, 'paused');
+          assert.strictEqual(raised?.automation.pauseReason, 'realms-changed');
+
+          let resumed = await resumeAutomation(
+            dbAdapter,
+            {
+              automationId: AUTOMATION,
+              user: OWNER,
+              declaration: writing([CALENDAR_URL], [ROSTER_URL]),
+              admit: admitAnyPayer,
+            },
+            options,
+          );
+          assert.true(resumed.ok);
+          assert.deepEqual(
+            (resumed as { automation: AutomationRow }).automation.capsSnapshot
+              .writeRealms,
+            [ROSTER_URL],
+          );
+        });
+
+        test('deleting a realm the runs write takes it out of both lists', async function (assert) {
+          await switchOn(OWNER, writing([CALENDAR_URL], [ROSTER_URL]));
+          await dbAdapter.withTransaction(async (txQuery) => {
+            await forgetDeletedReadRealm(txQuery, ri(ROSTER_URL));
+          });
+          let row = await getAutomation(dbAdapter, AUTOMATION);
+          assert.deepEqual(row?.capsSnapshot.readRealms, [CALENDAR_URL]);
+          assert.deepEqual(row?.capsSnapshot.writeRealms, []);
+        });
+
+        test('a snapshot from before the card named any realm agrees to none', async function (assert) {
+          await switchOn(OWNER);
+          await dbAdapter.execute(
+            `UPDATE automations SET caps_snapshot = caps_snapshot - 'readRealms'`,
+          );
+          let result = await sync(indexed({ realms: [ROSTER_URL] }));
+          assert.strictEqual(result?.automation.pauseReason, 'realms-changed');
+        });
       });
 
       module('webhook triggers', function (hooks) {
@@ -2271,6 +3089,7 @@ module(basename(import.meta.filename), function () {
               automationId: AUTOMATION,
               user: OWNER,
               declaration: webhookDeclaration(OUTSIDER_WEBHOOK),
+              admit: admitAnyPayer,
             },
             options,
           );
@@ -2286,6 +3105,7 @@ module(basename(import.meta.filename), function () {
               automationId: AUTOMATION,
               user: ADMIN,
               declaration: webhookDeclaration(ADMIN_WEBHOOK),
+              admit: admitAnyPayer,
             },
             options,
           );
@@ -2348,16 +3168,74 @@ module(basename(import.meta.filename), function () {
           assert.strictEqual(paused?.pauseReason, 'webhook-changed');
         });
 
-        test('a snapshot that predates the webhook record pauses for no webhook', async function (assert) {
+        test('a snapshot without webhookPaths agreed to no webhook, so the webhook its card names pauses the automation', async function (assert) {
           await switchOn(OWNER, webhookDeclaration(OWNER_WEBHOOK));
           await dbAdapter.execute(
             `UPDATE automations SET caps_snapshot = caps_snapshot - 'webhookPaths'`,
           );
-          let result = await sync(
-            indexed({ triggers: webhookCard(OUTSIDER_WEBHOOK) }),
+          assert.deepEqual(
+            (await getAutomation(dbAdapter, AUTOMATION))?.capsSnapshot
+              .webhookPaths,
+            [],
+            'the snapshot reads as agreeing to no webhook',
           );
-          assert.strictEqual(result?.kind, 'recomputed');
+          let result = await sync(
+            indexed({ triggers: webhookCard(OWNER_WEBHOOK) }),
+          );
+          assert.strictEqual(result?.kind, 'paused');
+          assert.strictEqual(result?.automation.pauseReason, 'webhook-changed');
+        });
+
+        test('a snapshot without webhookPaths leaves an automation whose card names no webhook running', async function (assert) {
+          await switchOn();
+          await dbAdapter.execute(
+            `UPDATE automations SET caps_snapshot = caps_snapshot - 'webhookPaths'`,
+          );
+          let result = await sync(indexed());
           assert.strictEqual(result?.automation.state, 'active');
+          assert.strictEqual(result?.automation.pauseReason, null);
+        });
+
+        test('a delivery never takes an automation whose snapshot has no webhookPaths as a candidate', async function (assert) {
+          await switchOn(OWNER, webhookDeclaration(OWNER_WEBHOOK));
+          // A card that doesn't read ends a candidate's handling before any
+          // run or job, so `unreadable` shows the automation was a candidate.
+          let reads = 0;
+          let deliver = (deliveryId: string) =>
+            startWebhookAutomationRuns(
+              dbAdapter,
+              {
+                webhookPath: OWNER_WEBHOOK,
+                owner: OWNER,
+                deliveryId,
+                payload: {},
+              },
+              {
+                queue: {} as QueuePublisher,
+                readDeclaration: async () => {
+                  reads++;
+                  return { ok: false, message: 'not read in this test' };
+                },
+                virtualNetwork: options.virtualNetwork,
+                matrixServerName: 'localhost',
+              },
+            );
+          assert.deepEqual(
+            await deliver('agreed'),
+            [
+              {
+                kind: 'skipped',
+                automationId: AUTOMATION,
+                reason: 'unreadable',
+              },
+            ],
+            'a snapshot that lists the webhook makes the automation a candidate',
+          );
+          await dbAdapter.execute(
+            `UPDATE automations SET caps_snapshot = caps_snapshot - 'webhookPaths'`,
+          );
+          assert.deepEqual(await deliver('unagreed'), [], 'no candidate');
+          assert.strictEqual(reads, 1, 'the card is read only as a candidate');
         });
 
         test('an automation paused for an invalid declaration whose fixed card names another webhook pauses for the webhook', async function (assert) {
@@ -2479,6 +3357,7 @@ module(basename(import.meta.filename), function () {
             automationId: AUTOMATION,
             user: ADMIN,
             declaration: declaration(),
+            admit: admitAnyPayer,
           },
           options,
         );
@@ -2570,6 +3449,7 @@ module(basename(import.meta.filename), function () {
             automationId: AUTOMATION,
             user: ADMIN,
             declaration: declaration(),
+            admit: admitAnyPayer,
           },
           options,
         );
@@ -2620,6 +3500,7 @@ module(basename(import.meta.filename), function () {
               automationId: AUTOMATION,
               user: OWNER,
               declaration: declaration(),
+              admit: admitAnyPayer,
             },
             options,
           ),

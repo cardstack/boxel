@@ -78,7 +78,7 @@ export {
   pathsFor,
   readPlan,
   htmlDeclarationOf,
-  resolveFacadeWrite,
+  performsBuiltIn,
   resolveGatedOperation,
   resolveOperation,
   runOperation,
@@ -324,7 +324,7 @@ export type {
   ExplainedGrant,
   ExplainedGrantOutcome,
   ExplainedIndexLag,
-  ExplainedRule,
+  ExplainedPolicyRule,
   ExplainedSearch,
   OperationDocumentResult,
   OperationError,
@@ -353,7 +353,7 @@ export type {
   ValidatedGrant,
   ValidatedGrantInertia,
   ValidatedPolicyIssue,
-  ValidatedRule,
+  ValidatedPolicyRule,
 } from './types.ts';
 export {
   requestDefinitionLookup,

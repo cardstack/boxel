@@ -110,12 +110,11 @@ export function getDefaultFileMenuItems(
   ) {
     menuItems.push({
       label: 'Open in Interact Mode',
-      action: () => {
+      action: () =>
         new OpenInInteractModeTool(params.toolContext).execute({
           cardId: fileDefInstanceId,
           format: params.format === 'edit' ? 'edit' : 'isolated',
-        });
-      },
+        }),
       icon: Eye,
     });
   }

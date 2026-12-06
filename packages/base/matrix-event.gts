@@ -665,9 +665,10 @@ export interface UpdateRealmEventContent {
   realmURL: string;
 }
 
-// An automation run moved: its state, its step or its run milestone changed.
-// It goes only to the session rooms of the realm's direct writers, never into
-// the realm's own room, and it names no person: who the run acts as, who
+// An automation run moved: its state, its step or its run milestone changed,
+// or its script reported a task inside a milestone. It goes only to the
+// session rooms of the realm's direct writers, never into the realm's own
+// room, and it names no person: who the run acts as, who
 // canceled it and why it ended are read from the realm's routes, which check
 // who is asking. A subscriber treats it as a cue to read the run again, since
 // a later change can overtake an earlier event.
@@ -678,7 +679,9 @@ export interface JobEventContent {
   // The automation card the run belongs to, as its identifier in RRI form
   // (ADR 002): the spelling the card's own id has.
   automation: string;
-  state: 'pending' | 'running' | 'complete' | 'error' | 'canceled';
+  // `waiting`: a pass ended on a batch of AI requests, and the run waits
+  // for its next pass.
+  state: 'pending' | 'running' | 'waiting' | 'complete' | 'error' | 'canceled';
   // Where the run is, or for an ended run where it got to: `admission`
   // checks the run may go ahead, `script` runs it, `commit` lands its writes.
   // Null for a run no attempt has started.

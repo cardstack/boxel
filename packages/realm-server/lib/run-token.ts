@@ -34,11 +34,19 @@ export interface MintRunTokenOptions {
   // The URLs of the realms the run's cards' modules load from (the base and
   // catalog realms), which the token lets the run read.
   readRealms: string[];
+  // The realms the automation's card names for its runs to read, which the
+  // token lets the run read while its identity is a direct writer of each
+  // (ADR 026 §1.6).
+  grantedRealms?: string[];
+  // Those of `grantedRealms` the card gives `write`, which the token lets the
+  // run write, staged in its overlay (ADR 026 §1.6).
+  writeRealms?: string[];
   // The automation's `writes` cap, which the run's staged writes are held to.
   writesCap: number;
   realmServerURL: string;
-  // The run's time limit: the token expires this many seconds after the run
-  // first started.
+  // The run's time limit: the token expires this many seconds after the
+  // run's current pass started, which for a run that never waited on a batch
+  // is when it first started (ADR 030 §1.2).
   timeLimitSeconds: number;
   // The current time, in milliseconds since the epoch.
   now?: number;
@@ -49,6 +57,8 @@ export function mintRunToken({
   run,
   realmURL,
   readRealms,
+  grantedRealms = [],
+  writeRealms = [],
   writesCap,
   realmServerURL,
   timeLimitSeconds,
@@ -64,7 +74,8 @@ export function mintRunToken({
       `a run token needs a positive time limit, not ${timeLimitSeconds}`,
     );
   }
-  let deadlineMs = Date.parse(run.startedAt) + timeLimitSeconds * 1000;
+  let deadlineMs =
+    Date.parse(run.passStartedAt ?? run.startedAt) + timeLimitSeconds * 1000;
   if (deadlineMs <= now) {
     throw new Error(
       `run ${run.id}'s time limit passed at ${new Date(deadlineMs).toISOString()}, so no token is minted for it`,
@@ -78,7 +89,14 @@ export function mintRunToken({
     permissions: [],
     sessionRoom: undefined,
     realmServerURL,
-    run: { id: run.id, attempt: run.attempt, readRealms, writesCap },
+    run: {
+      id: run.id,
+      attempt: run.attempt,
+      readRealms,
+      grantedRealms,
+      writeRealms,
+      writesCap,
+    },
     // The deadline itself, not a lifetime counted from the signing clock.
     iat: Math.floor(now / 1000),
     exp: Math.floor(deadlineMs / 1000),
@@ -87,10 +105,68 @@ export function mintRunToken({
   return jwt.sign(claims, runTokenSecret(realmSecretSeed));
 }
 
+// How long a token that finishes a decided commit lasts. It needs only as
+// long as the realms take to write the run's batches.
+export const RUN_COMMIT_APPLY_TOKEN_SECONDS = 10 * 60;
+
+export interface MintRunCommitApplyTokenOptions {
+  realmSecretSeed: string;
+  // The run whose decided commit is finished. Its `actsAs` and `realm` are
+  // the token's user and realm.
+  run: AutomationRun;
+  // The URL the automation's realm is served at.
+  realmURL: string;
+  // The attempt whose overlay holds the commit's files.
+  attempt: number;
+  // The other realms of the commit, which the token lets the run write.
+  writeRealms: string[];
+  realmServerURL: string;
+  now?: number;
+}
+
+// Mints the token that finishes a run's commit decided for every realm
+// together (ADR 026 §1.6). It admits only `/_run-commit` in the realms of
+// that commit whose batch hasn't landed, as the run's identity, and lasts
+// `RUN_COMMIT_APPLY_TOKEN_SECONDS` from now rather than to the run's time
+// limit: once decided, the commit is written however long that takes.
+export function mintRunCommitApplyToken({
+  realmSecretSeed,
+  run,
+  realmURL,
+  attempt,
+  writeRealms,
+  realmServerURL,
+  now = Date.now(),
+}: MintRunCommitApplyTokenOptions): string {
+  let claims = {
+    user: run.actsAs,
+    realm: realmURL,
+    permissions: [],
+    sessionRoom: undefined,
+    realmServerURL,
+    run: {
+      id: run.id,
+      attempt,
+      readRealms: [],
+      grantedRealms: writeRealms,
+      writeRealms,
+      // The decision already held the run's files to its `writes` cap.
+      writesCap: Number.MAX_SAFE_INTEGER,
+      applyOnly: true,
+    },
+    iat: Math.floor(now / 1000),
+    exp: Math.floor(now / 1000) + RUN_COMMIT_APPLY_TOKEN_SECONDS,
+  };
+  assertNoSecureSessionClaim(claims);
+  return jwt.sign(claims, runTokenSecret(realmSecretSeed));
+}
+
 // What a run token says, when it verifies under the run-token key, within
 // its expiry, and is well formed; otherwise undefined. The signature says only
 // that the realm server minted it, so the caller checks the run's row with
-// `automationRunForCall` before acting on it.
+// `automationRunForCall` before acting on it. A token that only finishes a
+// decided commit (`applyOnly`) verifies as nothing here: it reaches only a
+// realm's `/_run-commit`, which admits it on its own.
 export function verifyRunToken(
   token: string,
   realmSecretSeed: string,
@@ -104,21 +180,42 @@ export function verifyRunToken(
   if (typeof claims !== 'object') {
     return undefined;
   }
-  return runTokenContext(claims);
+  let context = runTokenContext(claims);
+  return context?.applyOnly ? undefined : context;
 }
 
 // The worker's `MintRunToken`: `mintRunToken` under the process's secret seed.
 // A worker serves many realm servers' realms, so each token names the origin
 // its realm is served from as its realm server.
 export function buildMintRunToken(realmSecretSeed: string): MintRunToken {
-  return ({ run, realmURL, readRealms, writesCap, timeLimitSeconds }) =>
-    mintRunToken({
-      realmSecretSeed,
-      run,
-      realmURL,
-      readRealms,
-      writesCap,
-      timeLimitSeconds,
-      realmServerURL: `${new URL(realmURL).origin}/`,
-    });
+  return ({
+    run,
+    realmURL,
+    readRealms,
+    grantedRealms,
+    writeRealms,
+    writesCap,
+    timeLimitSeconds,
+    applyOnly,
+  }) =>
+    applyOnly
+      ? mintRunCommitApplyToken({
+          realmSecretSeed,
+          run,
+          realmURL,
+          attempt: applyOnly.attempt,
+          writeRealms: writeRealms ?? [],
+          realmServerURL: `${new URL(realmURL).origin}/`,
+        })
+      : mintRunToken({
+          realmSecretSeed,
+          run,
+          realmURL,
+          readRealms,
+          grantedRealms,
+          writeRealms,
+          writesCap,
+          timeLimitSeconds,
+          realmServerURL: `${new URL(realmURL).origin}/`,
+        });
 }

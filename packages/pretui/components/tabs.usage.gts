@@ -13,6 +13,7 @@ const TAB_OPTIONS = [
   { value: 'sample-apps', label: 'Sample Apps' },
   { value: 'favorites', label: 'Favorites' },
 ];
+const OVERFLOW_OPTIONS = ['scroll', 'none'];
 const TAB_IDS = [
   'dashboard',
   'requirements',
@@ -28,14 +29,33 @@ const TAB_IDS = [
 export class TabsUsage extends GlimmerComponent {
   @tracked defaultValue = 'dashboard';
   setDefault = (v: string) => (this.defaultValue = v);
+  @tracked label = 'Sections';
+  setLabel = (v: string) => (this.label = v);
+  @tracked overflow = 'scroll';
+  setOverflow = (v: string) => (this.overflow = v);
+  get overflowArg(): 'scroll' | undefined {
+    return this.overflow === 'scroll' ? 'scroll' : undefined;
+  }
+  get usage() {
+    let overflow = this.overflowArg ? ` @overflow='${this.overflowArg}'` : '';
+    return `<Tabs @options={{this.options}} @defaultValue='${this.defaultValue}' @label='${this.label}'${overflow}>
+  <:default as |active|>…</:default>
+</Tabs>`;
+  }
   <template>
     <FreestyleUsage
       @name='Tabs'
       @description='Header row with horizontally arranged tab buttons that switch between sections — pair with content panels below for the standard tabs pattern. Pretui Tabs renders just the tab bar plus its yielded panel; pair with Toolbar when you need a title row. The accent underline composes motion-core’s SlidingHighlight (underline cut) — the same indicator SegmentedControl wears, so it travels along the rail rather than reappearing under the new tab, and parks instantly under reduced motion.'
+      @source={{this.usage}}
     >
       <:example>
         <div class='tabs-host'>
-          <Tabs @options={{TAB_OPTIONS}} @defaultValue={{this.defaultValue}}>
+          <Tabs
+            @options={{TAB_OPTIONS}}
+            @defaultValue={{this.defaultValue}}
+            @label={{this.label}}
+            @overflow={{this.overflowArg}}
+          >
             <:default as |active|>
               <p class='tabs-note'>Active section: <b>{{active}}</b></p>
             </:default>
@@ -59,6 +79,19 @@ export class TabsUsage extends GlimmerComponent {
           @name='value'
           @description='Controlled active tab value; when set, Tabs defers to it entirely and reports picks via onValueChange.'
           @hideControls={{true}}
+        />
+        <Args.String
+          @name='label'
+          @description='Accessible name for the tab list (aria-label on the tablist).'
+          @value={{this.label}}
+          @onInput={{this.setLabel}}
+        />
+        <Args.String
+          @name='overflow'
+          @description="'scroll' lets an overflowing list scroll sideways, keeping the selected tab in view; unset, tabs shrink to fit."
+          @value={{this.overflow}}
+          @options={{OVERFLOW_OPTIONS}}
+          @onInput={{this.setOverflow}}
         />
         <Args.Action
           @name='onValueChange'

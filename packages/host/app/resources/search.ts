@@ -308,8 +308,9 @@ export class SearchResource<
   // wire translation of the active query so the anchor rules are the entry
   // grammar's, which is what the server compiles this query against. The
   // prerender_html correlation is on because that channel is a second,
-  // independent re-run trigger here: this search excludes rows with an
-  // effective error, so membership can move on a render result alone.
+  // independent re-run trigger here: this search excludes file rows with an
+  // effective error, and a full-text `matches` reads the render channel, so
+  // membership can move on a render result alone.
   #typeGate = new LiveSearchTypeGate({
     anchors: () =>
       this.#previousQuery === undefined
@@ -653,12 +654,13 @@ export class SearchResource<
             }
             // Re-run on incremental index events (the search doc changed)
             // and on prerender_html events. The latter matter even to
-            // structured queries: this search excludes rows with an
+            // structured queries: this search excludes file rows with an
             // effective error, and a render error lands on the
             // prerendered_html channel at-or-above the row's index
             // generation — so membership can flip on a prerender_html event
             // with no index event announcing it. (Full-text `matches`
-            // membership rides that channel too, via `markdown`.)
+            // membership rides that channel too: it reads `markdown` and
+            // skips a card with a current render error.)
             let isIncrementalIndex =
               event.eventName === 'index' &&
               (!('indexType' in event) || event.indexType === 'incremental');
@@ -1350,6 +1352,11 @@ export class SearchResource<
               dependencyTrackingContext,
               cardInitiated: this.#cardInitiated,
               throttled: this.#throttled,
+              // A live resource re-runs on the realm events that could change
+              // its result, which is what lets its search share an answer
+              // with every identical live search in the tab: a newly built
+              // resource asking what another just asked sends nothing.
+              live: this.#isLive,
               // A search that queued behind the concurrency ceiling can outlive
               // its reason to run: a newer query restarts this task, or the
               // resource is torn down with the request still waiting. Either

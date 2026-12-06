@@ -55,7 +55,7 @@ export interface OAuthKeyDescription {
   connection?: {
     client: { kind: string; label: string | null; ref: OAuthClientRef | null };
     scopes: string;
-    status: 'active' | 'rejected' | 'needs-admin';
+    status: 'active' | 'rejected' | 'app-replaced' | 'needs-admin';
   };
 }
 
@@ -153,6 +153,9 @@ export interface KeyShare {
   // In a realm's listing: the operations the share is approved for there,
   // each with where it sends, as last approved.
   operations?: KeyShareOperation[];
+  // In a realm's listing: whether the service refused the key an active
+  // share holds, which a direct writer replaces as for a suspended share.
+  keyRefused?: boolean;
 }
 
 // How much of a key interactive calls may spend: a token bucket per caller
@@ -614,8 +617,9 @@ export async function unshareUserKey(
   return share;
 }
 
-// Puts one of the user's keys into a realm's suspended share, which then
-// resumes with the user as its owner.
+// Puts one of the user's keys into a realm's suspended share, or one whose
+// key the service refused, which then serves again with the user as its
+// owner.
 export async function swapKeyIntoShare(
   realmServerUrl: string,
   token: string,

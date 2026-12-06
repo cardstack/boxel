@@ -7,10 +7,12 @@ import {
   RealmPaths,
 } from '@cardstack/runtime-common/paths';
 import { resolveRealmAuthenticator } from '../lib/auth-resolver.ts';
+import { describeInsufficientScope } from '../lib/oauth-refusals.ts';
 import { cliLog } from '../lib/cli-log.ts';
 import { FG_CYAN, FG_GREEN, FG_RED, RESET } from '../lib/colors.ts';
 import { describeFetchError } from '../lib/describe-fetch-error.ts';
 import {
+  fetchWithSession,
   getProfileManager,
   type ProfileManager,
 } from '../lib/profile-manager.ts';
@@ -37,7 +39,9 @@ import {
  * skips bytes entirely and prints the served URLs; note a served URL is
  * only durable for captures the server persists (canonical captures) — a
  * capture returned inline-only has `url: null` and is reported as an error
- * in that mode.
+ * in that mode. The server answers a capture made with an OAuth token with
+ * its bytes and no URL, so on a profile signed in with OAuth `--url-only`
+ * captures with a realm-server session the realm server mints for it.
  */
 
 const DEFAULT_MAX_WAIT_SECONDS = 120;
@@ -102,7 +106,7 @@ export interface CaptureOptions {
   asUser?: string;
   /** The name of the Matrix server paired with the realm server, for seed mode (default: `MATRIX_SERVER_NAME`). */
   matrixServerName?: string;
-  /** Realm-server base URL override (default: derived from each card's origin). */
+  /** Realm-server base URL override (default: the profile's realm server on a profile signed in with OAuth, otherwise derived from each card's origin). */
   realmServerUrl?: string;
   /** @internal Override the ProfileManager (tests). */
   profileManager?: ProfileManager;
@@ -228,6 +232,7 @@ export async function capture(
   let authenticator = resolution.authenticator;
 
   let serverFetch = options.serverFetch;
+  let realmServerUrl = options.realmServerUrl;
   if (!serverFetch) {
     if (options.realmSecretSeed) {
       // Seed mode mints one realm-server token for the whole invocation, so
@@ -262,18 +267,36 @@ export async function capture(
           `${e instanceof Error ? e.message : String(e)} — pass --as-user`,
         );
       }
-      let token = mintRealmServerToken(options.realmSecretSeed, asUser);
-      serverFetch = async (url, init) => {
-        let headers = new Headers(init?.headers);
-        headers.set('Authorization', token);
-        return fetch(url, { ...init, headers });
-      };
+      serverFetch = fetchWithSession(
+        mintRealmServerToken(options.realmSecretSeed, asUser),
+      );
     } else if (resolution.mode === 'injected') {
       // Test fakes route every URL through the one injected authenticator.
       serverFetch = (url, init) => authenticator.authedRealmFetch(url, init);
     } else {
       let pm = options.profileManager ?? getProfileManager();
       serverFetch = (url, init) => pm.authedRealmServerFetch(url, init);
+      // An OAuth access token is sent only to the profile's realm server, so
+      // the capture goes there rather than to the card's own origin (a
+      // published realm's host would get no token). The server takes the
+      // realm from the request body.
+      let active = pm.getActiveProfile();
+      if (active?.profile.oauth) {
+        realmServerUrl ??= active.profile.realmServerUrl;
+        if (options.urlOnly) {
+          // The realm server answers an OAuth capture with its bytes and no
+          // served URL, so `--url-only` captures with a realm-server session
+          // the realm server mints for the profile instead
+          // (`boxel:sign-in-as-you`).
+          let session: string;
+          try {
+            session = await pm.getOrRefreshServerToken();
+          } catch (e) {
+            return topLevelError(e instanceof Error ? e.message : String(e));
+          }
+          serverFetch = fetchWithSession(session);
+        }
+      }
     }
   }
 
@@ -290,12 +313,15 @@ export async function capture(
       authenticator,
       serverFetch,
       realmFlag,
-      realmServerUrl: options.realmServerUrl,
+      realmServerUrl,
       urlOnly: options.urlOnly === true,
       outDir,
       usedFileNames,
       maxWaitMs: options.maxWaitMs ?? DEFAULT_MAX_WAIT_SECONDS * 1000,
       sleep: options.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))),
+      signInAgain: (
+        options.profileManager ?? getProfileManager()
+      ).signInAgainCommand(),
     });
     entries.push(...jobResult.entries);
     if (jobResult.regions !== undefined) {
@@ -359,6 +385,9 @@ interface JobContext {
   usedFileNames: Set<string>;
   maxWaitMs: number;
   sleep: (ms: number) => Promise<void>;
+  // What to run to sign the profile in again when its OAuth connection
+  // lacks a scope a request needs.
+  signInAgain: string;
 }
 
 async function runJob(
@@ -400,6 +429,14 @@ async function runJob(
     }
     let body = await response.text().catch(() => '');
     if (!response.ok) {
+      let insufficientScope = describeInsufficientScope(
+        response,
+        'Reading the card',
+        ctx.signInAgain,
+      );
+      if (insufficientScope) {
+        return fail(insufficientScope);
+      }
       return fail(
         `Could not load card (HTTP ${response.status}): ${body.slice(0, 200)}`,
       );
@@ -480,6 +517,14 @@ async function runJob(
 
   let text = await response.text().catch(() => '');
   if (!response.ok) {
+    let insufficientScope = describeInsufficientScope(
+      response,
+      'Capturing a card',
+      ctx.signInAgain,
+    );
+    if (insufficientScope) {
+      return fail(insufficientScope);
+    }
     return fail(`HTTP ${response.status}: ${text.slice(0, 300)}`);
   }
   let attrs: Record<string, unknown> | undefined;
@@ -791,7 +836,7 @@ export function registerCaptureCommand(program: Command): void {
     )
     .option(
       '--realm-secret-seed',
-      'Administrative auth: prompt for a realm secret seed and mint tokens locally instead of using a Matrix profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)',
+      'Administrative auth: prompt for a realm secret seed and mint tokens locally instead of using the active profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)',
     )
     .option(
       '--as-user <matrix-id>',

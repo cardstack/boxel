@@ -18,7 +18,14 @@ import {
   realmArgument,
 } from '../../lib/key-bindings.ts';
 import { openBrowser } from '../../lib/open-browser.ts';
-import { fetchSecureOriginUrl } from '../../lib/secure-session.ts';
+import { RealmPaths } from '@cardstack/runtime-common/paths';
+import type { RealmIdentifier } from '@cardstack/runtime-common/realm-identifiers';
+import { missingDefinitionHint } from '../../lib/missing-definition.ts';
+import { shellWord } from '../../lib/shell-word.ts';
+import {
+  fetchSecureOriginUrl,
+  SecureSessionRequestError,
+} from '../../lib/secure-session.ts';
 import {
   SsoTimeoutError,
   secureOriginPageUrl,
@@ -29,6 +36,7 @@ import {
   anonymousCapsClause,
   findUserKey,
   listOwnShares,
+  listUserKeys,
   type UserKeyGrant,
 } from '../../lib/user-keys.ts';
 import {
@@ -76,6 +84,9 @@ const EXECUTABLE_EXTENSION = /\.(gts|gjs|ts|js)$/;
 // exports, and optionally one of its operations. The module is a URL, a
 // prefix-form id (`@cardstack/…`), or a path relative to the realm.
 export interface OperationArgument {
+  // The module as named, resolved against the realm with its extension kept,
+  // for naming its file.
+  source: string;
   module: string;
   name: string;
   operation?: string;
@@ -109,6 +120,7 @@ export function parseOperationArgument(
         ? `${base}${def.replace(/^\.?\//, '')}`
         : new URL(def, base).href;
   return {
+    source: module,
     module: module.replace(EXECUTABLE_EXTENSION, ''),
     name,
     ...(operation ? { operation } : {}),
@@ -506,7 +518,7 @@ export async function finishInSecureWindow(
     (ctx.deps.openBrowserFn ? true : Boolean(process.stderr.isTTY));
   if (!interactive) {
     throw new Error(
-      `${what} is confirmed in the secure window, which needs you at the browser. Run it in a terminal`,
+      `${what} is confirmed on a Boxel page in your browser, which needs you at the browser. Run it in a terminal`,
     );
   }
   let secureOrigin = await fetchSecureOriginUrl(ctx.realmServerUrl);
@@ -520,7 +532,7 @@ export async function finishInSecureWindow(
     }).toString();
     let open = ctx.deps.openBrowserFn ?? openBrowser;
     if (await open(url.href)) {
-      say(ctx, `Opening the secure window to confirm ${what}...`);
+      say(ctx, `Opening a Boxel page in your browser to confirm ${what}...`);
       say(ctx, `If it didn't open, visit:\n  ${url.href}`);
     } else {
       say(
@@ -530,7 +542,7 @@ export async function finishInSecureWindow(
     }
     say(
       ctx,
-      "Waiting for the secure window... Its Cancel or Close button stops this; closing the browser's own window or tab leaves this waiting, so press Ctrl-C then.",
+      "Waiting for the Boxel page in your browser... The page's Cancel or Close button stops this; closing the browser's own window or tab leaves this waiting, so press Ctrl-C then.",
     );
     let result;
     try {
@@ -538,18 +550,86 @@ export async function finishInSecureWindow(
     } catch (e) {
       if (e instanceof SsoTimeoutError) {
         throw new Error(
-          `The secure window wasn't finished in time, so ${what} wasn't confirmed. Run it again to start over`,
+          `The Boxel page in your browser wasn't finished in time, so ${what} wasn't confirmed. Run it again to start over`,
         );
       }
       throw e;
     }
     if (result.kind !== 'window') {
-      throw new Error('The browser returned something other than the window.');
+      throw new Error(
+        'The browser returned something other than the Boxel page.',
+      );
     }
     return result.outcome;
   } finally {
     listener.close();
   }
+}
+
+// A batch the realm server refuses 404 names a realm, card or operation it
+// doesn't have. Where the realm and module are right, that is a card type
+// with no definition, so the refusal says how to find out why.
+function withMissingDefinitionHint(
+  e: unknown,
+  {
+    module,
+    name,
+    realm,
+    instance,
+  }: { module: string; name: string; realm: string; instance?: string },
+): unknown {
+  if (!(e instanceof SecureSessionRequestError) || e.status !== 404) {
+    return e;
+  }
+  let named = instance
+    ? `the realm, the module, the class ${name} and the card ${instance}`
+    : `the realm, the module and the class ${name}`;
+  let reason = `${e.reason || e.message}. If ${named} are right, ${missingDefinitionHint(module, realm)}`;
+  return new SecureSessionRequestError(e.message, e.status, {
+    errors: e.errors,
+    reason,
+  });
+}
+
+// Whether every slot left to fill among `pending`'s operations, narrowed to
+// `slot` when one is named, is an `{{apiKey}}` slot, which takes a share.
+function shareSlotsOnly(
+  pending: { operation: BatchOperation }[],
+  slot: string | undefined,
+): boolean {
+  let slots = pending
+    .flatMap(({ operation }) => operation.slots)
+    .filter((s) => slot === undefined || s.slot === slot);
+  return slots.length > 0 && slots.every((s) => s.key === 'apiKey');
+}
+
+// An `{{apiKey}}` slot, named or not, is filled by a share in the realm,
+// which `approve` names by the share's label (the `--as` of `boxel keys
+// share`), never by the name of the key it shares. `name` is one of the
+// user's keys, so this says which of its shares in the realm to name, or how
+// to make one.
+export function keyNamedForShareSlot(
+  batch: ApprovalBatch,
+  name: string,
+  { operation, slot }: { operation?: string; slot?: string },
+): string {
+  let tokens = [
+    ...new Set(
+      chosenOperations(batch, operation)
+        .flatMap(({ operation: op }) => op.slots)
+        .filter((s) => s.key === 'apiKey')
+        .filter((s) => slot === undefined || s.slot === slot)
+        .map((s) => s.slot),
+    ),
+  ];
+  let labels = batch.shares
+    .filter((s) => s.keyName === name)
+    .map((s) => `"${s.label}"`);
+  let next =
+    labels.length > 0
+      ? `Your ${labels.length === 1 ? 'share' : 'shares'} of ${name} there ${labels.length === 1 ? 'is' : 'are'} labelled ${labels.join(', ')}: name ${labels.length === 1 ? 'it' : 'one of those'} instead`
+      : `${name} has no share there: \`boxel keys share ${shellWord(name)} --realm ${batch.realm.url} --as <label>\` makes one, and approve then names that label`;
+  return `${name} is one of your keys, but ${tokens.length === 1 ? 'the slot' : 'the slots'} ${tokens.join(', ')} of ${operation ?? batch.card.name} ${tokens.length === 1 ? 'takes' : 'take'} a share in ${batch.realm.url}, which approve names by the share's label (the --as of \`boxel keys share\`), not by the key's name. ${next}`;
 }
 
 export interface ApproveResult {
@@ -585,6 +665,13 @@ export async function keysApprove(
     target,
     interactive: Boolean(options.interactive),
     ...(parsed.operation ? { operations: [parsed.operation] } : {}),
+  }).catch((e) => {
+    throw withMissingDefinitionHint(e, {
+      module: parsed.source,
+      name: parsed.name,
+      realm: options.realm,
+      instance: options.instance,
+    });
   });
   // A card is named by its own URL, so the type --operation names is checked
   // against the one the card adopts from. Both are asked of the realm server,
@@ -597,6 +684,13 @@ export async function keysApprove(
         name: parsed.name,
         realm: options.realm,
       },
+    }).catch((e) => {
+      throw withMissingDefinitionHint(e, {
+        module: parsed.source,
+        name: parsed.name,
+        realm: options.realm,
+        instance: options.instance,
+      });
     });
     if (
       named.card.module !== batch.card.module ||
@@ -615,10 +709,40 @@ export async function keysApprove(
   if (planned.length === 0) {
     let pending = chosenOperations(batch, parsed.operation);
     if (pending.length === 0) {
+      // The realm server lists an `{{apiKey}}` slot only to someone with an
+      // active share in the realm (and not where another member's share
+      // fills it already), so with none of theirs, a card whose operations
+      // send a share has nothing listed. A batch names the user's shares only
+      // where a slot is listed, so they are asked for here.
+      let realmId = (realm: string) =>
+        new RealmPaths(realm as RealmIdentifier).realmId;
+      let hasShare = (await listOwnShares(ctx.realmServerUrl, token)).some(
+        (s) =>
+          s.state === 'active' && realmId(s.realm) === realmId(batch.realm.url),
+      );
+      let noShare = !hasShare
+        ? `. An operation that sends a share of a key ({{apiKey}}) is listed only once you have a share in ${batch.realm.url}: \`boxel keys share <key> --realm ${batch.realm.url} --as <label>\` makes one, and approve then names that label`
+        : '';
       throw new Error(
         parsed.operation
-          ? `${batch.card.name}'s ${parsed.operation} has nothing to approve in ${batch.realm.url}: it is approved already, sends no key, or isn't one of its operations. \`boxel keys pending\` lists what needs approving again`
-          : `${batch.card.name} has nothing to approve in ${batch.realm.url}`,
+          ? `${batch.card.name}'s ${parsed.operation} has nothing to approve in ${batch.realm.url}: it is approved already, sends no key, or isn't one of its operations. \`boxel keys pending\` lists what needs approving again${noShare}`
+          : `${batch.card.name} has nothing to approve in ${batch.realm.url}${noShare}`,
+      );
+    }
+    // A batch lists the user's keys only where a slot takes one, so a key
+    // with no share in the realm is looked up among all of theirs.
+    let isOwnKey = async () =>
+      batch.keys.some((k) => k.name === name) ||
+      batch.shares.some((s) => s.keyName === name) ||
+      (await listUserKeys(ctx.realmServerUrl, token)).some(
+        (k) => k.name === name,
+      );
+    if (shareSlotsOnly(pending, options.slot) && (await isOwnKey())) {
+      throw new Error(
+        keyNamedForShareSlot(batch, name, {
+          operation: parsed.operation,
+          slot: options.slot,
+        }),
       );
     }
     throw new Error(
@@ -634,7 +758,7 @@ export async function keysApprove(
         .map((g) => `${g.name} to ${g.host}`)
         .join(
           ', ',
-        )} is confirmed in the secure window, which approves every slot of an operation. Approve without --slot, or once the key has been approved for ${[...new Set(newGrants(planned).map((g) => g.host))].join(', ')}`,
+        )} is confirmed on a Boxel page in your browser, which approves every slot of an operation. Approve without --slot, or once the key has been approved for ${[...new Set(newGrants(planned).map((g) => g.host))].join(', ')}`,
     );
   }
   // Approving again sets where a request runs, so an approval made without
@@ -664,7 +788,7 @@ export async function keysApprove(
   if (dailyBudget !== undefined) {
     if (newGrants(planned).length > 0 && !options.anonymous) {
       throw new Error(
-        '--daily-budget is asked for in the secure window for this approval, since it sends a key somewhere new. Leave it off',
+        '--daily-budget is asked for on the Boxel page in your browser for this approval, since it sends a key somewhere new. Leave it off',
       );
     }
     if (firstInteractive.length === 0) {
@@ -774,8 +898,8 @@ export async function keysApprove(
   if (approved.length === 0) {
     throw new Error(
       outcome === 'cancelled'
-        ? `Not approved: the secure window was closed without approving ${batch.card.name}'s requests`
-        : `The secure window closed without approving ${batch.card.name}'s requests`,
+        ? `Not approved: the Boxel page was closed without approving ${batch.card.name}'s requests`
+        : `The Boxel page closed without approving ${batch.card.name}'s requests`,
     );
   }
   // The window fills each slot with what the person chose there, from the
@@ -800,11 +924,11 @@ export async function keysApprove(
   emit(ctx, result, () => {
     let count = new Set(approved.map((b) => b.operation)).size;
     console.log(
-      `${FG_GREEN}Approved ${count} ${count === 1 ? 'call' : 'calls'} that ${batch.card.name} makes, in the secure window.${RESET}`,
+      `${FG_GREEN}Approved ${count} ${count === 1 ? 'call' : 'calls'} that ${batch.card.name} makes, on the Boxel page.${RESET}`,
     );
     if (otherwise.length > 0) {
       console.log(
-        `${FG_YELLOW}The secure window approved ${otherwise.join(', ')}, not ${name}.${RESET}`,
+        `${FG_YELLOW}The Boxel page approved ${otherwise.join(', ')}, not ${name}.${RESET}`,
       );
     }
   });

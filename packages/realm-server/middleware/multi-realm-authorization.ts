@@ -41,6 +41,20 @@ import type { RealmRegistryReconciler } from '../lib/realm-registry-reconciler.t
 import { mayNameRealmPolicy } from '../lib/realm-policy-pointer.ts';
 import { resolveRealmsForFederatedRequest } from '../lib/realm-routing.ts';
 import {
+  admitOAuthCaller,
+  presentedCredential,
+  refuseOAuthToken,
+  refusePresentation,
+  type BoxelApi,
+} from '../lib/oauth-provider/boxel-api.ts';
+import {
+  resolveOAuthAccessToken,
+  resolveOAuthGrant,
+  type OAuthCaller,
+} from '../lib/oauth-provider/lookup.ts';
+import { verifyOAuthTabToken } from '../lib/oauth-tab-token.ts';
+import { oauthTabTokenOf } from '@cardstack/runtime-common/oauth-tab-token';
+import {
   retrieveDiagnosticSessionClaim,
   retrieveTokenClaim,
   type RealmServerTokenClaim,
@@ -84,6 +98,10 @@ export type MultiRealmAuthorizationState = {
   // counts the search against that caller's budget. These are the request's
   // only grant candidates.
   anonymousCallers?: Map<string, AnonymousCaller>;
+  // Set when the request was judged as an OAuth caller, by an access token or
+  // a tab token. Such a request is never a render's, whatever headers it
+  // carries.
+  oauthCaller?: true;
 };
 
 const MULTI_REALM_AUTH_STATE = 'multiRealmAuthorization';
@@ -100,7 +118,12 @@ export function multiRealmAuthorization(
     reconciler,
     realmsRootPath,
     virtualNetwork,
+    boxelApi,
   }: {
+    // The Boxel API, whose OAuth tokens this admits on a route a scope maps
+    // (ADR 021 §1.5). Without it (the OAuth provider is off), an OAuth token
+    // is refused as an invalid JWT.
+    boxelApi?: BoxelApi;
     dbAdapter: DBAdapter;
     matrixClient: MatrixClient;
     realmSecretSeed: string;
@@ -190,13 +213,75 @@ export function multiRealmAuthorization(
       return;
     }
 
+    // An OAuth access token for the Boxel API is looked up here, once, and
+    // judged before anything else about the request: the caller it yields is
+    // a user like any session's, read with that user's permissions, and is
+    // never a delegated session, a diagnostic session or a realm-authority
+    // principal. The body was read above, so only the query string is looked
+    // through for a token sent outside the header.
+    let oauthCaller: OAuthCaller | undefined;
+    if (boxelApi) {
+      let presented = await presentedCredential(ctxt, { readFormBody: false });
+      if (
+        presented.kind === 'elsewhere' ||
+        presented.kind === 'body-too-large'
+      ) {
+        refusePresentation(ctxt, presented.kind);
+        return;
+      }
+      if (presented.kind === 'oauth') {
+        let result = await resolveOAuthAccessToken(
+          boxelApi.dbAdapter,
+          presented.token,
+          boxelApi.resource.id,
+        );
+        if (!result.ok) {
+          refuseOAuthToken(ctxt, boxelApi);
+          return;
+        }
+        if (!admitOAuthCaller(ctxt, boxelApi, result.caller)) {
+          return;
+        }
+        oauthCaller = result.caller;
+      }
+      // A tab token arrives as a session does, and is judged as the OAuth
+      // caller whose grant it names, after the same grant checks. Without the
+      // Boxel API it fails as a session on its signature.
+      let tabToken =
+        presented.kind === 'session'
+          ? oauthTabTokenOf(ctxt.get('Authorization'))
+          : undefined;
+      if (tabToken) {
+        let verified = verifyOAuthTabToken(tabToken, realmSecretSeed);
+        if (!verified.ok) {
+          log.info(`tab token refused: ${verified.reason}, Boxel API`);
+          refuseOAuthToken(ctxt, boxelApi);
+          return;
+        }
+        let { grantId, user, scopes } = verified.context;
+        let result = await resolveOAuthGrant(
+          boxelApi.dbAdapter,
+          { grantId, user, scopes },
+          boxelApi.resource.id,
+        );
+        if (!result.ok) {
+          refuseOAuthToken(ctxt, boxelApi);
+          return;
+        }
+        if (!admitOAuthCaller(ctxt, boxelApi, result.caller)) {
+          return;
+        }
+        oauthCaller = result.caller;
+      }
+    }
+
     let publishedRealmURLs = await getPublishedRealmURLs(dbAdapter, realmList);
 
     let readableRealms = new Set<string>();
     let principal: SearchPrincipal | undefined;
     let anonymousCallers: Map<string, AnonymousCaller> | undefined;
     let authorization = ctxt.req.headers['authorization'];
-    if (!authorization) {
+    if (!authorization && !oauthCaller) {
       let publicPermissions = await fetchUserPermissions(dbAdapter, {
         userId: '*',
         onlyOwnRealms: false,
@@ -241,17 +326,28 @@ export function multiRealmAuthorization(
         }
       }
     } else {
-      let token: RealmServerTokenClaim & { iat: number; exp: number };
+      let token: Pick<
+        RealmServerTokenClaim,
+        'user' | 'delegated' | 'realm' | 'diagnostic' | 'realmAuthority'
+      >;
       try {
-        token = presentsAsDiagnosticSession(
-          authorization.replace('Bearer ', ''),
-        )
-          ? retrieveDiagnosticSessionClaim(authorization, realmSecretSeed)
-          : retrieveTokenClaim(authorization, realmSecretSeed);
-        if (await isSessionRevoked(dbAdapter, token.user, token.iat)) {
-          throw new AuthenticationError(
-            AuthenticationErrorMessages.SessionRevoked,
-          );
+        // An OAuth caller's user is the one its grant is for. Its grant's
+        // revocation was checked by the lookup, against the user's OAuth
+        // cutoff, never `isSessionRevoked` (ADR 021 §1.9).
+        if (oauthCaller) {
+          token = { user: oauthCaller.user };
+        } else {
+          let session = presentsAsDiagnosticSession(
+            authorization!.replace('Bearer ', ''),
+          )
+            ? retrieveDiagnosticSessionClaim(authorization!, realmSecretSeed)
+            : retrieveTokenClaim(authorization!, realmSecretSeed);
+          if (await isSessionRevoked(dbAdapter, session.user, session.iat)) {
+            throw new AuthenticationError(
+              AuthenticationErrorMessages.SessionRevoked,
+            );
+          }
+          token = session;
         }
       } catch (e) {
         if (e instanceof AuthenticationError) {
@@ -392,6 +488,7 @@ export function multiRealmAuthorization(
       grantCandidates,
       ...(principal === undefined ? {} : { principal }),
       ...(anonymousCallers ? { anonymousCallers } : {}),
+      ...(oauthCaller ? { oauthCaller: true as const } : {}),
     } satisfies MultiRealmAuthorizationState;
 
     await next();

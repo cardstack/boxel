@@ -19,9 +19,8 @@ import {
   appendRealmToUserAccountData,
   fetchAccountData,
   getMatrixAdminToken,
-  impersonateAsMatrixAdmin,
-  logoutMatrixAccessToken,
   resolveAdminCreds,
+  withImpersonatedUser,
 } from '../synapse.ts';
 import {
   createRealm,
@@ -29,7 +28,9 @@ import {
   type CreateRealmDeps,
 } from '../handlers/create-realm.ts';
 import {
+  createJWT,
   createSecureSessionJWT,
+  retrieveTokenClaim,
   type RealmServerTokenClaim,
 } from '../utils/jwt.ts';
 import {
@@ -48,6 +49,7 @@ import {
 import { revokeUserOAuthGrants } from './oauth-provider/grants.ts';
 import { GOOGLE_CALLBACK_PATH } from './secure-origin.ts';
 import { ensureSessionRoom } from './session-room.ts';
+import { withWorkspaceListLock } from './workspace-list.ts';
 import type { SignInLimiter } from './sign-in-limiter.ts';
 
 // A session signed in on the secure origin: the credential that minting a key
@@ -386,26 +388,9 @@ async function asUser<T>(
   user: string,
   fn: (accessToken: string) => Promise<T>,
 ): Promise<T | undefined> {
-  let admin = adminCreds(deps);
-  let accessToken: string;
-  try {
-    accessToken = await impersonateAsMatrixAdmin({ ...admin, userId: user });
-  } catch (e: any) {
-    if (e?.status === 404 || e?.status === 400) {
-      return undefined;
-    }
-    throw e;
-  }
-  try {
-    return await fn(accessToken);
-  } finally {
-    await logoutMatrixAccessToken({
-      matrixURL: admin.matrixURL,
-      accessToken,
-    }).catch((e: any) =>
-      log.warn(`could not log out a sign-in token: ${e?.message ?? e}`),
-    );
-  }
+  return await withImpersonatedUser(adminCreds(deps), user, fn, (e: any) =>
+    log.warn(`could not log out a sign-in token: ${e?.message ?? e}`),
+  );
 }
 
 // Signs in with a password, checked by the Matrix server's UIA check as
@@ -1404,12 +1389,15 @@ async function setUpFirstSignIn(
         }
       }
     }
-    await appendRealmToUserAccountData({
-      matrixURL: deps.matrixClient.matrixURL,
-      userId: user,
-      userAccessToken: accessToken,
-      realmURL,
-    });
+    await withWorkspaceListLock(deps.dbAdapter, user, (signal) =>
+      appendRealmToUserAccountData({
+        matrixURL: deps.matrixClient.matrixURL,
+        userId: user,
+        userAccessToken: accessToken,
+        realmURL,
+        signal,
+      }),
+    );
   });
   await ensureLoggedIn(deps.matrixClient);
   await ensureSessionRoom(deps, user, registrationToken);
@@ -1526,7 +1514,27 @@ export async function mintLoginToken(
       'this session is signed out',
     );
   }
-  let minted = await asUser(deps, token.user, async (accessToken) => {
+  let minted = await mintLoginTokenFor(deps, token.user);
+  if (!minted) {
+    throw new SecureSessionError(
+      401,
+      'signed-out',
+      'this session is signed out',
+    );
+  }
+  let deviceId = await bindAppDevice(deps.dbAdapter, token);
+  return deviceId ? { ...minted, deviceId } : minted;
+}
+
+// A single-use Matrix login token for `user`, as `mintLoginToken` describes,
+// with no check of who asked: the caller has already decided `user` may have
+// one. Undefined when the Matrix server has no such account. A 429 from the
+// Matrix server is thrown as `rate-limited`, with when to try again.
+export async function mintLoginTokenFor(
+  deps: SecureSessionDeps,
+  user: string,
+): Promise<LoginToken | undefined> {
+  return await asUser(deps, user, async (accessToken) => {
     let response = await fetch(
       new URL('_matrix/client/v1/login/get_token', deps.matrixClient.matrixURL),
       {
@@ -1573,15 +1581,27 @@ export async function mintLoginToken(
         : {}),
     };
   });
-  if (!minted) {
-    throw new SecureSessionError(
-      401,
-      'signed-out',
-      'this session is signed out',
-    );
-  }
-  let deviceId = await bindAppDevice(deps.dbAdapter, token);
-  return deviceId ? { ...minted, deviceId } : minted;
+}
+
+// A realm-server session for `user`, minted here rather than from a Matrix
+// sign-in, at the default lifetime (`SESSION_TOKEN_TTL`): an OAuth app that
+// may sign in as its user gets this, never a Matrix access token, so nothing
+// it holds can be traded for a longer session (ADR 021 §1.6). Its session room
+// is made, as `/_server-session` makes it, when the user has none yet.
+export async function mintRealmServerSessionFor(
+  deps: SecureSessionDeps,
+  user: string,
+): Promise<RealmServerSession> {
+  await ensureLoggedIn(deps.matrixClient);
+  let sessionRoom = await ensureSessionRoom(deps, user);
+  let token = createJWT({ user, sessionRoom }, deps.realmSecretSeed);
+  let { exp } = retrieveTokenClaim(token, deps.realmSecretSeed);
+  return { token, expiresAt: new Date(exp * 1000).toISOString() };
+}
+
+export interface RealmServerSession {
+  token: string;
+  expiresAt: string;
 }
 
 // A window's session lasts as long as the app session it hands a sign-in to.
@@ -1765,15 +1785,40 @@ export async function endSecureSession(
   return rows.length > 0;
 }
 
-// Signs the user's secure windows out, in every browser, when they sign out of
-// the app: the app page can neither read the window's storage nor reach the
-// window, so only the server can end its session. Rows are expired, not
-// deleted, as `endSecureSession` does. The CLI's sessions are left alone; the
-// CLI usually runs on another machine, and `boxel keys sign-out` ends them.
+// Signs the user's secure windows out when they sign out of the app: the app
+// page can neither read the window's storage nor reach the window, so only the
+// server can end its session. Rows are expired, not deleted, as
+// `endSecureSession` does. The CLI's sessions are left alone; the CLI usually
+// runs on another machine, and `boxel keys sign-out` ends them.
+//
+// Given the Matrix device the outgoing app session signed in as
+// (`appDeviceId`), the window rows bound to that device end (the windows that
+// handed their sign-in to this app session, `bindAppDevice`). Rows bound to
+// another device are left: they belong to the user's app sessions in other
+// browsers, which are still signed in, and ending them would leave those apps
+// beside a secure window that says it is signed out. The rows bound to no
+// device end too, since a framed app, which never reaches the secure origin's
+// sign-out page, has only this request to end its browser's windows. That
+// also ends an unbound window in another browser, which can be serving a
+// signed-in app: one signed in on the `authorize` or `device` page, or on
+// `sign-in` without a `return`, beside an app signed in with a CLI-minted
+// token. Its key pages then say to sign in (ADR 005, Rationale). Without a
+// device, every window row of the user ends.
 export async function endWindowSessions(
   dbAdapter: DBAdapter,
   user: string,
+  appDeviceId?: string,
 ): Promise<void> {
+  if (appDeviceId !== undefined) {
+    await dbAdapter.execute(
+      `UPDATE secure_sessions
+          SET expires_at = LEAST(expires_at, NOW()), app_device_id = NULL
+        WHERE user_id = $1 AND client = 'window'
+          AND (app_device_id = $2 OR (app_device_id IS NULL AND ${UNENDED}))`,
+      { bind: [user, appDeviceId] },
+    );
+    return;
+  }
   await dbAdapter.execute(
     `UPDATE secure_sessions
         SET expires_at = LEAST(expires_at, NOW()), app_device_id = NULL

@@ -9,6 +9,12 @@ import type { Definition } from '../definitions.ts';
 import { codeRefFromInternalKey } from '../index.ts';
 import type { IndexedInstanceSource } from '../index-query-engine.ts';
 import { logger } from '../log.ts';
+import {
+  parsePathSpecifier,
+  pathSpecifiersOverlap,
+  type PathSpecifier,
+} from '../path-specifier.ts';
+import { RealmPaths } from '../paths.ts';
 import { PRERENDERED_HTML_FORMATS } from '../prerendered-html-format.ts';
 import { rri } from '../realm-identifiers.ts';
 import { chainType } from './adoption-chain.ts';
@@ -31,6 +37,11 @@ import {
   type GrantExpressionName,
 } from './grant-expressions.ts';
 import { profileRefusals, type RequestContextCall } from './policy-profile.ts';
+import { readsNothingOfTheCard } from './policy-card-independent.ts';
+import {
+  moduleAccessIssues,
+  type ModuleAccessPolicyRule,
+} from './policy-module-access.ts';
 import { classifyPredicateTiers } from './policy-tiers.ts';
 import { elapsedMs, emitPolicyCompile, recordSafely } from './telemetry.ts';
 import {
@@ -111,6 +122,11 @@ export interface CompiledPolicyRule {
   // the form `PolicyIssue.path` takes: `rules[2]`. The author's position, so a
   // rule left out before it does not move it.
   path: string;
+  // The realm paths every grant in the rule is limited to: a grant admits a
+  // target only where the target's path falls under one of these prefixes
+  // and under one of its own. Absent for a rule with no path limit, which is
+  // what an absent or empty `paths` means.
+  paths?: PathSpecifier;
   grants: CompiledOperationGrant[];
 }
 
@@ -118,6 +134,10 @@ export interface CompiledOperationGrant {
   operation: string;
   // Where the grant is in the policy card, as `rules[2].grants[1]`.
   path: string;
+  // The realm paths the grant is limited to: it admits a target only where
+  // the target's path falls under one of these prefixes. Absent for a grant
+  // with no path limit, which is what an absent or empty `paths` means.
+  paths?: PathSpecifier;
   // Absent for a grant with no condition.
   where?: CompiledPolicyPredicate;
   // Set on a grant whose `where` names the caller who isn't signed in
@@ -133,7 +153,9 @@ export interface CompiledOperationGrant {
   // whose id you were given and enumerating every card of a type are
   // different powers. Absent too on a query grant whose predicate has no
   // filter, which is recorded as a `policy-not-filterable` issue. That grant
-  // admits no search, and its predicate is kept as it is.
+  // admits no search, and its predicate is kept as it is. And absent on a
+  // query grant whose predicate a search settles, which carries
+  // `settledFilter` instead.
   filter?: OperationQueryFilterTemplate;
   // For a query grant whose `where` names the caller who isn't signed in, the
   // filter it admits such a caller's search with: its predicate as it reads
@@ -143,6 +165,20 @@ export interface CompiledOperationGrant {
   // predicate can never hold for that caller, and the grant admits no search by
   // them.
   anonymousFilter?: OperationQueryFilterTemplate;
+  // For a query grant whose `where` reads nothing of the card it judges (see
+  // `readsNothingOfTheCard`), the filter it admits a search with where that
+  // `where` holds for the search's caller: every card of the rule's type. The
+  // predicate holds or fails for every card alike, so a search settles it
+  // once, for its caller, before it composes anything, and composes this only
+  // where it holds. Such a grant carries no `filter`, so nothing that composes
+  // a grant without settling it first can widen a search with this one.
+  // `anonymousSettledFilter` is the same for a caller who isn't signed in, on
+  // a grant whose `where` names them. Either is absent where the predicate as
+  // it reads for that caller is settled when the policy compiles, as
+  // `actor() != "anonymous"` is, and the grant then carries `filter` or
+  // `anonymousFilter`, or nothing, as any grant does.
+  settledFilter?: OperationQueryFilterTemplate;
+  anonymousSettledFilter?: OperationQueryFilterTemplate;
   // For a grant carrying a filter, each path it compares that some card of
   // the governed realm reads differently from the rule's type, with the types
   // of those cards: descendants of the rule's type whose own declarations
@@ -209,6 +245,25 @@ export interface CompiledPolicyPredicate {
   // for a caller who has one: a signed-in caller's is their user id, and one
   // who isn't signed in has `"anonymous"`.
   readsActor?: true;
+}
+
+// Which signed-in callers a compiled predicate could ever admit: whether it
+// reads nothing of the card (see `readsNothingOfTheCard`), so it holds or
+// fails for a caller whatever the card, and whether it can never hold for a
+// signed-in caller, as `actor() == "anonymous"` can't. Kept beside the
+// compiled policy rather than in it. Undefined for a predicate this process
+// didn't compile, which a caller reads as one that could admit anyone.
+export interface PredicateReach {
+  cardIndependent: boolean;
+  neverSignedIn: boolean;
+}
+
+const predicateReaches = new WeakMap<CompiledPolicyPredicate, PredicateReach>();
+
+export function predicateReach(
+  where: CompiledPolicyPredicate,
+): PredicateReach | undefined {
+  return predicateReaches.get(where);
 }
 
 // The type every policy card adopts from. It is defined in the catalog realm,
@@ -340,13 +395,13 @@ const NO_OPERATIONS: AnonymousOpenings = {
 // compiling. One where some grant might is compiled to find out what that
 // grant opens.
 function opensAnythingToAnonymous(attributes: unknown): boolean {
-  let rules = (attributes as { rules?: unknown } | undefined)?.rules;
+  let policyRules = (attributes as { rules?: unknown } | undefined)?.rules;
   return (
-    Array.isArray(rules) &&
-    rules.some(
-      (rule) =>
-        Array.isArray(rule?.grants) &&
-        rule.grants.some((grant: unknown) => {
+    Array.isArray(policyRules) &&
+    policyRules.some(
+      (policyRule) =>
+        Array.isArray(policyRule?.grants) &&
+        policyRule.grants.some((grant: unknown) => {
           let where = (grant as { where?: unknown } | null)?.where;
           let source =
             typeof where === 'string'
@@ -464,8 +519,8 @@ export class RealmPolicyCache {
     return {
       operations: new Set(compiled.anonymous.operations),
       writes: new Set(compiled.anonymous.writes),
-      grants: compiled.rules.flatMap((rule) =>
-        rule.grants.filter(opensToAnonymous),
+      grants: compiled.rules.flatMap((policyRule) =>
+        policyRule.grants.filter(opensToAnonymous),
       ),
       fields: structuredClone(compiled.fields ?? {}),
     };
@@ -586,7 +641,10 @@ export class RealmPolicyCache {
         outcome: compilation === current ? 'revalidated' : 'compiled',
         uncompilable: compiled.uncompilable === true,
         rules: compiled.rules.length,
-        grants: compiled.rules.reduce((n, rule) => n + rule.grants.length, 0),
+        grants: compiled.rules.reduce(
+          (n, policyRule) => n + policyRule.grants.length,
+          0,
+        ),
         issues: compiled.issues.length,
         durationMs: elapsedMs(started),
       }),
@@ -755,14 +813,22 @@ interface Compilation {
   definitions: Map<string, DefinitionInput>;
   // URLs whose realm's index moving could change what this compiles to.
   inputs: string[];
-  // What the governed realm held under each rule type whose grants' filters
-  // read a field: the types a grant's `misreadingTypes` were chosen from.
+  // What the governed realm held under each rule type compiling read it for:
+  // a type whose grants' filters read a field, which a grant's
+  // `misreadingTypes` were chosen from, and a type the realm doesn't define
+  // whose `read` or `query` grants the code check judged by the realm's own
+  // types under it (`module-not-granted`).
   subtypes: { targetType: ResolvedCodeRef; keys: string[] }[];
   // The realm's `instanceTypeKeys`, read before `subtypes` was. A
   // revalidation that finds them unchanged skips reading `subtypes` again,
   // and one that reads it again and finds it unchanged records the keys it
   // read.
   heldTypes?: string;
+  // Set where the code check would have judged a rule by the realm's own
+  // types under it, and the realm's `instanceTypeKeys` held no type it
+  // defines, so nothing under the rule was read. A revalidation that finds
+  // the realm holding a card of a type it defines compiles again.
+  awaitingLocalType?: true;
 }
 
 interface DefinitionInput {
@@ -836,6 +902,14 @@ async function stillCurrent(
     if (current !== fingerprint) {
       return false;
     }
+  }
+  if (
+    compilation.awaitingLocalType &&
+    (await env.instanceTypeKeys()).some(
+      (key) => localModuleOf(key, env) !== undefined,
+    )
+  ) {
+    return false;
   }
   if (compilation.subtypes.length > 0) {
     // Read before the types under each rule, so a card of a new type landing
@@ -1030,7 +1104,14 @@ async function compileDocument(
   let inputs = [card];
   let subtypes: Compilation['subtypes'] = [];
   let heldTypes: string | undefined;
-  let rules: CompiledPolicyRule[] = [];
+  let awaitingLocalType: true | undefined;
+  let policyRules: CompiledPolicyRule[] = [];
+  // The paths of the grants whose `where` can never hold for a signed-in
+  // caller, as `actor() == "anonymous"` can't.
+  let neverSignedIn = new Set<string>();
+  // The paths of the grants whose own paths share none with their rule's, so
+  // they admit nothing and hand nothing over.
+  let outsidePolicyRulePaths = new Set<string>();
   let cardURL = new URL(card);
   // An issue's message is read on the policy card and in a `validate` answer.
   // It marks identifiers as code with backticks, separates one idea from the
@@ -1042,15 +1123,16 @@ async function compileDocument(
     compiled: {
       card,
       version: undefined,
-      rules,
+      rules: policyRules,
       issues,
-      ...anonymousSummary(rules),
+      ...anonymousSummary(policyRules),
       ...(attributes ? { fields: structuredClone(attributes) } : {}),
     },
     definitions,
     inputs,
     subtypes,
     heldTypes,
+    ...(awaitingLocalType ? { awaitingLocalType } : {}),
   });
   // The policy as a whole did not compile, for the reason recorded. It has no
   // rules.
@@ -1144,7 +1226,10 @@ async function compileDocument(
     return read;
   };
   // A grant on a query carries the search filter its predicate compiles to,
-  // or has none and records why. No other grant carries one.
+  // or has none and records why. A grant whose predicate reads nothing of the
+  // card carries, for each kind of caller it can hold for, the filter a search
+  // composes once it has settled the predicate for its caller. No other grant
+  // carries one.
   let withFilter = async (
     grant: CompiledOperationGrant,
     base: BaseOperation,
@@ -1193,12 +1278,21 @@ async function compileDocument(
               : []),
           ]
         : [{ caller: 'signed-in', body: true }];
+    // A predicate that reads nothing of the card has no field to compile a
+    // filter over, and needs none: it holds or fails for every card alike. A
+    // search settles it for its caller by running the predicate as written,
+    // which for each kind of caller answers as that caller's reading does.
+    let cardIndependent =
+      predicate !== undefined && readsNothingOfTheCard(predicate.body);
     let compiled = { ...grant };
     for (let { caller, body } of readings) {
       if (body === false) {
         continue;
       }
-      let outcome = await compileFor(body);
+      // A reading a search settles admits, where it holds, every card of the
+      // rule's type, the filter a grant with no condition compiles to.
+      let settled = cardIndependent && body !== true;
+      let outcome = await compileFor(settled ? true : body);
       if ('problem' in outcome) {
         issue(
           'policy-not-filterable',
@@ -1213,7 +1307,13 @@ async function compileDocument(
         );
         continue;
       }
-      if (caller === 'anonymous') {
+      if (settled) {
+        if (caller === 'anonymous') {
+          compiled.anonymousSettledFilter = outcome.filter;
+        } else {
+          compiled.settledFilter = outcome.filter;
+        }
+      } else if (caller === 'anonymous') {
         compiled.anonymousFilter = outcome.filter;
       } else {
         compiled.filter = outcome.filter;
@@ -1295,13 +1395,13 @@ async function compileDocument(
   if (authored != null && !Array.isArray(authored)) {
     return uncompilable('invalid-rule', 'rules', '`rules` should be a list');
   }
-  for (let [ruleIndex, rule] of (authored ?? []).entries()) {
-    let rulePath = `rules[${ruleIndex}]`;
-    let targetType = asCodeRef(rule?.targetType);
+  for (let [policyRuleIndex, policyRule] of (authored ?? []).entries()) {
+    let policyRulePath = `rules[${policyRuleIndex}]`;
+    let targetType = asCodeRef(policyRule?.targetType);
     if (!targetType) {
       issue(
         'invalid-rule',
-        `${rulePath}.targetType`,
+        `${policyRulePath}.targetType`,
         '`targetType` needs both a module and a name',
       );
       continue;
@@ -1310,7 +1410,7 @@ async function compileDocument(
     if (!resolved) {
       issue(
         'unresolved-type',
-        `${rulePath}.targetType`,
+        `${policyRulePath}.targetType`,
         `\`targetType\` names ${targetType.name} from ${targetType.module}, which can't be located from this policy card`,
       );
       continue;
@@ -1319,9 +1419,18 @@ async function compileDocument(
     if (!entry) {
       issue(
         'unresolved-type',
-        `${rulePath}.targetType`,
+        `${policyRulePath}.targetType`,
         `${resolved.name} wasn't found in ${resolved.module}`,
       );
+      continue;
+    }
+    let policyRulePaths = readPaths(
+      policyRule?.paths,
+      policyRulePath,
+      'policyRule',
+      issue,
+    );
+    if (policyRulePaths === 'invalid') {
       continue;
     }
     let { definition, types: chain } = entry;
@@ -1330,13 +1439,17 @@ async function compileDocument(
     let isPolicyType = attempt(() => env.isPolicyCard(chain)) ?? true;
 
     let grants: CompiledOperationGrant[] = [];
-    let authoredGrants = rule?.grants ?? [];
+    let authoredGrants = policyRule?.grants ?? [];
     if (!Array.isArray(authoredGrants)) {
-      issue('invalid-rule', `${rulePath}.grants`, '`grants` should be a list');
+      issue(
+        'invalid-rule',
+        `${policyRulePath}.grants`,
+        '`grants` should be a list',
+      );
       continue;
     }
     for (let [grantIndex, grant] of authoredGrants.entries()) {
-      let grantPath = `${rulePath}.grants[${grantIndex}]`;
+      let grantPath = `${policyRulePath}.grants[${grantIndex}]`;
       let operation = grant?.operation;
       if (typeof operation !== 'string' || operation.length === 0) {
         issue(
@@ -1413,6 +1526,28 @@ async function compileDocument(
           `${resolved.name} is a RealmPolicy, and a rule can't grant anything on a policy card.\n\nAnyone who could edit one could change what the policy allows, and anyone who could read one could see every rule.`,
         );
         continue;
+      }
+      let paths = readPaths(grant?.paths, grantPath, 'grant', issue);
+      if (paths === 'invalid') {
+        continue;
+      }
+      // A target has to be under both the rule's paths and the grant's, so a
+      // grant whose paths share none with its rule's admits nothing. It is
+      // kept, since leaving it out would admit nothing either, and recorded,
+      // so the author learns that here and not from a refusal.
+      if (
+        policyRulePaths &&
+        paths &&
+        !pathSpecifiersOverlap(policyRulePaths, paths)
+      ) {
+        issue(
+          'grant-paths-outside-rule',
+          `${grantPath}.paths`,
+          `This grant's paths share no path with its rule's (${listedPrefixes(
+            policyRulePaths,
+          )}), and a target has to be under both, so this grant never applies`,
+        );
+        outsidePolicyRulePaths.add(grantPath);
       }
       let where = readPredicate(grant?.where);
       if (where === 'malformed') {
@@ -1511,6 +1646,20 @@ async function compileDocument(
                   expressions[name]?.canonical ?? null,
                 ]),
               ),
+              // A grant's paths, and its rule's, decide which requests it
+              // counts, so grants that differ only there are counted apart.
+              // A grant and rule with no path limit add nothing, so the
+              // count is the same either way.
+              ...(paths ? [paths.prefixes.map((prefix) => prefix.path)] : []),
+              ...(policyRulePaths
+                ? [
+                    {
+                      rule: policyRulePaths.prefixes.map(
+                        (prefix) => prefix.path,
+                      ),
+                    },
+                  ]
+                : []),
             ]) ?? '',
           ),
           writes: isWrite(granted.base),
@@ -1555,7 +1704,12 @@ async function compileDocument(
       if (!where || !outcome) {
         grants.push(
           await withFilter(
-            { operation, path: grantPath, ...(anonymous ? { anonymous } : {}) },
+            {
+              operation,
+              path: grantPath,
+              ...(paths ? { paths } : {}),
+              ...(anonymous ? { anonymous } : {}),
+            },
             granted.base,
             undefined,
             resolved,
@@ -1599,27 +1753,42 @@ async function compileDocument(
         );
         continue;
       }
-      grants.push(
-        await withFilter(
-          {
-            operation,
-            path: grantPath,
-            where: {
-              source: where.source,
-              canonical: outcome.canonical,
-              snapshot,
-              ...(outcome.readsActor ? { readsActor: true as const } : {}),
-            },
-            ...(anonymous ? { anonymous } : {}),
+      let closedToSignedIn = settleActor(outcome.body, 'signed-in') === false;
+      if (closedToSignedIn) {
+        neverSignedIn.add(grantPath);
+      }
+      let compiledGrant = await withFilter(
+        {
+          operation,
+          path: grantPath,
+          ...(paths ? { paths } : {}),
+          where: {
+            source: where.source,
+            canonical: outcome.canonical,
+            snapshot,
+            ...(outcome.readsActor ? { readsActor: true as const } : {}),
           },
-          granted.base,
-          { body: outcome.body, snapshot },
-          resolved,
-          definition,
-        ),
+          ...(anonymous ? { anonymous } : {}),
+        },
+        granted.base,
+        { body: outcome.body, snapshot },
+        resolved,
+        definition,
       );
+      if (compiledGrant.where) {
+        predicateReaches.set(compiledGrant.where, {
+          cardIndependent: readsNothingOfTheCard(outcome.body),
+          neverSignedIn: closedToSignedIn,
+        });
+      }
+      grants.push(compiledGrant);
     }
-    rules.push({ targetType: resolved, path: rulePath, grants });
+    policyRules.push({
+      targetType: resolved,
+      path: policyRulePath,
+      ...(policyRulePaths ? { paths: policyRulePaths } : {}),
+      grants,
+    });
   }
 
   // A filter is compiled against its rule's type, and `item.on` admits every
@@ -1627,9 +1796,9 @@ async function compileDocument(
   // the grant records the descendants the governed realm holds cards of that
   // read the path differently. The realm's rows are an input from here on,
   // since a card of a new descendant can change what a grant records.
-  for (let rule of rules) {
+  for (let policyRule of policyRules) {
     let reading = new Map<CompiledOperationGrant, string[]>();
-    for (let grant of rule.grants) {
+    for (let grant of policyRule.grants) {
       let paths = grant.filter ? pathsFilterReads(grant.filter) : [];
       if (paths.length > 0) {
         reading.set(grant, paths);
@@ -1638,8 +1807,8 @@ async function compileDocument(
     if (reading.size === 0) {
       continue;
     }
-    let ruleEntry = await readType(rule.targetType);
-    if (!ruleEntry) {
+    let targetTypeEntry = await readType(policyRule.targetType);
+    if (!targetTypeEntry) {
       continue;
     }
     if (!inputs.includes(env.realmURL)) {
@@ -1648,9 +1817,12 @@ async function compileDocument(
     }
     // Read before the types under any rule, as a revalidation reads them.
     heldTypes ??= (await env.instanceTypeKeys()).join('\n');
-    let keys = await env.instanceTypesUnder(rule.targetType);
-    subtypes.push({ targetType: rule.targetType, keys });
-    let own = new Set([env.typeKey(rule.targetType), ruleEntry.types[0]]);
+    let keys = await env.instanceTypesUnder(policyRule.targetType);
+    subtypes.push({ targetType: policyRule.targetType, keys });
+    let own = new Set([
+      env.typeKey(policyRule.targetType),
+      targetTypeEntry.types[0],
+    ]);
     let held: HeldType[] = [];
     let unnamed: string[] = [];
     for (let key of keys) {
@@ -1673,7 +1845,7 @@ async function compileDocument(
       held.push({ key, ref: resolved ?? ref, entry });
     }
     let grants: CompiledOperationGrant[] = [];
-    for (let grant of rule.grants) {
+    for (let grant of policyRule.grants) {
       let paths = reading.get(grant);
       if (!paths) {
         grants.push(grant);
@@ -1685,7 +1857,7 @@ async function compileDocument(
         issue(
           'policy-not-filterable',
           `${grant.path}.where`,
-          `this grant is for a search, and the realm has cards of ${unnamed.join(', ')}, which are based on ${rule.targetType.name} but can't be named in a search filter.\n\nThe filter could read their fields wrongly, so this grant finds nothing.`,
+          `this grant is for a search, and the realm has cards of ${unnamed.join(', ')}, which are based on ${policyRule.targetType.name} but can't be named in a search filter.\n\nThe filter could read their fields wrongly, so this grant finds nothing.`,
         );
         let { filter: _filter, ...unfiltered } = grant;
         grants.push(unfiltered);
@@ -1699,7 +1871,7 @@ async function compileDocument(
           if (
             !type.entry ||
             !(await readsPathAlike(
-              ruleEntry.definition,
+              targetTypeEntry.definition,
               type.entry.definition,
               path,
               snapshot,
@@ -1730,7 +1902,7 @@ async function compileDocument(
         misreadingTypes.length > 0 ? { ...grant, misreadingTypes } : grant,
       );
     }
-    rule.grants = grants;
+    policyRule.grants = grants;
   }
 
   // What each live grant hands over beyond the cards it names. Read once every
@@ -1739,21 +1911,31 @@ async function compileDocument(
   // left with no filter above admits nothing.
   let reaching: ReachingGrant[] = [];
   let readable: ReadableType[] = [];
-  for (let rule of rules) {
-    let entry = await readType(rule.targetType);
+  for (let policyRule of policyRules) {
+    let entry = await readType(policyRule.targetType);
     if (!entry) {
       continue;
     }
     let { definition } = entry;
-    for (let grant of rule.grants) {
-      let lane = reachLane(definition, grant);
+    for (let grant of policyRule.grants) {
+      let lane = outsidePolicyRulePaths.has(grant.path)
+        ? undefined
+        : reachLane(definition, grant);
       if (lane) {
-        reaching.push({ rule, grant, definition, ...lane });
+        reaching.push({ policyRule, grant, definition, ...lane });
       }
     }
-    if (rule.grants.some((grant) => letsCallerRead(definition, grant))) {
+    // A grant limited to some paths, by its own or its rule's, admits only the
+    // cards under them, so it doesn't make a type readable: a card of the type
+    // that a granted card links to can be anywhere (ADR 038 §1.7).
+    if (
+      !policyRule.paths &&
+      policyRule.grants.some(
+        (grant) => !grant.paths && letsCallerRead(definition, grant),
+      )
+    ) {
       readable.push({
-        codeRef: rule.targetType,
+        codeRef: policyRule.targetType,
         definedAs: isResolvedCodeRef(definition.codeRef)
           ? definition.codeRef
           : undefined,
@@ -1767,7 +1949,86 @@ async function compileDocument(
   })) {
     issue(found.code, found.path, found.message);
   }
+
+  // Whether the callers a `read` or `query` grant admits can load the code
+  // that renders the cards. The types the realm holds cards of under a rule's
+  // type are read only where the realm's summary of its cards holds a type the
+  // realm defines, and are an input from the moment they are read, as for a
+  // filter's misreading types. A summary holding none is recorded instead, and
+  // the realm is an input either way, so the realm's first card of a type it
+  // defines compiles the policy again.
+  let localModule = (key: string) => localModuleOf(key, env);
+  let summary: Promise<string[]> | undefined;
+  let modulePolicyRules: ModuleAccessPolicyRule[] = [];
+  for (let policyRule of policyRules) {
+    let entry = await readType(policyRule.targetType);
+    if (!entry) {
+      continue;
+    }
+    let { definition, types } = entry;
+    modulePolicyRules.push({
+      policyRule,
+      types,
+      grants: policyRule.grants.map((grant) => ({
+        grant,
+        base: outsidePolicyRulePaths.has(grant.path)
+          ? undefined
+          : admittingBase(definition, grant),
+        opensToSignedIn: !neverSignedIn.has(grant.path),
+        opensToAnonymous: opensToAnonymous(grant),
+      })),
+    });
+  }
+  for (let found of await moduleAccessIssues(modulePolicyRules, {
+    typeKey: (codeRef) => env.typeKey(codeRef),
+    heldTypesUnder: async (codeRef) => {
+      let read = subtypes.find(
+        ({ targetType }) => env.typeKey(targetType) === env.typeKey(codeRef),
+      );
+      if (read) {
+        return read.keys;
+      }
+      if (!inputs.includes(env.realmURL)) {
+        inputs.push(env.realmURL);
+        onInput(env.realmURL);
+      }
+      summary ??= env.instanceTypeKeys();
+      let held = await summary;
+      if (!held.some((key) => localModule(key) !== undefined)) {
+        awaitingLocalType = true;
+        return [];
+      }
+      heldTypes ??= held.join('\n');
+      let keys = await env.instanceTypesUnder(codeRef);
+      subtypes.push({ targetType: codeRef, keys });
+      return keys;
+    },
+    localModule,
+  })) {
+    issue(found.code, found.path, found.message);
+  }
   return compiled();
+}
+
+// The module a type key names, as a path in the governed realm, where that
+// realm defines it. Undefined for a module another realm serves.
+function localModuleOf(
+  key: string,
+  env: Pick<PolicyCompileEnvironment, 'toURL' | 'realmURL'>,
+): string | undefined {
+  let module = heldTypeModule(key);
+  let url = module ? attempt(() => env.toURL(module)) : undefined;
+  let governed = new RealmPaths(new URL(env.realmURL));
+  return url && governed.inRealm(url) ? governed.local(url) : undefined;
+}
+
+// The module a type key names: the module that defines the type, which for an
+// unexported class is the module its key names it through.
+function heldTypeModule(key: string): string | undefined {
+  let ancestor = '/ancestor';
+  return splitTypeKey(
+    key.endsWith(ancestor) ? key.slice(0, -ancestor.length) : key,
+  )?.module;
 }
 
 // How a grant hands its rows over: the document it serves under the link
@@ -1825,7 +2086,8 @@ function letsCallerRead(
 
 // The base a kept grant runs on, where the grant can admit anything at all.
 // A query grant admits only through the filter it compiled to, since the gate
-// grants no query.
+// grants no query: one a search composes as it is, or one it composes where
+// the grant's predicate holds for its caller.
 function admittingBase(
   definition: Definition,
   grant: CompiledOperationGrant,
@@ -1835,7 +2097,9 @@ function admittingBase(
     return undefined;
   }
   if (granted.base === 'query') {
-    return grant.filter ? granted.base : undefined;
+    return grant.filter !== undefined || grant.settledFilter !== undefined
+      ? granted.base
+      : undefined;
   }
   return granted.base;
 }
@@ -1974,13 +2238,16 @@ function safeURL(
 }
 
 // Whether a compiled grant admits any caller who isn't signed in: its `where`
-// names them, a search grant has a filter for them, and a write grant says who
-// their writes are made as.
+// names them, a search grant has a filter for them, composed as it is or once
+// its predicate holds for them, and a write grant says who their writes are
+// made as.
 export function opensToAnonymous(grant: CompiledOperationGrant): boolean {
   let anonymous = grant.anonymous;
   return (
     anonymous !== undefined &&
-    (grant.operation !== 'query' || grant.anonymousFilter !== undefined) &&
+    (grant.operation !== 'query' ||
+      grant.anonymousFilter !== undefined ||
+      grant.anonymousSettledFilter !== undefined) &&
     (!anonymous.writes || anonymous.actingUser !== undefined)
   );
 }
@@ -1989,12 +2256,12 @@ export function opensToAnonymous(grant: CompiledOperationGrant): boolean {
 // in, and which of those write, recorded on the compiled policy when there are
 // any.
 function anonymousSummary(
-  rules: CompiledPolicyRule[],
+  policyRules: CompiledPolicyRule[],
 ): Pick<CompiledRealmPolicy, 'anonymous'> {
   let operations = new Set<string>();
   let writes = new Set<string>();
-  for (let rule of rules) {
-    for (let grant of rule.grants) {
+  for (let policyRule of policyRules) {
+    for (let grant of policyRule.grants) {
       if (opensToAnonymous(grant)) {
         operations.add(grant.operation);
         if (grant.anonymous?.writes) {
@@ -2047,6 +2314,62 @@ function readPredicate(
     }
   }
   return 'malformed';
+}
+
+// A rule's or a grant's `paths` as the policy card stores it: a list of path
+// prefixes (ADR 037). Absent, null, empty, or holding a prefix that names the
+// realm's root means no path limit, which is undefined here, as the search
+// lowering of the same specifier has none. A value that isn't a list of
+// strings, or a list holding a prefix the specifier refuses, is recorded and
+// makes the rule or grant `'invalid'`, so the caller leaves the whole of it
+// out: a malformed value must never read as absent, which would widen it to
+// every path.
+function readPaths(
+  value: unknown,
+  partPath: string,
+  part: 'policyRule' | 'grant',
+  issue: (code: PolicyIssueCode, path: string, message: string) => void,
+): PathSpecifier | undefined | 'invalid' {
+  if (value == null) {
+    return undefined;
+  }
+  // The issue message speaks to the card's author, who knows a policy rule as
+  // a rule.
+  let noun = part === 'policyRule' ? 'rule' : 'grant';
+  let consequence =
+    part === 'policyRule'
+      ? "this rule and its grants do nothing until it's fixed"
+      : "this grant does nothing until it's fixed";
+  if (!Array.isArray(value) || value.some((p) => typeof p !== 'string')) {
+    issue(
+      'invalid-paths',
+      `${partPath}.paths`,
+      `\`paths\` should be a list of path prefixes, such as \`["blog/"]\`, so ${consequence}`,
+    );
+    return 'invalid';
+  }
+  let parsed = parsePathSpecifier(value as string[]);
+  if (!parsed.ok) {
+    for (let error of parsed.errors) {
+      issue(
+        'invalid-paths',
+        `${partPath}.paths[${error.prefixIndex}]`,
+        `${error.message}\n\nOne prefix that can't be read leaves the whole ${noun} out, so ${consequence}.`,
+      );
+    }
+    return 'invalid';
+  }
+  let { prefixes } = parsed.specifier;
+  return prefixes.length > 0 &&
+    !prefixes.some((prefix) => prefix.segments.length === 0)
+    ? parsed.specifier
+    : undefined;
+}
+
+// A specifier's prefixes as its author wrote them, for an issue's message:
+// `` `blog/`, `news/` ``.
+function listedPrefixes(specifier: PathSpecifier): string {
+  return specifier.prefixes.map((prefix) => `\`${prefix.source}\``).join(', ');
 }
 
 // The request-context calls a policy predicate reads. The `policy` profile
@@ -2283,7 +2606,6 @@ let bxl: Promise<BxlPolicyParser> | undefined;
 
 function loadBxl(): Promise<BxlPolicyParser> {
   // The cast is what keeps the specifier opaque to TypeScript; see above.
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
   bxl ??= import('@cardstack/bxl' as string).then(
     (module) => module as BxlPolicyParser,
   );

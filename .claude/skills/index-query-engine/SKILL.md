@@ -239,7 +239,15 @@ scoped-CSS URLs, and the rendering generation. A row with no `ph` row reads
 them as NULL: no rendering exists yet, so it has no full-text membership
 either. `icon_html` stays on `boxel_index` (the icon renders in the index
 visit). The effective error state spans both channels (`effectiveHasError`).
-The join never fans out the `GROUP BY`.
+A search of renderings uses it to flag an error card's renderings (or, without
+`includeErrors`, to keep the row out); a data-only search checks an instance row's
+index channel alone (`INDEX_HAS_ERROR`), since a failed render leaves the data
+intact, and its `matches` skips a card with a current render error, whose
+markdown is left from its last good render. That stale markdown counts as none,
+so `not: { matches }` keeps such a card. A data-only search that includes
+errors (the archived-realm probe standing in for a search of renderings)
+matches as a search of renderings does. File rows always check the effective
+state. The join never fans out the `GROUP BY`.
 
 ## The client-parity contract
 

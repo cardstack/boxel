@@ -1,5 +1,6 @@
 import {
   click,
+  fillIn,
   find,
   findAll,
   settled,
@@ -11,20 +12,19 @@ import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
 
+import { Deferred, ri } from '@cardstack/runtime-common';
 import { APP_BOXEL_MESSAGE_MSGTYPE } from '@cardstack/runtime-common/matrix-constants';
 
+import { isOffScreen } from '@cardstack/host/lib/workspace-list';
+import type LocalPersistenceService from '@cardstack/host/services/local-persistence-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
+import type RealmService from '@cardstack/host/services/realm';
 
-import {
-  realmConfigCardJSON,
-  setupAcceptanceTestRealm,
-  visitOperatorMode,
-} from '../helpers';
+import { percySnapshot, visitOperatorMode } from '../helpers';
 import {
   realmURL,
   markHosted,
   markPublishable,
-  markUpdated,
   nameFromTip,
   operatorModeState,
   overrideRealmInfo,
@@ -40,6 +40,7 @@ module('Acceptance | dashboard get started', function (hooks) {
 
   const GET_STARTED = '[data-test-get-started]';
   const BUTTON = '[data-test-get-started-button]';
+  const TOGGLE = '[data-test-get-started-toggle]';
 
   // As `hasText` reads it: the count's markup breaks across lines.
   function countText() {
@@ -54,15 +55,21 @@ module('Acceptance | dashboard get started', function (hooks) {
     );
   }
 
-  // Closes the dashboard and opens it again, where Get started starts
-  // closed.
-  // The chooser's toggle is disabled with no stack open, so this sets
+  // Closes the dashboard and opens it again, which renders Get started
+  // anew. The chooser's toggle is disabled with no stack open, so this sets
   // the state it toggles.
   async function reopenDashboard() {
     operatorModeState().workspaceChooserOpened = false;
     await settled();
     operatorModeState().workspaceChooserOpened = true;
     await waitFor('[data-test-dashboard-greeting]');
+  }
+
+  // Reopens the dashboard and waits for Get started to read its state, which
+  // its button shows once it has.
+  async function rerenderGetStarted() {
+    await reopenDashboard();
+    await waitFor(BUTTON);
   }
 
   // From no progress at all, as a new account starts.
@@ -105,12 +112,12 @@ module('Acceptance | dashboard get started', function (hooks) {
     await openSteps();
     assert.dom(BUTTON).hasAttribute('aria-expanded', 'true');
     assert.dom(GET_STARTED).exists();
-    assert.dom('[data-test-get-started-count]').hasText('0 of 3 done');
+    assert.dom('[data-test-get-started-count]').hasText('0 of 2 done');
     assert.deepEqual(
       findAll('[data-test-get-started-step]').map((el) =>
         el.getAttribute('data-test-get-started-step'),
       ),
-      ['open-card', 'ask-ai', 'publish'],
+      ['open-card', 'ask-ai'],
     );
     assert.dom('[data-test-get-started-step-done="true"]').doesNotExist();
     assert.strictEqual(
@@ -131,27 +138,35 @@ module('Acceptance | dashboard get started', function (hooks) {
   });
 
   test('the minimize button folds the list to its progress and next step, and expands it again', async function (assert) {
-    const TOGGLE = '[data-test-get-started-toggle]';
     await visitAsNewUser();
     await openSteps();
     (getService('recent-cards-service') as any).add(`${realmURL}index`);
     await settled();
 
     assert.strictEqual(nameFromTip(TOGGLE), 'Minimize steps');
+    // The snapshots are of the whole dashboard, so its workspaces must have
+    // loaded too.
+    await waitFor('[data-test-workspace="Workspace A"]');
+    assert.dom('[data-test-workspace-loading-indicator]').doesNotExist();
+    await percySnapshot('Acceptance | dashboard get started | open steps');
     await click(TOGGLE);
 
     assert.dom(GET_STARTED).exists('the list stays open, folded');
     assert.dom('[data-test-get-started-step]').doesNotExist();
     assert.strictEqual(
       countText(),
-      '1 of 3 done · Next: Ask Boxel AI Assistant to build something',
+      '1 of 2 done · Next: Ask Boxel AI Assistant to build something',
     );
     assert.strictEqual(nameFromTip(TOGGLE), 'Expand steps');
     assert.dom(TOGGLE).hasAttribute('aria-expanded', 'false');
     assert.dom(BUTTON).hasAttribute('aria-expanded', 'true');
+    // At 800px the card is narrower than 48rem, so the folded row stacks.
+    await percySnapshot('Acceptance | dashboard get started | folded steps', {
+      widths: [1280, 800],
+    });
 
     await click(TOGGLE);
-    assert.dom('[data-test-get-started-step]').exists({ count: 3 });
+    assert.dom('[data-test-get-started-step]').exists({ count: 2 });
     assert.strictEqual(nameFromTip(TOGGLE), 'Minimize steps');
     assert.dom(TOGGLE).hasAttribute('aria-expanded', 'true');
   });
@@ -164,7 +179,7 @@ module('Acceptance | dashboard get started', function (hooks) {
     await click(BUTTON);
     await click(BUTTON);
 
-    assert.dom('[data-test-get-started-step]').exists({ count: 3 });
+    assert.dom('[data-test-get-started-step]').exists({ count: 2 });
   });
 
   test('a step done while the steps are open keeps them open', async function (assert) {
@@ -176,231 +191,317 @@ module('Acceptance | dashboard get started', function (hooks) {
     });
     await settled();
 
-    assert.dom('[data-test-get-started-count]').hasText('1 of 3 done');
+    assert.dom('[data-test-get-started-count]').hasText('1 of 2 done');
     assert.strictEqual(stepDone('agent'), 'true');
     assert.strictEqual(stepDone('open-card'), 'false');
   });
 
-  test('opened steps are closed again when the dashboard reopens', async function (assert) {
+  test('the steps come back open, minimized, expanded or closed, as the user left them', async function (assert) {
     await visitAsNewUser();
     await openSteps();
     (getService('recent-cards-service') as any).add(`${realmURL}index`);
     await settled();
 
-    await reopenDashboard();
+    await rerenderGetStarted();
+    assert.dom(GET_STARTED).exists('opened, the steps stay open');
+    assert.dom(BUTTON).hasAttribute('aria-expanded', 'true');
+    assert.dom('[data-test-get-started-step]').exists({ count: 2 });
+    assert.strictEqual(stepDone('open-card'), 'true');
 
+    await click(TOGGLE);
+    await rerenderGetStarted();
+    assert.dom(GET_STARTED).exists();
+    assert
+      .dom('[data-test-get-started-step]')
+      .doesNotExist('minimized, the steps stay minimized');
+    assert.dom(TOGGLE).hasAttribute('aria-expanded', 'false');
+    assert.dom(BUTTON).hasAttribute('aria-expanded', 'true');
+
+    await click(TOGGLE);
+    await rerenderGetStarted();
+    assert
+      .dom('[data-test-get-started-step]')
+      .exists({ count: 2 }, 'expanded again, the steps stay expanded');
+    assert.dom(TOGGLE).hasAttribute('aria-expanded', 'true');
+
+    await click(BUTTON);
+    await rerenderGetStarted();
+    assert.dom(GET_STARTED).doesNotExist('closed, the steps stay closed');
+    assert.dom(BUTTON).hasAttribute('aria-expanded', 'false');
+  });
+
+  test('minimized and then closed, the steps open expanded from the button when the dashboard renders again', async function (assert) {
+    await visitAsNewUser();
+    await openSteps();
+    await click(TOGGLE);
+    await click(BUTTON);
+
+    await rerenderGetStarted();
+    assert.dom(GET_STARTED).doesNotExist();
+
+    await openSteps();
+    assert.dom('[data-test-get-started-step]').exists({ count: 2 });
+    assert.dom(TOGGLE).hasAttribute('aria-expanded', 'true');
+  });
+
+  test('rendered again while a choice is still saving, the dashboard shows the steps as the user left them', async function (assert) {
+    await visitAsNewUser();
+    await openSteps();
+
+    let matrixService = getService('matrix-service') as MatrixService;
+    let update = matrixService.updateDashboardState;
+    let save = new Deferred<void>();
+    matrixService.updateDashboardState = async (change) => {
+      await save.promise;
+      return update.call(matrixService, change);
+    };
+    // settled() waits for the held save, so until it's released the test
+    // waits with waitFor and leaves the click unawaited.
+    let minimized = click(TOGGLE);
+    try {
+      await waitFor(`${TOGGLE}[aria-expanded="false"]`);
+      // With no stack open, the index route opens the chooser again as soon
+      // as it closes, before a poll can see the dashboard gone. A new Get
+      // started shows the dashboard rendered again and read its state.
+      let before = find(GET_STARTED);
+      operatorModeState().workspaceChooserOpened = false;
+      await waitUntil(() => {
+        let current = find(GET_STARTED);
+        return Boolean(current) && current !== before;
+      });
+
+      assert.notOk(
+        (mockMatrixUtils.getDashboardState() as any).onboardingMinimized,
+        'the save has not landed',
+      );
+      assert.dom(GET_STARTED).exists();
+      assert
+        .dom('[data-test-get-started-step]')
+        .doesNotExist('the steps show minimized');
+    } finally {
+      matrixService.updateDashboardState = update;
+      save.fulfill();
+      await minimized;
+    }
+
+    assert.true(
+      (mockMatrixUtils.getDashboardState() as any).onboardingMinimized,
+    );
+    assert.dom('[data-test-get-started-step]').doesNotExist();
+  });
+
+  test('steps stored open show from the first paint at login, without moving the focus or announcing anything', async function (assert) {
+    mockMatrixUtils.setStoredDashboardState({
+      onboardingOpen: true,
+      onboardingMinimized: true,
+    });
+    // How the steps showed at each render that had the button.
+    let paints: string[] = [];
+    let observer = new MutationObserver(() => {
+      if (!document.querySelector(BUTTON)) {
+        return;
+      }
+      paints.push(
+        document.querySelector('[data-test-get-started-step]')
+          ? 'expanded'
+          : document.querySelector(GET_STARTED)
+            ? 'minimized'
+            : 'closed',
+      );
+    });
+    observer.observe(document.querySelector('#ember-testing')!, {
+      childList: true,
+      subtree: true,
+    });
+    try {
+      await visitOperatorMode({ workspaceChooserOpened: true });
+      await waitFor(BUTTON);
+    } finally {
+      observer.disconnect();
+    }
+
+    assert.deepEqual(
+      [...new Set(paints)],
+      ['minimized'],
+      'no render shows the steps any other way first',
+    );
+    assert.dom(BUTTON).hasAttribute('aria-expanded', 'true');
+    assert.dom(BUTTON).isNotFocused();
+    assert.notOk(
+      find(GET_STARTED)!.contains(document.activeElement),
+      'nothing in the steps takes the focus',
+    );
+    assert.dom('[data-test-get-started-error-announcement]').hasNoText();
+  });
+
+  test('at login, the dashboard gives a workspace focus only once the steps stored open have pushed it down', async function (assert) {
+    mockMatrixUtils.setStoredDashboardState({ onboardingOpen: true });
+    // Whether a render focused the dashboard before the steps showed above
+    // the workspaces.
+    let focusedBeforeSteps = false;
+    let observer = new MutationObserver(() => {
+      let dashboard = document.querySelector('[data-test-dashboard]');
+      if (
+        dashboard?.contains(document.activeElement) &&
+        !document.querySelector(GET_STARTED)
+      ) {
+        focusedBeforeSteps = true;
+      }
+    });
+    observer.observe(document.querySelector('#ember-testing')!, {
+      childList: true,
+      subtree: true,
+    });
+    try {
+      await visitOperatorMode({ workspaceChooserOpened: true });
+      await waitFor(GET_STARTED);
+    } finally {
+      observer.disconnect();
+    }
+
+    assert.false(
+      focusedBeforeSteps,
+      'nothing on the dashboard has focus until the steps show',
+    );
+    let workspace = find(
+      '[data-test-workspace-button="Workspace A"]',
+    ) as HTMLElement;
+    assert.strictEqual(
+      document.activeElement,
+      isOffScreen(workspace) ? find('[data-test-dashboard]') : workspace,
+      'the workspace has focus if it is still in view, and the dashboard holds it otherwise',
+    );
+  });
+
+  test('a change made in another tab shows once the dashboard renders again, and a dismissal at once', async function (assert) {
+    await visitAsNewUser();
+    await openSteps();
+
+    await mockMatrixUtils.setDashboardStateFromAnotherDevice({});
+    await settled();
+    assert
+      .dom(GET_STARTED)
+      .exists('closed elsewhere, the steps stay open here meanwhile');
+
+    await rerenderGetStarted();
+    assert.dom(GET_STARTED).doesNotExist();
+
+    await mockMatrixUtils.setDashboardStateFromAnotherDevice({
+      onboardingOpen: true,
+      onboardingMinimized: true,
+    });
+    await settled();
+    assert
+      .dom(GET_STARTED)
+      .doesNotExist('opened elsewhere, the steps stay closed here meanwhile');
+    assert.dom(BUTTON).hasAttribute('aria-expanded', 'false');
+
+    await rerenderGetStarted();
+    assert.dom(GET_STARTED).exists();
+    assert.dom('[data-test-get-started-step]').doesNotExist();
+
+    await mockMatrixUtils.setDashboardStateFromAnotherDevice({
+      onboardingDismissed: true,
+    });
+    await settled();
+    assert
+      .dom(GET_STARTED)
+      .doesNotExist('a dismissal elsewhere closes restored steps at once');
+
+    await mockMatrixUtils.setDashboardStateFromAnotherDevice({
+      onboardingDismissed: false,
+    });
+    await settled();
+    assert.dom(BUTTON).hasAttribute('aria-expanded', 'false');
+    assert
+      .dom(GET_STARTED)
+      .doesNotExist('an undo made elsewhere leaves them closed');
+  });
+
+  test('after Dismiss and Undo, the steps are closed when the dashboard renders again, and open expanded', async function (assert) {
+    await visitAsNewUser();
+    await openSteps();
+    await click(TOGGLE);
+
+    await click('[data-test-get-started-dismiss]');
+    let stored = mockMatrixUtils.getDashboardState() as any;
+    assert.notOk(stored.onboardingOpen, 'Dismiss clears the open steps');
+    assert.notOk(stored.onboardingMinimized, 'and their minimized state');
+
+    await click('[data-test-get-started-undo-dismiss]');
+    await rerenderGetStarted();
     assert.dom(GET_STARTED).doesNotExist();
     assert.dom(BUTTON).hasAttribute('aria-expanded', 'false');
 
     await openSteps();
-    assert.strictEqual(stepDone('open-card'), 'true');
+    assert.dom('[data-test-get-started-step]').exists({ count: 2 });
   });
 
-  test('opening a card and publishing a workspace tick their steps', async function (assert) {
+  test('a dismissal already stored wins over a choice saved after it', async function (assert) {
+    await visitAsNewUser();
+    await openSteps();
+    // Another tab's dismissal has reached the account, but not this tab.
+    mockMatrixUtils.setStoredDashboardState({ onboardingDismissed: true });
+
+    await click(TOGGLE);
+    let stored = mockMatrixUtils.getDashboardState() as any;
+    assert.true(stored.onboardingDismissed, 'the dismissal stands');
+    assert.notOk(stored.onboardingOpen, 'the steps are not saved open over it');
+    assert.notOk(stored.onboardingMinimized);
+    assert.dom(GET_STARTED).doesNotExist('the dismissal closes the steps');
+  });
+
+  test('a choice that fails to save keeps the steps as the user left them without an error, and the stored state shows the next time the dashboard renders', async function (assert) {
+    await visitAsNewUser();
+    await openSteps();
+    mockMatrixUtils.setDashboardStateWriteError(new Error('offline'));
+
+    await click(TOGGLE);
+    assert
+      .dom('[data-test-get-started-step]')
+      .doesNotExist('the steps stay minimized');
+    assert.dom(TOGGLE).hasAttribute('aria-expanded', 'false');
+    assert
+      .dom('[data-test-get-started-dismiss-error]')
+      .doesNotExist('no error shows');
+    assert
+      .dom('[data-test-get-started-error-announcement]')
+      .hasNoText('nothing is announced');
+
+    mockMatrixUtils.setDashboardStateWriteError();
+    await rerenderGetStarted();
+    assert
+      .dom('[data-test-get-started-step]')
+      .exists({ count: 2 }, 'the stored state shows: open and expanded');
+  });
+
+  test('opening a card ticks its step, and a published workspace ticks none', async function (assert) {
     await visitAsNewUser();
     await openSteps();
 
     (getService('recent-cards-service') as any).add(`${realmURL}index`);
+    markPublishable(realmURL);
     markHosted(realmURL);
     await settled();
 
     assert.strictEqual(stepDone('open-card'), 'true');
-    assert.strictEqual(stepDone('publish'), 'true');
     assert.strictEqual(stepDone('ask-ai'), 'false');
-    assert
-      .dom('[data-test-get-started-publish-unavailable]')
-      .doesNotExist('a done step does not say what publishing needs');
+    assert.dom('[data-test-get-started-count]').hasText('1 of 2 done');
   });
 
-  test('administering only workspaces that cannot be published, the publish step says so instead of offering a button', async function (assert) {
+  test('no step offers to publish a workspace, even with one that can be published', async function (assert) {
     await visitAsNewUser();
-    await openSteps();
-
-    assert.dom('[data-test-get-started-action="publish"]').doesNotExist();
-    assert
-      .dom('[data-test-get-started-publish-unavailable]')
-      .hasText(
-        'None of your workspaces can be published. Create a new one to publish it.',
-      );
-  });
-
-  test('able to edit no workspace, the publish step says publishing needs one', async function (assert) {
-    mockMatrixUtils.setRealmPermissions({
-      [realmURL]: ['read'],
-    });
-    await visitAsNewUser();
-    await openSteps();
-
-    assert.dom('[data-test-get-started-action="publish"]').doesNotExist();
-    assert
-      .dom('[data-test-get-started-publish-unavailable]')
-      .hasText(
-        'Publishing needs a workspace you can edit. Create one to publish it.',
-      );
-  });
-
-  test("the publish step's note waits for the info of the workspaces the user administers", async function (assert) {
-    await visitAsNewUser();
-    // Holds Workspace A's info back, as a slow load does.
-    let resource = (getService('realm') as any).realms.get(realmURL);
-    let info = resource.info;
-    resource.fetchInfo = () => new Promise(() => {});
-    resource.info = undefined;
-    await openSteps();
-
-    assert.dom('[data-test-get-started-step="publish"]').exists();
-    assert
-      .dom('[data-test-get-started-publish-unavailable]')
-      .doesNotExist('no note while the info loads');
-
-    delete resource.fetchInfo;
-    resource.info = info;
+    markPublishable(realmURL);
     await settled();
+    await openSteps();
+    await waitFor('[data-test-get-started-action="open-card"]');
 
-    assert
-      .dom('[data-test-get-started-publish-unavailable]')
-      .exists('the note shows once the info has loaded');
-  });
-
-  module('with workspaces to publish', function (hooks) {
-    setupMoreWorkspaces(hooks, mockMatrixUtils);
-
-    const PUBLISH_ACTION = '[data-test-get-started-action="publish"]';
-    const PUBLISH_MODAL = '[data-test-publish-realm-modal]';
-    const MENU_ITEMS = '[data-test-pretui-menu-panel] [role="menuitem"]';
-
-    test('with one workspace to publish, the publish step opens it in host mode with the publish dialog', async function (assert) {
-      await visitAsNewUser();
-      markPublishable(ownedRealmURL);
-      // Publishable, but shared with the user to read only.
-      markPublishable(sharedRealmURL);
-      await settled();
-      await openSteps();
-      await waitFor(PUBLISH_ACTION);
-
-      await click(PUBLISH_ACTION);
-      await waitFor(PUBLISH_MODAL);
-
-      assert.dom('[data-test-host-submode]').exists();
-      assert.dom(PUBLISH_MODAL).containsText('workspace-b/');
-    });
-
-    test('the publish step keeps its button once a workspace is published', async function (assert) {
-      await visitAsNewUser();
-      markPublishable(ownedRealmURL);
-      markHosted(ownedRealmURL);
-      await settled();
-      await openSteps();
-      await waitFor(PUBLISH_ACTION);
-
-      assert.strictEqual(stepDone('publish'), 'true');
-
-      await click(PUBLISH_ACTION);
-      await waitFor(PUBLISH_MODAL);
-
-      assert.dom('[data-test-host-submode]').exists();
-      assert.dom(PUBLISH_MODAL).containsText('workspace-b/');
-    });
-
-    test('workspaces that share a name are told apart by their address in the menu', async function (assert) {
-      await visitAsNewUser();
-      markPublishable(realmURL);
-      markPublishable(ownedRealmURL);
-      overrideRealmInfo(realmURL, { name: 'Workspace B' });
-      let now = Date.now();
-      markUpdated(realmURL, new Date(now - 60_000));
-      markUpdated(ownedRealmURL, new Date(now));
-      await settled();
-      await openSteps();
-      await waitFor(PUBLISH_ACTION);
-
-      await click(PUBLISH_ACTION);
-
-      assert.deepEqual(
-        findAll(MENU_ITEMS).map((item) => item.textContent?.trim()),
-        ['Workspace B (workspace-b)', 'Workspace B (workspace-a)'],
-      );
-    });
-
-    test('workspaces that share a name and the last part of their address are told apart by the whole address', async function (assert) {
-      const otherRealmURL = 'http://test-realm/otheruser/workspace-b/';
-      const permissions = ['read', 'write', 'realm-owner'] as const;
-      await setupAcceptanceTestRealm({
-        realmURL: otherRealmURL,
-        mockMatrixUtils,
-        permissions: { '@testuser:localhost': [...permissions] },
-        contents: {
-          'realm.json': realmConfigCardJSON({ name: 'Workspace B' }),
-        },
-      });
-      mockMatrixUtils.setRealmSessionPermissions(otherRealmURL, [
-        ...permissions,
-      ]);
-      mockMatrixUtils.setActiveRealms([
-        realmURL,
-        ownedRealmURL,
-        sharedRealmURL,
-        otherRealmURL,
-      ]);
-      await visitAsNewUser();
-      markPublishable(ownedRealmURL);
-      markPublishable(otherRealmURL);
-      let now = Date.now();
-      markUpdated(otherRealmURL, new Date(now - 60_000));
-      markUpdated(ownedRealmURL, new Date(now));
-      await settled();
-      await openSteps();
-      await waitFor(PUBLISH_ACTION);
-
-      await click(PUBLISH_ACTION);
-
-      assert.deepEqual(
-        findAll(MENU_ITEMS).map((item) => item.textContent?.trim()),
-        [
-          'Workspace B (test-realm/testuser/workspace-b)',
-          'Workspace B (test-realm/otheruser/workspace-b)',
-        ],
-      );
-    });
-
-    test('with several workspaces to publish, the publish step asks which, most recently updated first', async function (assert) {
-      await visitAsNewUser();
-      let now = Date.now();
-      for (let url of [realmURL, ownedRealmURL, sharedRealmURL]) {
-        markPublishable(url);
-      }
-      markUpdated(realmURL, new Date(now - 60_000));
-      markUpdated(ownedRealmURL, new Date(now - 30_000));
-      // The newest, but shared with the user to read only.
-      markUpdated(sharedRealmURL, new Date(now));
-      await settled();
-      await openSteps();
-      await waitFor(PUBLISH_ACTION);
-
-      assert
-        .dom(`${PUBLISH_ACTION} [data-test-get-started-publish-chevron]`)
-        .hasAttribute('data-test-get-started-publish-chevron', 'down');
-
-      await click(PUBLISH_ACTION);
-
-      assert
-        .dom(`${PUBLISH_ACTION} [data-test-get-started-publish-chevron]`)
-        .hasAttribute(
-          'data-test-get-started-publish-chevron',
-          'up',
-          'the chevron turns up while the menu is open',
-        );
-      assert.deepEqual(
-        findAll(MENU_ITEMS).map((item) => item.textContent?.trim()),
-        ['Workspace B', 'Workspace A'],
-      );
-
-      await click(findAll(MENU_ITEMS)[1]);
-      await waitFor(PUBLISH_MODAL);
-
-      assert.dom('[data-test-host-submode]').exists();
-      assert.dom(PUBLISH_MODAL).containsText('workspace-a/');
-    });
+    assert.deepEqual(
+      findAll('[data-test-get-started-action]').map((el) =>
+        el.getAttribute('data-test-get-started-action'),
+      ),
+      ['open-card', 'ask-ai'],
+    );
   });
 
   test('asking Boxel AI Assistant something ticks the ask step, and opening a session does not', async function (assert) {
@@ -415,7 +516,7 @@ module('Acceptance | dashboard get started', function (hooks) {
     );
 
     sendMessage(roomId);
-    await waitUntil(() => countText() === '1 of 3 done');
+    await waitUntil(() => countText() === '1 of 2 done');
 
     assert.strictEqual(stepDone('ask-ai'), 'true');
   });
@@ -428,9 +529,371 @@ module('Acceptance | dashboard get started', function (hooks) {
     mockMatrixUtils.setRoomState(roomId, 'm.room.name', {
       name: 'Task tracker',
     });
-    await waitUntil(() => countText() === '1 of 3 done');
+    await waitUntil(() => countText() === '1 of 2 done');
 
     assert.strictEqual(stepDone('ask-ai'), 'true');
+  });
+
+  test('asking Boxel AI Assistant starts a session with a prompt to send', async function (assert) {
+    await visitAsNewUser();
+    await openSteps();
+
+    let roomId = await openBoxelAiSession();
+    let field = `[data-test-message-field="${roomId}"]`;
+
+    assert
+      .dom(field)
+      .hasValue(
+        'Build me a card to track my reading list, with a title, author, status and rating for each book.',
+      )
+      .isFocused();
+    let input = find(field) as HTMLTextAreaElement;
+    assert.strictEqual(
+      input.selectionStart,
+      input.value.length,
+      'the cursor is after the prompt',
+    );
+    assert.dom('[data-test-message-idx]').doesNotExist('nothing is sent');
+    assert.strictEqual(stepDone('ask-ai'), 'false');
+  });
+
+  test('the prompt names the workspace the user was last in', async function (assert) {
+    await visitOperatorMode({
+      stacks: [[{ id: `${realmURL}index`, format: 'isolated' }]],
+      workspaceChooserOpened: true,
+    });
+    await mockMatrixUtils.setDashboardStateFromAnotherDevice({});
+    await settled();
+    await reopenDashboard();
+    await openSteps();
+
+    let roomId = await openBoxelAiSession();
+
+    assert
+      .dom(`[data-test-message-field="${roomId}"]`)
+      .hasValue(
+        'In Workspace A, build me a card to track my reading list, with a title, author, status and rating for each book.',
+      );
+  });
+
+  module('with workspaces that could share a name', function (hooks) {
+    setupMoreWorkspaces(hooks, mockMatrixUtils);
+
+    async function openStepsInWorkspaceA(alsoNamedWorkspaceA?: string) {
+      await visitOperatorMode({
+        stacks: [[{ id: `${realmURL}index`, format: 'isolated' }]],
+        workspaceChooserOpened: true,
+      });
+      await mockMatrixUtils.setDashboardStateFromAnotherDevice({});
+      if (alsoNamedWorkspaceA) {
+        overrideRealmInfo(alsoNamedWorkspaceA, { name: 'Workspace A' });
+      }
+      await settled();
+      await reopenDashboard();
+      await openSteps();
+    }
+
+    function promptIn(roomId: string) {
+      return (
+        find(`[data-test-message-field="${roomId}"]`) as HTMLTextAreaElement
+      ).value;
+    }
+
+    async function promptFromWorkspaceA(alsoNamedWorkspaceA?: string) {
+      await openStepsInWorkspaceA(alsoNamedWorkspaceA);
+      return promptIn(await openBoxelAiSession());
+    }
+
+    test('the prompt names a workspace no other shares a name with by its name alone', async function (assert) {
+      assert.strictEqual(
+        await promptFromWorkspaceA(),
+        'In Workspace A, build me a card to track my reading list, with a title, author, status and rating for each book.',
+      );
+    });
+
+    test('the prompt adds the address of a workspace that shares its name with another the user can edit', async function (assert) {
+      assert.strictEqual(
+        await promptFromWorkspaceA(ownedRealmURL),
+        `In Workspace A (${realmURL}), build me a card to track my reading list, with a title, author, status and rating for each book.`,
+      );
+    });
+
+    test('the prompt adds the address of a workspace that shares its name with one the user can only read', async function (assert) {
+      assert.strictEqual(
+        await promptFromWorkspaceA(sharedRealmURL),
+        `In Workspace A (${realmURL}), build me a card to track my reading list, with a title, author, status and rating for each book.`,
+      );
+    });
+
+    test('the prompt waits for the name of a workspace whose info is still loading', async function (assert) {
+      await openStepsInWorkspaceA();
+
+      // Workspace B's info is loading when the user asks Boxel AI. Its
+      // request is held until released, and the info arrives named
+      // Workspace A.
+      let realm = getService('realm') as RealmService;
+      let { virtualNetwork } = getService('network');
+      let infoHeld = new Deferred<void>();
+      const PASS_THROUGH = 'x-test-pass-through';
+      let holdWorkspaceB = async (request: Request) => {
+        let isInfo =
+          request.url.endsWith('/_federated-info') ||
+          request.url === `${ownedRealmURL}_info`;
+        if (request.headers.has(PASS_THROUGH) || !isInfo) {
+          return null;
+        }
+        let { realms } = JSON.parse(await request.clone().text()) as {
+          realms: string[];
+        };
+        if (realms.length !== 1 || realms[0] !== ownedRealmURL) {
+          return null;
+        }
+        await infoHeld.promise;
+        let headers = new Headers(request.headers);
+        headers.set(PASS_THROUGH, 'true');
+        let response = await virtualNetwork.fetch(
+          new Request(request.url, {
+            method: request.method,
+            headers,
+            body: JSON.stringify({ realms }),
+          }),
+        );
+        let body = await response.text();
+        return new Response(body.replaceAll('Workspace B', 'Workspace A'), {
+          status: response.status,
+          headers: response.headers,
+        });
+      };
+      virtualNetwork.mount(holdWorkspaceB, { prepend: true });
+      realm.removeRealm(ownedRealmURL);
+      try {
+        let loading = realm.ensureRealmMeta(ownedRealmURL);
+        assert.false(
+          realm.isInfoLoaded(ri(ownedRealmURL)),
+          "Workspace B's info is still loading",
+        );
+
+        // settled() waits for the held request, so the click stays unawaited
+        // until it's released. One macrotask lets the click reach the action
+        // first.
+        let opened = click('[data-test-get-started-action="ask-ai"]');
+        await new Promise((resolve) => setTimeout(resolve));
+        infoHeld.fulfill();
+        await opened;
+        await loading;
+
+        let matrixService = getService('matrix-service') as MatrixService;
+        await waitUntil(() => matrixService.currentRoomId);
+        await settled();
+        assert.strictEqual(
+          promptIn(matrixService.currentRoomId!),
+          `In Workspace A (${realmURL}), build me a card to track my reading list, with a title, author, status and rating for each book.`,
+        );
+      } finally {
+        infoHeld.fulfill();
+        virtualNetwork.unmount(holdWorkspaceB);
+      }
+    });
+  });
+
+  test('asking again keeps what the user typed in the empty session, and focuses it', async function (assert) {
+    await visitAsNewUser();
+    await openSteps();
+
+    let roomId = await openBoxelAiSession();
+    let field = `[data-test-message-field="${roomId}"]`;
+    await fillIn(field, 'A card for my recipes');
+
+    await click('[data-test-get-started-action="ask-ai"]');
+
+    let matrixService = getService('matrix-service') as MatrixService;
+    assert.strictEqual(
+      matrixService.currentRoomId,
+      roomId,
+      'the empty session is reused',
+    );
+    assert.dom(field).hasValue('A card for my recipes').isFocused();
+  });
+
+  test("the prompt is saved as the draft and marked as the panel's, and an edit is saved", async function (assert) {
+    await visitAsNewUser();
+    await openSteps();
+
+    let roomId = await openBoxelAiSession();
+    let field = `[data-test-message-field="${roomId}"]`;
+    let localPersistence = getService(
+      'local-persistence-service',
+    ) as LocalPersistenceService;
+    let prompt = (find(field) as HTMLTextAreaElement).value;
+
+    assert.strictEqual(
+      localPersistence.getMessageDraft(roomId),
+      prompt,
+      'the prompt is saved',
+    );
+    assert.strictEqual(
+      localPersistence.getFilledPrompt(roomId),
+      prompt,
+      "it is marked as the panel's",
+    );
+
+    await fillIn(field, 'A card for my recipes');
+
+    assert.strictEqual(
+      localPersistence.getMessageDraft(roomId),
+      'A card for my recipes',
+      'the edit is saved',
+    );
+  });
+
+  test('asking again shows and keeps a draft another tab saved for the same session', async function (assert) {
+    await visitAsNewUser();
+    await openSteps();
+
+    let roomId = await openBoxelAiSession();
+    let localPersistence = getService(
+      'local-persistence-service',
+    ) as LocalPersistenceService;
+    // Another tab reuses the same empty session and types into it.
+    localPersistence.setMessageDraft(roomId, 'A card for my recipes');
+
+    await click('[data-test-get-started-action="ask-ai"]');
+
+    assert
+      .dom(`[data-test-message-field="${roomId}"]`)
+      .hasValue('A card for my recipes');
+    assert.strictEqual(
+      localPersistence.getMessageDraft(roomId),
+      'A card for my recipes',
+      "the other tab's draft is kept",
+    );
+  });
+
+  test('asking again shows a draft another tab typed into a session this tab showed empty', async function (assert) {
+    await visitAsNewUser();
+    await openSteps();
+
+    let roomId = await openBoxelAiSession();
+    let field = `[data-test-message-field="${roomId}"]`;
+    let localPersistence = getService(
+      'local-persistence-service',
+    ) as LocalPersistenceService;
+    await fillIn(field, '');
+    // Another tab types into the same empty session.
+    localPersistence.setMessageDraft(roomId, 'A card for my recipes');
+
+    await click('[data-test-get-started-action="ask-ai"]');
+
+    assert.dom(field).hasValue('A card for my recipes');
+    assert.strictEqual(
+      localPersistence.getMessageDraft(roomId),
+      'A card for my recipes',
+      "the other tab's draft is kept",
+    );
+  });
+
+  test('asking again from another workspace after another tab cleared the prompt fills it for that workspace', async function (assert) {
+    await visitAsNewUser();
+    await openSteps();
+
+    let roomId = await openBoxelAiSession();
+    let field = `[data-test-message-field="${roomId}"]`;
+    let localPersistence = getService(
+      'local-persistence-service',
+    ) as LocalPersistenceService;
+    // Another tab reuses the same empty session and clears the prompt.
+    localPersistence.setMessageDraft(roomId, undefined);
+
+    await operatorModeState().openWorkspace(realmURL);
+    await settled();
+    operatorModeState().workspaceChooserOpened = true;
+    // The steps come back open, as the user left them.
+    await waitFor('[data-test-get-started-action="ask-ai"]');
+    await click('[data-test-get-started-action="ask-ai"]');
+
+    assert
+      .dom(field)
+      .hasValue(
+        'In Workspace A, build me a card to track my reading list, with a title, author, status and rating for each book.',
+      );
+  });
+
+  test('asking again from another workspace renames the workspace in a prompt edited back to what the panel filled in', async function (assert) {
+    await visitAsNewUser();
+    await openSteps();
+
+    let roomId = await openBoxelAiSession();
+    let field = `[data-test-message-field="${roomId}"]`;
+    let prompt = (find(field) as HTMLTextAreaElement).value;
+    await fillIn(field, `${prompt} More`);
+    await fillIn(field, prompt);
+
+    await operatorModeState().openWorkspace(realmURL);
+    await settled();
+    operatorModeState().workspaceChooserOpened = true;
+    // The steps come back open, as the user left them.
+    await waitFor('[data-test-get-started-action="ask-ai"]');
+    await click('[data-test-get-started-action="ask-ai"]');
+
+    assert
+      .dom(field)
+      .hasValue(
+        'In Workspace A, build me a card to track my reading list, with a title, author, status and rating for each book.',
+      );
+  });
+
+  test('asking again from another workspace renames the workspace in a prompt left unchanged', async function (assert) {
+    await visitAsNewUser();
+    await openSteps();
+
+    let roomId = await openBoxelAiSession();
+    let field = `[data-test-message-field="${roomId}"]`;
+
+    await operatorModeState().openWorkspace(realmURL);
+    await settled();
+    operatorModeState().workspaceChooserOpened = true;
+    // The steps come back open, as the user left them.
+    await waitFor('[data-test-get-started-action="ask-ai"]');
+    await click('[data-test-get-started-action="ask-ai"]');
+
+    let matrixService = getService('matrix-service') as MatrixService;
+    assert.strictEqual(
+      matrixService.currentRoomId,
+      roomId,
+      'the empty session is reused',
+    );
+    assert
+      .dom(field)
+      .hasValue(
+        'In Workspace A, build me a card to track my reading list, with a title, author, status and rating for each book.',
+      );
+  });
+
+  test('a session that fails to open leaves the prompt out of the older session', async function (assert) {
+    await visitAsNewUser();
+    await openSteps();
+
+    let roomId = await openBoxelAiSession();
+    await fillIn(`[data-test-message-field="${roomId}"]`, '');
+    sendMessage(roomId);
+    await waitUntil(() => countText() === '1 of 2 done');
+
+    // The mock server fails room creation while this element is on the page.
+    let failRoomCreation = document.createElement('div');
+    failRoomCreation.setAttribute('data-test-throw-room-error', '');
+    document.body.append(failRoomCreation);
+    try {
+      await click('[data-test-get-started-action="ask-ai"]');
+      await waitFor('[data-test-room-error]');
+    } finally {
+      failRoomCreation.remove();
+    }
+
+    let matrixService = getService('matrix-service') as MatrixService;
+    assert.notOk(
+      matrixService.getMessageToSend(roomId),
+      'the older session gets no prompt',
+    );
   });
 
   test('with every step done, the steps stay, each with its action, until dismissed', async function (assert) {
@@ -446,12 +909,10 @@ module('Acceptance | dashboard get started', function (hooks) {
       agentSetup: { claude: 1 },
     });
     (getService('recent-cards-service') as any).add(`${realmURL}index`);
-    markPublishable(realmURL);
-    markHosted(realmURL);
     await settled();
 
-    assert.dom('[data-test-get-started-count]').hasText('3 of 3 done');
-    for (let id of ['open-card', 'agent', 'publish']) {
+    assert.dom('[data-test-get-started-count]').hasText('2 of 2 done');
+    for (let id of ['open-card', 'agent']) {
       assert.strictEqual(stepDone(id), 'true', `${id} is done`);
       assert
         .dom(`[data-test-get-started-action="${id}"]`)
@@ -611,7 +1072,7 @@ module('Acceptance | dashboard get started', function (hooks) {
     );
   });
 
-  test('connecting an agent and publishing do not tick the open-card step', async function (assert) {
+  test('connecting an agent does not tick the open-card step', async function (assert) {
     await visitAsNewUser();
     await openSteps();
 
@@ -619,10 +1080,9 @@ module('Acceptance | dashboard get started', function (hooks) {
       agent: 'claude',
       agentSetup: { claude: 1 },
     });
-    markHosted(realmURL);
     await settled();
 
-    assert.dom('[data-test-get-started-count]').hasText('2 of 3 done');
+    assert.dom('[data-test-get-started-count]').hasText('1 of 2 done');
     assert.strictEqual(stepDone('open-card'), 'false');
   });
 
@@ -635,12 +1095,12 @@ module('Acceptance | dashboard get started', function (hooks) {
     });
     await settled();
 
-    assert.dom('[data-test-get-started-count]').hasText('0 of 3 done');
+    assert.dom('[data-test-get-started-count]').hasText('0 of 2 done');
     assert.deepEqual(
       findAll('[data-test-get-started-step]').map((el) =>
         el.getAttribute('data-test-get-started-step'),
       ),
-      ['open-card', 'agent', 'publish'],
+      ['open-card', 'agent'],
     );
     assert.strictEqual(stepDone('agent'), 'false');
   });
@@ -729,7 +1189,7 @@ module('Acceptance | dashboard get started', function (hooks) {
     await click('[data-test-get-started-undo-dismiss]');
 
     assert.dom('[data-test-get-started-dismissed]').doesNotExist();
-    assert.dom('[data-test-get-started-step]').exists({ count: 3 });
+    assert.dom('[data-test-get-started-step]').exists({ count: 2 });
     assert.false(matrixService.dashboardState.onboardingDismissed);
     assert.dom(BUTTON).exists('Undo brings the button back');
     assert.dom('[data-test-get-started-dismiss]').isFocused();

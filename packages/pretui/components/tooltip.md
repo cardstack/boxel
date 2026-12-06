@@ -1,6 +1,6 @@
 ## What it is
 
-A short label that appears on hover or keyboard focus, positioned against the element it wraps. Use it for naming icon-only controls and for abbreviating a value that is already visible. It is not a place to put information the user _needs_ — the content is one line, unselectable, and vanishes the moment the pointer leaves. If the user must read or interact with it, use **Popover**; if it is a persistent hint under a field, use **FormField**'s description slot; if it is a status message, use **Alert** or **Toast**.
+A short label that appears on keyboard focus and, unless `@hover` is false, on hover, positioned against the element it wraps. Use it for naming icon-only controls and for abbreviating a value that is already visible. It is not a place to put information the user _needs_ — the content is one line, unselectable, and vanishes the moment the pointer leaves. If the user must read or interact with it, use **Popover**; if it is a persistent hint under a field, use **FormField**'s description slot; if it is a status message, use **Alert** or **Toast**.
 
 ## The contract
 
@@ -8,6 +8,7 @@ A short label that appears on hover or keyboard focus, positioned against the el
 @content (string, required), @side? ('top'|'bottom'|'left'|'right', default 'top')
 @labels? (boolean: the tip names its trigger instead of describing it)
 @disabled? (boolean: keeps the tip hidden; the association stays)
+@hover? (boolean, default true: false opens the tip on keyboard focus alone, for a trigger whose hover opens something that names it)
 <:default> — the trigger, rendered inline
 ```
 
@@ -38,7 +39,7 @@ Pretui's honest scorecard:
 - **Dismissible** (SC 1.4.13): Escape hides it, in the capture phase, so it never also closes the dialog the trigger is in.
 - **Hoverable** (SC 1.4.13): the bubble takes the pointer, and a transparent bridge spans the gap, so the pointer can move from the trigger onto it.
 - **Persistent:** passes — there is no timeout.
-- **Keyboard:** keyboard focus opens it; focus from a mouse press doesn't, so a clicked trigger doesn't keep its tip up after the pointer leaves.
+- **Keyboard:** keyboard focus opens it; focus from a mouse press doesn't, so a clicked trigger doesn't keep its tip up after the pointer leaves. With `@hover={{false}}`, keyboard focus is the only thing that opens it.
 - Long content stays on one line unless the caller sets `--pretui-tooltip-measure`, so without it a long tip overflows rather than reflows, and a tip wider than the viewport runs past its edge.
 
 ## Theming

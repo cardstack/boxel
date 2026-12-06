@@ -19,15 +19,25 @@ import {
   type PrerenderQueue,
   type RenderVisitResponse,
   type PrerenderVisitArgs,
+  type UnresolvedHostRouteLinkRecord,
+  type UnresolvedHostRouteLinkRecords,
+  MAX_UNRESOLVED_HOST_ROUTE_LINK_RECORDS,
+  UNRESOLVED_HOST_ROUTE_LINKS_GLOBAL,
   VISIT_PASS_ORDER,
   serializeRenderRouteOptions,
   logger,
 } from '@cardstack/runtime-common';
 import type { SerializedError } from '@cardstack/runtime-common/error';
 import { inMemorySessionsGlobal } from '@cardstack/runtime-common/in-memory-sessions';
+import {
+  COMMAND_REQUEST_STORAGE_KEY_PREFIX,
+  COMMAND_REQUEST_TTL_MS,
+  commandRequestId,
+} from '@cardstack/runtime-common/command-request-storage';
 import type { ConsoleErrorEntry, PagePool } from './page-pool.ts';
 import { renderSessionOf, toAffinityKey } from './affinity.ts';
 import { batchStaleAfterMs } from './prerender-constants.ts';
+import { raceNodeTimeout, TIMED_OUT } from './node-race.ts';
 import type { UnresponsiveTabReport } from './unresponsive-tab-tracker.ts';
 import { getFailedNetworkRequests } from './network-inflight-tracker.ts';
 import {
@@ -53,6 +63,7 @@ import {
   type FileExtractCapture,
   type PrerenderCapture,
   cardRenderTimeout,
+  waitForFunctionUntil,
   withTimeout,
   transitionTo,
   buildCommandRunnerURL,
@@ -67,6 +78,7 @@ import {
   readVisitMemory,
   type VisitMemory,
 } from './chrome-memory.ts';
+import { parsePostRenderResetMs, resetTabToStandby } from './tab-reset.ts';
 
 // Budget for reading an automation run's tab heap as its command ends. The
 // read sits between the script's answer and the worker's commit, inside the
@@ -75,7 +87,6 @@ import {
 const RUN_TAB_HEAP_BUDGET_MS = 200;
 const log = logger('prerenderer');
 const reproduceLog = logger('prerenderer-reproduce');
-const commandRequestStorageKeyPrefix = 'boxel-command-request:';
 
 // Surfaces the per-stage wait breakdown from PagePool.getPage so
 // operators can tell "waited for the render semaphore" (saturation) apart
@@ -95,6 +106,10 @@ export type Timings = {
   launchMs: number;
   renderMs: number;
   waits: LaunchWaits;
+  // The post-render reset the visit waited out after its render and before
+  // its response (see `tab-reset.ts`). Absent when no reset ran: the reset
+  // is off, or the visit evicted its tab.
+  resetMs?: number;
 };
 
 type PoolInfo = {
@@ -159,9 +174,20 @@ const CAPTURE_FETCH_FAILURE_RE =
 // which the tab shares with every other tab of its BrowserContext.
 export function renderActorFor(auth: string): string | null {
   let session = renderSessionOf(auth);
-  return session.kind === 'user' || session.kind === 'run'
+  return session.kind === 'user' ||
+    session.kind === 'run' ||
+    session.kind === 'oauth-tab'
     ? session.user
     : null;
+}
+
+// Whether a tab is handed its sessions in the page's memory rather than in
+// localStorage: an automation run's token (ADR 026 §1.2), and an OAuth app's
+// tab tokens, which reach code the app chose. Anything a tab keeps in storage
+// its BrowserContext's other tabs can read.
+export function sessionsGoInMemory(auth: string): boolean {
+  let kind = renderSessionOf(auth).kind;
+  return kind === 'run' || kind === 'oauth-tab';
 }
 
 // A render timeout's diagnostics say whether the tab was still answering when
@@ -271,14 +297,98 @@ export class RenderRunner {
   // recycling. The tab itself is retired by the eviction either way.
   #onUnresponsiveTab: ((report: UnresponsiveTabReport) => void) | undefined;
 
+  // Budget for moving a tab off its rendered card before the visit releases
+  // it; `0` turns the reset off. See `tab-reset.ts`.
+  #postRenderResetMs: number;
+
   constructor(options: {
     pagePool: PagePool;
     boxelHostURL: string;
     onUnresponsiveTab?: (report: UnresponsiveTabReport) => void;
+    postRenderResetMs?: number;
   }) {
     this.#pagePool = options.pagePool;
     this.#boxelHostURL = options.boxelHostURL;
     this.#onUnresponsiveTab = options.onUnresponsiveTab;
+    this.#postRenderResetMs =
+      options.postRenderResetMs ?? parsePostRenderResetMs();
+  }
+
+  // Runs on the return path of a visit, capture or command, after its last
+  // read of the page and before `release()`, so no card outlives the render
+  // that mounted it on a pooled tab: the tab goes back to the host's empty
+  // standby route, which destroys the card's components and everything
+  // scheduled under their lifetimes. A tab that can't make that transition
+  // inside the budget is retired rather than handed to the next render with
+  // its card still running.
+  //
+  // Not run for a tab the caller already evicted (it never renders again,
+  // and a timed-out tab is the one least likely to answer), nor for a
+  // cancelled or thrown render: a cancel disposes or recycles the tab on its
+  // own path, a visit that threw is answered by a browser restart, and a
+  // capture or command that threw retires its tab
+  // (`#retireTabAfterThrow`). It runs even when the caller has gone away
+  // after its render, since the tab goes back to the pool either way.
+  //
+  // A command that timed out without being evicted still tries the reset
+  // rather than retiring its tab outright. Its command may be waiting on
+  // the network rather than holding the main thread, and then the reset
+  // lands, ends the command and keeps a warm tab. On a pinned tab it costs
+  // the budget before the retirement that would have followed anyway.
+  //
+  // Returns how long the reset held the caller, which it waits out before
+  // its response goes back, or `undefined` when the reset is off.
+  async #resetRenderedTab(
+    page: Page,
+    affinityKey: string,
+    pageId: string,
+  ): Promise<number | undefined> {
+    if (this.#postRenderResetMs <= 0) {
+      return undefined;
+    }
+    let outcome = await resetTabToStandby(page, this.#postRenderResetMs);
+    if (outcome.status === 'reset') {
+      return outcome.elapsedMs;
+    }
+    log.warn(
+      `post-render reset of tab ${pageId} for ${affinityKey} ` +
+        (outcome.status === 'timed-out'
+          ? `did not reach the standby route within ${this.#postRenderResetMs}ms`
+          : `failed: ${outcome.error ?? 'unknown error'}`) +
+        `; retiring the tab so its rendered card cannot keep running into the next render`,
+    );
+    await this.#retireUnresetTab(affinityKey, pageId, 'reset-failed');
+    return outcome.elapsedMs;
+  }
+
+  // A capture or command that threw left its tab in whatever state the
+  // throw found it, possibly still on the rendered card, and unlike a visit
+  // its throw restarts no browser. The tab is retired instead of reset: a
+  // page that just failed a CDP call is a poor bet to make a route
+  // transition, and a retirement costs the realm one warm tab, not its
+  // BrowserContext (see `PagePool.retireUnresettableTab` for when it is the
+  // realm's only tab). Skipped when the reset is off, which leaves every tab
+  // as it was before the reset existed.
+  async #retireTabAfterThrow(affinityKey: string, pageId: string) {
+    if (this.#postRenderResetMs <= 0) {
+      return;
+    }
+    log.warn(
+      `retiring tab ${pageId} for ${affinityKey}: its render threw, so it was not reset`,
+    );
+    await this.#retireUnresetTab(affinityKey, pageId, 'render-threw');
+  }
+
+  async #retireUnresetTab(
+    affinityKey: string,
+    pageId: string,
+    reason: 'reset-failed' | 'render-threw',
+  ) {
+    try {
+      await this.#pagePool.retireUnresettableTab(affinityKey, pageId, reason);
+    } catch (e) {
+      log.warn(`Error retiring unresettable tab ${pageId}:`, e);
+    }
   }
 
   async #getPageForAffinity(
@@ -521,11 +631,13 @@ export class RenderRunner {
     };
     this.#pagePool.resetConsoleErrors(pageId);
     // An automation run's token goes to the tab in memory only, never into
-    // anything the tab keeps (ADR 026 §1.2). The host drops it as the run
-    // answers, and a run that doesn't answer loses its tab. The run's tab
-    // holds no other session, so its storage is cleared of any. Every other
-    // command takes its sessions from storage.
-    let sessionsInMemory = renderSessionOf(auth).kind === 'run';
+    // anything the tab keeps (ADR 026 §1.2), and so do an OAuth app's tab
+    // tokens. The host drops them as the command answers, and a command that
+    // doesn't answer loses its tab. Such a tab holds no other session, so its
+    // storage is cleared of any. Every other command takes its sessions from
+    // storage.
+    let sessionsInMemory = sessionsGoInMemory(auth);
+    let isRun = renderSessionOf(auth).kind === 'run';
     const markTimeout = (status?: RunCommandResponse['status']) => {
       if (!poolInfo.timedOut && status === 'unusable') {
         poolInfo.timedOut = true;
@@ -534,6 +646,8 @@ export class RenderRunner {
     // When the command started in the tab, so a command that fails partway
     // still reports the tab time it held.
     let renderStart: number | undefined;
+    // The request this attempt stored, removed as the attempt ends.
+    let storageKey: string | undefined;
     try {
       // Page acquired but untouched — a cancel in this window doesn't
       // need eviction (the tab is still clean), so tag it `'queued'`.
@@ -543,9 +657,11 @@ export class RenderRunner {
       // tab slot if the caller aborted during the getPage handoff.
       throwIfAborted(signal, 'queued');
       renderStart = Date.now();
-      let requestId = randomUUID();
+      let createdAt = Date.now();
+      let requestId = commandRequestId(createdAt, randomUUID());
       let nonce = String(this.#nonce);
-      let storageKey = `${commandRequestStorageKeyPrefix}${requestId}`;
+      let requestKey = `${COMMAND_REQUEST_STORAGE_KEY_PREFIX}${requestId}`;
+      storageKey = requestKey;
       await abortable(signal, () =>
         page.evaluate(
           (
@@ -558,6 +674,8 @@ export class RenderRunner {
             input,
             requestNonce,
             createdAt,
+            requestPrefix,
+            abandonedBefore,
           ) => {
             if (inMemory) {
               localStorage.removeItem('boxel-session');
@@ -567,6 +685,23 @@ export class RenderRunner {
               delete (globalThis as any)[sessionsGlobal];
             }
             (globalThis as any).__boxelRenderActor = actor;
+            // Other tabs sharing this browser context may have stored
+            // requests their commands haven't read yet, so only a request
+            // older than the host reads is removed: one a closed or wedged
+            // tab left behind. Its id starts with the time it was stored.
+            // That keeps the origin's storage free for this request, which
+            // can be millions of characters (an automation's script and
+            // webhook body).
+            for (let i = localStorage.length - 1; i >= 0; i--) {
+              let stored = localStorage.key(i);
+              if (!stored?.startsWith(requestPrefix)) {
+                continue;
+              }
+              let storedAt = /^(\d+)-/.exec(stored.slice(requestPrefix.length));
+              if (storedAt && Number(storedAt[1]) < abandonedBefore) {
+                localStorage.removeItem(stored);
+              }
+            }
             localStorage.setItem(
               key,
               JSON.stringify({
@@ -581,11 +716,13 @@ export class RenderRunner {
           sessionsInMemory,
           inMemorySessionsGlobal,
           renderActorFor(auth),
-          storageKey,
+          requestKey,
           command,
           commandInput ?? null,
           nonce,
-          Date.now(),
+          createdAt,
+          COMMAND_REQUEST_STORAGE_KEY_PREFIX,
+          createdAt - COMMAND_REQUEST_TTL_MS,
         ),
       );
       await abortable(signal, () =>
@@ -600,7 +737,10 @@ export class RenderRunner {
         page,
         requestId,
         async () => {
-          const jsHandle = await page.waitForFunction(
+          // A command waits as long as its caller gave it (an automation
+          // run's time limit), which can outlast a single protocol call.
+          const jsHandle = await waitForFunctionUntil(
+            page,
             (expectedNonce: string) => {
               let containers = Array.from(
                 document.querySelectorAll(
@@ -636,7 +776,7 @@ export class RenderRunner {
                   cardResultString.length > 0 ? cardResultString : null,
               };
             },
-            { timeout: opts?.timeoutMs ?? cardRenderTimeout },
+            { timeoutMs: opts?.timeoutMs ?? cardRenderTimeout, signal },
             nonce,
           );
           try {
@@ -672,14 +812,26 @@ export class RenderRunner {
           poolInfo,
           'timeout',
         );
+        let renderMs = Date.now() - renderStart;
+        let resetMs = poolInfo.evicted
+          ? undefined
+          : await this.#resetRenderedTab(page, affinityKey, pageId);
         return {
           response,
-          timings: { launchMs, renderMs: Date.now() - renderStart, waits },
+          timings: {
+            launchMs,
+            renderMs,
+            waits,
+            ...(resetMs !== undefined ? { resetMs } : {}),
+          },
           pool: poolInfo,
         };
       }
 
       const payload = waitResult;
+      // The command-runner route answered, so it read the request and
+      // removed it.
+      storageKey = undefined;
 
       let consoleErrors = this.#pagePool.takeConsoleErrors(pageId);
 
@@ -706,7 +858,7 @@ export class RenderRunner {
       markTimeout(response.status);
       // Taken before the memory reading, which is not part of the command.
       let renderMs = Date.now() - renderStart;
-      if (sessionsInMemory) {
+      if (isRun) {
         // The whole tab's heap as this run's command ended: the host app's,
         // and whatever earlier runs on the tab left uncollected, beside the
         // run's own. The run's telemetry reads it from the response's
@@ -719,10 +871,17 @@ export class RenderRunner {
           };
         }
       }
+      // Last, after every read of the page, including the heap above.
+      let resetMs = await this.#resetRenderedTab(page, affinityKey, pageId);
 
       return {
         response,
-        timings: { launchMs, renderMs, waits },
+        timings: {
+          launchMs,
+          renderMs,
+          waits,
+          ...(resetMs !== undefined ? { resetMs } : {}),
+        },
         pool: poolInfo,
       };
     } catch (e) {
@@ -740,6 +899,9 @@ export class RenderRunner {
         poolInfo,
         'unusable',
       );
+      if (!poolInfo.evicted) {
+        await this.#retireTabAfterThrow(affinityKey, pageId);
+      }
       let response: RunCommandResponse = {
         status: 'error',
         error: e instanceof Error ? `${e.name}: ${e.message}` : `${e}`,
@@ -754,6 +916,12 @@ export class RenderRunner {
         pool: poolInfo,
       };
     } finally {
+      // A command whose route never answered may have left its request
+      // stored, holding room in storage this context's other tabs share
+      // until it ages out.
+      if (storageKey && !page.isClosed()) {
+        await removeStoredRequest(page, storageKey);
+      }
       release();
     }
   }
@@ -821,11 +989,19 @@ export class RenderRunner {
       // try so `finally { release() }` frees the tab slot if the caller
       // aborted during the getPage handoff.
       throwIfAborted(signal, 'queued');
+      // An OAuth app's capture holds tab tokens, which go to the tab in
+      // memory only, as a command's do.
+      let sessionsInMemory = sessionsGoInMemory(auth);
       await abortable(signal, () =>
         page.evaluate(
-          (sessionAuth, actor, sessionsGlobal) => {
-            localStorage.setItem('boxel-session', sessionAuth);
-            delete (globalThis as any)[sessionsGlobal];
+          (sessionAuth, inMemory, actor, sessionsGlobal) => {
+            if (inMemory) {
+              localStorage.removeItem('boxel-session');
+              (globalThis as any)[sessionsGlobal] = JSON.parse(sessionAuth);
+            } else {
+              localStorage.setItem('boxel-session', sessionAuth);
+              delete (globalThis as any)[sessionsGlobal];
+            }
             (globalThis as any).__boxelRenderActor = actor;
             // A capture renders through the same card branch as a visit, on a
             // tab drawn from the same affinity queue — and it names the card a
@@ -838,6 +1014,7 @@ export class RenderRunner {
             delete (globalThis as any).__boxelCardRenderData;
           },
           auth,
+          sessionsInMemory,
           renderActorFor(auth),
           inMemorySessionsGlobal,
         ),
@@ -1011,11 +1188,25 @@ export class RenderRunner {
         };
       }
 
+      let renderMs = Date.now() - renderStart;
+      let resetMs = poolInfo.evicted
+        ? undefined
+        : await this.#resetRenderedTab(page, affinityKey, pageId);
       return {
         response,
-        timings: { launchMs, renderMs: Date.now() - renderStart, waits },
+        timings: {
+          launchMs,
+          renderMs,
+          waits,
+          ...(resetMs !== undefined ? { resetMs } : {}),
+        },
         pool: poolInfo,
       };
+    } catch (e) {
+      if (!(e instanceof PrerenderCancelledError) && !poolInfo.evicted) {
+        await this.#retireTabAfterThrow(affinityKey, pageId);
+      }
+      throw e;
     } finally {
       release();
     }
@@ -1775,6 +1966,7 @@ export class RenderRunner {
             launchMs,
             waits,
             poolInfo,
+            affinityKey,
           );
         }
       }
@@ -2140,6 +2332,23 @@ export class RenderRunner {
           }
         }
 
+        // The `hrefTo` links that didn't resolve in the format renders
+        // above, which the prerender-html visit stores on the card's row.
+        // Read before the captures, whose renders store no HTML. Also read
+        // after a format render failed, since the error row needs them
+        // most, unless the tab was evicted or timed out and may not answer.
+        let unresolvedHostRouteLinks: UnresolvedHostRouteLinkRecords | null =
+          null;
+        if (
+          visitType === 'prerender-html' &&
+          !poolInfo.evicted &&
+          !poolInfo.timedOut
+        ) {
+          unresolvedHostRouteLinks = await abortable(signal, () =>
+            this.#readUnresolvedHostRouteLinks(page),
+          );
+        }
+
         // Declared captures capture on the same warm tab, after the
         // format renders (the hydrated card and its images are already
         // settled and cached). Only the prerender-html half captures — the
@@ -2203,6 +2412,15 @@ export class RenderRunner {
           ...(capturedDeps ? { deps: capturedDeps } : {}),
           ...(cardError ? { error: cardError } : {}),
           ...(cardCaptures ? { captures: cardCaptures } : {}),
+          ...(unresolvedHostRouteLinks?.links.length
+            ? { unresolvedHostRouteLinks: unresolvedHostRouteLinks.links }
+            : {}),
+          ...(unresolvedHostRouteLinks?.dropped
+            ? {
+                unresolvedHostRouteLinksDropped:
+                  unresolvedHostRouteLinks.dropped,
+              }
+            : {}),
           iconHTML,
           isolatedHTML,
           headHTML,
@@ -2227,6 +2445,7 @@ export class RenderRunner {
             launchMs,
             waits,
             poolInfo,
+            affinityKey,
           );
         }
 
@@ -2240,11 +2459,12 @@ export class RenderRunner {
         // broken card must still yield a good file row, so run the
         // standalone extract transition. On the eviction path no fallback
         // is possible (nothing can run on an unusable page), so the file
-        // half is absent for that attempt and its row degrades to an error
-        // row until the next index of the file. Auth failure is the other
-        // exception: the extract would hit the same wall, so mirror the
-        // card error onto the file half and end the visit — the same
-        // short-circuit a standalone extract pass takes on auth failure.
+        // half is absent for that attempt and the indexer gives the file
+        // row the page's error instead (`routeIndexVisitResult`). Auth
+        // failure is the other exception: the extract would hit the same
+        // wall, so mirror the card error onto the file half and end the
+        // visit — the same short-circuit a standalone extract pass takes on
+        // auth failure.
         if (fusedIndexPass && !response.fileExtract) {
           if (cardError && this.#isAuthError(cardError)) {
             response.fileExtract = {
@@ -2263,6 +2483,7 @@ export class RenderRunner {
               launchMs,
               waits,
               poolInfo,
+              affinityKey,
             );
           }
           if ((await runFileExtractPass()) === 'short-circuit') {
@@ -2274,6 +2495,7 @@ export class RenderRunner {
               launchMs,
               waits,
               poolInfo,
+              affinityKey,
             );
           }
         }
@@ -2676,6 +2898,7 @@ export class RenderRunner {
         launchMs,
         waits,
         poolInfo,
+        affinityKey,
       );
     } catch (e) {
       threw = true;
@@ -2705,9 +2928,13 @@ export class RenderRunner {
       // An evicted tab never renders again, so its stash goes with it. Skip
       // the evaluate there: eviction is how a render timeout ends, and a tab
       // that timed out is exactly the one whose renderer may not answer it.
+      // Skip it too when the post-render reset is on: the reset clears the
+      // stashes inside its own budget, and a tab whose reset didn't land is
+      // retired and pinned, so an evaluate here would only wait on it.
       if (
         (didStashFileRenderData || didStashCardRenderData) &&
-        !poolInfo.evicted
+        !poolInfo.evicted &&
+        this.#postRenderResetMs <= 0
       ) {
         // The stash only matters to a page that will render again, and
         // against a wedged page this evaluate can hang until the
@@ -2734,8 +2961,8 @@ export class RenderRunner {
   }
 
   // Awaited by every return path inside the visit's `try`, so the memory
-  // reading finishes on a tab this visit still holds: the `finally` that
-  // releases it runs only after.
+  // reading and the post-render reset finish on a tab this visit still
+  // holds: the `finally` that releases it runs only after.
   async #finalizeVisit(
     page: Page,
     response: RenderVisitResponse,
@@ -2744,6 +2971,7 @@ export class RenderRunner {
     launchMs: number,
     waits: LaunchWaits,
     poolInfo: PoolInfo,
+    affinityKey: string,
   ): Promise<{
     response: RenderVisitResponse;
     timings: Timings;
@@ -2763,9 +2991,18 @@ export class RenderRunner {
       // neither can report its own heap, while `/proc` still can.
       includeTab: !poolInfo.timedOut && !poolInfo.evicted,
     });
+    // Last, after every read of the rendered page, including the heap above.
+    let resetMs = poolInfo.evicted
+      ? undefined
+      : await this.#resetRenderedTab(page, affinityKey, pageId);
     return {
       response,
-      timings: { launchMs, renderMs, waits },
+      timings: {
+        launchMs,
+        renderMs,
+        waits,
+        ...(resetMs !== undefined ? { resetMs } : {}),
+      },
       pool: poolInfo,
       memory,
     };
@@ -2849,6 +3086,49 @@ export class RenderRunner {
         return null;
       }
       return deps.filter((dep): dep is string => typeof dep === 'string');
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  // The links that didn't resolve, which the host's link service records on
+  // a page global while the card renders. Best-effort like
+  // #readCapturedDeps: a page that died mid-read, or a host build that
+  // predates the record, reports null. Only well-formed entries are kept,
+  // and no more than the host keeps.
+  async #readUnresolvedHostRouteLinks(
+    page: Page,
+  ): Promise<UnresolvedHostRouteLinkRecords | null> {
+    try {
+      let record = (await page.evaluate((name: string) => {
+        let value = (globalThis as Record<string, unknown>)[name] as
+          | { links?: unknown; dropped?: unknown }
+          | undefined;
+        return value ? { links: value.links, dropped: value.dropped } : null;
+      }, UNRESOLVED_HOST_ROUTE_LINKS_GLOBAL)) as {
+        links?: unknown;
+        dropped?: unknown;
+      } | null;
+      if (!record || !Array.isArray(record.links)) {
+        return null;
+      }
+      let links = record.links
+        .filter(
+          (entry): entry is UnresolvedHostRouteLinkRecord =>
+            entry !== null &&
+            typeof entry === 'object' &&
+            typeof entry.form === 'string' &&
+            typeof entry.target === 'string' &&
+            typeof entry.reason === 'string' &&
+            typeof entry.realmURL === 'string' &&
+            Array.isArray(entry.formats),
+        )
+        .slice(0, MAX_UNRESOLVED_HOST_ROUTE_LINK_RECORDS);
+      let dropped =
+        typeof record.dropped === 'number' && record.dropped > 0
+          ? record.dropped
+          : 0;
+      return { links, dropped };
     } catch (_e) {
       return null;
     }
@@ -3264,5 +3544,28 @@ export class RenderRunner {
     } catch (e) {
       log.warn(`Error disposing affinity %s on %s:`, affinityKey, reason, e);
     }
+  }
+}
+
+// How long an attempt waits to remove its own stored request from a tab, so
+// a tab that has stopped answering holds its slot no longer than this.
+const REMOVE_STORED_REQUEST_BUDGET_MS = 1_000;
+
+// Removes one stored command request from the tab's localStorage, at most
+// `REMOVE_STORED_REQUEST_BUDGET_MS` later. A request it can't remove ages out
+// under the sweep the next request's handoff makes.
+async function removeStoredRequest(page: Page, key: string): Promise<void> {
+  let removal = page.evaluate((storedKey) => {
+    localStorage.removeItem(storedKey);
+  }, key);
+  try {
+    if (
+      (await raceNodeTimeout(removal, REMOVE_STORED_REQUEST_BUDGET_MS)) ===
+      TIMED_OUT
+    ) {
+      removal.catch(() => {});
+    }
+  } catch {
+    // A tab that closed or navigated away has nothing to remove.
   }
 }

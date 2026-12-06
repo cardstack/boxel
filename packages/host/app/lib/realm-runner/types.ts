@@ -23,6 +23,12 @@ export type RealmRunnerCallMethod =
   | 'images.generate'
   | 'workspaces.create'
   | 'workspaces.delete'
+  | 'automations.estimate'
+  | 'automations.preview'
+  | 'automations.runNow'
+  | 'automations.switchOn'
+  | 'automations.readRun'
+  | 'automations.readPreviewFile'
   | 'room.enableSkills'
   | 'room.disableSkills'
   | 'room.setModel'
@@ -44,6 +50,7 @@ export type RealmRunnerCallMethod =
   | 'ask'
   | 'progress.plan'
   | 'progress.milestone'
+  | 'progress.task'
   | 'progress.count'
   | 'console.log'
   | 'console.info'
@@ -61,11 +68,10 @@ export interface AutomationRunContext {
   // The URL of the automation card.
   url: string;
   // The trigger that started the run. A run started by hand (Preview, Run
-  // now) has kind `manual`; a follow-up to a batch of AI requests has kind
-  // `batch`.
+  // now) has kind `manual`.
   trigger: {
     label?: string;
-    kind: 'cron' | 'once' | 'webhook' | 'manual' | 'batch';
+    kind: 'cron' | 'once' | 'webhook' | 'manual';
   };
   // When the trigger was due; for a run started by hand, when it was asked
   // for.
@@ -114,6 +120,10 @@ export type RealmRunnerRequest =
       surface?: RealmRunnerSurface;
       // Given only on the automation surface.
       automation?: AutomationRunContext;
+      // Milliseconds added to the script's clock: a later pass of a run
+      // reads the time its first pass started, plus the time it has spent
+      // itself (see `run-journal.ts`). None when absent.
+      clockOffsetMs?: number;
       // Absolute URL of QuickJS's WASM file. The host resolves it because the
       // worker cannot: started from a `blob:` URL, it has no base to resolve
       // a root-relative asset path against.
@@ -143,6 +153,9 @@ export type RealmRunnerResponse =
   | { type: 'notify'; method: RealmRunnerCallMethod; args: unknown[] }
   // How many one-way calls the run has dropped past its limit so far.
   | { type: 'dropped'; count: number }
+  // The script ran until it could go no further without an answer: the ids
+  // of the calls it is waiting on, after QuickJS ran every job it could.
+  | { type: 'idle'; waiting: number[] }
   | { type: 'success'; result: RealmRunnerResult }
   | {
       type: 'error';

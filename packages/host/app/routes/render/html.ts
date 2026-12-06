@@ -13,6 +13,7 @@ import {
   type ResolvedCodeRef,
 } from '@cardstack/runtime-common';
 
+import type HostRouteLinksService from '@cardstack/host/services/host-route-links';
 import type NetworkService from '@cardstack/host/services/network';
 import type RealmService from '@cardstack/host/services/realm';
 
@@ -50,9 +51,10 @@ export interface Model {
   // index boilerplate placeholder instead of running through Glimmer.
   // Set only when `format === 'isolated'`, the card is the realm's
   // default index, the type chain begins with a recognized default
-  // index card (CardsGrid or Workspace), and the realm
-  // has not opted in via `includePrerenderedDefaultRealmIndex` on its
-  // RealmConfig card. The orchestrator in `card-prerender.gts`
+  // index card (CardsGrid or Workspace), and neither the render
+  // options (`prerenderDefaultIndex`, set when the realm has a host URL) nor
+  // the realm's RealmConfig card (`includePrerenderedDefaultRealmIndex`) ask
+  // for the full render. The orchestrator in `card-prerender.gts`
   // honours this flag by substituting the boilerplate string and
   // skipping the actual Glimmer render.
   useRealmIndexBoilerplate?: boolean;
@@ -61,6 +63,7 @@ export interface Model {
 export default class RenderHtmlRoute extends Route<Model> {
   @service declare network: NetworkService;
   @service declare router: RouterService;
+  @service declare private hostRouteLinks: HostRouteLinksService;
   @service declare realm: RealmService;
 
   // `refreshModel: true` so a batch capture can re-transition to a
@@ -133,9 +136,14 @@ export default class RenderHtmlRoute extends Route<Model> {
     let useRealmIndexBoilerplate =
       format === 'isolated' &&
       level === 0 &&
+      !renderModel!.renderOptions?.prerenderDefaultIndex &&
       this.#isDefaultRealmIndexCard(instance, types);
 
     let envelope = parseEnvelope(envelopeWidth, envelopeHeight);
+
+    // The links that don't resolve in this render are recorded under its
+    // format.
+    this.hostRouteLinks.noteRenderFormat(format);
 
     return { format, instance, Component, useRealmIndexBoilerplate, envelope };
   }
@@ -148,7 +156,9 @@ export default class RenderHtmlRoute extends Route<Model> {
   // substitutes a boilerplate placeholder for the captured HTML in
   // that case so the indexer doesn't pay for the (expensive) grid
   // fan-out render of every card in the realm. Published realms
-  // receive the opt-in automatically from the publish handler.
+  // receive the opt-in automatically from the publish handler. A realm
+  // with a host URL gets the full render through the render options
+  // instead, checked in model().
   #isDefaultRealmIndexCard(instance: CardDef, types: CodeRef[]): boolean {
     let cardRealmURL = instance[realmURL];
     if (

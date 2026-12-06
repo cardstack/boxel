@@ -43,6 +43,12 @@ const ICON_URLS: { [letter: string]: string } = Object.freeze({
   z: 'https://boxel-images.boxel.ai/icons/letter-z.png',
 });
 
+const BACKGROUND_IMAGES_URL =
+  'https://boxel-images.boxel.ai/background-images/';
+
+// Each of these also has a 1280px-wide copy under `1280w/`, which
+// scripts/upload-wallpaper-copies.sh makes and uploads. A wallpaper added here
+// needs that script run again before its small copy exists.
 const BACKGROUND_URLS: readonly string[] = Object.freeze([
   'https://boxel-images.boxel.ai/background-images/4k-arabic-teal.jpg',
   'https://boxel-images.boxel.ai/background-images/4k-arrow-weave.jpg',
@@ -114,4 +120,24 @@ export function iconURLFor(word: string): string | undefined {
 export function getRandomBackgroundURL(): string {
   let index = Math.floor(Math.random() * BACKGROUND_URLS.length);
   return BACKGROUND_URLS[index];
+}
+
+/**
+ * The 1280px-wide copy of a default wallpaper, for places that draw it small.
+ * Any other background URL is returned as is. The copies exist only for the
+ * JPEGs directly under the background-images folder, which are the ones
+ * scripts/upload-wallpaper-copies.sh resizes.
+ */
+export function smallBackgroundURL(backgroundURL: string): string {
+  if (
+    !BACKGROUND_URLS.includes(backgroundURL) ||
+    !backgroundURL.startsWith(BACKGROUND_IMAGES_URL) ||
+    !backgroundURL.endsWith('.jpg') ||
+    backgroundURL.slice(BACKGROUND_IMAGES_URL.length).includes('/')
+  ) {
+    return backgroundURL;
+  }
+  return `${BACKGROUND_IMAGES_URL}1280w/${backgroundURL.slice(
+    BACKGROUND_IMAGES_URL.length,
+  )}`;
 }

@@ -235,6 +235,16 @@ module('Acceptance | prerender | html', function (hooks) {
             },
           },
         },
+        'with space.json': {
+          data: {
+            meta: {
+              adoptsFrom: {
+                module: './broken',
+                name: 'Broken',
+              },
+            },
+          },
+        },
         'Pet/mango.json': {
           data: {
             attributes: { name: 'Mango' },
@@ -992,6 +1002,23 @@ module('Acceptance | prerender | html', function (hooks) {
     assert.ok(
       deps.some((dep) => dep.includes(`${testRealmURL}broken`)),
       'deps include failing module',
+    );
+  });
+
+  test('an error names a card whose id has an escaped character by that id', async function (assert) {
+    let url = `${testRealmURL}with%20space.json`;
+    await visit(renderPath(url, '/html/isolated/0'));
+    let { value } = await capturePrerenderResult('textContent', 'error');
+    let { error }: RenderError = JSON.parse(value);
+    assert.strictEqual(error.status, 406, 'the card fails to render');
+
+    let errorElement = document.querySelector(
+      '[data-prerender-error]',
+    ) as HTMLElement | null;
+    assert.strictEqual(
+      errorElement?.dataset.prerenderId,
+      `${testRealmURL}with%20space`,
+      'the error names the id the render asked for, not a decoded one',
     );
   });
 });
