@@ -36,6 +36,8 @@ import {
 } from '@cardstack/runtime-common/ai-batches';
 import { saveRunJournal } from '@cardstack/runtime-common/automation-run-journal';
 import {
+  addAutomationRunTabTime,
+  finishAutomationRun,
   previewFilesKeptUntil,
   returnAutomationRunToWaiting,
   startAutomationRunAttempt,
@@ -394,6 +396,65 @@ module(basename(import.meta.filename), function (hooks) {
         refusedReport.body.data.attributes.heldCaps,
         null,
         'a run refused before admission has none',
+      );
+    });
+
+    test('a run’s report gives the tab time its time limit counts, which leaves out a wait for batched AI', async function (assert) {
+      let run = await newRun(OWNER);
+      let timings = async () => {
+        let response = await get(AUTOMATION_RUN_REPORT_PATH, WRITER, {
+          run: run.id,
+        });
+        assert.strictEqual(response.status, 200, response.text);
+        return response.body.data.attributes.timings;
+      };
+
+      // The first pass runs its script for 40 seconds of tab time, which
+      // its attempt records before the run waits on the pass's batch.
+      await startAutomationRunAttempt(dbAdapter, run.id, 1);
+      await addAutomationRunTabTime(dbAdapter, run.id, 40_000);
+      await waitOn(run, 1, 'batch-tab-time', { requestCount: 1 });
+      let waiting = await timings();
+      assert.strictEqual(waiting.tabMs, 40_000, 'the first pass’s tab time');
+      assert.strictEqual(
+        waiting.passStartedAt,
+        null,
+        'a waiting run has no pass running',
+      );
+
+      // The batch is answered an hour later, and the next pass starts.
+      await setRun(run.id, `started_at = now() - interval '1 hour'`);
+      await nextPass(run.id, 2);
+      let running = await timings();
+      assert.strictEqual(
+        running.tabMs,
+        40_000,
+        'while a pass runs, the tab time of the passes before it',
+      );
+      assert.strictEqual(
+        typeof running.passStartedAt,
+        'string',
+        'and when the running pass started, which its time counts from',
+      );
+      assert.true(
+        Date.parse(running.passStartedAt) >
+          Date.parse(running.startedAt) + 30 * 60 * 1000,
+        'the running pass started long after the run did',
+      );
+
+      // The second pass takes 20 seconds of tab time and the run completes.
+      await addAutomationRunTabTime(dbAdapter, run.id, 20_000);
+      await finishAutomationRun(dbAdapter, run.id, 2, { state: 'complete' });
+      let ended = await timings();
+      assert.strictEqual(
+        ended.tabMs,
+        60_000,
+        'an ended run’s tab time is every pass’s, without the hour it waited',
+      );
+      assert.strictEqual(ended.passStartedAt, null);
+      assert.true(
+        ended.runMs >= 60 * 60 * 1000,
+        'the run’s time from start to finish still takes in the wait',
       );
     });
 

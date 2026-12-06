@@ -5324,6 +5324,157 @@ module('Acceptance | automation view', function (hooks) {
             ),
           );
         });
+
+        // The run's time limit counts the tab time its passes took, which a
+        // wait for batched AI between passes leaves out (`tabMs`), while
+        // `runMs` runs from the first start to the finish.
+        const HELD_20_MIN = {
+          callApiCalls: 10,
+          responseBytes: 1_000_000,
+          resolveCalls: 10,
+          aiCredits: 10,
+          writes: 5,
+          seconds: 1200,
+        };
+        const WAITED_TIMINGS = {
+          createdAt: '2030-01-01T08:30:00.000Z',
+          startedAt: '2030-01-01T08:30:05.000Z',
+          commitStartedAt: '2030-01-01T09:18:58.000Z',
+          committedAt: '2030-01-01T09:18:59.000Z',
+          finishedAt: '2030-01-01T09:19:00.000Z',
+          queuedMs: 5000,
+          runMs: 2_935_000,
+          commitMs: 1000,
+        };
+
+        function listEnded() {
+          list([run('digest', { milestones: ENDED })]);
+        }
+
+        test('a run that waited for batched AI longer than its time limit reads its run time from its tab time, and says the wait doesn’t count', async function (assert) {
+          listEnded();
+          reports.set(
+            'digest',
+            report({
+              milestones: ENDED,
+              timings: {
+                ...WAITED_TIMINGS,
+                tabMs: 180_000,
+                passStartedAt: null,
+              },
+              batches: [{ ...BATCH, outcome: 'read', state: 'completed' }],
+              heldCaps: HELD_20_MIN,
+            }),
+          );
+          await openRun('digest', 'Complete');
+          await showTab('Limits');
+          assert
+            .dom('[data-test-automation-run-limit="seconds"]')
+            .hasText(
+              'Run time 3 min of 20 min',
+              'the run time is the tab time, not the 49 minutes from start to finish',
+            )
+            .doesNotHaveAttribute(
+              'data-test-automation-run-limit-reached',
+              'a run whose tab time stayed within its time limit doesn’t read as reaching the limit',
+            );
+          assert
+            .dom('[data-test-automation-run-limits-batch-wait]')
+            .hasText(
+              'Run time counts only the time the automation’s script ran. The run’s wait for batched AI doesn’t count toward the limit.',
+            );
+        });
+
+        test('a run whose tab time reached its time limit across its passes reads as reaching the limit', async function (assert) {
+          listEnded();
+          reports.set(
+            'digest',
+            report({
+              milestones: ENDED,
+              timings: {
+                ...WAITED_TIMINGS,
+                tabMs: 1_200_000,
+                passStartedAt: null,
+              },
+              batches: [{ ...BATCH, outcome: 'read', state: 'completed' }],
+              heldCaps: HELD_20_MIN,
+            }),
+          );
+          await openRun('digest', 'Complete');
+          await showTab('Limits');
+          assert
+            .dom('[data-test-automation-run-limit="seconds"]')
+            .hasText('Run time 20 min of 20 min')
+            .hasAttribute('data-test-automation-run-limit-reached', 'true');
+        });
+
+        test('a run whose pass is running counts the passes before it and the pass’s time so far', async function (assert) {
+          let running = milestones(
+            'digest',
+            'running',
+            [
+              { name: 'Fetch open issues', ms: 3000 },
+              { name: 'Group by label', ms: 4000, ended: false },
+            ],
+            { finishedAt: null },
+          );
+          list([
+            run('digest', {
+              state: 'running',
+              step: 'script',
+              finishedAt: null,
+              milestones: running,
+            }),
+          ]);
+          logs.set('digest', { state: 'running', lines: [] });
+          // The earlier passes took 19 minutes of tab time, and the pass
+          // running started 2 minutes ago, long after the run did.
+          reports.set(
+            'digest',
+            report({
+              state: 'running',
+              milestones: running,
+              timings: {
+                ...WAITING_TIMINGS,
+                tabMs: 1_140_000,
+                passStartedAt: new Date(Date.now() - 120_000).toISOString(),
+              },
+              batches: [{ ...BATCH, outcome: 'read', state: 'completed' }],
+              heldCaps: HELD_20_MIN,
+            }),
+          );
+          await openRun('digest', 'Running');
+          await showTab('Limits');
+          assert
+            .dom('[data-test-automation-run-limit="seconds"]')
+            .hasAttribute(
+              'data-test-automation-run-limit-reached',
+              'true',
+              'the passes before the running one and the running pass’s time add up past the limit',
+            )
+            .includesText('of 20 min');
+        });
+
+        test('a server that reports no tab time leaves the run’s time from start to finish, with no note on the wait', async function (assert) {
+          listEnded();
+          reports.set(
+            'digest',
+            report({
+              milestones: ENDED,
+              timings: WAITED_TIMINGS,
+              batches: [{ ...BATCH, outcome: 'read', state: 'completed' }],
+              heldCaps: HELD_20_MIN,
+            }),
+          );
+          await openRun('digest', 'Complete');
+          await showTab('Limits');
+          assert
+            .dom('[data-test-automation-run-limit="seconds"]')
+            .hasText('Run time 48 min 55 s of 20 min');
+          assert
+            .dom('[data-test-automation-run-limits-batch-wait]')
+            .doesNotExist();
+        });
       });
     });
   });

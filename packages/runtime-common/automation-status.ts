@@ -106,15 +106,18 @@ export type AutomationLastRun = RunMilestones;
 export type AutomationCurrentRun = RunMilestones;
 
 // What the automation's last ended run used of each per-run cap, read from
-// the run's row: the counts the realm holds the run to, and the run's wall
-// time, which the `seconds` cap bounds.
+// the run's row: the counts the realm holds the run to, and the seconds of
+// prerender tab time its passes took (`prerender_tab_ms`), which the
+// `seconds` cap bounds. The time a run spends waiting for batched AI between
+// passes holds no tab and doesn't count against the cap, so `seconds` leaves
+// it out: a run can take far longer from start to finish than its cap.
 export interface AutomationRunUsage {
   callApiCalls: number;
   responseBytes: number;
   resolveCalls: number;
   aiCredits: number;
   writes: number;
-  seconds: number | null;
+  seconds: number;
 }
 
 // The per-run caps the automation's last ended run was held to, as its
@@ -502,8 +505,7 @@ async function readRunUsage(
   limits: AutomationRunLimits | null;
 }> {
   let [run] = (await querier([
-    'SELECT call_api_calls, call_api_response_bytes, resolve_calls, ai_credits_spent, writes, held_caps,',
-    'EXTRACT(EPOCH FROM finished_at - started_at) AS seconds',
+    'SELECT call_api_calls, call_api_response_bytes, resolve_calls, ai_credits_spent, writes, held_caps, prerender_tab_ms',
     'FROM automation_runs WHERE id =',
     param(runId),
   ])) as {
@@ -513,7 +515,7 @@ async function readRunUsage(
     ai_credits_spent: number | string;
     writes: number;
     held_caps: PgPrimitive;
-    seconds: number | string | null;
+    prerender_tab_ms: number | string;
   }[];
   if (!run) {
     return { usage: null, limits: null };
@@ -525,7 +527,7 @@ async function readRunUsage(
       resolveCalls: Number(run.resolve_calls),
       aiCredits: Number(run.ai_credits_spent),
       writes: Number(run.writes),
-      seconds: run.seconds === null ? null : Math.round(Number(run.seconds)),
+      seconds: Math.round(Number(run.prerender_tab_ms) / 1000),
     },
     limits: heldCapsFromColumn(run.held_caps),
   };

@@ -51,6 +51,7 @@ import {
 } from '@cardstack/runtime-common/automation-notices';
 import {
   addAutomationRunCounts,
+  addAutomationRunTabTime,
   cancelAutomationRun,
   createAutomationRun,
   endAutomationRunAtCap,
@@ -554,6 +555,56 @@ module(basename(import.meta.filename), function (hooks) {
         on.lastRunLimits,
         held,
         'a switched-on automation reports them the same',
+      );
+    });
+
+    test('the last run’s run time is the tab time its time limit counts, which leaves out a wait for batched AI', async function (assert) {
+      await writeAutomation();
+      let held = {
+        callApiCalls: 0,
+        responseBytes: 0,
+        resolveCalls: 0,
+        aiCredits: 0,
+        writes: 5,
+        seconds: 1200,
+      };
+      // A run held to 20 minutes that took `tabMs` of tab time and `took`
+      // from its start to its finish.
+      let ranFor = async (slot: string, tabMs: number, took: string) => {
+        let run = await createAutomationRun(dbAdapter, {
+          automationId: rri(automationURL()),
+          realm: ri(testRealm.url),
+          trigger: 'nightly',
+          slot,
+          actsAs: PAYER,
+        });
+        await startAutomationRunAttempt(dbAdapter, run.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, run.id, 1, held);
+        await addAutomationRunTabTime(dbAdapter, run.id, tabMs);
+        await finishAutomationRun(dbAdapter, run.id, 1, { state: 'complete' });
+        await query(dbAdapter, [
+          `UPDATE automation_runs SET started_at = finished_at - interval '${took}' WHERE id =`,
+          param(run.id),
+        ]);
+        let status = attributesOf(
+          (await statusOf(ADMIN, ['read', 'write'])).body,
+        );
+        assert.strictEqual(status.lastRun?.runId, run.id);
+        return status.lastRunUsage;
+      };
+
+      let waited = await ranFor('slot-waited', 180_000, '49 minutes');
+      assert.strictEqual(
+        waited?.seconds,
+        180,
+        'a run that waited 46 minutes for batched AI used 3 minutes of its 20-minute limit',
+      );
+
+      let near = await ranFor('slot-near', 1_150_400, '20 minutes');
+      assert.strictEqual(
+        near?.seconds,
+        1150,
+        'a run whose tab time nears its limit reads as near it',
       );
     });
 
