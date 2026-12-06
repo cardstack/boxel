@@ -1524,6 +1524,8 @@ export type CallApiSlotKey = 'userKey' | 'apiKey';
 // Where in the request a slot stands, which is also where its value is sent.
 export type CallApiSlotPlacement = 'header' | 'query' | 'path' | 'body';
 
+export type CallApiSlotTransform = 'basic' | 'cdpJwt' | 'cdpWalletAuth';
+
 // One credential the request carries, as lowering found it written. The
 // request template keeps the slot's text exactly where the author put it; this
 // is the index of them, read without walking the template.
@@ -1533,8 +1535,9 @@ export interface CallApiSlot {
   name: string;
   key: CallApiSlotKey;
   // Applied to the value before it is sent. `basic` is the base64 of the value
-  // as HTTP Basic authentication takes it.
-  transform?: 'basic';
+  // as HTTP Basic authentication takes it; `cdpJwt` and `cdpWalletAuth` mint
+  // request-bound Coinbase CDP v2 JWTs on the realm server at send time.
+  transform?: CallApiSlotTransform;
   placement: CallApiSlotPlacement;
   // The dotted path to the string that carries it — `headers.authorization`,
   // `json.auth.token`.

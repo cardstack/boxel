@@ -3582,4 +3582,56 @@ module('Integration | approve pages', function (hooks) {
     assert.dom('[data-test-approve-signed-in-only-note]').doesNotExist();
     assert.dom('[data-test-approve-confirmation]').exists({ count: 1 });
   });
+
+  test('named userKey slots include the slot name in their section headings', async function (assert) {
+    let served = routes['POST _key-bindings/batch']!;
+    serve({
+      'POST _key-bindings/batch': async (request) => {
+        let answer = await served(request);
+        let attributes = (answer.body as any).data.attributes;
+        attributes.groups = [
+          {
+            ...attributes.groups[0],
+            operations: [
+              operation('readChain', 'Read on-chain state', {
+                slots: [
+                  {
+                    slot: 'userKey:cdpRpc',
+                    key: 'userKey',
+                    status: 'new',
+                    snapshot: snapshot('{"method":"eth_blockNumber"}'),
+                    fingerprint: 'fp-readChain',
+                  },
+                ],
+              }),
+              operation('signTx', 'Sign sponsored transaction', {
+                slots: [
+                  {
+                    slot: 'userKey:cdpWallet',
+                    key: 'userKey',
+                    status: 'new',
+                    snapshot: snapshot('{"hash":"0x1234"}'),
+                    fingerprint: 'fp-signTx',
+                  },
+                ],
+              }),
+            ],
+          },
+        ];
+        return refilled(answer);
+      },
+    });
+    visitShell(opened);
+    await render(<template><ApprovePage /></template>);
+    await waitFor('[data-test-approve-form]');
+
+    assert
+      .dom('[data-test-approve-slot="userKey:cdpRpc"]')
+      .hasAttribute('data-test-approve-slot-kind', 'userKey')
+      .includesText('Your own key: cdpRpc');
+    assert
+      .dom('[data-test-approve-slot="userKey:cdpWallet"]')
+      .hasAttribute('data-test-approve-slot-kind', 'userKey')
+      .includesText('Your own key: cdpWallet');
+  });
 });
