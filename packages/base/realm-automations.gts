@@ -151,11 +151,37 @@ interface StateLook {
   dot: boolean;
 }
 
-// The automation's state as a chip. A run in progress reads as Running
-// whatever the row's state, since the run is what a viewer watches.
+// Whether Boxel goes on running the automation's runs: active, or done with
+// the run of its last slot still going, since the tick marks the automation
+// done in the pass that starts that run.
+function runsGoOn(automation: Automation) {
+  let { attributes } = automation;
+  return (
+    attributes.switchedOn &&
+    (attributes.state === 'active' || attributes.state === 'done')
+  );
+}
+
+// The automation's run in progress, when the run is waiting for batched AI
+// between passes and nothing but the batched AI holds the run. A pause or a
+// wait for key approval holds a waiting run too, and waiting for credits
+// keeps the run's next pass from spending, so the automation's state then
+// says why.
+function runWaitingForBatchedAI(automation: Automation) {
+  let { currentRun } = automation.attributes;
+  return currentRun?.waiting && runsGoOn(automation) ? currentRun : undefined;
+}
+
+// The automation's state as a chip. A running run reads as Running whatever
+// the row's state, and a run waiting for batched AI reads as Waiting for
+// batched AI while the automation is on, since the run is what a viewer
+// watches.
 export function automationStateLook(automation: Automation): StateLook {
   let { attributes } = automation;
-  if (attributes.currentRun) {
+  if (runWaitingForBatchedAI(automation)) {
+    return { label: 'Waiting for batched AI', tone: 'info', dot: true };
+  }
+  if (attributes.currentRun && !attributes.currentRun.waiting) {
     return { label: 'Running', tone: 'info', dot: false };
   }
   if (!attributes.switchedOn) {
@@ -486,11 +512,17 @@ function credentialFix(notice: AutomationNotice): string {
 }
 
 // Where a run in progress is: the milestone the script last reported, with
-// the last task the script reported inside the milestone, or, once the
-// script is over, the commit.
+// the last task the script reported inside the milestone, the milestone a
+// run waits for batched AI in, or, once the script is over, the commit.
 export function runningText(automation: Automation): string | undefined {
+  let waiting = runWaitingForBatchedAI(automation);
+  if (waiting) {
+    return waiting.milestone
+      ? `Waiting for batched AI in “${waiting.milestone}”`
+      : 'Waiting for batched AI';
+  }
   let run = automation.attributes.currentRun;
-  if (!run) {
+  if (!run || run.waiting) {
     return undefined;
   }
   if (run.committing) {
@@ -1186,16 +1218,15 @@ class AutomationGlance extends GlimmerComponent<AutomationGlanceSignature> {
     return glanceText(this.args.automation);
   }
 
-  // The open batches of an active automation with no run in progress, when
-  // the earliest deadline comes before the next run: the automation's run
-  // waits on batched AI until then. Past the deadline, the run waits for the
-  // tick to start its next pass.
+  // The open batches of an automation whose runs go on, with no run
+  // running, when the earliest deadline comes before the next run: the
+  // automation's run waits on batched AI until then. Past the deadline, the
+  // run waits for the tick to start its next pass.
   private get waitingBatches() {
     let { attributes } = this.args.automation;
     let batches =
-      !attributes.currentRun &&
-      attributes.switchedOn &&
-      attributes.state === 'active'
+      (!attributes.currentRun || attributes.currentRun.waiting) &&
+      runsGoOn(this.args.automation)
         ? attributes.openBatches
         : null;
     if (!batches) {
@@ -1260,9 +1291,9 @@ class AutomationGlance extends GlimmerComponent<AutomationGlanceSignature> {
           @dot={{this.look.dot}}
           data-test-realm-automation-state={{this.look.label}}
         >
-          {{#if @automation.attributes.currentRun}}
+          {{#unless this.look.dot}}
             <Spinner @size='xs' aria-hidden='true' />
-          {{/if}}
+          {{/unless}}
           {{this.look.label}}
         </Chip>
       </:trailing>
