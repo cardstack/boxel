@@ -39,6 +39,53 @@ module('Integration | Component | select', function (hooks) {
     );
   });
 
+  test('with a search box, the last option scrolls into view inside the dropdown', async function (assert) {
+    let manyOptions = Array.from({ length: 12 }, (_, i) => `Option ${i + 1}`);
+    await render(
+      <template>
+        <BoxelSelect
+          @options={{manyOptions}}
+          @onChange={{noop}}
+          @searchEnabled={{true}}
+          @renderInPlace={{true}}
+          data-test-select
+          as |option|
+        >
+          <span data-test-select-option>{{option}}</span>
+        </BoxelSelect>
+      </template>,
+    );
+    await click('[data-test-select]');
+    let dropdown = document.querySelector(
+      '.boxel-select__dropdown',
+    ) as HTMLElement;
+    let list = dropdown.querySelector(
+      '.ember-power-select-options',
+    ) as HTMLElement;
+    assert
+      .dom('.ember-power-select-search', dropdown)
+      .exists('the search box sits above the list');
+    assert.true(
+      list.scrollHeight > list.clientHeight,
+      'the options overflow the list, so it scrolls',
+    );
+
+    list.scrollTop = list.scrollHeight;
+    let options = dropdown.querySelectorAll('[data-test-select-option]');
+    let last = options[options.length - 1] as HTMLElement;
+    let dropdownBox = dropdown.getBoundingClientRect();
+    let lastBox = last.getBoundingClientRect();
+    assert.strictEqual(last.textContent?.trim(), 'Option 12');
+    assert.true(
+      lastBox.bottom <= dropdownBox.bottom,
+      `the last option (bottom ${lastBox.bottom}) ends inside the dropdown (bottom ${dropdownBox.bottom})`,
+    );
+    assert.true(
+      list.getBoundingClientRect().bottom <= dropdownBox.bottom,
+      'the list ends inside the dropdown, so no row sits under its clip',
+    );
+  });
+
   test("a caller's one-class rule overrides the disabled state", async function (assert) {
     // BoxelSelect's disabled rule out-specifies a single class, so the
     // caller wins only while that rule sits in a cascade layer

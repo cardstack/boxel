@@ -448,6 +448,27 @@ export default class BoxelSelect<ItemT = any> extends Component<
           max-height: var(--boxel-select-max-height, 12.5rem);
           overflow: hidden;
           font-family: inherit;
+          /* A column, so the options list gets the height left under a
+             search box (or any before-options content) and scrolls within
+             it. In block flow the list keeps its own max-height, runs past
+             the dropdown's, and the overflow clip hides its last rows where
+             no scrolling reaches them. */
+          display: flex;
+          flex-direction: column;
+        }
+
+        /* power-select wraps the list in this div; it passes the column's
+           remaining height down to the list. */
+        :global(.boxel-select__dropdown .ember-power-select-options-wrapper) {
+          display: flex;
+          flex-direction: column;
+          min-height: 0;
+        }
+
+        :global(
+          .boxel-select__dropdown .ember-power-select-options-wrapper > ul
+        ) {
+          min-height: 0;
         }
 
         :global(
