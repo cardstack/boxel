@@ -30,10 +30,11 @@ const SPRING = {
   arrive: { stiffness: 360, damping: 30, mass: 1 },
 } as const;
 
-// Shared deterministic flight duration + iOS-style ease-out curve so the front
-// card (tile <-> stack item) and the back card (receding/uncovering parent)
-// start and finish on the exact same frame with zero trailing background motion.
+// Shared iOS-style ease-out curve for front and back stack flights. The back
+// stack card (`BACK_DURATION`) runs a tad longer than the front tile <-> card
+// flight (`FLIGHT_DURATION`) so it settles gently just after the front lands.
 const FLIGHT_DURATION = 0.38;
+const BACK_DURATION = 0.43;
 const FLIGHT_EASE = [0.22, 1, 0.36, 1] as const;
 
 const FADE = [0.33, 0, 0.2, 1] as const;
@@ -42,13 +43,16 @@ const FADE = [0.33, 0, 0.2, 1] as const;
 // atom card tile (live or prerendered), a cards-grid item, or a control.
 // Choreo captures the pressed element's box and face at pointerdown and keeps
 // it as the card's `returnAddress`, so closing the card flies it right back
-// into the tile it came from. The covered parent card stays as its single live
-// DOM element (no `still` clone) at its resting z-index so click-frame latency
-// stays low and z-index order is strictly monotonic through settle.
+// into the tile it came from. When a click covers and narrows a wide parent
+// card (`1200px -> 666px`), `still` carries a frozen picture of the parent at
+// its pre-click width and scales it down (`1.0 -> 0.555`) cleanly behind the
+// opening card—avoiding any `1.8x` text blowup, bottom overflow, or surface
+// mismatch.
 export const STACK_PRESS = {
   identity: 'data-boxel-card-id',
   role: STACK_ITEM_ROLE,
   skin: false,
+  still: '[data-stack-item]',
   source:
     '[data-boxel-card-id][data-boxel-card-format="fitted"], [data-boxel-card-id][data-boxel-card-format="embedded"], [data-boxel-card-id][data-boxel-card-format="atom"], [data-cards-grid-item], button:not([data-choreo-press-proxy]), a[href], [role="button"]',
 };
@@ -188,16 +192,14 @@ export default class StackMotion extends Component<Signature> {
         >
           {{yield}}
           {{! Cards staying on the stack (covered, uncovered, expanded,
-              restored) animate their surface symmetrically around horizontal
-              center (`surface-center`) while content stays centered at 1:1
-              scale (never shifting left/right, stretching, or blowing up 1.8x
-              when a wide card buries to 666px), locked to the same duration
-              and ease as the front card so front and back always settle
-              together. }}
+              restored) scale uniformly pinned to top-center (`crop` clips any
+              bottom overflow so cards stay contained inside the viewport and
+              never crop on uncover). Covered parents fly as a `still` scaling
+              down from 1.0 -> 0.555 so wide cards never pop to 1.8x. }}
           <c.Crossing
             @movers='moved'
-            @size='surface-center'
-            @duration={{FLIGHT_DURATION}}
+            @size='crop'
+            @duration={{BACK_DURATION}}
             @ease={{FLIGHT_EASE}}
             @leave={{DURATION.enter}}
             @arrive={{DURATION.enter}}

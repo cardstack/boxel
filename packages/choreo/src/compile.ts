@@ -548,11 +548,46 @@ function resolveMove(
     | undefined;
   if (scaleMode) {
     // handled above: the match block owns both translation and scale
-  } else if (
-    (step.size === 'surface' || surfaceCenter) &&
-    !holdsStart &&
-    sprite.surface
-  ) {
+  } else if (surfaceCenter && !holdsStart && sprite.surface) {
+    // 'surface-center': horizontally-centered sizing for centered stack cards.
+    // - Growing horizontally (uncovering a buried card, e.g. 666px -> 1200px):
+    //   uniform scale (`from.width / to.width` -> 1, always < 1) pinned to
+    //   top-centre so the entire card zooms up cleanly with zero cropping,
+    //   zero horizontal shift, and zero text stretch.
+    // - Shrinking horizontally (burying a card, e.g. 1200px -> 666px):
+    //   only the paint-only surface scales symmetrically about horizontal
+    //   centre (`x: [dw / 2, 0]` + `scaleX`) while content stays dead centre
+    //   at 1:1 scale (never blowing up 1.8x or shifting left/right).
+    const dw = to.width - from.width;
+    const dh = to.height - from.height;
+    if (dw > 0.5 && to.width > 0) {
+      const s = from.width / to.width;
+      const cy = (1 - s) * (-to.height / 2);
+      const y = -dy + cy;
+      if (y !== 0) {
+        target['y'] = [y, 0];
+        pairs.push([y, 0]);
+      }
+      target['scale'] = [s, 1];
+      pairs.push([s, 1]);
+    } else {
+      surface = {};
+      if (dw < -0.5 && to.width > 0) {
+        const sx = from.width / to.width;
+        surface['x'] = [dw / 2, 0];
+        surface['scaleX'] = [sx, 1];
+        pairs.push([sx, 1]);
+      }
+      if (dh < -0.5 && to.height > 0) {
+        const sy = from.height / to.height;
+        surface['scaleY'] = [sy, 1];
+        pairs.push([sy, 1]);
+      }
+      if (!Object.keys(surface).length) {
+        surface = undefined;
+      }
+    }
+  } else if (step.size === 'surface' && !holdsStart && sprite.surface) {
     // 'surface': the participant is laid out once at its new size and only
     // travels; its change of size is seen whole and no text ever scales.
     // Each axis takes the one mechanism that cannot disagree with itself:
@@ -561,38 +596,21 @@ function resolveMove(
     // paint; on an axis it SHRINKS on, the content already fits and only
     // the paint-only surface scales down from the old box, and the window
     // stands wide open there for the whole flight so it never clips it.
-    //
-    // 'surface-center' is the horizontally-centered variant for centered
-    // stack cards: position travels centre-to-centre horizontally (`dx`),
-    // horizontal growth opens the clip window symmetrically on left and
-    // right, and horizontal shrinkage scales the surface about its
-    // horizontal centre (`x: [dw / 2, 0]` + `scaleX`) so centered cards
-    // never shift left or right while resizing.
     const dw = to.width - from.width;
     const dh = to.height - from.height;
     const px = (v: number) => v.toFixed(2);
     // a shrinking axis keeps its window open by the surface's overflow
-    const openX = dw < 0 ? px(surfaceCenter ? dw / 2 : dw) : '0';
-    const openLeft = surfaceCenter ? openX : '0';
+    const openX = dw < 0 ? px(dw) : '0';
     const openY = dh < 0 ? px(dh) : '0';
     if (dw > 0.5 || dh > 0.5) {
-      const growRight = dw > 0 ? px(surfaceCenter ? dw / 2 : dw) : openX;
-      const growLeft = surfaceCenter
-        ? dw > 0
-          ? px(dw / 2)
-          : openLeft
-        : '0';
       target['clipPath'] = [
-        `inset(0px ${growRight}px ${dh > 0 ? px(dh) : openY}px ${growLeft}px)`,
-        `inset(0px ${openX}px ${openY}px ${openLeft}px)`,
+        `inset(0px ${dw > 0 ? px(dw) : openX}px ${dh > 0 ? px(dh) : openY}px 0px)`,
+        `inset(0px ${openX}px ${openY}px 0px)`,
       ];
     }
     surface = {};
     if (dw < -0.5 && to.width > 0) {
       const sx = from.width / to.width;
-      if (surfaceCenter) {
-        surface['x'] = [dw / 2, 0];
-      }
       surface['scaleX'] = [sx, 1];
       pairs.push([sx, 1]);
     }
@@ -1459,6 +1477,7 @@ function resolveStep(
                     ease: 'easeOut',
                   },
                 });
+                longest = Math.max(longest, offset + r.longest + HAND_OVER_MS);
                 if (cp.header) {
                   cues.push(
                     ...headerCues(
