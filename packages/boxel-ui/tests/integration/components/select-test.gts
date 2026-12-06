@@ -56,14 +56,17 @@ module('Integration | Component | select', function (hooks) {
       </template>,
     );
     await click('[data-test-select]');
-    let dropdown = document.querySelector(
-      '.boxel-select__dropdown',
+    // the dropdown is ember-basic-dropdown's, found through the id its
+    // trigger names
+    let trigger = document.querySelector('[data-test-select]') as HTMLElement;
+    let dropdown = document.getElementById(
+      trigger.getAttribute('aria-controls') ?? '',
     ) as HTMLElement;
     let list = dropdown.querySelector(
-      '.ember-power-select-options',
+      '[data-test-boxel-select-options]',
     ) as HTMLElement;
     assert
-      .dom('.ember-power-select-search', dropdown)
+      .dom("input[type='search']", dropdown)
       .exists('the search box sits above the list');
     assert.true(
       list.scrollHeight > list.clientHeight,

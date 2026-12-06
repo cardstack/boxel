@@ -466,12 +466,6 @@ export default class BoxelSelect<ItemT = any> extends Component<
         }
 
         :global(
-          .boxel-select__dropdown .ember-power-select-options-wrapper > ul
-        ) {
-          min-height: 0;
-        }
-
-        :global(
           .boxel-select__dropdown:not(.ember-basic-dropdown-content--above)
         ) {
           margin-top: 4px;
@@ -640,6 +634,7 @@ export class BoxelSelectOptions extends PowerSelectOptions {
       role='listbox'
       aria-label='Select options'
       id='ember-power-select-options-{{@select.uniqueId}}'
+      data-test-boxel-select-options
     >
       {{#each @options as |option index|}}
         <li
@@ -693,6 +688,8 @@ export class BoxelSelectOptions extends PowerSelectOptions {
           flex-direction: column;
           gap: 1px;
           overflow-y: auto;
+          /* a scroll past the list's end doesn't scroll the page behind it */
+          overscroll-behavior: contain;
           max-width: 100%;
           max-height: var(--boxel-select-options-list-max-height, 12.25rem);
           position: relative;
