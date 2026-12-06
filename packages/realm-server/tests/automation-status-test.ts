@@ -380,6 +380,17 @@ module(basename(import.meta.filename), function (hooks) {
       await startAutomationRunAttempt(dbAdapter, runId, attempt);
     }
 
+    // Moves a run's start an hour before another run's, so a read that
+    // prefers the run can't be preferring the later start.
+    async function startedBefore(runId: string, otherRunId: string) {
+      await query(dbAdapter, [
+        `UPDATE automation_runs SET started_at = (SELECT started_at - interval '1 hour' FROM automation_runs WHERE id =`,
+        param(otherRunId),
+        `) WHERE id =`,
+        param(runId),
+      ]);
+    }
+
     async function stateOf(runId: string) {
       return (await getAutomationRun(dbAdapter, runId))?.state;
     }
@@ -733,6 +744,7 @@ module(basename(import.meta.filename), function (hooks) {
         actsAs: PAYER,
       });
       await startAutomationRunAttempt(dbAdapter, running.id, 1);
+      await startedBefore(running.id, waiting.id);
       assert.strictEqual(
         attributesOf((await statusOf(ADMIN, ['read', 'write'])).body).currentRun
           ?.runId,
@@ -2867,6 +2879,7 @@ module(basename(import.meta.filename), function (hooks) {
           actsAs: PAYER,
         });
         await startAutomationRunAttempt(dbAdapter, running.id, 1);
+        await startedBefore(running.id, waiting.id);
         [entry] = await entries();
         assert.deepEqual(
           [

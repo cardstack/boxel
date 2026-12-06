@@ -151,17 +151,25 @@ interface StateLook {
   dot: boolean;
 }
 
+// Whether Boxel goes on running the automation's runs: active, or done with
+// the run of its last slot still going, since the tick marks the automation
+// done in the pass that starts that run.
+function runsGoOn(automation: Automation) {
+  let { attributes } = automation;
+  return (
+    attributes.switchedOn &&
+    (attributes.state === 'active' || attributes.state === 'done')
+  );
+}
+
 // The automation's run in progress, when the run is waiting for batched AI
 // between passes and nothing but the batched AI holds the run. A pause or a
-// wait for key approval holds a waiting run too, and the automation's state
-// then says why.
+// wait for key approval holds a waiting run too, and waiting for credits
+// keeps the run's next pass from spending, so the automation's state then
+// says why.
 function runWaitingForBatchedAI(automation: Automation) {
-  let { attributes } = automation;
-  return attributes.currentRun?.waiting &&
-    attributes.switchedOn &&
-    attributes.state === 'active'
-    ? attributes.currentRun
-    : undefined;
+  let { currentRun } = automation.attributes;
+  return currentRun?.waiting && runsGoOn(automation) ? currentRun : undefined;
 }
 
 // The automation's state as a chip. A running run reads as Running whatever
@@ -1210,16 +1218,15 @@ class AutomationGlance extends GlimmerComponent<AutomationGlanceSignature> {
     return glanceText(this.args.automation);
   }
 
-  // The open batches of an active automation with no run running, when the
-  // earliest deadline comes before the next run: the automation's run waits
-  // on batched AI until then. Past the deadline, the run waits for the tick
-  // to start its next pass.
+  // The open batches of an automation whose runs go on, with no run
+  // running, when the earliest deadline comes before the next run: the
+  // automation's run waits on batched AI until then. Past the deadline, the
+  // run waits for the tick to start its next pass.
   private get waitingBatches() {
     let { attributes } = this.args.automation;
     let batches =
       (!attributes.currentRun || attributes.currentRun.waiting) &&
-      attributes.switchedOn &&
-      attributes.state === 'active'
+      runsGoOn(this.args.automation)
         ? attributes.openBatches
         : null;
     if (!batches) {

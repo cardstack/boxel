@@ -959,6 +959,43 @@ module('Acceptance | realm config | Automations', function (hooks) {
         .hasText(
           'Boxel paused the automation because the payer’s account can no longer pay for runs.',
         );
+
+      // Waiting for credits keeps the run's next pass from spending, so the
+      // chip says that.
+      answer = {
+        status: 200,
+        data: [
+          summary(WEEKLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            state: 'waiting-for-credits',
+            currentRun: waitingRun,
+          }),
+        ],
+      };
+      sendRealmEvent({ eventName: 'automation', automation: WEEKLY });
+      await waitFor('[data-test-realm-automation-state="Waiting for credits"]');
+      assert.dom(chip).doesNotExist('waiting for credits takes the chip');
+
+      // A done automation's last run goes on after batched AI, since the
+      // tick marks the automation done in the pass that starts that run.
+      answer = {
+        status: 200,
+        data: [
+          summary(NIGHTLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            state: 'done',
+            nextRun: null,
+            currentRun: waitingRun,
+            openBatches: { count: 1, nextDeadline: '2030-01-01T09:30:00.000Z' },
+          }),
+        ],
+      };
+      sendRealmEvent({ eventName: 'automation', automation: NIGHTLY });
+      await waitFor('[data-test-realm-automation-waiting-batch]');
+      assert.dom(chip).exists('the run reads as waiting for batched AI');
+      assert
+        .dom('[data-test-realm-automation-waiting-batch]')
+        .includesText('Waiting for batched AI, due Jan 1, 2030');
     });
 
     test("an automation whose card the realm holds shows the card's fitted view, and opens in its isolated view", async function (assert) {
