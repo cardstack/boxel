@@ -5,6 +5,7 @@
 // the figure a direct writer reads is the one the monthly cap compares.
 
 import { MANUAL_RUN_TRIGGER } from './automation-declaration.ts';
+import type { RealmIdentifier } from './realm-identifiers.ts';
 import {
   addExplicitParens,
   param,
@@ -172,8 +173,10 @@ export type AutomationCostKind =
   | 'other';
 
 // What an automation was charged on one UTC day, the day a daily credit cap
-// counts: `credits` by kind, and how many of its own runs (not Previews or
-// Run nows) were created that day and started.
+// counts: `credits` by kind, and how many runs were created that day and
+// started. Which runs depends on the reader: `automationCreditsByDay` counts
+// the automation's own runs (not Previews or Run nows), and
+// `automationByHandCreditsByDay` counts its Previews and Run nows.
 export interface AutomationDayCredits {
   credits: Partial<Record<AutomationCostKind, number>>;
   runs: number;
@@ -214,7 +217,7 @@ export async function automationCreditsByDay(
 export async function automationByHandCreditsByDay(
   querier: Querier,
   automationId: string,
-  realm: string,
+  realm: RealmIdentifier,
   since: number,
 ): Promise<Map<string, AutomationDayCredits>> {
   return await creditsByDay(querier, automationId, since, {
@@ -225,7 +228,9 @@ export async function automationByHandCreditsByDay(
 
 // The charges the caps count (`counted`), or the Previews' and Run nows' in
 // one realm.
-type CreditsScope = { counted: true } | { counted: false; realm: string };
+type CreditsScope =
+  | { counted: true }
+  | { counted: false; realm: RealmIdentifier };
 
 async function creditsByDay(
   querier: Querier,

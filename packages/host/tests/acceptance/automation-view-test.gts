@@ -9120,7 +9120,7 @@ module('Acceptance | automation view', function (hooks) {
         .exists('Escape on a bar leaves the card open');
     });
 
-    test('Run nows and Previews stack hatched above the charges the limits count, and the limit and the pace read those charges alone', async function (assert) {
+    test('Run nows and Previews stack by kind above a rule over the charges the limits count, and the limit and the pace read those charges alone', async function (assert) {
       answer = { status: 200, attributes: ACTIVE };
       answerCost({
         dailyCredits: 20,
@@ -9148,18 +9148,37 @@ module('Acceptance | automation view', function (hooks) {
         );
       let day = `${DAYS} [data-test-automation-cost-bar="2030-01-14"]`;
       assert
-        .dom(`${day} .cost-chart__segment`)
-        .exists({ count: 2 }, 'the day’s AI, and its Run nows and Previews');
+        .dom(`${day} [data-test-automation-cost-segment]`)
+        .exists({ count: 1 }, 'the AI the limits count');
+      assert.dom(`${day} [data-test-automation-cost-segment="ai"]`).exists();
       assert
-        .dom(`${day} .cost-chart__segment[data-kind="byHand"]`)
-        .exists('the Run nows and Previews are their own segment');
+        .dom(`${day} [data-test-automation-cost-rule]`)
+        .exists('a rule parts the Run nows and Previews from the rest');
+      assert
+        .dom(`${day} [data-test-automation-cost-by-hand-segment]`)
+        .exists({ count: 1 });
+      assert
+        .dom(`${day} [data-test-automation-cost-by-hand-segment="ai"]`)
+        .exists('the Run nows’ and Previews’ AI, in the AI color');
+      let today = `${DAYS} [data-test-automation-cost-bar="2030-01-15"]`;
+      assert.deepEqual(
+        Array.from(
+          document.querySelectorAll(
+            `${today} [data-test-automation-cost-by-hand-segment]`,
+          ),
+        ).map((segment) =>
+          segment.getAttribute('data-test-automation-cost-by-hand-segment'),
+        ),
+        ['ai', 'runTime'],
+        'the Run nows and Previews split by kind',
+      );
       assert.deepEqual(
         ticks(DAYS),
         ['60', '40', '20', '0'],
         'the axis takes in the Run nows and Previews on top of each bar',
       );
       assert
-        .dom(`${day} .cost-chart__stack`)
+        .dom(`${day} [data-test-automation-cost-stack]`)
         .hasAttribute('style', 'height: 60%');
       assert
         .dom(`${DAYS} [data-test-automation-cost-limit]`)
@@ -9174,11 +9193,13 @@ module('Acceptance | automation view', function (hooks) {
         .dom(day)
         .hasAttribute(
           'aria-label',
-          'Monday, January 14: 6 credits, AI 6, 1 run, Run now and Preview 30 credits, charged to the person who clicked, 3 Run nows and Previews',
+          'Monday, January 14: 6 credits the limits count, AI 6, 1 run, Run now and Preview 30 credits, AI 30, 3 Run nows and Previews, which Boxel charges to the person who clicks',
         );
       assert
         .dom(`${DAYS} [data-test-automation-cost-by-hand-legend]`)
-        .hasText('Run now and Preview, charged to the person who clicked');
+        .hasText(
+          'Above the rule: Run now and Preview, which Boxel charges to the person who clicks',
+        );
       assert
         .dom(`${MONTHS} [data-test-automation-cost-pace-legend]`)
         .hasText(
@@ -9199,7 +9220,7 @@ module('Acceptance | automation view', function (hooks) {
       assert
         .dom(`${tip} [data-test-automation-cost-tip-by-hand]`)
         .hasText(
-          'Run now and Preview 30 3 Run nows and Previews, charged to the person who clicked',
+          '30 credits Run now and Preview AI 30 3 Run nows and Previews, which Boxel charges to the person who clicks',
         );
 
       let byHandCells = Array.from(
@@ -9236,8 +9257,18 @@ module('Acceptance | automation view', function (hooks) {
         .dom('[data-test-automation-cost-bar="2030-01-15"]')
         .hasAttribute(
           'aria-label',
-          'Today, Tuesday, January 15: 0 credits, 0 runs, Run now and Preview 12 credits, charged to the person who clicked, 1 Run now or Preview',
+          'Today, Tuesday, January 15: 0 credits the limits count, 0 runs, Run now and Preview 12 credits, AI 12, 1 Run now or Preview, which Boxel charges to the person who clicks',
         );
+      assert
+        .dom(
+          `${DAYS} [data-test-automation-cost-bar="2030-01-15"] [data-test-automation-cost-segment]`,
+        )
+        .doesNotExist();
+      assert
+        .dom(
+          `${DAYS} [data-test-automation-cost-bar="2030-01-15"] [data-test-automation-cost-rule]`,
+        )
+        .exists('the rule shows nothing under it that the limits count');
       assert.dom(`${DAYS} [data-test-automation-cost-limit]`).doesNotExist();
       assert
         .dom(`${DAYS} [data-test-automation-cost-limit-above]`)
@@ -9247,12 +9278,13 @@ module('Acceptance | automation view', function (hooks) {
         .doesNotExist('nothing the limits count, so no pace');
     });
 
-    test('a server that gives no Run nows or Previews shows no hatched segment or legend entry', async function (assert) {
+    test('a server that gives no Run nows or Previews shows no rule, Run now and Preview segment or legend entry', async function (assert) {
       answer = { status: 200, attributes: ACTIVE };
       answerCharged();
       await openCost();
 
-      assert.dom('.cost-chart__segment[data-kind="byHand"]').doesNotExist();
+      assert.dom('[data-test-automation-cost-by-hand-segment]').doesNotExist();
+      assert.dom('[data-test-automation-cost-rule]').doesNotExist();
       assert.dom('[data-test-automation-cost-by-hand-legend]').doesNotExist();
       assert
         .dom('[data-test-automation-cost-summary]')
@@ -9307,6 +9339,47 @@ module('Acceptance | automation view', function (hooks) {
       failing = false;
       await waitFor('[data-test-automation-cost-summary]', { timeout: 10000 });
       assert.dom('[data-test-automation-cost-unreachable]').doesNotExist();
+    });
+
+    test('an automation that isn’t switched on shows the cost once Boxel has charged a Preview or a Run now', async function (assert) {
+      answer = {
+        status: 200,
+        attributes: { switchedOn: false, lastRun: null, currentRun: null },
+      };
+      answerCost({
+        dailyCredits: null,
+        monthlyCredits: null,
+        days: {
+          '2030-01-15': span({}, 0, { credits: { ai: 7 }, runs: 1 }),
+        },
+        months: {
+          '2030-01': span({}, 0, { credits: { ai: 7 }, runs: 1 }),
+        },
+      });
+      await openCost();
+
+      assert
+        .dom('[data-test-automation-cost-summary]')
+        .hasText(
+          'This month: 0 credits · Yesterday: 0 · Run now and Preview this month: 7',
+        );
+      assert
+        .dom(
+          `${DAYS} [data-test-automation-cost-bar="2030-01-15"] [data-test-automation-cost-by-hand-segment="ai"]`,
+        )
+        .exists();
+    });
+
+    test('an automation that isn’t switched on and has no Previews or Run nows shows no cost', async function (assert) {
+      answer = {
+        status: 200,
+        attributes: { switchedOn: false, lastRun: null, currentRun: null },
+      };
+      answerCost({ dailyCredits: null, monthlyCredits: null });
+      await openIsolated();
+      await waitUntil(() => costAsked > 0, { timeout: 10000 });
+      await settled();
+      assert.dom('[data-test-automation-cost]').doesNotExist();
     });
 
     test("a viewer who isn't a direct writer sees no cost", async function (assert) {

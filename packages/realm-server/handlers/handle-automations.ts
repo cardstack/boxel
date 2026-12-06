@@ -1922,7 +1922,7 @@ export function handleAutomationCost(args: CreateRoutesArgs): Handler {
       automationByHandCreditsByDay(
         querier,
         automationId,
-        args.virtualNetwork.unresolveURL(realmURL.href),
+        ri(args.virtualNetwork.unresolveURL(realmURL.href)),
         since,
       ),
     ]);
