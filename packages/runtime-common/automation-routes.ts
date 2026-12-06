@@ -167,7 +167,15 @@ export const AUTOMATION_COST_MONTHS = 12;
 // absent), their sum, and how many of the automation's own runs (not
 // Previews or Run nows) were created in it and started. The charges are the
 // ones the daily and monthly caps count, on the day the ledger wrote them.
-export interface AutomationCostSpan {
+// `byHand` is what the automation's Previews and Run nows were charged over
+// the same span, in the same shape, its `runs` counting the Previews and Run
+// nows that started. Boxel charges those to whoever clicked, so no cap
+// counts them, and `credits`, `total` and `runs` leave them out.
+export interface AutomationCostSpan extends AutomationCostCharges {
+  byHand: AutomationCostCharges;
+}
+
+export interface AutomationCostCharges {
   credits: Partial<Record<AutomationCostKind, number>>;
   total: number;
   runs: number;
