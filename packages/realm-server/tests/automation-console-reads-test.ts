@@ -39,6 +39,7 @@ import {
   addAutomationRunTabTime,
   finishAutomationRun,
   previewFilesKeptUntil,
+  recordAutomationRunScriptEnded,
   returnAutomationRunToWaiting,
   startAutomationRunAttempt,
   waitAutomationRun,
@@ -399,7 +400,7 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
-    test('a run’s report gives the tab time its time limit counts, which leaves out a wait for batched AI', async function (assert) {
+    test('a run’s report gives the time its time limit counted, which leaves out a wait for batched AI and the commit', async function (assert) {
       let run = await newRun(OWNER);
       let timings = async () => {
         let response = await get(AUTOMATION_RUN_REPORT_PATH, WRITER, {
@@ -415,9 +416,13 @@ module(basename(import.meta.filename), function (hooks) {
       await addAutomationRunTabTime(dbAdapter, run.id, 40_000);
       await waitOn(run, 1, 'batch-tab-time', { requestCount: 1 });
       let waiting = await timings();
-      assert.strictEqual(waiting.tabMs, 40_000, 'the first pass’s tab time');
       assert.strictEqual(
-        waiting.passStartedAt,
+        waiting.countedMs,
+        40_000,
+        'the first pass’s tab time',
+      );
+      assert.strictEqual(
+        waiting.countingSince,
         null,
         'a waiting run has no pass running',
       );
@@ -427,31 +432,48 @@ module(basename(import.meta.filename), function (hooks) {
       await nextPass(run.id, 2);
       let running = await timings();
       assert.strictEqual(
-        running.tabMs,
+        running.countedMs,
         40_000,
-        'while a pass runs, the tab time of the passes before it',
+        'while a pass’s script runs, the tab time of the passes before it',
       );
       assert.strictEqual(
-        typeof running.passStartedAt,
+        typeof running.countingSince,
         'string',
         'and when the running pass started, which its time counts from',
       );
       assert.true(
-        Date.parse(running.passStartedAt) >
+        Date.parse(running.countingSince) >
           Date.parse(running.startedAt) + 30 * 60 * 1000,
         'the running pass started long after the run did',
       );
 
-      // The second pass takes 20 seconds of tab time and the run completes.
-      await addAutomationRunTabTime(dbAdapter, run.id, 20_000);
+      // The second pass's script ends 20 seconds after the pass started,
+      // and the run commits.
+      await setRun(run.id, `pass_started_at = now() - interval '20 seconds'`);
+      await recordAutomationRunScriptEnded(dbAdapter, run.id, 2);
+      let committing = await timings();
+      assert.strictEqual(
+        committing.countingSince,
+        null,
+        'the clock stops when the script ends',
+      );
+      assert.true(
+        committing.countedMs >= 60_000,
+        `the passes before and the pass until its script ended: ${committing.countedMs}`,
+      );
+      assert.true(
+        committing.countedMs < 62_000,
+        `and nothing after the script ended: ${committing.countedMs}`,
+      );
+
       await finishAutomationRun(dbAdapter, run.id, 2, { state: 'complete' });
       let ended = await timings();
       assert.strictEqual(
-        ended.tabMs,
-        60_000,
-        'an ended run’s tab time is every pass’s, without the hour it waited',
+        ended.countedMs,
+        committing.countedMs,
+        'an ended run counts neither the hour it waited nor its commit',
       );
-      assert.strictEqual(ended.passStartedAt, null);
+      assert.strictEqual(ended.countingSince, null);
       assert.true(
         ended.runMs >= 60 * 60 * 1000,
         'the run’s time from start to finish still takes in the wait',

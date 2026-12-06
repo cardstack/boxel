@@ -30,8 +30,10 @@ import {
   type AutomationState,
 } from './automations.ts';
 import {
+  automationRunTimeLimitUse,
   heldCapsFromColumn,
   type AutomationRunHeldCaps,
+  type AutomationRunState,
 } from './automation-runs.ts';
 import {
   readCurrentRunMilestones,
@@ -106,11 +108,11 @@ export type AutomationLastRun = RunMilestones;
 export type AutomationCurrentRun = RunMilestones;
 
 // What the automation's last ended run used of each per-run cap, read from
-// the run's row: the counts the realm holds the run to, and the seconds of
-// prerender tab time its passes took (`prerender_tab_ms`), which the
-// `seconds` cap bounds. The time a run spends waiting for batched AI between
-// passes holds no tab and doesn't count against the cap, so `seconds` leaves
-// it out: a run can take far longer from start to finish than its cap.
+// the run's row: the counts the realm holds the run to, and the seconds its
+// time limit counted (`automationRunTimeLimitUse`), which the `seconds` cap
+// bounds. A wait for batched AI between passes doesn't count against the
+// cap, so `seconds` leaves it out: a run can take far longer from start to
+// finish than its cap.
 export interface AutomationRunUsage {
   callApiCalls: number;
   responseBytes: number;
@@ -505,7 +507,8 @@ async function readRunUsage(
   limits: AutomationRunLimits | null;
 }> {
   let [run] = (await querier([
-    'SELECT call_api_calls, call_api_response_bytes, resolve_calls, ai_credits_spent, writes, held_caps, prerender_tab_ms',
+    'SELECT call_api_calls, call_api_response_bytes, resolve_calls, ai_credits_spent, writes, held_caps,',
+    'state, started_at, pass_started_at, passes_tab_ms, script_ended_at, finished_at',
     'FROM automation_runs WHERE id =',
     param(runId),
   ])) as {
@@ -515,11 +518,28 @@ async function readRunUsage(
     ai_credits_spent: number | string;
     writes: number;
     held_caps: PgPrimitive;
-    prerender_tab_ms: number | string;
+    state: AutomationRunState;
+    started_at: PgPrimitive;
+    pass_started_at: PgPrimitive;
+    passes_tab_ms: number | string;
+    script_ended_at: PgPrimitive;
+    finished_at: PgPrimitive;
   }[];
   if (!run) {
     return { usage: null, limits: null };
   }
+  let limits = heldCapsFromColumn(run.held_caps);
+  let iso = (value: PgPrimitive) =>
+    value == null ? null : new Date(value as string).toISOString();
+  let timeLimitUse = automationRunTimeLimitUse({
+    state: run.state,
+    startedAt: iso(run.started_at),
+    passStartedAt: iso(run.pass_started_at),
+    passesTabMs: Number(run.passes_tab_ms ?? 0),
+    scriptEndedAt: iso(run.script_ended_at),
+    finishedAt: iso(run.finished_at),
+    heldCaps: limits,
+  });
   return {
     usage: {
       callApiCalls: Number(run.call_api_calls),
@@ -527,9 +547,9 @@ async function readRunUsage(
       resolveCalls: Number(run.resolve_calls),
       aiCredits: Number(run.ai_credits_spent),
       writes: Number(run.writes),
-      seconds: Math.round(Number(run.prerender_tab_ms) / 1000),
+      seconds: Math.round(timeLimitUse.ms / 1000),
     },
-    limits: heldCapsFromColumn(run.held_caps),
+    limits,
   };
 }
 

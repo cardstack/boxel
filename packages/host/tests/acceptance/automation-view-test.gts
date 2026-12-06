@@ -5325,8 +5325,8 @@ module('Acceptance | automation view', function (hooks) {
           );
         });
 
-        // The run's time limit counts the tab time its passes took, which a
-        // wait for batched AI between passes leaves out (`tabMs`), while
+        // The run's time limit counts the time its passes' scripts ran, which
+        // leaves out a wait for batched AI between passes (`countedMs`), while
         // `runMs` runs from the first start to the finish.
         const HELD_20_MIN = {
           callApiCalls: 10,
@@ -5358,7 +5358,7 @@ module('Acceptance | automation view', function (hooks) {
           list([run('digest', { milestones: ENDED })]);
         }
 
-        test('a run that waited for batched AI longer than its time limit reads its run time from its tab time, and says the wait doesn’t count', async function (assert) {
+        test('a run that waited for batched AI longer than its time limit reads its run time from the time its limit counted, and says the wait doesn’t count', async function (assert) {
           listEnded();
           reports.set(
             'digest',
@@ -5366,8 +5366,8 @@ module('Acceptance | automation view', function (hooks) {
               milestones: ENDED,
               timings: {
                 ...WAITED_TIMINGS,
-                tabMs: 180_000,
-                passStartedAt: null,
+                countedMs: 180_000,
+                countingSince: null,
               },
               batches: [ANSWERED_BATCH],
               heldCaps: HELD_20_MIN,
@@ -5379,20 +5379,20 @@ module('Acceptance | automation view', function (hooks) {
             .dom('[data-test-automation-run-limit="seconds"]')
             .hasText(
               'Run time 3 min of 20 min',
-              'the run time is the tab time, not the 49 minutes from start to finish',
+              'the run time is the time the limit counted, not the 49 minutes from start to finish',
             )
             .doesNotHaveAttribute(
               'data-test-automation-run-limit-reached',
-              'a run whose tab time stayed within its time limit doesn’t read as reaching the limit',
+              'a run that stayed within its time limit doesn’t read as reaching the limit',
             );
           assert
             .dom('[data-test-automation-run-limits-batch-wait]')
             .hasText(
-              'Run time counts only the time the automation’s script ran. The run’s wait for batched AI doesn’t count toward the limit.',
+              'Boxel counts Run time while the automation’s script runs, and doesn’t count the run’s wait for batched AI.',
             );
         });
 
-        test('a run whose tab time reached its time limit across its passes reads as reaching the limit', async function (assert) {
+        test('a run whose passes used up its time limit reads as reaching the limit', async function (assert) {
           listEnded();
           reports.set(
             'digest',
@@ -5400,8 +5400,8 @@ module('Acceptance | automation view', function (hooks) {
               milestones: ENDED,
               timings: {
                 ...WAITED_TIMINGS,
-                tabMs: 1_200_000,
-                passStartedAt: null,
+                countedMs: 1_200_000,
+                countingSince: null,
               },
               batches: [ANSWERED_BATCH],
               heldCaps: HELD_20_MIN,
@@ -5443,8 +5443,10 @@ module('Acceptance | automation view', function (hooks) {
               milestones: running,
               timings: {
                 ...WAITING_TIMINGS,
-                tabMs: 1_140_000,
-                passStartedAt: new Date(Date.now() - 120_000).toISOString(),
+                countedMs: 1_140_000,
+                countingSince: new Date(
+                  (globalThis as { __boxelNow?: number }).__boxelNow! - 120_000,
+                ).toISOString(),
               },
               batches: [ANSWERED_BATCH],
               heldCaps: HELD_20_MIN,
@@ -5462,7 +5464,64 @@ module('Acceptance | automation view', function (hooks) {
             .includesText('of 20 min');
         });
 
-        test('a server that reports no tab time leaves the run’s time from start to finish, with no note on the wait', async function (assert) {
+        test('the running pass’s time counts up on the view’s clock while no milestone is open', async function (assert) {
+          let clock = globalThis as { __boxelNow?: number };
+          let pinned = clock.__boxelNow!;
+          let between = milestones('digest', 'running', [
+            { name: 'Fetch open issues', ms: 3000 },
+          ]);
+          list([
+            run('digest', {
+              state: 'running',
+              step: 'script',
+              finishedAt: null,
+              milestones: between,
+            }),
+          ]);
+          logs.set('digest', { state: 'running', lines: [] });
+          reports.set(
+            'digest',
+            report({
+              state: 'running',
+              milestones: between,
+              timings: {
+                ...WAITING_TIMINGS,
+                countedMs: 60_000,
+                countingSince: new Date(pinned - 10_000).toISOString(),
+              },
+              batches: [ANSWERED_BATCH],
+              heldCaps: HELD_20_MIN,
+            }),
+          );
+          try {
+            await openRun('digest', 'Running');
+            await showTab('Limits');
+            let row = '[data-test-automation-run-limit="seconds"]';
+            assert
+              .dom(row)
+              .hasText(
+                'Run time 1 min 10 s of 20 min',
+                'the passes before and the running pass so far',
+              );
+            // No new report from the server: the clock alone moves the time on.
+            clock.__boxelNow = pinned + 5_000;
+            await waitUntil(
+              () =>
+                document
+                  .querySelector(row)
+                  ?.textContent?.includes('1 min 15 s'),
+              {
+                timeout: 5000,
+                timeoutMessage: 'the Run time row counts up on the clock',
+              },
+            );
+            assert.dom(row).hasText('Run time 1 min 15 s of 20 min');
+          } finally {
+            clock.__boxelNow = pinned;
+          }
+        });
+
+        test('a server that doesn’t report the time the limit counted leaves the run’s time from start to finish, with no note on the wait', async function (assert) {
           listEnded();
           reports.set(
             'digest',

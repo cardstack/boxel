@@ -33,6 +33,7 @@ import {
   type RunMilestones,
 } from './automation-run-milestones.ts';
 import {
+  automationRunTimeLimitUse,
   getAutomationRun,
   insertOrFindAutomationRun,
   previewFilesKeptUntil,
@@ -235,15 +236,16 @@ export interface AutomationRunTimings {
   runMs: number | null;
   // ms from claiming the commit to the batch landing.
   commitMs: number | null;
-  // ms of prerender tab time that counts against the run's time limit (its
-  // `seconds` cap): what its passes' scripts took (`prerender_tab_ms`). A
-  // wait for batched AI holds no tab, so it doesn't count. While a pass
-  // runs, this is what the passes before it took, and the pass's own time
-  // counts from `passStartedAt` on.
-  tabMs: number;
-  // When the pass that is running started, which its share of the time
-  // limit counts from. Null unless a pass is running.
-  passStartedAt: string | null;
+  // ms the run's time limit (its `seconds` cap) counted: the earlier passes'
+  // tab time, and the time from the start of the pass the run is in, or last
+  // ran, until its script ended (`automationRunTimeLimitUse`). A wait for
+  // batched AI between passes doesn't count, and neither does the commit.
+  // While a pass's script runs, this leaves the pass out, and the pass
+  // counts from `countingSince` on.
+  countedMs: number;
+  // When the pass whose script is running started. Null unless a pass's
+  // script is running.
+  countingSince: string | null;
 }
 
 export interface AutomationRunCost {
@@ -698,15 +700,7 @@ export async function readAutomationPreviewFile(
 function timingsOf(run: AutomationRun): AutomationRunTimings {
   let between = (from: string | null, to: string | null) =>
     from && to ? Date.parse(to) - Date.parse(from) : null;
-  // A run's pass start stays on its row once it ends, and a waiting run has
-  // none. The tab time of a pass that is running is added to the row only
-  // once its attempt ends, and a retry of the pass keeps the pass's start, so
-  // the tab time an earlier attempt of the pass took is in the time since
-  // the pass started.
-  let passStartedAt =
-    run.finishedAt === null && run.state !== 'waiting'
-      ? run.passStartedAt
-      : null;
+  let timeLimitUse = automationRunTimeLimitUse(run);
   return {
     createdAt: run.createdAt,
     startedAt: run.startedAt,
@@ -716,8 +710,8 @@ function timingsOf(run: AutomationRun): AutomationRunTimings {
     queuedMs: between(run.createdAt, run.startedAt),
     runMs: between(run.startedAt, run.finishedAt),
     commitMs: between(run.commitStartedAt, run.committedAt),
-    tabMs: passStartedAt ? run.passesTabMs : run.prerenderTabMs,
-    passStartedAt,
+    countedMs: timeLimitUse.ms,
+    countingSince: timeLimitUse.countingSince,
   };
 }
 
