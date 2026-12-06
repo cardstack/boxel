@@ -13,7 +13,7 @@ import { tracked } from '@glimmer/tracking';
 import { Badge } from '@cardstack/pretui/components/badge';
 import { ResizeHandle } from '@cardstack/pretui/components/resize-handle';
 import onClickOutside from 'ember-click-outside/modifiers/on-click-outside';
-import { restartableTask, timeout } from 'ember-concurrency';
+import { dropTask, restartableTask, timeout } from 'ember-concurrency';
 
 import { modifier } from 'ember-modifier';
 import window from 'ember-window-mock';
@@ -28,7 +28,6 @@ import type { ResolvedCodeRef } from '@cardstack/runtime-common';
 
 import AiAssistantButton from '@cardstack/host/components/ai-assistant/button';
 
-import AiAssistantPanel from '@cardstack/host/components/ai-assistant/panel';
 import AiAssistantToast from '@cardstack/host/components/ai-assistant/toast';
 import ProfileSettingsModal from '@cardstack/host/components/operator-mode/profile/profile-settings-modal';
 import ProfileInfoPopover from '@cardstack/host/components/operator-mode/profile-info-popover';
@@ -67,6 +66,7 @@ import type OperatorModeStateService from '../../services/operator-mode-state-se
 import type RecentCardsService from '../../services/recent-cards-service';
 import type SearchSheetStateService from '../../services/search-sheet-state';
 import type StoreService from '../../services/store';
+import type AiAssistantPanelComponent from '../ai-assistant/panel';
 import type { SearchSheetMode } from '../search-sheet';
 import type { Submode } from '../submode-switcher';
 
@@ -249,6 +249,23 @@ export default class SubmodeLayout extends Component<Signature> {
       });
     };
   });
+
+  // Lazy-load the AI Assistant panel chunk on first open so boot never parses
+  // the assistant UI tree when the panel starts closed.
+  private loadAiPanelTask = dropTask(async () => {
+    let mod = await import('../ai-assistant/panel.gts');
+    return mod.default as typeof AiAssistantPanelComponent;
+  });
+
+  private ensureAiPanelLoaded = modifier(() => {
+    if (!this.loadAiPanelTask.lastSuccessful?.value) {
+      void this.loadAiPanelTask.perform();
+    }
+  });
+
+  private get AiAssistantPanelComponent() {
+    return this.loadAiPanelTask.lastSuccessful?.value;
+  }
 
   // The handle reports only the widths the user sets.
   @action
@@ -762,6 +779,7 @@ export default class SubmodeLayout extends Component<Signature> {
           data-theme='dark'
           {{this.readSavedAiPanelWidthOnOpen}}
           {{this.reportAiPanelWidth}}
+          {{this.ensureAiPanelLoaded}}
         >
           <ResizeHandle
             class='ai-assistant-resize-handle'
@@ -777,15 +795,17 @@ export default class SubmodeLayout extends Component<Signature> {
             {{on 'keydown' this.restoreAiPanelWidth}}
             data-test-ai-assistant-resize-handle
           />
-          <AiAssistantPanel
-            @onClose={{this.aiAssistantPanelService.closePanel}}
-            @selectedCardRef={{@selectedCardRef}}
-            id={{this.aiPanelId}}
-            class={{cn
-              'ai-assistant-panel'
-              left-border=this.workspaceChooserOpened
-            }}
-          />
+          {{#if this.AiAssistantPanelComponent}}
+            <this.AiAssistantPanelComponent
+              @onClose={{this.aiAssistantPanelService.closePanel}}
+              @selectedCardRef={{@selectedCardRef}}
+              id={{this.aiPanelId}}
+              class={{cn
+                'ai-assistant-panel'
+                left-border=this.workspaceChooserOpened
+              }}
+            />
+          {{/if}}
         </div>
       {{/if}}
     </div>
