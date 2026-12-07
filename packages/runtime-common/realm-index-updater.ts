@@ -11,6 +11,7 @@ import {
   type QueuePublisher,
 } from './index.ts';
 import {
+  indexingFanOutLane,
   indexingWriterLane,
   INCREMENTAL_INDEX_JOB_TIMEOUT_SEC,
   makeIncrementalArgsWithCallerMetadata,
@@ -114,13 +115,6 @@ export interface IncrementalIndexOptions {
   // file watcher announcing a change somebody else made, a reindex answering
   // 204 — are the ones the in-flight join exists to serve.
   readsOwnWrite?: boolean;
-  // The modules in this change set whose write left their schema as it was,
-  // by the writer's reading of the source before and after (see
-  // `moduleSchemaChanged`). Such a module does not put the pass in the
-  // write-path gate, since the type a staging write resolves from it is the
-  // one it already had. A module the writer did not read — a removal, a
-  // change the file watcher picked up — is not listed, and holds the gate.
-  modulesWithoutSchemaChange?: string[];
   // The automation run whose commit this pass indexes, with what earlier
   // passes of the commit measured. See `IncrementalArgs.runIndexing`.
   runIndexing?: RunIndexing | null;
@@ -143,8 +137,19 @@ interface PendingPass {
 type IncrementalPass = PendingPass & {
   jobType: 'incremental-index';
   initiatedBy?: string;
-  affectsStaging?: boolean;
+  // Present while the pass holds the write-path gate, and fulfilled (then
+  // removed) when it stops: once its definition phase has run, or when the
+  // whole pass settles. See `incrementalIndexingAffectingStaging`.
+  stagingHold?: Deferred<void>;
 };
+
+// What a pass over changed modules runs before anything else so that the
+// definitions a staging write resolves are the changed modules' new ones.
+// Settles once that holds everywhere a staging write could look; rejects when
+// it could not be established, in which case the pass holds the write-path
+// gate until it settles, as the pass's own invalidation then re-establishes
+// it.
+export type DefinitionPhase = (moduleURLs: URL[]) => Promise<void>;
 
 export class RealmIndexUpdater {
   #realm: Realm;
@@ -170,6 +175,7 @@ export class RealmIndexUpdater {
   #indexWriter: IndexWriter;
   #dbAdapter: DBAdapter;
   #queue: QueuePublisher;
+  #definitionPhase: DefinitionPhase | undefined;
   // Tracked separately so a gate can be built over the incremental (and copy)
   // jobs alone — the ones whose race against concurrent file writes a waiting
   // caller cares about. From-scratch jobs are tracked too, but only so that
@@ -194,12 +200,13 @@ export class RealmIndexUpdater {
   // parking every reader behind whatever indexing happens to be in flight.
   // System-originated jobs (the file watcher) carry no tag.
   //
-  // `affectsStaging` is whether the pass touched one of the two things a
-  // staging write resolves out of shared state: the schema of an executable
-  // module, or the realm's own config document. The write path uses it
-  // (`incrementalIndexingAffectingStaging`) to wait for those passes alone —
-  // an instance-only fan-out, however wide, moves neither and so gates no
-  // writer.
+  // `stagingHold` is present while the pass can still move one of the two
+  // things a staging write resolves out of shared state: the definitions of
+  // the realm's executable modules, or the realm's own config document. The
+  // write path uses it (`incrementalIndexingAffectingStaging`) to wait for
+  // those passes alone, and for a module pass only until its definition phase
+  // has run — an instance-only fan-out, and a module's dependents being
+  // re-indexed, move neither and so gate no writer.
   //
   // Every deferred, from-scratch included, also carries a `PendingPass` so
   // `describeIndexing()` can name what a stalled wait is stuck behind.
@@ -210,10 +217,14 @@ export class RealmIndexUpdater {
     realm,
     dbAdapter,
     queue,
+    definitionPhase,
   }: {
     realm: Realm;
     dbAdapter: DBAdapter;
     queue: QueuePublisher;
+    // Absent, a pass over changed modules holds the write-path gate until it
+    // settles.
+    definitionPhase?: DefinitionPhase;
   }) {
     if (!dbAdapter) {
       throw new Error(
@@ -224,6 +235,7 @@ export class RealmIndexUpdater {
     this.#indexWriter = new IndexWriter(dbAdapter);
     this.#queue = queue;
     this.#realm = realm;
+    this.#definitionPhase = definitionPhase;
   }
 
   get stats() {
@@ -413,16 +425,25 @@ export class RealmIndexUpdater {
   // Two kinds of change qualify, because a staging write resolves two things
   // out of shared state rather than one:
   //
-  //   - an executable module, which is what a card's type is built from,
-  //     unless its writer read that the write left the module's schema as it
-  //     was (`IncrementalIndexOptions.modulesWithoutSchemaChange`). That pass
-  //     still re-indexes every dependent, but the fields, field options,
-  //     serialization hooks and operation declarations a staging write
-  //     resolves are the same before and after it, so another writer has
-  //     nothing to wait for;
+  //   - an executable module, which is what a card's type is built from. A
+  //     staging write resolves a type through the definition lookup, whose
+  //     cached definitions live in the `modules` table beside the loader
+  //     epoch that tells a prerender tab its evaluated modules are stale. It
+  //     reads no index row for it. So what a module pass has to have done
+  //     before another write may stage is its definition phase — the changed
+  //     modules' definitions, and those of every module built on them,
+  //     dropped from the cache and a fresh epoch minted, so the next lookup
+  //     re-derives them from the new source — and not the re-indexing of the
+  //     cards that depend on the module, which writes only rows a staging
+  //     write never reads. The pass holds this gate until that phase has run,
+  //     and no longer, however many dependents it goes on to re-index. The
+  //     phase writes shared state rather than this process's, so a write on
+  //     any replica resolves the new definitions once it has run;
   //   - the realm's config document, whose indexed row overlays — and wins
   //     over — the settings read off disk, so a program reading a setting
-  //     would otherwise see one the realm has already replaced.
+  //     would otherwise see one the realm has already replaced. That row is
+  //     index state, visible only once the pass commits, so a pass carrying
+  //     the config document holds the gate until it settles.
   //
   // Everything else a batch resolves is either the stored bytes, which the
   // write lock already makes exclusive, or the realm's ignore rules. The
@@ -443,13 +464,48 @@ export class RealmIndexUpdater {
   // for as long as a full reindex takes. Excluded, and not because the other
   // gate excludes it.
   incrementalIndexingAffectingStaging(): Promise<void> | undefined {
-    let pending = [...this.#incrementalIndexingDeferreds.entries()]
-      .filter(([, { affectsStaging }]) => affectsStaging)
-      .map(([deferred]) => deferred.promise);
+    let pending = [...this.#incrementalIndexingDeferreds.values()]
+      .map(({ stagingHold }) => stagingHold?.promise)
+      .filter((promise): promise is Promise<void> => promise !== undefined);
     if (pending.length === 0) {
       return undefined;
     }
     return Promise.all(pending).then(() => undefined);
+  }
+
+  // Ends `pass`'s hold on the write-path gate, if it still has one.
+  #releaseStagingHold(pass: IncrementalPass) {
+    let hold = pass.stagingHold;
+    if (hold) {
+      pass.stagingHold = undefined;
+      hold.fulfill();
+    }
+  }
+
+  // Runs a module pass's definition phase and ends the pass's hold on the
+  // write-path gate once it has, unless the pass also carries the realm's
+  // config document, whose row only the whole pass commits. A phase that
+  // fails leaves the hold to the pass's settling: the pass's own invalidation
+  // runs before it settles, and re-establishes what the phase could not.
+  async #runDefinitionPhase(
+    pass: IncrementalPass,
+    moduleURLs: URL[],
+    { holdsUntilSettled }: { holdsUntilSettled: boolean },
+  ): Promise<void> {
+    if (!this.#definitionPhase) {
+      return;
+    }
+    try {
+      await this.#definitionPhase(moduleURLs);
+    } catch (err: any) {
+      this.#log.warn(
+        `the definition phase for ${moduleURLs.map((url) => url.href).join(', ')} in ${this.realmURL.href} failed, so its pass holds other writers until it settles: ${err?.message ?? String(err)}`,
+      );
+      return;
+    }
+    if (!holdsUntilSettled) {
+      this.#releaseStagingHold(pass);
+    }
   }
 
   // The realm's own config document, whose index row the realm's settings are
@@ -605,25 +661,32 @@ export class RealmIndexUpdater {
     opts?: IncrementalIndexOptions,
   ): Promise<{ settled: Promise<void> }> {
     let indexingDeferred = new Deferred<void>();
+    // A removal counts the same as a write: a module that is gone changes
+    // what resolves just as surely as one whose bytes moved.
+    let changedModules = changes
+      .filter(({ url }) => hasExecutableExtension(url.href))
+      .map(({ url }) => url);
+    let changesRealmConfig = changes.some(({ url }) =>
+      this.#isRealmConfigDocument(url),
+    );
     let pendingPass: IncrementalPass = {
       jobType: 'incremental-index',
       registeredAt: Date.now(),
       fileCount: changes.length,
       firstFile: changes[0]?.url.href,
       initiatedBy: opts?.initiatedBy ?? undefined,
-      // A removal counts the same as a write: a module that is gone changes
-      // what resolves just as surely as one whose bytes moved.
-      affectsStaging: changes.some(
-        ({ url, operation }) =>
-          (hasExecutableExtension(url.href) &&
-            !(
-              operation === 'update' &&
-              opts?.modulesWithoutSchemaChange?.includes(url.href)
-            )) ||
-          this.#isRealmConfigDocument(url),
-      ),
+      ...(changedModules.length > 0 || changesRealmConfig
+        ? { stagingHold: new Deferred<void>() }
+        : {}),
     };
+    // Registered before the definition phase starts, so a write that comes to
+    // stage while it runs waits for it.
     this.#incrementalIndexingDeferreds.set(indexingDeferred, pendingPass);
+    if (changedModules.length > 0) {
+      await this.#runDefinitionPhase(pendingPass, changedModules, {
+        holdsUntilSettled: changesRealmConfig,
+      });
+    }
     await this.#ignoreRulesLoad;
     let snapshotVersion = this.#ignoreDataVersion;
     let job: Job<IncrementalDoneResult>;
@@ -659,9 +722,13 @@ export class RealmIndexUpdater {
       );
       job = await this.#queue.publish<IncrementalDoneResult>({
         jobType: 'incremental-index',
-        // The writer's own lane, so this pass neither waits behind another
-        // writer's pass nor coalesces with one.
-        ...indexingWriterLane(this.#realm.url, opts?.initiatedBy),
+        // A lane of the writer's own, so this pass neither waits behind
+        // another writer's pass nor coalesces with one. A pass over changed
+        // modules re-indexes their dependents, so it runs in the writer's
+        // fan-out lane, where the writer's next save does not queue behind it.
+        ...(changedModules.length > 0
+          ? indexingFanOutLane(this.#realm.url, opts?.initiatedBy)
+          : indexingWriterLane(this.#realm.url, opts?.initiatedBy)),
         timeout: INCREMENTAL_INDEX_JOB_TIMEOUT_SEC,
         priority: userInitiatedPriority,
         args: jobArgs,
@@ -676,6 +743,7 @@ export class RealmIndexUpdater {
       });
       pendingPass.jobId = job.id;
     } catch (e: any) {
+      this.#releaseStagingHold(pendingPass);
       indexingDeferred.fulfill();
       this.#incrementalIndexingDeferreds.delete(indexingDeferred);
       throw e;
@@ -737,6 +805,7 @@ export class RealmIndexUpdater {
         }
         throw e;
       } finally {
+        this.#releaseStagingHold(pendingPass);
         indexingDeferred.fulfill();
         this.#incrementalIndexingDeferreds.delete(indexingDeferred);
       }
@@ -778,7 +847,6 @@ export class RealmIndexUpdater {
       | 'carriedPrerenderHtmlChanges'
       | 'onDeferredPrerenderHtml'
       | 'readsOwnWrite'
-      | 'modulesWithoutSchemaChange'
       | 'runIndexing'
     >,
   ): Promise<void> {

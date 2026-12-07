@@ -596,7 +596,6 @@ import {
   type TextFileRef,
 } from './stream.ts';
 import { TRANSPILE_VERSION, transpileJS } from './transpile.ts';
-import { moduleSchemaChanged } from './module-schema-change.ts';
 import { recordModuleCompile } from './module-compile-stats.ts';
 import type {
   CoarseRefusal,
@@ -4143,6 +4142,7 @@ export class Realm {
       realm: this,
       dbAdapter,
       queue,
+      definitionPhase: (moduleURLs) => this.#runDefinitionPhase(moduleURLs),
     });
     this.#realmIndexUpdater.onIgnoreRulesChanged = (opts) =>
       this.#reindexForIgnoreRules(opts);
@@ -5130,8 +5130,6 @@ export class Realm {
       // `WriteOptions.broadcastRealmEvents`): it announces neither this pass
       // nor anything the pass spawns.
       broadcastRealmEvents?: boolean;
-      // See `IncrementalIndexOptions.modulesWithoutSchemaChange`.
-      modulesWithoutSchemaChange?: string[];
       // See `IncrementalIndexOptions.runIndexing`.
       runIndexing?: RunIndexing | null;
     },
@@ -5166,9 +5164,6 @@ export class Realm {
         ? { carriedPrerenderHtmlChanges: opts.carriedPrerenderHtmlChanges }
         : {}),
       ...(opts?.readsOwnWrite ? { readsOwnWrite: true } : {}),
-      ...(opts?.modulesWithoutSchemaChange?.length
-        ? { modulesWithoutSchemaChange: opts.modulesWithoutSchemaChange }
-        : {}),
       ...(opts?.runIndexing ? { runIndexing: opts.runIndexing } : {}),
       onEnqueued: () => stageCursor?.mark('enqueue'),
       onDeferredPrerenderHtml: (deferred) => {
@@ -5244,8 +5239,6 @@ export class Realm {
       // Invalidation sets earlier passes of this same write deferred, folded
       // into the prerender_html job this pass spawns.
       carriedPrerenderHtmlChanges?: IncrementalChange[];
-      // See `IncrementalIndexOptions.modulesWithoutSchemaChange`.
-      modulesWithoutSchemaChange?: string[];
       // See `IncrementalIndexOptions.runIndexing`.
       runIndexing?: RunIndexing | null;
       onSettled?: (
@@ -5277,9 +5270,6 @@ export class Realm {
         : {}),
       ...(opts?.carriedPrerenderHtmlChanges?.length
         ? { carriedPrerenderHtmlChanges: opts.carriedPrerenderHtmlChanges }
-        : {}),
-      ...(opts?.modulesWithoutSchemaChange?.length
-        ? { modulesWithoutSchemaChange: opts.modulesWithoutSchemaChange }
         : {}),
       ...(opts?.runIndexing ? { runIndexing: opts.runIndexing } : {}),
       onInvalidation: async (invalidatedURLs: URL[], meta) => {
@@ -6303,35 +6293,6 @@ export class Realm {
     return result;
   }
 
-  // Whether writing `content` over the module at `path` leaves the module's
-  // schema as it was, read off the stored source before the write replaces it
-  // (see `moduleSchemaChanged`). False when the stored source cannot be read,
-  // which leaves the module's pass in the write-path gate, as for a module
-  // whose source nobody read.
-  async #writeLeavesModuleSchema(
-    url: URL,
-    path: LocalPath,
-    exists: boolean,
-    content: string | Uint8Array,
-  ): Promise<boolean> {
-    try {
-      let before = exists
-        ? (await readFileAsText(path, (p) => this.#adapter.openFile(p)))
-            ?.content
-        : undefined;
-      let after =
-        typeof content === 'string'
-          ? content
-          : new TextDecoder().decode(content);
-      return !(await moduleSchemaChanged({ url: url.href, before, after }));
-    } catch (err: unknown) {
-      this.#log.warn(
-        `could not compare the schema of ${url.href} before and after its write, so its index pass holds other writers: ${stringifyErrorForLog(err)}`,
-      );
-      return false;
-    }
-  }
-
   // The audit of a write that may change a policy in force, refusing it when
   // the policy it puts in force opens shares to people who aren't signed in
   // and the write doesn't carry the confirmation of that list. Undefined where
@@ -6825,10 +6786,6 @@ export class Realm {
     // the broadcast can tell whether any of them is left for this write to
     // announce.
     let passes: (SharedIndexPass | undefined)[] = [];
-    // The modules this batch rewrote without changing their schema, which
-    // every pass it runs hands to the index updater so those modules do not
-    // hold other writers at the write-path gate.
-    let modulesWithoutSchemaChange = new Set<string>();
     let performIndex = async (
       changes: IndexChange[],
       opts?: { deferPrerenderHtml?: boolean },
@@ -6856,7 +6813,6 @@ export class Realm {
         // Handed over either way: a pass that renders folds this into the job
         // it spawns, and a pass that defers folds it into the set it returns.
         carriedPrerenderHtmlChanges: carriedPrerenderHtmlChanges(),
-        modulesWithoutSchemaChange: [...modulesWithoutSchemaChange],
         runIndexing,
       });
       // A deferring pass returns the set it declined to render, already
@@ -7096,14 +7052,6 @@ export class Realm {
         let contentSize = isStagedFile(content)
           ? content.size
           : computeContentSize(content);
-        // Read before the write replaces the bytes it compares against.
-        if (
-          currentWriteType === 'module' &&
-          !isStagedFile(content) &&
-          (await this.#writeLeavesModuleSchema(url, path, !isNewFile, content))
-        ) {
-          modulesWithoutSchemaChange.add(url.href);
-        }
         announceIndexing(url);
         await this.trackOwnWrite(path);
         let { lastModified } = isStagedFile(content)
@@ -7493,7 +7441,6 @@ export class Realm {
             initiatedBy: initiatingUser,
             requestActor,
             ...(carried.length ? { carriedPrerenderHtmlChanges: carried } : {}),
-            modulesWithoutSchemaChange: [...modulesWithoutSchemaChange],
             runIndexing: carriedRunIndexing,
             // Route the post-worker broadcast through onSettled so it runs
             // INSIDE the indexing deferred lifecycle. Without this, the
@@ -18284,6 +18231,31 @@ export class Realm {
     }
     let text = await fileContentToText(ref);
     return this.cloneFileRefWithContent(ref, text);
+  }
+
+  // The definition phase of an index pass over changed modules (see
+  // `RealmIndexUpdater.incrementalIndexingAffectingStaging`): what makes every
+  // later staging write resolve the modules' new definitions, without waiting
+  // for the pass to re-index the cards that depend on them.
+  //
+  // A fresh loader epoch first, so a prerender tab that evaluated a module
+  // before it changed stops serving that copy, and only then the cached
+  // definitions of the modules and of every module built on them, so the next
+  // lookup re-derives each from the new source — the order, and the reason
+  // for it, the write path gives where it drops a written module's
+  // definition. Both land in shared tables, so the phase holds on every
+  // replica once it returns.
+  //
+  // For a module the write path wrote this repeats what it did as the bytes
+  // landed, and that is the point of running it here as well: by now the
+  // write's file notification has had time to reach peer replicas, so a peer
+  // that re-derived a definition from bytes it had not yet dropped has that
+  // definition dropped again. A module removed through the realm has had
+  // nothing done for it until now, since the removal path drops no
+  // definitions of its own.
+  async #runDefinitionPhase(moduleURLs: URL[]): Promise<void> {
+    await mintRealmLoaderEpoch(this.#dbAdapter, this.url);
+    await this.handleExecutableInvalidations(moduleURLs);
   }
 
   private async handleExecutableInvalidations(
