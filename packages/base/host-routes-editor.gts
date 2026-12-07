@@ -288,6 +288,8 @@ interface LoadedType {
   displayName: string;
   // What a filter compares each plain field with.
   valueKinds: Record<string, FilterValueKind>;
+  // The fields every card has (see `baseCardFields`).
+  baseFields: string[];
 }
 
 type TypeRead =
@@ -345,6 +347,23 @@ interface RealmFolderOption {
   sample: string;
 }
 
+// The fields that a card type has only because every card has them, such
+// as cardTitle and cardThumbnailURL: the base card class declares them, and
+// the type does not declare them again. The field pickers leave them out,
+// so they show only the fields the author gave the type.
+function baseCardFields(def: typeof BaseDef): string[] {
+  let base = new Set<unknown>([cardApi.BaseDef, cardApi.CardDef]);
+  return Object.keys(getFields(def, { includeComputeds: true })).filter(
+    (name) => {
+      let proto: object | null = def.prototype;
+      while (proto && !Object.prototype.hasOwnProperty.call(proto, name)) {
+        proto = Object.getPrototypeOf(proto);
+      }
+      return base.has(proto?.constructor);
+    },
+  );
+}
+
 // What a card type is to validation (`HostRouteTypeInfo`), read from the
 // class the loader gives, as the index reads it from the type's definition:
 // every field by name with the ones it inherits, the type a link points to,
@@ -397,6 +416,7 @@ async function readRouteType(
       status: 'loaded',
       displayName: def.displayName,
       valueKinds,
+      baseFields: baseCardFields(def),
       info: hostRouteTypeInfo({ definition, types }, keyFor),
     };
   } catch (e: unknown) {
@@ -3108,16 +3128,19 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return this.loadedType?.info;
   }
 
-  // The fields a `:name` can match: the type's fields that hold a plain
+  // The fields a `:name` can match: the type's own fields that hold a plain
   // value. A field of a link or a compound field is matched with a dotted
   // path, which the author types.
   @cached
   private get matchFieldOptions(): string[] {
     let fields = this.typeInfo?.fields ?? {};
+    let base = this.loadedType?.baseFields ?? [];
     return Object.entries(fields)
       .filter(
         ([name, field]) =>
-          field.isPrimitive && field.type === 'contains' && name !== 'id',
+          field.isPrimitive &&
+          field.type === 'contains' &&
+          !base.includes(name),
       )
       .map(([name]) => name);
   }
@@ -3196,10 +3219,23 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     );
   }
 
-  // The fields a condition can test: the card type's fields that hold a
-  // plain value. The card's id is its URL, which no filter needs.
+  // The fields a condition can test: the card type's own fields that hold
+  // a plain value.
+  @cached
   private get filterFields(): string[] {
-    return Object.keys(this.valueKinds).filter((name) => name !== 'id');
+    let base = this.loadedType?.baseFields ?? [];
+    return Object.keys(this.valueKinds).filter((name) => !base.includes(name));
+  }
+
+  // The filter that the conditions make, as it is saved in realm.json: only
+  // the conditions that are filled in.
+  @cached
+  get filterJson(): string | undefined {
+    let where = whereFromConditions(
+      (this.filterConditions ?? []).filter(conditionComplete),
+      this.valueKinds,
+    );
+    return where ? JSON.stringify(where, null, 2) : undefined;
   }
 
   // A condition is written as its field's kind of value, which is known
@@ -4249,6 +4285,13 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                     class='hint'
                     data-test-filter-hint
                   >{{this.filterHint}}</span>
+                  {{#if this.filterJson}}
+                    <pre
+                      class='filter-json'
+                      aria-label='The filter as JSON'
+                      data-test-filter-json-preview
+                    >{{this.filterJson}}</pre>
+                  {{/if}}
                 {{/if}}
               </div>
             </div>
@@ -4673,6 +4716,17 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
           auto;
         align-items: center;
         gap: var(--boxel-sp-xxs);
+      }
+      .filter-json {
+        margin: 0;
+        padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
+        background: var(--muted, var(--boxel-100));
+        border-radius: var(--boxel-border-radius-sm);
+        font-family: var(--boxel-font-family-mono, monospace);
+        font-size: var(--boxel-font-size-xs);
+        line-height: var(--boxel-line-height-xs);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
       }
       .filter-word {
         grid-column: 1 / -1;

@@ -33,7 +33,7 @@ import { setupRenderingTest } from '../../helpers/setup';
 
 // Picks the option of a route dropdown whose text is `text`, or else the
 // first option whose text starts with it.
-async function choose(selector: string, text: string) {
+function triggerOf(selector: string): Element {
   let element = document.querySelector(selector);
   let trigger =
     element?.closest('.ember-power-select-trigger') ??
@@ -42,6 +42,22 @@ async function choose(selector: string, text: string) {
   if (!trigger) {
     throw new Error(`no dropdown at ${selector}`);
   }
+  return trigger;
+}
+
+// The option texts of a route dropdown. The dropdown is closed again after.
+async function optionsOf(selector: string): Promise<string[]> {
+  let trigger = triggerOf(selector);
+  await click(trigger);
+  let texts = [...document.querySelectorAll('.ember-power-select-option')].map(
+    (o) => o.textContent?.trim() ?? '',
+  );
+  await click(trigger);
+  return texts;
+}
+
+async function choose(selector: string, text: string) {
+  let trigger = triggerOf(selector);
   await click(trigger);
   let find = () => {
     let options = [
@@ -905,11 +921,17 @@ module(
         .dom('[data-test-filter-hint]')
         .containsText('Every card of the type gets an address');
       assert.dom('[data-test-filter-condition]').doesNotExist();
+      assert.dom('[data-test-filter-json-preview]').doesNotExist();
 
       await click('[data-test-filter-add]');
       assert
         .dom('[data-test-filter-condition="0"]')
         .containsText('Only cards where');
+      assert.deepEqual(
+        await optionsOf('[data-test-filter-field="0"]'),
+        ['name', 'adopted'],
+        'a condition offers the fields of the type, not the ones every card has',
+      );
       assert
         .dom('[data-test-filter-hint]')
         .containsText('Fill in every condition');
@@ -919,9 +941,20 @@ module(
         undefined,
         'a condition with no value is not saved',
       );
+      assert
+        .dom('[data-test-filter-json-preview]')
+        .doesNotExist('a condition with no value makes no filter');
       await fillIn('[data-test-filter-value="0"]', 'Mango');
       await waitUntil(async () => (await storedWhere()) !== undefined);
       assert.deepEqual(await storedWhere(), { eq: { name: 'Mango' } });
+      assert.deepEqual(
+        JSON.parse(
+          document.querySelector('[data-test-filter-json-preview]')!
+            .textContent!,
+        ),
+        { eq: { name: 'Mango' } },
+        'the conditions show the filter as JSON',
+      );
 
       await choose('[data-test-filter-negate="0"]', 'is not');
       await waitUntil(async () => (await storedWhere())?.not);
@@ -1069,6 +1102,11 @@ module(
         document
           .querySelector(`${newRoute} [data-test-address-value="1"]`)
           ?.textContent?.includes('Choose a card value'),
+      );
+      assert.deepEqual(
+        await optionsOf(`${newRoute} [data-test-address-value="1"]`),
+        ['name', 'adopted'],
+        'a card value offers the fields of the type, not the ones every card has',
       );
       await choose(`${newRoute} [data-test-address-value="1"]`, 'name');
       assert.dom('[data-test-new-route-save]').isEnabled();
