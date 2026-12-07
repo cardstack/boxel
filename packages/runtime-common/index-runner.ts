@@ -1175,12 +1175,12 @@ export class IndexRunner {
   }
 
   // The read a visit renders from, once the loop is ready to render it. A
-  // read made ahead that found no file resumes its re-reads here, through
-  // the pass's budget: a file a peer just wrote can read as missing through a
-  // stale view, and the budget's waits are the pass's window of patience for
-  // that view to catch up, spent one visit at a time. Misses read ahead
-  // concurrently would otherwise spend it in parallel and give up in a
-  // fraction of the wall time.
+  // read made ahead that found no file reads it again here and resumes its
+  // re-reads through the pass's budget: a file a peer just wrote can read as
+  // missing through a stale view, and the budget's waits are the pass's
+  // window of patience for that view to catch up, spent one visit at a time.
+  // Misses read ahead concurrently would otherwise spend it in parallel and
+  // give up in a fraction of the wall time.
   async #claimRead(
     url: URL,
     readAhead: Promise<VisitReadOutcome> | undefined,

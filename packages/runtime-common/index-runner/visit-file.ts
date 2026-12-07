@@ -169,9 +169,11 @@ export interface IndexVisitFileRead {
 
 // A read made ahead of its visit that found no file, in a pass with a re-read
 // budget. The budget's waits run on the visit that needs them, one visit at a
-// time, so the read stops at the miss and the visit resumes it: the re-reads
-// continue from that first miss, as they would had the visit read the file
-// itself.
+// time, so the read stops at the miss and the visit resumes it. The visit
+// reads the file afresh before any wait, so what it decides rests on a read
+// made at the visit, as it would without read-ahead: a file that appeared
+// since is read at once, and once the budget is spent a file is taken as
+// removed only on a miss at the visit.
 export interface IndexVisitDeferredRereads {
   resumeRereads(): Promise<IndexVisitFileRead>;
 }
@@ -247,17 +249,19 @@ export async function readFileForIndexing({
   }
 
   // Everything after the first read: the re-reads of a file that read as
-  // missing, then the index lookups.
-  let finish = async (): Promise<IndexVisitFileRead> => {
+  // missing, then the index lookups. `resumed` is a visit resuming a read
+  // made ahead, whose first read is stale by the time the visit runs.
+  let finish = async (resumed: boolean): Promise<IndexVisitFileRead> => {
     try {
       let fileRef = first.file;
       if (!fileRef && writtenFileRereads) {
-        // The first read is the one already made; any read after it is a
-        // re-read through a stale view of a just-written file.
+        // Any read after the first is a re-read through a stale view of a
+        // just-written file. A resumed visit's own first read is fresh; a
+        // visit that read for itself starts from the read just made.
         let reads = 0;
         let rereadStart = Date.now();
         fileRef = await writtenFileRereads.readVisitedFile(
-          async () => (reads++ === 0 ? first : await readFile()),
+          async () => (reads++ === 0 && !resumed ? first : await readFile()),
           {
             recordedCreatedAt: () => batch.recordedCreatedAt(localPath),
             label: `${jobIdentity(jobInfo)} ${url.href}`,
@@ -343,9 +347,9 @@ export async function readFileForIndexing({
     first.missingStatus === 404
   ) {
     clearTimeout(loopLagTimer);
-    return { resumeRereads: finish };
+    return { resumeRereads: () => finish(true) };
   }
-  return await finish();
+  return await finish(false);
 }
 
 // Renders a file for indexing as two consolidated prerender visits along the

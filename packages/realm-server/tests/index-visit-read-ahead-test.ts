@@ -140,7 +140,11 @@ module(basename(import.meta.filename), function (hooks) {
   function runner(
     reader: Reader,
     prerenderer: Prerenderer,
-    readAhead: { visitReadAhead?: number; visitReadAheadChars?: number } = {},
+    opts: {
+      visitReadAhead?: number;
+      visitReadAheadChars?: number;
+      writtenFileRereadDelaysMs?: readonly number[];
+    } = {},
   ) {
     return new IndexRunner({
       realmURL: new URL(testRealm),
@@ -163,7 +167,7 @@ module(basename(import.meta.filename), function (hooks) {
       }) as unknown as typeof globalThis.fetch,
       realmOwnerUserId: 'test_realm',
       writtenFileRereadDelaysMs: [],
-      ...readAhead,
+      ...opts,
     });
   }
 
@@ -439,58 +443,49 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a file read ahead as missing waits out the re-read window on its own visit', async function (assert) {
+  test('a file read ahead as missing is read afresh at its visit, before the re-read budget decides', async function (assert) {
+    // b.txt and c.txt are both written but read as missing when the pass
+    // reads them ahead. a.txt's render outlasts the pass's whole re-read
+    // budget, and c.txt becomes readable meanwhile. b.txt stays missing, so
+    // its visit spends the whole budget before c.txt's visit comes up.
     let names = ['a.txt', 'b.txt', 'c.txt'];
     await realmRecords(...names);
-    let files = realm({ 'a.txt': { version: 1 }, 'c.txt': { version: 1 } });
-    let { prerenderer, visits } = recordingPrerenderer(async (visit) => {
-      // The realm's view of b.txt catches up while a.txt renders, after
-      // b.txt was read ahead and found missing.
-      if (visit.name === 'a.txt') {
-        await settle();
-        files.write('b.txt', 1);
-      }
-    });
-    let indexRunner = new IndexRunner({
-      realmURL: new URL(testRealm),
-      jobInfo: {
-        jobId: jobCounter++,
-        reservationId: 1,
-        priority: 0,
-        queueWaitMs: null,
-        concurrencyGroup: null,
-        laneFamily: null,
-      },
-      reader: files.reader,
-      indexWriter: new IndexWriter(adapter),
-      definitionLookup: {} as DefinitionLookup,
-      virtualNetwork: new VirtualNetwork(),
-      prerenderer,
-      auth: 'auth',
-      fetch: (async () => {
-        throw new Error('this pass fetches nothing');
-      }) as unknown as typeof globalThis.fetch,
-      realmOwnerUserId: 'test_realm',
-      writtenFileRereadDelaysMs: [5, 5, 5],
-      visitReadAhead: 4,
-    });
+    let files = realm({ 'a.txt': { version: 1 } });
+    let { prerenderer, visits } = recordingPrerenderer(
+      onceDuringVisitOf('a.txt', async () => {
+        assert.deepEqual(
+          files.readOrder.filter((name) => name !== 'a.txt').sort(),
+          ['b.txt', 'b.txt', 'c.txt', 'c.txt'],
+          'precondition: b.txt and c.txt were read ahead, under both URL forms, and found missing, with no re-read yet',
+        );
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        files.write('c.txt', 1);
+      }),
+    );
 
     await incremental(
-      indexRunner,
+      runner(files.reader, prerenderer, {
+        visitReadAhead: 4,
+        writtenFileRereadDelaysMs: [5, 5, 5],
+      }),
       names.map((name) => ({ name })),
     );
 
     assert.deepEqual(
       visits.map(({ name }) => name),
-      names,
-      'the file that read as missing ahead of its visit is rendered',
+      ['a.txt', 'c.txt'],
+      'the file readable by its visit is rendered, and the one still missing is not',
     );
-    let row = await fileRow('b.txt');
-    assert.false(Boolean(row?.is_deleted), 'and indexed as live');
-    let readSteps = row?.diagnostics?.indexVisitReadMs ?? {};
-    assert.ok(
-      readSteps.reread >= 5,
-      `its visit re-read it through the window, got ${JSON.stringify(readSteps)}`,
+    let c = await fileRow('c.txt');
+    assert.ok(c, 'c.txt has an index row');
+    assert.false(
+      Boolean(c?.is_deleted),
+      'and it is live, though its read ahead missed and the budget was spent before its visit',
+    );
+    assert.strictEqual(
+      await fileRow('b.txt'),
+      undefined,
+      'b.txt, still missing once its visit spent the budget, is not indexed',
     );
   });
 });
