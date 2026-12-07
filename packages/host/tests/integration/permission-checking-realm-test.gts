@@ -574,10 +574,8 @@ module('Integration | a realm that checks permissions', function (hooks) {
 
   test('the AI context tells a user the realm admits only through its policy that a policy judges them', async function (assert) {
     await setupSchool({ enforcePermissions: true });
-    // The host asked the school for its info during setup's renders, which
-    // the school answers as its own requests, without asking who sent them.
-    // So the host signs in to it afresh, and the school decides whether to
-    // answer: one whose policy judges the user does.
+    // The host signs in to the school afresh, so the session it holds is one
+    // the school minted for the user, which says its policy judges them.
     let realmService = getService('realm');
     realmService.removeRealm(SCHOOL);
     await realmService.reauthenticate(SCHOOL);
@@ -606,9 +604,9 @@ module('Integration | a realm that checks permissions', function (hooks) {
 
   test('the AI context names no policy for a user a realm without one does not let read', async function (assert) {
     await setupSchool({ enforcePermissions: true, policy: null });
-    // As in the test above, the host signs in to the school afresh, so the
-    // school decides whether to answer its info. A realm with no policy
-    // answers it only to a caller its permissions let read.
+    // As in the test above, the host signs in to the school afresh. A realm
+    // with no policy says none judges the user, and answers its info only to
+    // a caller its permissions let read.
     let realmService = getService('realm');
     realmService.removeRealm(SCHOOL);
     await assert.rejects(
@@ -1046,13 +1044,13 @@ return { title: card.attributes.title, source, exists };`,
     );
   });
 
-  test('neither the Realm Runner nor the AI context reads realm info as the sign of a policy once the session it came with is gone', async function (assert) {
+  test('neither the Realm Runner nor the AI context reads realm info as the sign of a policy once the session that said a policy judges the user is gone', async function (assert) {
     await setupSchool({ enforcePermissions: true });
     await signInToSchoolAfresh();
     let realmService = getService('realm');
     assert.true(
       realmService.admitsOnlyThroughPolicy(ri(SCHOOL)),
-      'while the user holds a session, the info the school answered says its policy judges them',
+      'while the user holds a session, it says the school’s policy judges them',
     );
 
     // Signing out ends the realm session and keeps the realm's info, as
@@ -1152,11 +1150,11 @@ return { title: card.attributes.title, source, exists };`,
     await realmService.reauthenticate(SCHOOL);
     await assertNoPolicyAdmits('after losing read');
 
-    // A switch of account signs the previous one out, keeping the realm's
-    // info, and the next account's session gives it nothing here.
+    // Signing out keeps the realm's info, as a switch of account does, and
+    // the session minted next gives nothing here.
     realmService.logout();
     await realmService.reauthenticate(SCHOOL);
-    await assertNoPolicyAdmits('after a switch of account');
+    await assertNoPolicyAdmits('after signing out and in again');
   });
 
   test('a Realm Runner script does not run for a user a realm without a policy does not let read', async function (assert) {

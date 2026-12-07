@@ -1407,9 +1407,10 @@ export default class RealmService extends Service {
   // Whether the realm admits the user only through its policy: their session
   // with it gives them neither read nor write, and says the realm's policy
   // judges them (the `policy` claim the realm mints when it names a policy).
-  // Both come from the current session, so nothing held from an earlier
-  // session or account answers. The realm decides each request such a user
-  // makes.
+  // The claim and the permissions come from the current session, so nothing
+  // held from an earlier session or account answers. A realm the host's
+  // cached info calls public counts as read, which can only make this false.
+  // The realm decides each request such a user makes.
   admitsOnlyThroughPolicy = (realm: RealmIdentifier): boolean => {
     let resource = this.knownRealm(this.toLookupURL(realm));
     return (

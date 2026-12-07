@@ -2770,7 +2770,9 @@ export interface TokenClaims {
   // short. The host reads it, with the permissions beside it, to tell that
   // only the policy admits a user whose permissions give them neither read nor
   // write (ADR 022 §1.8). It lives and dies with the session, so it is never
-  // read from a previous session or account. Verification ignores it.
+  // read from a previous session or account. It is fixed when the session is
+  // minted: a change to the realm's policy pointer shows on the holder's next
+  // session. Verification ignores it.
   policy?: true;
 }
 
