@@ -1361,6 +1361,46 @@ describe('realm push (integration)', () => {
     );
   });
 
+  it('names the card the realm refuses over a type that does not exist, and why', async () => {
+    let realmUrl = await createTestRealm();
+    let localDir = makeLocalDir();
+    let card = (module: string, name: string) =>
+      JSON.stringify(
+        {
+          data: {
+            type: 'card',
+            attributes: {},
+            meta: { adoptsFrom: { module, name } },
+          },
+        },
+        null,
+        2,
+      );
+    writeLocalFile(
+      localDir,
+      'Note/atomic-ok.json',
+      card('@cardstack/base/card-api', 'CardDef'),
+    );
+    writeLocalFile(
+      localDir,
+      'Ghost/atomic-bad.json',
+      card('../ghost', 'Ghost'),
+    );
+
+    let res = await runPush(localDir, realmUrl);
+    // pushCommand exits 2 on any upload error.
+    expect(res.exitCode).toBe(2);
+    expect(res.stderr).toContain('Atomic upload failed: 422');
+    expect(res.stderr).toMatch(
+      /Ghost\/atomic-bad\.json: Invalid card document\n\s+Resource \S+Ghost\/atomic-bad\.json uses Ghost from "\S+\/ghost", which this realm can't load/,
+    );
+    // The batch is refused before any card in it is written.
+    expect(await remoteFileExists(realmUrl, 'Note/atomic-ok.json')).toBe(false);
+    expect(await remoteFileExists(realmUrl, 'Ghost/atomic-bad.json')).toBe(
+      false,
+    );
+  });
+
   it('records text successes in manifest when binary partially fails', async () => {
     // White-box: injecting a 413 into the per-file binary POST (while the
     // atomic text batch lands) can't be reproduced across the subprocess

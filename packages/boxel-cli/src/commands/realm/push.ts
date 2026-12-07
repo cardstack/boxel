@@ -1,6 +1,7 @@
 import type { Command } from 'commander';
 import {
   RealmSyncBase,
+  formatUploadFailure,
   isProtectedFile,
   type SyncOptions,
 } from '../../lib/realm-sync-base.ts';
@@ -288,7 +289,7 @@ class RealmPusher extends RealmSyncBase {
           } else if (entry.status === 404) {
             hint = `${entry.path} was removed from the realm concurrently — run with --force to re-create it from your local copy.`;
           } else {
-            hint = `${entry.path}: ${entry.title}`;
+            hint = formatUploadFailure(entry);
           }
           console.error(`  ${hint}`);
         }

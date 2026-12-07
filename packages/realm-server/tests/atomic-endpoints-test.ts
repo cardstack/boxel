@@ -1940,7 +1940,7 @@ module(basename(import.meta.filename), function () {
             `Resource person.gts already exists`,
           );
         });
-        test('returns error when failing to serialize a card resource', async function (assert) {
+        test('refuses a card whose type does not exist, naming the card', async function (assert) {
           let doc = {
             'atomic:operations': [
               {
@@ -1969,15 +1969,168 @@ module(basename(import.meta.filename), function () {
               `Bearer ${createJWT(testRealm, 'user', ['read', 'write'])}`,
             )
             .send(JSON.stringify(doc));
-          assert.strictEqual(response.status, 500);
+          assert.strictEqual(response.status, 422);
           assert.strictEqual(response.body.errors.length, 1);
-          assert.strictEqual(response.body.errors[0].title, 'Write Error');
-          assert.ok(
-            response.body.errors[0].detail.includes(
-              `Your filter refers to a nonexistent type: import { Place } from "${testRealmHref}missing-place/does-not-exist"`,
-            ),
-            'error message is correct',
+          assert.strictEqual(
+            response.body.errors[0].title,
+            'Invalid card document',
           );
+          assert.true(
+            response.body.errors[0].detail.startsWith(
+              `Resource ${testRealmHref}place.json uses Place from "${testRealmHref}missing-place/does-not-exist", which this realm can't load`,
+            ),
+            `the detail names the card and its type: ${response.body.errors[0].detail}`,
+          );
+          assert.deepEqual(
+            await readDiskSnapshot(testRealmAdapter, 'place.json'),
+            { kind: 'absent' },
+            'the card is not written',
+          );
+        });
+
+        test('a card whose type does not exist refuses the batch before anything in it is written', async function (assert) {
+          let source = (data: unknown) => ({
+            type: 'source',
+            attributes: { content: JSON.stringify({ data }, null, 2) },
+            meta: {},
+          });
+          let doc = {
+            'atomic:operations': [
+              {
+                op: 'add',
+                href: 'notes.md',
+                data: {
+                  type: 'source',
+                  attributes: { content: '# Notes\n' },
+                  meta: {},
+                },
+              },
+              {
+                op: 'add',
+                href: 'Person/written-first.json',
+                data: source({
+                  type: 'card',
+                  attributes: { firstName: 'Written First' },
+                  meta: { adoptsFrom: { module: '../person', name: 'Person' } },
+                }),
+              },
+              {
+                op: 'add',
+                href: 'Ghost/haunted.json',
+                data: source({
+                  type: 'card',
+                  attributes: {},
+                  meta: { adoptsFrom: { module: '../ghost', name: 'Ghost' } },
+                }),
+              },
+            ],
+          };
+          let response = await request
+            .post('/_atomic')
+            .set('Accept', SupportedMimeType.JSONAPI)
+            .set(
+              'Authorization',
+              `Bearer ${createJWT(testRealm, 'user', ['read', 'write'])}`,
+            )
+            .send(JSON.stringify(doc));
+          assert.strictEqual(response.status, 422);
+          assert.strictEqual(response.body.errors.length, 1);
+          assert.strictEqual(
+            response.body.errors[0].detail.split(' ')[1],
+            `${testRealmHref}Ghost/haunted.json`,
+            `the detail names the card that was refused: ${response.body.errors[0].detail}`,
+          );
+          for (let path of [
+            'notes.md',
+            'Person/written-first.json',
+            'Ghost/haunted.json',
+          ]) {
+            assert.deepEqual(
+              await readDiskSnapshot(testRealmAdapter, path),
+              { kind: 'absent' },
+              `${path} is not written`,
+            );
+          }
+        });
+
+        test('a card whose type does not exist leaves the modules in its batch written, and none of its cards', async function (assert) {
+          let doc = {
+            'atomic:operations': [
+              {
+                op: 'add',
+                href: 'NewPlace/lisbon.json',
+                data: {
+                  type: 'card',
+                  attributes: { name: 'Lisbon' },
+                  meta: {
+                    adoptsFrom: { module: '../new-place', name: 'NewPlace' },
+                  },
+                },
+              },
+              {
+                op: 'add',
+                href: 'new-place.gts',
+                data: {
+                  type: 'source',
+                  attributes: {
+                    content: `
+                      import { field, CardDef, contains } from "@cardstack/base/card-api";
+                      import StringField from "@cardstack/base/string";
+                      export class NewPlace extends CardDef {
+                        @field name = contains(StringField);
+                      }
+                    `,
+                  },
+                  meta: {},
+                },
+              },
+              {
+                op: 'add',
+                href: 'Ghost/alongside-module.json',
+                data: {
+                  type: 'card',
+                  attributes: {},
+                  meta: { adoptsFrom: { module: '../ghost', name: 'Ghost' } },
+                },
+              },
+            ],
+          };
+          let response = await request
+            .post('/_atomic')
+            .set('Accept', SupportedMimeType.JSONAPI)
+            .set(
+              'Authorization',
+              `Bearer ${createJWT(testRealm, 'user', ['read', 'write'])}`,
+            )
+            .send(JSON.stringify(doc));
+          assert.strictEqual(response.status, 422);
+          let detail: string = response.body.errors[0].detail;
+          assert.strictEqual(
+            detail.split(' ')[1],
+            `${testRealmHref}Ghost/alongside-module.json`,
+            `the detail names the card that was refused: ${detail}`,
+          );
+          assert.true(
+            detail.endsWith(
+              `The batch's modules were written; none of its cards were.`,
+            ),
+            `the detail says what the batch left: ${detail}`,
+          );
+          assert.strictEqual(
+            (await readDiskSnapshot(testRealmAdapter, 'new-place.gts')).kind,
+            'present',
+            'the module is written',
+          );
+          for (let path of [
+            'NewPlace/lisbon.json',
+            'Ghost/alongside-module.json',
+          ]) {
+            assert.deepEqual(
+              await readDiskSnapshot(testRealmAdapter, path),
+              { kind: 'absent' },
+              `${path} is not written`,
+            );
+          }
         });
 
         test('can update an existing instance', async function (assert) {

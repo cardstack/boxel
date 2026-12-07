@@ -1,6 +1,7 @@
 import type { Command } from 'commander';
 import {
   RealmSyncBase,
+  formatUploadFailure,
   isProtectedFile,
   type SyncOptions,
 } from '../../lib/realm-sync-base.ts';
@@ -356,7 +357,7 @@ class RealmSyncer extends RealmSyncBase {
             ? `${result.error.message} (${titles.join('; ')})`
             : result.error.message;
         for (const entry of result.error.perFile) {
-          console.error(`  ${entry.path}: ${entry.title}`);
+          console.error(`  ${formatUploadFailure(entry)}`);
         }
       }
     }
