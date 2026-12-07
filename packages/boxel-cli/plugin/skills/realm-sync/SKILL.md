@@ -45,6 +45,13 @@ A profile must be active. If `boxel profile list` shows none, the user has to ru
 
 `watch` protects local edits without a flag: by default any file whose local hash differs from the sync manifest is skipped (with a yellow `⚠ skipped …` line) instead of overwritten. The warning re-fires on every poll until the user reconciles via `boxel realm sync …` (e.g. `--prefer-newest`) or reruns watch with `--overwrite-local` to accept the remote.
 
+`push` protects changes made on the realm the same way. It compares against the sync manifest that `pull`, `push`, `sync` and `watch` write. Take a file that changed on the realm since the last of them, such as a card someone edited in the app:
+
+- If the local copy is unchanged, push leaves the realm's version and warns.
+- If the local copy changed too, push uploads nothing, lists the files and exits 1.
+
+Reconcile with `boxel realm sync …`, or rerun the push with `--force` to replace the realm's copies. For a file the realm deleted, delete the local copy to accept the deletion. Push also stops with exit 1, uploading nothing, when it can't read the realm's modification times: retry, since without them it can't tell which files changed on the realm. A directory with no manifest (never pulled, or populated by `git clone`) can't tell the two kinds of change apart, so push uploads every file there and replaces what the realm has.
+
 ## Pushing without realm events (`--no-realm-events`)
 
 Every write to a realm normally broadcasts realm events to each session room subscribed to it. Open tabs use them to show that the realm is indexing, then reload the changed cards, modules and live searches. `push --no-realm-events` marks each write it sends so the realm server announces none of them. The files are still written and indexed, and the server's caches are still invalidated. Open tabs just aren't told, so they pick the new content up on their next page load.
@@ -133,7 +140,7 @@ Push local files to a Boxel realm
 
 - `--delete` — Delete remote files that do not exist locally
 - `--dry-run` — Show what would be done without making changes
-- `--force` — Upload all files, even if unchanged
+- `--force` — Upload all files, even if unchanged, replacing files changed on the realm since your last pull or push. Without it, push keeps the realm's version of such a file, and uploads nothing when you changed it too
 - `--changed-since <revision>` — Upload only files that differ from this git revision (one the realm already holds), plus files git does not track and files missing from the realm, instead of comparing against the sync manifest. Repeat it to name every revision the realm may hold part of, such as one a failed sync stopped partway through; a file is skipped only when it matches all of them. A file edited directly on the realm stays as it is until it changes in git. The local directory must be a git checkout whose history reaches each revision
 - `--no-realm-events` — Index the pushed changes without announcing them to open tabs, which pick them up on their next load (for deploys)
 - `--realm-secret-seed` — Administrative auth: prompt for a realm secret seed and mint a JWT locally instead of using the active profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)
@@ -198,6 +205,7 @@ List realms accessible to the active profile
 ## Pitfalls
 
 - `boxel realm push --delete` will remove remote files that don't exist locally. Confirm the user intends destructive sync before adding the flag.
+- When a push stops because files changed on the realm, don't just rerun it with `--force`. That replaces the realm's changes, such as an approval made in the app. Show the user the listed files and let them choose, or reconcile with `boxel realm sync`.
 - Don't add `--no-realm-events` to a push into a realm someone has open. Their tabs go stale, and a stale tab's next save can overwrite the push. See [Pushing without realm events](#pushing-without-realm-events---no-realm-events).
 - The `<realm-url>` argument is the realm's _base URL_ (`https://app.boxel.ai/owner/realm/`), not a card URL inside the realm. If the user pastes a card URL, strip the path back to the realm root.
 - Newly created realms need indexing before they're usable. After `boxel realm create`, follow up with `boxel realm wait-for-ready` (see `/boxel-cli:realm-history`).
