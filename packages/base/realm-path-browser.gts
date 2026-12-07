@@ -702,7 +702,6 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
       .message,
       .note,
       .hint {
-        margin: 0;
         color: var(--muted-foreground);
         font-size: var(--boxel-font-size-sm);
       }
@@ -710,8 +709,7 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
         display: flex;
         flex-wrap: wrap;
         align-items: baseline;
-        gap: var(--boxel-sp-xxs);
-        margin: 0;
+        gap: var(--boxel-sp-2xs);
         font-size: var(--boxel-font-size-sm);
       }
       .realm-label {
@@ -741,12 +739,12 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
         color: var(--foreground);
       }
       .mark {
-        margin-inline-start: var(--boxel-sp-xxs);
+        margin-inline-start: var(--boxel-sp-2xs);
       }
       .pick {
         display: grid;
         justify-items: start;
-        gap: var(--boxel-sp-xxs);
+        gap: var(--boxel-sp-2xs);
       }
     </style>
   </template>
