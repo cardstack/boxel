@@ -4599,6 +4599,9 @@ module(basename(import.meta.filename), function () {
         'blog\\post',
         'post?draft',
         'post#draft',
+        'notes/meeting.md',
+        'logo.png',
+        'blog/post.json',
       ]) {
         let { core, commits } = stub();
         let failed = await refusal(core, [

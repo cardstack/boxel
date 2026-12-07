@@ -17,6 +17,7 @@ import {
   isBinaryContentType,
   isJSONContentType,
 } from '../infer-content-type.ts';
+import { segmentNamesFile } from '../file-def-code-ref.ts';
 import { mergeRelationships } from '../merge-relationships.ts';
 import type { RealmPaths } from '../paths.ts';
 import { ensureTrailingSlash, type LocalPath } from '../paths.ts';
@@ -2167,17 +2168,31 @@ export function stagedIdentity(
 // segment is one plain name, which refuses an empty segment (a leading or
 // trailing `/` among them), `.`, `..` and a backslash; and the path that comes
 // back is the path that went in, which refuses a percent-encoded `..`, a `?`
-// or a `#`, and anything that resolves outside the realm.
+// or a `#`, and anything that resolves outside the realm. Its last segment
+// can't end in an extension the realm reads as a file's, since the card's id
+// would then name a file, and every later operation on it would be judged as
+// one. That includes `.json`: a creation path leaves it off.
 export function creationPathIdentity(
   creationPath: string,
   paths: RealmPaths,
 ): StagedIdentity {
-  for (let segment of creationPath.split('/')) {
+  let segments = creationPath.split('/');
+  for (let segment of segments) {
     assertPathSegment(
       segment,
       `segment "${segment}" of creation path "${creationPath}"`,
       'Invalid creation path',
     );
+  }
+  if (segmentNamesFile(segments[segments.length - 1])) {
+    throw new OperationFailure({
+      status: 400,
+      code: 'invalid-params',
+      title: 'Invalid creation path',
+      detail:
+        `creation path "${creationPath}" ends in a file's extension, so ` +
+        `the card's id would name a file; a creation path leaves off ".json"`,
+    });
   }
   return identityAt(
     `${creationPath}.json` as LocalPath,
