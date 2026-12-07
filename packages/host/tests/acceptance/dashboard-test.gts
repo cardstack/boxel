@@ -1150,6 +1150,36 @@ module('Acceptance | dashboard', function (hooks) {
       await assertRemovedWorkspaceIsNotCurrent(assert);
     });
 
+    test('deleting it after opening its published copy leaves no current realm', async function (assert) {
+      const publishedCopyURL = 'http://test-realm/testuser/published-copy/';
+      await setupAcceptanceTestRealm({
+        realmURL: publishedCopyURL,
+        mockMatrixUtils,
+        permissions: { '*': ['read'] },
+        contents: workspaceContents('Published Copy'),
+      });
+      await visitOperatorMode({ workspaceChooserOpened: true });
+      // Deleting a workspace deletes its published copies with it.
+      markHosted(removedRealmURL, { [publishedCopyURL]: String(Date.now()) });
+      await operatorModeState().openWorkspace(publishedCopyURL);
+      // With nothing else open, the copy is current as the one last opened.
+      operatorModeState().clearStacks();
+      await operatorModeState().updateCodePath(null);
+      operatorModeState().openWorkspaceChooser();
+      await settled();
+      assert.strictEqual(operatorModeState().realmURL, publishedCopyURL);
+
+      await deleteRemovedWorkspace();
+
+      await waitUntil(() => operatorModeState().openRealmURL === undefined, {
+        timeout: 5000,
+        timeoutMessage: 'no realm is open',
+      });
+      let state = operatorModeState();
+      assert.strictEqual(state.state.submode, 'interact');
+      assert.notStrictEqual(state.realmURL, publishedCopyURL);
+    });
+
     test('deleting it off screen after opening it from the dashboard leaves no current realm', async function (assert) {
       await visitOperatorMode({ workspaceChooserOpened: true });
       await operatorModeState().openWorkspace(removedRealmURL);

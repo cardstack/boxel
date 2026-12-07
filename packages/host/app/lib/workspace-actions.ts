@@ -509,16 +509,17 @@ export class WorkspaceActions {
     );
   }
 
-  // Checked before the workspace is forgotten: while nothing else is open,
-  // it is the current realm only as the workspace last opened. Published
-  // copies removed along with it are forgotten too.
+  // The published copies removed along with the workspace count as it does.
+  // Each is checked before it is forgotten: while nothing else is open, it
+  // is the current realm only as the workspace last opened.
   private async leaveRemovedWorkspace(
     realmIdentifier: RealmIdentifier,
     removedCopies: string[] = [],
   ) {
-    let wasOnScreen = this.isOnScreen(realmIdentifier);
-    for (let removed of [realmIdentifier, ...removedCopies.map(ri)]) {
-      this.operatorModeStateService.forgetRemovedWorkspace(removed);
+    let removed = [realmIdentifier, ...removedCopies.map(ri)];
+    let wasOnScreen = removed.some((id) => this.isOnScreen(id));
+    for (let id of removed) {
+      this.operatorModeStateService.forgetRemovedWorkspace(id);
     }
     if (wasOnScreen) {
       await this.operatorModeStateService.leaveRemovedWorkspace();
