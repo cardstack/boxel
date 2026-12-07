@@ -2029,7 +2029,7 @@ export const MAX_REMEMBERED_MS = 5_000;
 // what it mints.
 //
 // A chain that cannot be read might be a policy card's, so it answers yes.
-async function reachesPolicyCard(
+export async function reachesPolicyCard(
   core: OperationCore,
   access: OperationPolicyAccess,
   types: string[],
@@ -2794,24 +2794,18 @@ async function evaluate(
 // caller, the realm's settings and the policy card's fields, exactly as the
 // gate runs it for any card. `actor` is the caller's user id, or
 // `ANONYMOUS_ACTOR` for a caller who isn't signed in. Only `true` holds, and a
-// throw is logged as any predicate's is.
+// throw is logged as any predicate's is, as judging `judging`.
 export async function settleForSearch(
   core: OperationCore,
   matched: MatchedGrant,
   actor: string,
+  judging = `the cards of ${matched.policyRule.targetType.name} a search would find`,
 ): Promise<'holds' | 'fails' | 'threw'> {
   let where = matched.grant.where;
   if (!where) {
     return 'fails';
   }
-  return await evaluate(
-    core,
-    matched,
-    where,
-    { input: null },
-    actor,
-    `the cards of ${matched.policyRule.targetType.name} a search would find`,
-  );
+  return await evaluate(core, matched, where, { input: null }, actor, judging);
 }
 
 // Each predicate's program, parsed and checked once and run for every subject
