@@ -118,6 +118,27 @@ export async function automationCreditsSinceFor(
   return spent;
 }
 
+// A credit figure in a message a person reads, with its unit: whole credits
+// with thousands separators ("3,828 credits"), as the Automation card shows
+// credits. Charges and holds carry fractions of a credit; `roundUp` states a
+// most-it-could-cost figure without understating it.
+// The figure with its unit as a limit is named: "3,000 Boxel credits".
+export function boxelCreditsText(credits: number): string {
+  return creditsText(credits).replace(/credits?$/, 'Boxel $&');
+}
+
+export function creditsText(
+  credits: number,
+  { roundUp = false }: { roundUp?: boolean } = {},
+): string {
+  // The epsilon keeps a float sum such as 2.0000000000000004 from rounding
+  // up to the next credit.
+  // `|| 0` turns -0 (from a total of 0 rounded up, or a slightly negative
+  // one rounded) into 0.
+  let whole = (roundUp ? Math.ceil(credits - 1e-9) : Math.round(credits)) || 0;
+  return `${whole.toLocaleString('en-US')} ${whole === 1 ? 'credit' : 'credits'}`;
+}
+
 // Unix seconds: the start of the UTC day `now` (unix seconds) falls in, the
 // day a daily credit cap counts.
 export function utcDayStart(now: number): number {

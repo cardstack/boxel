@@ -50,6 +50,7 @@ import {
   type AutomationCredentialNotice,
 } from '@cardstack/runtime-common/automation-notices';
 import {
+  addAutomationRunCounts,
   cancelAutomationRun,
   createAutomationRun,
   endAutomationRunAtCap,
@@ -391,6 +392,7 @@ module(basename(import.meta.filename), function (hooks) {
             lastRun: null,
             currentRun: null,
             lastRunUsage: null,
+            lastRunLimits: null,
           },
         },
         meta: { directWriter: true },
@@ -481,6 +483,77 @@ module(basename(import.meta.filename), function (hooks) {
         reader.body,
         { data: null, meta: { directWriter: false } },
         'a reader never sees a run',
+      );
+    });
+
+    test('the last run reads with what it used and the limits it was held to, whatever the card sets after it', async function (assert) {
+      await writeAutomation();
+      // A run no attempt admitted records no limits.
+      await ranThrough(['Import'], ['Import'], { state: 'complete' });
+      let unrecorded = attributesOf(
+        (await statusOf(ADMIN, ['read', 'write'])).body,
+      );
+      assert.strictEqual(
+        unrecorded.lastRunLimits,
+        null,
+        'a run with no recorded limits reports none, so the view judges it by the card',
+      );
+
+      let run = await createAutomationRun(dbAdapter, {
+        automationId: rri(automationURL()),
+        realm: ri(testRealm.url),
+        trigger: 'nightly',
+        slot: 'slot-held',
+        actsAs: PAYER,
+      });
+      await startAutomationRunAttempt(dbAdapter, run.id, 1);
+      let held = {
+        callApiCalls: 0,
+        responseBytes: 0,
+        resolveCalls: 0,
+        aiCredits: 0,
+        writes: 5,
+        seconds: 300,
+      };
+      await recordAutomationRunAdmitted(dbAdapter, run.id, 1, held);
+      await addAutomationRunCounts(dbAdapter, run.id, { writes: 5 });
+      await finishAutomationRun(dbAdapter, run.id, 1, { state: 'complete' });
+
+      // The card then allows 10 saves a run: later runs get the new limit,
+      // and the run that saved 5 still reads as held to 5.
+      await testRealm.write(
+        'automations/nightly.json',
+        JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: {
+              ...attributes,
+              caps: { ...attributes.caps, writes: 10 },
+            },
+            relationships: {
+              script: { links: { self: '../scripts/nightly-import.js' } },
+            },
+            meta: { adoptsFrom: automationRef },
+          },
+        }),
+      );
+
+      let off = attributesOf((await statusOf(ADMIN, ['read', 'write'])).body);
+      assert.strictEqual(off.lastRun?.runId, run.id);
+      assert.strictEqual(off.lastRunUsage?.writes, 5, 'what the run saved');
+      assert.deepEqual(
+        off.lastRunLimits,
+        held,
+        'the limits the run was held to, not the ones the card sets now',
+      );
+
+      await switchOn();
+      let on = attributesOf((await statusOf(ADMIN, ['read', 'write'])).body);
+      assert.true(on.switchedOn);
+      assert.deepEqual(
+        on.lastRunLimits,
+        held,
+        'a switched-on automation reports them the same',
       );
     });
 
@@ -1315,7 +1388,7 @@ module(basename(import.meta.filename), function (hooks) {
       ) {
         await startAutomationRunAttempt(dbAdapter, runId, 1);
         if (admit) {
-          await recordAutomationRunAdmitted(dbAdapter, runId, 1);
+          await recordAutomationRunAdmitted(dbAdapter, runId, 1, null);
         }
         await finishAutomationRun(dbAdapter, runId, 1, outcome);
       }
@@ -1338,7 +1411,7 @@ module(basename(import.meta.filename), function (hooks) {
         let preview = await made('manual', randomUUID(), 30, { dryRun: true });
         await ended(preview.id, { state: 'complete' });
         let runNow = await made('manual', randomUUID(), 20);
-        await recordAutomationRunAdmitted(dbAdapter, runNow.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, runNow.id, 1, null);
         let waiting = await made('hourly', '2026-11-10T18:00:00.000Z', 10, {
           waiting: true,
         });
@@ -1420,7 +1493,7 @@ module(basename(import.meta.filename), function (hooks) {
         });
         let capped = await made('nightly', '2026-11-10T08:30:00.000Z', 30);
         await startAutomationRunAttempt(dbAdapter, capped.id, 1);
-        await recordAutomationRunAdmitted(dbAdapter, capped.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, capped.id, 1, null);
         await endAutomationRunAtCap(dbAdapter, capped.id, 1, 'writes');
         let refused = await made('hourly', '2026-11-10T18:00:00.000Z', 20);
         await ended(
@@ -1504,7 +1577,7 @@ module(basename(import.meta.filename), function (hooks) {
           ]);
         }
         let failed = await made('nightly', '2026-11-09T08:30:00.000Z', 20);
-        await recordAutomationRunAdmitted(dbAdapter, failed.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, failed.id, 1, null);
         await reached(failed.id, ['Fetch open issues', 'Group by label']);
         await finishAutomationRun(dbAdapter, failed.id, 1, {
           state: 'error',
@@ -1512,7 +1585,7 @@ module(basename(import.meta.filename), function (hooks) {
           message: scriptErrorText('TypeError: labels is undefined', 12),
         });
         let running = await made('nightly', '2026-11-10T08:30:00.000Z', 10);
-        await recordAutomationRunAdmitted(dbAdapter, running.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, running.id, 1, null);
         await reached(running.id, ['Fetch open issues']);
 
         let { data } = await listed();
@@ -1552,14 +1625,14 @@ module(basename(import.meta.filename), function (hooks) {
           data: kind === 'task' ? { text } : { name: text },
         });
         let ended = await made('nightly', '2026-11-09T08:30:00.000Z', 20);
-        await recordAutomationRunAdmitted(dbAdapter, ended.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, ended.id, 1, null);
         await appendRunLog(dbAdapter, ended.id, [
           line(0, 'milestone', 'Fetch open issues'),
           line(100, 'task', 'Fetched 42 open issues'),
           line(1_000, 'milestone', 'Group by label'),
         ]);
         let running = await made('nightly', '2026-11-10T08:30:00.000Z', 10);
-        await recordAutomationRunAdmitted(dbAdapter, running.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, running.id, 1, null);
         await appendRunLog(dbAdapter, running.id, [
           line(0, 'milestone', 'Fetch open issues'),
           line(100, 'task', 'Skipped 3 archived issues'),
@@ -1619,7 +1692,7 @@ module(basename(import.meta.filename), function (hooks) {
         );
 
         let running = await made('manual', randomUUID(), 20);
-        await recordAutomationRunAdmitted(dbAdapter, running.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, running.id, 1, null);
         waiting = await byWaiting();
         let ahead = {
           kind: 'run',
@@ -1942,7 +2015,7 @@ module(basename(import.meta.filename), function (hooks) {
             },
           });
         } else {
-          await recordAutomationRunAdmitted(dbAdapter, run.id, 1);
+          await recordAutomationRunAdmitted(dbAdapter, run.id, 1, null);
         }
         await finishAutomationRun(dbAdapter, run.id, 1, outcome);
         return run;

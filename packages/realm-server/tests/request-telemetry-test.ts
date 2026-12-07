@@ -740,6 +740,49 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('/mcp keeps no body, whatever its case or trailing slash and with a relative URL, and keeps the rest of its request context', function (assert) {
+      for (let url of [
+        'https://app.telemetry.test/mcp',
+        'https://app.telemetry.test/MCP/',
+        '/mcp',
+      ]) {
+        let event = scrubRequestTelemetry({
+          request: {
+            method: 'POST',
+            url,
+            query_string: 'a=b',
+            headers: {
+              host: 'app.telemetry.test',
+              accept: 'application/json, text/event-stream',
+              authorization: 'Bearer a',
+            },
+            data: '{"method":"tools/call","params":{"arguments":{"card":"secret plans"}}}',
+          },
+        });
+        assert.deepEqual(event.request as unknown, {
+          method: 'POST',
+          url,
+          query_string: 'a=b',
+          headers: {
+            host: 'app.telemetry.test',
+            accept: 'application/json, text/event-stream',
+          },
+        });
+      }
+      let neighbour = scrubRequestTelemetry({
+        request: {
+          method: 'POST',
+          url: 'https://app.telemetry.test/mcp-notes/card',
+          data: '{"note":"kept"}',
+        },
+      });
+      assert.strictEqual(
+        (neighbour.request as { data?: unknown }).data,
+        '{"note":"kept"}',
+        'a path that only starts with /mcp keeps its body',
+      );
+    });
+
     test('a path that only starts with a proxy route keeps its context', function (assert) {
       let event = scrubRequestTelemetry({
         request: {
@@ -815,7 +858,7 @@ module(basename(import.meta.filename), function () {
         let event = scrubRequestTelemetry({
           request: {
             method: 'POST',
-            url: 'https://app.telemetry.test/mcp',
+            url: 'https://app.telemetry.test/my-realm/card',
             ...(contentType
               ? { headers: { 'content-type': contentType } }
               : {}),

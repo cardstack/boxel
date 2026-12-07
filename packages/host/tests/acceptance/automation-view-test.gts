@@ -1677,7 +1677,7 @@ module('Acceptance | automation view', function (hooks) {
           ],
         },
         'Paused',
-        'The payer is no longer a realm administrator of http://localhost:4202/test/calendar/, so Boxel paused the automation. A realm administrator of http://localhost:4202/test/calendar/ can make the payer a realm administrator again, or someone who edits the automation can remove http://localhost:4202/test/calendar/ from the automation. Then someone who administers this workspace and each workspace the automation reads can resume the automation.',
+        'The payer is no longer a realm administrator of http://localhost:4202/test/calendar/, so Boxel paused the automation. A realm administrator of http://localhost:4202/test/calendar/ can make the payer a realm administrator again, or someone who edits the automation can remove http://localhost:4202/test/calendar/ from the automation. Then someone who administers this workspace and each workspace the automation reads or writes can resume the automation.',
       ],
       [
         {
@@ -1693,7 +1693,7 @@ module('Acceptance | automation view', function (hooks) {
           ],
         },
         'Paused',
-        'Someone archived http://localhost:4202/test/calendar/, which the automation reads, so Boxel paused the automation. A realm administrator of http://localhost:4202/test/calendar/ can restore http://localhost:4202/test/calendar/, or someone who edits the automation can remove http://localhost:4202/test/calendar/ from the automation. Then someone who administers this workspace and each workspace the automation reads can resume the automation.',
+        'Someone archived http://localhost:4202/test/calendar/, which the automation reads or writes, so Boxel paused the automation. A realm administrator of http://localhost:4202/test/calendar/ can restore http://localhost:4202/test/calendar/, or someone who edits the automation can remove http://localhost:4202/test/calendar/ from the automation. Then someone who administers this workspace and each workspace the automation reads or writes can resume the automation.',
       ],
       [
         {
@@ -1709,7 +1709,7 @@ module('Acceptance | automation view', function (hooks) {
           ],
         },
         'Paused',
-        'Someone deleted http://localhost:4202/test/calendar/, which the automation reads, so Boxel paused the automation. Someone who edits the automation can remove http://localhost:4202/test/calendar/ from the automation. Then someone who administers this workspace and each workspace the automation reads can resume the automation.',
+        'Someone deleted http://localhost:4202/test/calendar/, which the automation reads or writes, so Boxel paused the automation. Someone who edits the automation can remove http://localhost:4202/test/calendar/ from the automation. Then someone who administers this workspace and each workspace the automation reads or writes can resume the automation.',
       ],
       [
         {
@@ -2130,6 +2130,101 @@ module('Acceptance | automation view', function (hooks) {
         'var(--warning)',
         'the month’s bar stays amber from 80% of the monthly cap',
       );
+    });
+
+    // The card's limits, edited after the last run to `writes` saves and
+    // `seconds` seconds a run.
+    async function editLimits(writes: number, seconds: number) {
+      await realm.write(
+        'automations/nightly.json',
+        JSON.stringify({
+          ...automationJSON,
+          data: {
+            ...automationJSON.data,
+            attributes: {
+              ...automationJSON.data.attributes,
+              caps: {
+                ...automationJSON.data.attributes.caps,
+                writes,
+                seconds,
+              },
+            },
+          },
+        }),
+      );
+    }
+
+    test('a limit raised after the last run still shows the limit that run reached', async function (assert) {
+      // The run was held to 1 save and 60 seconds; the card then allows 10
+      // saves and 10 minutes.
+      await editLimits(10, 600);
+      answer = {
+        status: 200,
+        attributes: {
+          ...OVER,
+          lastRunLimits: {
+            callApiCalls: 0,
+            responseBytes: 0,
+            resolveCalls: 0,
+            aiCredits: 0,
+            writes: 1,
+            seconds: 60,
+          },
+        },
+      };
+      await openFormat('embedded');
+      await waitFor('[data-test-automation-embedded-limit]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-embedded-limit]')
+        .hasAttribute(
+          'data-test-automation-embedded-limit',
+          'danger',
+          'the save limit the run reached still shows as the alert',
+        )
+        .hasText('Last run: Saves at limit +1')
+        .hasAttribute(
+          'title',
+          'Saves: 1 of 1 last run. Run time: 50 s of 1 min last run',
+          'the tooltip names the limits the run was held to, not the card’s new ones',
+        );
+    });
+
+    test('a limit lowered after the last run doesn’t show a run that stayed within its own limits as at the limit', async function (assert) {
+      // The run was held to 5 saves and 10 minutes, and saved once in 50
+      // seconds; the card then allows 1 save and 60 seconds, which that run
+      // would have reached and come near.
+      answer = {
+        status: 200,
+        attributes: {
+          ...OVER,
+          lastRunLimits: {
+            callApiCalls: 0,
+            responseBytes: 0,
+            resolveCalls: 0,
+            aiCredits: 0,
+            writes: 5,
+            seconds: 600,
+          },
+        },
+      };
+      await openFormat('fitted');
+      await waitFor('[data-test-automation-fitted-spending]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-fitted-limit]')
+        .doesNotExist(
+          'a run within the limits it was held to shows no limit warning or alert, whatever the card sets now',
+        );
+      await openFormat('embedded');
+      await waitFor('[data-test-automation-embedded-state="On"]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-embedded-limit]')
+        .doesNotExist('nor does the embedded view');
     });
   });
 
@@ -2859,6 +2954,16 @@ module('Acceptance | automation view', function (hooks) {
       list([
         refused('balance', 'insufficient-credits', 'balance 2 below 5'),
         refused('month', 'monthly-credit-cap-reached', 'cap 500 reached'),
+        refused(
+          'day',
+          'daily-credit-cap-reached',
+          'This automation will reach its daily limit of 3,000 Boxel credits.',
+        ),
+        refused(
+          'logged',
+          'daily-credit-cap-reached',
+          'The automation was charged 0 credits today (UTC), and its other runs in flight and its unsettled AI batches hold 3828.1679999999997, which reaches its cap of 3000',
+        ),
         refused('access', 'not-a-direct-writer', 'not a direct writer'),
         refused(
           'operation',
@@ -2878,6 +2983,8 @@ module('Acceptance | automation view', function (hooks) {
           'Didn’t start',
           'Didn’t start',
           'Didn’t start',
+          'Didn’t start',
+          'Didn’t start',
         ],
       );
       assert.ok(
@@ -2890,6 +2997,40 @@ module('Acceptance | automation view', function (hooks) {
           'Boxel didn’t start the run because the automation reached the monthly credit limit.',
         ),
       );
+      assert
+        .dom(
+          '[data-test-automation-run="day"] [data-test-automation-run-explanation]',
+        )
+        .hasText(
+          'This automation will reach its daily limit of 3,000 Boxel credits.',
+          'a credit limit’s refusal says what holds the limit in plain words',
+        );
+      assert
+        .dom(
+          '[data-test-automation-run="day"] [data-test-automation-run-detail]',
+        )
+        .doesNotExist('as prose, not in a code box');
+      assert.ok(
+        runText('day').includes(
+          'Boxel didn’t start the run because the automation reached the daily credit limit.',
+        ),
+      );
+      assert.ok(
+        runText('logged').includes(
+          'Boxel didn’t start the run because the automation reached the daily credit limit. Boxel starts runs again the next day, or once a realm administrator raises the limit and resumes the automation.',
+        ),
+        'a refusal in the server’s log-line wording keeps the sentence that says what lets runs start again',
+      );
+      assert
+        .dom(
+          '[data-test-automation-run="logged"] [data-test-automation-run-detail]',
+        )
+        .exists('with the log line in a code box');
+      assert
+        .dom(
+          '[data-test-automation-run="logged"] [data-test-automation-run-explanation]',
+        )
+        .doesNotExist();
       assert.ok(
         runText('access').includes(
           'Boxel didn’t start the run because the person the run acts as is no longer a realm administrator.',
@@ -4137,12 +4278,12 @@ module('Acceptance | automation view', function (hooks) {
             },
             cost: {
               credits: 3,
-              creditsByKind: { run: 1, ai: 2 },
+              creditsByKind: { run: 0.4, ai: 2.2, run_indexing: 0.4 },
               callApiCalls: 2,
               callApiResponseBytes: 2048,
               resolveCalls: 1,
               writes: 1,
-              aiCreditsSpent: 2,
+              aiCreditsSpent: 2.2,
               aiCreditsReserved: 0,
             },
           }),
@@ -4209,7 +4350,7 @@ module('Acceptance | automation view', function (hooks) {
         assert.strictEqual(
           charge('total'),
           'Total charged for the run 3',
-          'the total is the sum of the lines above the total',
+          'the total is the sum of the lines above the total, in whole credits: 0.4, 2.2 and 0.4 read as 1, 2 and 0',
         );
         await waitUntil(
           () =>
@@ -4223,7 +4364,7 @@ module('Acceptance | automation view', function (hooks) {
           .includesText('The run saved 1 file (4 KB) that still exists.')
           .includesText('The automation’s runs keep 2 files in all (10 KB).')
           .includesText(
-            'A day of storage for those files costs 0.0042 credits.',
+            'A day of storage for those files costs less than 1 credit.',
           );
         await showTab('Limits');
         assert
@@ -4249,6 +4390,55 @@ module('Acceptance | automation view', function (hooks) {
           )
           .includesText(
             'Boxel stops charging only when a realm administrator turns off the automation, or when someone deletes the files.',
+          );
+      });
+
+      test('a run’s limits read against the limits the run was held to, not the ones the card sets after it', async function (assert) {
+        // The card allows 1 save and no outside calls a run; the run was held
+        // to 5 saves and 10 calls, and saved once after 2 calls.
+        let held = milestones('held', 'complete', [
+          { name: 'Fetch open issues', ms: 3000 },
+        ]);
+        list([run('held', { step: 'commit', milestones: held })]);
+        reports.set(
+          'held',
+          report({
+            milestones: held,
+            writes: { count: 1, committed: ['digests/2030-01-01.md'] },
+            cost: {
+              credits: 1,
+              creditsByKind: { run: 1 },
+              callApiCalls: 2,
+              callApiResponseBytes: 2048,
+              resolveCalls: 0,
+              writes: 1,
+              aiCreditsSpent: 0,
+              aiCreditsReserved: 0,
+            },
+            heldCaps: {
+              callApiCalls: 10,
+              responseBytes: 1_000_000,
+              resolveCalls: 0,
+              aiCredits: 0,
+              writes: 5,
+              seconds: 600,
+            },
+          }),
+        );
+        await openRun('held', 'Complete');
+        await showTab('Limits');
+        assert
+          .dom('[data-test-automation-run-limit="writes"]')
+          .hasText('Saves 1 of 5')
+          .doesNotHaveAttribute(
+            'data-test-automation-run-limit-reached',
+            'a run within the limits it was held to doesn’t read as reaching them',
+          );
+        assert
+          .dom('[data-test-automation-run-limit="callApiCalls"]')
+          .hasText(
+            'Outside calls 2 of 10',
+            'each limit reads as the run was held to it',
           );
       });
 
@@ -8014,7 +8204,10 @@ module('Acceptance | automation view', function (hooks) {
       assert.ok(section.includes('Files 2'), section);
       assert.ok(section.includes('On disk 8 kB'), section);
       assert.ok(section.includes('In the index 2 kB'), section);
-      assert.ok(section.includes('Daily charge 0.0042 credits a day'), section);
+      assert.ok(
+        section.includes('Daily charge less than 1 credit a day'),
+        section,
+      );
       assert.ok(
         section.includes('Boxel charged this month 0 credits'),
         section,
@@ -8155,7 +8348,7 @@ module('Acceptance | automation view', function (hooks) {
 
       assert.ok(
         text('[data-test-automation-storage]')?.includes(
-          'Daily charge 0.0042 credits a day',
+          'Daily charge less than 1 credit a day',
         ),
       );
       assert
@@ -8642,15 +8835,30 @@ module('Acceptance | automation view', function (hooks) {
           'the month in progress keeps its pace a day to the month’s end',
         );
       assert
-        .dom(
-          '[data-test-automation-cost-bar="2030-01"] [data-test-automation-cost-pace]',
-        )
-        .exists();
+        .dom(`${MONTHS} [data-test-automation-cost-pace]`)
+        .exists('a pace under the top of the axis draws as a line');
       assert
-        .dom(
-          '[data-test-automation-cost-bar="2029-12"] [data-test-automation-cost-pace]',
-        )
-        .doesNotExist('a month that has ended has no pace');
+        .dom(`${MONTHS} [data-test-automation-cost-pace-legend]`)
+        .hasText(
+          'On pace for 33 by month’s end',
+          'the legend names the pace line with its figure',
+        );
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-pace-above]`)
+        .doesNotExist();
+      assert
+        .dom(`${DAYS} [data-test-automation-cost-pace]`)
+        .doesNotExist('the day chart has no pace');
+      assert
+        .dom(`${DAYS} [data-test-automation-cost-pace-legend]`)
+        .doesNotExist();
+      assert
+        .dom('[data-test-automation-cost-bar="2029-12"]')
+        .hasAttribute(
+          'aria-label',
+          'December 2029: 300 credits, AI 300, 30 runs',
+          'a month that has ended has no pace',
+        );
       assert
         .dom('[data-test-automation-cost-change="2030-01-10"]')
         .exists('the day the automation paused is marked');
@@ -8682,7 +8890,7 @@ module('Acceptance | automation view', function (hooks) {
           '2030-01-15': span({ ai: 600 }, 2),
         },
         months: {
-          '2030-01': span({ ai: 1020 }, 5),
+          '2030-01': span({ ai: 2100 }, 5),
         },
         dailyCredits: 500,
         monthlyCredits: 3000,
@@ -8701,7 +8909,7 @@ module('Acceptance | automation view', function (hooks) {
         .dom(`${MONTHS} [data-test-automation-cost-limit]`)
         .hasText(
           'Monthly limit 3,000',
-          'a month on pace to come near the monthly limit draws it',
+          'a month whose credits come near the monthly limit draws it',
         );
       assert.deepEqual(
         ticks(MONTHS),
@@ -8709,6 +8917,104 @@ module('Acceptance | automation view', function (hooks) {
         'the axis takes in the limit, with room for the limit’s label',
       );
       assert.dom('[data-test-automation-cost-limit-above]').doesNotExist();
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-pace]`)
+        .doesNotExist('a pace above the top of the axis draws no line');
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-pace-above]`)
+        .hasText(
+          'On pace for 4,340 by month’s end, above the top of the chart',
+        );
+    });
+
+    test('a month whose credits stay under two thirds of the limit draws no limit line, however high its pace', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCost({
+        months: { '2030-01': span({ ai: 1020 }, 5) },
+        monthlyCredits: 3000,
+      });
+      await openCost();
+
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-limit]`)
+        .doesNotExist(
+          'a pace of 2,108, past two thirds of the limit, brings in no limit line',
+        );
+      assert.deepEqual(
+        ticks(MONTHS),
+        ['1,250', '1,000', '750', '500', '250', '0'],
+        'the axis follows the month’s credits',
+      );
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-limit-above]`)
+        .hasText('Monthly limit 3,000, above the top of the chart');
+      assert.dom(`${MONTHS} [data-test-automation-cost-pace]`).doesNotExist();
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-pace-above]`)
+        .hasText(
+          'On pace for 2,108 by month’s end, above the top of the chart',
+        );
+    });
+
+    test('a pace above every bar but under the top of the axis draws as a line', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCost({
+        months: { '2030-01': span({ ai: 1200 }, 5) },
+        monthlyCredits: 1800,
+      });
+      await openCost();
+
+      assert.deepEqual(
+        ticks(MONTHS),
+        ['2,500', '2,000', '1,500', '1,000', '500', '0'],
+        'the axis takes in the limit the month’s credits come near',
+      );
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-limit]`)
+        .hasText('Monthly limit 1,800');
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-pace]`)
+        .exists('a pace past the tallest bar still draws within the axis');
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-pace-legend]`)
+        .hasText('On pace for 2,480 by month’s end');
+    });
+
+    test('the month’s pace never stretches the axis, and a pace above the top of the axis draws no line', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCost({
+        days: { '2030-01-15': span({ ai: 4, runTime: 1, indexing: 1 }, 1) },
+        months: { '2030-01': span({ ai: 4, runTime: 1, indexing: 1 }, 1) },
+        monthlyCredits: 100,
+      });
+      await openCost();
+
+      assert.deepEqual(
+        ticks(MONTHS),
+        ['8', '6', '4', '2', '0'],
+        'the month axis follows the credits charged, not the pace',
+      );
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-pace]`)
+        .doesNotExist('a pace above the top of the axis draws no line');
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-pace-legend]`)
+        .doesNotExist(
+          'the legend shows no key for a line the chart leaves out',
+        );
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-pace-above]`)
+        .hasText('On pace for 12 by month’s end, above the top of the chart');
+      assert
+        .dom('[data-test-automation-cost-bar="2030-01"]')
+        .hasAttribute(
+          'aria-label',
+          /^January 2030 so far: 6 credits, .*on pace for 12 credits/,
+          'the bar’s name still says what the month is on pace for',
+        );
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-limit-above]`)
+        .hasText('Monthly limit 100, above the top of the chart');
     });
 
     test('a limit the bars stay under two thirds of draws no line', async function (assert) {
