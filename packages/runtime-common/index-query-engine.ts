@@ -3034,11 +3034,6 @@ const PRERENDERED_HTML_SELECTS = [
   .map((col) => `ph.${col} AS ${col}`)
   .join(', ');
 
-// A page's `LIMIT` and `OFFSET`, which are spliced into the statement rather
-// than bound. The callers that reach the engine check that a page is numeric
-// first, but none of those checks is the engine's own, and a query-backed
-// field's page is written in a card definition, so the engine renders only a
-// finite number and refuses anything else.
 // The match count a page of `rows` rows gives when it came back short of its
 // size, so it holds the last match: its offset plus its rows. `undefined` when
 // the page is full, or empty past the first page, where the rows don't say how
@@ -3055,6 +3050,11 @@ function totalOfShortPage(
   return offset + rows;
 }
 
+// A page's `LIMIT` and `OFFSET`, which are spliced into the statement rather
+// than bound. The callers that reach the engine check that a page is numeric
+// first, but none of those checks is the engine's own, and a query-backed
+// field's page is written in a card definition, so the engine renders only a
+// finite number and refuses anything else.
 function pageLimitClause(page: NonNullable<Query['page']>): string {
   let size = Number(page.size);
   let offset = Number(page.number ?? 0) * size;

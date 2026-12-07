@@ -473,7 +473,9 @@ type ResolvedLookupContext = {
 // scope reads both again, so a change to a realm's permissions or to a module
 // takes effect on its next lookup. A lookup with a scope answers as the
 // scope's first lookup read them, so a scope lives no longer than the request
-// it serves. A read that finds no module, or fails, is not kept, so a later
+// it serves. An invalidation of a module is the exception: a lookup that
+// starts after it reads the module again. A read that fails, finds no module,
+// or finds a module whose render did not finish is not kept, so a later
 // lookup in the scope tries again.
 export class DefinitionReadScope {
   readonly contexts = new Map<string, Promise<ResolvedLookupContext | null>>();
@@ -1320,6 +1322,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       );
       moduleEntry = await this.loadDefinitionCacheEntryInScope(
         contextOpts?.readScope,
+        snapshot,
         {
           moduleURL: canonicalModuleURL,
           realmURL,
@@ -1622,9 +1625,15 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   }
 
   // A module's cache entry, read once per `readScope` (see
-  // `DefinitionReadScope`).
+  // `DefinitionReadScope`) and per `generation`, the caller's snapshot of the
+  // module's invalidation generations. An invalidation discards the populates
+  // that started before it, and a discarded populate answers the same as a
+  // module with no definition. A lookup that starts after the invalidation
+  // has a later snapshot, so it never joins such a read (the scope's
+  // counterpart of `dropInFlightForRealm`).
   private async loadDefinitionCacheEntryInScope(
     readScope: DefinitionReadScope | undefined,
+    generation: { module: number; realm: number; global: number },
     args: LoadDefinitionCacheEntryArgs,
   ): Promise<DefinitionCacheEntry | undefined> {
     if (!readScope) {
@@ -1635,20 +1644,30 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       args.resolvedRealmURL,
       args.cacheScope,
       args.cacheUserId,
+      generation.module,
+      generation.realm,
+      generation.global,
     ]);
     let pending = readScope.entries.get(key);
     if (!pending) {
       pending = this.loadDefinitionCacheEntry(args);
       readScope.entries.set(key, pending);
     }
+    // Only this read's own promise: a later lookup may have started another
+    // under the same key after an earlier waiter dropped this one.
+    let drop = () => {
+      if (readScope.entries.get(key) === pending) {
+        readScope.entries.delete(key);
+      }
+    };
     try {
       let entry = await pending;
-      if (!entry) {
-        readScope.entries.delete(key);
+      if (!entry || isTransientModuleError(entry.error)) {
+        drop();
       }
       return entry;
     } catch (e) {
-      readScope.entries.delete(key);
+      drop();
       throw e;
     }
   }
@@ -1672,14 +1691,19 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       pending = this.readLookupContext(moduleURL, contextOpts);
       readScope.contexts.set(key, pending);
     }
+    let drop = () => {
+      if (readScope.contexts.get(key) === pending) {
+        readScope.contexts.delete(key);
+      }
+    };
     try {
       let context = await pending;
       if (!context) {
-        readScope.contexts.delete(key);
+        drop();
       }
       return context;
     } catch (e) {
-      readScope.contexts.delete(key);
+      drop();
       throw e;
     }
   }
