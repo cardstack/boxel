@@ -179,6 +179,47 @@ module(basename(import.meta.filename), function (hooks) {
     return rows;
   }
 
+  // Failure evidence for stored HTML without the routed address: the routes
+  // the index stored for the realm, the realm's jobs (an HTML visit reads the
+  // routes once per job id, and keeps what it read on its tab), and the
+  // generation of each row.
+  async function routeReadEvidence(): Promise<string> {
+    let [meta] = (await testDbAdapter.execute(
+      `SELECT rm.generation, rm.value->'hostRoutes'->'routes' AS routes
+         FROM realm_meta rm
+         JOIN realm_generations rg
+           ON rg.realm_url = rm.realm_url
+          AND rg.current_generation = rm.generation
+        WHERE rm.realm_url = $1`,
+      { bind: [realm.url] },
+    )) as { generation: number; routes: unknown }[];
+    let jobs = (await testDbAdapter.execute(
+      `SELECT id, job_type, status,
+              jsonb_array_length(COALESCE(result->'invalidations', '[]'::jsonb)) AS invalidations
+         FROM jobs
+        WHERE concurrency_group LIKE $1 OR lane_family LIKE $1
+           OR concurrency_group LIKE $2 OR lane_family LIKE $2
+        ORDER BY id`,
+      { bind: [`indexing:${realm.url}%`, `prerender-html:${realm.url}%`] },
+    )) as {
+      id: number;
+      job_type: string;
+      status: string;
+      invalidations: number;
+    }[];
+    let rows = await Promise.all(
+      [shelfURL, postURL].map(async (url) => {
+        let row = await prerenderedHtmlRowFor(testDbAdapter, url);
+        return `${url.slice(testRealm.href.length)}@${row?.generation}`;
+      }),
+    );
+    return `stored routes at generation ${meta?.generation}: ${JSON.stringify(
+      meta?.routes ?? null,
+    )}; jobs: ${jobs
+      .map((j) => `${j.job_type}#${j.id} ${j.status} (${j.invalidations} urls)`)
+      .join(', ')}; html rows: ${rows.join(', ')}`;
+  }
+
   test('a change to a route renders the stored HTML of each card that links through it again, and of no card without a link', async function (assert) {
     // The waits below carry their own budget, whose timeout message quotes
     // the stored HTML. QUnit's default test timeout would end the test first
@@ -186,19 +227,24 @@ module(basename(import.meta.filename), function (hooks) {
     assert.timeout(420_000);
 
     let before = await prerenderedHtmlRowFor(testDbAdapter, shelfURL);
+    let postBefore = await prerenderedHtmlRowFor(testDbAdapter, postURL);
+    let startingEvidence =
+      before?.isolated_html?.includes(`${testRealm}posts/hello`) &&
+      postBefore?.head_html?.includes(`${testRealm}posts/hello`)
+        ? ''
+        : `; ${await routeReadEvidence()}`;
     assert.true(
       before?.isolated_html?.includes(`${testRealm}posts/hello`),
       `the shelf's link has the address the route gives its post (html: ${compactHTML(
         before?.isolated_html,
-      )})`,
+      )}${startingEvidence})`,
     );
 
-    let postBefore = await prerenderedHtmlRowFor(testDbAdapter, postURL);
     assert.true(
       postBefore?.head_html?.includes(`${testRealm}posts/hello`),
       `the post's og:url is the address the route gives it (html: ${compactHTML(
         postBefore?.head_html,
-      )})`,
+      )}${startingEvidence})`,
     );
 
     // The stored HTML of the shelf and of the post holds the record of their
