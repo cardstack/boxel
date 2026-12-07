@@ -672,12 +672,25 @@ async function decide(
   // realm writer has just rewritten as a policy card reads as its old type
   // here until its index pass lands, and only the write lock judges it by its
   // bytes.
-  if (
-    subject.kind !== 'type' &&
-    (namesRealmConfigCard(core, subject.url) ||
-      (await namesPolicyCard(core.policy, subject.url)))
-  ) {
-    return refuse('authorization-infrastructure');
+  //
+  // A create is held to it at the card it lands on as well as at its anchor,
+  // since a creation path can name either card. That the path is taken would
+  // refuse it later anyway, but no grant reaching these cards is this rule's
+  // to say, not a consequence of what happens to be stored.
+  let target = targetPathOf(core, subject, base);
+  let identities = [
+    ...(subject.kind === 'type' ? [] : [subject.url]),
+    ...(base === 'create' && target?.kind === 'file'
+      ? [pathsFor(core).fileURL(target.path)]
+      : []),
+  ];
+  for (let url of identities) {
+    if (
+      namesRealmConfigCard(core, url) ||
+      (await namesPolicyCard(core.policy, url))
+    ) {
+      return refuse('authorization-infrastructure');
+    }
   }
   // The policy loads before anything about the target is read, so a target's
   // path is matched against the grants first (ADR 038 §1.3). A path doesn't
@@ -687,7 +700,6 @@ async function decide(
   if (!policy) {
     return refuse('no-grant');
   }
-  let target = targetPathOf(core, subject, base);
   // A target no grant naming the operation covers is refused here, with no
   // row or byte read, so a request outside every grant's paths costs nothing
   // and its timing doesn't tell whether the target is there. An explain reads

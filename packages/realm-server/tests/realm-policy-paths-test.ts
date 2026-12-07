@@ -1160,6 +1160,17 @@ module(basename(import.meta.filename), function (hooks) {
         await postCard('ignored/', AUTH.reader(), 'Into an ignored directory'),
         'nor a create into an ignored directory',
       );
+      assertNotPermitted(
+        assert,
+        await operations(
+          AUTH.reader(),
+          invoke('create', {
+            'boxel:creationPath': 'realm',
+            data: submissionDocument('Over the config card'),
+          }),
+        ),
+        'nor a create whose creation path is the config card',
+      );
     });
   });
 
