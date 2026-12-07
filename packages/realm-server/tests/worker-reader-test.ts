@@ -214,7 +214,7 @@ module(basename(import.meta.filename), function () {
       await new Promise((resolve) => setTimeout(resolve, 40));
       return completeResponse('hello');
     }, realmURL);
-    let timings = { requests: 0, headersMs: 0, bodyMs: 0 };
+    let timings = { requests: 0, headersMs: 0, bodyMs: 0, metadataMs: 0 };
 
     let result = await reader.readFile(new URL(`${realmURL}notes.txt`), {
       timings,
@@ -244,7 +244,7 @@ module(basename(import.meta.filename), function () {
       realmURL,
       { stallTimeoutMs: 50 },
     );
-    let timings = { requests: 0, headersMs: 0, bodyMs: 0 };
+    let timings = { requests: 0, headersMs: 0, bodyMs: 0, metadataMs: 0 };
 
     await reader.readFile(new URL(`${realmURL}page.html`), { timings });
 
@@ -252,6 +252,31 @@ module(basename(import.meta.filename), function () {
     assert.ok(
       timings.bodyMs >= 45,
       `the stalled body's wait is counted as body time, got ${timings.bodyMs}`,
+    );
+  });
+
+  test("readFile times dating a file by the realm's modification times apart from the body", async function (assert) {
+    let reader = getReader(async (input) => {
+      if (String(input) === `${realmURL}_mtimes`) {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        return mtimesResponse({ [`${realmURL}page.txt`]: 1730768523 });
+      }
+      return new Response('hello', { status: 200 });
+    }, realmURL);
+    let timings = { requests: 0, headersMs: 0, bodyMs: 0, metadataMs: 0 };
+
+    let result = await reader.readFile(new URL(`${realmURL}page.txt`), {
+      timings,
+    });
+
+    assert.strictEqual(result?.lastModified, 1730768523, 'the file is dated');
+    assert.ok(
+      timings.metadataMs >= 35,
+      `the wait for the realm's modification times is counted as metadata time, got ${timings.metadataMs}`,
+    );
+    assert.ok(
+      timings.bodyMs < timings.metadataMs,
+      `the body is not charged the modification-time wait, got ${timings.bodyMs}`,
     );
   });
 

@@ -135,8 +135,9 @@ export interface ReadFileOptions {
   // redirect to another path.
   onNoFile?: (status: number) => void;
   // Accumulates the read's HTTP timings: one count per request (each URL
-  // and each retried attempt), and the time spent waiting for response
-  // headers and then for the body, summed over those requests.
+  // and each retried attempt), and, summed over those requests, the time
+  // spent waiting for response headers, then for the body, then dating the
+  // file from the response's metadata.
   timings?: ReadFileTimings;
 }
 
@@ -144,6 +145,10 @@ export interface ReadFileTimings {
   requests: number;
   headersMs: number;
   bodyMs: number;
+  // Dating a served file from its response. A response with no
+  // last-modified header waits here on the realm's modification-time list,
+  // which the reader fetches at most once.
+  metadataMs: number;
 }
 
 export interface Reader {
@@ -811,15 +816,15 @@ export function getReader(
     await response.body?.cancel().catch(() => undefined);
   };
 
-  // The file half of a read: a response that serves the file at `url` is
-  // read to text and dated; any other response reads as no file.
-  let readServedBody = async (
+  // The body half of a read: a response that serves the file at `url` is
+  // read to text; any other response reads as no file.
+  let readServedContent = async (
     url: URL,
     response: ResponseWithNodeStream,
     watchdog: StallWatchdog,
     progress: AttemptProgress,
     opts: ReadFileOptions | undefined,
-  ) => {
+  ): Promise<string | undefined> => {
     if (!servesFileAt(url, response)) {
       opts?.onNoFile?.(response.status);
       await releaseBody(response);
@@ -867,20 +872,7 @@ export function getReader(
       }
       throw err;
     }
-    let { lastModified, created, path } = await parseResponseMetadata(
-      response,
-      url,
-    );
-    return {
-      content,
-      lastModified,
-      created,
-      path,
-      ...(Symbol.for('shimmed-module') in response ||
-      response.headers.get('X-Boxel-Shimmed-Module')
-        ? { isShimmed: true as const }
-        : {}),
-    };
+    return content;
   };
 
   let reader: Reader = {
@@ -900,13 +892,43 @@ export function getReader(
           }
         }
         let bodyStart = Date.now();
+        let content: string | undefined;
         try {
-          return await readServedBody(url, response, watchdog, progress, opts);
+          content = await readServedContent(
+            url,
+            response,
+            watchdog,
+            progress,
+            opts,
+          );
         } finally {
           if (timings) {
             timings.bodyMs += Date.now() - bodyStart;
           }
         }
+        if (content === undefined) {
+          return undefined;
+        }
+        let metadataStart = Date.now();
+        let metadata: Awaited<ReturnType<typeof parseResponseMetadata>>;
+        try {
+          metadata = await parseResponseMetadata(response, url);
+        } finally {
+          if (timings) {
+            timings.metadataMs += Date.now() - metadataStart;
+          }
+        }
+        let { lastModified, created, path } = metadata;
+        return {
+          content,
+          lastModified,
+          created,
+          path,
+          ...(Symbol.for('shimmed-module') in response ||
+          response.headers.get('X-Boxel-Shimmed-Module')
+            ? { isShimmed: true as const }
+            : {}),
+        };
       }),
 
     // The body is handed to the caller to consume at its own pace, so only

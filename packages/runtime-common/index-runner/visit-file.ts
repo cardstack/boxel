@@ -185,7 +185,12 @@ export async function renderFileForIndexing({
     return undefined;
   }
 
-  let fetchTimings: ReadFileTimings = { requests: 0, headersMs: 0, bodyMs: 0 };
+  let fetchTimings: ReadFileTimings = {
+    requests: 0,
+    headersMs: 0,
+    bodyMs: 0,
+    metadataMs: 0,
+  };
   let readFile = readServedFile(
     reader,
     [url, new URL(encodeURI(localPath), url)],
@@ -206,6 +211,7 @@ export async function renderFileForIndexing({
     readSteps.fileRead = firstReadEnd - readStart;
     readSteps.fetchHeaders = fetchTimings.headersMs;
     readSteps.fetchBody = fetchTimings.bodyMs;
+    readSteps.fetchMetadata = fetchTimings.metadataMs;
     readSteps.fetches = fetchTimings.requests;
     return read;
   };

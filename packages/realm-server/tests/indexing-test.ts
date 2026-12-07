@@ -1110,6 +1110,7 @@ module(basename(import.meta.filename), function () {
         'fileRead',
         'fetchHeaders',
         'fetchBody',
+        'fetchMetadata',
         'fetches',
         'createdAt',
         'parse',
@@ -1129,7 +1130,10 @@ module(basename(import.meta.filename), function () {
       );
       assert.ok(readSteps.fetches >= 1, 'the read made at least one request');
       assert.ok(
-        readSteps.fetchHeaders + readSteps.fetchBody <= readSteps.fileRead,
+        readSteps.fetchHeaders +
+          readSteps.fetchBody +
+          readSteps.fetchMetadata <=
+          readSteps.fileRead,
         `the read's HTTP spans (${JSON.stringify(readSteps)}) fit inside fileRead`,
       );
       let serialReadSpans = [

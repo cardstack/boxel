@@ -1045,11 +1045,6 @@ export function buildInvalidFileExtractResponseError(
   };
 }
 
-// captureResult is only used by card prerenders. Cards surface their id/nonce
-// through `[data-prerender]` elements, but those attributes can appear after
-// the DOM has settled so we tolerate them being absent while waiting. Module
-// prerenders capture via `captureModule`, which performs strict id/nonce parity
-// checks once the module container is present.
 // The two halves of a capture: waiting for the result element to reach a
 // terminal status, and the call that reads its content out of the page.
 export interface CaptureResultTimings {
@@ -1057,6 +1052,11 @@ export interface CaptureResultTimings {
   readMs?: number;
 }
 
+// captureResult is only used by card prerenders. Cards surface their id/nonce
+// through `[data-prerender]` elements, but those attributes can appear after
+// the DOM has settled so we tolerate them being absent while waiting. Module
+// prerenders capture via `captureModule`, which performs strict id/nonce parity
+// checks once the module container is present.
 export async function captureResult(
   page: Page,
   capture: 'textContent' | 'innerHTML' | 'outerHTML',

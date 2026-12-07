@@ -367,11 +367,6 @@ export interface BuildModelDiagnostics {
   storeSettleWaits?: StoreSettleWait[];
 }
 
-// Per-render computed-field counters captured by the host's render.meta
-// route. Emitted alongside PrerenderMeta so the Prerenderer can lift them
-// onto `response.meta.diagnostics` and the indexer can persist them onto
-// `boxel_index.diagnostics`. All fields optional — older host
-// builds that predate the counters omit the block entirely.
 // What the host's render load-stability loop reports when it settles: the
 // passes it ran, and the time those passes spent waiting on the store's
 // in-flight loads and on the next render frame. `totalMs` is the loop's
@@ -384,6 +379,11 @@ export interface RenderSettleReport {
   totalMs: number;
 }
 
+// Per-render computed-field counters captured by the host's render.meta
+// route. Emitted alongside PrerenderMeta so the Prerenderer can lift them
+// onto `response.meta.diagnostics` and the indexer can persist them onto
+// `boxel_index.diagnostics`. All fields optional — older host
+// builds that predate the counters omit the block entirely.
 export interface PrerenderMetaDiagnostics extends BuildModelDiagnostics {
   // Number of `computeVia` invocations that ran during the
   // serializeCard + searchDoc traversal for this card. After the
@@ -1076,24 +1076,18 @@ export interface PrerenderResponseMeta {
   requestId?: string;
 }
 
-// Per-visit client-side overhead the indexer spent producing a row, measured
-// outside the server-observed render timings (`totalElapsedMs` /
-// `renderElapsedMs`). The index job runs its file visits serially, so this
-// overhead serializes with the render and is otherwise invisible next to it;
-// summed across a job's rows it accounts for most of the wall the job spends
-// between server renders. The once-per-job phases (discovery, dependency
-// ordering, module pre-warm, the final swap) and the aggregate row-write time
-// are not attributable to a single row and live on the job result's
-// `phaseTimings` (`jobs.result.phaseTimings`) instead.
 // The spans of an index visit's `indexVisitClientMs.read`, in the order they
 // run. `fileRead`, `reread`, `createdAt`, `parse`, `contentMeta` and `prep`
 // are serial and each measured around its own span, so their sum against
-// `read` tests the split; the remainder is the visit's entry checks (the
-// ignore map, the realm-path lookup). `fetchHeaders` and `fetchBody` sit
-// inside `fileRead`, and `loopLag` overlaps the whole read.
+// `read` tests the split. The remainder is the visit's un-itemized
+// bookkeeping: the realm-path lookup and timer setup before the first read,
+// the stale-view check returning a served file, and the synchronous work
+// between `parse` and `contentMeta`. `fetchHeaders`, `fetchBody` and
+// `fetchMetadata` sit inside `fileRead`, and `loopLag` overlaps the whole
+// read.
 export interface IndexVisitReadTimings {
   // The first read of the file from the realm: every URL tried, every
-  // attempt, and parsing the response's headers.
+  // attempt, and dating the file from the response.
   fileRead?: number;
   // Summed over that read's HTTP requests: request sent until the response
   // headers arrived, which covers the hop to the realm, any queueing on the
@@ -1103,6 +1097,10 @@ export interface IndexVisitReadTimings {
   // Summed over the same requests: response headers until the last body
   // byte.
   fetchBody?: number;
+  // Summed over the requests that served the file: dating it from the
+  // response. A response with no last-modified header waits here on the
+  // realm's modification-time list, which the reader fetches once.
+  fetchMetadata?: number;
   // HTTP requests the read made: one per URL tried plus one per retried
   // attempt.
   fetches?: number;
@@ -1124,6 +1122,15 @@ export interface IndexVisitReadTimings {
   loopLag?: number;
 }
 
+// Per-visit client-side overhead the indexer spent producing a row, measured
+// outside the server-observed render timings (`totalElapsedMs` /
+// `renderElapsedMs`). The index job runs its file visits serially, so this
+// overhead serializes with the render and is otherwise invisible next to it;
+// summed across a job's rows it accounts for most of the wall the job spends
+// between server renders. The once-per-job phases (discovery, dependency
+// ordering, module pre-warm, the final swap) and the aggregate row-write time
+// are not attributable to a single row and live on the job result's
+// `phaseTimings` (`jobs.result.phaseTimings`) instead.
 export interface IndexVisitClientTimings {
   // Wall before the render request: reading the file bytes and the
   // file-metadata lookups (created-at, content hash/size).
