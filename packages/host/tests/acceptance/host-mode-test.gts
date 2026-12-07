@@ -104,7 +104,7 @@ class StubRoutingHostModeService extends StubHostModeService {
 // the same config meta tag, so stub the getter that reads it.
 class StubNotFoundCardHostModeService extends StubHostModeService {
   get notFoundCardId() {
-    return `${testHostModeRealmURL}Pet/mango`;
+    return `${testHostModeRealmURL}site-not-found`;
   }
 }
 
@@ -345,6 +345,39 @@ module('Acceptance | host mode tests', function (hooks) {
               margin: 0;
               padding: 20px;
               color: white;
+            }
+          </style>
+        </template>
+      };
+    }
+
+    // A not-found page as a site's author would write one.
+    class SiteNotFound extends CardDef {
+      static displayName = 'Site Not Found';
+      static isolated = class Isolated extends Component<typeof this> {
+        <template>
+          <div class='site-not-found' data-test-site-not-found>
+            <h1>We looked everywhere.</h1>
+            <p>That page is not on this site.</p>
+            <a href='/'>Back to the home page</a>
+          </div>
+          <style scoped>
+            .site-not-found {
+              height: 100%;
+              display: flex;
+              flex-direction: column;
+              align-items: center;
+              justify-content: center;
+              gap: var(--boxel-sp);
+              background-color: var(--background);
+              color: var(--foreground);
+            }
+            h1,
+            p {
+              margin: 0;
+            }
+            a {
+              color: var(--primary);
             }
           </style>
         </template>
@@ -592,6 +625,18 @@ module('Acceptance | host mode tests', function (hooks) {
       contents: {
         ...SYSTEM_CARD_FIXTURE_CONTENTS,
         'pet.gts': { Pet },
+        'site-not-found.gts': { SiteNotFound },
+        'site-not-found.json': {
+          data: {
+            attributes: {},
+            meta: {
+              adoptsFrom: {
+                module: `${testHostModeRealmURL}site-not-found`,
+                name: 'SiteNotFound',
+              },
+            },
+          },
+        },
         'post.gts': { Post },
         'link-page.gts': { LinkPage },
         'Post/trail-runner.json': {
@@ -1778,9 +1823,12 @@ module('Acceptance | host mode tests', function (hooks) {
       await waitFor('[data-test-host-mode-not-found-card]');
       assert
         .dom(
-          `[data-test-host-mode-not-found-card="${testHostModeRealmURL}Pet/mango"]`,
+          `[data-test-host-mode-not-found-card="${testHostModeRealmURL}site-not-found"]`,
         )
         .exists();
+      assert
+        .dom('[data-test-site-not-found]')
+        .containsText('That page is not on this site.');
       assert
         .dom('[data-test-host-mode-404]')
         .doesNotExist("the platform's not-found page does not show");
