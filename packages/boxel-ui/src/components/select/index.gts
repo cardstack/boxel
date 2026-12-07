@@ -20,6 +20,7 @@ import type {
   PowerSelectSelectedItemSignature,
   Select,
 } from 'ember-power-select/types';
+import { indexOfOption } from 'ember-power-select/utils/group-utils';
 
 import cn from '../../helpers/cn.ts';
 import { SELECT_WORMHOLE_KNOBS } from '../dropdown/wormhole-knobs.ts';
@@ -189,6 +190,54 @@ export default class BoxelSelect<ItemT = any> extends Component<
     this.args.onFocus?.(select, event);
   }
 
+  // Brings an option into the list's visible area, on open (the selected
+  // option) and on each keyboard highlight. The option's box is measured
+  // against the list's own box, so content above the list in the dropdown,
+  // such as the search box, doesn't shift the result: power-select's own
+  // scroll subtracts the list's offsetTop from an offsetTop that is already
+  // relative to the list, which leaves the highlighted option below view
+  // whenever something sits above the list.
+  @action
+  private scrollTo(
+    option: Option<ItemT> | undefined,
+    select: Select<ItemT, false>,
+  ) {
+    if (this.args.scrollTo) {
+      return this.args.scrollTo(option, select);
+    }
+    if (option === undefined) {
+      return;
+    }
+    let rootNode = select.actions.getTriggerElement()?.getRootNode();
+    let root: Document | ShadowRoot =
+      rootNode instanceof ShadowRoot ? rootNode : document;
+    let list = root.querySelector<HTMLElement>(
+      `#ember-power-select-options-${select.uniqueId}`,
+    );
+    let index = indexOfOption(select.results, option);
+    let optionEl =
+      index === -1
+        ? null
+        : list?.querySelector<HTMLElement>(`[data-option-index='${index}']`);
+    if (!list || !optionEl) {
+      return;
+    }
+    let listBox = list.getBoundingClientRect();
+    let optionBox = optionEl.getBoundingClientRect();
+    // client boxes carry any transform on an ancestor; scrollTop and
+    // clientHeight don't, so the boxes are scaled back to the list's units
+    let scale = list.offsetHeight ? listBox.height / list.offsetHeight : 1;
+    let top =
+      (optionBox.top - listBox.top) / scale - list.clientTop + list.scrollTop;
+    let bottom = top + optionBox.height / scale;
+    // rounded away from the option, since scrollTop may snap to whole pixels
+    if (bottom > list.scrollTop + list.clientHeight) {
+      list.scrollTop = Math.ceil(bottom - list.clientHeight);
+    } else if (top < list.scrollTop) {
+      list.scrollTop = Math.floor(top);
+    }
+  }
+
   // null↔undefined translation for the no-selection value (see
   // BoxelSelectArgs above). Option<ItemT> is a conditional type that only
   // unwraps group/array option shapes, so for our flat ItemT options the
@@ -265,6 +314,7 @@ export default class BoxelSelect<ItemT = any> extends Component<
       @loadingMessage={{@loadingMessage}}
       @onOpen={{this.onOpen}}
       @onFocus={{this.onFocus}}
+      @scrollTo={{this.scrollTo}}
       @ariaLabel={{@ariaLabel}}
       @ariaLabelledBy={{@ariaLabelledBy}}
       @ariaDescribedBy={{@ariaDescribedBy}}

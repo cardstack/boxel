@@ -2115,7 +2115,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 657354,
+      "bytes": 658031,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -2270,8 +2270,8 @@
         {
           "package": "@cardstack/boxel-ui@0.0.0",
           "module": "src/components/select/index.gts",
-          "sha256": "e709b45b70328057326cfb214d04870d32ffa01b15317468c765b0c59e261659",
-          "size": 7909
+          "sha256": "ebcac90b9319c5920b426ab41e74f8dd603fb8bc7180e56244f5912dbc532a3b",
+          "size": 9009
         },
         {
           "package": "@cardstack/boxel-ui@0.0.0",
