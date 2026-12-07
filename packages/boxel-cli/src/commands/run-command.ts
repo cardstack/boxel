@@ -84,6 +84,7 @@ export async function runCommand(
       response,
       'Running a command',
       pm.signInAgainCommand(),
+      pm.oauthScope(),
     );
     if (insufficientScope) {
       return { status: 'error', error: insufficientScope };
