@@ -1167,9 +1167,10 @@ export default class RealmService extends Service {
 
   // `startingVisit` is for the routes each pass of a prerender visit enters
   // through. The prerender server writes the visit's sessions into storage
-  // before its first pass, replacing the ones it wrote for the visit before —
-  // and the pool can hand a warm tab from one realm to another, so that visit
-  // may have been another realm's. A realm holding a session storage doesn't
+  // before its first pass, replacing the ones it wrote for the visit before.
+  // That visit was this tab's own affinity's, since a tab never serves another,
+  // but it may have carried sessions for other realms (the read set a render
+  // gets can change between visits). A realm holding a session storage doesn't
   // carry is then dropped rather than kept beside the new ones. A realm left
   // behind keeps answering `knownRealm`, which takes the first realm whose URL
   // prefixes the one asked about: a leftover realm at an origin's root claims
@@ -1206,9 +1207,9 @@ export default class RealmService extends Service {
     // poison it and suppress a later retry.
     this.lastRestoredSessionsString = sessionsString;
     if (startingVisit) {
-      // A tab handed its sessions in memory may have come from another
-      // affinity, whose sessions the auth service worker still holds and
-      // would add to this visit's requests. It forgets them all.
+      // A tab handed its sessions in memory must not let the auth service
+      // worker add sessions it holds from storage to this visit's requests,
+      // so the worker forgets them all.
       if (inMemorySessions()) {
         clearServiceWorkerTokens();
       }
