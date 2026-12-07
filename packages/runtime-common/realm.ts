@@ -11634,7 +11634,7 @@ export class Realm {
     let dispatch = this.#routeRequest(
       request,
       this.paths.local(new URL(request.url)),
-      await this.createRequestContext('read'),
+      await this.createRequestContext(),
     );
     return dispatch.route ?? dispatch.described;
   }
