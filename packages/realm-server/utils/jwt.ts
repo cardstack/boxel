@@ -24,7 +24,7 @@ export interface RealmServerTokenClaim {
   // token under the bare seed that carries it is refused by `retrieveTokenClaim`
   // (`carriesRealmAuthorityOutOfPlace`), so no ordinary session acts as the
   // realm. The federated endpoints accept it for the `user` claim both
-  // families share.
+  // realm-authority families (render and diagnostic) share.
   realmAuthority?: true;
   // Carried by a delegated session (`TokenClaims.delegated`): a read-only
   // session minted for a user on the one realm named by `realm`, which it reads

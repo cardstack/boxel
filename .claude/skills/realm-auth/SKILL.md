@@ -80,9 +80,11 @@ long as the longest index job (`renderSessionLifetimeSeconds` in
 (ADR 051 §1.2). `retrieveTokenClaim` refuses a token whose claimed family
 (render or diagnostic) isn't the one its key belongs to. Only a render session
 and a diagnostic session carry `realmAuthority`: any other session carrying it
-is refused as an invalid token (401), by a realm (`#verifySession`) and by
-every realm-server route (`retrieveTokenClaim`), through
-`carriesRealmAuthorityOutOfPlace`. The
+is refused as an invalid token, by a realm (`#verifySession`) and by every
+realm-server route (`retrieveTokenClaim`), through
+`carriesRealmAuthorityOutOfPlace`. That is 401, except on a realm anyone may
+read, which answers as if no token were sent, as it does for any token that
+fails verification. The
 search routes read a request as a realm-authority principal only when its
 session carries that claim. `x-boxel-during-prerender`, which a render tab
 marks every request with whatever session it holds, never makes one: it changes

@@ -15244,7 +15244,11 @@ export class Realm {
     let token: TokenClaims & { iat: number; exp: number };
 
     try {
-      token = this.#verifySession(tokenString);
+      token = this.#verifySession(tokenString, (reason) =>
+        warnRefusal(
+          `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), ${reason}`,
+        ),
+      );
       if (token.realmAuthority) {
         requestContext.realmAuthority = true;
       }
@@ -16221,9 +16225,12 @@ export class Realm {
   // secret seed. The token's own claim picks the key, so one that claims to be
   // of a family and is not fails verification. A session of neither family
   // that carries `realmAuthority` is refused as an invalid token
-  // (`carriesRealmAuthorityOutOfPlace`).
+  // (`carriesRealmAuthorityOutOfPlace`); `warnRefusal` is told why, so the
+  // main path logs it with the request while the public path, which answers
+  // without a token anyway, stays quiet.
   #verifySession(
     tokenString: string,
+    warnRefusal?: (reason: string) => void,
   ): TokenClaims & { iat: number; exp: number } {
     let claims = this.#adapter.verifyJWT(
       tokenString,
@@ -16234,8 +16241,8 @@ export class Realm {
           : this.#realmSecretSeed,
     );
     if (carriesRealmAuthorityOutOfPlace(claims)) {
-      this.#log.warn(
-        `refused a session for user ${claims.user} that carries realmAuthority but is neither a render session nor a diagnostic session`,
+      warnRefusal?.(
+        `session for user ${claims.user} carries realmAuthority but is neither a render session nor a diagnostic session`,
       );
       throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
     }
