@@ -545,11 +545,11 @@ class HostRoutesEditorState {
     return this.entries.get(rule);
   }
 
-  // The card type a field-match route names, with a relative module
-  // resolved against realm.json, as the index reads it.
+  // The card type `type` of a field-match route, with a relative module
+  // resolved against realm.json, as the index reads it. An undefined type
+  // is no type, never the route's saved one.
   typeRefFor(
-    rule: RoutingRuleField,
-    type: { module?: string; name?: string } | undefined = rule.type,
+    type: { module?: string; name?: string } | undefined,
   ): ResolvedCodeRef | undefined {
     if (!type?.module || !type?.name) {
       return undefined;
@@ -567,7 +567,7 @@ class HostRoutesEditorState {
     rule: RoutingRuleField,
     type?: { module?: string; name?: string },
   ): TypeRead | 'checking' | undefined {
-    let ref = this.typeRefFor(rule, type ?? rule.type);
+    let ref = this.typeRefFor(type ?? rule.type);
     if (!ref) {
       return undefined;
     }
@@ -592,11 +592,8 @@ class HostRoutesEditorState {
 
   // Resolves when the read of a card type has finished, so an action can
   // decide with the type's fields (`typeInfoFor`) rather than a render.
-  async typeLoaded(
-    rule: RoutingRuleField,
-    type: { module?: string; name?: string },
-  ): Promise<void> {
-    let ref = this.typeRefFor(rule, type);
+  async typeLoaded(type: { module?: string; name?: string }): Promise<void> {
+    let ref = this.typeRefFor(type);
     if (ref) {
       await this.requestType(ref);
     }
@@ -651,12 +648,12 @@ class HostRoutesEditorState {
           : slot.reference,
       };
     }
-    let type = this.typeRefFor(rule);
+    let type = this.typeRefFor(rule.type);
     if (type) {
       raw.type = type;
     }
     if (changed?.rule === rule) {
-      this.applyRawChange(rule, raw, changed.change);
+      this.applyRawChange(raw, changed.change);
     }
     let children = this.childrenOf(rule, pending);
     if (children.length > 0) {
@@ -667,11 +664,7 @@ class HostRoutesEditorState {
     return raw;
   }
 
-  private applyRawChange(
-    rule: RoutingRuleField,
-    raw: RawHostRoutingRule,
-    change: RouteChange,
-  ) {
+  private applyRawChange(raw: RawHostRoutingRule, change: RouteChange) {
     for (let key of ROUTE_CHANGE_TEXT_KEYS) {
       if (!(key in change)) {
         continue;
@@ -684,7 +677,7 @@ class HostRoutesEditorState {
       }
     }
     if ('type' in change) {
-      let type = this.typeRefFor(rule, change.type);
+      let type = this.typeRefFor(change.type);
       if (type) {
         raw.type = type;
       } else {
@@ -819,7 +812,7 @@ class HostRoutesEditorState {
         continue;
       }
       let entry = byKey.get(positionKey(warning.position));
-      let ref = entry ? this.typeRefFor(entry.rule) : undefined;
+      let ref = entry ? this.typeRefFor(entry.rule.type) : undefined;
       if (ref && !this.typeReads.has(typeLookupKey(ref))) {
         checking.add(positionKey(warning.position));
       }
@@ -830,7 +823,7 @@ class HostRoutesEditorState {
       let message = warning.message;
       if (warning.code === 'type-unavailable') {
         let entry = byKey.get(key);
-        let ref = entry ? this.typeRefFor(entry.rule) : undefined;
+        let ref = entry ? this.typeRefFor(entry.rule.type) : undefined;
         let read = ref ? this.typeReads.get(typeLookupKey(ref)) : undefined;
         if (ref && read?.status === 'failed') {
           let realm = this.realmURL?.href;
@@ -1416,11 +1409,9 @@ function missingTarget(rule: RoutingRuleField): string | undefined {
     return 'Fill in every part of the address.';
   }
   if (!missing && kind === 'field-match') {
-    if (draft.conditions && !draft.conditions.every(conditionComplete)) {
-      return 'Fill in every condition of the filter, or remove it.';
-    }
-    if (!isBlank(draft.where) && !usableWhere(draft.where)) {
-      return 'Fix the filter, or clear it.';
+    let filterProblem = filterDraftProblem(draft);
+    if (filterProblem) {
+      return filterProblem;
     }
     // A card type picked for a saved route stays in the form only while
     // the address or the filter does not fit it (see `maybeApplyType`).
@@ -1792,6 +1783,19 @@ function parseWhere(text: string | undefined): Record<string, any> | undefined {
 function isNoFilter(text: string | undefined): boolean {
   let parsed = parseWhere(text);
   return !(text ?? '').trim() || (!!parsed && Object.keys(parsed).length === 0);
+}
+
+// Why the filter in the form cannot be saved with the route, if it cannot:
+// a condition row is not filled in, or the JSON is not a filter the server
+// serves the route with. Empty JSON, or `{}`, is no filter.
+function filterDraftProblem(draft: RouteDrafts): string | undefined {
+  if (draft.conditions && !draft.conditions.every(conditionComplete)) {
+    return 'Fill in every condition of the filter, or remove it.';
+  }
+  if (!isNoFilter(draft.where) && !usableWhere(draft.where)) {
+    return 'Fix the filter, or clear it.';
+  }
+  return undefined;
 }
 
 // A filter as JSON that the route can be saved with: one that parses, has a
@@ -2527,18 +2531,17 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       return;
     }
     if (this.kind === 'field-match') {
-      // Every card value names a field, and every filter condition is
-      // filled in: a route that went live without them would serve cards
-      // the author meant to leave out, or none.
+      // Every card value names a field, and the filter, as condition rows
+      // or as JSON, can be saved: a route that went live without them
+      // would serve cards the author meant to leave out, or none.
       let segments = this.addressSegments;
       let values = segments.filter((s) => s.isValue);
-      let conditions = draftsFor(this.rule).conditions;
       let ready =
         namesType(this.shownType) &&
         segmentsComplete(segments) &&
         values.length > 0 &&
         values.every((s) => s.field) &&
-        (!conditions || conditions.every(conditionComplete));
+        !filterDraftProblem(draftsFor(this.rule));
       if (ready) {
         this.applyKind();
       }
@@ -2603,7 +2606,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   private settleType = restartableTask(async (type: ResolvedCodeRef) => {
     let rule = this.rule;
     let draft = draftsFor(rule);
-    await this.routesEditor?.typeLoaded(rule, type);
+    await this.routesEditor?.typeLoaded(type);
     // A reorder can hand this editor another route, and the author can
     // pick again, while the type is read.
     if (this.rule !== rule || draft.pendingType !== type) {
@@ -3353,8 +3356,8 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       this.args.model.type = ref;
       return;
     }
-    let saved = editor.typeRefFor(this.rule);
-    let picked = editor.typeRefFor(this.rule, ref);
+    let saved = editor.typeRefFor(this.rule.type);
+    let picked = editor.typeRefFor(ref);
     if (saved && picked && typeLookupKey(saved) === typeLookupKey(picked)) {
       // The saved type again: the form shows the saved route again.
       if (draft.pendingType) {
@@ -3440,7 +3443,8 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     draftsFor(this.rule).where = value;
     if (this.isKindPending) {
       // A filter alone does not make a route. It is saved with the route
-      // type, when the card type or a match is entered.
+      // type, once the route has all that the type needs.
+      this.maybeApplyKind();
       return;
     }
     if (this.isTypePending) {

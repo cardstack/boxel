@@ -1459,6 +1459,88 @@ module(
       });
     });
 
+    test('a route switched to a card by field value waits for its JSON filter to be fixed', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([{ path: '/' }], {
+        'hostRoutingRules.0.instance': { links: { self: './Pet/mango' } },
+      });
+      let storedRule = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules[0];
+      };
+
+      await waitFor('[data-test-route-status="served"]');
+      await click(
+        '[data-test-routing-rule-kind] [data-test-pretui-radio-option="field-match"] input[type="radio"]',
+      );
+      await choose('[data-test-route-type-select]', 'Pet');
+      await fillIn('[data-test-address-text="0"]', 'pets');
+      await click('[data-test-filter-json]');
+      await fillIn('[data-test-route-where-input]', '{ "eq": ');
+      await waitUntil(() =>
+        document
+          .querySelector('[data-test-address-value="1"]')
+          ?.textContent?.includes('Choose a card value'),
+      );
+      await choose('[data-test-address-value="1"]', 'name');
+      await settled();
+      assert.deepEqual(
+        await storedRule(),
+        { path: '/' },
+        'a JSON filter that is not valid keeps the route as it is',
+      );
+      assert
+        .dom('[data-test-route-kind-kept]')
+        .hasText(
+          'Fix the filter, or clear it. Until then, the route stays a one-card route.',
+        );
+
+      await fillIn(
+        '[data-test-route-where-input]',
+        '{ "eq": { "name": "Mango" } }',
+      );
+      await waitForAsync(
+        async () => (await storedRule()).path === '/pets/:name',
+      );
+      assert.deepEqual(await storedRule(), {
+        path: '/pets/:name',
+        type: { module: './pet', name: 'Pet' },
+        match: { name: ':name' },
+        where: { eq: { name: 'Mango' } },
+      });
+    });
+
+    test('a card by field value route switched to a redirect is saved without its card type', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([
+        {
+          path: '/pets/:slug',
+          type: { module: './pet', name: 'Pet' },
+          match: { name: ':slug' },
+          where: { eq: { name: 'Mango' } },
+        },
+      ]);
+      let storedRule = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules[0];
+      };
+
+      await waitFor('[data-test-route-status="served"]');
+      await click(
+        '[data-test-routing-rule-kind] [data-test-pretui-radio-option="redirect"] input[type="radio"]',
+      );
+      await fillIn('[data-test-redirect-input]', '/animals/:slug');
+      await triggerEvent('[data-test-redirect-input]', 'change');
+      await waitForAsync(
+        async () => (await storedRule()).redirectTo === '/animals/:slug',
+      );
+      assert.deepEqual(await storedRule(), {
+        path: '/pets/:slug',
+        redirectTo: '/animals/:slug',
+      });
+      assert.dom('[data-test-route-refused]').doesNotExist();
+    });
+
     test('an address part the server would not serve is not saved', async function (assert) {
       let { adapter } = await renderRealmConfigEdit([
         {
