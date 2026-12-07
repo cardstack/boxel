@@ -58,9 +58,11 @@ export interface UserRequester {
   bearer: string;
   via: UserVia;
   // When the credential was issued, in epoch seconds, so the operator's
-  // revoke-sessions cutoff applies to every session-family credential. Unset
-  // for an OAuth caller, whose revocation is its grant's and is applied by
-  // the provider's lookup on every request.
+  // revoke-sessions cutoff applies to every session-family credential. For
+  // an OAuth caller it is when its grant was created, where the builder
+  // knows it; the caller's revocation is its grant's, applied by the
+  // provider's lookup on every request, so nothing applies the cutoff to
+  // it.
   issuedAt?: number;
   // The OAuth client acting for the user, for an `oauth` or `tab` requester.
   oauth?: {
