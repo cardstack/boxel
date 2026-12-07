@@ -780,7 +780,18 @@ async function attemptRun(
         ? { webhookPayload: input.webhookPayload }
         : {}),
       dryRun,
-      caps: { ...caps, seconds: runLimitSeconds },
+      caps: {
+        ...caps,
+        seconds: runLimitSeconds,
+        // The credit caps the run is held to, which are the ones the payer
+        // agreed to rather than the card's: a run by hand is held to none.
+        ...(agreed
+          ? {
+              dailyCredits: agreed.dailyCredits ?? null,
+              monthlyCredits: agreed.monthlyCredits ?? null,
+            }
+          : { dailyCredits: null, monthlyCredits: null }),
+      },
     },
     secondsCap: remainingMs / 1000,
     endsAt: new Date(deadline).toISOString(),

@@ -30,7 +30,8 @@ export default class AuthedFetchTool extends HostBaseTool<
     if (input.acceptHeader) {
       headers['Accept'] = input.acceptHeader;
     }
-    let hasBody = input.body !== undefined && input.body !== null;
+    // An empty body is no body, so a GET given one still sends none.
+    let hasBody = typeof input.body === 'string' && input.body !== '';
     if (hasBody && input.contentType) {
       headers['Content-Type'] = input.contentType;
     }

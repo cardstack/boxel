@@ -397,8 +397,13 @@ module(basename(import.meta.filename), function (hooks) {
     assert.false(input.automation.dryRun);
     assert.deepEqual(
       input.automation.caps,
-      { ...ROOMY_AUTOMATION_CAPS, seconds: 300 },
-      "the script is told the limits the run is held to, by the card's cap names",
+      {
+        ...ROOMY_AUTOMATION_CAPS,
+        seconds: 300,
+        dailyCredits: null,
+        monthlyCredits: null,
+      },
+      "the script is told the limits the run is held to, by the card's cap names, and a run by hand is held to no credit cap",
     );
     assert.strictEqual(
       input.automation.scheduledAt,
@@ -630,6 +635,36 @@ module(basename(import.meta.filename), function (hooks) {
       nextCalls[0].input.automation.lastSuccessAt,
       undefined,
       'a complete Preview is not a last success',
+    );
+  });
+
+  test("a trigger's run tells its script the credit caps the payer agreed to, not the card's", async function (assert) {
+    let automationId = rri(`${realm.url}${TEST_AUTOMATION_PATH}`);
+    await query(dbAdapter, [
+      'INSERT INTO automations (automation_id, realm, payer, state, caps_snapshot, trigger_runs, scheduled_since) VALUES (',
+      param(automationId),
+      ',',
+      param(ri(realm.url)),
+      ',',
+      param(OWNER),
+      ", 'active',",
+      param(JSON.stringify({ dailyCredits: 7, monthlyCredits: 70 })),
+      "::jsonb, '{}'::jsonb, now())",
+    ]);
+    let calls: TabCall[] = [];
+    await attempt(
+      await newRun({ trigger: 'nightly' }),
+      stubTab(calls, { answer: { state: 'complete' } }),
+      { input: { triggerKind: undefined } },
+    );
+    assert.strictEqual(calls.length, 1, 'the script ran');
+    let { caps } = calls[0].input.automation;
+    assert.strictEqual(caps.dailyCredits, 7);
+    assert.strictEqual(caps.monthlyCredits, 70);
+    assert.strictEqual(
+      caps.seconds,
+      300,
+      "the per-run limits are the card's, as the run's admission read them",
     );
   });
 

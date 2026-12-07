@@ -1495,11 +1495,14 @@ of the person who switched the automation on.
 | `dryRun`         | true for a Preview                                                                         |
 | `caps`           | the limits the run is held to, by the card's cap names (below)                             |
 
-`caps` is the card's caps as the run's admission read them (`limits.caps` in
-`runAutomationAttempt`), so a script sizes its deadlines and batches without
-reading its own card: `callApiCalls`, `responseBytes`, `resolveCalls`,
-`aiCredits`, `writes`, `seconds`, `dailyCredits` and `monthlyCredits`, the last
-two `null` when the card leaves them empty. `seconds` is the run's whole time
+`caps` holds the limits the run is held to, so a script sizes its deadlines
+and batches without reading its own card. The per-run caps (`callApiCalls`,
+`responseBytes`, `resolveCalls`, `aiCredits`, `writes`, `seconds`) are the
+card's as the run's admission read them (`limits.caps` in
+`runAutomationAttempt`). `dailyCredits` and `monthlyCredits` are the ones the
+payer agreed to (`capsSnapshot`), which a trigger's run is held to, `null` where
+none is set; a run by hand (Preview, Run now) is held to neither, so both are
+`null`. `seconds` is the run's whole time
 limit, never more than `MAX_RUN_SECONDS`; a later pass of a run that waited on
 a batch gets only what its earlier passes left of it (_The time limit_, below).
 
