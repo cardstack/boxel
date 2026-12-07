@@ -22,7 +22,8 @@
 //    Bloom filters, so a path-filtered `git log` reads one file instead of a
 //    tree per commit. It also runs on its own after every
 //    `COMMIT_GRAPH_EVERY` revisions, so a busy realm's graph stays current
-//    between passes.
+//    between passes. The filters are version 2, and a chain with a layer of
+//    another version is rewritten whole (`writeCommitGraph`).
 // 3. `git prune --expire=<prune expiry>` removes the loose objects HEAD
 //    doesn't reach that are older than the expiry. The expiry protects an
 //    object another task is writing for a commit it hasn't made yet, as two
@@ -99,6 +100,9 @@ const STALE_AFTER_MS = 60 * 60_000;
 // kept pass the prune expiry. Git reads no file of this name, and a clone
 // doesn't copy it.
 const PRUNE_AFTER_FILE = 'realm-historian-prune-after';
+
+// The changed-path Bloom filter version the commit-graph is written with.
+export const BLOOM_FILTER_VERSION = 2;
 
 const COMMIT_GRAPH_LOCK = [
   'objects',
@@ -390,23 +394,59 @@ export async function maintainRepo(
 // Adds the commits HEAD reaches that the commit-graph lacks, as a new layer
 // with changed-path Bloom filters, merging layers as git's split strategy
 // decides.
+//
+// The filters are version 2, which hash a non-ASCII path the same way on
+// every git build and CPU, so the realm server's git reads the filters this
+// git writes (git 2.46 and later; an older git writes version 1 whatever it
+// is asked). Git disables the filters of every layer whose version differs
+// from the newest layer's, so a chain holding an older layer is rewritten
+// whole, as one version 2 layer.
 export async function writeCommitGraph(
   gitDir: string,
   { signal }: { signal?: AbortSignal } = {},
 ): Promise<void> {
   await removeStaleLock(join(gitDir, ...COMMIT_GRAPH_LOCK));
+  let versions = await bloomFilterVersions(gitDir);
+  let rewrite = versions.some((version) => version !== BLOOM_FILTER_VERSION);
   await runGit(
     gitDir,
     [
+      '-c',
+      `commitGraph.changedPathsVersion=${BLOOM_FILTER_VERSION}`,
       'commit-graph',
       'write',
       '--reachable',
-      '--split',
+      rewrite ? '--split=replace' : '--split',
       '--changed-paths',
       '--no-progress',
     ],
     { signal },
   );
+}
+
+// The Bloom filter version of each layer of the commit-graph chain that has
+// filters, oldest layer first, from the header of the layer's Bloom Data
+// chunk (`BDAT`).
+export async function bloomFilterVersions(gitDir: string): Promise<number[]> {
+  let directory = join(gitDir, 'objects', 'info', 'commit-graphs');
+  let chain = await ifPresent(
+    readFile(join(directory, 'commit-graph-chain'), 'utf8'),
+    '',
+  );
+  let versions: number[] = [];
+  for (let layer of chain.split('\n').filter(Boolean)) {
+    let bytes = await readFile(join(directory, `graph-${layer}.graph`));
+    let chunkCount = bytes[6];
+    for (let i = 0; i < chunkCount; i++) {
+      let entry = 8 + i * 12;
+      if (bytes.toString('latin1', entry, entry + 4) === 'BDAT') {
+        versions.push(
+          bytes.readUInt32BE(Number(bytes.readBigUInt64BE(entry + 4))),
+        );
+      }
+    }
+  }
+  return versions;
 }
 
 // Whether the repo needs a pass: HEAD has moved since the last complete

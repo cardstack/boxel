@@ -1,10 +1,20 @@
 # syntax=docker/dockerfile:1
 
+# git, built in a stage of its own by the script realm-historian's image
+# builds it with, so the realm server reads the history repos with the git
+# that wrote them (packages/realm-historian/docker/build-git.sh).
+FROM node:24.22.1-slim AS git
+COPY packages/realm-historian/docker/build-git.sh /tmp/build-git.sh
+RUN sh /tmp/build-git.sh
+
 FROM node:24.22.1-slim AS base
 
 WORKDIR /realm-server
 
-RUN apt-get update && apt-get install -y ca-certificates curl unzip postgresql jq rsync git
+# libcurl4 is git's, for HTTPS.
+RUN apt-get update && apt-get install -y ca-certificates curl unzip postgresql jq rsync libcurl4
+COPY --from=git /opt/git /opt/git
+ENV PATH=/opt/git/bin:$PATH
 RUN npm install -g pnpm@12.7.0
 
 # Cache-friendly dependency fetch: this layer only re-runs when the lockfile,

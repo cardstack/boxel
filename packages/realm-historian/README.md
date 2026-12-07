@@ -276,7 +276,12 @@ A pass runs four steps:
 2. `git commit-graph write --reachable --split --changed-paths` keeps a
    commit-graph with changed-path Bloom filters, so a path-filtered `git log`
    doesn't read a tree per commit. It also runs on its own after every 100
-   revisions.
+   revisions. The filters are version 2
+   (`commitGraph.changedPathsVersion=2`), which hash a non-ASCII path the
+   same way on every git build and CPU. Git ignores the filters of a layer
+   whose version differs from the newest layer's, so a chain with a version 1
+   layer, as an older realm-historian wrote, is rewritten whole
+   (`--split=replace`).
 3. `git prune --expire=1.hour.ago` removes captured objects no revision uses.
    The hour protects objects another task is writing during a lease handover.
    A pass that leaves younger ones runs again an hour later. It records that

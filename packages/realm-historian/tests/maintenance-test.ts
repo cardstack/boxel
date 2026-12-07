@@ -37,6 +37,7 @@ import {
   updateMain,
 } from '../src/repo-format.ts';
 import {
+  bloomFilterVersions,
   countObjects,
   isMaintained,
   maintainedHead,
@@ -516,6 +517,46 @@ module('maintenance', (hooks) => {
       [...first, ...second].sort(),
     );
     assert.strictEqual(await fsck(gitDir), '');
+  });
+
+  test('a commit-graph chain with a version 1 Bloom filter layer is rewritten as one version 2 layer', async (assert) => {
+    let first = await writeLooseHistory(gitDir, 50);
+    await git(
+      gitDir,
+      '-c',
+      'commitGraph.changedPathsVersion=1',
+      'commit-graph',
+      'write',
+      '--reachable',
+      '--split',
+      '--changed-paths',
+    );
+    assert.deepEqual(await bloomFilterVersions(gitDir), [1]);
+    let second = await writeLooseHistory(gitDir, 5, {
+      from: 50,
+      parent: first[first.length - 1],
+    });
+    await writeCommitGraph(gitDir);
+    assert.deepEqual(
+      await bloomFilterVersions(gitDir),
+      [2],
+      'one layer, of version 2 filters',
+    );
+    assert.deepEqual(
+      [...(await graphCommits(gitDir))].sort(),
+      [...first, ...second].sort(),
+    );
+    await writeLooseHistory(gitDir, 5, {
+      from: 55,
+      parent: second[second.length - 1],
+    });
+    await writeCommitGraph(gitDir);
+    assert.deepEqual(
+      await bloomFilterVersions(gitDir),
+      [2, 2],
+      'a version 2 chain gains a layer rather than being rewritten',
+    );
+    assert.strictEqual((await graphCommits(gitDir)).size, 60);
   });
 
   test('after a pass the repo clones over a file URL and over dumb HTTP from a static file server', async (assert) => {
