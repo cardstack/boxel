@@ -332,6 +332,7 @@ export type {
   OperationDefinition,
   ExplainedGrant,
   ExplainedGrantOutcome,
+  ExplainedPlacement,
   ExplainedIndexLag,
   ExplainedPolicyRule,
   ExplainedSearch,

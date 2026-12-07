@@ -1,7 +1,7 @@
 import { isCodeRef } from '../card-document-shape.ts';
 import type { CodeRef, ResolvedCodeRef } from '../code-ref.ts';
 import { urlNamesFile } from '../file-def-code-ref.ts';
-import { ensureTrailingSlash } from '../paths.ts';
+import { ensureTrailingSlash, type LocalPath } from '../paths.ts';
 import { runWithSearchTimeBudget, SearchBoundError } from '../search-bounds.ts';
 import {
   parseSearchEntryQueryFromPayload,
@@ -12,11 +12,15 @@ import {
 import {
   canonicalizeTarget,
   instanceTargetURL,
+  isBaseOperation,
   localPathFor,
   newOperationScope,
+  placeCreate,
   resolveGatedOperation,
+  resolveOperation,
   rootLanding,
   resolvesToWrite,
+  type LandingFor,
   scopeCallerFor,
   servedRealmsRead,
   type CoarseDeclined,
@@ -29,8 +33,12 @@ import {
   GATE_FAULTED,
   GATE_REFUSED,
   gateRefusal,
+  grantCoversPath,
+  loadPolicy,
   matchingGrants,
   namesPolicyCard,
+  namesRealmConfigCard,
+  nonGrantableInChain,
   pendingWriteAdmission,
   settleForSearch,
   type GateDecision,
@@ -55,6 +63,7 @@ import {
 } from './grant-expressions.ts';
 import {
   opensToAnonymous as grantOpensToAnonymous,
+  predicateReach,
   type CompiledOperationGrant,
   type CompiledRealmPolicy,
 } from './policy.ts';
@@ -67,10 +76,12 @@ import {
   isOperationFailure,
   refusalForNonReader,
   refusalSeenBy,
+  travelsAsWrite,
   type ExplainedGrant,
   type ExplainedGrantAnonymous,
   type ExplainedGrantOutcome,
   type ExplainedIndexLag,
+  type ExplainedPlacement,
   type ExplainedPolicyRule,
   type ExplainedSearch,
   type OperationError,
@@ -201,6 +212,19 @@ interface Question {
   draft?: Record<string, unknown>;
   search?: SearchQuestion;
   list?: ListQuestion;
+  unstored?: UnstoredQuestion;
+}
+
+// An operation on a type at a path where nothing need be stored yet (spec
+// §4.7). A create names where its card would go the way a create does: a
+// `directory`, a `creationPath`, or neither, for the default path or the
+// directory the create declares. Any other operation names the realm-relative
+// `path` of the card it would act on, such as `blog/Post/1.json`.
+interface UnstoredQuestion {
+  type: CodeRef;
+  directory?: string;
+  creationPath?: string;
+  path?: string;
 }
 
 // A search, as its request would name it: a named query by the type that
@@ -240,7 +264,9 @@ export async function explainOperation(
   if (!targetCore) {
     throw noSuchTarget();
   }
-  let asksOfRealm = Boolean(question.search || question.list);
+  let asksOfRealm = Boolean(
+    question.search || question.list || question.unstored,
+  );
   let target: OperationTarget | undefined;
   if (asksOfRealm) {
     // A search and a listing run in a realm rather than on a card, so their
@@ -252,7 +278,7 @@ export async function explainOperation(
     ) {
       throw invalidQuestion(
         request,
-        `to ask about a ${question.search ? 'search' : 'listing'}, use the realm it runs in as the \`target\`, and ${question.target} is a card in ${targetCore.realmURL}, not a realm`,
+        `to ask about ${question.search ? 'a search' : question.list ? 'a listing' : 'a type at a path'}, use the realm it runs in as the \`target\`, and ${question.target} is a card in ${targetCore.realmURL}, not a realm`,
       );
     }
   } else {
@@ -308,10 +334,13 @@ export async function explainOperation(
   // describes the type, so it is refused whole to a caller who may not read
   // the realm this server serves the type's module from, whoever the actor
   // is, as a draft naming such a type is.
+  let namedType =
+    question.search && 'on' in question.search
+      ? question.search.on
+      : question.unstored?.type;
   if (
-    question.search &&
-    'on' in question.search &&
-    (await servesUnreadableModule(targetCore, question.search.on, asker))
+    namedType &&
+    (await servesUnreadableModule(targetCore, namedType, asker))
   ) {
     throw new OperationFailure({
       id: policyCard.href,
@@ -319,8 +348,8 @@ export async function explainOperation(
       code: 'operation-not-permitted',
       title: 'Operation not permitted',
       detail:
-        `this search names a card type from a realm you can't read, so what ` +
-        `it would decide can't be shown to you`,
+        `this question names a card type from a realm you can't read, so ` +
+        `what it would decide can't be shown to you`,
     });
   }
   let actor = scopeCallerFor(question.actor);
@@ -349,6 +378,21 @@ export async function explainOperation(
           actor,
           acl,
           anonymous,
+        ),
+      ),
+    };
+  }
+  if (question.unstored) {
+    return {
+      explanation: await answered(
+        await explainUnstored(
+          deciding,
+          question.unstored,
+          question,
+          actor,
+          acl,
+          anonymous,
+          (detail) => invalidQuestion(request, detail),
         ),
       ),
     };
@@ -947,17 +991,27 @@ const EXPLAIN_ROUTE: PolicyRoute = Object.freeze({
 });
 
 // The gate's decision for the question, and how it got there.
+// A stored card or file, or for a question about a type where nothing is
+// stored yet (`explainUnstored`), a create of the type: `unstored` then says
+// the URL the answer is about, where the card would land, and anything the
+// answer reports beside the gate's decision, such as the placement.
 async function explain(
   core: OperationCore,
-  target: OperationTarget & { kind: 'instance' },
+  target: OperationTarget,
   question: Question,
   actor: ScopeCaller,
   acl: Acl,
   anonymous: ExplainAnonymous | undefined,
+  unstored?: {
+    url: string;
+    landing: LandingFor;
+    answer: Partial<PolicyExplanation>;
+  },
 ): Promise<PolicyExplanation> {
   let base: PolicyExplanation = {
+    ...unstored?.answer,
     actor: actor.kind === 'user' ? actor.actor : null,
-    target: target.url,
+    target: target.kind === 'instance' ? target.url : unstored!.url,
     operation: question.operation,
     acl,
     decision: 'denied',
@@ -1003,7 +1057,7 @@ async function explain(
       target,
       question.operation,
       scope,
-      { landing: rootLanding(core, target) },
+      { landing: unstored?.landing ?? rootLanding(core, target) },
     ));
   } catch (e: unknown) {
     if (!isOperationFailure(e)) {
@@ -1049,6 +1103,21 @@ async function explain(
   let admitting: MatchedGrant | undefined;
   if (decision.kind === 'granted') {
     admitting = decision.grant;
+  } else if (target.kind === 'type') {
+    // A create of a type mints a card nobody has sent yet, so a predicate
+    // that reads it can't be judged. One that reads nothing of the card is
+    // settled for the actor, as the write lock would settle it.
+    let settled = await settleWithoutCard(core, decision.grants, actor, trace);
+    if (!settled.admitting) {
+      return dependsOrRefused(
+        withPolicyRules(base, trace, settled.depends),
+        trace,
+        actor,
+        coarseDeclined,
+        settled.depends,
+      );
+    }
+    admitting = settled.admitting;
   } else {
     let admission = await pendingWriteAdmission(core, {
       target,
@@ -1177,6 +1246,8 @@ function refusalReason(
 function withPolicyRules(
   explanation: PolicyExplanation,
   trace: GateTrace,
+  // The grants whose predicate reads a card that isn't stored yet.
+  dependsOnCard?: Set<CompiledOperationGrant>,
 ): PolicyExplanation {
   let policyRules: ExplainedPolicyRule[] = trace.rules.map(
     ({ policyRule, grants }) => ({
@@ -1195,7 +1266,9 @@ function withPolicyRules(
               tier: grant.where.snapshot ? 'snapshot' : 'stored',
             }
           : {}),
-        outcome: grantOutcome(trace, grant),
+        outcome: dependsOnCard?.has(grant)
+          ? 'depends-on-card'
+          : grantOutcome(trace, grant),
       })),
     }),
   );
@@ -1265,6 +1338,432 @@ async function exists(
   return row !== undefined;
 }
 
+// ============================================================================
+// A type at a path where nothing is stored yet (spec §4.7).
+//
+// A create is placed exactly as the create would place it for the actor
+// (`placeCreate`), so explain and the create can't disagree about where the
+// card lands, and then judged by the gate as a create of the type. Any other
+// operation names the path of the card it would act on: where a card is
+// stored there, it is answered as that card is; where none is, each rule
+// governing the type is matched by type and paths, and a grant whose `where`
+// reads the card is reported as depending on it rather than evaluated.
+// ============================================================================
+async function explainUnstored(
+  core: OperationCore,
+  unstored: UnstoredQuestion,
+  question: Question,
+  actor: ScopeCaller,
+  acl: Acl,
+  anonymous: ExplainAnonymous | undefined,
+  invalid: (detail: string) => OperationFailure,
+): Promise<PolicyExplanation> {
+  let typeTarget: OperationTarget = {
+    kind: 'type',
+    codeRef: unstored.type,
+    realm: core.realmURL,
+  };
+  let create = await createDefinition(core, typeTarget, question.operation);
+  if (create) {
+    if (unstored.path !== undefined) {
+      throw invalid(
+        `\`${question.operation}\` creates a card, so name where it lands with \`directory\` or \`creationPath\`, not \`path\``,
+      );
+    }
+    return await explainUnstoredCreate(
+      core,
+      create,
+      typeTarget,
+      unstored,
+      question,
+      actor,
+      acl,
+      anonymous,
+    );
+  }
+  if (unstored.path === undefined) {
+    throw invalid(
+      `\`${question.operation}\` acts on a stored card, so name the realm-relative \`path\` of the card it would act on`,
+    );
+  }
+  let url = new URL(unstored.path.replace(/^\/+/, ''), core.realmURL);
+  let stored = canonicalizeTarget(
+    core,
+    { kind: 'instance', url: url.href.replace(/\.json$/, '') },
+    { rootNamesIndexCard: true },
+  );
+  if (stored.kind === 'instance' && (await exists(core, stored))) {
+    return await explain(core, stored, question, actor, acl, anonymous);
+  }
+  return await explainUnstoredTarget(core, unstored, url, question, actor, acl);
+}
+
+// The definition `operation` resolves to on the type, where it is a create.
+async function createDefinition(
+  core: OperationCore,
+  target: OperationTarget,
+  operation: string,
+): Promise<OperationDefinition | undefined> {
+  try {
+    let definition = await resolveOperation(
+      core,
+      target,
+      operation,
+      newOperationScope(core, { coarseDeclined: 'none' }),
+    );
+    return definition.base === 'create' ? definition : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function explainUnstoredCreate(
+  core: OperationCore,
+  definition: OperationDefinition,
+  target: OperationTarget & { kind: 'type' },
+  unstored: UnstoredQuestion,
+  question: Question,
+  actor: ScopeCaller,
+  acl: Acl,
+  anonymous: ExplainAnonymous | undefined,
+): Promise<PolicyExplanation> {
+  // The realm picks the id, and stores the card where the create declares,
+  // for a caller who can't read it (spec D11).
+  let mintIds = !acl.read;
+  let placed = await placeCreate(core, definition, {
+    type: definition.of ?? target.codeRef,
+    directory: unstored.directory,
+    creationPath: unstored.creationPath,
+    mintIds,
+  });
+  let callerChooses = !mintIds && (unstored.directory ?? '') !== '';
+  let from: ExplainedPlacement['from'] =
+    unstored.creationPath !== undefined
+      ? 'creation-path'
+      : definition.directory && !callerChooses
+        ? 'declared-directory'
+        : callerChooses
+          ? 'directory'
+          : 'default';
+  let { landing } = placed;
+  let placement: ExplainedPlacement = {
+    from,
+    ...(landing
+      ? landing.file !== undefined
+        ? { path: landing.file, kind: 'file' as const }
+        : { path: landing.directory, kind: 'directory' as const }
+      : {}),
+    ...(from === 'declared-directory' && definition.directory
+      ? {
+          setting: {
+            name: definition.directory.setting,
+            set: Object.prototype.hasOwnProperty.call(
+              await core.realmConfig(),
+              definition.directory.setting,
+            ),
+          },
+        }
+      : {}),
+  };
+  let url = placement.path
+    ? new URL(placement.path, core.realmURL).href
+    : core.realmURL;
+  let base: PolicyExplanation = {
+    actor: actor.kind === 'user' ? actor.actor : null,
+    target: url,
+    operation: question.operation,
+    acl,
+    decision: 'denied',
+    reason: 'not-resolved',
+    rules: [],
+    placement,
+  };
+  let coarseDeclined: CoarseDeclined = acl.write
+    ? 'none'
+    : acl.read && actor.kind === 'user'
+      ? 'writes'
+      : 'all';
+  // The create would refuse before anything is judged: a declared directory
+  // the realm's settings don't let it use, a creation path the create won't
+  // take from this caller or the path math refuses, or a path where something
+  // is already stored.
+  let placementRefusal: OperationError | undefined = placed.refusal?.error;
+  if (!placementRefusal && unstored.creationPath !== undefined && !landing) {
+    placementRefusal =
+      mintIds && !definition.allowCreationPath
+        ? {
+            status: 403,
+            code: 'operation-not-permitted',
+            title: 'Operation not permitted',
+            detail: '',
+          }
+        : {
+            status: 400,
+            code: 'invalid-params',
+            title: 'Invalid creation path',
+            detail: '',
+          };
+  }
+  if (
+    !placementRefusal &&
+    landing?.file !== undefined &&
+    (await storedAt(core, landing.file))
+  ) {
+    placementRefusal = {
+      status: 409,
+      code: 'invalid-params',
+      title: 'Resource already exists',
+      detail: '',
+    };
+  }
+  if (placementRefusal) {
+    return refused(
+      base,
+      'not-resolved',
+      seenBy(actor, coarseDeclined, placementRefusal),
+    );
+  }
+  return await explain(core, target, question, actor, acl, anonymous, {
+    url,
+    landing: async () => landing,
+    answer: { placement },
+  });
+}
+
+// An operation other than a create, on a card of the type at a path where
+// nothing is stored.
+async function explainUnstoredTarget(
+  core: OperationCore,
+  unstored: UnstoredQuestion,
+  url: URL,
+  question: Question,
+  actor: ScopeCaller,
+  acl: Acl,
+): Promise<PolicyExplanation> {
+  let base: PolicyExplanation = {
+    actor: actor.kind === 'user' ? actor.actor : null,
+    target: url.href,
+    operation: question.operation,
+    acl,
+    decision: 'denied',
+    reason: 'no-grant',
+    rules: [],
+  };
+  let entry = await typeEntry(core, unstored.type);
+  let definition = entry
+    ? (ownOperationOf(entry.definition, question.operation) ??
+      (isBaseOperation(question.operation)
+        ? { base: question.operation, deterministic: true }
+        : undefined))
+    : undefined;
+  if (!entry?.types || !definition) {
+    return refused(base, 'not-resolved', {
+      status: 404,
+      code: 'unknown-operation',
+    });
+  }
+  let write = travelsAsWrite(definition.base);
+  if (write ? acl.write : acl.read) {
+    return { ...base, decision: 'allowed', reason: 'acl' };
+  }
+  let coarseDeclined: CoarseDeclined =
+    acl.read && actor.kind === 'user' ? 'writes' : 'all';
+  let refuse = (reason: PolicyExplanationReason, status = 403) =>
+    refused(
+      base,
+      reason,
+      seenBy(actor, coarseDeclined, {
+        status,
+        code: status === 401 ? 'actor-required' : 'operation-not-permitted',
+        title: '',
+        detail: '',
+      }),
+    );
+  if (
+    actor.kind !== 'user' &&
+    !(await opensToAnonymous(core, question.operation))
+  ) {
+    return refuse('actor-required', 401);
+  }
+  if (definition.nonGrantable || !core.policy) {
+    return refuse('non-grantable');
+  }
+  if (
+    namesRealmConfigCard(core, url) ||
+    (await namesPolicyCard(core.policy, url))
+  ) {
+    return refuse('authorization-infrastructure');
+  }
+  if (await core.isIgnored(url)) {
+    return refuse('unmatchable-target');
+  }
+  let policy: CompiledRealmPolicy | undefined;
+  try {
+    ({ policy } = await loadPolicy(core));
+  } catch (e: unknown) {
+    if (!isOperationFailure(e)) {
+      throw e;
+    }
+    return refused(
+      base,
+      'policy-unloadable',
+      seenBy(actor, coarseDeclined, e.error),
+      'failed',
+    );
+  }
+  if (!policy) {
+    return refuse('no-grant');
+  }
+  let trace = new GateTrace({ explains: true });
+  let matched = await matchingGrants(
+    policy,
+    entry.types,
+    question.operation,
+    core.policy,
+    trace,
+  );
+  let path = { path: localPathFor(core, url), kind: 'file' as const };
+  let covering = matched.filter((candidate) => {
+    let covers = grantCoversPath(candidate, path);
+    if (!covers) {
+      trace.outsidePaths(candidate.grant);
+    }
+    return covers;
+  });
+  if (actor.kind !== 'user') {
+    covering = covering.filter(({ grant }) => grantOpensToAnonymous(grant));
+  }
+  if (
+    covering.length > 0 &&
+    !isDefinitionFreeBaseOperation(question.operation) &&
+    (await nonGrantableInChain(core, entry.types, question.operation, 1))
+  ) {
+    return withPolicyRules(refuse('non-grantable'), trace);
+  }
+  let settled = await settleWithoutCard(core, covering, actor, trace);
+  let explained = withPolicyRules(base, trace, settled.depends);
+  if (settled.admitting) {
+    return {
+      ...explained,
+      decision: 'allowed',
+      reason: 'granted',
+      ...admittedBy(explained, trace, settled.admitting),
+    };
+  }
+  if (matched.length > 0 && covering.length === 0) {
+    trace.refused('outside-paths');
+  }
+  return dependsOrRefused(
+    explained,
+    trace,
+    actor,
+    coarseDeclined,
+    settled.depends,
+  );
+}
+
+// Of grants that match a target's type and paths, the first that admits the
+// actor whatever the card: one with no `where`, or one whose `where` reads
+// nothing of the card and holds for them. Each `where` that reads the card is
+// collected as depending on it.
+async function settleWithoutCard(
+  core: OperationCore,
+  grants: MatchedGrant[],
+  actor: ScopeCaller,
+  trace: GateTrace,
+): Promise<{
+  admitting?: MatchedGrant;
+  depends: Set<CompiledOperationGrant>;
+}> {
+  let depends = new Set<CompiledOperationGrant>();
+  for (let candidate of grants) {
+    let { where } = candidate.grant;
+    if (!where) {
+      return { admitting: candidate, depends };
+    }
+    if (where.snapshot || !predicateReach(where)?.cardIndependent) {
+      depends.add(candidate.grant);
+      continue;
+    }
+    let settled = await settleForSearch(
+      core,
+      candidate,
+      actor.kind === 'user' ? actor.actor : ANONYMOUS_ACTOR,
+    );
+    let outcome =
+      settled === 'holds'
+        ? ('held' as const)
+        : settled === 'fails'
+          ? ('did-not-hold' as const)
+          : ('threw' as const);
+    trace.evaluated(candidate.grant, outcome);
+    if (outcome === 'held') {
+      return { admitting: candidate, depends };
+    }
+  }
+  return { depends };
+}
+
+// No grant admitted the actor whatever the card: the answer depends on the
+// card where a grant that reads it matched, and is otherwise the refusal.
+function dependsOrRefused(
+  explained: PolicyExplanation,
+  trace: GateTrace,
+  actor: ScopeCaller,
+  coarseDeclined: CoarseDeclined,
+  depends: Set<CompiledOperationGrant>,
+): PolicyExplanation {
+  if (depends.size > 0) {
+    return {
+      ...explained,
+      decision: 'depends-on-card',
+      reason: 'depends-on-card',
+    };
+  }
+  let threw = [...trace.outcomes.values()].includes('threw');
+  let status = threw ? 500 : 403;
+  return refused(
+    explained,
+    refusalReason(trace, status),
+    seenBy(actor, coarseDeclined, {
+      status,
+      code: threw ? 'internal-error' : 'operation-not-permitted',
+      title: '',
+      detail: '',
+    }),
+    threw ? 'failed' : 'denied',
+  );
+}
+
+// The definition-cache entry of a type the realm resolves, or undefined.
+async function typeEntry(core: OperationCore, type: CodeRef) {
+  let resolved = core.resolveCodeRef(type, new URL(core.realmURL));
+  return resolved
+    ? await unresolvableAsUndefined(() =>
+        core.definitionLookup.lookupDefinitionEntry(resolved),
+      )
+    : undefined;
+}
+
+function ownOperationOf(
+  definition: { operations?: Record<string, OperationDefinition> } | undefined,
+  name: string,
+): OperationDefinition | undefined {
+  let operations = definition?.operations;
+  return operations && Object.prototype.hasOwnProperty.call(operations, name)
+    ? operations[name]
+    : undefined;
+}
+
+// Whether a file is stored at a realm-relative path.
+async function storedAt(core: OperationCore, path: string): Promise<boolean> {
+  try {
+    return (await core.openStoredFile(path as LocalPath)) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
 // What a caller is told of a target they may not be told about: the answer a
 // caller who may not read a realm gets for a card that is not there, which is
 // also what they get for one that is and that they were refused.
@@ -1282,10 +1781,8 @@ function noSuchTarget(): OperationFailure {
 function questionIn(request: OperationRequest): Question {
   let params = request.params ?? {};
   let invalid = (detail: string) => invalidQuestion(request, detail);
-  let { actor, target, operation, draft, search, list } = params as Record<
-    string,
-    unknown
-  >;
+  let { actor, target, operation, draft, search, list, unstored } =
+    params as Record<string, unknown>;
   if (actor !== undefined && actor !== null && typeof actor !== 'string') {
     throw invalid(
       `operation "${request.name}" explains a decision for \`actor\`, a user id, or an empty string for a caller who presents no credentials`,
@@ -1314,9 +1811,9 @@ function questionIn(request: OperationRequest): Question {
       `operation "${request.name}" answers against a \`draft\` that is a policy document: an object holding the \`rules\` a RealmPolicy card holds`,
     );
   }
-  if (search != null && list != null) {
+  if ([search, list, unstored].filter((asked) => asked != null).length > 1) {
     throw invalid(
-      `operation "${request.name}" explains a search or a listing, not both at once`,
+      `operation "${request.name}" explains one of a search, a listing or a type at a path at once`,
     );
   }
   return {
@@ -1328,7 +1825,39 @@ function questionIn(request: OperationRequest): Question {
       ? { search: searchQuestionIn(search, operation, invalid) }
       : {}),
     ...(list != null ? { list: listQuestionIn(list, invalid) } : {}),
+    ...(unstored != null
+      ? { unstored: unstoredQuestionIn(unstored, invalid) }
+      : {}),
   };
+}
+
+// A type at a path, as `UnstoredQuestion` describes it.
+function unstoredQuestionIn(
+  unstored: unknown,
+  invalid: (detail: string) => OperationFailure,
+): UnstoredQuestion {
+  if (!isPlainRecord(unstored) || !isCodeRef(unstored.type)) {
+    throw invalid(
+      `\`unstored\` names the \`type\` an operation is on, as a code ref, and where: a create's \`directory\` or \`creationPath\`, or another operation's \`path\``,
+    );
+  }
+  let named: Record<string, string> = {};
+  for (let key of ['directory', 'creationPath', 'path'] as const) {
+    let value = unstored[key];
+    if (value === undefined) {
+      continue;
+    }
+    if (typeof value !== 'string' || value.length === 0) {
+      throw invalid(`\`unstored.${key}\` is a realm-relative path`);
+    }
+    named[key] = value;
+  }
+  if (Object.keys(named).length > 1) {
+    throw invalid(
+      `\`unstored\` names one of \`directory\`, \`creationPath\` and \`path\``,
+    );
+  }
+  return { type: unstored.type, ...named };
 }
 
 // A search as its request would name it. An ad-hoc search runs under the

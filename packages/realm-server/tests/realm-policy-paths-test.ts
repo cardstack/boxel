@@ -1380,6 +1380,175 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(inside.decision, 'allowed');
       assert.strictEqual(inside.reason, 'granted');
     });
+
+    // A type at a path where nothing is stored yet (spec §4.7).
+    test('a create of a type is answered where its card would land, inside and outside the grant’s paths', async function (assert) {
+      let inside = await explanation({
+        actor: READER,
+        target: EDUCATION,
+        operation: 'create',
+        unstored: { type: POST, directory: 'blog/' },
+      });
+      assert.strictEqual(inside.decision, 'allowed');
+      assert.strictEqual(inside.reason, 'granted');
+      assert.deepEqual(inside.placement, {
+        from: 'directory',
+        path: 'blog/Post/',
+        kind: 'directory',
+      });
+
+      let outside = await explanation({
+        actor: READER,
+        target: EDUCATION,
+        operation: 'create',
+        unstored: { type: POST, directory: 'drafts/' },
+      });
+      assert.strictEqual(outside.decision, 'denied');
+      assert.strictEqual(outside.reason, 'outside-paths');
+      assert.strictEqual(outside.placement?.path, 'drafts/Post/');
+
+      let byDefault = await explanation({
+        actor: READER,
+        target: EDUCATION,
+        operation: 'create',
+        unstored: { type: POST },
+      });
+      assert.deepEqual(
+        [byDefault.decision, byDefault.placement],
+        ['denied', { from: 'default', path: 'Post/', kind: 'directory' }],
+        'with no directory, at the default path, outside `blog/`',
+      );
+    });
+
+    test('a declared create is answered in the directory the realm resolves, and follows its setting', async function (assert) {
+      await usePolicy([
+        {
+          targetType: SUBMISSION,
+          paths: ['submissions/'],
+          grants: [{ operation: 'submit' }],
+        },
+      ]);
+      let ask = () =>
+        explanation({
+          actor: TEACHER,
+          target: EDUCATION,
+          operation: 'submit',
+          unstored: { type: SUBMISSION },
+        });
+      let unset = await ask();
+      assert.strictEqual(unset.decision, 'allowed');
+      assert.deepEqual(unset.placement, {
+        from: 'declared-directory',
+        path: 'submissions/Submission/',
+        kind: 'directory',
+        setting: { name: 'submissionDirectory', set: false },
+      });
+
+      await useSettings({ submissionDirectory: 'inbox/' });
+      let moved = await ask();
+      assert.strictEqual(moved.decision, 'denied');
+      assert.strictEqual(moved.reason, 'outside-paths');
+      assert.deepEqual(moved.placement, {
+        from: 'declared-directory',
+        path: 'inbox/Submission/',
+        kind: 'directory',
+        setting: { name: 'submissionDirectory', set: true },
+      });
+    });
+
+    test('an update at a path where nothing is stored reports a `where` that reads the card as depending on it', async function (assert) {
+      await usePolicy([
+        {
+          targetType: POST,
+          grants: [
+            { operation: 'update', paths: ['news/'] },
+            {
+              operation: 'update',
+              paths: ['blog/'],
+              where: '.title == "Editable"',
+            },
+          ],
+        },
+      ]);
+      let explained = await explanation({
+        actor: TEACHER,
+        target: EDUCATION,
+        operation: 'update',
+        unstored: { type: POST, path: 'blog/Post/99.json' },
+      });
+      assert.strictEqual(explained.decision, 'depends-on-card');
+      assert.strictEqual(explained.target, `${EDUCATION}blog/Post/99.json`);
+      assert.deepEqual(
+        explained.rules
+          .flatMap((rule) => rule.grants)
+          .map(({ path, outcome }) => [path, outcome]),
+        [
+          ['rules[0].grants[0]', 'outside-paths'],
+          ['rules[0].grants[1]', 'depends-on-card'],
+        ],
+      );
+
+      let stored = await explanation({
+        actor: TEACHER,
+        target: EDUCATION,
+        operation: 'update',
+        unstored: { type: POST, path: 'blog/Post/1.json' },
+      });
+      assert.strictEqual(
+        stored.decision,
+        'denied',
+        'a path where a card is stored is answered as that card is',
+      );
+      assert.strictEqual(stored.target, IN_BLOG);
+    });
+
+    test('a create at a creation path where something is stored is refused', async function (assert) {
+      let explained = await explanation({
+        actor: READER,
+        target: EDUCATION,
+        operation: 'create',
+        unstored: { type: POST, creationPath: 'blog/Post/1' },
+      });
+      assert.strictEqual(explained.decision, 'denied');
+      assert.strictEqual(explained.refusal?.status, 409);
+      assert.deepEqual(explained.placement, {
+        from: 'creation-path',
+        path: 'blog/Post/1.json',
+        kind: 'file',
+      });
+    });
+
+    test('an asker who can’t read the target’s realm is refused as for a missing target', async function (assert) {
+      let ask = (data: Record<string, unknown>) =>
+        request
+          .post(`${path(ORG)}_operations`)
+          .set('X-HTTP-Method-Override', 'QUERY')
+          .set('Accept', SupportedMimeType.BoxelOperations)
+          .set('Content-Type', SupportedMimeType.BoxelOperations)
+          .set('Authorization', bearer(org, ORG_ADMIN, ['read', 'write']))
+          .send(
+            JSON.stringify({
+              'boxel:operations': [
+                invoke('explain', { href: POLICY_CARD, data }),
+              ],
+            }),
+          );
+      let unstored = await ask({
+        actor: TEACHER,
+        target: EDUCATION,
+        operation: 'create',
+        unstored: { type: POST, directory: 'blog/' },
+      });
+      let missing = await ask({
+        actor: TEACHER,
+        target: `${EDUCATION}nowhere/Post/1`,
+        operation: 'update',
+      });
+      assert.deepEqual(
+        [unstored.status, errorCode(unstored)],
+        [missing.status, errorCode(missing)],
+      );
+    });
   });
 
   module('compile', function () {
