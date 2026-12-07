@@ -123,6 +123,7 @@ export async function authorizeRealms(
           : new Map();
       if (anonymousCallers.size === 0) {
         return {
+          refusal: true,
           kind: 'unauthenticated',
           requester,
           message: `Authorization required for realms: ${realmsRequiringAuth.join(', ')}`,
@@ -140,6 +141,7 @@ export async function authorizeRealms(
       realms.some((realmURL) => realmURL !== limits.boundRealm)
     ) {
       return {
+        refusal: true,
         kind: 'final',
         requester,
         effectiveUser: bearer,
@@ -181,6 +183,7 @@ export async function authorizeRealms(
     // is ever scoped for it.
     if (requester.via === 'delegated' && unauthorizedRealms.length > 0) {
       return {
+        refusal: true,
         kind: 'final',
         requester,
         effectiveUser: bearer,
@@ -189,6 +192,7 @@ export async function authorizeRealms(
     }
     if (unreadableRealms === 'refuse' && unauthorizedRealms.length > 0) {
       return {
+        refusal: true,
         kind: 'insufficient',
         requester,
         effectiveUser: bearer,
@@ -203,6 +207,7 @@ export async function authorizeRealms(
     // is verified elsewhere, and a failed credential is refused before this
     // is asked. None reads anything here.
     return {
+      refusal: true,
       kind: 'final',
       requester,
       message: AuthenticationErrorMessages.TokenInvalid,
