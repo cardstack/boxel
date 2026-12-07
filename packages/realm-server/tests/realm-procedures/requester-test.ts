@@ -46,7 +46,7 @@ function oauthCaller(scopes: string[]): OAuthCaller {
   };
 }
 
-module(basename(import.meta.filename), function () {
+module(`realm-procedures/${basename(import.meta.filename)}`, function () {
   module('requesterFromOAuthCaller', function () {
     test('a boxel:read token is a user via oauth whose ceiling is read', function (assert) {
       let requester = requesterFromOAuthCaller(
@@ -90,6 +90,24 @@ module(basename(import.meta.filename), function () {
         ceiling: 'write',
         tabPurpose: 'run-command',
       });
+    });
+
+    test('a capture tab token is held to read, whatever its grant holds', function (assert) {
+      let requester = requesterFromOAuthCaller(
+        oauthCaller(['boxel:read', 'boxel:write']),
+        RESOURCE,
+        { purpose: 'capture' },
+      );
+      assert.deepEqual(requester.limits, {
+        ceiling: 'read',
+        tabPurpose: 'capture',
+      });
+      let noCeiling = requesterFromOAuthCaller(
+        oauthCaller(['boxel:spend-credit']),
+        RESOURCE,
+        { purpose: 'capture' },
+      );
+      assert.deepEqual(noCeiling.limits, { tabPurpose: 'capture' });
     });
 
     test("the issue time is the grant's creation", function (assert) {

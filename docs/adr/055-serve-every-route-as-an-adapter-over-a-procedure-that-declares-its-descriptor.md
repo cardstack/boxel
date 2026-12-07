@@ -2,6 +2,7 @@
 status: proposed
 date: 2026-12-07
 scope:
+  - packages/realm-server/realm-procedures/**
   - packages/runtime-common/realm.ts
   - packages/runtime-common/router.ts
   - packages/runtime-common/realm-procedures/**

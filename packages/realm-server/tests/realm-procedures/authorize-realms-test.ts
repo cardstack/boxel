@@ -18,7 +18,9 @@ import type {
 import type { PgAdapter } from '@cardstack/postgres';
 import {
   authorizeRealms,
+  type AdmitAnonymous,
   type RealmsClearance,
+  type UnreadableRealms,
 } from '../../realm-procedures/authorize-realms.ts';
 import { setupDB } from '../helpers/index.ts';
 
@@ -101,11 +103,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     },
   });
 
-  function host(
-    admitAnonymous?: (
-      realms: string[],
-    ) => Promise<Map<string, AnonymousCaller>>,
-  ) {
+  function host(admitAnonymous?: AdmitAnonymous) {
     return {
       dbAdapter: db,
       matrixServerName: 'localhost',
@@ -113,15 +111,15 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     };
   }
 
+  interface Options {
+    unreadableRealms?: UnreadableRealms;
+    admitAnonymous?: AdmitAnonymous;
+  }
+
   async function cleared(
     requester: Requester,
     realms: string[],
-    options: {
-      unreadableRealms?: 'refuse' | 'carry';
-      admitAnonymous?: (
-        realms: string[],
-      ) => Promise<Map<string, AnonymousCaller>>;
-    } = {},
+    options: Options = {},
   ): Promise<RealmsClearance> {
     let outcome = await authorizeRealms(
       requester,
@@ -138,12 +136,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
   async function refused(
     requester: Requester,
     realms: string[],
-    options: {
-      unreadableRealms?: 'refuse' | 'carry';
-      admitAnonymous?: (
-        realms: string[],
-      ) => Promise<Map<string, AnonymousCaller>>;
-    } = {},
+    options: Options = {},
   ) {
     let outcome = await authorizeRealms(
       requester,
@@ -193,14 +186,15 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     });
 
     test('on an endpoint that refuses unreadable realms, a private realm refuses the request as insufficient, naming the user', async function (assert) {
-      let refusal = await refused(user(), [OWN, PRIVATE, MEMBERS]);
+      let requester = user();
+      let refusal = await refused(requester, [OWN, PRIVATE, MEMBERS]);
       assert.strictEqual(refusal.kind, 'insufficient');
       assert.strictEqual(
         refusal.message,
         `Insufficient permissions to read realms: ${PRIVATE}, ${MEMBERS}`,
       );
       assert.strictEqual(refusal.effectiveUser, LEE);
-      assert.strictEqual(refusal.requester, refusal.requester);
+      assert.strictEqual(refusal.requester, requester, 'names who was refused');
     });
 
     test('an archived realm refuses the request on such an endpoint, whatever row the user holds on it', async function (assert) {
@@ -226,6 +220,32 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       assert.deepEqual(clearance.scoped, [PRIVATE]);
       assert.deepEqual(clearance.principal, { kind: 'user', user: LEE });
     });
+
+    test('a tab token is judged as its user too, across every kind of realm', async function (assert) {
+      await getOrCreateUser(db, LEE);
+      let clearance = await cleared(
+        user({
+          via: 'tab',
+          oauth: { clientId: 'boxel-cli', scopes: ['boxel:write'] },
+          limits: { ceiling: 'read', tabPurpose: 'capture' },
+        }),
+        ALL,
+        { unreadableRealms: 'carry' },
+      );
+      assert.deepEqual(clearance.readable, [PUBLIC, MEMBERS, OWN]);
+      assert.deepEqual(clearance.scoped, [PRIVATE]);
+      assert.deepEqual(clearance.failed, [ARCHIVED]);
+      assert.deepEqual(clearance.principal, { kind: 'user', user: LEE });
+
+      let refusal = await refused(
+        user({
+          via: 'tab',
+          limits: { ceiling: 'read', tabPurpose: 'capture' },
+        }),
+        [OWN, PRIVATE],
+      );
+      assert.strictEqual(refusal.kind, 'insufficient');
+    });
   });
 
   module('a render', function () {
@@ -238,6 +258,14 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       assert.deepEqual(clearance.readable, [OWN, PUBLIC]);
       assert.deepEqual(clearance.scoped, [], 'no realm is scoped for a render');
       assert.deepEqual(clearance.failed, [PRIVATE, MEMBERS]);
+
+      let archived = await cleared(
+        user({ limits: { realmAuthority: true } }),
+        [ARCHIVED, OWN],
+        { unreadableRealms: 'carry' },
+      );
+      assert.deepEqual(archived.readable, [OWN]);
+      assert.deepEqual(archived.failed, [ARCHIVED], 'archived: sealed');
       assert.deepEqual(clearance.principal, {
         kind: 'realm-authority',
         user: LEE,
@@ -274,6 +302,32 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       assert.strictEqual(refusal.kind, 'final');
       assert.strictEqual(refusal.message, 'Token invalid');
       assert.strictEqual(refusal.effectiveUser, LEE);
+    });
+
+    test('a delegated session bound to an archived realm, or to one it reads only through a shared row, is refused', async function (assert) {
+      let archived = await refused(
+        user({ via: 'delegated', limits: { boundRealm: ARCHIVED } }),
+        [ARCHIVED],
+        { unreadableRealms: 'carry' },
+      );
+      assert.strictEqual(archived.kind, 'final', 'archived');
+      assert.strictEqual(
+        archived.message,
+        "User permissions in the JWT payload do not match the server's permissions",
+        'archived',
+      );
+
+      await getOrCreateUser(db, LEE);
+      let shared = await cleared(
+        user({ via: 'delegated', limits: { boundRealm: MEMBERS } }),
+        [MEMBERS],
+      );
+      assert.deepEqual(shared.readable, [MEMBERS], 'a `users` row counts');
+      let everyone = await cleared(
+        user({ via: 'delegated', limits: { boundRealm: PUBLIC } }),
+        [PUBLIC],
+      );
+      assert.deepEqual(everyone.readable, [PUBLIC], 'a `*` row counts');
     });
 
     test('a delegated session whose user no longer reads its realm is refused, never scoped', async function (assert) {

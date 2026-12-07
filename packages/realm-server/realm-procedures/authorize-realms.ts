@@ -1,8 +1,9 @@
 // The realm server's clearance for a request that names several realms: for
 // a requester and the realms it named, which it reads outright, which it
 // reaches only through their policy, and which serve it nothing; or a
-// refusal. The federated endpoints seek it through `multiRealmAuthorization`,
-// and the connector's tools will seek it in process, with no HTTP request.
+// refusal. The federated endpoints seek it through `multiRealmAuthorization`.
+// It sends no request and reads no response, so a caller in process can seek
+// it too.
 //
 // It is a different check from a realm's own. It judges readability by the
 // caller's own rows, a published copy's, and the `*` and `users` rows a realm
@@ -35,18 +36,29 @@ import {
   getPublishedRealmURLs,
 } from '../utils/realm-readability.ts';
 
+// What becomes of a realm a signed-in caller may not read. `refuse` refuses
+// the whole request. `carry` passes the realm on as scoped, for an endpoint
+// where a realm's policy can admit a caller its ACL did not, so that each
+// realm answers for itself rather than any one of them answering for the
+// rest.
+export type UnreadableRealms = 'refuse' | 'carry';
+
+// Asks each of the given realms whether its policy admits a caller who isn't
+// signed in, answering with the caller each admitted.
+export type AdmitAnonymous = (
+  realms: string[],
+) => Promise<Map<string, AnonymousCaller>>;
+
 // The facts clearance may ask for.
 export interface RealmsClearanceHost {
   dbAdapter: DBAdapter;
   // The paired homeserver's name: a realm's `users` row admits only a user
   // of it with a Boxel account.
   matrixServerName: string;
-  // Asks each of the given realms whether its policy admits a caller who
-  // isn't signed in, answering with the caller each admitted. Supplied only
-  // where a realm's answer could open something to such a caller: on an
-  // endpoint that carries unreadable realms, for a payload a policy could
-  // open. Absent, no realm admits anyone.
-  admitAnonymous?: (realms: string[]) => Promise<Map<string, AnonymousCaller>>;
+  // Supplied only where a realm's answer could open something to a caller
+  // who isn't signed in: on an endpoint that carries unreadable realms, for a
+  // payload a policy could open. Absent, no realm admits anyone.
+  admitAnonymous?: AdmitAnonymous;
 }
 
 // What clearance grants: the three lists partition the realms the request
@@ -77,16 +89,7 @@ export async function authorizeRealms(
   requester: Requester,
   realms: string[],
   host: RealmsClearanceHost,
-  {
-    unreadableRealms = 'refuse',
-  }: {
-    // What becomes of a realm a signed-in caller may not read. `refuse`
-    // refuses the whole request. `carry` passes the realm on as scoped, for
-    // an endpoint where a realm's policy can admit a caller its ACL did not,
-    // so that each realm answers for itself rather than any one of them
-    // answering for the rest.
-    unreadableRealms?: 'refuse' | 'carry';
-  } = {},
+  { unreadableRealms = 'refuse' }: { unreadableRealms?: UnreadableRealms } = {},
 ): Promise<RealmsClearance | Refusal> {
   let { dbAdapter } = host;
   let publishedRealmURLs = await getPublishedRealmURLs(dbAdapter, realms);

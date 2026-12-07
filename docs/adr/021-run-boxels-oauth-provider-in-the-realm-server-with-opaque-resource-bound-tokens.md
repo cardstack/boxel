@@ -2,6 +2,7 @@
 status: proposed
 date: 2026-11-06
 scope:
+  - packages/realm-server/realm-procedures/requester.ts
   - packages/realm-server/lib/oauth-provider/**
   - packages/realm-server/handlers/handle-oauth-provider-*.ts
   - packages/realm-server/handlers/handle-mcp.ts

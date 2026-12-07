@@ -909,11 +909,12 @@ const REQUESTER_STATE = 'requester';
 
 // The requester a request's credential names, as the middleware that
 // verified it built it (`realm-procedures/requester.ts`): on a route behind
-// `jwtMiddleware` or `multiRealmAuthorization`, the one value a procedure
-// takes for who is calling. Throws on a route whose middleware builds none,
-// since a route that reads a requester it was never given has a wiring
-// fault, not an anonymous caller.
-export function requesterOf(ctxt: Koa.Context): Requester {
+// `jwtMiddleware` or `multiRealmAuthorization`, the one shape that says who
+// is calling. It is distinct from runtime-common's `requesterOf`, which
+// reads a realm's own request context. Throws on a route whose middleware
+// builds none, since a route that reads a requester it was never given has a
+// wiring fault, not an anonymous caller.
+export function requesterOfRequest(ctxt: Koa.Context): Requester {
   let requester = (ctxt.state as Record<string, unknown>)[REQUESTER_STATE] as
     | Requester
     | undefined;

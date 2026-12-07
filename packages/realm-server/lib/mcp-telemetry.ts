@@ -25,7 +25,7 @@ const log = logger(MCP_CHANNEL);
 
 // The caller the realm server hands the MCP server: the scopes it reads, the
 // verified OAuth caller this telemetry names, and the requester that caller
-// is, which the tools hand to the realm server's procedures.
+// is.
 export interface RealmServerMcpCaller extends McpCaller {
   oauthCaller: OAuthCaller;
   requester: Requester;

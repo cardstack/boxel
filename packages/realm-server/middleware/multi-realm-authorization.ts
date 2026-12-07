@@ -37,7 +37,10 @@ import type { OAuthTabPurpose } from '@cardstack/runtime-common/oauth-tab-token'
 import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { RealmRegistryReconciler } from '../lib/realm-registry-reconciler.ts';
-import { authorizeRealms } from '../realm-procedures/authorize-realms.ts';
+import {
+  authorizeRealms,
+  type UnreadableRealms,
+} from '../realm-procedures/authorize-realms.ts';
 import {
   anonymousRequester,
   requesterFromOAuthCaller,
@@ -142,7 +145,7 @@ export function multiRealmAuthorization(
     // candidate, for an endpoint where a realm's policy can admit a caller its
     // ACL did not, so that each realm answers for itself rather than any one
     // of them answering for the rest.
-    unreadableRealms?: 'refuse' | 'carry';
+    unreadableRealms?: UnreadableRealms;
   } = {},
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function (ctxt: Koa.Context, next: Koa.Next) {
@@ -221,11 +224,6 @@ export function multiRealmAuthorization(
     // never a delegated session, a diagnostic session or a realm-authority
     // principal. The body was read above, so only the query string is looked
     // through for a token sent outside the header.
-    // The request is identified here, once, as the requester its credential
-    // names, and cleared for the realms it names by `authorizeRealms`. Each
-    // credential is verified where it always was, and refused as it always
-    // was: a builder never refuses, and the clearance answers only for a
-    // verified credential or none.
     let oauthCaller: OAuthCaller | undefined;
     let tabPurpose: OAuthTabPurpose | undefined;
     if (boxelApi) {
@@ -284,6 +282,11 @@ export function multiRealmAuthorization(
       }
     }
 
+    // The request is identified once, as the requester its verified
+    // credential names, and then cleared for the realms it names by
+    // `authorizeRealms`. This middleware verifies each credential and
+    // answers whatever it refuses; a builder never refuses, and the clearance
+    // judges only a verified credential or none.
     let requester: Requester;
     let authorization = ctxt.req.headers['authorization'];
     if (oauthCaller) {

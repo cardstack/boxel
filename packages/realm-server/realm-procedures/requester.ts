@@ -3,9 +3,9 @@
 // (`runtime-common/realm-procedures/requester.ts`), the one shape every way
 // in describes its caller with. A builder verifies nothing and never
 // refuses: the middleware or controller that calls it has checked the
-// credential's signature and expiry, and answers whatever it refuses, as it
-// did before the builder existed. What is built is what the realm server's
-// clearance (`authorize-realms.ts`) and the connector's tools read.
+// credential's signature and expiry, and answers whatever it refuses. What
+// is built is what the realm server's clearance (`authorize-realms.ts`)
+// reads, and what `/mcp` hands each tool it serves.
 
 import { ensureTrailingSlash } from '@cardstack/runtime-common';
 import {
@@ -13,7 +13,10 @@ import {
   type OAuthCaller,
   type OAuthScope,
 } from '@cardstack/runtime-common/oauth-route-admission';
-import type { OAuthTabPurpose } from '@cardstack/runtime-common/oauth-tab-token';
+import {
+  oauthTabPermissionCeiling,
+  type OAuthTabPurpose,
+} from '@cardstack/runtime-common/oauth-tab-token';
 import type {
   AnonymousRequester,
   RequesterLimits,
@@ -24,16 +27,21 @@ import type { RealmServerTokenClaim } from '../utils/jwt.ts';
 // The requester an OAuth access token's verified caller is, or a tab token's,
 // which is the OAuth caller its grant names. The ceiling is what the
 // resource's scopes let a token holding the caller's scopes do in a realm:
-// the Boxel API's scopes for its routes, `/mcp`'s own for the connector. The
-// issue time is the grant's creation: the caller's revocation is its grant's,
-// applied by the provider's lookup on every request (ADR 021 §1.9), never the
-// session cutoff.
+// the Boxel API's scopes for its routes, `/mcp`'s own for the connector. A
+// tab token's ceiling is held to its tab's purpose as well: a capture reads
+// only (ADR 021 §1.5), as the realm itself holds it. The issue time is the
+// grant's creation: the caller's revocation is its grant's, applied by the
+// provider's lookup on every request (ADR 021 §1.9), never the session
+// cutoff.
 export function requesterFromOAuthCaller(
   caller: OAuthCaller,
   resource: { scopes: readonly OAuthScope[] },
   tab?: { purpose: OAuthTabPurpose },
 ): UserRequester {
-  let ceiling = realmPermissionCeiling(resource.scopes, caller.scopes);
+  let scopeCeiling = realmPermissionCeiling(resource.scopes, caller.scopes);
+  let ceiling = tab
+    ? oauthTabPermissionCeiling(scopeCeiling, tab.purpose)
+    : scopeCeiling;
   let limits: RequesterLimits = {
     ...(ceiling ? { ceiling } : {}),
     ...(tab ? { tabPurpose: tab.purpose } : {}),

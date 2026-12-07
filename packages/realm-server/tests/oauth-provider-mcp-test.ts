@@ -11,7 +11,12 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { PgAdapter } from '@cardstack/postgres';
-import type { QueuePublisher, QueueRunner } from '@cardstack/runtime-common';
+import {
+  param,
+  query,
+  type QueuePublisher,
+  type QueueRunner,
+} from '@cardstack/runtime-common';
 import {
   closeServer,
   insertUser,
@@ -437,9 +442,13 @@ module(basename(import.meta.filename), function (hooks) {
       oauth: { clientId: 'boxel-cli', scopes: ['boxel:read'] },
       limits: { ceiling: 'read' },
     });
+    let [grant] = (await query(dbAdapter, [
+      'SELECT floor(extract(epoch FROM created_at))::int AS created_at FROM oauth_provider_grants WHERE id = ',
+      param(reader.grantId),
+    ])) as { created_at: number }[];
     assert.strictEqual(
-      typeof requester.issuedAt,
-      'number',
+      requester.issuedAt,
+      Number(grant.created_at),
       'the grant’s creation',
     );
 
