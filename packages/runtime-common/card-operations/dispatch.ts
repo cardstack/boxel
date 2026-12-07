@@ -958,57 +958,70 @@ export async function placeCreate(
 ): Promise<CreatePlacement> {
   let { type, lid, creationPath, mintIds = false } = request;
   let directory = request.directory;
-  let refusal: OperationFailure | undefined;
   let callerChooses = !mintIds && (directory ?? '') !== '';
-  if (definition.directory && creationPath === undefined && !callerChooses) {
-    let declared = await declaredDirectoryIn(core, definition.directory);
-    if (declared instanceof OperationFailure) {
-      refusal = declared;
-    } else {
-      directory = declared;
-    }
+  let declared =
+    definition.directory && creationPath === undefined && !callerChooses
+      ? {
+          declaration: definition.directory,
+          resolved: resolveDeclaredDirectory(
+            definition.directory,
+            await core.realmConfig(),
+          ),
+        }
+      : undefined;
+  // A setting that isn't a directory refuses the create rather than falling
+  // back to the default, since the administrator meant another directory.
+  if (declared && !declared.resolved.ok) {
+    return {
+      landing: undefined,
+      directory,
+      refusal: directoryRefusal(
+        declared.declaration,
+        declared.resolved.fromSetting,
+        declared.resolved.message,
+      ),
+    };
   }
-  let landing =
-    refusal || !type
-      ? undefined
-      : createLanding(type, lid, directory, pathsFor(core), {
-          mintIds,
-          ...(creationPath === undefined ? {} : { creationPath }),
-          allowCreationPath: definition.allowCreationPath === true,
-        });
-  return { landing, directory, ...(refusal ? { refusal } : {}) };
-}
-
-// The directory a declared create stores its cards in for this realm, or the
-// refusal its settings earn: a setting that isn't a directory, or a directory
-// the realm ignores, where a card would be stored and never indexed. Neither
-// falls back to the default, since the administrator meant another directory.
-async function declaredDirectoryIn(
-  core: OperationCore,
-  declared: DeclaredDirectory,
-): Promise<string | OperationFailure> {
-  let resolved = resolveDeclaredDirectory(declared, await core.realmConfig());
-  if (!resolved.ok) {
-    return directoryRefusal(declared, resolved.fromSetting, resolved.message);
+  if (declared?.resolved.ok) {
+    directory = declared.resolved.directory;
   }
+  let landing = !type
+    ? undefined
+    : createLanding(type, lid, directory, pathsFor(core), {
+        mintIds,
+        ...(creationPath === undefined ? {} : { creationPath }),
+        allowCreationPath: definition.allowCreationPath === true,
+      });
+  // Nor does a declared directory the realm ignores, where a card would be
+  // stored and never indexed. The gate refuses a landing there too, but the
+  // setting is what went wrong, so the refusal names it. Asked at the landing,
+  // as the gate asks: a rule naming a directory, such as `ignored/`, matches
+  // the paths beneath it rather than the directory's own URL.
   if (
-    resolved.directory !== '' &&
+    declared?.resolved.ok &&
+    declared.resolved.directory !== '' &&
+    landing &&
     (await core.isIgnored(
-      pathsFor(core).directoryURL(resolved.directory as LocalPath),
+      pathsFor(core).fileURL(landing.file ?? landing.directory),
     ))
   ) {
-    return directoryRefusal(
-      declared,
-      resolved.fromSetting,
-      `${
-        resolved.fromSetting
-          ? `realm setting "${declared.setting}" names "${resolved.source}", which`
-          : `the default directory this create declares, "${resolved.source}",`
-      } is a directory the realm ignores, so a card stored there would ` +
-        `never be indexed`,
-    );
+    let { declaration, resolved } = declared;
+    return {
+      landing: undefined,
+      directory,
+      refusal: directoryRefusal(
+        declaration,
+        resolved.fromSetting,
+        `${
+          resolved.fromSetting
+            ? `realm setting "${declaration.setting}" names "${resolved.source}", which`
+            : `the default directory this create declares, "${resolved.source}",`
+        } is a directory the realm ignores, so a card stored there would ` +
+          `never be indexed`,
+      ),
+    };
   }
-  return resolved.directory;
+  return { landing, directory };
 }
 
 function directoryRefusal(
