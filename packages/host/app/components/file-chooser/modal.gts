@@ -8,6 +8,7 @@ import Component from '@glimmer/component';
 
 import { tracked } from '@glimmer/tracking';
 
+import { eq } from '@cardstack/pretui/helpers';
 import { task } from 'ember-concurrency';
 import onKeyMod from 'ember-keyboard/modifiers/on-key';
 import pluralize from 'pluralize';
@@ -17,8 +18,6 @@ import {
   FieldContainer,
   LoadingIndicator,
 } from '@cardstack/boxel-ui/components';
-
-import { eq } from '@cardstack/boxel-ui/helpers';
 
 import {
   Deferred,

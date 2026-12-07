@@ -6,6 +6,7 @@ import { service } from '@ember/service';
 
 import Component from '@glimmer/component';
 
+import { and, eq, not, or } from '@cardstack/pretui/helpers';
 import Modifier from 'ember-modifier';
 import { consume, provide } from 'ember-provide-consume-context';
 
@@ -14,7 +15,6 @@ import {
   BoxelButton,
   CardContainer,
 } from '@cardstack/boxel-ui/components';
-import { and, eq, not, or } from '@cardstack/boxel-ui/helpers';
 import { Eye, IconCode } from '@cardstack/boxel-ui/icons';
 
 import {
