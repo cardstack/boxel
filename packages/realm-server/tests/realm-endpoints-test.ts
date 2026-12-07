@@ -242,6 +242,65 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('serves batched hashed scoped CSS via POST /_scoped-css', async function (assert) {
+      let interned = (await dbAdapter.execute(
+        `SELECT hash, css FROM scoped_css WHERE realm_url = $1 ORDER BY hash LIMIT 2`,
+        { bind: [testRealmURL.href] },
+      )) as { hash: string; css: string }[];
+      assert.ok(
+        interned.length >= 1,
+        'precondition: indexing interned scoped CSS for the fixture realm',
+      );
+      let missingHash = '0'.repeat(32);
+      let response = await request
+        .post('/_scoped-css')
+        .set('Accept', 'application/json')
+        .set('Content-Type', 'application/json')
+        .set(
+          'Authorization',
+          `Bearer ${createJWT(testRealm, 'user', ['read', 'write'])}`,
+        )
+        .send({
+          hashes: [...interned.map((r) => r.hash), missingHash, 'not-a-hash'],
+        });
+
+      assert.strictEqual(response.status, 200, 'HTTP 200 status');
+      assert.strictEqual(
+        response.headers['content-type'],
+        'application/json',
+        'response is JSON',
+      );
+      let body = response.body as { stylesheets: Record<string, string> };
+      for (let { hash, css } of interned) {
+        assert.strictEqual(
+          body.stylesheets[hash],
+          css,
+          `returns CSS bytes for interned hash ${hash}`,
+        );
+      }
+      assert.strictEqual(
+        body.stylesheets[missingHash],
+        undefined,
+        'unknown hashes are omitted from the batch response',
+      );
+      assert.strictEqual(
+        body.stylesheets['not-a-hash'],
+        undefined,
+        'malformed hashes are ignored',
+      );
+
+      let badResp = await request
+        .post('/_scoped-css')
+        .set('Accept', 'application/json')
+        .set('Content-Type', 'application/json')
+        .set(
+          'Authorization',
+          `Bearer ${createJWT(testRealm, 'user', ['read', 'write'])}`,
+        )
+        .send({ hashes: 'not-an-array' });
+      assert.strictEqual(badResp.status, 400, 'rejects non-array hashes');
+    });
+
     // Declining to vary on `Accept` asserts a contract, not just the absence
     // of a header: every `Accept` gets this same response. A browser stores
     // one variant per URL and holds it for the full year, so a spelling that
