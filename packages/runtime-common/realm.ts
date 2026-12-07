@@ -25144,6 +25144,7 @@ export class Realm {
         (await this.#realmIndexQueryEngine.fetchCardTypeSummary()).instances
           .map((summary) => summary.code_ref)
           .sort(),
+      realmSettings: () => this.getRealmConfig(),
       ...(this.#published ? { sharedKeyCallsOnly: true } : {}),
     };
   }
