@@ -1,7 +1,8 @@
 // Appends a `scan` event to the change journal for each realm a deploy wrote
 // to directly, so realm-historian records what the deploy changed as one
 // revision attributed to the deploy, rather than as unattributed changes.
-// The realm server's start scripts run it after their rsync steps.
+// The realm server's start scripts run it right after each rsync step, for
+// the realms that step copied.
 //
 //   node scripts/scan.ts --realm=<directory>[:<bot username>] ...
 //     [--matrixServerName=<name>] [--source=<repository>] [--commit=<sha>]

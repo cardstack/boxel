@@ -339,8 +339,9 @@ merges the results in history order, which is correct on any git.
 
 `scripts/scan.ts` appends a `scan` event for each realm a deploy wrote to
 directly, so the deploy's changes are recorded as one revision attributed to
-the deploy. The realm server's start scripts run it after their rsync steps,
-through `packages/realm-server/scripts/scan-deployed-realms.sh`:
+the deploy. The realm server's start scripts run it right after each rsync
+step, for the realms that step copied, through
+`packages/realm-server/scripts/scan-deployed-realms.sh`:
 
 ```
 node scripts/scan.ts --realm=<directory>[:<bot username>] ... \
