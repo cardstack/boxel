@@ -21,11 +21,12 @@ export interface HttpMapping {
   challenge?: ChallengeWording;
 }
 
-// The response the realm gives for `refusal`: the same status, body and
-// headers as before refusals were values, kind by kind. A text refusal of
-// authentication carries the realm's identity headers; a text refusal of
-// authorization carries none at all, as it never has. An OAuth refusal is a
-// JSON `{error}` with its challenge, as RFC 6750 §3 has it.
+// The response the realm gives for `refusal`, reason by reason. A refusal of
+// authentication is its message as text with the realm's identity headers; a
+// refusal of authorization is its message as text and nothing else, not even
+// the realm's headers; the archived seal and a run's direct-writer refusal
+// are JSON:API errors with a stable `code`; an OAuth refusal is a JSON
+// `{error}` with its challenge, as RFC 6750 §3 has it.
 export function httpResponseFor(
   refusal: Refusal,
   { requestContext, challenge }: HttpMapping,
@@ -101,12 +102,17 @@ export function httpResponseFor(
     case 'route-not-mapped':
     case 'assume-user':
       return oauthRefusal(requestContext, 401, 'invalid_token', {
-        challenge: wording(challenge, reason)({ error: 'invalid_token' }),
+        challenge: requireChallenge(
+          challenge,
+          reason,
+        )({
+          error: 'invalid_token',
+        }),
       });
     case 'insufficient-scope':
     case 'ceiling-exceeded':
       return oauthRefusal(requestContext, 403, 'insufficient_scope', {
-        challenge: wording(
+        challenge: requireChallenge(
           challenge,
           reason,
         )({ error: 'insufficient_scope', scope: reason.scope }),
@@ -120,7 +126,8 @@ export function httpResponseFor(
   }
 }
 
-function wording(
+// The resource's challenge, which an OAuth refusal the resource words needs.
+function requireChallenge(
   challenge: ChallengeWording | undefined,
   reason: RefusalReason,
 ): ChallengeWording {

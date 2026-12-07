@@ -612,8 +612,8 @@ import {
   isCoarseRefusal,
   routedPath,
 } from './router.ts';
-import { refusalOf, type Refusal } from './realm-procedures/clearance.ts';
-import type { RefusalReason } from './realm-procedures/refusal.ts';
+import { oauthRequester, refusalOf } from './realm-procedures/clearance.ts';
+import type { Refusal, RefusalReason } from './realm-procedures/refusal.ts';
 import { httpResponseFor } from './realm-procedures/http.ts';
 import { parseQuery } from './query.ts';
 import type { Readable } from 'stream';
@@ -14587,43 +14587,26 @@ export class Realm {
       return undefined;
     }
     // The refusal as a value, answered through the one mapper, which words
-    // the challenge with this resource's own. Every OAuth refusal is final
-    // (ADR 021 §1.5): no policy and no anonymous admission is asked about
-    // it. A refusal after the lookup keeps the caller it refused.
+    // the challenge with this resource's own. Every OAuth refusal is final:
+    // the token's scopes only narrow what its user may do (ADR 021 §1.5),
+    // and neither the realm's policy nor its anonymous admission is asked
+    // about a token the realm refused, on a public realm as on any other. A
+    // refusal after the lookup keeps the caller it refused.
     let refuse = (
       reason: RefusalReason,
       message: string,
-      caller?: {
-        user: string;
-        clientId: string;
-        scopes: readonly string[];
-        permissionCeiling?: 'read' | 'write';
-        tabPurpose?: OAuthTabPurpose;
-      },
+      caller?: NonNullable<RequestContext['oauthCaller']>,
     ): Response => {
       let refusal: Refusal = {
         kind: 'final',
         reason,
-        requester: caller
-          ? {
-              kind: 'user',
-              bearer: caller.user,
-              via: caller.tabPurpose ? 'tab' : 'oauth',
-              oauth: { clientId: caller.clientId, scopes: caller.scopes },
-              limits: {
-                ...(caller.permissionCeiling
-                  ? { ceiling: caller.permissionCeiling }
-                  : {}),
-                ...(caller.tabPurpose ? { tabPurpose: caller.tabPurpose } : {}),
-              },
-            }
-          : { kind: 'unidentified' },
+        requester: caller ? oauthRequester(caller) : { kind: 'unidentified' },
         ...(caller ? { effectiveUser: caller.user } : {}),
         message,
       };
       return httpResponseFor(refusal, {
         requestContext,
-        challenge: oauth.challenge,
+        challenge: (options) => oauth.challenge(options),
       });
     };
     let notInHeader = () => {
@@ -14712,11 +14695,11 @@ export class Realm {
     let permissionCeiling = tabPurpose
       ? oauthTabPermissionCeiling(scopeCeiling, tabPurpose)
       : scopeCeiling;
-    let refused = {
+    let oauthCaller: NonNullable<RequestContext['oauthCaller']> = {
       user: caller.user,
       clientId: caller.clientId,
       scopes: caller.scopes,
-      ...(permissionCeiling ? { permissionCeiling } : {}),
+      permissionCeiling,
       ...(tabPurpose ? { tabPurpose } : {}),
     };
     let admitted = dispatch.route
@@ -14731,7 +14714,7 @@ export class Realm {
         return refuse(
           { code: 'route-not-mapped' },
           'route not mapped',
-          refused,
+          oauthCaller,
         );
       }
       this.#log.info(
@@ -14741,7 +14724,7 @@ export class Realm {
       return refuse(
         { code: 'insufficient-scope', scope: admitted.scopes },
         'insufficient scope',
-        refused,
+        oauthCaller,
       );
     }
     if (
@@ -14766,7 +14749,7 @@ export class Realm {
             .map(({ name }) => name),
         },
         message,
-        refused,
+        oauthCaller,
       );
     }
     // An OAuth caller acts as its own user and no one else.
@@ -14778,16 +14761,10 @@ export class Realm {
       return refuse(
         { code: 'assume-user' },
         "it can't assume another user",
-        refused,
+        oauthCaller,
       );
     }
-    requestContext.oauthCaller = {
-      user: caller.user,
-      clientId: caller.clientId,
-      scopes: caller.scopes,
-      permissionCeiling,
-      ...(tabPurpose ? { tabPurpose } : {}),
-    };
+    requestContext.oauthCaller = oauthCaller;
     request.headers.delete('Authorization');
     return undefined;
   }

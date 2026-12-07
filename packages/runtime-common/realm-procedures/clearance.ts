@@ -19,9 +19,7 @@ import {
   type Refusal,
   type RefusalKind,
 } from './refusal.ts';
-import type { Requester } from './requester.ts';
-
-export type { Refusal };
+import type { Requester, UserRequester } from './requester.ts';
 
 // What a call asks for.
 export type Level = 'read' | 'write' | 'administer';
@@ -138,18 +136,7 @@ export function requesterOf(context: RequestContext): Requester {
   }
   let oauth = context.oauthCaller;
   if (oauth) {
-    return {
-      kind: 'user',
-      bearer: oauth.user,
-      via: oauth.tabPurpose ? 'tab' : 'oauth',
-      oauth: { clientId: oauth.clientId, scopes: oauth.scopes },
-      limits: {
-        ...(oauth.permissionCeiling
-          ? { ceiling: oauth.permissionCeiling }
-          : {}),
-        ...(oauth.tabPurpose ? { tabPurpose: oauth.tabPurpose } : {}),
-      },
-    };
+    return oauthRequester(oauth);
   }
   let realmAuthority = context.realmAuthority
     ? { realmAuthority: true as const }
@@ -188,6 +175,27 @@ export function requesterOf(context: RequestContext): Requester {
     return { kind: 'anonymous', ...(address ? { address } : {}) };
   }
   return { kind: 'unidentified' };
+}
+
+// The requester an OAuth caller is, whether the realm admitted the caller
+// (and recorded it on the request context) or refused it after the lookup:
+// the user via its token or a tab's, with the client, and the limits the
+// token itself sets.
+export function oauthRequester(
+  caller: NonNullable<RequestContext['oauthCaller']>,
+): UserRequester {
+  return {
+    kind: 'user',
+    bearer: caller.user,
+    via: caller.tabPurpose ? 'tab' : 'oauth',
+    oauth: { clientId: caller.clientId, scopes: caller.scopes },
+    limits: {
+      ...(caller.permissionCeiling
+        ? { ceiling: caller.permissionCeiling }
+        : {}),
+      ...(caller.tabPurpose ? { tabPurpose: caller.tabPurpose } : {}),
+    },
+  };
 }
 
 // The clearance a request context describes, for a call at `level`: a typed

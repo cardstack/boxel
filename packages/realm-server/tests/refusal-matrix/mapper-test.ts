@@ -32,16 +32,41 @@ interface Recording {
   cells: Record<string, Record<string, Record<string, string>>>;
 }
 
-// The headers the mapper decides. The rest of a recorded answer's headers
-// come from the realm server around the realm (CORS, caching, `vary`),
-// which the mapper never sees.
+// The headers the mapper decides, itself or through `createResponse`. The
+// rest of a recorded answer's headers come from the realm server around the
+// realm (CORS, caching), which the mapper never sees.
 const MAPPED_HEADERS = [
   'content-type',
   'www-authenticate',
   'x-boxel-realm-archived',
   'x-boxel-realm-url',
   'x-boxel-realm-public-readable',
+  'access-control-expose-headers',
+  'vary',
 ];
+
+// What the realm server's CORS middleware writes where the mapper's response
+// leaves the header unset: a bare refusal reaches the wire with these, and
+// one the mapper words through `createResponse` keeps its own.
+const SERVER_FILLS: Record<string, string> = {
+  vary: 'Origin',
+  'access-control-expose-headers':
+    'ETag, Location, Retry-After, Content-Range, Accept-Ranges, Content-Length, Content-Disposition, X-Boxel-Live-Search-Cache, WWW-Authenticate',
+};
+
+// The realms whose ACL lets anyone read (`permissionsOf` in `harness.ts`).
+const PUBLIC_REALMS = ['public', 'archived-public'];
+
+// How many of the recording's answers the inverse reads, by reason: the
+// coverage this test gives. A change to the recording or to the inverse
+// that moves these is a deliberate one, re-counted here.
+const WORDED: Record<string, number> = {
+  'authentication-required': 484,
+  archived: 67,
+  'token-refused': 106,
+  forbidden: 63,
+  'insufficient-scope': 30,
+};
 
 // The recording names the realm `<realm>/` and the server `<origin>`. The
 // challenge is worded as the realm server words it for the Boxel API.
@@ -54,13 +79,16 @@ const challenge: ChallengeWording = (options) =>
     '<origin>',
   );
 
-function contextFor(headers: Record<string, string>): RequestContext {
+// A request context as the pipeline leaves it in the realm the answer was
+// recorded in. An answer shared by several realms is the same bytes in each,
+// so any of them serves.
+function contextFor(cells: string[]): RequestContext {
+  let realms = cells.map((cell) => cell.split(' | ')[0]);
   return {
     realm: { url: REALM, isPublished: false } as Realm,
-    permissions:
-      headers['x-boxel-realm-public-readable'] === 'true'
-        ? { '*': ['read'] }
-        : {},
+    permissions: realms.some((realm) => PUBLIC_REALMS.includes(realm))
+      ? { '*': ['read'] }
+      : {},
   };
 }
 
@@ -70,7 +98,7 @@ module(`refusal-matrix/${basename(import.meta.filename)}`, function () {
   ) as Recording;
 
   test('every refusal the matrix recorded maps through the mapper to the same bytes', async function (assert) {
-    let worded = 0;
+    let worded: Record<string, number> = {};
     for (let [id, answer] of Object.entries(recording.answers)) {
       let headers = recording.headers[answer.headers];
       let recorded = new Response(answer.body, {
@@ -81,7 +109,8 @@ module(`refusal-matrix/${basename(import.meta.filename)}`, function () {
       if (!refusal) {
         continue;
       }
-      worded++;
+      worded[refusal.reason.code] = (worded[refusal.reason.code] ?? 0) + 1;
+      let cells = cellsAnswering(recording, id);
       let response = httpResponseFor(
         {
           kind: 'final',
@@ -89,9 +118,8 @@ module(`refusal-matrix/${basename(import.meta.filename)}`, function () {
           requester: { kind: 'unidentified' },
           message: refusal.message ?? '',
         },
-        { requestContext: contextFor(headers), challenge },
+        { requestContext: contextFor(cells), challenge },
       );
-      let cells = cellsAnswering(recording, id);
       assert.strictEqual(
         response.status,
         answer.status,
@@ -104,17 +132,21 @@ module(`refusal-matrix/${basename(import.meta.filename)}`, function () {
       );
       assert.deepEqual(
         Object.fromEntries(
-          MAPPED_HEADERS.map((name) => [name, response.headers.get(name)]),
+          MAPPED_HEADERS.map((name) => [
+            name,
+            response.headers.get(name) ?? SERVER_FILLS[name] ?? null,
+          ]),
         ),
         Object.fromEntries(
           MAPPED_HEADERS.map((name) => [name, headers[name] ?? null]),
         ),
-        `${id} (${cells[0]}): the headers the mapper decides`,
+        `${id} (${cells[0]}): the headers the mapper decides, and the server's fills where it leaves one unset`,
       );
     }
-    assert.ok(
-      worded > 0,
-      `the recording holds refusals the mapper words (${worded})`,
+    assert.deepEqual(
+      worded,
+      WORDED,
+      'the inverse reads as many of the recorded answers as it did, by reason',
     );
   });
 });

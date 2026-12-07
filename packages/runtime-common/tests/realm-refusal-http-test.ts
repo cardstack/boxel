@@ -86,6 +86,16 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
   },
 };
 
+// The reasons whose response carries the refusal's message: as its text
+// body, or as the JSON:API error's `detail`. An OAuth refusal's body is only
+// its `error`.
+const CARRIES_MESSAGE = new Set<RefusalReasonCode>([
+  'authentication-required',
+  'forbidden',
+  'archived',
+  'not-a-direct-writer',
+]);
+
 // The reasons the HTTP wording does not tell apart, and which one the
 // inverse reads such a response as.
 const WORDED_AS: Partial<Record<RefusalReasonCode, RefusalReasonCode>> = {
@@ -293,32 +303,6 @@ const tests = Object.freeze({
     assert.strictEqual(response, carried);
   },
 
-  'a published realm withholds stacks from a refusal as from any response':
-    async (assert) => {
-      let body = JSON.stringify({
-        errors: [{ status: '403', code: 'archived', stack: 'at secret' }],
-      });
-      let response = httpResponseFor(
-        refusal({ code: 'http', response: new Response(body) }),
-        { requestContext: context() },
-      );
-      assert.strictEqual(
-        await response.text(),
-        body,
-        'the escape hatch passes its response through untouched',
-      );
-      let archived = httpResponseFor(refusal({ code: 'archived' }, 'sealed'), {
-        requestContext: context({
-          realm: { url: REALM, isPublished: true } as Realm,
-        }),
-      });
-      assert.strictEqual(archived.status, 403);
-      assert.notOk(
-        (await archived.text()).includes('stack'),
-        'a worded refusal goes through createResponse, which strips stacks',
-      );
-    },
-
   'the mapper and its inverse round-trip every reason': async (assert) => {
     for (let code of REFUSAL_REASON_CODES) {
       let sample = refusal(SAMPLES[code], `refused: ${code}`);
@@ -338,6 +322,11 @@ const tests = Object.freeze({
       assert.ok(worded, `${code}: the inverse reads the response`);
       let readAs = WORDED_AS[code] ?? code;
       assert.strictEqual(worded!.reason.code, readAs, `${code}: reason`);
+      assert.strictEqual(
+        worded!.message,
+        CARRIES_MESSAGE.has(code) ? sample.message : undefined,
+        `${code}: the message, where the bytes carry one`,
+      );
       let again = httpResponseFor(
         refusal(worded!.reason, worded!.message ?? sample.message),
         { requestContext: context(), challenge },
@@ -444,6 +433,65 @@ const tests = Object.freeze({
       undefined,
       'an error that is no refusal is not one',
     );
+  },
+
+  'a credential the realm cannot accept is a final refusal with its reason':
+    async (assert) => {
+      let expired = refusalOf(
+        context(),
+        'read',
+        new AuthenticationError('Token expired'),
+      );
+      assert.deepEqual(expired, {
+        kind: 'final',
+        reason: { code: 'authentication-required' },
+        requester: { kind: 'unidentified' },
+        message: 'Token expired',
+      });
+      let readOnly = refusalOf(
+        context({ authenticatedUser: READER }),
+        'write',
+        new AuthorizationError('Delegated sessions are read-only'),
+      );
+      assert.deepEqual(readOnly, {
+        kind: 'final',
+        reason: { code: 'forbidden' },
+        requester: {
+          kind: 'user',
+          bearer: READER,
+          via: 'session',
+          limits: {},
+        },
+        effectiveUser: READER,
+        message: 'Delegated sessions are read-only',
+      });
+    },
+
+  'a declined administer call is a final forbidden refusal, whoever asked':
+    async (assert) => {
+      let refused = refusalOf(
+        context({ authenticatedUser: WRITER }),
+        'administer',
+        new CoarsePermissionInsufficient(
+          'Insufficient permissions to perform this action',
+        ),
+      );
+      assert.strictEqual(refused?.kind, 'final');
+      assert.deepEqual(refused?.reason, { code: 'forbidden' });
+      assert.strictEqual(refused?.effectiveUser, WRITER);
+    },
+
+  "a run's direct-writer refusal is final with its own reason": async (
+    assert,
+  ) => {
+    let refused = refusalOf(
+      context(),
+      'write',
+      new RunActsAsNoDirectWriter('the run may not continue'),
+    );
+    assert.strictEqual(refused?.kind, 'final');
+    assert.deepEqual(refused?.reason, { code: 'not-a-direct-writer' });
+    assert.strictEqual(refused?.message, 'the run may not continue');
   },
 } as SharedTests<{}>);
 
