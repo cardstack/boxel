@@ -1818,7 +1818,7 @@ module('Acceptance | host mode tests', function (hooks) {
     });
 
     test("a path that holds no card shows the realm's not-found card", async function (assert) {
-      await visit('/test/Pet/non-existent.json');
+      await visit('/test/products/agsdshjdshj');
 
       await waitFor('[data-test-host-mode-not-found-card]');
       assert
@@ -1829,6 +1829,15 @@ module('Acceptance | host mode tests', function (hooks) {
       assert
         .dom('[data-test-site-not-found]')
         .containsText('That page is not on this site.');
+      assert.strictEqual(
+        currentURL(),
+        '/test/products/agsdshjdshj',
+        'the address stays the one the visitor opened',
+      );
+      assert.false(
+        getPageTitle().startsWith('Card not found'),
+        `the title is not the platform's (${getPageTitle()})`,
+      );
       assert
         .dom('[data-test-host-mode-404]')
         .doesNotExist("the platform's not-found page does not show");

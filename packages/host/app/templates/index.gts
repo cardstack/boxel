@@ -153,6 +153,11 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
     if (this.isError) {
       let error = this.args.model as CardErrorJSONAPI;
       if (error.status === 404) {
+        // The realm's 404 page shows in place of the card. Its own head
+        // gives the title; this stands in while that head has none.
+        if (this.hostModeService.notFoundCardId) {
+          return 'Page not found';
+        }
         return `Card not found: ${error.id}`;
       }
       return `Error rendering ${error.id}`;
