@@ -1219,7 +1219,7 @@ async function codeTypes(
 // kept, and the next module read asks again.
 const fileDefKeys = new WeakMap<OperationCore, string>();
 
-async function fileDefKeyFor(
+export async function fileDefKeyFor(
   core: OperationCore,
   relativeTo: URL,
 ): Promise<string | undefined> {
@@ -2915,6 +2915,26 @@ function parseURL(url: string): URL | undefined {
   } catch {
     return undefined;
   }
+}
+
+// The adoption chain of the card stored at `localPath`, judged from its bytes
+// as a stored-bytes read judges them: `'not-a-card'` where nothing is stored
+// there or what is stored isn't a card document, and undefined for a card
+// whose type can't be read, which might be a policy card's.
+export async function storedCardChain(
+  core: OperationCore,
+  localPath: LocalPath,
+): Promise<string[] | 'not-a-card' | undefined> {
+  let content = await core.readFileAsText(localPath);
+  let resource = content === undefined ? undefined : cardResourceIn(content);
+  if (!resource) {
+    return 'not-a-card';
+  }
+  let fileURL = pathsFor(core).fileURL(localPath);
+  let id = new URL(fileURL.href.replace(/\.json$/, ''));
+  let adoptsFrom = resource.meta?.adoptsFrom;
+  let type = adoptsFrom ? core.resolveCodeRef(adoptsFrom, id) : undefined;
+  return type ? await recordedChain(core, type) : undefined;
 }
 
 function cardResourceIn(content: string): CardResource | undefined {

@@ -14,11 +14,14 @@ import {
   type OperationCore,
 } from './dispatch.ts';
 import {
+  actingUserResolver,
   authorizationCardIds,
+  fileDefKeyFor,
   matchingGrants,
   nonGrantableInChain,
   reachesPolicyCard,
   settleForSearch,
+  storedCardChain,
   type MatchedGrant,
 } from './gate.ts';
 import {
@@ -26,8 +29,10 @@ import {
   predicateReach,
   type CompiledRealmPolicy,
 } from './policy.ts';
+import type { LocalPath } from '../paths.ts';
 import {
   isDefinitionFreeBaseOperation,
+  isWrite,
   unresolvableAsUndefined,
   type OperationDefinition,
 } from './types.ts';
@@ -134,6 +139,16 @@ export async function grantedPaths(
   ) {
     return NONE;
   }
+  // The gate grants a file only the read of its stored bytes and the update
+  // that replaces them, so any other operation on a file type is granted
+  // nowhere.
+  if (
+    definition.base !== 'readSource' &&
+    definition.base !== 'update' &&
+    (await isFileType(core, types))
+  ) {
+    return NONE;
+  }
   let anonymous = actor === ANONYMOUS_ACTOR;
   // An operation that reads `actor()` has no actor to read for a caller who
   // isn't signed in, so the realm refuses it to them whatever a grant says.
@@ -145,6 +160,13 @@ export async function grantedPaths(
   // names them.
   if (anonymous) {
     matched = matched.filter(({ grant }) => opensToAnonymous(grant));
+    // Such a caller's write is made as the user its grant names, so a grant
+    // whose acting user doesn't resolve to one who may write the realm admits
+    // nothing. One whose acting user reads the target is left out, as a
+    // `where` that reads it is.
+    if (isWrite(definition.base)) {
+      matched = await withResolvedActingUsers(core, matched);
+    }
   }
   let covered: (readonly PathPrefix[] | 'every')[] = [];
   for (let candidate of matched) {
@@ -190,10 +212,17 @@ export async function grantedPaths(
 
 // Whether `answer` admits the file or directory at `path`, which is read as
 // `pathSpecifierMatches` reads it: under one of its prefixes, and none of the
-// paths no grant reaches. Those are the realm's config card, the card its
-// policy key names, and every path the realm ignores, which a grant on `/`
-// doesn't reach either. A consumer that passed the prefixes on to narrow a
-// query checks each path the query returns with this.
+// paths no grant reaches. Those are the realm's config card, every policy card
+// stored in the realm, and every path the realm ignores, which a grant on `/`
+// doesn't reach either. A card is told for a policy card by the type its
+// stored document names, and one whose type can't be read is refused, since
+// it might be one. A path holding nothing, such as a deleted file a history
+// read names, has no stored type to refuse it by.
+//
+// It checks paths, not types: it answers for an operation on a path, such as
+// a history read under `RealmPath`. A consumer acting on the cards at the
+// paths judges each card's type through the gate. A consumer that passed the
+// prefixes on to narrow a query checks each path the query returns with this.
 export async function grantedPathsAdmit(
   core: OperationCore,
   answer: GrantedPaths,
@@ -210,10 +239,57 @@ export async function grantedPathsAdmit(
     return false;
   }
   let local = path.replace(/^\/+/, '');
+  // Read as a resolved path is: never `.`, `..` or an empty segment, so no
+  // other spelling of a path out of reach gets past the comparison below.
+  let segments = (
+    kind === 'directory' ? local.replace(/\/$/, '') : local
+  ).split('/');
+  if (segments.some((s) => s === '' || s === '.' || s === '..')) {
+    return false;
+  }
   if (kind === 'file' && answer.outOfReach.includes(local)) {
     return false;
   }
-  return !(await core.isIgnored(pathsFor(core).fileURL(local)));
+  if (await core.isIgnored(pathsFor(core).fileURL(local))) {
+    return false;
+  }
+  if (kind === 'file' && local.endsWith('.json')) {
+    let chain = await storedCardChain(core, local as LocalPath);
+    if (
+      chain !== 'not-a-card' &&
+      (!chain || core.policy?.isPolicyCard(chain))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Whether `types`, a type's adoption chain, is a file type's: one that
+// descends from `FileDef`.
+async function isFileType(
+  core: OperationCore,
+  types: readonly string[],
+): Promise<boolean> {
+  let fileDefKey = await fileDefKeyFor(core, new URL(core.realmURL));
+  return fileDefKey !== undefined && types.includes(fileDefKey);
+}
+
+// The grants among `matched` whose acting user resolves, now, to one who may
+// write the realm.
+async function withResolvedActingUsers(
+  core: OperationCore,
+  matched: MatchedGrant[],
+): Promise<MatchedGrant[]> {
+  let resolve = actingUserResolver(core);
+  let kept = await Promise.all(
+    matched.map(async ({ grant }) =>
+      grant.anonymous?.actingUser?.readsInstance
+        ? false
+        : 'user' in (await resolve(grant, undefined)),
+    ),
+  );
+  return matched.filter((_candidate, index) => kept[index]);
 }
 
 // The prefixes a grant covers: those under both its rule's paths and its own.
@@ -227,11 +303,11 @@ function coveredBy({
 }: MatchedGrant): readonly PathPrefix[] | 'every' {
   let rule = limitOf(policyRule.paths);
   let own = limitOf(grant.paths);
-  if (!rule && !own) {
-    return 'every';
+  if (!rule) {
+    return own ?? 'every';
   }
-  if (!rule || !own) {
-    return (rule ?? own)!;
+  if (!own) {
+    return rule;
   }
   let inner: PathPrefix[] = [];
   for (let a of rule) {

@@ -2,6 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import {
+  baseFileRef,
   FilterRefersToNonexistentTypeError,
   realmPolicyRef,
   rri,
@@ -38,6 +39,19 @@ const OTHER = '@other:localhost';
 const POST: ResolvedCodeRef = { module: rri(`${REALM}post`), name: 'Post' };
 // A type no rule names.
 const NOTE: ResolvedCodeRef = { module: rri(`${REALM}note`), name: 'Note' };
+// Extends `Post`.
+const FEATURE: ResolvedCodeRef = {
+  module: rri(`${REALM}feature`),
+  name: 'Feature',
+};
+// Declares `update` non-grantable, and `Draft` extends it without the flag.
+const LOCKED: ResolvedCodeRef = {
+  module: rri(`${REALM}locked`),
+  name: 'Locked',
+};
+const DRAFT: ResolvedCodeRef = { module: rri(`${REALM}draft`), name: 'Draft' };
+// A file type: it descends from `FileDef`.
+const DOC: ResolvedCodeRef = { module: rri(`${REALM}doc`), name: 'Doc' };
 const STRING_FIELD = {
   module: rri('@cardstack/base/card-api'),
   name: 'StringField',
@@ -47,7 +61,10 @@ function key(ref: ResolvedCodeRef) {
   return `${ref.module}/${ref.name}`;
 }
 
-function definitionOf(codeRef: ResolvedCodeRef): Definition {
+function definitionOf(
+  codeRef: ResolvedCodeRef,
+  operations: Record<string, unknown> = {},
+): Definition {
   let owner: FieldDefinition = {
     type: 'contains',
     isPrimitive: true,
@@ -60,13 +77,31 @@ function definitionOf(codeRef: ResolvedCodeRef): Definition {
     displayName: codeRef.name,
     fields: { owner: 'owner' },
     fieldDefs: { owner },
-    operations: {},
+    operations,
   } as unknown as Definition;
 }
 
 const DEFINITIONS = new Map<string, Definition>([
   [key(POST), definitionOf(POST)],
   [key(NOTE), definitionOf(NOTE)],
+  [key(FEATURE), definitionOf(FEATURE)],
+  [
+    key(LOCKED),
+    definitionOf(LOCKED, {
+      update: { base: 'update', deterministic: true, nonGrantable: true },
+    }),
+  ],
+  [key(DRAFT), definitionOf(DRAFT)],
+  [key(DOC), definitionOf(DOC)],
+  [key(baseFileRef), definitionOf(baseFileRef)],
+  [key(realmPolicyRef), definitionOf(realmPolicyRef)],
+]);
+
+// Each type's adoption chain, where it is more than the type itself.
+const CHAINS = new Map<string, string[]>([
+  [key(FEATURE), [key(FEATURE), key(POST)]],
+  [key(DRAFT), [key(DRAFT), key(LOCKED)]],
+  [key(DOC), [key(DOC), key(baseFileRef)]],
 ]);
 
 function lookupEntry(codeRef: CodeRef) {
@@ -74,13 +109,15 @@ function lookupEntry(codeRef: CodeRef) {
   if (!definition) {
     throw new FilterRefersToNonexistentTypeError(codeRef as ResolvedCodeRef);
   }
-  return { definition, types: [key(codeRef as ResolvedCodeRef)] };
+  let own = key(codeRef as ResolvedCodeRef);
+  return { definition, types: CHAINS.get(own) ?? [own] };
 }
 
 interface Grant {
   operation: string;
   paths?: string[];
   where?: string;
+  actingUser?: string;
 }
 interface Rule {
   on?: ResolvedCodeRef;
@@ -138,11 +175,19 @@ function stubCore(
   {
     realmConfig = {},
     ignored = [],
-  }: { realmConfig?: Record<string, unknown>; ignored?: string[] } = {},
+    files = {},
+    writers = [],
+  }: {
+    realmConfig?: Record<string, unknown>;
+    ignored?: string[];
+    files?: Record<string, string>;
+    writers?: string[];
+  } = {},
 ): OperationCore {
   return {
     realmURL: REALM,
     realmConfig: async () => realmConfig,
+    readFileAsText: async (path: string) => files[path],
     isIgnored: async (url: URL) =>
       ignored.some((path) => url.href.startsWith(`${REALM}${path}`)),
     resolveCodeRef: (codeRef: CodeRef) => codeRef as ResolvedCodeRef,
@@ -161,6 +206,8 @@ function stubCore(
       resolvedLink: (selfLink: string) => selfLink,
       policyCard: async () => POLICY_CARD,
       isPolicyCard: (types: string[]) => types.includes(key(realmPolicyRef)),
+      checkActingUser: async (user: string) =>
+        writers.includes(user) ? { user } : { failure: 'no-write' as const },
     },
   } as unknown as OperationCore;
 }
@@ -176,6 +223,7 @@ async function ask(
     actor?: string;
     type?: ResolvedCodeRef;
     realmConfig?: Record<string, unknown>;
+    writers?: string[];
   } = {},
 ): Promise<GrantedPaths> {
   return await grantedPaths(stubCore(await compile(rules), options), {
@@ -484,5 +532,165 @@ module(basename(import.meta.filename), function () {
       ),
       'no paths admits nothing',
     );
+  });
+
+  test('a rule on a type covers its subtypes, and not its ancestors', async function (assert) {
+    assert.strictEqual(
+      summary(
+        await ask([{ grants: [{ operation: 'update' }] }], 'update', {
+          type: FEATURE,
+        }),
+      ),
+      'every',
+      'a rule on `Post` covers a `Feature`',
+    );
+    assert.strictEqual(
+      summary(
+        await ask(
+          [{ on: FEATURE, grants: [{ operation: 'update' }] }],
+          'update',
+        ),
+      ),
+      'none',
+      'a rule on `Feature` doesn’t cover a plain `Post`',
+    );
+  });
+
+  test('an operation no policy may grant answers no paths', async function (assert) {
+    assert.strictEqual(
+      summary(
+        await ask(
+          [{ on: DRAFT, grants: [{ operation: 'update' }] }],
+          'update',
+          {
+            type: DRAFT,
+          },
+        ),
+      ),
+      'none',
+      'a type `Draft` descends from declares it non-grantable',
+    );
+    for (let operation of ['explain', 'validate']) {
+      assert.strictEqual(
+        summary(await ask([{ grants: [{ operation }] }], operation)),
+        'none',
+        operation,
+      );
+    }
+  });
+
+  test('a file type is granted only the read of its bytes and their update', async function (assert) {
+    for (let operation of ['readSource', 'update']) {
+      assert.strictEqual(
+        summary(
+          await ask([{ on: DOC, grants: [{ operation }] }], operation, {
+            type: DOC,
+          }),
+        ),
+        'every',
+        operation,
+      );
+    }
+    assert.strictEqual(
+      summary(
+        await ask([{ on: DOC, grants: [{ operation: 'read' }] }], 'read', {
+          type: DOC,
+        }),
+      ),
+      'none',
+      'the metadata read the gate grants on no file',
+    );
+  });
+
+  test('a grant’s file prefix inside its rule’s directory is what the grant covers', async function (assert) {
+    assert.deepEqual(
+      summary(
+        await ask(
+          [
+            {
+              paths: ['blog/'],
+              grants: [{ operation: 'update', paths: ['blog/post-1.json'] }],
+            },
+          ],
+          'update',
+        ),
+      ),
+      ['blog/post-1.json'],
+    );
+  });
+
+  test('a write by a caller who isn’t signed in counts only grants whose acting user may write the realm', async function (assert) {
+    let rules: Rule[] = [
+      {
+        grants: [
+          {
+            operation: 'update',
+            paths: ['a/'],
+            where: 'actor() == "anonymous"',
+            actingUser: '"@writer:localhost"',
+          },
+          {
+            operation: 'update',
+            paths: ['b/'],
+            where: 'actor() == "anonymous"',
+            actingUser: '"@reader:localhost"',
+          },
+        ],
+      },
+    ];
+    assert.deepEqual(
+      summary(
+        await ask(rules, 'update', {
+          actor: ANONYMOUS_ACTOR,
+          writers: ['@writer:localhost'],
+        }),
+      ),
+      ['a/'],
+    );
+  });
+
+  test('every path leaves out every policy card stored in the realm, and paths spelled around what is out of reach', async function (assert) {
+    let card = (adoptsFrom: CodeRef) =>
+      JSON.stringify({ data: { type: 'card', meta: { adoptsFrom } } });
+    let core = stubCore(
+      await compile([{ grants: [{ operation: 'update' }] }]),
+      {
+        files: {
+          'drafts/next-policy.json': card(realmPolicyRef),
+          'blog/Post/1.json': card(POST),
+          'blog/mystery.json': card({
+            module: rri(`${REALM}gone`),
+            name: 'Gone',
+          }),
+          'data/list.json': '[1, 2, 3]',
+        },
+      },
+    );
+    let answer = await grantedPaths(core, {
+      operation: 'update',
+      type: POST,
+      actor: EDITOR,
+    });
+    let admits = (path: string, kind: 'file' | 'directory' = 'file') =>
+      grantedPathsAdmit(core, answer, path, kind);
+    assert.false(
+      await admits('drafts/next-policy.json'),
+      'a policy card the realm doesn’t name',
+    );
+    assert.false(
+      await admits('blog/mystery.json'),
+      'a card whose type can’t be read, which might be a policy card',
+    );
+    assert.true(await admits('blog/Post/1.json'), 'a card of another type');
+    assert.true(
+      await admits('data/list.json'),
+      'a data file that isn’t a card',
+    );
+    assert.true(await admits('blog/Post/2.json'), 'a path holding nothing');
+    assert.false(await admits('blog/../realm.json'), 'a `..` segment');
+    assert.false(await admits('./realm.json'), 'a `.` segment');
+    assert.false(await admits('realm.json/'), 'a trailing slash on a file');
+    assert.false(await admits(''), 'no path at all');
+    assert.true(await admits('blog/', 'directory'));
   });
 });
