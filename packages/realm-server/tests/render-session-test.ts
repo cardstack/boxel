@@ -332,11 +332,11 @@ module(basename(import.meta.filename), function () {
     });
 
     test('the older realm-authority session is still accepted, as renders that predate render sessions hold it', async function (assert) {
-      // Before render sessions, a realm's own render held this one: an
-      // ordinary session for its user, under the bare seed, carrying
-      // `realmAuthority`. Nothing mints it any more, but a render that holds
-      // one may still be running when a release rolls out, so it is accepted
-      // until the release after that refuses it.
+      // The realm-authority session renders held before render sessions
+      // existed: an ordinary session for the user, under the bare seed,
+      // carrying `realmAuthority`. No render mints one, but a render that
+      // holds one can still be running while a release rolls out, so realms
+      // accept it (`docs/adr/remediation/051.md`).
       let older = jsonwebtoken.sign(
         {
           user: OWNER,
