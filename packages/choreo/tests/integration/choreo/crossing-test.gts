@@ -782,10 +782,12 @@ module('Integration | choreo | crossing', function (hooks) {
       '[data-test-id-memory="menu4"]',
     ) as HTMLElement;
     assert.ok(menu, 'the leaver with its own exit is retained');
-    const m = /translateY\((-?[\d.]+)px\)/.exec(menu.style.transform);
+    // the painted transform: the rise plays as a platform animation, which
+    // the inline style does not show
+    const painted = new DOMMatrix(getComputedStyle(menu).transform);
     assert.true(
-      m !== null && parseFloat(m[1]!) < -2,
-      `the menu RISES out, as its own step says (${menu.style.transform})`,
+      painted.f < -1,
+      `the menu RISES out, as its own step says (${getComputedStyle(menu).transform})`,
     );
     assert.strictEqual(
       getComputedStyle(menu).opacity,

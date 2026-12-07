@@ -126,6 +126,9 @@ module('Integration | choreo | arming', function (hooks) {
     await nextFrame();
     const first = ctx.run;
     assert.ok(first, 'a run is aloft');
+    // the flight's first frame paints its start; one more, and the card is
+    // seen under way, so the reversal below finds it mid-flight
+    await nextFrame();
 
     // interrupt: a second change recompiles the score and replaces the run
     app!.far = false;

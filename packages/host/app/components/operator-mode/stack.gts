@@ -12,7 +12,6 @@ import {
 
 import type { StackItem } from '@cardstack/host/lib/stack-item';
 
-import StackMotion from './motion/stack-motion';
 import OperatorModeStackItem, {
   type StackItemComponentAPI,
 } from './stack-item';
@@ -78,16 +77,10 @@ export default class OperatorModeStack extends Component<Signature> {
 
   <template>
     <div class='operator-mode-stack' ...attributes>
-      {{! the stack's motion region: its cards are the participants (motion/stack-motion.gts) }}
-      <StackMotion
-        class='inner'
-        @phone={{this.operatorModeStateService.isMobileViewport}}
-      >
+      <div class='inner'>
         {{! The cards' top padding follows how many cards stand in the stack,
-        so it is set here, inside the region: the region measures the cards
-        before a render patches anything inside it, and a padding set
-        outside it would already have changed by then, so a card would jump
-        by the difference instead of moving. }}
+        so it is set here, inside the shared StackMotion region in
+        interact-submode.gts. }}
         <div
           class={{cn
             'stack-cards'
@@ -109,7 +102,7 @@ export default class OperatorModeStack extends Component<Signature> {
             />
           {{/each}}
         </div>
-      </StackMotion>
+      </div>
     </div>
 
     <style scoped>
@@ -133,7 +126,6 @@ export default class OperatorModeStack extends Component<Signature> {
         background-size: cover;
         padding-inline: var(--stack-padding-inline);
         padding-bottom: var(--stack-padding-bottom);
-        z-index: 0;
       }
       /* The padding follows the cards standing in the stack: a leaving card
          is kept in the region's orphan layer while it fades, and must not

@@ -855,191 +855,212 @@ export default class OperatorModeStackItem extends Component<Signature> {
         style=this.stackedCardStyle
       }}
     >
-      <CardContainer
-        class={{cn 'stack-item-card' showing-card=this.isShowingCard}}
-        style={{cssVar
-          card-error-header-height='var(--stack-item-header-height)'
-        }}
-      >
-        {{#if (not this.cardResource.isLoaded)}}
-          <div class='loading' data-test-stack-item-loading-card>
-            <LoadingIndicator @color='var(--boxel-dark)' />
-            <span class='loading__message'>Loading card...</span>
-          </div>
-        {{else if this.showError}}
-          {{! this is for types--this.cardError is always true in this case !}}
-          {{#if this.cardError}}
-            {{#if this.isArchivedRealmError}}
-              <ArchivedRealmState
-                @error={{this.cardError}}
-                @headerOptions={{this.cardErrorHeaderOptions}}
-                class='stack-item-header'
+      {{! Paint-only card surface outside the crop so Choreo's surface sizing
+      scales the card's background, corners, and shadow smoothly while content
+      lays out once and never stretches. }}
+      <div class='stack-item-surface' data-choreo-surface></div>
+      {{! Four nested compositor-only crop layers (inert at rest) that Choreo
+      translates during tile <-> stack-card flights. }}
+      <div class='stack-item-crop' data-choreo-crop>
+        <div class='stack-item-crop' data-choreo-crop>
+          <div class='stack-item-crop' data-choreo-crop>
+            <div class='stack-item-crop' data-choreo-crop>
+              <CardContainer
+                class={{cn 'stack-item-card' showing-card=this.isShowingCard}}
                 style={{cssVar
-                  boxel-card-header-icon-container-min-width=(if
-                    this.isBuried '50px' '95px'
-                  )
-                  boxel-card-header-actions-min-width=(if
-                    this.isBuried '50px' '95px'
-                  )
-                  boxel-card-header-background-color=this.headerColor
-                  boxel-card-header-text-color=(getContrastColor
-                    this.headerColor
-                  )
+                  card-error-header-height='var(--stack-item-header-height)'
                 }}
-                role={{if this.isBuried 'button' 'banner'}}
-                {{on
-                  'click'
-                  (optional
-                    (if this.isBuried (fn @dismissStackedCardsAbove @index))
-                  )
-                }}
-                data-test-stack-card-header
-              />
-            {{else}}
-              <CardError
-                @error={{this.cardError}}
-                @viewInCodeMode={{this.codeSubmodeOffered}}
-                @headerOptions={{this.cardErrorHeaderOptions}}
-                class='stack-item-header'
-                style={{cssVar
-                  boxel-card-header-icon-container-min-width=(if
-                    this.isBuried '50px' '95px'
-                  )
-                  boxel-card-header-actions-min-width=(if
-                    this.isBuried '50px' '95px'
-                  )
-                  boxel-card-header-background-color=this.headerColor
-                  boxel-card-header-text-color=(getContrastColor
-                    this.headerColor
-                  )
-                  realm-icon-background-color=(getContrastColor
-                    this.headerColor 'transparent'
-                  )
-                  realm-icon-border-color=(getContrastColor
-                    this.headerColor 'transparent' 'rgba(0 0 0 / 15%)'
-                  )
-                }}
-                role={{if this.isBuried 'button' 'banner'}}
-                {{on
-                  'click'
-                  (optional
-                    (if this.isBuried (fn @dismissStackedCardsAbove @index))
-                  )
-                }}
-                data-test-stack-card-header
-              />
-            {{/if}}
-          {{/if}}
-        {{else if this.card}}
-          {{this.setWindowTitle}}
-          {{#let (this.realm.info this.urlForRealmLookup) as |realmInfo|}}
-            {{#if this.expandedCardHeaderSlot}}
-              {{#in-element this.expandedCardHeaderSlot}}
-                <CardHeader
-                  @cardTypeDisplayName={{this.headerType}}
-                  @cardTypeIcon={{cardTypeIcon this.card}}
-                  @cardTitle={{this.headerTitle}}
-                  @isSaving={{this.cardResource.autoSaveState.isSaving}}
-                  @isTopCard={{this.isTopCard}}
-                  @lastSavedMessage={{this.cardResource.autoSaveState.lastSavedErrorMsg}}
-                  @moreOptionsMenuItems={{this.moreOptionsMenuItems}}
-                  @realmInfo={{realmInfo}}
-                  @realmURLText={{this.realm.realmURLTextOf
-                    this.urlForRealmLookup
+              >
+                {{#if (not this.cardResource.isLoaded)}}
+                  <div class='loading' data-test-stack-item-loading-card>
+                    <LoadingIndicator @color='var(--boxel-dark)' />
+                    <span class='loading__message'>Loading card...</span>
+                  </div>
+                {{else if this.showError}}
+                  {{! this is for types--this.cardError is always true in this case !}}
+                  {{#if this.cardError}}
+                    {{#if this.isArchivedRealmError}}
+                      <ArchivedRealmState
+                        @error={{this.cardError}}
+                        @headerOptions={{this.cardErrorHeaderOptions}}
+                        class='stack-item-header'
+                        style={{cssVar
+                          boxel-card-header-icon-container-min-width='95px'
+                          boxel-card-header-actions-min-width='95px'
+                          boxel-card-header-background-color=this.headerColor
+                          boxel-card-header-text-color=(getContrastColor
+                            this.headerColor
+                          )
+                        }}
+                        role={{if this.isBuried 'button' 'banner'}}
+                        {{on
+                          'click'
+                          (optional
+                            (if
+                              this.isBuried
+                              (fn @dismissStackedCardsAbove @index)
+                            )
+                          )
+                        }}
+                        data-test-stack-card-header
+                      />
+                    {{else}}
+                      <CardError
+                        @error={{this.cardError}}
+                        @viewInCodeMode={{this.codeSubmodeOffered}}
+                        @headerOptions={{this.cardErrorHeaderOptions}}
+                        class='stack-item-header'
+                        data-stack-item-header
+                        style={{cssVar
+                          boxel-card-header-icon-container-min-width='95px'
+                          boxel-card-header-actions-min-width='95px'
+                          boxel-card-header-background-color=this.headerColor
+                          boxel-card-header-text-color=(getContrastColor
+                            this.headerColor
+                          )
+                          realm-icon-background-color=(getContrastColor
+                            this.headerColor 'transparent'
+                          )
+                          realm-icon-border-color=(getContrastColor
+                            this.headerColor 'transparent' 'rgba(0 0 0 / 15%)'
+                          )
+                        }}
+                        role={{if this.isBuried 'button' 'banner'}}
+                        {{on
+                          'click'
+                          (optional
+                            (if
+                              this.isBuried
+                              (fn @dismissStackedCardsAbove @index)
+                            )
+                          )
+                        }}
+                        data-test-stack-card-header
+                      />
+                    {{/if}}
+                  {{/if}}
+                {{else if this.card}}
+                  {{this.setWindowTitle}}
+                  {{#let
+                    (this.realm.info this.urlForRealmLookup)
+                    as |realmInfo|
                   }}
-                  @utilityMenu={{this.utilityMenu}}
-                  @onEdit={{if
-                    this.canEdit
-                    (fn this.cardCrudFunctions.editCard this.card)
-                  }}
-                  @onExpand={{this.onToggleExpanded}}
-                  @isExpanded={{this.isExpanded}}
-                  @onFinishEditing={{if this.isEditing this.doneEditing}}
-                  @onClose={{unless this.isBuried this.closeItem}}
-                  class='expanded-card-header-pill'
-                  data-test-stack-card-header
-                />
-              {{/in-element}}
-            {{else}}
-              <CardHeader
-                @cardTypeDisplayName={{this.headerType}}
-                @cardTypeIcon={{cardTypeIcon this.card}}
-                @cardTitle={{this.headerTitle}}
-                @isSaving={{this.cardResource.autoSaveState.isSaving}}
-                @isTopCard={{this.isTopCard}}
-                @lastSavedMessage={{this.cardResource.autoSaveState.lastSavedErrorMsg}}
-                @moreOptionsMenuItems={{this.moreOptionsMenuItems}}
-                @realmInfo={{realmInfo}}
-                @realmURLText={{this.realm.realmURLTextOf
-                  this.urlForRealmLookup
-                }}
-                @utilityMenu={{this.utilityMenu}}
-                @onEdit={{if
-                  this.canEdit
-                  (fn this.cardCrudFunctions.editCard this.card)
-                }}
-                @onExpand={{this.onToggleExpanded}}
-                @isExpanded={{this.isExpanded}}
-                @onFinishEditing={{if this.isEditing this.doneEditing}}
-                @onClose={{unless this.isBuried this.closeItem}}
-                @editShortcutHint={{this.keyboardShortcutLabels.edit}}
-                @finishEditingShortcutHint={{this.keyboardShortcutLabels.finishEditing}}
-                @closeShortcutHint={{this.keyboardShortcutLabels.close}}
-                class='stack-item-header'
-                style={{cssVar
-                  boxel-card-header-icon-container-min-width=(if
-                    this.isBuried '50px' '95px'
-                  )
-                  boxel-card-header-actions-min-width=(if
-                    this.isBuried '50px' '95px'
-                  )
-                  boxel-card-header-background-color=this.headerColor
-                  boxel-card-header-text-color=(getContrastColor
-                    this.headerColor
-                  )
-                  realm-icon-background-color=(getContrastColor
-                    this.headerColor 'transparent'
-                  )
-                  realm-icon-border-color=(getContrastColor
-                    this.headerColor 'transparent' 'rgba(0 0 0 / 15%)'
-                  )
-                }}
-                role={{if this.isBuried 'button' 'banner'}}
-                {{on
-                  'click'
-                  (optional
-                    (if this.isBuried (fn @dismissStackedCardsAbove @index))
-                  )
-                }}
-                data-test-stack-card-header
-              />
-            {{/if}}
-          {{/let}}
-          {{! A buried card's content is covered: inert keeps focus and Tab out
+                    {{#if this.expandedCardHeaderSlot}}
+                      {{#in-element this.expandedCardHeaderSlot}}
+                        <CardHeader
+                          @cardTypeDisplayName={{this.headerType}}
+                          @cardTypeIcon={{cardTypeIcon this.card}}
+                          @cardTitle={{this.headerTitle}}
+                          @isSaving={{this.cardResource.autoSaveState.isSaving}}
+                          @isTopCard={{this.isTopCard}}
+                          @lastSavedMessage={{this.cardResource.autoSaveState.lastSavedErrorMsg}}
+                          @moreOptionsMenuItems={{this.moreOptionsMenuItems}}
+                          @realmInfo={{realmInfo}}
+                          @realmURLText={{this.realm.realmURLTextOf
+                            this.urlForRealmLookup
+                          }}
+                          @utilityMenu={{this.utilityMenu}}
+                          @onEdit={{if
+                            this.canEdit
+                            (fn this.cardCrudFunctions.editCard this.card)
+                          }}
+                          @onExpand={{this.onToggleExpanded}}
+                          @isExpanded={{this.isExpanded}}
+                          @onFinishEditing={{if
+                            this.isEditing
+                            this.doneEditing
+                          }}
+                          @onClose={{unless this.isBuried this.closeItem}}
+                          class='expanded-card-header-pill'
+                          data-test-stack-card-header
+                        />
+                      {{/in-element}}
+                    {{else}}
+                      <CardHeader
+                        @cardTypeDisplayName={{this.headerType}}
+                        @cardTypeIcon={{cardTypeIcon this.card}}
+                        @cardTitle={{this.headerTitle}}
+                        @isSaving={{this.cardResource.autoSaveState.isSaving}}
+                        @isTopCard={{this.isTopCard}}
+                        @lastSavedMessage={{this.cardResource.autoSaveState.lastSavedErrorMsg}}
+                        @moreOptionsMenuItems={{this.moreOptionsMenuItems}}
+                        @realmInfo={{realmInfo}}
+                        @realmURLText={{this.realm.realmURLTextOf
+                          this.urlForRealmLookup
+                        }}
+                        @utilityMenu={{this.utilityMenu}}
+                        @onEdit={{if
+                          this.canEdit
+                          (fn this.cardCrudFunctions.editCard this.card)
+                        }}
+                        @onExpand={{this.onToggleExpanded}}
+                        @isExpanded={{this.isExpanded}}
+                        @onFinishEditing={{if this.isEditing this.doneEditing}}
+                        @onClose={{unless this.isBuried this.closeItem}}
+                        @editShortcutHint={{this.keyboardShortcutLabels.edit}}
+                        @finishEditingShortcutHint={{this.keyboardShortcutLabels.finishEditing}}
+                        @closeShortcutHint={{this.keyboardShortcutLabels.close}}
+                        class='stack-item-header'
+                        data-stack-item-header
+                        style={{cssVar
+                          boxel-card-header-icon-container-min-width='95px'
+                          boxel-card-header-actions-min-width='95px'
+                          boxel-card-header-background-color=this.headerColor
+                          boxel-card-header-text-color=(getContrastColor
+                            this.headerColor
+                          )
+                          realm-icon-background-color=(getContrastColor
+                            this.headerColor 'transparent'
+                          )
+                          realm-icon-border-color=(getContrastColor
+                            this.headerColor 'transparent' 'rgba(0 0 0 / 15%)'
+                          )
+                        }}
+                        role={{if this.isBuried 'button' 'banner'}}
+                        {{on
+                          'click'
+                          (optional
+                            (if
+                              this.isBuried
+                              (fn @dismissStackedCardsAbove @index)
+                            )
+                          )
+                        }}
+                        data-stack-card-header
+                        data-test-stack-card-header
+                      />
+                    {{/if}}
+                  {{/let}}
+                  {{! A buried card's content is covered: inert keeps focus and Tab out
           of it, while its header stays the control that closes the cards
           above it. }}
-          <div
-            class='stack-item-content'
-            inert={{this.isBuried}}
-            {{keepScrollWhileBuried buried=this.isBuried}}
-            data-test-stack-item-content
-          >
-            <CardRenderer
-              class='stack-item-preview'
-              @card={{this.card}}
-              @format={{this.cardFormat}}
-              @codeRef={{this.defaultCodeRef}}
-            />
-            <OperatorModeOverlays
-              @renderedCardsForOverlayActions={{this.renderedCardsForOverlayActions}}
-              @requestDeleteCard={{@requestDeleteCard}}
-              @toggleSelect={{this.toggleSelect}}
-              @selectedCards={{this.selectedCards}}
-              @viewCard={{this.cardCrudFunctions.viewCard}}
-            />
+                  <div
+                    class='stack-item-content'
+                    data-choreo-content
+                    inert={{this.isBuried}}
+                    {{keepScrollWhileBuried buried=this.isBuried}}
+                    data-test-stack-item-content
+                  >
+                    <CardRenderer
+                      class='stack-item-preview'
+                      @card={{this.card}}
+                      @format={{this.cardFormat}}
+                      @codeRef={{this.defaultCodeRef}}
+                    />
+                    <OperatorModeOverlays
+                      @renderedCardsForOverlayActions={{this.renderedCardsForOverlayActions}}
+                      @requestDeleteCard={{@requestDeleteCard}}
+                      @toggleSelect={{this.toggleSelect}}
+                      @selectedCards={{this.selectedCards}}
+                      @viewCard={{this.cardCrudFunctions.viewCard}}
+                    />
+                  </div>
+                {{/if}}
+              </CardContainer>
+            </div>
           </div>
-        {{/if}}
-      </CardContainer>
+        </div>
+      </div>
     </div>
     <style scoped>
       :global(:root) {
@@ -1052,7 +1073,7 @@ export default class OperatorModeStackItem extends Component<Signature> {
         position: absolute;
         width: 89%;
         height: 100%;
-        z-index: 0;
+        isolation: isolate;
         pointer-events: none;
       }
       /* A stacked card's size, from the custom properties stackedCardStyle
@@ -1143,8 +1164,39 @@ export default class OperatorModeStackItem extends Component<Signature> {
          rise into the top bar's strip, which passes clicks through to
          the stack, and a click must never act on a card the user can't
          see. */
-      .item:not(.expanded):has(~ .item.expanded) > .stack-item-card {
+      .item:not(.expanded):has(~ .item.expanded) .stack-item-card {
         pointer-events: none;
+      }
+
+      .stack-item-surface {
+        position: absolute;
+        inset: 0;
+        border-radius: var(--boxel-border-radius-xl);
+        background-color: var(--boxel-light);
+        box-shadow: var(--boxel-deep-box-shadow);
+        transform-origin: 0 0;
+        pointer-events: none;
+      }
+      .buried > .stack-item-surface {
+        border-radius: var(--boxel-border-radius-lg);
+        background-color: var(--boxel-200);
+      }
+      .item:is(.expanded, .phone-layout) > .stack-item-surface {
+        border-radius: 0;
+        box-shadow: none;
+        background: transparent;
+      }
+
+      .stack-item-crop {
+        position: absolute;
+        inset: 0;
+        border-radius: var(--boxel-border-radius-xl);
+      }
+      .buried .stack-item-crop {
+        border-radius: var(--boxel-border-radius-lg);
+      }
+      .item:is(.expanded, .phone-layout) .stack-item-crop {
+        border-radius: 0;
       }
 
       .stack-item-card {
@@ -1153,14 +1205,14 @@ export default class OperatorModeStackItem extends Component<Signature> {
         display: grid;
         grid-template-rows: var(--stack-item-header-height) auto;
         border-radius: var(--boxel-border-radius-xl);
-        box-shadow: var(--boxel-deep-box-shadow);
+        box-shadow: none;
         pointer-events: auto;
         overflow: hidden;
+        isolation: isolate;
       }
       .stack-item-header {
         --boxel-card-header-padding: var(--boxel-sp-4xs) var(--boxel-sp-xs);
         border-radius: 0;
-        z-index: 1;
         max-width: max-content;
         height: var(--stack-item-header-height);
         min-width: 100%;
@@ -1176,7 +1228,7 @@ export default class OperatorModeStackItem extends Component<Signature> {
         overflow: auto;
       }
 
-      .buried > .stack-item-card {
+      .buried .stack-item-card {
         border-radius: var(--boxel-border-radius-lg);
         background-color: var(--boxel-200);
       }
@@ -1189,8 +1241,16 @@ export default class OperatorModeStackItem extends Component<Signature> {
         --boxel-card-header-card-type-icon-size: var(--boxel-icon-xs);
       }
 
+      /* Keep the buried card's content laid out (unseen and inert) rather than
+         display: none, so uncovering a card triggers zero layout reconstruction
+         and Choreo can immediately measure and crossfade into its return tile.
+         Delay visibility: hidden until after the covering card has landed
+         (--stack-item-covered-delay) so the parent stays rich and visible while
+         receding behind the opening card, and appears immediately on uncover. */
       .buried .stack-item-content {
-        display: none;
+        visibility: hidden;
+        pointer-events: none;
+        transition: visibility 0s linear var(--stack-item-covered-delay, 0s);
       }
 
       .loading {

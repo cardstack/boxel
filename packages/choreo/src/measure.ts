@@ -101,13 +101,44 @@ export const isRendered = (el: Element): boolean =>
 export const measure = (el: Element): Snapshot | undefined =>
   isRendered(el) ? snapshotOf(el) : undefined;
 
+/**
+ * When a participant's compositor crop layers (`[data-choreo-crop]`) are
+ * actively clipping it mid-flight, its painted visible box is the intersection
+ * of its first two `overflow: hidden` crop layers rather than its held outer
+ * box. Measuring that intersection lets a mid-flight re-render continue the
+ * GPU crop seamlessly without snapping to the resting size.
+ */
+const croppedBox = (el: Element): DOMRect => {
+  const layer0 = el.querySelector<HTMLElement>(':scope > [data-choreo-crop]');
+  const layer1 = layer0?.querySelector<HTMLElement>(
+    ':scope > [data-choreo-crop]',
+  );
+  if (
+    layer0 &&
+    layer1 &&
+    layer0.style.overflow === 'hidden' &&
+    layer1.style.overflow === 'hidden'
+  ) {
+    const r0 = layer0.getBoundingClientRect();
+    const r1 = layer1.getBoundingClientRect();
+    const left = Math.max(r0.left, r1.left);
+    const right = Math.min(r0.right, r1.right);
+    const top = Math.max(r0.top, r1.top);
+    const bottom = Math.min(r0.bottom, r1.bottom);
+    if (right > left + 0.5 && bottom > top + 0.5) {
+      return new DOMRect(left, top, right - left, bottom - top);
+    }
+  }
+  return el.getBoundingClientRect();
+};
+
 const snapshotOf = (el: Element): Snapshot => ({
-  el: el.getBoundingClientRect(),
+  el: croppedBox(el),
   // read with the geometry, while the element is still attached: a removed
   // skin is detached DOM by the time a crossing asks what color it wore
   paint: getComputedStyle(el).backgroundColor,
   parent: offsetBox(el),
-  // Keynote matches OBJECTS, not slide frames: an element may declare its
+  // A crossing matches OBJECTS, not slide frames: an element may declare its
   // visible subject with [data-choreo-substance], or pack="content" (the
   // shrink-wrap / ink, no extra node). Captured with the geometry for
   // the same reason paint is.

@@ -76,6 +76,7 @@ import NeighborStackTriggerButton, {
   SearchSheetTriggers,
   type SearchSheetTrigger,
 } from './interact-submode/neighbor-stack-trigger';
+import StackMotion from './motion/stack-motion';
 import OperatorModeStack from './stack';
 
 import SubmodeLayout from './submode-layout';
@@ -903,46 +904,51 @@ export default class InteractSubmode extends Component {
             }}
           />
         {{/if}}
-        <div class={{cn 'stacks' is-multi-stack=(gt this.stacks.length 1)}}>
-          {{#each this.stacks as |stack stackIndex|}}
-            {{#let
-              (get
-                this.stackBackgroundsState.differingBackgroundImageURLs
-                stackIndex
-              )
-              as |backgroundImageURLSpecificToThisStack|
-            }}
-              <OperatorModeStack
-                data-test-operator-mode-stack={{stackIndex}}
-                class={{cn
-                  'stack'
-                  stack-with-bg-image=backgroundImageURLSpecificToThisStack
-                }}
-                style={{if
-                  backgroundImageURLSpecificToThisStack
-                  (htmlSafe
-                    (concat
-                      'background-image: url('
-                      backgroundImageURLSpecificToThisStack
-                      ')'
+        <StackMotion
+          class='stacks-motion'
+          @phone={{this.operatorModeStateService.isMobileViewport}}
+        >
+          <div class={{cn 'stacks' is-multi-stack=(gt this.stacks.length 1)}}>
+            {{#each this.stacks as |stack stackIndex|}}
+              {{#let
+                (get
+                  this.stackBackgroundsState.differingBackgroundImageURLs
+                  stackIndex
+                )
+                as |backgroundImageURLSpecificToThisStack|
+              }}
+                <OperatorModeStack
+                  data-test-operator-mode-stack={{stackIndex}}
+                  class={{cn
+                    'stack'
+                    stack-with-bg-image=backgroundImageURLSpecificToThisStack
+                  }}
+                  style={{if
+                    backgroundImageURLSpecificToThisStack
+                    (htmlSafe
+                      (concat
+                        'background-image: url('
+                        backgroundImageURLSpecificToThisStack
+                        ')'
+                      )
                     )
-                  )
-                }}
-                @stackItems={{stack}}
-                @stackIndex={{stackIndex}}
-                {{! @glint-expect-error: fn partial application loses async return type }}
-                @createCard={{fn this.createCard stackIndex}}
-                @viewCard={{fn this.viewCard stackIndex}}
-                @saveCard={{this.saveCard}}
-                @editCard={{fn this.editCard stackIndex}}
-                @deleteCard={{this.requestDeleteCard}}
-                @toolContext={{this.toolService.toolContext}}
-                @close={{this.close}}
-                @setupStackItem={{this.setupStackItem}}
-              />
-            {{/let}}
-          {{/each}}
-        </div>
+                  }}
+                  @stackItems={{stack}}
+                  @stackIndex={{stackIndex}}
+                  {{! @glint-expect-error: fn partial application loses async return type }}
+                  @createCard={{fn this.createCard stackIndex}}
+                  @viewCard={{fn this.viewCard stackIndex}}
+                  @saveCard={{this.saveCard}}
+                  @editCard={{fn this.editCard stackIndex}}
+                  @deleteCard={{this.requestDeleteCard}}
+                  @toolContext={{this.toolService.toolContext}}
+                  @close={{this.close}}
+                  @setupStackItem={{this.setupStackItem}}
+                />
+              {{/let}}
+            {{/each}}
+          </div>
+        </StackMotion>
         {{#if this.canCreateNeighborStack}}
           <NeighborStackTriggerButton
             class='neighbor-stack-trigger stack-trigger-right'
@@ -997,6 +1003,13 @@ export default class InteractSubmode extends Component {
         background-position: center;
         background-size: cover;
         height: 100%;
+      }
+      .stacks-motion {
+        flex: 1;
+        min-width: 0;
+        height: 100%;
+        position: relative;
+        display: flex;
       }
       .stacks {
         flex: 1;

@@ -36,3 +36,38 @@ export function easeIn(t: number): number {
 export function easeOut(t: number): number {
   return 1 - easeIn(1 - t);
 }
+
+/**
+ * A cubic-bezier `@ease` as a function of progress, for a value something
+ * other than the engine animates on the same curve as a step (a plane's
+ * depth, say), so the two never drift apart.
+ */
+export function cubicBezier(
+  curve: readonly [number, number, number, number],
+): (t: number) => number {
+  const [x1, y1, x2, y2] = curve;
+  const bx = (u: number) =>
+    3 * x1 * u * (1 - u) ** 2 + 3 * x2 * u ** 2 * (1 - u) + u ** 3;
+  const by = (u: number) =>
+    3 * y1 * u * (1 - u) ** 2 + 3 * y2 * u ** 2 * (1 - u) + u ** 3;
+  return (t: number) => {
+    if (t <= 0) {
+      return 0;
+    }
+    if (t >= 1) {
+      return 1;
+    }
+    // solve x(u) = t by bisection: the curve is monotonic in x
+    let lo = 0;
+    let hi = 1;
+    for (let i = 0; i < 24; i++) {
+      const mid = (lo + hi) / 2;
+      if (bx(mid) < t) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    return by((lo + hi) / 2);
+  };
+}

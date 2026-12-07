@@ -68,3 +68,40 @@ export function toLocal(
     y: (page.y - applied.y) / cam.zoom + scroll.y,
   };
 }
+
+/**
+ * A space a region measures in instead of the page: the flat layout a stack
+ * of planes shares, whatever 3D camera shows it
+ * (docs/adr/011-measure-plane-motion-in-stage-space.md). `read` lays the DOM
+ * out in that space, runs `fn`, and puts it back before returning. Nothing is
+ * painted in between, so nobody ever sees the flat layout.
+ *
+ * Every box the region reads goes through it, so a move inside a tilted plane
+ * and a far match between planes at different depths are both computed in
+ * one space, and land exactly.
+ */
+export interface MeasureSpace {
+  read<T>(fn: () => T): T;
+  /**
+   * `el` arrived from plane `plane` (ADR 014 §1.7): while that plane is on
+   * its way down, `el` rides it down to its own depth
+   */
+  ride?(el: HTMLElement, plane: string): void;
+  /**
+   * The layer a leaver of crop scope `scope` is locked in: cropped as the
+   * scope crops, above every layer in it, at any depth, stacked at
+   * `zIndex`, which the region computes from its declared depth
+   */
+  scopeLayer?(scope: HTMLElement, zIndex?: number): HTMLElement;
+  /**
+   * Sub-plane depth (ADR 014): stand `el` a `fraction` of a plane gap above
+   * the plane it is drawn on, while depth shows, so a group (a stack's cards)
+   * is a stack of planes within its plane. Zero or less lets it go.
+   */
+  sublayer?(el: HTMLElement, fraction: number): void;
+}
+
+/** run `fn` in `space`, or straight against the page when there is none */
+export function within<T>(space: MeasureSpace | undefined, fn: () => T): T {
+  return space ? space.read(fn) : fn();
+}

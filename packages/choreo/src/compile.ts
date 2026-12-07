@@ -12,6 +12,8 @@ import {
 
 import type { AnchorRef } from './anchors.ts';
 import { gestureBounds, gestureVelocity, isGestureRef } from './gesture.ts';
+import { isReturnRef } from './press.ts';
+import { type Depth, stackOf, UNDER } from './stack.ts';
 import type {
   Block,
   Bounds,
@@ -26,6 +28,7 @@ import type {
   PropSource,
   PropTarget,
   PropValue,
+  Query,
   Rect,
   SpringSpec,
   SpringStep,
@@ -124,7 +127,7 @@ const resolve = (
   v: PropSource,
   sprite: Sprite,
   cs: ChangesetLike,
-): PropTarget => (typeof v === 'function' ? v(sprite, cs) : v);
+): PropTarget | undefined => (typeof v === 'function' ? v(sprite, cs) : v);
 
 const single = (v: PropTarget): PropValue => (Array.isArray(v) ? v[0]! : v);
 
@@ -216,6 +219,11 @@ function resolveTarget(
   let longest = 0;
   for (const key in step.props) {
     const to = resolve(step.props[key]!, sprite, cs);
+    // a property function may decline a sprite: nothing of it to animate
+    // this pass, so it gets no cue rather than a cue to `undefined`
+    if (to === undefined) {
+      continue;
+    }
     // A keyframe array is the from-and-to (and any waypoints) in one value —
     // `@opacity={{array 0 1}}` — which is why there is no property-hash @from.
     if (Array.isArray(to)) {
@@ -256,7 +264,7 @@ function resolveTarget(
 /**
  * The two boxes a shape-matched flight aligns: the declared subjects
  * ([data-choreo-substance], or pack="content" ink) when either end has
- * one — Keynote matches OBJECTS, not slide frames — with the undeclared
+ * one — a crossing matches OBJECTS, not slide frames — with the undeclared
  * end derived by fraction (content laid out proportionally keeps one
  * fraction at both scales; the return trip's card, whose demo has not
  * boarded yet, has nothing to measure). Neither end declared: the frames
@@ -298,16 +306,67 @@ function descale(r: Rect, z: number): Rect {
     : { height: r.height / z, width: r.width / z, x: r.x / z, y: r.y / z };
 }
 
+/**
+ * A clip window keeps the corners of the frame it crops: an `inset()`
+ * without `round` would cut a rounded card square for the whole flight
+ */
+/** the window an element's clip-path cuts now: top, right, bottom, left */
+function insetOf(el: Element | undefined): [number, number, number, number] {
+  const clip = el ? getComputedStyle(el).clipPath : '';
+  const m = /^inset\(([^)]*?)(?:\s+round[^)]*)?\)$/.exec(clip ?? '');
+  if (!m) {
+    return [0, 0, 0, 0];
+  }
+  const v = m[1]!
+    .trim()
+    .split(/\s+/)
+    .map((x) => parseFloat(x) || 0);
+  const [t = 0, r = t, b = t, l = r] = v;
+  return [t, r, b, l];
+}
+
+/** an element's own corner, for a window cut on it */
+function radiusOf(el: Element | undefined): number | undefined {
+  if (!el) {
+    return undefined;
+  }
+  return parseFloat(getComputedStyle(el).borderTopLeftRadius) || undefined;
+}
+
+function rounded(value: unknown, radius: number | undefined): unknown {
+  if (!radius || radius <= 0) {
+    return value;
+  }
+  const corner = (v: unknown) =>
+    typeof v === 'string' && v.startsWith('inset(') && !v.includes('round')
+      ? `${v.slice(0, -1)} round ${radius.toFixed(2)}px)`
+      : v;
+  return Array.isArray(value) ? value.map(corner) : corner(value);
+}
+
 function resolveMove(
   step: MoveStep,
   sprite: Sprite,
   cs: ChangesetLike,
-): {
-  flight?: FlightPath;
-  longest: number;
-  target: Record<string, unknown>;
-  velocity?: { x: number; y: number };
-} | null {
+):
+  | {
+      /** the window's sizes and the crop's box, under 'clip' with a crop */
+      crop?: {
+        box: { height: number; width: number };
+        window: [
+          { height: number; width: number },
+          { height: number; width: number },
+        ];
+      };
+      flight?: FlightPath;
+      longest: number;
+      /** the surface's own move under `size: 'surface'` */
+      surface?: Record<string, unknown>;
+      target: Record<string, unknown>;
+      velocity?: { x: number; y: number };
+    }
+  | 'still'
+  | null {
   // A beacon — or the live gesture — rewrites one end of the flight. `@from`
   // gives an inserted sprite a start it never had (out of the compose button,
   // or from wherever the finger let go); `@to` gives a removed one an end it
@@ -324,9 +383,15 @@ function resolveMove(
   const borrowedFrom = step.from
     ? hot
       ? gestureBounds(size)
-      : cs.beacon((step.from as { beacon: string }).beacon)
+      : isReturnRef(step.from)
+        ? (sprite.origin ?? null)
+        : cs.beacon((step.from as { beacon: string }).beacon)
     : null;
-  const borrowedTo = step.to ? cs.beacon(step.to.beacon) : null;
+  const borrowedTo = step.to
+    ? isReturnRef(step.to)
+      ? (sprite.home ?? null)
+      : cs.beacon(step.to.beacon)
+    : null;
   const initial = borrowedFrom ?? sprite.initial;
   const final = borrowedTo ?? sprite.final;
   if (!initial || !final) {
@@ -348,15 +413,35 @@ function resolveMove(
   // centre-to-centre over the MATCH boxes — the declared subjects when
   // either end has one, the frames otherwise. Layout modes run
   // corner-to-corner with the real size animating alongside.
-  const scaleMode = step.size === 'scale' || step.size === 'crop';
-  const cropMode = step.size === 'crop';
+  // A live framed card shifting horizontally into a side-by-side column at the
+  // same height (e.g. 1-stack <-> 2-stack split/merge) keeps full height via
+  // `surface` instead of uniform-scaling its height in half.
+  const sideBySideResize =
+    step.size === 'crop' &&
+    sprite.type !== 'removed' &&
+    !sprite.counterpart &&
+    Boolean(sprite.surface) &&
+    Math.abs(centreOf(to).x - centreOf(from).x) > 5 &&
+    Math.abs(to.height - from.height) < 2 &&
+    Math.abs(to.width - from.width) > 1;
+  const effectiveSize = sideBySideResize ? 'surface' : step.size;
+  const frameMode = effectiveSize === 'frame';
+  const scaleMode =
+    effectiveSize === 'scale' ||
+    effectiveSize === 'crop' ||
+    effectiveSize === 'uniform';
+  const surfaceCenter = effectiveSize === 'surface-center';
+  const cropMode = effectiveSize === 'crop';
+  const uniformMode = cropMode || effectiveSize === 'uniform';
   const m = scaleMode ? matchBoxes(initial, final, from, to, z) : null;
-  const dx = m ? centreOf(m.to).x - centreOf(m.from).x : to.x - from.x;
-  // 'crop' pins the TOPS of the two subjects, not their centres — the
-  // matching-snapshot rule (§4.7): the entering subject stands with its
-  // top on the exiting subject's top, and overflow pays at the BOTTOM
+  const dx = m
+    ? centreOf(m.to).x - centreOf(m.from).x
+    : surfaceCenter || frameMode
+      ? centreOf(to).x - centreOf(from).x
+      : to.x - from.x;
+  // 'crop' and 'uniform' pin the TOPS of the two subjects, not their centres
   const dy = m
-    ? cropMode
+    ? uniformMode
       ? m.to.y - m.from.y
       : centreOf(m.to).y - centreOf(m.from).y
     : to.y - from.y;
@@ -395,19 +480,18 @@ function resolveMove(
     // carried by an animated crop window that pays at the BOTTOM only.
     // Nothing ever stretches; 'scale' stretches per axis instead, and
     // the crossfade hides it.
-    const crop = cropMode;
+    const uniform = uniformMode;
     const rx = m.from.width / (m.to.width || 1) || 1;
     const ry = m.from.height / (m.to.height || 1) || 1;
     const su = rx;
-    const sx = crop ? su : rx;
-    const sy = crop ? su : ry;
+    const sx = uniform ? su : rx;
+    const sy = uniform ? su : ry;
     const fx = holdsStart ? 1 / sx : sx;
     const fy = holdsStart ? 1 / sy : sy;
     const anchor = centreOf(holdsStart ? from : to);
     const matched = holdsStart ? m.from : m.to;
-    // the pinned point: top-centre under 'crop', centre under 'scale'
-    // (an exact per-axis map makes the two identical there)
-    const pinned = crop
+    // the pinned point: top-centre under 'crop'/'uniform', centre under 'scale'
+    const pinned = uniform
       ? { x: centreOf(matched).x, y: matched.y }
       : centreOf(matched);
     const cx = (1 - fx) * (pinned.x - anchor.x);
@@ -422,28 +506,30 @@ function resolveMove(
       target['y'] = holdsStart ? [0, y] : [y, 0];
       pairs.push(holdsStart ? [0, y] : [y, 0]);
     }
-    if (crop) {
+    if (uniform) {
       if (fx !== 1) {
         target['scale'] = holdsStart ? [1, fx] : [fx, 1];
         // a spring's length is read from every value it carries: a match
         // that only scales (its centers already agree) still has a flight to time
         pairs.push(holdsStart ? [1, fx] : [fx, 1]);
       }
-      // the crop window at the FAR pose: the other end's SUBJECT sets
-      // the floor — anything of this element that runs past that
-      // subject's bottom is cropped, and nothing else is. Pulled back
-      // through the transform into this element's own space.
-      const frame = holdsStart ? from : to;
-      const window = holdsStart ? m.to : m.from;
-      const f = holdsStart ? fx : sx;
-      const d = { x, y };
-      const pre = (edge: number) => anchor.y + (edge - anchor.y - d.y) / f;
-      const clamp = (v: number) => Math.max(0, v);
-      const b = clamp(frame.y + frame.height - pre(window.y + window.height));
-      if (b > 0.5) {
-        const far = `inset(0px 0px ${b.toFixed(2)}px 0px)`;
-        const rest = 'inset(0px 0px 0px 0px)';
-        target['clipPath'] = holdsStart ? [rest, far] : [far, rest];
+      if (cropMode) {
+        // the crop window at the FAR pose: the other end's SUBJECT sets
+        // the floor — anything of this element that runs past that
+        // subject's bottom is cropped, and nothing else is. Pulled back
+        // through the transform into this element's own space.
+        const frame = holdsStart ? from : to;
+        const window = holdsStart ? m.to : m.from;
+        const f = holdsStart ? fx : sx;
+        const d = { x, y };
+        const pre = (edge: number) => anchor.y + (edge - anchor.y - d.y) / f;
+        const clamp = (v: number) => Math.max(0, v);
+        const b = clamp(frame.y + frame.height - pre(window.y + window.height));
+        if (b > 0.5) {
+          const far = `inset(0px 0px ${b.toFixed(2)}px 0px)`;
+          const rest = 'inset(0px 0px 0px 0px)';
+          target['clipPath'] = holdsStart ? [rest, far] : [far, rest];
+        }
       }
     } else {
       if (fx !== 1) {
@@ -465,8 +551,191 @@ function resolveMove(
       pairs.push(leg(dy));
     }
   }
+  let surface: Record<string, unknown> | undefined;
+  let crop:
+    | {
+        box: { height: number; width: number };
+        window: [
+          { height: number; width: number },
+          { height: number; width: number },
+        ];
+      }
+    | undefined;
   if (scaleMode) {
     // handled above: the match block owns both translation and scale
+  } else if (frameMode && !holdsStart) {
+    // 'frame': 100% GPU-composited card resize (zero per-frame width/height
+    // layout animation). When crop layers are present, the outer card holds
+    // the wider box once for the flight while GPU transforms crop the body
+    // below the header, scale the paint-only surface, and translate each
+    // `[data-choreo-pin]` header element (realm icon, title, actions)
+    // independently at 1:1 scale.
+    if (sprite.crop && sprite.crop.length >= 3) {
+      const W = Math.max(from.width, to.width);
+      const sameColumn = Math.abs(centreOf(to).x - centreOf(from).x) <= 5;
+      const toCenterX = to.x + to.width / 2;
+      const boxLeft = toCenterX - W / 2;
+      const x0 = sameColumn ? 0 : from.x - boxLeft;
+      const x1 = sameColumn ? 0 : to.x - boxLeft;
+      if (Math.abs(x0) > 0.5 || Math.abs(x1) > 0.5) {
+        target['x'] = [x0, x1];
+        pairs.push([x0, x1]);
+      } else {
+        delete target['x'];
+      }
+      if (Math.abs(from.width - to.width) > 0.5) {
+        pairs.push([from.width, to.width]);
+      }
+      if (Math.abs(from.height - to.height) > 0.5) {
+        pairs.push([from.height, to.height]);
+      }
+    } else {
+      if (Math.abs(from.width - to.width) > 0.5) {
+        target['width'] = [from.width, to.width];
+        pairs.push([from.width, to.width]);
+      }
+      if (Math.abs(from.height - to.height) > 0.5) {
+        target['height'] = [from.height, to.height];
+        pairs.push([from.height, to.height]);
+      }
+    }
+  } else if (surfaceCenter && !holdsStart && sprite.surface) {
+    // 'surface-center': horizontally-centered sizing for centered stack cards.
+    // - Growing horizontally (uncovering a buried card, e.g. 666px -> 1200px):
+    //   uniform scale (`from.width / to.width` -> 1, always < 1) pinned to
+    //   top-centre so the entire card zooms up cleanly with zero cropping,
+    //   zero horizontal shift, and zero text stretch.
+    // - Shrinking horizontally (burying a card, e.g. 1200px -> 666px):
+    //   only the paint-only surface scales symmetrically about horizontal
+    //   centre (`x: [dw / 2, 0]` + `scaleX`) while content stays dead centre
+    //   at 1:1 scale (never blowing up 1.8x or shifting left/right).
+    const dw = to.width - from.width;
+    const dh = to.height - from.height;
+    if (dw > 0.5 && to.width > 0) {
+      const s = from.width / to.width;
+      const cy = (1 - s) * (-to.height / 2);
+      const y = -dy + cy;
+      if (y !== 0) {
+        target['y'] = [y, 0];
+        pairs.push([y, 0]);
+      }
+      target['scale'] = [s, 1];
+      pairs.push([s, 1]);
+    } else {
+      surface = {};
+      if (dw < -0.5 && to.width > 0) {
+        const sx = from.width / to.width;
+        surface['x'] = [dw / 2, 0];
+        surface['scaleX'] = [sx, 1];
+        pairs.push([sx, 1]);
+      }
+      if (dh < -0.5 && to.height > 0) {
+        const sy = from.height / to.height;
+        surface['scaleY'] = [sy, 1];
+        pairs.push([sy, 1]);
+      }
+      if (!Object.keys(surface).length) {
+        surface = undefined;
+      }
+    }
+  } else if (effectiveSize === 'surface' && !holdsStart && sprite.surface) {
+    // 'surface': the participant is laid out once at its new size and only
+    // travels; its change of size is seen whole and no text ever scales.
+    // Each axis takes the one mechanism that cannot disagree with itself:
+    // on an axis it GROWS on, one window opens over the whole participant,
+    // surface and content alike, so the content can never show past the
+    // paint; on an axis it SHRINKS on, the content already fits and only
+    // the paint-only surface scales down from the old box, and the window
+    // stands wide open there for the whole flight so it never clips it.
+    const dw = to.width - from.width;
+    const dh = to.height - from.height;
+    const px = (v: number) => v.toFixed(2);
+    // a shrinking axis keeps its window open by the surface's overflow
+    const openX = dw < 0 ? px(dw) : '0';
+    const openY = dh < 0 ? px(dh) : '0';
+    if (dw > 0.5 || dh > 0.5) {
+      target['clipPath'] = [
+        `inset(0px ${dw > 0 ? px(dw) : openX}px ${dh > 0 ? px(dh) : openY}px 0px)`,
+        `inset(0px ${openX}px ${openY}px 0px)`,
+      ];
+    }
+    surface = {};
+    if (dw < -0.5 && to.width > 0) {
+      const sx = from.width / to.width;
+      surface['scaleX'] = [sx, 1];
+      pairs.push([sx, 1]);
+    }
+    if (dh < -0.5 && to.height > 0) {
+      const sy = from.height / to.height;
+      surface['scaleY'] = [sy, 1];
+      pairs.push([sy, 1]);
+    }
+    if (!Object.keys(surface).length) {
+      surface = undefined;
+    }
+    if (dw > 0.5) {
+      pairs.push([0, dw]);
+    }
+    if (dh > 0.5) {
+      pairs.push([0, dh]);
+    }
+  } else if (step.size === 'clip' && sprite.crop) {
+    // 'clip' over a crop: the same window, made by the crop's four layers
+    // on the compositor rather than a clip-path the main thread samples
+    // (Cue.crop). The participant stands at whichever end it is laid out
+    // at; the window runs from the old size to the new, pinned top-left
+    const box = holdsStart ? from : to;
+    const size = (r: Rect) => ({
+      height: Math.min(r.height, box.height),
+      width: Math.min(r.width, box.width),
+    });
+    crop = {
+      box: { height: box.height, width: box.width },
+      window: [size(from), size(to)],
+    };
+    if (from.width !== to.width) {
+      pairs.push([from.width, to.width]);
+    }
+    if (from.height !== to.height) {
+      pairs.push([from.height, to.height]);
+    }
+  } else if (
+    step.size === 'clip' ||
+    step.size === 'surface' ||
+    surfaceCenter
+  ) {
+    // 'clip': the element stands at its new size, laid out once, and the
+    // frame's change is a window: it starts as big as the old box (where
+    // it can, since a clip can only hide) and opens to the new one,
+    // top-left pinned, while the translate carries it. Nothing scales, so
+    // text and cards never do. On an axis the element lands SMALLER on, a
+    // clip can show nothing of the old box, so that axis closes from the
+    // old size as a layout size, baked like any size pair (ADR 012 §1.7:
+    // a frame that lands smaller closes from its old box, never snaps).
+    // Either way the change of size is a distance, so a frame that only
+    // changes size still compiles to a cue
+    const grow = (a: number, b: number) => Math.max(0, a - b).toFixed(2);
+    const rest = 'inset(0px 0px 0px 0px)';
+    const big = holdsStart ? from : to;
+    const small = holdsStart ? to : from;
+    const far = `inset(0px ${grow(big.width, small.width)}px ${grow(big.height, small.height)}px 0px)`;
+    if (far !== 'inset(0px 0.00px 0.00px 0px)') {
+      target['clipPath'] = holdsStart ? [rest, far] : [far, rest];
+      pairs.push([
+        0,
+        Math.max(big.width - small.width, big.height - small.height),
+      ]);
+    }
+    if (!holdsStart) {
+      if (to.width < from.width - 0.5) {
+        target['width'] = [from.width, to.width];
+        pairs.push([from.width, to.width]);
+      }
+      if (to.height < from.height - 0.5) {
+        target['height'] = [from.height, to.height];
+        pairs.push([from.height, to.height]);
+      }
+    }
   } else if (step.size !== false) {
     if (from.width !== to.width) {
       target['width'] = [from.width, to.width];
@@ -478,7 +747,8 @@ function resolveMove(
     }
   }
   if (!pairs.length) {
-    return null;
+    // both ends are known and they are the same box: nothing to animate
+    return 'still';
   }
   let longest = step.ms ?? 0;
   if (step.ms === undefined) {
@@ -487,9 +757,14 @@ function resolveMove(
       longest = Math.max(longest, springDuration(a, b, spec));
     }
   }
+  if (target['clipPath'] !== undefined) {
+    target['clipPath'] = rounded(target['clipPath'], sprite.surface?.radius);
+  }
   return {
+    crop,
     flight,
     longest,
+    surface,
     target,
     // a hot start leaves at the speed it was thrown (§6.1)
     velocity: hot ? gestureVelocity() : undefined,
@@ -542,6 +817,198 @@ function effective(
   const mix = (s: number, d: number) => Math.round(s * src.a + d * (1 - src.a));
   return `rgb(${mix(src.r, dst.r)}, ${mix(src.g, dst.g)}, ${mix(src.b, dst.b)})`;
 }
+
+/**
+ * A still's header travelling on its own (`Sprite.header`): one move from
+ * the box it had at the press to the box the new header lands in, scaled
+ * uniformly (top left pinned, so its text never stretches), on the flight's
+ * own curve; the old face goes out over the first part of it and a copy of
+ * the new one comes in, so the two texts never sit over each other, and the
+ * copy hands over to the live header at the landing as the still does.
+ */
+function headerCues(
+  header: NonNullable<Sprite['header']>,
+  offset: number,
+  longest: number,
+  transition: Record<string, unknown>,
+  zoom: number,
+): Unplaced[] {
+  const from = header.old.initial?.page;
+  const to = header.fresh.initial?.page;
+  if (!from || !to || !from.width || !to.width) {
+    return [];
+  }
+  const dx = (to.x - from.x) / zoom;
+  const dy = (to.y - from.y) / zoom;
+  const k = to.width / from.width;
+  const across = { duration: longest / 1000, ease: 'linear' as const };
+  return [
+    {
+      duration: longest,
+      kind: 'tween',
+      offset,
+      sprite: header.old,
+      target: { scale: [1, k], x: [0, dx], y: [0, dy] },
+      transition,
+    },
+    {
+      duration: longest,
+      kind: 'tween',
+      offset,
+      sprite: header.old,
+      target: { opacity: [1, 1, 0, 0] },
+      transition: { ...across, times: [0, 0.08, 0.32, 1] },
+    },
+    ...(dy !== 0
+      ? [
+          {
+            duration: longest,
+            kind: 'tween' as const,
+            offset,
+            sprite: header.fresh,
+            target: { y: [-dy, 0] },
+            transition,
+          },
+        ]
+      : []),
+    {
+      duration: longest,
+      kind: 'tween',
+      offset,
+      sprite: header.fresh,
+      target: { opacity: [0, 0, 1, 1] },
+      transition: { ...across, times: [0, 0.16, 0.45, 1] },
+    },
+    {
+      duration: HAND_OVER_MS,
+      kind: 'tween',
+      offset: offset + longest,
+      sprite: header.fresh,
+      target: { opacity: [1, 0] },
+      transition: { duration: HAND_OVER_MS / 1000, ease: 'easeOut' },
+    },
+  ];
+}
+
+/**
+ * Above what it crosses for the span of a flight home (ADR 014 §1.4): the
+ * orphan layer, or the crop scope a leaver stays in, would otherwise paint
+ * it under the very thing it goes back into.
+ */
+const aloft = (
+  sprite: Sprite,
+  offset: number,
+  duration: number,
+  depth: Depth | undefined,
+): Unplaced => ({
+  duration,
+  hold: { fill: false, values: { zIndex: stackOf('home', 0, depth) } },
+  kind: 'hold',
+  offset,
+  sprite,
+});
+
+/**
+ * The face of the thing a card opens out of, or goes back into, carried
+ * inside the card (`Sprite.face`): pinned where the card's window is
+ * pinned, it scales uniformly with the window's width on the flight's own
+ * transition, so the card's window crops it and it can never drift from
+ * it. Opening, it covers the window at the start, so the first frame is
+ * the thing, and fades out while the window is still small; closing, it
+ * fades in while the card is still large and is whole well before it lands
+ * at the thing's own size in its own box, over the thing itself. The fades
+ * are fractions of the flight's span, which a spring front-loads: on a
+ * typical one, both are done by about 85% of the travel, so the two faces
+ * never cross at the thing's small size.
+ */
+const FACE_FADE = { close: [0.08, 0.3], open: [0.1, 0.3] } as const;
+/**
+ * Fade through, in fractions of the flight: with a plate in the thing's
+ * fill under the face, an open fades the face's content out over the plate
+ * while the window is still small, then fades the plate to the card; a
+ * close runs the mirror: the plate in over the card while the card is still
+ * large, so its header never shows in a small window, then the face in over
+ * the plate as the window comes down to the thing's size.
+ * The thing's text and the card's never share a frame
+ */
+// Direct two-bitmap crossfade on a synchronized ease-out flight:
+// - open: fitted tile bitmap blends directly out (0.08..0.42) over the
+//   uniformly scaling live card bitmap as it lifts out of the tile slot.
+// - close: shrinking card stays crisp through the main descent (0..0.55),
+//   then the scaled-up fitted tile bitmap blends directly in across the
+//   final ~25-30% (0.55..0.85) before settling cleanly into the tile well.
+const FADE_THROUGH = {
+  close: { face: [0.55, 0.85], plate: [0.55, 0.85] },
+  open: { face: [0.08, 0.42], plate: [0.08, 0.42] },
+} as const;
+/**
+ * A close's hand-off (Cue.crop.handOff), as fractions of the flight's span:
+ * once the scaled-up fitted tile has blended in over the landing well,
+ * dissolve the flyer cleanly (0.80 -> 0.98) into the live tile underneath.
+ */
+const HAND_OFF = [0.8, 0.98] as const;
+
+/** ms a still of a receiver fades over it at the landing, as the receiver shows */
+const HAND_OVER_MS = 120;
+
+const fadeThrough = (
+  face: Unplaced,
+  plate: HTMLElement | undefined,
+  way: 'close' | 'open',
+  longest: number,
+) => {
+  if (!plate) {
+    return { fade: faceFade(face, longest) };
+  }
+  const span = ([from, to]: readonly [number, number]) => ({
+    delay: longest * from,
+    duration: longest * (to - from),
+  });
+  return {
+    fade: span(FADE_THROUGH[way].face),
+    plate: { element: plate, fade: span(FADE_THROUGH[way].plate) },
+  };
+};
+
+/** a face cue's fade, in ms from the flight's start */
+const faceFade = (face: Unplaced, longest: number) => {
+  const fade = (face.transition as { opacity: { delay: number } })[
+    'opacity'
+  ] as { delay: number; duration: number };
+  return {
+    delay: Math.min(longest, fade.delay * 1000),
+    duration: fade.duration * 1000,
+  };
+};
+const faceCue = (
+  face: Sprite,
+  way: 'close' | 'open',
+  k: number,
+  offset: number,
+  longest: number,
+  transition: Record<string, unknown>,
+): Unplaced => {
+  const [from, to] = FACE_FADE[way];
+  return {
+    duration: longest,
+    kind: 'tween',
+    offset,
+    sprite: face,
+    target: {
+      opacity: way === 'open' ? [1, 0] : [0, 1],
+      scale: way === 'open' ? [1, k] : [k, 1],
+    },
+    transition: {
+      ...transition,
+      opacity: {
+        delay: (longest / 1000) * from,
+        duration: (longest / 1000) * (to - from),
+        ease: [0.33, 0, 0.2, 1],
+        type: 'tween',
+      },
+    },
+  };
+};
 
 const tweenTransition = (step: MoveStep | TweenStep, ms: number) => ({
   duration: ms / 1000,
@@ -668,7 +1135,23 @@ function resolveStep(
       }
       case 'move': {
         const r = resolveMove(step, sprite, cs);
-        if (r) {
+        if (r === 'still') {
+          // A leaver already standing where it lands still lands for as long
+          // as the score says: a timed move names it for its duration, the
+          // same as one that travels. Without this it vanishes at once, and
+          // whatever waits on its landing (a card held unseen until the hand
+          // settles onto it) waits with nothing on screen.
+          if (sprite.type === 'removed' && step.ms !== undefined) {
+            cues.push({
+              duration: step.ms,
+              hold: { fill: false, values: {} },
+              kind: 'hold',
+              offset,
+              sprite,
+            });
+            longest = Math.max(longest, offset + step.ms);
+          }
+        } else if (r) {
           const transition: Record<string, unknown> =
             step.ms === undefined
               ? springTransition(step.spring)
@@ -682,7 +1165,52 @@ function resolveStep(
               transition['y'] = { ...transition, velocity: r.velocity.y };
             }
           }
+          const thing =
+            step.from && isReturnRef(step.from)
+              ? sprite.origin
+              : step.to && isReturnRef(step.to)
+                ? sprite.home
+                : undefined;
+          const card = thing === sprite.origin ? sprite.final : sprite.initial;
+          const face =
+            sprite.face && thing && card && thing.page.width > 0
+              ? faceCue(
+                  sprite.face,
+                  thing === sprite.origin ? 'open' : 'close',
+                  card.page.width / thing.page.width,
+                  offset,
+                  r.longest,
+                  transition,
+                )
+              : undefined;
           cues.push({
+            // over a crop, the face rides the crop's own clock (Cue.crop)
+            crop:
+              r.crop && sprite.crop
+                ? {
+                    ...r.crop,
+                    face: face && {
+                      element: face.sprite.element,
+                      ...fadeThrough(
+                        face,
+                        sprite.plate,
+                        thing === sprite.origin ? 'open' : 'close',
+                        r.longest,
+                      ),
+                      opacity: face.target!['opacity'] as [number, number],
+                      scale: face.target!['scale'] as [number, number],
+                    },
+                    handOff:
+                      face && thing === sprite.home
+                        ? {
+                            delay: r.longest * HAND_OFF[0],
+                            duration: r.longest * (HAND_OFF[1] - HAND_OFF[0]),
+                          }
+                        : undefined,
+                    layers: sprite.crop,
+                    surface: sprite.surface?.element,
+                  }
+                : undefined,
             duration: r.longest,
             flight: r.flight,
             kind: 'move',
@@ -691,19 +1219,304 @@ function resolveStep(
             target: r.target,
             transition,
           });
+          if (step.to && isReturnRef(step.to) && sprite.home) {
+            // home is in the region's content and the leaver flies in the
+            // orphan layer, under it: held above it, it is seen going in
+            cues.push(aloft(sprite, offset, r.longest, cs.depth));
+          }
+          if (face && !(r.crop && sprite.crop)) {
+            cues.push(face);
+          }
+          if (
+            step.size === 'frame' &&
+            sprite.type !== 'removed' &&
+            sprite.initial &&
+            sprite.final
+          ) {
+            const z = cs.measureZoom ?? 1;
+            const from = descale(sprite.initial.page, z);
+            const to = descale(sprite.final.page, z);
+            const W = Math.max(from.width, to.width);
+            const H = Math.max(from.height, to.height);
+            if (
+              sprite.crop &&
+              sprite.crop.length >= 3 &&
+              (Math.abs(from.width - to.width) > 0.5 ||
+                Math.abs(from.height - to.height) > 0.5) &&
+              W > 0 &&
+              H > 0
+            ) {
+              const sameColumn =
+                Math.abs(centreOf(to).x - centreOf(from).x) <= 5;
+              const l0 = sameColumn ? (W - from.width) / 2 : 0;
+              const r0 = sameColumn ? (W - from.width) / 2 : W - from.width;
+              const l1 = sameColumn ? (W - to.width) / 2 : 0;
+              const r1 = sameColumn ? (W - to.width) / 2 : W - to.width;
+              const b0 = H - from.height;
+              const b1 = H - to.height;
+
+              // Hold the card at its wider/taller box once for the flight so
+              // zero width/height layout runs per frame.
+              if (to.width < from.width - 0.5 || to.height < from.height - 0.5) {
+                const holdValues: Record<string, PropValue> = {
+                  maxWidth: 'none',
+                };
+                if (to.width < from.width - 0.5) {
+                  holdValues['width'] = `${W.toFixed(2)}px`;
+                }
+                if (to.height < from.height - 0.5) {
+                  holdValues['height'] = `${H.toFixed(2)}px`;
+                }
+                cues.push({
+                  duration: r.longest,
+                  hold: { fill: false, values: holdValues },
+                  kind: 'hold',
+                  offset,
+                  sprite,
+                });
+              }
+
+              const childSprite = (el: HTMLElement): Sprite => ({
+                element: el,
+                id: null,
+                node: { ...sprite.node, element: el, id: null },
+                role: null,
+                type: 'kept',
+              });
+
+              // GPU crop layers 0 (left), 1 (right + bottom), 2 (counter-translate)
+              const [layer0, layer1, layer2] = sprite.crop;
+              const s0 = childSprite(layer0!);
+              const s1 = childSprite(layer1!);
+              const s2 = childSprite(layer2!);
+              cues.push(
+                {
+                  duration: r.longest,
+                  hold: { fill: false, values: { overflow: 'hidden' } },
+                  kind: 'hold',
+                  offset,
+                  sprite: s0,
+                },
+                {
+                  duration: r.longest,
+                  kind: 'move',
+                  offset,
+                  sprite: s0,
+                  target: { x: [l0, l1] },
+                  transition,
+                },
+                {
+                  duration: r.longest,
+                  hold: { fill: false, values: { overflow: 'hidden' } },
+                  kind: 'hold',
+                  offset,
+                  sprite: s1,
+                },
+                {
+                  duration: r.longest,
+                  kind: 'move',
+                  offset,
+                  sprite: s1,
+                  target: {
+                    x: [-(l0 + r0), -(l1 + r1)],
+                    y: [-b0, -b1],
+                  },
+                  transition,
+                },
+                {
+                  duration: r.longest,
+                  kind: 'move',
+                  offset,
+                  sprite: s2,
+                  target: { x: [r0, r1], y: [b0, b1] },
+                  transition,
+                },
+              );
+
+              // Paint-only card surface carries rounded border + shadow on GPU
+              if (sprite.surface) {
+                cues.push({
+                  duration: r.longest,
+                  kind: 'move',
+                  offset,
+                  sprite: childSprite(sprite.surface.element),
+                  target: {
+                    scaleX: [(W - l0 - r0) / W, (W - l1 - r1) / W],
+                    scaleY: [(H - b0) / H, (H - b1) / H],
+                    x: [l0, l1],
+                  },
+                  transition,
+                });
+              }
+
+              // Independent GPU translateX for each pinned header element
+              // (realm icon left, title center, actions right) at 1:1 scale
+              const headerEl = sprite.element.querySelector<HTMLElement>(
+                '[data-stack-item-header]',
+              );
+              if (headerEl) {
+                const pinMoves: [string, number, number][] = [
+                  ['left', l0, l1],
+                  ['center', (l0 - r0) / 2, (l1 - r1) / 2],
+                  ['right', -r0, -r1],
+                ];
+                for (const [pin, startX, endX] of pinMoves) {
+                  if (Math.abs(startX) < 0.5 && Math.abs(endX) < 0.5) {
+                    continue;
+                  }
+                  const el = headerEl.querySelector<HTMLElement>(
+                    `[data-choreo-pin="${pin}"]`,
+                  );
+                  if (el) {
+                    cues.push({
+                      duration: r.longest,
+                      kind: 'move',
+                      offset,
+                      sprite: childSprite(el),
+                      target: { x: [startX, endX] },
+                      transition,
+                    });
+                  }
+                }
+              }
+            }
+          }
+          if (r.surface && sprite.surface) {
+            // the surface is its own participant for the run: a move whose
+            // scales rest at 1, released like any flight's
+            cues.push({
+              duration: r.longest,
+              kind: 'move',
+              offset,
+              sprite: {
+                element: sprite.surface.element,
+                id: null,
+                node: sprite.surface.node,
+                role: null,
+                type: 'kept',
+              },
+              target: r.surface,
+              transition,
+            });
+          }
           longest = Math.max(longest, offset + r.longest);
           // the counterpart-skin policy (§6.3): the claimed leaver rides the
           // same flight, and the two skins swap during it or at its landing
           const cp = sprite.counterpart;
-          const swap = step.swap ?? 'during';
-          // a far match's sender is released to its own region, not carried
-          // here — there is no second skin to fly (§3.2)
-          if (cp && !cp.sent && swap !== 'none' && sprite.final && cp.initial) {
+          // a still of the receiver itself is carried whole and handed over
+          // at the landing: crossing over during the flight would show the
+          // live element laid out in its new form, which is what it spares
+          const swap = cp?.raster ? 'settle' : (step.swap ?? 'during');
+          // Glass reshapes; it never fades. A surface marked
+          // `data-choreo-frost` is frosted glass, and glass faded with
+          // opacity shows the sharp world through it in proportion, a double
+          // exposure. Its old skin is the glass alone: it travels top-left
+          // pinned with no scale, its window closing onto the receiver's box,
+          // opaque and UNDER the receiver, which carries every face and row
+          // that moves; the receiver's own window ('clip') opens wherever it
+          // is the larger, so from the first frame it covers the skin there.
+          // At the landing the two are one box, and the skin is dropped.
+          const frost =
+            cp?.element?.hasAttribute('data-choreo-frost') &&
+            sprite.element?.hasAttribute('data-choreo-frost');
+          if (
+            frost &&
+            cp &&
+            !cp.sent &&
+            swap !== 'none' &&
+            sprite.final &&
+            cp.initial
+          ) {
+            const cpz = cs.measureZoom ?? 1;
+            const from = descale(cp.initial.page, cpz);
+            const to = descale(sprite.final.page, cpz);
+            const px = (v: number) => Math.max(0, v).toFixed(2);
+            // a skin a replaced run left mid-close goes on from the window
+            // it stands at, never reopening
+            const [t, ir, b, l] = insetOf(cp.element);
+            const glass: Record<string, unknown> = {
+              clipPath: rounded(
+                [
+                  `inset(${px(t)}px ${px(ir)}px ${px(b)}px ${px(l)}px)`,
+                  `inset(${px(t)}px ${px(from.width - l - to.width)}px ${px(from.height - t - to.height)}px ${px(l)}px)`,
+                ],
+                cp.surface?.radius ?? radiusOf(cp.element),
+              ),
+            };
+            const dx = to.x - (from.x + l);
+            const dy = to.y - (from.y + t);
+            if (Math.abs(dx) > 0.5) {
+              glass['x'] = [0, dx];
+            }
+            if (Math.abs(dy) > 0.5) {
+              glass['y'] = [0, dy];
+            }
+            cues.push({
+              duration: r.longest,
+              kind: 'move',
+              offset,
+              sprite: cp,
+              target: glass,
+              transition,
+            });
+            cues.push({
+              duration: r.longest,
+              hold: {
+                fill: false,
+                values: { zIndex: UNDER },
+              },
+              kind: 'hold',
+              offset,
+              sprite: cp,
+            });
+            // one glass at a time: where the receiver lands inside the skin,
+            // the closing skin is the glass and the receiver draws only what
+            // it carries over it; where the receiver is the larger, it is the
+            // glass from the first frame and the skin under it is not drawn
+            const inside =
+              to.width <= from.width - l - ir + 0.5 &&
+              to.height <= from.height - t - b + 0.5;
+            cues.push({
+              duration: r.longest,
+              hold: {
+                fill: false,
+                values: inside
+                  ? {
+                      backdropFilter: 'none',
+                      backgroundColor: 'transparent',
+                      backgroundImage: 'none',
+                      boxShadow: 'none',
+                      transition: 'none',
+                      WebkitBackdropFilter: 'none',
+                    }
+                  : { opacity: 0 },
+              },
+              kind: 'hold',
+              offset,
+              sprite: inside ? sprite : cp,
+            });
+          } else if (
+            cp &&
+            !cp.sent &&
+            swap !== 'none' &&
+            sprite.final &&
+            cp.initial
+          ) {
             const cpz = cs.measureZoom ?? 1;
             const from = descale(cp.initial.page, cpz);
             const to = descale(sprite.final.page, cpz);
             const cpTarget: Record<string, unknown> = {};
-            if (step.size === 'scale' || step.size === 'crop') {
+            // under 'clip' the live receiver never scales, but its old skin
+            // is the engine's own layer (a leaver, or a press's copy of its
+            // source): it rides as under 'crop', one uniform scale and a
+            // window of its own, so the source's face grows into the card
+            if (
+              step.size === 'scale' ||
+              step.size === 'crop' ||
+              step.size === 'clip' ||
+              step.size === 'surface' ||
+              step.size === 'surface-center'
+            ) {
               // the old skin rides the same match-box flight as its
               // receiver, mirrored: identity at its own seat, landing with
               // its SUBJECT on the receiver's — transform only, layout
@@ -711,7 +1524,11 @@ function resolveStep(
               // receiver's match block). Under 'crop' the scale is
               // uniform and its own crop window closes to the receiver's
               // frame as it lands.
-              const crop = step.size === 'crop';
+              const crop =
+                step.size === 'crop' ||
+                step.size === 'clip' ||
+                step.size === 'surface' ||
+                step.size === 'surface-center';
               const cpm = matchBoxes(cp.initial, sprite.final, from, to, cpz);
               const mf = centreOf(cpm.from);
               const mt = centreOf(cpm.to);
@@ -746,10 +1563,13 @@ function resolveStep(
                   from.y + from.height - pre(cpm.to.y + cpm.to.height),
                 );
                 if (cb > 0.5) {
-                  cpTarget['clipPath'] = [
-                    'inset(0px 0px 0px 0px)',
-                    `inset(0px 0px ${cb.toFixed(2)}px 0px)`,
-                  ];
+                  cpTarget['clipPath'] = rounded(
+                    [
+                      'inset(0px 0px 0px 0px)',
+                      `inset(0px 0px ${cb.toFixed(2)}px 0px)`,
+                    ],
+                    cp.surface?.radius,
+                  );
                 }
               } else {
                 if (ex !== 1) {
@@ -813,7 +1633,10 @@ function resolveStep(
                 });
                 cues.push({
                   duration: r.longest,
-                  hold: { fill: false, values: { zIndex: 3 } },
+                  hold: {
+                    fill: false,
+                    values: { zIndex: stackOf('counterpart', 0, cs.depth) },
+                  },
                   kind: 'hold',
                   offset,
                   sprite: cp,
@@ -847,6 +1670,35 @@ function resolveStep(
                 offset,
                 sprite,
               });
+              if (cp.raster) {
+                // a still of the receiver itself lands exactly over it: it
+                // fades as the receiver is revealed under it, so the old face
+                // crosses into the new one at the landing instead of standing
+                // over it until the run ends
+                cues.push({
+                  duration: HAND_OVER_MS,
+                  kind: 'tween',
+                  offset: offset + r.longest,
+                  sprite: cp,
+                  target: { opacity: [1, 0] },
+                  transition: {
+                    duration: HAND_OVER_MS / 1000,
+                    ease: 'easeOut',
+                  },
+                });
+                longest = Math.max(longest, offset + r.longest + HAND_OVER_MS);
+                if (cp.header) {
+                  cues.push(
+                    ...headerCues(
+                      cp.header,
+                      offset,
+                      r.longest,
+                      transition,
+                      cs.measureZoom ?? 1,
+                    ),
+                  );
+                }
+              }
             }
           }
         }
@@ -855,7 +1707,11 @@ function resolveStep(
       case 'hold': {
         const values: Record<string, PropValue> = {};
         for (const key in (step as HoldStep).props) {
-          values[key] = single(resolve(step.props[key]!, sprite, cs));
+          const to = resolve(step.props[key]!, sprite, cs);
+          // a declined property holds nothing, as it animates nothing
+          if (to !== undefined) {
+            values[key] = single(to);
+          }
         }
         cues.push({
           duration: step.ms ?? 0,
@@ -1012,9 +1868,9 @@ function resolveStep(
         // paint, never layout: the region's fast keep declines a pass by
         // fingerprinting every participant's offsetLeft/Top/Width/Height,
         // so a follower writing real width would fail that fingerprint on
-        // every frame and put the whole region back into release-and-
-        // reassert once per frame — the jitter the fast keep exists to
-        // prevent. Caught here, where the author can still read the name.
+        // every frame and replace the run once per frame — the jitter the
+        // fast keep exists to prevent. Caught here, where the author can
+        // still read the name.
         for (const key of Object.keys(step.rest)) {
           if (!DERIVABLE.has(key)) {
             throw new Error(
@@ -1149,10 +2005,20 @@ export default function compile(
   // claim: a camera or a scroll is a statement about the scene, and an
   // unqualified `of` (match everything) is not a choice of sprite.
   const explicit = new Set<Sprite>();
+  const declared = (claims: Query | Query[] | undefined) => {
+    for (const q of claims === undefined ? [] : [claims].flat()) {
+      for (const s of cs.sprites(q)) {
+        explicit.add(s);
+      }
+    }
+  };
   const claim = (node: TimelineNode) => {
     if (isGate(node)) {
       return;
     }
+    // a declared claim takes its sprites whatever the node is: a block
+    // (c.Claim, a composite's whole group) or a step
+    declared(node.claims);
     if (isBlock(node)) {
       node.children.forEach(claim);
       return;
@@ -1169,7 +2035,10 @@ export default function compile(
     const q = node.of;
     const selective = Array.isArray(q)
       ? q.length > 0
-      : q.id !== undefined || q.role !== undefined || q.type !== undefined;
+      : q.id !== undefined ||
+        q.role !== undefined ||
+        q.type !== undefined ||
+        q.state !== undefined;
     if (!selective) {
       return;
     }
@@ -1423,7 +2292,7 @@ export function continuation(
 ): Cue | null {
   const step: MoveStep = { kind: 'move', of: {}, size: 'scale' };
   const r = resolveMove(step, sprite, cs);
-  if (!r) {
+  if (!r || r === 'still') {
     return null;
   }
   // inherit only a spring's character: a tween's fixed duration was cut

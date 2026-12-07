@@ -10,6 +10,8 @@ import { modifier } from 'ember-modifier';
 import { type AnchorRef, at } from './anchors.ts';
 import type { BeaconRef } from './beacons.ts';
 import type { GestureRef } from './gesture.ts';
+import type { ReturnRef } from './press.ts';
+import { stackOf } from './stack.ts';
 import type {
   Block,
   Camera3DWaypoint,
@@ -26,6 +28,8 @@ import type {
 } from './types.ts';
 
 interface Provider {
+  /** the step's args, for the one the collector reads (`armed`) */
+  readonly args: object;
   node(): TimelineNode;
 }
 
@@ -34,18 +38,39 @@ const providers = new WeakMap<Element, Provider>();
 /** unnamed crossings still need a stable, unique inner anchor name */
 let crossings = 0;
 
-/** the steps directly inside an element, in document order; a nested <Choreo> is another region's */
+/**
+ * A crossing's receiver, over what it covers, by the region's declared
+ * depth. One function for every crossing and every pass: a score is
+ * fingerprinted with its functions by identity, so one made afresh in
+ * `node()` changed the print every render, and a flight no render had
+ * changed was never kept on the fast path (ADR 019 §1.4).
+ */
+const RECEIVED_OVER: PropSource = (_sprite, cs) =>
+  stackOf('received', 0, cs.depth);
+
+/**
+ * The steps directly inside an element, in document order: one nested in a
+ * block is the block's, and one inside a nested <Choreo> is that region's.
+ * One native query finds the markers; walking the region's whole subtree
+ * for them cost 10 ms a pass on a board of cards.
+ */
 export function collect(el: Element): TimelineNode[] {
   const out: TimelineNode[] = [];
-  for (const child of Array.from(el.children)) {
-    if (child.hasAttribute('data-choreo')) {
+  for (const marker of Array.from(
+    el.querySelectorAll('[data-choreo-step], [data-choreo-block]'),
+  )) {
+    if (
+      marker.parentElement?.closest(
+        '[data-choreo-step], [data-choreo-block], [data-choreo]',
+      ) !== el
+    ) {
       continue;
     }
-    const provider = providers.get(child);
-    if (provider) {
+    const provider = providers.get(marker);
+    // a disarmed step (`@armed={{false}}`, while a gutter drags) is not
+    // in the score: the same as not rendering it, said as an argument
+    if (provider && (provider.args as { armed?: unknown }).armed !== false) {
       out.push(provider.node());
-    } else {
-      out.push(...collect(child));
     }
   }
   return out;
@@ -54,12 +79,14 @@ export function collect(el: Element): TimelineNode[] {
 /**
  * args that are the step's own; every other named arg is a property to animate.
  * `rotate` is NOT here although Move has a `@rotate` arg: on a Tween or
- * Spring it is a property (Keynote's Spin), and Move never reads its props.
+ * Spring it is a property (a spin), and Move never reads its props.
  */
 const RESERVED = new Set([
   'align',
+  'armed',
   'at',
   'by',
+  'claims',
   'delay',
   'duration',
   'ease',
@@ -129,8 +156,19 @@ const msOf = toMs;
 /** the args every step shares — a composite step extends this */
 export interface StepArgsBase {
   [prop: string]: unknown;
+  /**
+   * `false` takes the step out of the score for this render, as not
+   * rendering it would, said where the gesture that disarms it is known
+   * (ADR 011 §1.7): a crossing while a gutter drags
+   */
+  armed?: boolean;
   /** `{{at 'name' 0.4}}` / `{{after 'name' 0.2}}` — start against a named step */
   at?: AnchorRef;
+  /**
+   * sprites this step takes from the generic steps beside it (the yield
+   * rule) without naming them in `@of`
+   */
+  claims?: Query | Query[];
   /** seconds before the step starts, inside its slot */
   delay?: number;
   /** a label other steps may anchor against */
@@ -219,6 +257,7 @@ export class Tween extends StepComponent<
       by,
       delay: msOf(delay),
       ease,
+      claims: this.args.claims,
       kind: 'tween',
       name: this.args.name,
       ms: duration * 1000,
@@ -246,6 +285,7 @@ export class Spring extends StepComponent<
       at: this.args.at,
       by,
       delay: msOf(delay),
+      claims: this.args.claims,
       kind: 'spring',
       name: this.args.name,
       of,
@@ -262,20 +302,34 @@ export class Move extends StepComponent<
     /** seconds; with @ease, the tween form of the flight */
     duration?: number;
     ease?: string | readonly number[];
-    /** `{{c.beacon 'compose'}}` or `{{c.gesture}}` — fly in from that box */
-    from?: BeaconRef | GestureRef;
+    /**
+     * `{{c.beacon 'compose'}}` or `{{c.gesture}}` — fly in from that box;
+     * `{{c.returnAddress}}` — open out of the thing a press opened it from
+     */
+    from?: BeaconRef | GestureRef | ReturnRef;
     /** an SVG path for the journey, drawn from where the sprite stands */
     path?: string;
     /** 'auto' orients along the tangent; a number adds a constant offset */
     rotate?: 'auto' | number;
-    size?: boolean | 'crop' | 'scale';
+    size?:
+      | boolean
+      | 'crop'
+      | 'scale'
+      | 'uniform'
+      | 'clip'
+      | 'surface'
+      | 'surface-center'
+      | 'frame';
     /** measure the delta in 'page' (default) or the sprite's 'parent' space */
     space?: 'page' | 'parent';
     spring?: SpringSpec;
     /** counterpart skins: 'during' (default), 'settle', or 'none' */
     swap?: 'during' | 'none' | 'settle';
-    /** `{{c.beacon 'trash'}}` — fly out to that box rather than to where the sprite landed */
-    to?: BeaconRef;
+    /**
+     * `{{c.beacon 'trash'}}` — fly out to that box rather than to where the
+     * sprite landed; `{{c.returnAddress}}` — back into what it came out of
+     */
+    to?: BeaconRef | ReturnRef;
   }
 > {
   node(): TimelineNode {
@@ -300,6 +354,7 @@ export class Move extends StepComponent<
       delay: msOf(delay),
       ease,
       from,
+      claims: this.args.claims,
       kind: 'move',
       name: this.args.name,
       ms: msOf(duration),
@@ -339,6 +394,24 @@ export class Hold extends StepComponent<
  * `<c.Wait />` — a hole in a sequence. It has no subject: `@of` is accepted
  * (a wait can be laddered across sprites with `@stagger`) but never needed.
  */
+/**
+ * A declared claim and nothing else: the sprites `@of` names are taken
+ * from the generic steps beside it (the yield rule) and left as they are
+ * rendered. A face that arrives or leaves with its card does nothing of
+ * its own; the card comes and goes, and this keeps the crossing from
+ * fading the face a second time inside it. It compiles to no cue.
+ */
+export class Claim extends StepComponent<StepArgs> {
+  node(): TimelineNode {
+    return {
+      children: [],
+      claims: this.args.of,
+      kind: 'parallel',
+      name: this.args.name,
+    };
+  }
+}
+
 export class Wait extends StepComponent<
   StepArgsBase & { duration: number; of?: Query | Query[] }
 > {
@@ -762,7 +835,7 @@ export class Tether extends StepComponent<
  * scene had fades as the flight lifts off, everything paired flies (skins
  * swapping per `@swap`), and what only the new scene has fades in near the
  * settle. One step in the template; a whole overlapped score on the clock —
- * Keynote's Magic Move does not wait for the dissolve to finish before the
+ * A crossing does not wait for the dissolve to finish before the
  * movers leave, and a crossing that does reads as three acts, not one.
  *
  * It is also the reference COMPOSITE step, and deliberately written in
@@ -779,6 +852,14 @@ export class Crossing extends StepComponent<
     ease?: Easing;
     /** seconds to fade what only the old scene had */
     leave?: number;
+    /**
+     * What flies: `'received'` (default), the elements an arriving element
+     * claimed from a leaving one, a route swap's pairs; or `'moved'`, every
+     * element kept across the pass whose box changed, received ones
+     * included: a scene whose layout changes in place (a workspace
+     * rearranged, a pane resized) gets the same crossing.
+     */
+    movers?: 'received' | 'moved';
     /** arrivals start at this fraction of the flight — near the settle */
     overlap?: number;
     /**
@@ -786,7 +867,15 @@ export class Crossing extends StepComponent<
      * width, tops pinned, extra height clipped. `'scale'` stretches
      * per-axis; `true` writes layout width/height (reflows a grid row).
      */
-    size?: boolean | 'crop' | 'scale';
+    size?:
+      | boolean
+      | 'crop'
+      | 'scale'
+      | 'uniform'
+      | 'clip'
+      | 'surface'
+      | 'surface-center'
+      | 'frame';
     spring?: SpringSpec;
     /** the counterpart-skin policy, forwarded to the flight */
     swap?: 'during' | 'none' | 'settle';
@@ -808,6 +897,7 @@ export class Crossing extends StepComponent<
       duration,
       ease,
       leave = 0.18,
+      movers = 'received',
       overlap = 0.7,
       size = 'crop',
       spring,
@@ -832,7 +922,7 @@ export class Crossing extends StepComponent<
           kind: 'move',
           ms: toMs(duration),
           name: FLIGHT,
-          of: { type: 'received' },
+          of: { type: movers },
           // iOS's rule: uniform scale matched by cover, the aspect mismatch
           // cropped by the interpolating window — never a stretch, and
           // never layout (a receiver animating real width/height reflows
@@ -846,7 +936,9 @@ export class Crossing extends StepComponent<
           generic: true,
           kind: 'hold',
           of: { type: 'received' },
-          props: { zIndex: 2 },
+          props: {
+            zIndex: RECEIVED_OVER,
+          },
         },
         {
           at: at(FLIGHT, overlap),
