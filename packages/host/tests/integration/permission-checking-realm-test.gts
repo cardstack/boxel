@@ -202,6 +202,24 @@ const classroomPolicy: LooseSingleCardDocument = {
   },
 };
 
+// Lets a teacher rename their own classroom, and grants nobody a read of one,
+// so the classroom a rename acts on is one the caller can't load.
+const classroomRenameOnlyPolicy: LooseSingleCardDocument = {
+  data: {
+    type: 'card',
+    attributes: {
+      cardInfo: { name: 'Classrooms' },
+      rules: [
+        {
+          targetType: { module: `${DEFINITIONS}classroom`, name: 'Classroom' },
+          grants: [{ operation: 'rename', where: TEACHES }],
+        },
+      ],
+    },
+    meta: { adoptsFrom: REALM_POLICY },
+  },
+};
+
 // Lets any signed-in caller read a classroom or an automation.
 const classroomAndAutomationPolicy: LooseSingleCardDocument = {
   data: {
@@ -1222,6 +1240,109 @@ return { title: card.attributes.title, source, exists };`,
     assert.true(
       refusal instanceof OperationsError,
       `the plain create, which the policy does not grant, is refused by the realm: ${String(refusal)}`,
+    );
+  });
+
+  test("a Realm Runner script runs a rename the policy grants on a classroom it doesn't let the user read, named with its type, and the realm refuses one it does not grant", async function (assert) {
+    let adapter = await setupSchool({
+      enforcePermissions: true,
+      policy: classroomRenameOnlyPolicy,
+    });
+    await signInToSchoolAfresh();
+
+    let { untyped, renamed, refused } = await runInSchool(
+      `const type = { module: '${DEFINITIONS}classroom', name: 'Classroom' };
+let untyped;
+try {
+  await realm.operations.invoke('classrooms/room-204', 'rename', { title: 'Renamed' });
+} catch (e) {
+  untyped = e.message;
+}
+let [renamed] = await realm.operations.invokeBatchOperation([
+  { path: 'classrooms/room-204', type, operation: 'rename', payload: { title: 'Renamed' } },
+]);
+let refused;
+try {
+  await realm.operations.invoke('classrooms/room-205', 'rename', { title: 'Renamed' }, { type });
+} catch (e) {
+  refused = e.message;
+}
+return { untyped, renamed: renamed.id, refused };`,
+    );
+    assert.true(
+      /did not load.*give the card's type/.test(untyped),
+      `without its type, the classroom the user can't read is refused before anything is sent, saying to name the type: ${untyped}`,
+    );
+    assert.strictEqual(
+      renamed,
+      ROOM_204,
+      'named with its type, the rename the policy grants runs, and answers the classroom it wrote',
+    );
+    assert.strictEqual(
+      await storedTitle(adapter, 'classrooms/room-204.json'),
+      'Renamed',
+      'and lands',
+    );
+    assert.true(
+      /no such target/.test(refused),
+      `the realm refuses the rename it does not grant: ${refused}`,
+    );
+    assert.strictEqual(
+      await storedTitle(adapter, 'classrooms/room-205.json'),
+      'Room 205',
+      'and nothing was written',
+    );
+  });
+
+  test("the AI assistant runs a rename the policy grants on a classroom it doesn't let the user read, named with its type, and the realm refuses one it does not grant", async function (assert) {
+    let adapter = await setupSchool({
+      enforcePermissions: true,
+      policy: classroomRenameOnlyPolicy,
+    });
+    await signInToSchoolAfresh();
+
+    let tool = new InvokeCardOperationTool(
+      getService('tool-service').toolContext,
+    );
+    // The type as the AI context names it, from the policy's rule.
+    let type = { module: `${DEFINITIONS}classroom`, name: 'Classroom' };
+
+    let result = await tool.execute({
+      cardId: ROOM_204,
+      type,
+      operation: 'rename',
+      payload: { title: 'Renamed' },
+    } as any);
+    assert.strictEqual(
+      result.cardId,
+      ROOM_204,
+      'the rename the policy grants runs, and answers the classroom it wrote',
+    );
+    assert.strictEqual(
+      await storedTitle(adapter, 'classrooms/room-204.json'),
+      'Renamed',
+      'and lands',
+    );
+
+    let refusal: unknown;
+    try {
+      await tool.execute({
+        cardId: ROOM_205,
+        type,
+        operation: 'rename',
+        payload: { title: 'Renamed' },
+      } as any);
+    } catch (e) {
+      refusal = e;
+    }
+    assert.true(
+      refusal instanceof OperationsError,
+      `the rename the policy does not grant is refused by the realm: ${String(refusal)}`,
+    );
+    assert.strictEqual(
+      await storedTitle(adapter, 'classrooms/room-205.json'),
+      'Room 205',
+      'and nothing was written',
     );
   });
 });

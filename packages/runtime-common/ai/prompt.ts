@@ -3630,8 +3630,9 @@ function readOnlyWorkspaceNote(
 
 // Both tools reach an operation through a card, or through its type alone,
 // named the way a policy names it, so a granted create runs in a workspace
-// that holds no card of the type yet.
-const OFFER_GRANTED_OPERATIONS = `When the user asks what they can do here, or asks for a change that an operation the policy grants would make, offer that operation and run it with invoke-card-operation, or realm.operations in run-realm-code, instead of telling them they need write access. An operation on a type, such as a create, needs no card of that type: name the type by its module and export, as "type" with "realm" in invoke-card-operation, or as { module, name } in place of the path in realm.operations.invoke.`;
+// that holds no card of the type yet. A card the user can't read is reached
+// with its type named beside it, since the host can't learn the type from it.
+const OFFER_GRANTED_OPERATIONS = `When the user asks what they can do here, or asks for a change that an operation the policy grants would make, offer that operation and run it with invoke-card-operation, or realm.operations in run-realm-code, instead of telling them they need write access. An operation on a type, such as a create, needs no card of that type: name the type by its module and export, as "type" with "realm" in invoke-card-operation, or as { module, name } in place of the path in realm.operations.invoke. A grant of an operation on a card doesn't let the user read that card, so where the card doesn't load, name its type beside it the same way: as "type" with "cardId" in invoke-card-operation, or as { type } after the payload in realm.operations.invoke.`;
 
 // Text from a policy, which the realm's owner writes, as a Markdown code span
 // on one line. A line break in it would end the list entry it is part of, and

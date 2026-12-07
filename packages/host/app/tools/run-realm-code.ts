@@ -61,6 +61,7 @@ import {
   assertPayloadSuppliesParams,
   invokeOnType,
   loadOperationType,
+  standInForCard,
   type OperationsBucket,
 } from '../lib/card-operation-invocation';
 import {
@@ -551,11 +552,16 @@ type CardRead =
 
 // One operation a card's type declares, named by the card it acts on, or by
 // the type itself - its module and export - for an operation that acts on the
-// type, such as a create where the realm holds no card of the type.
+// type, such as a create where the realm holds no card of the type. A card may
+// come with its type too, which says what the operation is where the realm
+// doesn't let the user read the card.
 type OperationEntry = {
   operation: string;
   payload: Record<string, unknown> | undefined;
-} & ({ cardId: string } | { type: ResolvedCodeRef });
+} & (
+  | { cardId: string; cardType?: ResolvedCodeRef }
+  | { type: ResolvedCodeRef }
+);
 
 // What the realm answered for one operation: a write names the card it wrote
 // and the version that card now holds, a read answers the document, and a
@@ -1850,7 +1856,13 @@ class RealmFsSession {
       case 'cards.update':
         return await this.updateCard(args[0], args[1]);
       case 'operations.invoke': {
-        let entry = this.operationEntry(method, args[0], args[1], args[2]);
+        let entry = this.operationEntry(
+          method,
+          args[0],
+          args[1],
+          args[2],
+          this.invokeOptionsType(args[3]),
+        );
         let [answer] = await this.runOperationEntries([entry]);
         return answer;
       }
@@ -1871,12 +1883,17 @@ class RealmFsSession {
               'each realm.operations.invokeBatchOperation entry is { path, operation, payload }',
             );
           }
-          let { path, operation, payload } = item as Record<string, unknown>;
+          let { path, type, operation, payload } = item as Record<
+            string,
+            unknown
+          >;
           // A type is refused where it stands in for the path: as
           // { module, name } in the path slot, which `operationEntry`
           // otherwise reads as a type, or as a `type` member on an entry with
           // no path. An entry with a path names a card even when it carries a
-          // `type` too, as a card spread from realm.cards.search does.
+          // `type` too, as a card spread from realm.cards.search does, and
+          // the type is the card's: it says what the operation is where the
+          // card can't be read.
           if (
             (path !== null && typeof path === 'object') ||
             (path === undefined && 'type' in item)
@@ -1887,7 +1904,15 @@ class RealmFsSession {
               'a realm.operations.invokeBatchOperation entry names a card by its path; run an operation on a type with realm.operations.invoke(type, operation, payload)',
             );
           }
-          return this.operationEntry(method, path, operation, payload);
+          return this.operationEntry(
+            method,
+            path,
+            operation,
+            payload,
+            type === undefined || type === null
+              ? undefined
+              : this.cardType(method, type),
+          );
         });
         return await this.runOperationEntries(entries);
       }
@@ -2475,6 +2500,7 @@ class RealmFsSession {
     path: unknown,
     operation: unknown,
     payload: unknown,
+    cardType?: ResolvedCodeRef,
   ): OperationEntry {
     if (typeof operation !== 'string' || operation.length === 0) {
       throw new TypeError(
@@ -2492,6 +2518,11 @@ class RealmFsSession {
     }
     let given = (payload ?? undefined) as Record<string, unknown> | undefined;
     if (path !== null && typeof path === 'object') {
+      if (cardType) {
+        throw new TypeError(
+          `realm.${method} takes a card's type beside its path; an operation on a type names the type alone, in place of the path`,
+        );
+      }
       if (!isResolvedCodeRef(path)) {
         throw new TypeError(
           `realm.${method} names a type as { module, name }: the module that exports it, and the export's name`,
@@ -2508,7 +2539,40 @@ class RealmFsSession {
     // A cards.update of the same card is saved after the script, and would
     // overwrite what the operation did, or be refused for it.
     this.assertNoCardUpdate(`${cardId}.json`);
-    return { cardId, operation, payload: given };
+    return {
+      cardId,
+      ...(cardType ? { cardType } : {}),
+      operation,
+      payload: given,
+    };
+  }
+
+  // The card's type, as realm.operations.invoke's options give it.
+  private invokeOptionsType(options: unknown): ResolvedCodeRef | undefined {
+    if (options === undefined || options === null) {
+      return undefined;
+    }
+    if (typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError(
+        'realm.operations.invoke takes its options as { type }, the type of the card at the path',
+      );
+    }
+    let { type } = options as { type?: unknown };
+    return type === undefined || type === null
+      ? undefined
+      : this.cardType('operations.invoke', type);
+  }
+
+  private cardType(
+    method: RealmRunnerCallMethod,
+    type: unknown,
+  ): ResolvedCodeRef {
+    if (type === null || typeof type !== 'object' || !isResolvedCodeRef(type)) {
+      throw new TypeError(
+        `realm.${method} names a card's type as { module, name }: the module that exports it, and the export's name`,
+      );
+    }
+    return { module: type.module, name: type.name };
   }
 
   // Sends the operations at once, not when the script finishes: the realm
@@ -4484,7 +4548,12 @@ export default class RunRealmCodeTool extends HostBaseTool<
     'request with realm.operations.invokeBatchOperation([{ path, operation, ' +
     'payload }]) (prefer them over realm.cards.update when the type ' +
     'declares one for the change; each runs at once and answers { path, ' +
-    'operation, id, version } for a write). To run an operation on a type ' +
+    'operation, id, version } for a write). The realm can grant an ' +
+    "operation on a card it doesn't let the user read; give such a card's " +
+    'type as { module, name }, the way the policy names it, with ' +
+    'realm.operations.invoke(path, operation, payload, { type }) or as a ' +
+    'batch entry\'s "type", and it says what the operation is where the ' +
+    "card can't be read. To run an operation on a type " +
     'itself, such as a create where the workspace holds no card of the ' +
     'type, pass the type as { module, name } in place of the path to ' +
     'realm.operations.invoke (a relative module is read from the realm ' +
@@ -5760,13 +5829,32 @@ export default class RunRealmCodeTool extends HostBaseTool<
     let cards = new Map<string, CardDef>();
     for (let [index, card] of loaded.entries()) {
       let cardId = cardIds[index]!;
-      if (!isCardInstance(card)) {
-        let entry = cardEntries.find((one) => one.cardId === cardId)!;
+      if (isCardInstance(card)) {
+        cards.set(cardId, card);
+        continue;
+      }
+      // A card the realm doesn't let the user read is stood in for by the
+      // type its entry names, which is all the request needs: the realm
+      // judges the operation on the card itself.
+      let entry = cardEntries.find((one) => one.cardId === cardId)!;
+      let typed = cardEntries.find(
+        (one) => one.cardId === cardId && one.cardType,
+      );
+      if (!typed?.cardType) {
         throw new Error(
-          `cannot run "${entry.operation}": ${cardId} did not load: ${card.message}`,
+          `cannot run "${entry.operation}": ${cardId} did not load: ${card.message}. If the realm's policy grants this operation on a card the user can't read, give the card's type as { type: { module, name } }, the way the policy names it: the fourth argument of realm.operations.invoke, or a batch entry's "type"`,
         );
       }
-      cards.set(cardId, card);
+      cards.set(
+        cardId,
+        await standInForCard(
+          typed.operation,
+          typed.cardType,
+          cardId,
+          realmURL,
+          this.loaderService.loader,
+        ),
+      );
     }
     let bases = cardEntries.map((entry) => {
       let card = cards.get(entry.cardId)!;

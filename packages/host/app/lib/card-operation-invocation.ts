@@ -1,12 +1,14 @@
 import {
   ensureTrailingSlash,
   humanReadable,
+  meta,
   rri,
   type BaseOperation,
+  type CardResourceMeta,
   type Loader,
   type ResolvedCodeRef,
 } from '@cardstack/runtime-common';
-import { loadCardDef } from '@cardstack/runtime-common/code-ref';
+import { isCardDef, loadCardDef } from '@cardstack/runtime-common/code-ref';
 
 import type { BaseDef, CardDef } from '@cardstack/base/card-api';
 import type * as OperationsModule from '@cardstack/base/operations';
@@ -187,6 +189,38 @@ export async function loadOperationType(
       }`,
     );
   }
+}
+
+// A stored card the caller names by its id and its type, for an operation on
+// a card the realm doesn't let the caller read. The realm can grant a write on
+// a card without a read of it, and then refuses the load the card's type would
+// otherwise come from - yet the host only needs the type to know what the
+// operation is: its base, its params, and how to send it.
+//
+// So the card is stood in for by an instance of the named type that holds
+// nothing but the card's id and its realm, which is all the request is built
+// from: an operation on a card is sent by the card's id, and the realm
+// resolves and judges it against the type the card's own index row names, not
+// this one. A type the caller names wrongly can make the host refuse a name
+// the card carries, or send one it doesn't, which the realm then refuses; it
+// cannot make the realm run anything the card's own type and the policy don't
+// allow.
+export async function standInForCard(
+  name: string,
+  type: ResolvedCodeRef,
+  cardId: string,
+  realm: string,
+  loader: Loader,
+): Promise<CardDef> {
+  let Type = await loadOperationType(name, type, realm, loader);
+  if (!isCardDef(Type)) {
+    throw new Error(
+      `cannot run "${name}": ${humanReadable(type)} is not a card type, so it names no card's type`,
+    );
+  }
+  let card = new (Type as typeof CardDef)({ id: cardId });
+  card[meta] = { adoptsFrom: type, realmURL: realm } as CardResourceMeta;
+  return card;
 }
 
 // Invokes an operation on a type rather than on one of its cards, through the

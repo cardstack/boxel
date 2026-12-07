@@ -22,10 +22,12 @@ import {
   invokeOnType,
   loadOperationType,
   offeredHere,
+  standInForCard,
   type OperationsBucket,
 } from '../lib/card-operation-invocation';
 import HostBaseTool from '../lib/host-base-tool';
 
+import type RealmService from '../services/realm';
 import type StoreService from '../services/store';
 import type { CardDef } from '@cardstack/base/card-api';
 import type * as BaseToolModule from '@cardstack/base/command';
@@ -35,6 +37,7 @@ export default class InvokeCardOperationTool extends HostBaseTool<
   typeof BaseToolModule.InvokeCardOperationInput,
   typeof BaseToolModule.InvokeCardOperationResult
 > {
+  @service declare private realm: RealmService;
   @service declare private store: StoreService;
 
   static actionVerb = 'Invoke';
@@ -47,6 +50,8 @@ Naming an operation a card does not carry is refused with the list of the ones i
 
 Besides a type's declared operations, the plain "create" mints a new card of the type of the card at "cardId". It alone reads the other two inputs: "payload" as the new card's field values, "relationships" as the cards it is created linking to - JSON:API relationship objects such as {"author": {"links": {"self": "<card id>"}}} - and "realm" as where it lands, which defaults to the realm holding the card at "cardId". Every other operation reached through "cardId" acts on that card and runs in that card's own realm, so it takes neither "realm" nor "relationships".
 
+A card the realm doesn't let the user read can still be the target of an operation its policy grants them on it. Give its type too, as "type" beside "cardId": the module and export of the card's type, or of a type it extends, the way the policy names it. The type is used only when the card can't be read, to know what the operation is; the realm still runs and judges the operation on the card itself.
+
 An operation that acts on a type rather than on one of its cards - the plain "create", or a create the type declares - needs no card at all: give "type", the type's module and export name such as {"module": "https://realm.example/member", "name": "Member"} (the same pair a realm's policy names a type by), in place of "cardId", and "realm", the realm it runs in and where a card it creates lands. That is how the first card of a type is made in a realm that holds none. A relative "module" is read from the root of "realm". An operation that acts on a card is refused when named on a type, with the ones the type carries.
 
 A write answers the card it wrote and the version that card now holds; a read answers the document. A write whose indexing is still pending says so with "indexPending", and a search may not show it until it lands; set "skipIndexWait" to have a write answer without waiting for that indexing at all.`;
@@ -58,35 +63,64 @@ A write answers the card it wrote and the version that card now holds; a read an
   }
 
   // One of `cardId` and `type` is required too, which a schema of required
-  // fields cannot say, so `run` refuses a call naming neither or both.
+  // fields cannot say, so `run` refuses a call naming neither.
   requireInputFields = ['operation'];
 
   protected async run(
     input: BaseToolModule.InvokeCardOperationInput,
   ): Promise<BaseToolModule.InvokeCardOperationResult> {
     let type = givenType(input.type);
-    if (Boolean(input.cardId) === Boolean(type)) {
+    if (!input.cardId && !type) {
       throw new Error(
-        `"${input.operation}" is reached through exactly one of "cardId", a card to act on, and "type", a type to act on with no card - ${
-          input.cardId ? 'not both' : 'give one'
-        }.`,
+        `"${input.operation}" is reached through "cardId", a card to act on, or "type", a type to act on with no card - give one.`,
       );
     }
-    if (type) {
-      return await this.runOnType(input, type);
+    if (!input.cardId) {
+      return await this.runOnType(input, type!);
     }
-    return await this.runOnCard(input);
+    return await this.runOnCard(input, type);
+  }
+
+  // The card the operation acts on. A type given beside the card stands in
+  // for it only where the card doesn't load: a card the user may read is read,
+  // so its own type says what the operation is.
+  private async targetCard(
+    input: BaseToolModule.InvokeCardOperationInput,
+    type: CodeRef | undefined,
+  ): Promise<CardDef> {
+    let card = await this.store.get(input.cardId);
+    if (isCardInstance(card)) {
+      return card;
+    }
+    let unloaded = `cannot invoke "${input.operation}": ${input.cardId} did not load: ${card.message}`;
+    if (!type) {
+      throw new Error(
+        `${unloaded}. If the realm's policy grants this operation on a card the user can't read, give the card's type beside "cardId" as "type", the way the policy names it.`,
+      );
+    }
+    if (!isResolvedCodeRef(type)) {
+      throw new Error(
+        `"type" names a type by its module and export, as {"module": "<module>", "name": "<export>"}`,
+      );
+    }
+    let realm = await this.realm.findRealmURLOf(input.cardId);
+    if (!realm) {
+      throw new Error(`${unloaded}, and no realm answers for it`);
+    }
+    return await standInForCard(
+      input.operation,
+      type,
+      input.cardId,
+      realm,
+      this.loaderService.loader,
+    );
   }
 
   private async runOnCard(
     input: BaseToolModule.InvokeCardOperationInput,
+    type: CodeRef | undefined,
   ): Promise<BaseToolModule.InvokeCardOperationResult> {
-    let card = await this.store.get(input.cardId);
-    if (!isCardInstance(card)) {
-      throw new Error(
-        `cannot invoke "${input.operation}": ${input.cardId} did not load: ${card.message}`,
-      );
-    }
+    let card = await this.targetCard(input, type);
 
     let operationsModule = await this.loadOperationsModule();
     let bucketFor = operationsModule.operations as (
