@@ -1,6 +1,7 @@
-// The automations in other realms that read a realm (ADR 026 §1.6), for the
-// realm's direct writers: what the realm config's Automations section lists
-// under "Automations in other workspaces that read this workspace".
+// The automations in other realms that read or write a realm (ADR 026 §1.6),
+// for the realm's direct writers: what the realm config's Automations section
+// lists under "Automations in other workspaces that read or write this
+// workspace".
 //
 // An automation's card may name other realms for its runs to read or write,
 // and its payer must be a direct writer of each. So a realm's administrators

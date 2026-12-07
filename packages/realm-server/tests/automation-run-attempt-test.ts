@@ -1276,9 +1276,10 @@ module(basename(import.meta.filename), function (hooks) {
         [
           ['running', 'admission', null],
           ['running', 'script', null],
+          ['running', 'commit', 'Write'],
           ['complete', 'commit', 'Write'],
         ],
-        'the attempt reports its start, its admission and its end',
+        "the attempt reports its start, its admission, its script's end and its end",
       );
 
       // The realm's own reports (the milestones, the commit's claim and its

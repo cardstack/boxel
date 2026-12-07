@@ -6,6 +6,7 @@ import {
   cancelAutomationRun,
   claimAutomationRunCommit,
   finishAutomationRun,
+  recordAutomationRunScriptEnded,
   startAutomationRunAttempt,
   rri,
   SupportedMimeType,
@@ -1041,6 +1042,113 @@ module(basename(import.meta.filename), function (hooks) {
         ended.milestones[1].endedAt,
         commitStartedAt,
         "an ended run's last milestone ends where its commit started",
+      );
+    });
+
+    test("a commit refused before the run claims it fails in no milestone, and the script's last milestone ends where the script did", async function (assert) {
+      let { token, run } = await runOf();
+      let t0 = Date.now() - 10_000;
+      await sendLog(token, {
+        events: [
+          { kind: 'plan', at: t0, milestones: ['Fetch', 'Write'] },
+          { kind: 'milestone', at: t0, name: 'Fetch' },
+          { kind: 'milestone', at: t0 + 1_000, name: 'Write' },
+        ],
+      });
+      let ended = await recordAutomationRunScriptEnded(
+        dbAdapter,
+        run.id,
+        run.attempt!,
+      );
+      let scriptEndedAt = ended!.scriptEndedAt!;
+      let committing = await milestonesOf(run.id, Date.now() + 60_000);
+      assert.true(
+        committing.commitStarted,
+        'a run past its script is committing before it claims the commit',
+      );
+      assert.strictEqual(committing.current, null, 'it is in no milestone');
+      assert.strictEqual(committing.milestones[1].endedAt, scriptEndedAt);
+
+      // A realm refuses the commit before the run claims it, as a refused
+      // file or a writes cap does.
+      await finishAutomationRun(dbAdapter, run.id, run.attempt!, {
+        state: 'error',
+        reason: 'commit-refused',
+      });
+      let refused = await milestonesOf(run.id);
+      assert.strictEqual(refused.state, 'error');
+      assert.true(refused.commitStarted);
+      assert.strictEqual(
+        refused.failedIn,
+        null,
+        "a run whose commit was refused didn't fail in a milestone",
+      );
+      assert.strictEqual(
+        refused.milestones[1].endedAt,
+        scriptEndedAt,
+        "the last milestone holds none of the commit's time",
+      );
+      assert.strictEqual(
+        refused.milestones[1].ms,
+        Date.parse(scriptEndedAt) - (t0 + 1_000),
+      );
+      assert.deepEqual(
+        telemetry.map(({ milestone, failedHere }) => ({
+          milestone,
+          failedHere,
+        })),
+        [
+          { milestone: 'Fetch', failedHere: false },
+          { milestone: 'Write', failedHere: false },
+        ],
+        'telemetry marks no milestone as where the run failed',
+      );
+    });
+
+    test('a commit whose claim was released fails in no milestone', async function (assert) {
+      let { token, run } = await runOf();
+      let t0 = Date.now() - 10_000;
+      await sendLog(token, {
+        events: [{ kind: 'milestone', at: t0, name: 'Write' }],
+      });
+      let ended = await recordAutomationRunScriptEnded(
+        dbAdapter,
+        run.id,
+        run.attempt!,
+      );
+      await claimAutomationRunCommit(dbAdapter, run.id, run.attempt!);
+      // The batch's entry checks refuse it and release the claim.
+      await dbAdapter.execute(
+        `UPDATE automation_runs SET commit_started_at = NULL WHERE id = $1`,
+        { bind: [run.id] },
+      );
+      await finishAutomationRun(dbAdapter, run.id, run.attempt!, {
+        state: 'error',
+        reason: 'commit-refused',
+      });
+      let released = await milestonesOf(run.id);
+      assert.true(released.commitStarted);
+      assert.strictEqual(released.failedIn, null);
+      assert.strictEqual(released.milestones[0].endedAt, ended!.scriptEndedAt);
+    });
+
+    test('a run without a recorded script end reads its commit claim as where its script ended', async function (assert) {
+      let { token, run } = await runOf();
+      let t0 = Date.now() - 10_000;
+      await sendLog(token, {
+        events: [{ kind: 'milestone', at: t0, name: 'Write' }],
+      });
+      let claimed = await claimAutomationRunCommit(
+        dbAdapter,
+        run.id,
+        run.attempt!,
+      );
+      assert.strictEqual(claimed?.scriptEndedAt, null);
+      let committing = await milestonesOf(run.id);
+      assert.true(committing.commitStarted);
+      assert.strictEqual(
+        committing.milestones[0].endedAt,
+        claimed!.commitStartedAt,
       );
     });
 

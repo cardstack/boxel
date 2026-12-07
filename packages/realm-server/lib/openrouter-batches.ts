@@ -3,7 +3,7 @@
 // price. A submit answers with no cost, so batches are submitted and read only
 // through the batch path (`handle-ai-batches.ts`), which records each batch
 // for billing, and by the settle job (`ai-batch-settle.ts`), which bills each
-// one when it ends; `_request-forward` refuses these URLs.
+// one when it ends; `_request-forward` and `callApi` refuse these URLs.
 
 import { createHash, createHmac, timingSafeEqual } from 'crypto';
 import type { DBAdapter } from '@cardstack/runtime-common';
@@ -243,10 +243,11 @@ export const OPENROUTER_BATCH_COMPLETION_WINDOW = '24h';
 // The longest a script may wait for a batch's results.
 export const MAX_AI_BATCH_DEADLINE_SECONDS = 24 * 60 * 60;
 
-// Whether `url` is OpenRouter's batch API or under it. OpenRouter decodes a
-// path before routing it, so `/api/v1/%62atches` reaches the batch API too:
-// the path is compared decoded, and one that can't be decoded counts as a
-// batch URL rather than slipping past.
+// Whether `url` is OpenRouter's batch API or under it, on any scheme or port
+// of OpenRouter's host (the outbound guard judges those on its own).
+// OpenRouter decodes a path before routing it, so `/api/v1/%62atches` reaches
+// the batch API too: the path is compared decoded, and one that can't be
+// decoded counts as a batch URL rather than slipping past.
 export function isOpenRouterBatchURL(url: string): boolean {
   let parsed: URL;
   let batches = new URL(OPENROUTER_BATCHES_URL);
@@ -255,7 +256,9 @@ export function isOpenRouterBatchURL(url: string): boolean {
   } catch {
     return false;
   }
-  if (parsed.origin !== batches.origin) {
+  // A hostname with a trailing dot (`openrouter.ai.`) names the same host and
+  // is served the same API, so it is compared without one.
+  if (parsed.hostname.replace(/\.+$/, '') !== batches.hostname) {
     return false;
   }
   let path: string;
@@ -366,6 +369,11 @@ export function openRouterBatchListURL({
   }
   return url.href;
 }
+
+// The Sentry message the settle job reports each listed batch with no
+// `ai_batches` row under. The batch's id is the event's `ai-batch-id` tag.
+export const UNRECORDED_AI_BATCH_MESSAGE =
+  'An OpenRouter batch has no ai_batches row, so nothing bills it';
 
 // Reads a page of OpenRouter's batch list, or undefined when the answer isn't
 // one. `lastId` is what the next page continues after, while `hasMore`.
