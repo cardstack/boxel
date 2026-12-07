@@ -717,7 +717,11 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
         font-family: var(--font-mono);
         overflow-wrap: anywhere;
       }
+      /* The selected row takes the card's own selected tier, and keeps the
+         card's text color. */
       .tree {
+        --pretui-selected: var(--selected);
+        --pretui-primary-ink: var(--foreground);
         max-height: 20rem;
         overflow: auto;
         border: 1px solid var(--border);
