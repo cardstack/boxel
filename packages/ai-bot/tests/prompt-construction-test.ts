@@ -376,7 +376,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
       return await buildContextMessage(history, '@aibot:localhost', []);
     }
 
-    test('lists the operations its policy grants, with their conditions', async () => {
+    test('lists the operations its policy grants, with their paths and conditions', async () => {
       let context = await contextFor({
         card: POLICY,
         rules: [
@@ -384,12 +384,16 @@ Current date and time: 2025-06-11T11:43:00.533Z
             targetType: { module: LIBRARY, name: 'Book' },
             grants: [
               { operation: 'borrow' },
-              { operation: 'renew', where: '.borrowerId == actor()' },
+              {
+                operation: 'renew',
+                where: '.borrowerId == actor()',
+                paths: ['loans/'],
+              },
             ],
           },
           {
             targetType: { module: LIBRARY, name: 'Shelf' },
-            grants: [{ operation: 'addBook' }],
+            grants: [{ operation: 'addBook', paths: ['shelves/', 'annex/'] }],
           },
         ],
       });
@@ -406,10 +410,10 @@ Current date and time: 2025-06-11T11:43:00.533Z
       );
       assert.true(
         context.includes(
-          ` - Book from ${LIBRARY}: \`borrow\`; \`renew\` when \`.borrowerId == actor()\`\n` +
-            ` - Shelf from ${LIBRARY}: \`addBook\`\n`,
+          ` - Book from ${LIBRARY}: \`borrow\`; \`renew\` under \`loans/\` when \`.borrowerId == actor()\`\n` +
+            ` - Shelf from ${LIBRARY}: \`addBook\` under \`shelves/\` or \`annex/\`\n`,
         ),
-        'each type lists its grants, each with its condition',
+        'each type lists its grants, each with the paths it applies under and its condition',
       );
       assert.true(
         context.includes('actor() is the user (@reader:localhost)'),

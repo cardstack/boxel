@@ -3613,14 +3613,19 @@ function readOnlyWorkspaceNote(
   if (policy.rules.length === 0) {
     return `This workspace is read-only for the user: edits to its cards and files will be rejected. Its policy, ${policy.card}, grants no operations.\n`;
   }
-  let note = `The user can't edit this workspace's cards and files directly, but its policy, ${policy.card}, grants them these operations. Each applies to cards of the type named and of the types that extend it, and the realm allows it only when its condition holds for the user and the card it runs on:\n`;
+  let note = `The user can't edit this workspace's cards and files directly, but its policy, ${policy.card}, grants them these operations. Each applies to cards of the type named and of the types that extend it, and only to those stored under the paths it lists, if it lists any, and the realm allows it only when its condition holds for the user and the card it runs on:\n`;
   for (let { targetType, grants } of policy.rules) {
     let granted = grants
-      .map(({ operation, where }) =>
-        where
-          ? `${codeSpan(operation)} when ${codeSpan(where)}`
-          : codeSpan(operation),
-      )
+      .map(({ operation, where, paths }) => {
+        let text = codeSpan(operation);
+        if (paths?.length) {
+          text += ` under ${paths.map(codeSpan).join(' or ')}`;
+        }
+        if (where) {
+          text += ` when ${codeSpan(where)}`;
+        }
+        return text;
+      })
       .join('; ');
     note += ` - ${humanReadable(targetType)}: ${granted}\n`;
   }
