@@ -959,6 +959,30 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(ignored.status, 400, 'a directory the realm ignores');
     });
 
+    test('a reader admitted by a grant with paths is told the setting, and a caller who can’t read the realm only that the create isn’t permitted', async function (assert) {
+      await usePolicy([
+        {
+          targetType: SUBMISSION,
+          grants: [{ operation: 'submit', paths: ['submissions/'] }],
+        },
+      ]);
+      await useSettings({ submissionDirectory: '../x' });
+      let reader = await operations(AUTH.reader(), submit('submit', 'Reader'));
+      assert.strictEqual(reader.status, 400, reader.text);
+      let detail =
+        (reader.body as { errors?: { detail?: string }[] }).errors?.[0]
+          ?.detail ?? '';
+      assert.true(
+        detail.includes('"submissionDirectory"'),
+        `the error names the setting: ${detail}`,
+      );
+      assertNotPermitted(
+        assert,
+        await operations(AUTH.teacher(), submit('submit', 'Teacher')),
+        'a caller who can’t read the realm',
+      );
+    });
+
     test('a caller who can read the realm gets the declared directory unless they name one', async function (assert) {
       await usePolicy([
         { targetType: MEMO, grants: [{ operation: 'create' }] },

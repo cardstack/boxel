@@ -924,10 +924,25 @@ export interface CreatePlacement {
   // The directory the batch entry stages the card under.
   directory: string | undefined;
   // Why the realm can't place the card: a declared directory its settings
-  // don't let it use. The card is then placed nowhere, so the gate admits it
-  // only through a grant with no path limit, and the route answers with this
-  // once the gate has.
+  // don't let it use. The card is then placed nowhere (see `landingToGate`).
   refusal?: OperationFailure;
+}
+
+// The landing a route hands the gate for a create it placed. A caller who can
+// read the realm is told a refused directory as the error naming the setting
+// (ADR 038 §1.4), raised here rather than after the gate, since a card placed
+// nowhere is outside every grant with paths and the gate would only say the
+// create isn't permitted. A caller who can't read the realm is told that and
+// no more, so for them the card is placed nowhere and the gate admits it only
+// through a grant with no path limit. The route then throws the refusal.
+export function landingToGate(
+  placement: CreatePlacement,
+  coarseDeclined: CoarseDeclined,
+): CreateLanding | undefined {
+  if (placement.refusal && coarseDeclined !== 'all') {
+    throw placement.refusal;
+  }
+  return placement.landing;
 }
 
 // Where a create for `definition` stores its card (ADR 038 §1.4). A creation

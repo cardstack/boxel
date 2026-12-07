@@ -418,6 +418,7 @@ import {
   loadPolicyToGate,
   newOperationScope,
   performsBuiltIn,
+  landingToGate,
   placeCreate,
   readPlan,
   resolveGatedOperation,
@@ -9116,7 +9117,7 @@ export class Realm {
                 : { creationPath: canonical.creationPath }),
               ...this.#mintPosture(scope.coarseDeclined),
             });
-            return placement.landing;
+            return landingToGate(placement, scope.coarseDeclined);
           },
         },
       );
@@ -19999,7 +20000,7 @@ export class Realm {
                 resolved,
                 this.#mintPosture(coarseDeclined),
               );
-              return placement.landing;
+              return landingToGate(placement, coarseDeclined);
             },
           }
         : {},
@@ -20388,7 +20389,7 @@ export class Realm {
                           verbatim,
                           resolved,
                         );
-                        return placement.landing;
+                        return landingToGate(placement, coarseDeclined);
                       },
                     }
                   : {}),
