@@ -50,7 +50,8 @@ const MAX_BATCHES_PER_PASS = 500;
 // submitted it, so a listed batch with no row here is taken to be another
 // environment's. A submit whose outcome is unknown is reported to Sentry when
 // it happens (the `ai-batch-submit` tag), with what an operator needs to
-// record its batch.
+// record its batch. A process that stops after sending a submit and before
+// inserting its row reports nothing, and nothing finds that batch.
 //
 // `onProgress` is called after each batch, so the job can tell the queue it
 // is still making progress.

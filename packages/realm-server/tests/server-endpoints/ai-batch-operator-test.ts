@@ -1,5 +1,6 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
+import sinon from 'sinon';
 import { basename } from 'path';
 import {
   createAutomationRun,
@@ -21,7 +22,13 @@ import {
   addToCreditsLedger,
   getUnbilledAIBatches,
 } from '@cardstack/billing/billing-queries';
-import { grafanaSecret, insertUser } from '../helpers/index.ts';
+import {
+  grafanaSecret,
+  insertProxyEndpoints,
+  insertUser,
+  setupSecretsKeyring,
+} from '../helpers/index.ts';
+import { AllowedProxyDestinations } from '../../lib/allowed-proxy-destinations.ts';
 import { setupServerEndpointsTest } from './helpers.ts';
 
 const REALM_URL = 'http://127.0.0.1:4444/payroll/';
@@ -29,6 +36,39 @@ const REALM = ri(REALM_URL);
 const AUTOMATION = rri(`${REALM_URL}Automation/nightly-sync`);
 const PAYER = '@payer:localhost';
 const MODEL = 'anthropic/claude-test';
+const SYSTEM_KEY = 'sk-or-v1-batches-7d41c9e0a2b5f318';
+
+// A batch as OpenRouter's GET answers it.
+function openRouterBatch(
+  id: string,
+  {
+    status = 'in_progress',
+    total = 3,
+    model = MODEL,
+    createdAt = Math.floor(Date.now() / 1000) - 600,
+  }: {
+    status?: string;
+    total?: number;
+    model?: string;
+    createdAt?: number;
+  } = {},
+) {
+  return {
+    id,
+    object: 'batch',
+    endpoint: '/v1/chat/completions',
+    model,
+    completion_window: '24h',
+    status,
+    created_at: createdAt,
+    finalized_at: null,
+    expires_at: createdAt + 86400,
+    request_counts: { total, completed: 0, failed: 0 },
+    usage: null,
+    results: null,
+    error: null,
+  };
+}
 
 function declaration(): AutomationDeclaration {
   return {
@@ -63,10 +103,48 @@ function declaration(): AutomationDeclaration {
 
 module(`server-endpoints/${basename(import.meta.filename)}`, function () {
   module('operator levers for batches', function (hooks) {
+    setupSecretsKeyring(hooks);
     let context = setupServerEndpointsTest(hooks);
     let userId: string;
+    // The batches the stubbed OpenRouter knows, by id; any other id answers
+    // 404.
+    let openRouterBatches: Map<string, unknown>;
+    let fetchStub: sinon.SinonStub;
 
     hooks.beforeEach(async function () {
+      await insertProxyEndpoints(context.dbAdapter, [
+        {
+          url: 'https://openrouter.ai/api/v1/batches',
+          apiKey: SYSTEM_KEY,
+          creditStrategy: 'no-credit',
+          supportsStreaming: false,
+        },
+      ]);
+      openRouterBatches = new Map();
+      let realFetch = global.fetch;
+      fetchStub = sinon
+        .stub(global, 'fetch')
+        .callsFake(
+          async (input: string | URL | Request, init?: RequestInit) => {
+            let url = new URL(
+              input instanceof Request ? input.url : input.toString(),
+            );
+            if (url.hostname !== 'openrouter.ai') {
+              return realFetch(input, init);
+            }
+            let id = decodeURIComponent(url.pathname.split('/').pop()!);
+            let batch = openRouterBatches.get(id);
+            return new Response(
+              JSON.stringify(
+                batch ?? { error: { code: 404, message: 'Batch not found' } },
+              ),
+              {
+                status: batch ? 200 : 404,
+                headers: { 'content-type': 'application/json' },
+              },
+            );
+          },
+        );
       await insertPermissions(context.dbAdapter, new URL(REALM_URL), {
         [PAYER]: ['read', 'write', 'realm-owner'],
       });
@@ -90,6 +168,11 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       if (!switched.ok) {
         throw new Error(`expected switch-on, got ${switched.reason}`);
       }
+    });
+
+    hooks.afterEach(function () {
+      fetchStub.restore();
+      AllowedProxyDestinations.reset();
     });
 
     // A running run holding an AI reservation on its cap, as a batch submit
@@ -355,7 +438,20 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
 
     test('recording a batch with no row gives the settle job a row to bill it from', async function (assert) {
       let { run, reservationId } = await runWithReservation();
-      let submitted = new Date(Date.now() - 2 * 3600 * 1000);
+      // OpenRouter accepted the batch just after the run started.
+      let createdAt = Math.ceil(new Date(run.createdAt).getTime() / 1000) + 5;
+      openRouterBatches.set(
+        'batch_lost',
+        openRouterBatch('batch_lost', { createdAt }),
+      );
+      let params = {
+        batch: 'batch_lost',
+        run: run.id,
+        estimate: '0.02',
+        reservation: reservationId,
+        model: MODEL,
+        requests: '3',
+      };
 
       let missingModel = await post('/_grafana-record-ai-batch', {
         batch: 'batch_lost',
@@ -369,28 +465,9 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         'the model and request count must be given',
       );
 
-      let badSubmitted = await post('/_grafana-record-ai-batch', {
-        batch: 'batch_lost',
-        run: run.id,
-        estimate: '0.02',
-        reservation: reservationId,
-        model: MODEL,
-        requests: '3',
-        submitted: 'yesterday',
-      });
-      assert.strictEqual(
-        badSubmitted.status,
-        400,
-        'the submit time must be an ISO 8601 time',
-      );
-
       let wrongReservation = await post('/_grafana-record-ai-batch', {
-        batch: 'batch_lost',
-        run: run.id,
-        estimate: '0.02',
+        ...params,
         reservation: 'not-a-reservation',
-        model: MODEL,
-        requests: '3',
       });
       assert.strictEqual(
         wrongReservation.status,
@@ -399,15 +476,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       );
       assert.notOk(await getAIBatch(context.dbAdapter, 'batch_lost'));
 
-      let response = await post('/_grafana-record-ai-batch', {
-        batch: 'batch_lost',
-        run: run.id,
-        estimate: '0.02',
-        reservation: reservationId,
-        model: MODEL,
-        requests: '3',
-        submitted: submitted.toISOString(),
-      });
+      let response = await post('/_grafana-record-ai-batch', params);
       assert.strictEqual(response.status, 200);
       let batch = (await getAIBatch(context.dbAdapter, 'batch_lost'))!;
       assert.deepEqual(
@@ -423,6 +492,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           reservedCredits: batch.reservedCredits,
           state: batch.state,
           submittedAt: batch.submittedAt,
+          expiresAt: batch.expiresAt,
           settledAt: batch.settledAt,
         },
         {
@@ -435,30 +505,24 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           estimatedUsd: 0.02,
           runAIReservation: reservationId,
           reservedCredits: 40,
-          state: 'validating',
-          submittedAt: submitted.toISOString(),
+          state: 'in_progress',
+          submittedAt: new Date(createdAt * 1000).toISOString(),
+          expiresAt: new Date((createdAt + 86400) * 1000).toISOString(),
           settledAt: null,
         },
-        'the row names the run’s payer, realm and automation, what its reservation holds, and the model, request count and submit time given',
+        'the row names the run’s payer, realm and automation, what its reservation holds, and the status and times OpenRouter answers',
       );
 
-      let again = await post('/_grafana-record-ai-batch', {
-        batch: 'batch_lost',
-        run: run.id,
-        estimate: '0.02',
-        reservation: reservationId,
-        model: MODEL,
-        requests: '3',
-      });
+      let again = await post('/_grafana-record-ai-batch', params);
       assert.strictEqual(again.status, 409, 'a batch is recorded once');
 
+      openRouterBatches.set(
+        'batch_other',
+        openRouterBatch('batch_other', { createdAt }),
+      );
       let reused = await post('/_grafana-record-ai-batch', {
+        ...params,
         batch: 'batch_other',
-        run: run.id,
-        estimate: '0.02',
-        reservation: reservationId,
-        model: MODEL,
-        requests: '3',
       });
       assert.strictEqual(
         reused.status,
@@ -468,9 +532,92 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       assert.notOk(await getAIBatch(context.dbAdapter, 'batch_other'));
     });
 
+    test('a batch that doesn’t match the Sentry event is refused', async function (assert) {
+      let { run, reservationId } = await runWithReservation();
+      let createdAt = Math.ceil(new Date(run.createdAt).getTime() / 1000) + 5;
+      let params = {
+        run: run.id,
+        estimate: '0.02',
+        reservation: reservationId,
+        model: MODEL,
+        requests: '3',
+      };
+
+      let unknown = await post('/_grafana-record-ai-batch', {
+        ...params,
+        batch: 'batch_typo',
+      });
+      assert.strictEqual(
+        unknown.status,
+        404,
+        'a batch OpenRouter doesn’t know is refused',
+      );
+
+      openRouterBatches.set(
+        'batch_count',
+        openRouterBatch('batch_count', { createdAt, total: 5 }),
+      );
+      let count = await post('/_grafana-record-ai-batch', {
+        ...params,
+        batch: 'batch_count',
+      });
+      assert.strictEqual(
+        count.status,
+        400,
+        'a batch with another request count is refused',
+      );
+
+      openRouterBatches.set(
+        'batch_model',
+        openRouterBatch('batch_model', {
+          createdAt,
+          model: 'openai/gpt-test',
+        }),
+      );
+      let model = await post('/_grafana-record-ai-batch', {
+        ...params,
+        batch: 'batch_model',
+      });
+      assert.strictEqual(
+        model.status,
+        400,
+        'a batch with another model is refused',
+      );
+
+      openRouterBatches.set(
+        'batch_early',
+        openRouterBatch('batch_early', { createdAt: createdAt - 3600 }),
+      );
+      let early = await post('/_grafana-record-ai-batch', {
+        ...params,
+        batch: 'batch_early',
+      });
+      assert.strictEqual(
+        early.status,
+        400,
+        'a batch created before the run is refused',
+      );
+
+      for (let id of [
+        'batch_typo',
+        'batch_count',
+        'batch_model',
+        'batch_early',
+      ]) {
+        assert.notOk(
+          await getAIBatch(context.dbAdapter, id),
+          `${id} gets no row`,
+        );
+      }
+    });
+
     test('a batch whose run is gone is recorded from the payer, realm and automation given', async function (assert) {
       let goneRun = '0b5f4c9e-6a1d-4e7b-9c3a-2d8e1f7a6b50';
       assert.notOk(await getAutomationRun(context.dbAdapter, goneRun));
+      openRouterBatches.set(
+        'batch_orphan',
+        openRouterBatch('batch_orphan', { status: 'completed', total: 2 }),
+      );
 
       let missingPayer = await post('/_grafana-record-ai-batch', {
         batch: 'batch_orphan',
@@ -501,6 +648,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       let batch = await getAIBatch(context.dbAdapter, 'batch_orphan');
       assert.strictEqual(batch?.actsAs, PAYER);
       assert.strictEqual(batch?.runId, goneRun);
+      assert.strictEqual(batch?.state, 'completed');
       assert.strictEqual(
         batch?.reservedCredits,
         24,

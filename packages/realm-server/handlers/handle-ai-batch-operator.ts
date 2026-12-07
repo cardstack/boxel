@@ -24,7 +24,12 @@ import {
   sendResponseForNotFound,
 } from '../middleware/index.ts';
 import type { CreateRoutesArgs } from '../routes.ts';
-import { MAX_AI_BATCH_DEADLINE_SECONDS } from '../lib/openrouter-batches.ts';
+import {
+  callOpenRouterBatchAPI,
+  MAX_AI_BATCH_DEADLINE_SECONDS,
+  openRouterBatchURL,
+  readOpenRouterBatch,
+} from '../lib/openrouter-batches.ts';
 
 const log = logger('ai-batch-settle');
 
@@ -181,10 +186,12 @@ export function handleWriteOffAIBatch({
 // not be written: the run, the model, the request count, the estimate and the
 // reservation it holds on the run's AI spending cap. The payer, realm and
 // automation come from the run's row, or, when the row is gone with its
-// realm, from params. `submitted` is when the submit went out (the Sentry
-// event's time), which the batch's deadline counts from; it defaults to the
-// time of the call. Once recorded, the settle job reads the batch's status
-// from OpenRouter and bills it like any other.
+// realm, from params. The batch is read from OpenRouter first, and refused
+// unless OpenRouter knows it with the event's model and request count, created
+// no earlier than the run: that guards against a mistyped id and a batch
+// matched to the wrong event. Its submit time, status and expiry come from
+// what OpenRouter answers. Once recorded, the settle job bills it like any
+// other.
 export function handleRecordAIBatch({
   dbAdapter,
 }: CreateRoutesArgs): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
@@ -218,15 +225,6 @@ export function handleRecordAIBatch({
       await sendResponseForBadRequest(
         ctxt,
         'model and requests params must be specified: the model and the request count the Sentry event for this batch names',
-      );
-      return;
-    }
-    let submittedParam = ctxt.URL.searchParams.get('submitted');
-    let submittedAt = submittedParam ? new Date(submittedParam) : new Date();
-    if (Number.isNaN(submittedAt.getTime())) {
-      await sendResponseForBadRequest(
-        ctxt,
-        `submitted must be an ISO 8601 time, not "${submittedParam}"`,
       );
       return;
     }
@@ -286,6 +284,59 @@ export function handleRecordAIBatch({
       payer = { actsAs, realm, automationId };
     }
 
+    let answer = await callOpenRouterBatchAPI(dbAdapter, {
+      url: openRouterBatchURL(batchId),
+      method: 'GET',
+    });
+    if (answer.kind !== 'answered') {
+      await sendResponseForError(
+        ctxt,
+        502,
+        'Bad Gateway',
+        `Could not read batch ${batchId} from OpenRouter: ${answer.kind === 'no-key' ? 'no system key covers the batches URL' : 'the call failed'}`,
+      );
+      return;
+    }
+    if (answer.status === 404) {
+      await sendResponseForNotFound(
+        ctxt,
+        `OpenRouter doesn't know batch ${batchId}`,
+      );
+      return;
+    }
+    let listed =
+      (answer.status >= 200 && answer.status < 300) || answer.status === 402
+        ? readOpenRouterBatch(answer.json)
+        : undefined;
+    if (!listed || listed.id !== batchId) {
+      await sendResponseForError(
+        ctxt,
+        502,
+        'Bad Gateway',
+        `OpenRouter answered ${answer.status} for batch ${batchId} with no batch`,
+      );
+      return;
+    }
+    let mismatches = [
+      listed.model !== null && listed.model !== model
+        ? `its model is ${listed.model}, not ${model}`
+        : undefined,
+      listed.total !== null && listed.total !== requestCount
+        ? `it holds ${listed.total} requests, not ${requestCount}`
+        : undefined,
+      run && listed.createdAt && listed.createdAt < new Date(run.createdAt)
+        ? `it was created at ${listed.createdAt.toISOString()}, before run ${runId} was`
+        : undefined,
+    ].filter((m): m is string => m !== undefined);
+    if (mismatches.length > 0) {
+      await sendResponseForBadRequest(
+        ctxt,
+        `Batch ${batchId} doesn't match this Sentry event: ${mismatches.join('; ')}`,
+      );
+      return;
+    }
+    let submittedAt = listed.createdAt ?? new Date();
+
     let batch = await recordAIBatch(dbAdapter, {
       batchId,
       runId,
@@ -300,8 +351,8 @@ export function handleRecordAIBatch({
       deadline: new Date(
         submittedAt.getTime() + MAX_AI_BATCH_DEADLINE_SECONDS * 1000,
       ),
-      expiresAt: null,
-      state: 'validating',
+      expiresAt: listed.expiresAt,
+      state: listed.status,
       submittedAt,
     });
     log.info(

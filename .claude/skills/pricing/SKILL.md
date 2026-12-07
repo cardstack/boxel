@@ -780,7 +780,11 @@ but not recorded; both go to Sentry with the run, identity, realm,
 automation, model, request count, estimate and reservation in the event's
 extras (`runId`, `actsAs`, `realm`, `automationId`, `model`,
 `requestCount`, `estimatedUsd`, `runAIReservation`) and the tag
-`ai-batch-submit` (`outcome-unknown` or `not-recorded`). A process that stops between the answer and the insert leaves no event.
+`ai-batch-submit` (`outcome-unknown` or `not-recorded`). A process that
+stops after sending a submit and before inserting its row, such as a
+realm-server stopped by a deploy while a submit waits on OpenRouter, sends
+no event, and nothing finds that batch: the platform pays for it and nothing
+bills it (ADR 030's remediation file lists the gap).
 
 The settle job works only from `ai_batches` rows and never reads
 OpenRouter's batch list. That list covers every batch in the workspace of
@@ -788,8 +792,8 @@ the key that asks, whichever key submitted it, with no field saying which
 environment submitted it, and staging and production share one OpenRouter
 workspace. So a batch OpenRouter lists with no row here is taken to be
 another environment's, and nothing reports it. A batch this environment may
-have submitted with no row is found from its submit's Sentry event instead
-(_Batches the settle job reports_):
+have submitted with no row is found from its submit's Sentry event, when the
+submit lived to send one (_Batches the settle job reports_):
 
 ```sql
 -- Batches still unsettled a day after submission.
@@ -900,19 +904,21 @@ No matching batch means OpenRouter never accepted the submit, and nothing
 needs recording; the reservation the submit held stays held on the run.
 
 **Record it** from the event's extras:
-`POST /_grafana-record-ai-batch?batch=<batch id>&run=<runId>&estimate=<estimatedUsd>&reservation=<runAIReservation>&model=<model>&requests=<requestCount>&submitted=<event time, ISO 8601>`.
-That writes the `ai_batches` row the submit didn't, with the payer, realm
-and automation from the run's row. `submitted` is what the batch's deadline
-counts from, and defaults to the time of the call. The settle job then reads
-the batch's status from OpenRouter and bills it like any batch (its reported
-cost, or the estimate given), and settles the reservation on the run's AI
-cap. Until then it holds what that reservation holds (`reserved_credits`)
-against its payer's balance and caps, like any unsettled batch. The
-reservation must be one the run still holds and no other batch names, since
-a submit holds one reservation, so an event matched to the wrong batch is
-refused with a `400`. When the run's row is gone with its realm, also pass
-`acts_as`, `realm` and `automation` from the event. A batch that already has
-a row is refused with a `409`.
+`POST /_grafana-record-ai-batch?batch=<batch id>&run=<runId>&estimate=<estimatedUsd>&reservation=<runAIReservation>&model=<model>&requests=<requestCount>`.
+It reads the batch from OpenRouter first, and refuses it with a `404` when
+OpenRouter doesn't know the id, and with a `400` when its model or request
+count differs from the event's, or it was created before the run. It then
+writes the `ai_batches` row the submit didn't, with the payer, realm and
+automation from the run's row, and the status, submit time (which the
+batch's deadline counts from) and expiry OpenRouter answers. The settle job
+then bills it like any batch (its reported cost, or the estimate given), and
+settles the reservation on the run's AI cap. Until then it holds what that
+reservation holds (`reserved_credits`) against its payer's balance and caps,
+like any unsettled batch. The reservation must be one the run still holds
+and no other batch names, since a submit holds one reservation, or the call
+is refused with a `400`. When the run's row is gone with its realm, also
+pass `acts_as`, `realm` and `automation` from the event. A batch that
+already has a row is refused with a `409`.
 
 A batch in the workspace that no Sentry event in either environment matches
 was submitted by something else, such as someone using the key by hand, or a
