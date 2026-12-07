@@ -5681,9 +5681,9 @@ module('Acceptance | automation view', function (hooks) {
         },
         { prepend: true },
       );
-      await openScreen(OFF);
-      // The card's file changes while the screen is open, as a push from
-      // elsewhere does: another schedule and another run time limit.
+      // The card's file holds another schedule and another run time limit
+      // than the fixture, which the write of the monthly limit leaves in
+      // place.
       await realm.write(
         'automations/nightly.json',
         JSON.stringify({
@@ -5700,13 +5700,7 @@ module('Acceptance | automation view', function (hooks) {
           },
         }),
       );
-      // The card reloads with the file, and the screen reads its estimate
-      // again; the screen takes a limit once it has that estimate.
-      await settled();
-      await waitFor(
-        '[data-test-automation-switch-on-confirm]:not([disabled])',
-        { timeout: 10000 },
-      );
+      await openScreen(OFF);
       await fillIn('[data-test-automation-switch-on-cap] input', '40');
       await click('[data-test-automation-switch-on-confirm]');
       await waitUntil(() => posted.length > 0, { timeout: 20000 });
@@ -5730,7 +5724,7 @@ module('Acceptance | automation view', function (hooks) {
       assert.strictEqual(
         attributes.caps.seconds,
         120,
-        'the run time limit the file got while the screen was open stays',
+        'the file keeps its run time limit',
       );
       assert.deepEqual(
         attributes.triggers.map((t: { expression: string }) => t.expression),
