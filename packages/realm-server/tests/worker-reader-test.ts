@@ -209,6 +209,52 @@ module(basename(import.meta.filename), function () {
     assert.strictEqual(result?.content, '<p>hello</p>', 'the retry is used');
   });
 
+  test('readFile times the wait for response headers apart from the body', async function (assert) {
+    let reader = getReader(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      return completeResponse('hello');
+    }, realmURL);
+    let timings = { requests: 0, headersMs: 0, bodyMs: 0 };
+
+    let result = await reader.readFile(new URL(`${realmURL}notes.txt`), {
+      timings,
+    });
+
+    assert.strictEqual(result?.content, 'hello', 'the file is read');
+    assert.strictEqual(timings.requests, 1, 'one request is counted');
+    assert.ok(
+      timings.headersMs >= 35,
+      `the wait for headers is counted as headers time, got ${timings.headersMs}`,
+    );
+    assert.ok(
+      timings.bodyMs < timings.headersMs,
+      `the body of an immediate response is not charged the headers wait, got ${timings.bodyMs}`,
+    );
+  });
+
+  test('readFile counts a retried attempt and its stalled body in the timings', async function (assert) {
+    let requests = 0;
+    let reader = getReader(
+      async () => {
+        requests++;
+        return requests === 1
+          ? stalledBodyResponse('<p>hel', '<p>hello</p>')
+          : completeResponse('<p>hello</p>');
+      },
+      realmURL,
+      { stallTimeoutMs: 50 },
+    );
+    let timings = { requests: 0, headersMs: 0, bodyMs: 0 };
+
+    await reader.readFile(new URL(`${realmURL}page.html`), { timings });
+
+    assert.strictEqual(timings.requests, 2, 'both attempts are counted');
+    assert.ok(
+      timings.bodyMs >= 45,
+      `the stalled body's wait is counted as body time, got ${timings.bodyMs}`,
+    );
+  });
+
   test('readFile reports a stall it cannot get past', async function (assert) {
     let requests = 0;
     let reader = getReader(
