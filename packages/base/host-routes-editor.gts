@@ -4215,7 +4215,9 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                         data-test-filter-negate={{index}}
                         as |negate|
                       >
-                        {{this.negateLabel negate}}
+                        <span class='one-line'>{{this.negateLabel
+                            negate
+                          }}</span>
                       </BoxelSelect>
                       {{#if (eq (this.conditionKind index) 'boolean')}}
                         <BoxelSelect
@@ -4708,6 +4710,12 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         font-family: var(--boxel-font-family-mono, monospace);
         overflow-wrap: anywhere;
       }
+      /* An open dropdown puts an empty element beside its trigger, which a
+         grid or a flex row would count as one more item: the value and the
+         remove button would move while the list is open. */
+      .route :deep(.ember-basic-dropdown-content-wormhole-origin) {
+        display: contents;
+      }
       /* One condition per row: field, is or is not, value, remove. */
       .filter-condition {
         display: grid;
@@ -4727,6 +4735,9 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         line-height: var(--boxel-line-height-xs);
         white-space: pre-wrap;
         overflow-wrap: anywhere;
+      }
+      .one-line {
+        white-space: nowrap;
       }
       .filter-word {
         grid-column: 1 / -1;
