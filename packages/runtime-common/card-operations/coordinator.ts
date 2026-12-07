@@ -2384,6 +2384,25 @@ async function commitStaged(
         });
       }
       let owner = writtenBy.get(write.path);
+      if (owner !== undefined && change.mints.includes(write.path)) {
+        // A create mints a card rather than replacing one, and that holds for
+        // a card an earlier entry in the batch staged as much as for a stored
+        // one, which `settleDestinations` refuses. Two creates reach one path
+        // only when a caller names it: a creation path, or one that matches
+        // where another entry's local id lands. Letting the later one land
+        // would replace the earlier entry's card while both reported it
+        // created, under one id.
+        throw new OperationFailure({
+          status: 409,
+          code: 'invalid-params',
+          title: 'Resource already exists',
+          detail:
+            `entry ${positions[index]} creates ${write.path}, which entry ` +
+            `${positions[owner]} also writes; a create mints a card rather ` +
+            `than replacing one`,
+          meta: { entry: positions[index], conflictsWith: positions[owner] },
+        });
+      }
       if (owner !== undefined && change.replacesContent) {
         // Two entries changing one card compose because the later one merges
         // over what the earlier staged. A replacement of a file's content

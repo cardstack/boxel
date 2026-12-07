@@ -4542,6 +4542,47 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(commits.length, 0, 'nothing is committed');
     });
 
+    test('two creates at one path are refused, and nothing in the batch lands', async function (assert) {
+      let cases: [string, BatchEntry[]][] = [
+        [
+          'two creates naming one creation path',
+          [
+            {
+              op: 'create',
+              creationPath: 'blog/post',
+              document: { data: person('First') },
+            },
+            {
+              op: 'create',
+              creationPath: 'blog/post',
+              document: { data: person('Second') },
+            },
+          ],
+        ],
+        [
+          'a creation path where another entry’s local id lands',
+          [
+            { op: 'create', lid: 'abc', document: { data: person('First') } },
+            {
+              op: 'create',
+              creationPath: 'Person/abc',
+              document: { data: person('Second') },
+            },
+          ],
+        ],
+      ];
+      for (let [label, entries] of cases) {
+        let { core, commits } = stub();
+        let failed = await refusal(core, entries);
+        assert.deepEqual(
+          failed,
+          { status: 409, code: 'invalid-params', entry: 1 },
+          `${label} is refused at the later entry`,
+        );
+        assert.strictEqual(commits.length, 0, `${label} lands nothing`);
+      }
+    });
+
     test('a creation path is held to what a card id is held to', async function (assert) {
       for (let creationPath of [
         '.',
