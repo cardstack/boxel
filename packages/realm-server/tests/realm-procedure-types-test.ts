@@ -50,6 +50,10 @@ module(basename(import.meta.filename), function () {
       await runSharedTest(realmProcedureTypesTests, assert, {});
     });
 
+    test('the most specific marker wins when a context carries several', async function (assert) {
+      await runSharedTest(realmProcedureTypesTests, assert, {});
+    });
+
     test('a call with no credential is anonymous', async function (assert) {
       await runSharedTest(realmProcedureTypesTests, assert, {});
     });

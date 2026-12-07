@@ -295,6 +295,72 @@ const tests = Object.freeze({
       });
     },
 
+  'the most specific marker wins when a context carries several': async (
+    assert,
+  ) => {
+    let run = {
+      runId: 'run-1',
+      attempt: 1,
+      automationId: 'auto-1' as RealmResourceIdentifier,
+      actsAs: WRITER,
+      readOnly: false,
+      ownRealm: true,
+      writesCap: 10,
+    };
+    let oauth = {
+      user: WRITER,
+      clientId: 'client-1',
+      scopes: ['realm:read'],
+      permissionCeiling: undefined,
+    };
+    let unvouched = {
+      user: READER,
+      iat: 1700000000,
+      delegated: false,
+      realm: REALM,
+    };
+    let everything = context({
+      realmInternal: true,
+      automationRun: run,
+      oauthCaller: oauth,
+      diagnosticSession: true,
+      unvouchedSession: unvouched,
+      authenticatedUser: READER,
+      principal: READER,
+      anonymous: true,
+      anonymousCaller: anonymousCaller(),
+    });
+    assert.strictEqual(requesterOf(everything).kind, 'realm-internal');
+    delete everything.realmInternal;
+    assert.strictEqual(requesterOf(everything).kind, 'run');
+    delete everything.automationRun;
+    let viaOauth = requesterOf(everything);
+    assert.strictEqual(viaOauth.kind === 'user' && viaOauth.via, 'oauth');
+    delete everything.oauthCaller;
+    let viaDiagnostic = requesterOf(everything);
+    assert.strictEqual(
+      viaDiagnostic.kind === 'user' && viaDiagnostic.via,
+      'diagnostic',
+    );
+    delete everything.diagnosticSession;
+    let viaUnvouched = requesterOf(everything);
+    assert.deepEqual(viaUnvouched, {
+      kind: 'user',
+      bearer: READER,
+      via: 'session',
+      issuedAt: 1700000000,
+      limits: {},
+    });
+    delete everything.unvouchedSession;
+    assert.strictEqual(requesterOf(everything).kind, 'user');
+    delete everything.authenticatedUser;
+    delete everything.principal;
+    assert.strictEqual(requesterOf(everything).kind, 'anonymous');
+    delete everything.anonymous;
+    delete everything.anonymousCaller;
+    assert.strictEqual(requesterOf(everything).kind, 'unidentified');
+  },
+
   'a call with no credential is anonymous': async (assert) => {
     assert.deepEqual(requesterOf(context({ anonymous: true })), {
       kind: 'anonymous',
@@ -471,6 +537,7 @@ const tests = Object.freeze({
       typeof clearance.coarse === 'string' ? undefined : clearance.coarse.kind;
     assert.strictEqual(kind, 'insufficient');
     let refusal: Refusal = {
+      refusal: true,
       kind: kind!,
       requester: clearance.requester,
       effectiveUser: clearance.effectiveUser,
@@ -493,8 +560,21 @@ const tests = Object.freeze({
     assert.false(isRefusal({ kind: 'final', message: 'no' }));
     assert.false(isRefusal(null));
     assert.false(isRefusal('final'));
+    assert.false(
+      isRefusal({
+        kind: 'final',
+        requester: { kind: 'anonymous' },
+        message: 'no',
+      }),
+      "a result with a refusal's keys but no mark is a result",
+    );
+    assert.false(
+      isRefusal({ refusal: true, kind: 'user', message: 'no' }),
+      'the mark alone is not enough: the kind must be a refusal kind',
+    );
     assert.true(
       isRefusal({
+        refusal: true,
         kind: 'final',
         requester: { kind: 'anonymous' },
         message: 'no',
