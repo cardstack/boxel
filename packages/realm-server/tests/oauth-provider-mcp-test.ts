@@ -406,7 +406,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(response!.status, 403);
     assert.strictEqual(
       response!.headers['www-authenticate'],
-      `Bearer error="insufficient_scope", resource_metadata="${METADATA}", scope="boxel:write"`,
+      `Bearer error="insufficient_scope", resource_metadata="${METADATA}", scope="boxel:read boxel:write"`,
     );
     assert.deepEqual(response!.body, { error: 'insufficient_scope' });
     assert.deepEqual(
