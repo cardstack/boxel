@@ -194,18 +194,6 @@ export function playwrightHeadlessShellDirName(): string | undefined {
  * be determined (PLAYWRIGHT_BROWSERS_PATH set to '0'), assume present so we
  * don't block on a false negative.
  */
-/**
- * Whether `boxel test` and the screenshot tool have a browser to launch: the
- * installed Chrome, which they prefer, or Playwright's headless shell, their
- * fallback on a machine without one.
- */
-export function boxelTestBrowserPresent(expected: string | undefined): boolean {
-  return (
-    installedChromePath() !== undefined ||
-    playwrightHeadlessShellPresent(expected)
-  );
-}
-
 export function playwrightHeadlessShellPresent(
   expected: string | undefined,
 ): boolean {
@@ -222,6 +210,18 @@ export function playwrightHeadlessShellPresent(
   } catch {
     return false;
   }
+}
+
+/**
+ * Whether `boxel test` and the screenshot tool have a browser to launch: the
+ * installed Chrome, which they prefer, or Playwright's headless shell, their
+ * fallback on a machine without one.
+ */
+export function boxelTestBrowserPresent(expected: string | undefined): boolean {
+  return (
+    installedChromePath() !== undefined ||
+    playwrightHeadlessShellPresent(expected)
+  );
 }
 
 export function checkPrerequisites(): Prerequisite[] {
