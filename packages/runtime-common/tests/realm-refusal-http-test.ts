@@ -104,10 +104,20 @@ const WORDED_AS: Partial<Record<RefusalReasonCode, RefusalReasonCode>> = {
   'ceiling-exceeded': 'insufficient-scope',
 };
 
+function headerNames(headers: Headers): string[] {
+  let names: string[] = [];
+  headers.forEach((_value, name) => names.push(name));
+  return names.sort();
+}
+
 async function bytesOf(response: Response) {
+  let headers: Record<string, string> = {};
+  response.headers.forEach((value, name) => {
+    headers[name] = value;
+  });
   return {
     status: response.status,
-    headers: Object.fromEntries([...response.headers.entries()].sort()),
+    headers: Object.fromEntries(Object.entries(headers).sort()),
     body: await response.clone().text(),
   };
 }
@@ -145,7 +155,7 @@ const tests = Object.freeze({
         'Insufficient permissions to perform this action',
       );
       assert.deepEqual(
-        [...response.headers.keys()],
+        headerNames(response.headers),
         ['content-type'],
         'nothing but what a text body brings',
       );
