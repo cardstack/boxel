@@ -19,8 +19,13 @@ export type RequestOutcomes = Record<string, never>;
 // The result-size, time and rate limits applied to each tool call.
 export type Limits = Record<string, never>;
 
-// Where each tool call is logged.
-export type Telemetry = Record<string, never>;
+// Where each tool call is recorded: `toolCall` is told of every `tools/call`
+// request once, as it is answered, with the caller the request was handled
+// for. The server knows only the caller's scopes, so whoever mounted it adds
+// who the caller is. A `toolCall` that throws doesn't change the answer.
+export interface Telemetry<C extends McpCaller = McpCaller> {
+  toolCall(record: McpToolCallRecord, caller: C): void;
+}
 
 // The documentation the server serves to the model.
 export type Docs = Record<string, never>;
@@ -39,17 +44,81 @@ export interface McpTool {
   scope: string;
   // What `tools/list` shows for it: its name, description and input schema.
   definition: Tool;
+  // `report` is where the tool records what only it knows about the call,
+  // for the call's record (`McpToolCallRecord`).
   call(
     args: Record<string, unknown>,
     caller: McpCaller,
+    report: McpCallReport,
   ): Promise<CallToolResult>;
 }
 
-export interface McpHandlerOptions {
+// What a tool records about one call of it. Each value is an id or a flag,
+// never content, since the record is logged.
+export interface McpCallReport {
+  // The id the call's write was given, sent to the realm as its client
+  // request id. Set before the write is awaited, so a call whose write is
+  // still running when it answers has it. It never holds the request key:
+  // a writeId derived from a key is derived by hashing it. Recorded only if
+  // it is up to 128 characters of letters, digits, `_`, `.`, `:` and `-`.
+  writeId?: string;
+  // The result was cut down to the size limit.
+  truncated?: boolean;
+  replay?: McpReplay;
+  // The refusal code of a result that refuses the call, recorded only if it
+  // is shaped like a writeId.
+  refused?: string;
+}
+
+// A retried keyed write that returned its first attempt's result
+// (`replayed`), or found that attempt still running (`in-progress`).
+export type McpReplay = 'replayed' | 'in-progress';
+
+// How a tool call ended:
+// - `ok`: its tool answered.
+// - `error`: its tool answered with an error, threw, or answered with a
+//   result the server rejects.
+// - `refused`: by the tool's own refusal, or before it ran, for the caller's
+//   scopes.
+// - `invalid-request`: it named a tool the server serves, but the request was
+//   refused before the tool ran, as malformed (a wrong `Accept` or
+//   `Content-Type`, a notification, arguments that aren't an object).
+// - `unknown-tool`: it named no tool the server serves, or no tool at all.
+export type McpToolCallOutcome =
+  | 'ok'
+  | 'error'
+  | 'refused'
+  | 'invalid-request'
+  | 'unknown-tool';
+
+// One `tools/call` request, as `Telemetry.toolCall` is told of it. It is
+// logged as it is, so it holds no argument and no part of the result, which
+// carry card and file content, and a request key only as its hash.
+export interface McpToolCallRecord {
+  // The tool's name. For an unknown tool, only a name shaped like a tool
+  // name is kept, since it is text the client chose.
+  tool?: string;
+  scopes: readonly string[];
+  outcome: McpToolCallOutcome;
+  // The refusal code, when `outcome` is `refused`.
+  refusal?: string;
+  // From reading the request to the answer being ready, in milliseconds.
+  latencyMs: number;
+  // The size of the tool's result as JSON, in UTF-8 bytes, when it answered.
+  resultBytes?: number;
+  writeId?: string;
+  // The first 16 hex characters of the SHA-256 of the call's `requestKey`
+  // argument, when it has one.
+  requestKeyHash?: string;
+  truncated?: boolean;
+  replay?: McpReplay;
+}
+
+export interface McpHandlerOptions<C extends McpCaller = McpCaller> {
   realmAccess: RealmAccess;
   outcomes: RequestOutcomes;
   limits: Limits;
-  telemetry: Telemetry;
+  telemetry: Telemetry<C>;
   docs: Docs;
   // The tools served: exactly these when given, else the server's own
   // (`MCP_TOOLS`). The realm server passes its own plus any a test adds.
@@ -69,8 +138,10 @@ export interface McpScopeRefusal {
 
 // Answers one MCP request from a verified caller, or refuses it for a tool
 // call outside the caller's scopes. It takes and returns web-standard
-// objects, so any HTTP server can mount it.
-export type McpHandler = (
+// objects, so any HTTP server can mount it. The server reads only the
+// caller's scopes, and passes the caller to `Telemetry.toolCall` as it was
+// given, so whoever mounted it can say there who the caller is.
+export type McpHandler<C extends McpCaller = McpCaller> = (
   request: Request,
-  caller: McpCaller,
+  caller: C,
 ) => Promise<Response | McpScopeRefusal>;

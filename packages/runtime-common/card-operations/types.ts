@@ -1155,7 +1155,7 @@ export interface PolicyExplanation {
   // name the operation. A rule governing the type with no grant for the
   // operation is here with no grants, since that is what an author looking
   // for the missing grant needs to see.
-  rules: ExplainedRule[];
+  rules: ExplainedPolicyRule[];
   // The grant that admitted the invocation, where one did: its position in
   // `rules`, and in that rule's `grants`.
   admittedBy?: { rule: number; grant: number };
@@ -1298,7 +1298,7 @@ export type PolicyExplanationReason =
   // The realm names a policy it cannot load.
   | 'policy-unloadable';
 
-export interface ExplainedRule {
+export interface ExplainedPolicyRule {
   targetType: { module: string; name: string };
   // Where the rule is in the policy card, as a path into its attributes in
   // the form a policy issue's `path` takes: `rules[2]`.
@@ -1487,7 +1487,7 @@ export interface PolicyValidation {
   // A rule or grant the card holds that is not here is inactive, and an issue
   // says why. A grant here can still admit nothing, and says so with
   // `admitsNothing`.
-  rules: ValidatedRule[];
+  rules: ValidatedPolicyRule[];
 }
 
 export interface ValidatedPolicyIssue extends PolicyIssue {
@@ -1498,7 +1498,7 @@ export interface ValidatedPolicyIssue extends PolicyIssue {
   grant?: number;
 }
 
-export interface ValidatedRule {
+export interface ValidatedPolicyRule {
   // Where the rule is in the policy card, as `rules[2]`.
   path: string;
   grants: ValidatedGrant[];

@@ -7,11 +7,13 @@
 // - An event raised during a request to the secure origin, to a proxy route,
 //   to a system-key route or to a key route keeps only the method and the
 //   URL's origin and path. The secure origin is where credentials are typed. A
-//   proxy route's
-//   body is the caller's own content (a forwarded request's URL, headers and
-//   body, or a whole prompt), and its query string can carry a token. A
-//   system-key route's body carries a key's value, and a key route's body can
-//   carry a key's value or the ticket that authorizes writing one.
+//   proxy route's body is the caller's own content (a forwarded request's URL,
+//   headers and body, or a whole prompt), and its query string can carry a
+//   token. A system-key route's body carries a key's value, and a key route's
+//   body can carry a key's value or the ticket that authorizes writing one.
+// - An event raised during a request to `/mcp` keeps no body, and otherwise
+//   follows the next bullet (with the OAuth routes' rule below). Its body is
+//   a tool call's arguments, card and file content among them.
 // - An event raised during any other request keeps its request context, minus
 //   the credential headers (`Authorization`, `Proxy-Authorization`, `Cookie`,
 //   `Set-Cookie` and the request-signature headers) and the parsed cookies,
@@ -41,17 +43,16 @@
 //   context holds as the transaction's own data, and the like on each child
 //   span. A breadcrumb for an outgoing request records its URL under the same
 //   names. These URL attributes follow the request's rules: on a transaction
-//   or event for a request to the secure origin, a proxy route or a key
-//   route, each keeps only its origin and path, with no query string or
+//   or event for a request that keeps only its method and path (the first
+//   bullet), each keeps only its origin and path, with no query string or
 //   fragment; on any other, each keeps its query with any `token` parameter
-//   masked. A URL attribute that itself names the secure origin, a proxy route
-//   or a key route keeps only its origin and path either way. The spans' data
-//   also records the peer's address (`http.client_ip`, read from
-//   `X-Forwarded-For`, and the socket's), from which the caller's network can
-//   be worked out. A span of a request that keeps no address of the caller's
-//   drops those, as does a span whose own URL names such a route. A
-//   transaction's name and its spans' descriptions are the method and path
-//   alone already.
+//   masked. A URL attribute that itself names such a request keeps only its
+//   origin and path either way. The spans' data also records the peer's
+//   address (`http.client_ip`, read from `X-Forwarded-For`, and the socket's),
+//   from which the caller's network can be worked out. A span of a request
+//   that keeps no address of the caller's drops those, as does a span whose
+//   own URL names such a route. A transaction's name and its spans'
+//   descriptions are the method and path alone already.
 //
 // Kept free of imports so `instrument.ts`, which runs before anything else,
 // can install it.
@@ -267,14 +268,36 @@ function parseURL(url: string | undefined): URL | undefined {
   }
 }
 
-// Matches the router, which ignores case and also accepts the path with a
-// trailing slash.
-function isProxyRoutePath(pathname: string): boolean {
+// A path as the router matches it: it ignores case, and also accepts the
+// path with a trailing slash.
+function routerPath(pathname: string): string {
   let path = pathname.toLowerCase();
-  if (path.length > 1 && path.endsWith('/')) {
-    path = path.slice(0, -1);
+  return path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path;
+}
+
+function isProxyRoutePath(pathname: string): boolean {
+  return proxyRoutePaths.has(routerPath(pathname));
+}
+
+function isMcpPath(pathname: string): boolean {
+  return routerPath(pathname) === MCP_RESOURCE_PATH;
+}
+
+// Whether an event raised during this request keeps no body: a request to
+// `/mcp`, whose body is a tool call with its arguments. Its path is read
+// against a placeholder origin, so a relative URL such as `/mcp` keeps no body
+// either.
+function keepsNoBody(request: { url?: string }): boolean {
+  if (!request.url) {
+    return false;
   }
-  return proxyRoutePaths.has(path);
+  try {
+    return isMcpPath(
+      new URL(request.url, 'http://placeholder.invalid').pathname,
+    );
+  } catch {
+    return false;
+  }
 }
 
 // Matches a key route, or any path beneath one, in any case and with or
@@ -535,15 +558,18 @@ function bodyWithTokenMasked(request: SentryRequestData): unknown {
 function withoutCredentials(
   request: SentryRequestData,
   withoutAddress: boolean,
+  withoutBody: boolean,
 ): SentryRequestData {
-  let { cookies: _cookies, headers, ...rest } = request;
+  let { cookies: _cookies, headers, data, ...rest } = request;
   let kept: SentryRequestData = {
     ...rest,
     ...(rest.url !== undefined ? { url: withTokenMasked(rest.url) } : {}),
     ...(rest.query_string !== undefined
       ? { query_string: queryWithTokenMasked(rest.query_string) }
       : {}),
-    ...(rest.data !== undefined ? { data: bodyWithTokenMasked(request) } : {}),
+    ...(data !== undefined && !withoutBody
+      ? { data: bodyWithTokenMasked(request) }
+      : {}),
   };
   if (!headers) {
     return kept;
@@ -673,8 +699,8 @@ interface RequestRules {
 }
 
 // The URL attributes of a span or breadcrumb follow the incoming request's
-// rules. A URL attribute that names the secure origin, a proxy route or a key
-// route itself keeps only its origin and path whatever the request. The
+// rules. A URL attribute that itself names a route that keeps only its method
+// and path keeps only its origin and path whatever the request. The
 // peer's address is dropped where the request keeps no address of the
 // caller's, or the span's own URL names a route that keeps none.
 function scrubURLAttributes(data: SpanData, rules: RequestRules): SpanData {
@@ -823,7 +849,7 @@ export function scrubRequestTelemetry<
           ...(request.method ? { method: request.method } : {}),
           ...(parsed ? { url: `${parsed.origin}${parsed.pathname}` } : {}),
         }
-      : withoutCredentials(request, rules.noAddress);
+      : withoutCredentials(request, rules.noAddress, keepsNoBody(request));
   }
   return withEveryString(event, withOAuthProviderSecretsLabeled) as E;
 }

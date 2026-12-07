@@ -45,6 +45,7 @@ import {
   AI_BATCH_CALLBACK_PROBE_PARAM,
   AI_BATCH_WEBHOOK_LOG,
   OPENROUTER_BATCHES_URL,
+  UNRECORDED_AI_BATCH_MESSAGE,
   aiBatchCallbackURL,
   describeSignatureRefusal,
   openRouterBatchSubmitBody,
@@ -256,9 +257,11 @@ function printCleanup(batchId: string) {
           `  GRAFANA_SECRET=<${env} Grafana secret> pnpm check-ai-batch-webhook dismiss ${env} ${batchId}`,
       ),
       '',
-      `and resolve the Sentry issue titled "OpenRouter batch ${batchId} has no`,
-      'ai_batches row, so nothing bills it" in each environment, with a comment',
-      'naming the probe.',
+      `The Sentry issue "${UNRECORDED_AI_BATCH_MESSAGE}"`,
+      `gets an event tagged ai-batch-id:${batchId} in each environment. That`,
+      'issue holds every unrecorded batch, so resolve it only once the',
+      "Automations dashboard's OpenRouter Batched AI with no record panel lists",
+      'no other unresolved batch in that environment.',
     ].join('\n'),
   );
 }
