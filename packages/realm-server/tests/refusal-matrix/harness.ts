@@ -923,10 +923,18 @@ const VOLATILE_HEADERS = new Set([
 // there, not their value.
 const CACHE_STATE_HEADERS = new Set(['x-boxel-live-search-cache']);
 
+// A value to mask, and the stable name it is masked as. A name says where the
+// value came from, never its position in a list, so adding or removing a
+// credential doesn't rename what the other cells recorded.
+export interface Secret {
+  value: string;
+  name: string;
+}
+
 // Replaces what changes from run to run, and is no permission decision, with
 // a placeholder: the target realm's URL and the others', ids, tokens,
 // timings, timestamps and stack frames.
-export function normalizer(target: string | undefined, secrets: string[]) {
+export function normalizer(target: string | undefined, secrets: Secret[]) {
   let replacements: [string, string][] = [
     ...(target ? ([[target, '<realm>/']] as [string, string][]) : []),
     ...REALM_KINDS.flatMap(
@@ -951,9 +959,9 @@ export function normalizer(target: string | undefined, secrets: string[]) {
   ];
   let targetPath = target ? new URL(target).pathname : undefined;
   let secretPlaceholders = secrets
-    .filter((s) => s.length > 8)
-    .sort((a, b) => b.length - a.length)
-    .map((s, i) => [s, `<secret-${i}>`] as [string, string]);
+    .filter((s) => s.value.length > 8)
+    .sort((a, b) => b.value.length - a.value.length)
+    .map((s) => [s.value, `<${s.name}>`] as [string, string]);
   return (text: string): string => {
     let out = text;
     for (let [secret, placeholder] of secretPlaceholders) {
@@ -1037,6 +1045,10 @@ function bodyFor({ probe, target }: Sent): string | undefined {
   return typeof probe.body === 'function' ? probe.body(target.url) : probe.body;
 }
 
+// Presented headers that name someone rather than prove who the caller is, so
+// the recording shows them as sent.
+const NOT_SECRET_HEADERS = new Set(['x-boxel-assume-user']);
+
 // Sends one cell and returns its answer, normalized.
 export async function sendCell(
   started: MatrixServer,
@@ -1061,9 +1073,17 @@ export async function sendCell(
     ...presented.headers,
   };
   let normalize = normalizer(target.url, [
-    ...secrets,
-    ...Object.values(presented.headers),
-    ...Object.values(presented.query),
+    ...secrets.map((value) => ({ value, name: 'secret' })),
+    ...Object.entries(presented.headers)
+      .filter(([name]) => !NOT_SECRET_HEADERS.has(name.toLowerCase()))
+      .map(([name, value]) => ({
+        value,
+        name: `presented ${name.toLowerCase()}`,
+      })),
+    ...Object.entries(presented.query).map(([name, value]) => ({
+      value,
+      name: `presented ${name} query`,
+    })),
   ]);
 
   let decisions: unknown[] = [];

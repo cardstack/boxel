@@ -1,7 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
-import { SupportedMimeType } from '@cardstack/runtime-common';
+import { RealmPaths, SupportedMimeType } from '@cardstack/runtime-common';
 import type { DispatchDescription } from '@cardstack/runtime-common/realm';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset.ts';
 import {
@@ -20,8 +20,9 @@ import {
 
 interface RealmProbe extends Probe {
   // The route the probe lands on, as `routeDescriptions()` names it: method,
-  // media type and path pattern.
-  lands: string;
+  // media type and path pattern. Left out for a probe the realm answers on its
+  // path alone, from a dispatch the list doesn't name.
+  lands?: string;
 }
 
 const RUN_COMMIT_CHECK_PATH = '/_run-commit-check';
@@ -94,7 +95,6 @@ const REALM_PROBES: RealmProbe[] = [
   },
   {
     label: 'GET /_capture/',
-    lands: 'GET * *',
     method: 'GET',
     path: '/_capture/person-1',
     accept: 'image/png',
@@ -141,6 +141,23 @@ const REALM_PROBES: RealmProbe[] = [
     path: '/person-1',
     accept: SupportedMimeType.CardJson,
     body: 'not json',
+  },
+  {
+    label: 'POST card+json',
+    lands: `POST ${SupportedMimeType.CardJson} (/|/.+/)`,
+    method: 'POST',
+    path: '/',
+    accept: SupportedMimeType.CardJson,
+    body: 'not json',
+  },
+  {
+    // A card that doesn't exist, so a caller who may delete it deletes
+    // nothing.
+    label: 'DELETE card+json',
+    lands: `DELETE ${SupportedMimeType.CardJson} /|/.+(?<!.json)`,
+    method: 'DELETE',
+    path: '/no-such-card',
+    accept: SupportedMimeType.CardJson,
   },
   {
     label: 'POST /_operations',
@@ -224,7 +241,7 @@ function postureOf(description: DispatchDescription): string {
         : ['PUT', 'PATCH', 'POST', 'DELETE'].includes(description.method)
           ? 'write'
           : 'read';
-  let flags = (
+  let flags: string[] = (
     [
       'consumesCoarseOutcome',
       'coarseReadOnly',
@@ -234,9 +251,13 @@ function postureOf(description: DispatchDescription): string {
       'operationalEndpoint',
       'aclOnly',
       'takesRunWrites',
-      'anonymous',
     ] as const
   ).filter((flag) => description[flag]);
+  // What a route admits a caller who isn't signed in for, in full: routes that
+  // differ only in that are different postures.
+  if (description.anonymous) {
+    flags.push(`anonymous ${JSON.stringify(description.anonymous)}`);
+  }
   return `${level}: ${flags.join(', ') || 'no options'}`;
 }
 
@@ -271,10 +292,37 @@ module(`refusal-matrix/${basename(import.meta.filename)}`, function (hooks) {
     let byRoute = new Map(
       descriptions.map((d) => [`${d.method} ${d.mimeType} ${d.path}`, d]),
     );
+    let realm = matrix.current().realms.private;
     let sampled = new Set<string>();
     for (let probe of REALM_PROBES) {
-      let description = byRoute.get(probe.lands);
-      assert.ok(description, `${probe.label} lands on a registered route`);
+      // Asks the realm where the probe's request goes, so a route added or
+      // changed later that captures it fails here rather than leaving the
+      // probe sampling some other posture.
+      let route = await realm.routeFor(
+        new Request(
+          new RealmPaths(new URL(realm.url)).fileURL(
+            probe.path.replace(/^\//, ''),
+          ),
+          {
+            method: probe.method,
+            headers: {
+              ...(probe.accept ? { Accept: probe.accept } : {}),
+              ...(probe.contentType
+                ? { 'Content-Type': probe.contentType }
+                : {}),
+            },
+          },
+        ),
+      );
+      let reached = route
+        ? `${route.method} ${route.mimeType} ${route.path}`
+        : undefined;
+      assert.strictEqual(
+        reached,
+        probe.lands,
+        `${probe.label} is dispatched to the route it says it lands on`,
+      );
+      let description = probe.lands ? byRoute.get(probe.lands) : undefined;
       if (description) {
         sampled.add(postureOf(description));
       }
