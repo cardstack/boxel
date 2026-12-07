@@ -239,62 +239,74 @@ function toMenuItem(value: unknown): MenuItemOptions | undefined {
   }
   // Each field is read once, so a getter can't pass the check with one value
   // and hand the menu another.
-  let entry: Record<string, unknown> = {};
-  for (let key of [
-    'label',
-    'action',
-    'checked',
-    'dangerous',
-    'disabled',
-    'header',
-    'inactive',
-    'iconURL',
-    'id',
-    'postscript',
-    'subtext',
-    'icon',
-    'subtextComponent',
-    'tags',
-  ]) {
-    entry[key] = (value as Record<string, unknown>)[key];
-  }
-  if (typeof entry.label !== 'string' || typeof entry.action !== 'function') {
+  let source = value as Record<string, unknown>;
+  let label = source.label;
+  let action = source.action;
+  if (typeof label !== 'string' || typeof action !== 'function') {
     return undefined;
   }
   let item: MenuItemOptions = {
-    label: entry.label,
-    action: entry.action as MenuItemOptions['action'],
+    label,
+    action: action as MenuItemOptions['action'],
   };
-  for (let key of [
-    'checked',
-    'dangerous',
-    'disabled',
-    'header',
-    'inactive',
-  ] as const) {
-    if (typeof entry[key] === 'boolean') {
-      item[key] = entry[key];
-    }
-  }
-  for (let key of ['iconURL', 'id', 'postscript', 'subtext'] as const) {
-    if (typeof entry[key] === 'string') {
-      item[key] = entry[key];
-    }
-  }
-  if (isComponent(entry.icon)) {
-    item.icon = entry.icon as MenuItemOptions['icon'];
-  }
-  if (isComponent(entry.subtextComponent)) {
-    item.subtextComponent =
-      entry.subtextComponent as MenuItemOptions['subtextComponent'];
-  }
-  if (Array.isArray(entry.tags)) {
-    let tags = [...entry.tags];
-    if (tags.every((tag) => typeof tag === 'string')) {
-      item.tags = tags;
-    }
+  for (let key of Object.keys(MENU_ITEM_FIELDS) as OptionalMenuItemField[]) {
+    copyField(item, key, source[key]);
   }
   return item;
+}
+
+type OptionalMenuItemField = Exclude<keyof MenuItemOptions, 'label' | 'action'>;
+
+// The value of each optional field to keep, or undefined to drop it. Typed
+// against MenuItemOptions, so a field added there fails the typecheck until it
+// has an entry here.
+const MENU_ITEM_FIELDS: {
+  [K in OptionalMenuItemField]: (value: unknown) => MenuItemOptions[K];
+} = {
+  checked: asBoolean,
+  dangerous: asBoolean,
+  disabled: asBoolean,
+  header: asBoolean,
+  inactive: asBoolean,
+  iconURL: asString,
+  id: asString,
+  postscript: asString,
+  subtext: asString,
+  icon: (value) =>
+    isComponent(value) ? (value as MenuItemOptions['icon']) : undefined,
+  subtextComponent: (value) =>
+    isComponent(value)
+      ? (value as MenuItemOptions['subtextComponent'])
+      : undefined,
+  tags: asStringList,
+};
+
+function copyField<K extends OptionalMenuItemField>(
+  item: MenuItemOptions,
+  key: K,
+  value: unknown,
+) {
+  let kept = MENU_ITEM_FIELDS[key](value);
+  if (kept !== undefined) {
+    item[key] = kept;
+  }
+}
+
+function asBoolean(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined;
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
+// Checks a copy, so a list changed after the check can't reach the menu.
+function asStringList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  let list = [...value];
+  return list.every((entry) => typeof entry === 'string') ? list : undefined;
 }
 
 // A template-only component is an object, a class component a function.
