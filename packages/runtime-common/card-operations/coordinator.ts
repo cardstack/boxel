@@ -17,6 +17,7 @@ import {
   type LocalPath,
 } from '../paths.ts';
 import {
+  assertCreationPathAllowed,
   createIdentity,
   includedResources,
   localIdOf,
@@ -384,7 +385,9 @@ export interface CommitBatchOptions {
   // mints is stored under an id the realm mints instead. The `lid` still names
   // the card inside the batch: it is the key another entry links to it by, and
   // the one its result is reported under. It does not name the file, though
-  // it is held to the rule a card's id is, as any caller's is.
+  // it is held to the rule a card's id is, as any caller's is. A creation path
+  // still names its card's file, and is refused unless the create allows one
+  // (see `assertCreationPathAllowed`).
   //
   // It is for a caller the realm ACL won't let read the realm. What a create
   // answers depends on what is stored where it lands: it mints a card where
@@ -1596,6 +1599,9 @@ function indexLids(
       // identities staging will ask for and refuses a malformed payload in
       // the same terms.
       if (entry.op === 'create') {
+        // Checked for every create, not only one a later entry can link to:
+        // staging places an unnamed card at its creation path too.
+        assertCreationPathAllowed(entry, { mintIds });
         let primaryLid = localIdOf(entry);
         if (primaryLid !== undefined) {
           claim(

@@ -7,6 +7,7 @@ import { dirSync } from 'tmp';
 import { rri, SupportedMimeType } from '@cardstack/runtime-common';
 import type {
   CompiledRealmPolicy,
+  LocalPath,
   QueuePublisher,
   QueueRunner,
   Realm,
@@ -65,6 +66,48 @@ const POST_MODULE = `
   }
 `;
 
+// `Submission` declares creates that store their cards in the directory a
+// realm setting names, one of which lets any caller name the card's path.
+// `Memo` declares its own `create`, which the card+json `POST` carries out,
+// with a directory of its own.
+const SUBMISSION_MODULE = `
+  import { contains, field, linksTo, CardDef } from "@cardstack/base/card-api";
+  import StringField from "@cardstack/base/string";
+  import { bxl, operation, params } from "@cardstack/base/operations";
+  export class Submission extends CardDef {
+    @field title = contains(StringField);
+    @field previous = linksTo(() => Submission);
+    @operation static submit = {
+      base: 'create',
+      of: () => Submission,
+      params: { title: StringField },
+      fill: { title: params('title') },
+      directory: { setting: 'submissionDirectory', default: 'submissions/' },
+    };
+    @operation static submitAt = {
+      base: 'create',
+      of: () => Submission,
+      params: { title: StringField },
+      fill: { title: params('title') },
+      directory: { setting: 'submissionDirectory', default: 'submissions/' },
+      allowCreationPath: true,
+    };
+  }
+  export class Memo extends CardDef {
+    @field title = contains(StringField);
+    @operation static create = {
+      base: 'create',
+      of: () => Memo,
+      params: { title: StringField },
+      input: bxl\`{title: (.attributes.title // .title)}\`,
+      fill: { title: params('title') },
+      directory: { setting: 'memoDirectory', default: 'memos/' },
+    };
+  }
+`;
+const SUBMISSION = { module: `${EDUCATION}submission`, name: 'Submission' };
+const MEMO = { module: `${EDUCATION}submission`, name: 'Memo' };
+
 type Grant = { operation: string; where?: unknown; paths?: unknown };
 type Rule = {
   targetType: { module: string; name: string };
@@ -120,8 +163,50 @@ function postDocument(title: string, lid?: string) {
   };
 }
 
-function invoke(name: string, rest: { href?: string; data?: unknown } = {}) {
+function invoke(
+  name: string,
+  rest: { href?: string; data?: unknown; 'boxel:creationPath'?: string } = {},
+) {
   return { op: 'invoke', 'boxel:name': name, ...rest };
+}
+
+function submissionDocument(
+  title: string,
+  rest: { lid?: string; relationships?: unknown } = {},
+) {
+  return {
+    type: 'card',
+    ...rest,
+    attributes: { title },
+    meta: {
+      adoptsFrom: { module: rri(SUBMISSION.module), name: 'Submission' },
+    },
+  };
+}
+
+// A declared create on `Submission`, whose payload is its params. Its type is
+// named the way a base create names it, on the resource it would mint.
+function submit(
+  name: 'submit' | 'submitAt',
+  title: string,
+  rest: { lid?: string; creationPath?: string } = {},
+) {
+  return invoke(name, {
+    data: {
+      title,
+      ...(rest.lid ? { lid: rest.lid } : {}),
+      meta: {
+        adoptsFrom: { module: rri(SUBMISSION.module), name: 'Submission' },
+      },
+    },
+    ...(rest.creationPath ? { 'boxel:creationPath': rest.creationPath } : {}),
+  });
+}
+
+function createdIds(response: Response): string[] {
+  return (response.body as { 'atomic:results': { data: { id: string } }[] })[
+    'atomic:results'
+  ].map(({ data }) => data.id);
 }
 
 const IN_BLOG = `${EDUCATION}blog/Post/1`;
@@ -163,6 +248,7 @@ module(basename(import.meta.filename), function (hooks) {
             }),
             '.gitignore': 'ignored/\n',
             'post.gts': POST_MODULE,
+            'submission.gts': SUBMISSION_MODULE,
             'blog/Post/1.json': post('In the blog'),
             'blog-old/Post/2.json': post('In the old blog'),
             'blog.json': post('Beside the blog'),
@@ -253,6 +339,39 @@ module(basename(import.meta.filename), function (hooks) {
   async function usePolicy(rules: Rule[]) {
     await org.write('policies/education.json', policyCard(rules));
     await org.indexing();
+  }
+
+  // The Education realm's settings, which `realmConfig()` reads and a
+  // declared directory is read from.
+  async function useSettings(config: Record<string, unknown>) {
+    await education.write(
+      'realm.json',
+      realmConfigCardJSON({ name: 'Education', policy: POLICY_CARD, config }),
+    );
+    await education.indexing();
+  }
+
+  async function stored(localPath: string): Promise<boolean> {
+    return (
+      (await education.operationCore.readFileAsText(localPath as LocalPath)) !==
+      undefined
+    );
+  }
+
+  function postMemo(directory: string, auth: string, title: string) {
+    return request
+      .post(`${path(EDUCATION)}${directory}`)
+      .set('Accept', SupportedMimeType.CardJson)
+      .set('Authorization', auth)
+      .send(
+        JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: { title },
+            meta: { adoptsFrom: { module: rri(MEMO.module), name: 'Memo' } },
+          },
+        }),
+      );
   }
 
   // The realm reads its ignore rules when it indexes from scratch, which a
@@ -560,6 +679,336 @@ module(basename(import.meta.filename), function (hooks) {
         invoke('create', { data: postDocument('From outside') }),
       );
       assert.strictEqual(admitted.status, 200, 'a grant on Post/ admits it');
+    });
+  });
+
+  // A create may name the path its card is stored at, which the gate judges it
+  // at (ADR 038 §1.4).
+  module('creation paths', function () {
+    test('a create lands at its creation path with no type directory, judged there, and a later entry links to it by its local id', async function (assert) {
+      await usePolicy([
+        {
+          targetType: SUBMISSION,
+          grants: [{ operation: 'create', paths: ['blog/'] }],
+        },
+      ]);
+      let response = await operations(
+        AUTH.reader(),
+        invoke('create', {
+          'boxel:creationPath': 'blog/my-first-post',
+          data: submissionDocument('First', { lid: 'first' }),
+        }),
+        invoke('create', {
+          'boxel:creationPath': 'blog/my-second-post',
+          data: submissionDocument('Second', {
+            relationships: {
+              previous: { data: { type: 'card', lid: 'first' } },
+            },
+          }),
+        }),
+      );
+      assert.strictEqual(response.status, 200, response.text);
+      assert.deepEqual(createdIds(response), [
+        `${EDUCATION}blog/my-first-post`,
+        `${EDUCATION}blog/my-second-post`,
+      ]);
+      assert.true(
+        await stored('blog/my-first-post.json'),
+        'stored at the path',
+      );
+      let second = JSON.parse(
+        (await education.operationCore.readFileAsText(
+          'blog/my-second-post.json' as LocalPath,
+        )) ?? '{}',
+      );
+      assert.strictEqual(
+        new URL(
+          second.data.relationships.previous.links.self,
+          `${EDUCATION}blog/my-second-post`,
+        ).href,
+        `${EDUCATION}blog/my-first-post`,
+        'the link by local id names the card at its creation path',
+      );
+
+      assertNotPermitted(
+        assert,
+        await operations(
+          AUTH.reader(),
+          invoke('create', {
+            'boxel:creationPath': 'drafts/my-post',
+            data: submissionDocument('Elsewhere'),
+          }),
+        ),
+        'a creation path outside the grant’s paths',
+      );
+    });
+
+    test('a create at a taken path is refused, and nothing in the batch lands', async function (assert) {
+      await usePolicy([
+        {
+          targetType: SUBMISSION,
+          grants: [{ operation: 'create', paths: ['blog/'] }],
+        },
+      ]);
+      let response = await operations(
+        AUTH.reader(),
+        invoke('create', {
+          'boxel:creationPath': 'blog/fresh',
+          data: submissionDocument('Fresh'),
+        }),
+        invoke('create', {
+          'boxel:creationPath': 'blog/Post/1',
+          data: submissionDocument('Over a stored post'),
+        }),
+      );
+      assert.strictEqual(response.status, 409, response.text);
+      assert.false(
+        await stored('blog/fresh.json'),
+        'the first entry is not written',
+      );
+      assert.strictEqual(
+        await titleOf(IN_BLOG),
+        'In the blog',
+        'the stored card is unchanged',
+      );
+    });
+
+    test('a creation path that is not a path in the realm is refused', async function (assert) {
+      for (let creationPath of [
+        '../outside',
+        'blog/%2E%2E/escape',
+        'blog//post',
+        'blog/./post',
+      ]) {
+        let response = await operations(
+          AUTH.admin(),
+          invoke('create', {
+            'boxel:creationPath': creationPath,
+            data: submissionDocument('Nowhere'),
+          }),
+        );
+        assert.strictEqual(response.status, 400, `"${creationPath}"`);
+        assert.strictEqual(errorCode(response), 'invalid-params');
+      }
+      let read = await operations(
+        AUTH.admin(),
+        invoke('read', { href: IN_BLOG, 'boxel:creationPath': 'blog/x' }),
+      );
+      assert.strictEqual(read.status, 400, 'a creation path on a read');
+    });
+
+    test('a caller who can’t read the realm names a creation path only through a declared create that allows it', async function (assert) {
+      await usePolicy([
+        {
+          targetType: SUBMISSION,
+          paths: ['submissions/'],
+          grants: [
+            { operation: 'create' },
+            { operation: 'submit' },
+            { operation: 'submitAt' },
+          ],
+        },
+      ]);
+      let base = await operations(
+        AUTH.teacher(),
+        invoke('create', {
+          'boxel:creationPath': 'submissions/mine',
+          data: submissionDocument('Through the base create'),
+        }),
+      );
+      assert.strictEqual(base.status, 404, 'the base create allows none');
+      let declared = await operations(
+        AUTH.teacher(),
+        submit('submit', 'Through submit', {
+          creationPath: 'submissions/mine',
+        }),
+      );
+      assert.strictEqual(declared.status, 404, 'nor does `submit`');
+      assert.false(await stored('submissions/mine.json'));
+
+      let allowed = await operations(
+        AUTH.teacher(),
+        submit('submitAt', 'Entry 17', {
+          creationPath: 'submissions/2026/entry-17',
+        }),
+      );
+      assert.strictEqual(allowed.status, 200, allowed.text);
+      assert.deepEqual(createdIds(allowed), [
+        `${EDUCATION}submissions/2026/entry-17`,
+      ]);
+
+      let outside = await operations(
+        AUTH.teacher(),
+        submit('submitAt', 'In the blog', { creationPath: 'blog/entry-17' }),
+      );
+      assert.strictEqual(outside.status, 404, 'outside the grant’s paths');
+
+      let taken = await operations(
+        AUTH.teacher(),
+        submit('submitAt', 'Again', {
+          creationPath: 'submissions/2026/entry-17',
+        }),
+      );
+      assert.strictEqual(
+        taken.status,
+        409,
+        'a taken path inside the grant’s paths is refused as taken',
+      );
+    });
+
+    test('with a grant that has no path limit, the batch refuses a creation path the create doesn’t allow', async function (assert) {
+      await usePolicy([
+        { targetType: SUBMISSION, grants: [{ operation: 'create' }] },
+      ]);
+      let response = await operations(
+        AUTH.teacher(),
+        invoke('create', {
+          'boxel:creationPath': 'anywhere',
+          data: submissionDocument('Anywhere'),
+        }),
+      );
+      assert.strictEqual(response.status, 403, response.text);
+      assert.strictEqual(errorCode(response), 'operation-not-permitted');
+      assert.false(await stored('anywhere.json'));
+    });
+  });
+
+  // A declared create names the directory its cards land in, as a realm
+  // setting and a default (ADR 038 §1.4).
+  module('declared directories', function () {
+    test('a caller who can’t read the realm creates in the declared directory, with an id the realm picks', async function (assert) {
+      await usePolicy([
+        {
+          targetType: SUBMISSION,
+          paths: ['submissions/'],
+          grants: [{ operation: 'submit' }],
+        },
+      ]);
+      let response = await operations(
+        AUTH.teacher(),
+        submit('submit', 'Hello', { lid: 'mine' }),
+      );
+      assert.strictEqual(response.status, 200, response.text);
+      let [id] = createdIds(response);
+      assert.true(
+        id.startsWith(`${EDUCATION}submissions/Submission/`),
+        `stored in the declared directory: ${id}`,
+      );
+      assert.notStrictEqual(
+        id,
+        `${EDUCATION}submissions/Submission/mine`,
+        'under an id the realm picked',
+      );
+
+      await usePolicy([
+        {
+          targetType: SUBMISSION,
+          paths: ['Submission/'],
+          grants: [{ operation: 'submit' }],
+        },
+      ]);
+      let atRoot = await operations(AUTH.teacher(), submit('submit', 'Root'));
+      assert.strictEqual(
+        atRoot.status,
+        404,
+        'a grant on the root’s Submission/ doesn’t cover the declared directory the card lands in',
+      );
+    });
+
+    test('the declared directory follows the realm setting, and a setting that isn’t a directory refuses the create', async function (assert) {
+      await usePolicy([
+        { targetType: SUBMISSION, grants: [{ operation: 'submit' }] },
+      ]);
+      let absent = await operations(AUTH.reader(), submit('submit', 'Absent'));
+      assert.strictEqual(absent.status, 200, absent.text);
+      assert.true(
+        createdIds(absent)[0].startsWith(`${EDUCATION}submissions/Submission/`),
+        'the default directory, with the setting absent',
+      );
+
+      await useSettings({ submissionDirectory: 'inbox/' });
+      let set = await operations(AUTH.reader(), submit('submit', 'Set'));
+      assert.strictEqual(set.status, 200, set.text);
+      assert.true(
+        createdIds(set)[0].startsWith(`${EDUCATION}inbox/Submission/`),
+        'the setting’s directory',
+      );
+
+      for (let setting of ['../x', 'inbox', 42]) {
+        await useSettings({ submissionDirectory: setting });
+        let refused = await operations(
+          AUTH.reader(),
+          submit('submit', 'Refused'),
+        );
+        assert.strictEqual(refused.status, 400, `${JSON.stringify(setting)}`);
+        let detail =
+          (refused.body as { errors?: { detail?: string }[] }).errors?.[0]
+            ?.detail ?? '';
+        assert.true(
+          detail.includes('"submissionDirectory"'),
+          `the error names the setting: ${detail}`,
+        );
+      }
+
+      await readIgnoreFiles();
+      await useSettings({ submissionDirectory: 'ignored/' });
+      let ignored = await operations(
+        AUTH.reader(),
+        submit('submit', 'Ignored'),
+      );
+      assert.strictEqual(ignored.status, 400, 'a directory the realm ignores');
+    });
+
+    test('a caller who can read the realm gets the declared directory unless they name one', async function (assert) {
+      await usePolicy([
+        { targetType: MEMO, grants: [{ operation: 'create' }] },
+      ]);
+      let atRoot = await postMemo('', AUTH.reader(), 'At the root');
+      assert.strictEqual(atRoot.status, 201, atRoot.text);
+      let rootId = (atRoot.body as { data: { id: string } }).data.id;
+      assert.true(
+        rootId.startsWith(`${EDUCATION}memos/Memo/`),
+        `a POST to the root lands in the declared directory: ${rootId}`,
+      );
+
+      let inBlog = await postMemo('blog/', AUTH.reader(), 'In the blog');
+      assert.strictEqual(inBlog.status, 201, inBlog.text);
+      let blogId = (inBlog.body as { data: { id: string } }).data.id;
+      assert.true(
+        blogId.startsWith(`${EDUCATION}blog/Memo/`),
+        `a POST to blog/ lands in blog/: ${blogId}`,
+      );
+    });
+
+    test('_capabilities judges a declared create where its card lands', async function (assert) {
+      let check = async () => {
+        let response = await request
+          .post(`${path(EDUCATION)}_capabilities`)
+          .set('Accept', SupportedMimeType.JSON)
+          .set('Content-Type', SupportedMimeType.JSON)
+          .set('Authorization', AUTH.teacher())
+          .send({ checks: [{ target: SUBMISSION, operation: 'submit' }] });
+        assert.strictEqual(response.status, 200, response.text);
+        return (response.body as { checks: CapabilityAnswer[] }).checks[0]
+          .allowed;
+      };
+      await usePolicy([
+        {
+          targetType: SUBMISSION,
+          paths: ['submissions/'],
+          grants: [{ operation: 'submit' }],
+        },
+      ]);
+      assert.true(await check(), 'a grant on the declared directory');
+
+      await usePolicy([
+        {
+          targetType: SUBMISSION,
+          paths: ['Submission/'],
+          grants: [{ operation: 'submit' }],
+        },
+      ]);
+      assert.false(await check(), 'a grant on the root');
     });
   });
 

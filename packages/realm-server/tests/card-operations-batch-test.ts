@@ -4460,6 +4460,187 @@ module(basename(import.meta.filename), function () {
     });
   });
 
+  // A create that names the path its card is stored at, in place of
+  // `<directory>/<type directory>/<id>.json`.
+  module('creation paths', function () {
+    function person(firstName: string) {
+      return {
+        type: 'card' as const,
+        attributes: { firstName },
+        meta: { adoptsFrom: PERSON },
+      };
+    }
+
+    test('a create lands at its creation path, and a later entry links to it by its local id', async function (assert) {
+      let { core, commits } = stub();
+      let results = await commitBatch(
+        core,
+        [
+          {
+            op: 'create',
+            lid: 'author',
+            creationPath: 'blog/my-first-post',
+            document: { data: person('Hassan') },
+          },
+          {
+            op: 'create',
+            lid: 'pet',
+            document: {
+              data: {
+                type: 'card',
+                attributes: { firstName: 'Mango' },
+                relationships: {
+                  friend: { data: { type: 'card', lid: 'author' } },
+                },
+                meta: { adoptsFrom: PET },
+              },
+            },
+          },
+        ],
+        {},
+      );
+
+      assert.deepEqual(
+        Object.keys(commits[0].writes).sort(),
+        ['Pet/pet.json', 'blog/my-first-post.json'],
+        'the card is stored at its creation path, with no type directory',
+      );
+      assert.strictEqual(
+        results[0]?.id,
+        `${REALM}blog/my-first-post`,
+        'and the path is its id',
+      );
+      let pet = JSON.parse(commits[0].writes['Pet/pet.json']);
+      assert.strictEqual(
+        pet.data.relationships.friend.links.self,
+        `${REALM}blog/my-first-post`,
+        'the link by local id resolves to the creation path',
+      );
+    });
+
+    test('a create at a taken path is refused, and nothing in the batch lands', async function (assert) {
+      let { core, commits } = stub({
+        stored: { 'blog/taken.json': cardFile({ firstName: 'Stored' }, PET) },
+      });
+      let failed = await refusal(core, [
+        {
+          op: 'create',
+          lid: 'other',
+          document: { data: person('Lands nowhere') },
+        },
+        {
+          op: 'create',
+          creationPath: 'blog/taken',
+          document: { data: person('Usurper') },
+        },
+      ]);
+      assert.deepEqual(failed, {
+        status: 409,
+        code: 'invalid-params',
+        entry: 1,
+      });
+      assert.strictEqual(commits.length, 0, 'nothing is committed');
+    });
+
+    test('a creation path is held to what a card id is held to', async function (assert) {
+      for (let creationPath of [
+        '.',
+        '..',
+        '../outside',
+        'blog/../escape',
+        'blog/./here',
+        '%2E%2E/outside',
+        'blog/%2e%2e/escape',
+        'blog//post',
+        '/blog/post',
+        'blog/post/',
+        '',
+        'blog\\post',
+        'post?draft',
+        'post#draft',
+      ]) {
+        let { core, commits } = stub();
+        let failed = await refusal(core, [
+          { op: 'create', creationPath, document: { data: person('Nowhere') } },
+        ]);
+        assert.deepEqual(
+          failed,
+          { status: 400, code: 'invalid-params', entry: 0 },
+          `"${creationPath}" is refused`,
+        );
+        assert.strictEqual(
+          commits.length,
+          0,
+          `"${creationPath}" lands nothing`,
+        );
+      }
+    });
+
+    test('a batch that mints its ids takes a creation path only from a create that allows one', async function (assert) {
+      let { core, commits } = stub({
+        definitions: { Person: personDefinition() },
+      });
+      let failed = await refusal(
+        core,
+        [
+          {
+            op: 'create',
+            creationPath: 'submissions/entry-1',
+            document: { data: person('Through the base create') },
+          },
+        ],
+        { mintIds: true },
+      );
+      assert.deepEqual(
+        failed,
+        { status: 403, code: 'operation-not-permitted', entry: 0 },
+        'the base create allows none',
+      );
+      failed = await refusal(
+        core,
+        [
+          {
+            op: 'create',
+            lid: 'entry',
+            creationPath: 'submissions/entry-1',
+            definition: { base: 'create', deterministic: true, of: PERSON },
+          },
+        ],
+        { mintIds: true },
+      );
+      assert.deepEqual(
+        failed,
+        { status: 403, code: 'operation-not-permitted', entry: 0 },
+        'nor does a declared create that does not opt in',
+      );
+      assert.strictEqual(commits.length, 0, 'nothing is committed');
+
+      let results = await commitBatch(
+        core,
+        [
+          {
+            op: 'create',
+            lid: 'entry',
+            creationPath: 'submissions/entry-1',
+            definition: {
+              base: 'create',
+              deterministic: true,
+              of: PERSON,
+              allowCreationPath: true,
+            },
+          },
+        ],
+        { mintIds: true },
+      );
+      assert.deepEqual(
+        Object.keys(commits[0].writes),
+        ['submissions/entry-1.json'],
+        'a create that allows one lands at the path the caller named',
+      );
+      assert.strictEqual(results[0]?.id, `${REALM}submissions/entry-1`);
+    });
+  });
+
   // An entry whose authorization rests on the state it is about to change is
   // decided under the lock, by the `admit` it carries. What a response shows
   // is the same whether that ran inside the lock or before it, so these pin

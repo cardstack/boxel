@@ -733,6 +733,112 @@ module(basename(import.meta.filename), function () {
     });
   });
 
+  // Where a create stores its cards: a declared directory, read from a realm
+  // setting with a default, and whether a caller who can't read the realm may
+  // name a creation path.
+  module('create placement', function () {
+    const ReportClass = function Report() {} as unknown as never;
+    async function lowerCreates(declarations: Record<string, unknown>) {
+      return await lowerOperationDeclarations(declarations as never, {
+        definition: Report,
+        lookupDefinition,
+        identifyCard: (def) =>
+          (def as unknown) === ReportClass ? ref('Report') : undefined,
+      });
+    }
+
+    test('a declared directory and the opt-in reach the stored entry, and only where declared', async function (assert) {
+      let { operations, issues } = await lowerCreates({
+        submit: {
+          base: 'create',
+          of: ReportClass,
+          directory: { setting: 'reportDirectory', default: 'reports/' },
+          allowCreationPath: true,
+        },
+        draft: {
+          base: 'create',
+          of: ReportClass,
+          directory: { setting: 'draftDirectory', default: '/' },
+          allowCreationPath: false,
+        },
+        file: { base: 'create', of: ReportClass },
+      });
+      assert.deepEqual(issues, [], 'every declaration lowers cleanly');
+      assert.deepEqual(operations.submit.directory, {
+        setting: 'reportDirectory',
+        default: 'reports/',
+      });
+      assert.true(operations.submit.allowCreationPath);
+      assert.deepEqual(
+        operations.draft.directory,
+        { setting: 'draftDirectory', default: '/' },
+        'the root is a directory',
+      );
+      assert.false(
+        'allowCreationPath' in operations.draft,
+        'opting out is the same as not asking',
+      );
+      for (let key of ['directory', 'allowCreationPath']) {
+        assert.false(
+          key in operations.file,
+          `no ${key} where none is declared`,
+        );
+      }
+    });
+
+    test('a default that isn’t a directory, or a placement on a base that stores no card, makes the entry invalid', async function (assert) {
+      let { operations, issues } = await lowerCreates({
+        aFile: {
+          base: 'create',
+          of: ReportClass,
+          directory: { setting: 'reportDirectory', default: 'reports' },
+        },
+        escapes: {
+          base: 'create',
+          of: ReportClass,
+          directory: { setting: 'reportDirectory', default: '%2E%2E/reports/' },
+        },
+        noSetting: {
+          base: 'create',
+          of: ReportClass,
+          directory: { default: 'reports/' },
+        },
+        extraKey: {
+          base: 'create',
+          of: ReportClass,
+          directory: { setting: 's', default: 'reports/', fallback: 'x/' },
+        },
+        notABoolean: {
+          base: 'create',
+          of: ReportClass,
+          allowCreationPath: 'yes',
+        },
+        close: {
+          base: 'transform',
+          set: { status: 'closed' },
+          directory: { setting: 's', default: 'closed/' },
+        },
+      });
+      assert.deepEqual(
+        issues.map(
+          (issue) => `${issue.operation} ${issue.path}: ${issue.code}`,
+        ),
+        [
+          'aFile directory: invalid-directory',
+          'escapes directory: invalid-directory',
+          'noSetting directory: invalid-directory',
+          'extraKey directory: invalid-directory',
+          'notABoolean allowCreationPath: invalid-directory',
+          'close directory: invalid-directory',
+        ],
+      );
+      for (let name of Object.keys(operations)) {
+        assert.true(operations[name].invalid, `${name} is invalid`);
+        assert.false('directory' in operations[name], `${name} stores none`);
+      }
+    });
+  });
+
   module('non-grantable declarations', function () {
     test('the flag reaches the stored entry, and nothing else carries it', async function (assert) {
       let { operations, issues } = await lower({

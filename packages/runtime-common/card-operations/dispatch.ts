@@ -41,6 +41,10 @@ import {
   type OperationPolicyAccess,
 } from './gate.ts';
 import { createLanding } from './executors.ts';
+import {
+  resolveDeclaredDirectory,
+  type DeclaredDirectory,
+} from './create-placement.ts';
 import { AnonymousRequest } from './anonymous-request.ts';
 import type { GateTrace } from './gate-trace.ts';
 import { INTERNAL_ROUTE, type PolicyRoute } from './telemetry.ts';
@@ -880,23 +884,130 @@ function admittedDefinition(
 // resolved to: the gate matches a grant's paths against it.
 export type LandingFor = (
   definition: OperationDefinition,
-) => CreateLanding | undefined;
+) => Promise<CreateLanding | undefined>;
 
-// Where a create asked about without its document lands: at the realm's root,
-// under the type its declaration mints, or for the base create the type the
-// question names. A capability check and an explain ask about a create this
-// way.
+// Where a create asked about without its document lands: in the directory its
+// declaration names, or at the realm's root, under the type its declaration
+// mints, or for the base create the type the question names. A capability
+// check and an explain ask about a create this way.
 export function rootLanding(
   core: OperationCore,
   target: OperationTarget,
 ): LandingFor {
-  return (definition) => {
+  return async (definition) => {
     let type =
       definition.of ?? (target.kind === 'type' ? target.codeRef : undefined);
-    return type
-      ? createLanding(type, undefined, undefined, pathsFor(core))
-      : undefined;
+    return (await placeCreate(core, definition, { type })).landing;
   };
+}
+
+// What a route knows about a create it is placing, before the operation it
+// invokes has resolved.
+export interface CreatePlacementRequest {
+  // The type the new card adopts.
+  type: CodeRef | undefined;
+  lid?: string;
+  // The directory the caller aimed the create at, such as the one a `POST`
+  // was sent to. The realm's root, or none, is naming no directory.
+  directory?: string;
+  creationPath?: string;
+  // Whether the batch mints its ids (see `CommitBatchOptions.mintIds`), which
+  // is how the realm treats a caller who may not read it.
+  mintIds?: boolean;
+}
+
+// Where the realm places a create, worked out once, so the gate judges the
+// path the batch then stages the card at.
+export interface CreatePlacement {
+  // Where the card lands, as the gate matches a grant's paths against it.
+  landing: CreateLanding | undefined;
+  // The directory the batch entry stages the card under.
+  directory: string | undefined;
+  // Why the realm can't place the card: a declared directory its settings
+  // don't let it use. The card is then placed nowhere, so the gate admits it
+  // only through a grant with no path limit, and the route answers with this
+  // once the gate has.
+  refusal?: OperationFailure;
+}
+
+// Where a create for `definition` stores its card (ADR 038 §1.4). A creation
+// path names the file. Otherwise the card lands under its type's directory,
+// in the directory the declaration names wherever the caller doesn't choose
+// one: when they name no directory, and always when they may not read the
+// realm. The declared directory comes from the realm's settings, read here
+// once for both the landing and the directory the entry is staged under.
+export async function placeCreate(
+  core: OperationCore,
+  definition: OperationDefinition,
+  request: CreatePlacementRequest,
+): Promise<CreatePlacement> {
+  let { type, lid, creationPath, mintIds = false } = request;
+  let directory = request.directory;
+  let refusal: OperationFailure | undefined;
+  let callerChooses = !mintIds && (directory ?? '') !== '';
+  if (definition.directory && creationPath === undefined && !callerChooses) {
+    let declared = await declaredDirectoryIn(core, definition.directory);
+    if (declared instanceof OperationFailure) {
+      refusal = declared;
+    } else {
+      directory = declared;
+    }
+  }
+  let landing =
+    refusal || !type
+      ? undefined
+      : createLanding(type, lid, directory, pathsFor(core), {
+          mintIds,
+          ...(creationPath === undefined ? {} : { creationPath }),
+          allowCreationPath: definition.allowCreationPath === true,
+        });
+  return { landing, directory, ...(refusal ? { refusal } : {}) };
+}
+
+// The directory a declared create stores its cards in for this realm, or the
+// refusal its settings earn: a setting that isn't a directory, or a directory
+// the realm ignores, where a card would be stored and never indexed. Neither
+// falls back to the default, since the administrator meant another directory.
+async function declaredDirectoryIn(
+  core: OperationCore,
+  declared: DeclaredDirectory,
+): Promise<string | OperationFailure> {
+  let resolved = resolveDeclaredDirectory(declared, await core.realmConfig());
+  if (!resolved.ok) {
+    return directoryRefusal(declared, resolved.fromSetting, resolved.message);
+  }
+  if (
+    resolved.directory !== '' &&
+    (await core.isIgnored(
+      pathsFor(core).directoryURL(resolved.directory as LocalPath),
+    ))
+  ) {
+    return directoryRefusal(
+      declared,
+      resolved.fromSetting,
+      `${
+        resolved.fromSetting
+          ? `realm setting "${declared.setting}" names "${resolved.source}", which`
+          : `the default directory this create declares, "${resolved.source}",`
+      } is a directory the realm ignores, so a card stored there would ` +
+        `never be indexed`,
+    );
+  }
+  return resolved.directory;
+}
+
+function directoryRefusal(
+  declared: DeclaredDirectory,
+  fromSetting: boolean,
+  detail: string,
+): OperationFailure {
+  return new OperationFailure({
+    status: 400,
+    code: 'invalid-params',
+    title: 'Invalid directory',
+    detail,
+    ...(fromSetting ? { meta: { setting: declared.setting } } : {}),
+  });
 }
 
 // An operation resolved for a target, with what the policy gate decided about
@@ -1081,7 +1192,9 @@ async function resolveAndGate(
       subjectOf(
         target,
         typeChain,
-        definition.base === 'create' ? opts.landing?.(definition) : undefined,
+        definition.base === 'create'
+          ? await opts.landing?.(definition)
+          : undefined,
         opts.asFile,
       ),
       name,
