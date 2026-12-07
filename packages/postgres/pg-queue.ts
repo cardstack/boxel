@@ -15,6 +15,7 @@ import {
   type Expression,
   type JobInfo,
   getQueueJobCoalesceHandler,
+  handedOffTo,
   normalizeQueueJobSpec,
   identityResultMapper,
   makeQueueWaiter,
@@ -190,13 +191,30 @@ export class PgQueuePublisher implements QueuePublisher {
         return;
       }
       for (let row of result) {
+        let waiters = this.#notifiers.get(row.id) ?? new Set();
+        this.#notifiers.delete(row.id);
+        let successor =
+          row.status === 'resolved' ? handedOffTo(row.result) : undefined;
+        if (successor !== undefined) {
+          // The job handed its work to another one, so its waiters wait on
+          // that job instead and settle with its result. The loop reads the
+          // successor's row on its next round, so one that has already
+          // finished settles them at once.
+          log.debug(
+            `job %s handed its work to job %s; moving its waiters`,
+            row.id,
+            successor,
+          );
+          for (let waiter of waiters) {
+            this.addWaiter(successor, waiter);
+          }
+          continue;
+        }
         log.debug(
           `notifying caller that job %s finished with %s`,
           row.id,
           row.status,
         );
-        let waiters = this.#notifiers.get(row.id) ?? new Set();
-        this.#notifiers.delete(row.id);
         for (let waiter of waiters) {
           if (row.status === 'resolved') {
             waiter.fulfillFromResult(row.result);
@@ -469,6 +487,98 @@ export class PgQueuePublisher implements QueuePublisher {
         }
       }
       throw new Error('unreachable: coalesce retry loop exited');
+    });
+  }
+
+  // See `QueuePublisher.handOff`. Runs the coalesce rule of the running job's
+  // type with the running job as the incoming publish and the lane's pending
+  // jobs as candidates, under the same lane locks and isolation a publish
+  // takes, so it serializes with every publish into the lane. The merge is
+  // taken only when the rule picks `toJobId`, the job the caller judged would
+  // redo the running job's work. The running job holds its lane until it
+  // finishes, so no worker can claim the merged job before then.
+  async handOff({
+    fromJobId,
+    toJobId,
+  }: {
+    fromJobId: number;
+    toJobId: number;
+  }): Promise<boolean> {
+    return await this.#pgClient.withConnection(async (queryFn) => {
+      for (;;) {
+        try {
+          await queryFn(['BEGIN']);
+          await queryFn(['SET TRANSACTION ISOLATION LEVEL SERIALIZABLE']);
+          let [from] = (await queryFn([
+            `SELECT j.job_type, j.concurrency_group, j.lane_family, j.timeout,
+                    j.priority, j.args, j.initiated_by
+             FROM jobs j
+             WHERE j.id =`,
+            param(fromJobId),
+            `AND j.status = 'unfulfilled'
+             AND EXISTS (
+               SELECT 1 FROM job_reservations r
+               WHERE r.job_id = j.id
+                 AND r.locked_until > NOW()
+                 AND r.completed_at IS NULL
+             )`,
+          ])) as Omit<CoalesceCandidateRow, 'id'>[];
+          let coalesce = from
+            ? getQueueJobCoalesceHandler(from.job_type)
+            : undefined;
+          if (!from || !coalesce) {
+            await queryFn(['ROLLBACK']);
+            return false;
+          }
+          let incoming: QueueJobSpec = {
+            jobType: from.job_type,
+            concurrencyGroup: from.concurrency_group,
+            laneFamily: from.lane_family,
+            timeout: from.timeout,
+            priority: from.priority,
+            args: from.args,
+            ...(Array.isArray(from.initiated_by)
+              ? { initiatedBy: from.initiated_by as string[] }
+              : {}),
+          };
+          await acquireLaneLocks(queryFn, {
+            concurrencyGroup: incoming.concurrencyGroup,
+            laneFamily: incoming.laneFamily ?? null,
+          });
+          let { pending } = await this.findCoalesceCandidates(
+            queryFn,
+            incoming,
+          );
+          let decision = coalesce({
+            incoming,
+            candidates: pending,
+            inFlightCandidates: [],
+          });
+          if (
+            decision.type !== 'join' ||
+            decision.jobId !== toJobId ||
+            !(await this.jobIsPendingAndUnreserved(queryFn, toJobId)) ||
+            (decision.update &&
+              !(await this.updateJobForCoalesce(
+                queryFn,
+                toJobId,
+                decision.update,
+              )))
+          ) {
+            await queryFn(['ROLLBACK']);
+            return false;
+          }
+          await queryFn(['COMMIT']);
+          log.debug(`job %s handed its work to job %s`, fromJobId, toJobId);
+          return true;
+        } catch (e: any) {
+          await queryFn(['ROLLBACK']);
+          if (e.code === '40001') {
+            continue;
+          }
+          throw e;
+        }
+      }
     });
   }
 

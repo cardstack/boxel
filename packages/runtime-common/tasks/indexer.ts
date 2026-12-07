@@ -12,7 +12,9 @@ import {
   type RealmPermissions,
 } from '../index.ts';
 import {
+  handedOffResult,
   systemInitiatedPriority,
+  type HandedOffResult,
   type QueueCoalesceCandidate,
   type QueueCoalesceContext,
   type QueueCoalesceDecision,
@@ -20,6 +22,7 @@ import {
 } from '../queue.ts';
 import { SupportedMimeType } from '../supported-mime-type.ts';
 import { IndexRunner } from '../index-runner.ts';
+import { PassHandedOff, PassHandoff } from '../index-runner/pass-handoff.ts';
 import {
   INCREMENTAL_INDEX_JOB_TIMEOUT_SEC,
   prerenderSpawnedPriority,
@@ -892,7 +895,10 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
     };
   };
 
-const incrementalIndex: Task<IncrementalArgs, IncrementalResult> = ({
+const incrementalIndex: Task<
+  IncrementalArgs,
+  IncrementalResult | HandedOffResult
+> = ({
   log,
   reportStatus,
   reportProgress,
@@ -981,6 +987,12 @@ const incrementalIndex: Task<IncrementalArgs, IncrementalResult> = ({
 
     let _fetch = await getAuthedFetch(args);
     let reader = getReader(_fetch, realmURL);
+    // A pass indexing an automation run's commit is charged for its own work
+    // (see `RunIndexing`), so it runs to its end rather than handing that work
+    // to another pass.
+    let handoff = runIndexing
+      ? undefined
+      : PassHandoff.for({ dbAdapter, queuePublisher, jobInfo, log });
     let currentRun = new IndexRunner({
       realmURL: new URL(realmURL),
       reader,
@@ -991,6 +1003,7 @@ const incrementalIndex: Task<IncrementalArgs, IncrementalResult> = ({
       jobPriority: jobInfo?.priority,
       reportStatus,
       onProgress: reportProgress,
+      ...(handoff ? { handoff } : {}),
       // See fromScratchIndex — same fire-and-forget early enqueue.
       onInvalidationsReady: ({
         changes: htmlChanges,
@@ -1052,6 +1065,24 @@ const incrementalIndex: Task<IncrementalArgs, IncrementalResult> = ({
       ignoreData: args.ignoreData,
       realmOwnerUserId: userId,
     });
+    let pass: IncrementalResult;
+    try {
+      pass = await IndexRunner.incremental(currentRun, {
+        changes: changes.map(({ operation, url }) => ({
+          operation,
+          url: new URL(url),
+        })),
+      });
+    } catch (err) {
+      if (!(err instanceof PassHandedOff)) {
+        throw err;
+      }
+      // The queued pass carries this job's changes and callers now, and its
+      // result is what they settle with. Nothing of this pass was committed,
+      // so there is nothing to announce or sync from it.
+      reportStatus(jobInfo, 'finish');
+      return handedOffResult(err.toJobId);
+    }
     let {
       stats,
       invalidations,
@@ -1060,12 +1091,7 @@ const incrementalIndex: Task<IncrementalArgs, IncrementalResult> = ({
       generation,
       baseGeneration,
       phaseTimings,
-    } = await IndexRunner.incremental(currentRun, {
-      changes: changes.map(({ operation, url }) => ({
-        operation,
-        url: new URL(url),
-      })),
-    });
+    } = pass;
 
     log.debug(
       `${jobIdentity(jobInfo)} completed incremental indexing for ${changes
