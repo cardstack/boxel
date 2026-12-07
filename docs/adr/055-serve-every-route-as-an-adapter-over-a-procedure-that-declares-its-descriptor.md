@@ -7,6 +7,7 @@ scope:
   - packages/runtime-common/realm-procedures/**
   - packages/realm-server/routes.ts
   - packages/realm-server/server.ts
+  - packages/realm-server/middleware/index.ts
   - packages/realm-server/handlers/**
   - packages/realm-server/lib/oauth-provider/serve.ts
 ---
@@ -63,10 +64,11 @@ procedure works MUST be caught at the procedure's boundary and returned as a
 
 ### 1.4. Until the pipeline hands over a clearance
 
-While the realm's request pipeline still records its decisions on a
-`RequestContext`, an adapter MUST build the procedure's clearance with
-`clearanceOf` (`realm-procedures/clearance.ts`) and MUST answer a refusal the
-procedure returns with the response the route gave before it moved.
+While the realm's request pipeline records its decisions on a
+`RequestContext`, an adapter for a realm route MUST build the procedure's
+clearance with `clearanceOf` (`realm-procedures/clearance.ts`). An adapter
+MUST answer a refusal the procedure returns with the response the route gave
+before it moved.
 
 ## 2. Rationale
 
@@ -82,7 +84,10 @@ keeps a malformed body from an unauthenticated caller a `401`, not a `400`.
 The rule binds every route, not only new ones, so that the state of the
 migration is visible where the code is: each existing route is listed as a
 gap, and the ticket that moves it removes its entry. A new route meets the
-rule from the day it is added, so nothing is built twice.
+rule from the day it is added, so nothing is built twice. The rule names a
+`Clearance` for realm-server routes too, though the realm server builds none
+yet: that is a listed gap, closed when the realm server clears its callers
+the way a realm does, rather than a second shape for half the routes.
 
 ## 3. Considered options
 
