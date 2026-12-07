@@ -14,19 +14,16 @@ scope:
 
 # 055. Serve every route as an adapter over a procedure that declares its descriptor
 
-Before this decision, a realm route is one method that parses HTTP, checks
-permission again, does the route's work, masks the answer and builds the
-response. A realm-server route is the same shape behind a middleware chain.
-Nothing in the process can call the route's work without building an HTTP
-request, and the level a route needs is derived from its HTTP method rather
-than declared.
-This ADR splits a route in two: a **procedure**, the route's work as a
-function of typed input and a `Clearance`, which returns a result or a
-`Refusal` value, and an **adapter**, which decodes the request into that
-input and encodes the result. The procedure declares a **descriptor** beside
-its code, naming the level it needs and its posture, and the route's
-registration reads both from it. Every existing route is a known gap, moved
-one at a time. The types are in `packages/runtime-common/realm-procedures/`.
+Every route is two parts: a **procedure**, the route's work as a function of
+typed input and a `Clearance`, which returns a result or a `Refusal` value,
+and an **adapter**, which decodes the request into that input and encodes the
+result. The procedure declares a **descriptor** beside its code, naming the
+level it needs and its posture, and the route's registration reads both from
+it, instead of deriving the level from the HTTP method. So anything in the
+process can call a route's work without building an HTTP request. Every
+existing route, one method that parses, checks, works and responds, is a
+known gap, moved one at a time. The types are in
+`packages/runtime-common/realm-procedures/`.
 
 ## 1. Decision
 

@@ -113,6 +113,7 @@ module(`refusal-matrix/${basename(import.meta.filename)}`, function () {
       let cells = cellsAnswering(recording, id);
       let response = httpResponseFor(
         {
+          refusal: true,
           kind: 'final',
           reason: refusal.reason,
           requester: { kind: 'unidentified' },

@@ -56,6 +56,7 @@ const challenge: ChallengeWording = ({ error, scope } = {}) =>
 
 function refusal(reason: RefusalReason, message = 'no'): Refusal {
   return {
+    refusal: true,
     kind: 'final',
     reason,
     requester: { kind: 'anonymous' },
@@ -414,6 +415,7 @@ const tests = Object.freeze({
       ),
     );
     assert.deepEqual(refused, {
+      refusal: true,
       kind: 'insufficient',
       reason: { code: 'forbidden' },
       requester: { kind: 'user', bearer: READER, via: 'session', limits: {} },
@@ -433,6 +435,7 @@ const tests = Object.freeze({
       new CoarseAuthenticationRequired('Missing Authorization header'),
     );
     assert.deepEqual(nobody, {
+      refusal: true,
       kind: 'unauthenticated',
       reason: { code: 'authentication-required' },
       requester: { kind: 'anonymous' },
@@ -453,6 +456,7 @@ const tests = Object.freeze({
         new AuthenticationError('Token expired'),
       );
       assert.deepEqual(expired, {
+        refusal: true,
         kind: 'final',
         reason: { code: 'authentication-required' },
         requester: { kind: 'unidentified' },
@@ -464,6 +468,7 @@ const tests = Object.freeze({
         new AuthorizationError('Delegated sessions are read-only'),
       );
       assert.deepEqual(readOnly, {
+        refusal: true,
         kind: 'final',
         reason: { code: 'forbidden' },
         requester: {

@@ -3,8 +3,8 @@ import {
   AuthenticationError,
   AuthorizationError,
   CoarseAuthenticationRequired,
-  CoarsePermissionInsufficient,
   RunActsAsNoDirectWriter,
+  isCoarseRefusal,
   type CoarseRefusal,
 } from '../router.ts';
 import type { Level } from './clearance.ts';
@@ -101,8 +101,10 @@ void everyReasonCodeListed;
 
 // A refusal as a value. It keeps the requester it refused and the user the
 // call acted as, so the policy can judge that user by who they are, and so a
-// log or a response names the same caller the decision was about.
+// log or a response names the same caller the decision was about. The
+// `refusal` mark tells it from a result that happens to share its keys.
 export interface Refusal {
+  refusal: true;
   kind: RefusalKind;
   reason: RefusalReason;
   requester: Requester;
@@ -121,11 +123,11 @@ export function isRefusal(value: unknown): value is Refusal {
   return (
     typeof value === 'object' &&
     value !== null &&
+    'refusal' in value &&
+    value.refusal === true &&
     'kind' in value &&
-    'reason' in value &&
-    'requester' in value &&
-    'message' in value &&
     (REFUSAL_KINDS as readonly unknown[]).includes(value.kind) &&
+    'reason' in value &&
     typeof value.reason === 'object' &&
     value.reason !== null &&
     'code' in value.reason &&
@@ -163,10 +165,7 @@ export function refusalKindOf(
   error: unknown,
   level: Level,
 ): RefusalKind | undefined {
-  if (
-    error instanceof CoarseAuthenticationRequired ||
-    error instanceof CoarsePermissionInsufficient
-  ) {
+  if (isCoarseRefusal(error)) {
     return coarseRefusalKindOf(error, level);
   }
   if (

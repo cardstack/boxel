@@ -5,10 +5,14 @@ import {
   type ScopeInvocation,
 } from '../card-operations/dispatch.ts';
 import type { RealmPermissions } from '../index.ts';
-import type { AutomationRunCall, RequestContext } from '../realm.ts';
+import type {
+  AutomationRunCall,
+  RequestContext,
+  RequiredPermission,
+} from '../realm.ts';
 import {
   CoarseAuthenticationRequired,
-  CoarsePermissionInsufficient,
+  isCoarseRefusal,
   type ArchivedRealmError,
   type CoarseRefusal,
 } from '../router.ts';
@@ -21,8 +25,8 @@ import {
 } from './refusal.ts';
 import type { Requester, UserRequester } from './requester.ts';
 
-// What a call asks for.
-export type Level = 'read' | 'write' | 'administer';
+// What a call asks for: the permission the realm's permission check tests.
+export type Level = RequiredPermission;
 
 // The realm ACL's answer for a call. `unjudged` is a call the ACL does not
 // judge: a realm-internal dispatch, or a context the check has not run on.
@@ -98,6 +102,7 @@ export function refusalOf(
     return undefined;
   }
   return {
+    refusal: true,
     kind,
     reason,
     requester: requesterOf(context),
@@ -114,10 +119,11 @@ export function refusalOf(
 //
 // The context does not record everything a requester distinguishes. Under
 // assume-user it holds only the assumed user, so the bearer reads as the
-// effective user. A delegated session judged on the main path, and a signed
-// capture URL, set only the user, so both read as a `session`. A requester
-// built where the credential is verified records all three; this view does
-// not try to.
+// effective user. A delegated session judged on the main path, a render
+// session (read-only, as the user it names) and a signed capture URL set
+// only the user, so all three read as a `session`. A requester built where
+// the credential is verified records each of them; this view does not try
+// to.
 export function requesterOf(context: RequestContext): Requester {
   if (context.realmInternal) {
     return { kind: 'realm-internal' };
@@ -170,7 +176,15 @@ export function requesterOf(context: RequestContext): Requester {
       limits: realmAuthority,
     };
   }
-  if (context.anonymous) {
+  // The public path marks a call with no credential `anonymous`. A realm
+  // that is not public records such a call only as the ACL's unauthenticated
+  // refusal, which the missing credential alone raises, and, where its
+  // policy admitted the call, as the admitted caller.
+  if (
+    context.anonymous ||
+    context.anonymousCaller ||
+    context.coarseRefusal instanceof CoarseAuthenticationRequired
+  ) {
     let address = context.anonymousCaller?.clientIP;
     return { kind: 'anonymous', ...(address ? { address } : {}) };
   }
@@ -246,12 +260,7 @@ function coarseVerdictOf(context: RequestContext, level: Level): CoarseVerdict {
       'a request context the ACL declined carries no coarse refusal',
     );
   }
-  if (
-    !(
-      refusal instanceof CoarseAuthenticationRequired ||
-      refusal instanceof CoarsePermissionInsufficient
-    )
-  ) {
+  if (!isCoarseRefusal(refusal)) {
     throw new Error(
       `a coarse refusal is one of the ACL's own decisions, not ${(refusal as object).constructor?.name ?? typeof refusal}`,
     );
