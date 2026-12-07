@@ -6,6 +6,13 @@ import { setupTestDatabase, sleep, waitUntil } from './helpers.ts';
 
 const RENEW_MS = 50;
 const EXPIRY_MS = 300;
+// The expiry of a task that waits to take a shard another task gives up. Its
+// renewals must finish within halfway from `RENEW_MS` to its expiry, and on a
+// slow runner the tick that claims the shard can take longer than
+// `EXPIRY_MS` allows, so the task would give the shard up again before the
+// test saw it held. Its `RENEW_MS` stays, so it tries to take the shard as
+// often; only the holder's `EXPIRY_MS` decides when it may.
+const TAKER_EXPIRY_MS = 5_000;
 
 module('lease', (hooks) => {
   let database = setupTestDatabase(hooks);
@@ -20,13 +27,13 @@ module('lease', (hooks) => {
 
   function manager(
     holder: string,
-    { shardCount = 1, taskCount = 1 } = {},
+    { shardCount = 1, taskCount = 1, expiryMs = EXPIRY_MS } = {},
   ): LeaseManager {
     let created = new LeaseManager(database.another(), {
       shardCount,
       taskCount,
       renewMs: RENEW_MS,
-      expiryMs: EXPIRY_MS,
+      expiryMs,
       holder,
     });
     managers.push(created);
@@ -55,7 +62,7 @@ module('lease', (hooks) => {
 
   test('a holder that stops renewing loses the shard at the expiry', async (assert) => {
     let first = manager('first');
-    let second = manager('second');
+    let second = manager('second', { expiryMs: TAKER_EXPIRY_MS });
     await first.start(() => {});
     await second.start(() => {});
     let abandonedAt = Date.now();
@@ -74,7 +81,7 @@ module('lease', (hooks) => {
 
   test('a released shard is taken on the next tick', async (assert) => {
     let first = manager('first');
-    let second = manager('second');
+    let second = manager('second', { expiryMs: TAKER_EXPIRY_MS });
     await first.start(() => {});
     await second.start(() => {});
     let releasedAt = Date.now();
