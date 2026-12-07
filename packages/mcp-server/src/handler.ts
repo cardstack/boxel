@@ -9,14 +9,24 @@
 // `McpScopeRefusal` for whoever mounted the handler to answer. A tool that
 // names no scope is never served.
 //
+// Each `tools/call` request is recorded once, as it is answered, through the
+// `telemetry` collaborator (`McpToolCallRecord`): the tool, the outcome, the
+// latency and the result's size, and what the tool reported of the call. No
+// argument and no part of the result is recorded (ADR 054 §1.2): the record is
+// logged as it is, and a tool's arguments and results carry card and file
+// content.
+//
 // The handler reads no credentials. Whoever mounts it verifies the caller
-// first, passes in only the caller's scopes, and limits the size of the body
-// it passes in.
+// first, passes in only the caller's scopes (and whatever its own telemetry
+// needs to name the caller), and limits the size of the body it passes in.
+
+import { createHash } from 'node:crypto';
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import {
   CallToolRequestSchema,
+  CallToolResultSchema,
   ErrorCode,
   ListToolsRequestSchema,
   McpError,
@@ -25,21 +35,29 @@ import {
 import { MCP_TOOLS } from './tools.ts';
 import type {
   McpCaller,
+  McpCallReport,
   McpHandler,
   McpHandlerOptions,
+  McpReplay,
   McpScopeRefusal,
   McpTool,
+  McpToolCallRecord,
+  Telemetry,
 } from './types.ts';
 
 export const MCP_SERVER_NAME = 'boxel';
 export const MCP_SERVER_VERSION = '0.0.0';
 
-export function createMcpHandler(options: McpHandlerOptions): McpHandler {
+export function createMcpHandler<C extends McpCaller = McpCaller>(
+  options: McpHandlerOptions<C>,
+): McpHandler<C> {
   let tools = servedTools(options.tools ?? MCP_TOOLS);
+  let { telemetry } = options;
   return async function handleMcpRequest(
     request: Request,
-    caller: McpCaller,
+    caller: C,
   ): Promise<Response | McpScopeRefusal> {
+    let started = performance.now();
     // A stateless server opens no event stream and has no session to end, so
     // only `POST` is served. The SDK's transport would answer `GET` with an
     // empty stream, which a client reopens again and again, and `DELETE` with
@@ -51,27 +69,63 @@ export function createMcpHandler(options: McpHandlerOptions): McpHandler {
     // The SDK's transport answers a batch's messages one by one, and checks
     // the whole batch again after each answer, so one batch the size of the
     // body cap would hold the process for minutes. MCP has had no batches
-    // since protocol version 2025-06-18, and no client we serve sends one.
+    // since protocol version 2025-06-18, and no client we serve sends one. So
+    // a batch isn't read, and a tool call in it isn't recorded (ADR 054 §1.1).
     if (Array.isArray(message)) {
       return batchRefused();
     }
-    let refusal = scopeRefusal(message, tools, caller);
+    let call = readToolCall(message);
+    let keyed =
+      call?.requestKey !== undefined
+        ? { requestKeyHash: requestKeyHash(call.requestKey) }
+        : {};
+    let refusal = scopeRefusal(call, tools, caller);
     if (refusal) {
+      record(telemetry, caller, started, performance.now(), {
+        tool: refusal.tool,
+        outcome: 'refused',
+        refusal: refusal.refused,
+        ...keyed,
+      });
       return refusal;
     }
+    // What the server's `tools/call` handler learns of the call, for its
+    // record. A call the transport or the server refuses before that handler
+    // runs keeps the outcome it starts with: `invalid-request` when it names a
+    // tool that is served (a wrong `Accept` or `Content-Type`, a notification,
+    // arguments that aren't an object), else `unknown-tool`. A message that
+    // isn't a tool call never reaches that handler, and isn't recorded.
+    let served = call?.name !== undefined ? tools.get(call.name) : undefined;
+    let observed: Observed = served
+      ? {
+          tool: served.definition.name,
+          outcome: 'invalid-request',
+          report: {},
+        }
+      : {
+          tool: toolNameForLogs(call?.name),
+          outcome: 'unknown-tool',
+          report: {},
+        };
     // A new server and transport answer each request, since nothing is kept
     // between requests.
-    let server = buildServer(tools, caller);
+    let server = buildServer(tools, caller, observed);
     let transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
     });
+    // When the answer is ready, so the latency leaves out the teardown.
+    let answered: number | undefined;
     try {
       await server.connect(transport);
       // The transport is handed the message already parsed, so a body is
       // parsed once. A body that isn't JSON comes as `undefined`, and the
       // transport parses it itself, answering `-32700`.
-      return await transport.handleRequest(request, { parsedBody: message });
+      let response = await transport.handleRequest(request, {
+        parsedBody: message,
+      });
+      answered = performance.now();
+      return response;
     } finally {
       // Closing the server closes its transport. The response is already
       // built by then, so a failure to close is logged rather than replacing
@@ -82,8 +136,107 @@ export function createMcpHandler(options: McpHandlerOptions): McpHandler {
           error,
         );
       });
+      if (call) {
+        record(telemetry, caller, started, answered, {
+          ...(observed.tool !== undefined ? { tool: observed.tool } : {}),
+          ...observedOutcome(observed),
+          ...(observed.resultBytes !== undefined
+            ? { resultBytes: observed.resultBytes }
+            : {}),
+          ...reported(observed.report),
+          ...keyed,
+        });
+      }
     }
   };
+}
+
+// What the server's `tools/call` handler saw of one call.
+interface Observed {
+  tool: string | undefined;
+  outcome: 'ok' | 'error' | 'invalid-request' | 'unknown-tool';
+  resultBytes?: number;
+  report: McpCallReport;
+}
+
+function observedOutcome(
+  observed: Observed,
+): Pick<McpToolCallRecord, 'outcome' | 'refusal'> {
+  let refused = observed.report.refused;
+  if (
+    (observed.outcome === 'ok' || observed.outcome === 'error') &&
+    typeof refused === 'string'
+  ) {
+    return {
+      outcome: 'refused',
+      ...(isReportedId(refused) ? { refusal: refused } : {}),
+    };
+  }
+  return { outcome: observed.outcome };
+}
+
+// The report's values that belong on the record, each only when the tool set
+// it to a value of its type, and a string only when it is shaped like an id.
+function reported(
+  report: McpCallReport,
+): Pick<McpToolCallRecord, 'writeId' | 'truncated' | 'replay'> {
+  return {
+    ...(isReportedId(report.writeId) ? { writeId: report.writeId } : {}),
+    ...(typeof report.truncated === 'boolean'
+      ? { truncated: report.truncated }
+      : {}),
+    ...(isReplay(report.replay) ? { replay: report.replay } : {}),
+  };
+}
+
+// An id or code as a tool reports one. Anything else a tool sets is left off
+// the record, since the record is logged and a tool could put content in a
+// string by mistake.
+const REPORTED_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+function isReportedId(value: unknown): value is string {
+  return typeof value === 'string' && REPORTED_ID.test(value);
+}
+
+function isReplay(value: unknown): value is McpReplay {
+  return value === 'replayed' || value === 'in-progress';
+}
+
+// Tells the telemetry of one call. Telemetry never changes the answer, so a
+// `toolCall` that throws is ignored.
+function record<C extends McpCaller>(
+  telemetry: Telemetry<C>,
+  caller: C,
+  started: number,
+  // When the answer was ready; a request that threw has none, and is timed to
+  // now.
+  answered: number | undefined,
+  fields: Omit<McpToolCallRecord, 'latencyMs' | 'scopes'>,
+): void {
+  try {
+    telemetry.toolCall(
+      {
+        ...fields,
+        scopes: caller.scopes,
+        latencyMs: Math.round((answered ?? performance.now()) - started),
+      },
+      caller,
+    );
+  } catch {
+    // Nothing to do: the call has been answered.
+  }
+}
+
+function requestKeyHash(key: string): string {
+  return createHash('sha256').update(key, 'utf8').digest('hex').slice(0, 16);
+}
+
+// A tool name as MCP shapes one. An unknown tool's name is recorded only in
+// this shape, so a client can't put text of its own choosing on a log line.
+const TOOL_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
+
+function toolNameForLogs(name: string | undefined): string | undefined {
+  return name !== undefined && TOOL_NAME.test(name) ? name : undefined;
 }
 
 // Shaped as the SDK's transport shapes the errors it answers before reading a
@@ -139,15 +292,15 @@ function holds(caller: McpCaller, tool: McpTool): boolean {
   return caller.scopes.includes(tool.scope);
 }
 
-// The refusal for a message that calls a served tool whose scope the caller
-// doesn't hold. A message that isn't a tool call, and a call to a tool that
-// isn't served, are left for the transport and the server to answer.
+// The refusal for a tool call to a served tool whose scope the caller doesn't
+// hold. A message that isn't a tool call, and a call to a tool that isn't
+// served, are left for the transport and the server to answer.
 function scopeRefusal(
-  message: unknown,
+  call: ToolCall | undefined,
   tools: Map<string, McpTool>,
   caller: McpCaller,
 ): McpScopeRefusal | undefined {
-  let name = toolCallName(message);
+  let name = call?.name;
   let tool = name === undefined ? undefined : tools.get(name);
   if (tool && !holds(caller, tool)) {
     return {
@@ -159,19 +312,40 @@ function scopeRefusal(
   return undefined;
 }
 
-function toolCallName(message: unknown): string | undefined {
+// What the handler reads of a `tools/call` message before the server
+// answers it: the tool's name, and the `requestKey` argument a keyed write
+// takes. Undefined for any other message.
+interface ToolCall {
+  name: string | undefined;
+  requestKey: string | undefined;
+}
+
+function readToolCall(message: unknown): ToolCall | undefined {
   if (typeof message !== 'object' || message === null) {
     return undefined;
   }
   let { method, params } = message as { method?: unknown; params?: unknown };
-  if (method !== 'tools/call' || typeof params !== 'object' || !params) {
+  if (method !== 'tools/call') {
     return undefined;
   }
-  let { name } = params as { name?: unknown };
-  return typeof name === 'string' ? name : undefined;
+  let { name, arguments: args } = (
+    typeof params === 'object' && params ? params : {}
+  ) as { name?: unknown; arguments?: unknown };
+  let requestKey =
+    typeof args === 'object' && args
+      ? (args as { requestKey?: unknown }).requestKey
+      : undefined;
+  return {
+    name: typeof name === 'string' ? name : undefined,
+    requestKey: typeof requestKey === 'string' ? requestKey : undefined,
+  };
 }
 
-function buildServer(tools: Map<string, McpTool>, caller: McpCaller): Server {
+function buildServer(
+  tools: Map<string, McpTool>,
+  caller: McpCaller,
+  observed: Observed,
+): Server {
   let server = new Server(
     { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
     { capabilities: { tools: {} } },
@@ -189,15 +363,36 @@ function buildServer(tools: Map<string, McpTool>, caller: McpCaller): Server {
         `Unknown tool: ${request.params.name}`,
       );
     }
+    // A call that throws stays an error.
+    let { report } = observed;
+    observed.tool = tool.definition.name;
+    observed.outcome = 'error';
     // `scopeRefusal` has refused the request already; this holds even if a
     // call reaches the server some other way.
     if (!holds(caller, tool)) {
+      report.refused = 'insufficient-scope';
       throw new McpError(
         ErrorCode.InvalidRequest,
         `Tool ${tool.definition.name} needs the scope ${tool.scope}`,
       );
     }
-    return tool.call(request.params.arguments ?? {}, caller);
+    let result = await tool.call(
+      request.params.arguments ?? {},
+      caller,
+      report,
+    );
+    // A result that can't be written as JSON (a cycle, a BigInt) throws here,
+    // before the outcome is set, so it stays an error, as the server's answer
+    // is.
+    let resultBytes = Buffer.byteLength(JSON.stringify(result), 'utf8');
+    // The server answers a result its schema rejects with an error, so the
+    // record does too.
+    observed.outcome =
+      result.isError || !CallToolResultSchema.safeParse(result).success
+        ? 'error'
+        : 'ok';
+    observed.resultBytes = resultBytes;
+    return result;
   });
   return server;
 }

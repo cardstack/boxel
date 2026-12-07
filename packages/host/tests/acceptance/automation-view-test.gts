@@ -1912,6 +1912,151 @@ module('Acceptance | automation view', function (hooks) {
     assert.true(showsTask(), "a fitted size shows the milestone's last task");
   });
 
+  test('a run waiting for batched AI is the run in progress: Run milestones marks the milestone the run waits in as waiting, and the fitted and embedded views say so beside the deadline', async function (assert) {
+    let waiting = {
+      status: 200,
+      attributes: {
+        ...ACTIVE,
+        // The last run that ended stays the last run, and the run in
+        // progress takes the section's place.
+        lastRun: { ...FAILED_RUN, runId: 'run-1' },
+        currentRun: {
+          runId: 'run-waiting',
+          state: 'waiting',
+          current: null,
+          commitStarted: false,
+          startedAt: '2030-01-01T08:59:00.000Z',
+          finishedAt: null,
+          plan: ['Fetch issues', 'Write the forecast', 'Publish'],
+          milestones: [
+            {
+              name: 'Fetch issues',
+              planned: true,
+              startedAt: '2030-01-01T08:59:00.000Z',
+              endedAt: '2030-01-01T08:59:04.000Z',
+              ms: 4_000,
+            },
+            {
+              name: 'Write the forecast',
+              planned: true,
+              startedAt: '2030-01-01T08:59:04.000Z',
+              endedAt: null,
+              ms: 90_000,
+            },
+          ],
+          ahead: ['Publish'],
+          failedIn: null,
+          dropped: 0,
+        },
+        openBatches: [
+          {
+            batchId: 'batch_current',
+            deadline: '2030-01-01T09:30:00.000Z',
+            requestCount: 3,
+            held: false,
+          },
+        ],
+        openBatchCount: 1,
+      },
+    };
+    answer = waiting;
+    await openIsolated();
+    await waitForStatus();
+    assert
+      .dom('[data-test-automation-milestones-lead]')
+      .hasText(
+        'The milestones the script has reported on the run in progress. The run is waiting for batched AI.',
+      );
+    let states = [
+      ...document.querySelectorAll(
+        '[data-test-automation-milestones] [data-test-milestone-state]',
+      ),
+    ].map((step) => step.getAttribute('data-test-milestone-state'));
+    assert.deepEqual(
+      states,
+      ['reached', 'running', 'not-started'],
+      'the run is still in the milestone the run waits in',
+    );
+    let milestones = text('[data-test-automation-milestones]') ?? '';
+    for (let expected of [
+      'Write the forecast',
+      'Waiting for batched AI',
+      'In this milestone for 1 min 30 s',
+      'Publish',
+    ]) {
+      assert.true(milestones.includes(expected), `shows "${expected}"`);
+    }
+    assert.false(
+      milestones.includes('Running'),
+      'no milestone of the waiting run reads as running',
+    );
+    assert.false(
+      milestones.includes('Group by label'),
+      'the last run’s milestones give way to the run in progress',
+    );
+
+    await openFormat('embedded');
+    await waitFor('[data-test-automation-embedded-milestones="running"]', {
+      timeout: 10000,
+    });
+    assert
+      .dom('[data-test-automation-embedded-milestones]')
+      .includesText('Waiting for batched AI in Write the forecast');
+    assert
+      .dom('[data-test-automation-embedded-waiting-batch]')
+      .includesText('Waiting for batched AI, due Jan 1');
+    await openFormat('fitted');
+    await waitFor('[data-test-automation-fitted-milestones="running"]', {
+      timeout: 10000,
+    });
+    assert
+      .dom('[data-test-automation-fitted-focus]')
+      .hasText('Waiting for batched AI in Write the forecast');
+    assert
+      .dom('[data-test-automation-fitted-waiting-batch]')
+      .includesText('Waiting for batched AI, due Jan 1');
+
+    // A pause holds the waiting run's next pass, so the glance says what
+    // holds the run, and no deadline line shows.
+    answer = {
+      status: 200,
+      attributes: {
+        ...waiting.attributes,
+        state: 'paused',
+        pauseReason: 'requested',
+      },
+    };
+    await openIsolated();
+    await openFormat('embedded');
+    await waitFor('[data-test-automation-embedded-milestones="stopped"]', {
+      timeout: 10000,
+    });
+    assert
+      .dom('[data-test-automation-embedded-milestones]')
+      .includesText(
+        'Held in Write the forecast while the automation is paused',
+      );
+    assert.dom('[data-test-automation-embedded-waiting-batch]').doesNotExist();
+
+    // A done automation's last run goes on after batched AI, since the tick
+    // marks the automation done in the pass that starts that run.
+    answer = {
+      status: 200,
+      attributes: { ...waiting.attributes, state: 'done', nextRun: null },
+    };
+    await openIsolated();
+    await openFormat('fitted');
+    await waitFor('[data-test-automation-fitted-milestones="running"]', {
+      timeout: 10000,
+    });
+    assert
+      .dom('[data-test-automation-fitted-focus]')
+      .hasText('Waiting for batched AI in Write the forecast');
+    assert
+      .dom('[data-test-automation-fitted-waiting-batch]')
+      .includesText('Waiting for batched AI, due Jan 1');
+  });
+
   test('the fitted and embedded views show the milestone a run is in', async function (assert) {
     answer = {
       status: 200,

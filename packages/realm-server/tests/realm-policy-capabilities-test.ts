@@ -36,6 +36,7 @@ import {
   runTestRealmServerWithRealms,
   setupDB,
   setupTestDatabaseTemplate,
+  testCreatePrerenderAuth,
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
@@ -397,17 +398,17 @@ module(basename(import.meta.filename), function (hooks) {
     // The session a realm renders its own cards under, reading as the
     // teacher.
     teacherRealmRender: () =>
-      `Bearer ${education.createJWT(
-        {
-          user: TEACHER,
-          realm: education.url,
-          permissions: [],
-          sessionRoom: `test-session-room-for-${TEACHER}`,
-          realmServerURL: education.realmServerURL,
-          realmAuthority: true,
-        },
-        '7d',
-      )}`,
+      `Bearer ${
+        (
+          JSON.parse(
+            testCreatePrerenderAuth(
+              TEACHER,
+              { [education.url]: [] },
+              { realmAuthority: true },
+            ),
+          ) as Record<string, string>
+        )[education.url]
+      }`,
   };
 
   function path(url: string) {

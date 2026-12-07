@@ -1,6 +1,6 @@
 // Isomorphic UUID — matches IndexRunner's batch-id minting.
 import { v4 as uuidv4 } from '@lukeed/uuid';
-import { heartbeatJob } from '../queue.ts';
+import { heartbeatJob, jobReleased, throwIfJobReleased } from '../queue.ts';
 
 import {
   cardSourceForVisit,
@@ -412,6 +412,8 @@ export async function runPrerenderHtmlPass({
   let tombstoned = 0;
   try {
     for (let [href, operation] of operations) {
+      // A pass the queue has stopped waiting for renders nothing more.
+      throwIfJobReleased(jobInfo.reservationId);
       if (operation === 'delete') {
         // Deletion is the explicit threaded operation: never visited, the
         // up-front tombstone survives to the swap.
@@ -536,6 +538,10 @@ export async function runPrerenderHtmlPass({
 // one for the full ceiling in exactly those flows. `SPAWNING_PASS_WAIT_MS` is
 // a backstop against pathological job-row states only.
 //
+// A job the queue has released stops waiting at once. The pass then reaches
+// its visit loop, whose release check ends it inside the loop's `finally`, so
+// the pass still reports `indexing-finished` and releases its render batch.
+//
 // A job with no spawning index passes was spawned from committed state
 // (reconcile), or by a worker predating the ledger wait; either way it
 // carries a generation, and it waits for `current_generation` to reach that,
@@ -563,6 +569,9 @@ async function awaitSpawningPasses({
     );
     let uncommitted: string[] = [];
     while (pending.size > 0) {
+      if (jobReleased(jobInfo.reservationId)) {
+        break;
+      }
       for (let passId of await committedPasses(
         dbAdapter,
         realmURL,
@@ -615,6 +624,9 @@ async function awaitSpawningPasses({
   let committed = false;
   let stopped = false;
   while (Date.now() - start < SPAWNING_PASS_WAIT_MS) {
+    if (jobReleased(jobInfo.reservationId)) {
+      break;
+    }
     if ((await committedGeneration(dbAdapter, realmURL)) >= generation) {
       committed = true;
       break;

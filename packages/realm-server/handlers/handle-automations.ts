@@ -188,7 +188,8 @@ function automationHandler(fn: (ctxt: Koa.Context) => Promise<void>): Handler {
 // The person the request acts as: the session's own user. A
 // realm-authority session is a realm acting on its own authority and a
 // delegated session reads one realm for its user; neither is that person
-// switching on, running or paying for an automation.
+// switching on, running or paying for an automation. The session check ahead
+// of these routes already refuses both, so this is a second line.
 function callerOf(ctxt: Koa.Context): string {
   let token = ctxt.state.token as RealmServerTokenClaim | undefined;
   if (!token?.user) {

@@ -2,7 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { join, basename } from 'path';
 import supertest from 'supertest';
-import type { Test, SuperTest } from 'supertest';
+import type { Test, SuperTest, Response } from 'supertest';
 import type { RealmHttpServer as Server } from '../../server.ts';
 import { dirSync } from 'tmp';
 import {
@@ -33,6 +33,10 @@ import {
   waitUntil,
 } from '../helpers/index.ts';
 import { createJWT as createRealmServerJWT } from '../../utils/jwt.ts';
+import {
+  setHostRouteTelemetrySink,
+  type HostRouteTelemetryEvent,
+} from '../../lib/host-route-telemetry.ts';
 import fsExtra from 'fs-extra';
 const { copySync, ensureDirSync } = fsExtra;
 import '@cardstack/runtime-common/helpers/code-equality-assertion';
@@ -2439,10 +2443,22 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         // The bare-path gate consults the routing map for */* requests; if it
         // did so without checking public read, a real route would answer 200
         // (generic shell) while a non-route 404s — enumerating private routes.
-        let routed = await request
-          .get(`${publishedRealmPath}pricing`) // a real rule
-          .set('Host', publishedRealmHost)
-          .set('Accept', '*/*');
+        let events: HostRouteTelemetryEvent[] = [];
+        setHostRouteTelemetrySink((event) => events.push(event));
+        let routed: Response;
+        try {
+          routed = await request
+            .get(`${publishedRealmPath}pricing`) // a real rule
+            .set('Host', publishedRealmHost)
+            .set('Accept', '*/*');
+        } finally {
+          setHostRouteTelemetrySink(undefined);
+        }
+        assert.deepEqual(
+          events,
+          [],
+          'the gate passed the request on, so no route is recorded as answering it',
+        );
         let bogus = await request
           .get(`${publishedRealmPath}not-a-route`) // no rule
           .set('Host', publishedRealmHost)

@@ -1,20 +1,27 @@
 // Boxel's MCP server at `/mcp` (`@cardstack/mcp-server`), mounted behind its
 // OAuth resource's controller (`lib/oauth-provider/resource.ts`), so only a
 // request with a valid token for `/mcp` gets here. Its caller is
-// `ctxt.state.oauthCaller`; the token itself never gets here (ADR 021 §1.5),
-// and the MCP server is told only the caller's scopes.
+// `ctxt.state.oauthCaller`; the token itself never gets here (ADR 021 §1.5).
+// The MCP server reads only the caller's scopes, and hands the caller back to
+// its telemetry, which names it on the log line.
 //
 // Each tool names the scope it needs where it is defined, and a request that
 // calls a tool whose scope the caller doesn't hold is answered `403
 // insufficient_scope`, as the controller answers a route outside a token's
 // scopes, and logged as the same refusal (ADR 021 §1.3).
 //
+// Each tool call is logged on the `boxel:mcp` channel (`lib/mcp-telemetry.ts`),
+// a refused one included.
+//
 // It is stateless, with plain JSON responses: no session, and no event
 // stream. A body over `MCP_MAX_BODY_BYTES` is answered `413` unread, and the
 // MCP server answers a JSON-RPC batch `400`.
 
 import type Koa from 'koa';
-import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';
+import {
+  stepUpScopes,
+  type OAuthCaller,
+} from '@cardstack/runtime-common/oauth-route-admission';
 import { createMcpHandler } from '@cardstack/mcp-server/src/handler';
 import type { McpTool } from '@cardstack/mcp-server/src/types';
 import {
@@ -23,6 +30,10 @@ import {
 } from '../middleware/index.ts';
 import { clientIdForLogs } from '../lib/oauth-provider/client-metadata-document.ts';
 import { logCallerRefused } from '../lib/oauth-provider/events.ts';
+import {
+  mcpTelemetry,
+  type RealmServerMcpCaller,
+} from '../lib/mcp-telemetry.ts';
 import type { OAuthResource } from '../lib/oauth-provider/registry.ts';
 import { bearerChallenge } from '../lib/oauth-provider/resource.ts';
 
@@ -45,11 +56,11 @@ export function mcpHandler({
   resource: OAuthResource;
   tools: readonly McpTool[];
 }): (ctxt: Koa.Context) => Promise<void> {
-  let handle = createMcpHandler({
+  let handle = createMcpHandler<RealmServerMcpCaller>({
     realmAccess: {},
     outcomes: {},
     limits: {},
-    telemetry: {},
+    telemetry: mcpTelemetry,
     docs: {},
     tools,
   });
@@ -73,6 +84,7 @@ export function mcpHandler({
     }
     let result = await handle(await fetchRequestFromContext(ctxt), {
       scopes: caller.scopes,
+      oauthCaller: caller,
     });
     if (!(result instanceof Response)) {
       logCallerRefused(
@@ -83,15 +95,13 @@ export function mcpHandler({
         `token refused: insufficient scope for tool ${result.tool}, resource ${resource.id}, client ${caller.clientId}`,
       );
       ctxt.status = 403;
-      // The challenge names the scopes the caller holds as well as the tool's.
-      // A client signs in again for exactly the scopes it names, and a new
-      // grant never adds to an old one, so naming the tool's alone would
-      // leave the connection without the scopes it had.
+      // The challenge names the scopes the caller holds as well as the
+      // tool's (ADR 021 §1.3).
       ctxt.set(
         'WWW-Authenticate',
         bearerChallenge(issuer, resource, {
           error: 'insufficient_scope',
-          scope: [...new Set([...caller.scopes, result.scope])],
+          scope: stepUpScopes(caller.scopes, [result.scope]),
         }),
       );
       ctxt.body = { error: 'insufficient_scope' };

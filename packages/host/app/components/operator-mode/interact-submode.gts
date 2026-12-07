@@ -164,9 +164,10 @@ export default class InteractSubmode extends Component {
     | ReturnType<getCardCollection>
     | undefined;
 
-  // While interact mode shows, a plain click on a link to a routed address
-  // opens its card in the stack the link is in, or in the right-most stack
-  // for a link outside the stacks, such as in a modal or the search sheet.
+  // While interact mode shows, a plain click on a link to a routed address,
+  // or to a card's own URL, opens the card in the stack the link is in, or
+  // in the right-most stack for a link outside the stacks, such as in a
+  // modal or the search sheet.
   // The browser loads an address the app can't show. See
   // `HostRouteLinksService.followRoutedLinks`.
   private followRoutedLinks = modifier((element: HTMLElement) =>

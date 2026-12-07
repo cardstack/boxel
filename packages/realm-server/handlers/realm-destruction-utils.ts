@@ -8,6 +8,7 @@ import {
   addExplicitParens,
   cancelRunningJobsInLaneFamily,
   dbAdapterQuerier,
+  logger,
   param,
   ri,
   separatedByCommas,
@@ -20,6 +21,8 @@ import { laneFamilyPredicate } from '@cardstack/runtime-common/jobs/lane-family'
 import fsExtra from 'fs-extra';
 const { pathExistsSync, readdirSync, removeSync } = fsExtra;
 import { join, relative } from 'path';
+
+const log = logger('realm-destruction');
 
 // Walk a realm's on-disk directory and return every file's path relative
 // to the realm root. Used by the unpublish handler to drive tombstone
@@ -96,7 +99,19 @@ export async function removeRealmDatabaseArtifacts(args: {
     indexingConcurrencyGroup(realmURL),
     prerenderHtmlConcurrencyGroup(realmURL),
   ]) {
-    await cancelRunningJobsInLaneFamily(dbAdapter, laneFamily, q);
+    let cancelled = await cancelRunningJobsInLaneFamily(
+      dbAdapter,
+      laneFamily,
+      q,
+    );
+    // A cancelled job's handler is not stopped: its worker lets go of it at
+    // its next status check (see the queue's RUNNING_JOB_STATUS_CHECK_MS).
+    // Naming the jobs here pairs each with that worker's log line.
+    if (cancelled.length > 0) {
+      log.info(
+        `cancelling running job(s) ${cancelled.join(', ')} in ${laneFamily}, since ${realmURL} is being removed`,
+      );
+    }
 
     let pendingJobs = (await q([
       `SELECT id FROM jobs WHERE`,

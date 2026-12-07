@@ -15,6 +15,7 @@ import type { VirtualNetwork } from '../virtual-network.ts';
 import { isScopedCSSRequest } from '../scoped-css.ts';
 import { referenceNamesFile } from '../file-def-code-ref.ts';
 import { canonicalURL } from './dependency-url.ts';
+import { jobReleased } from '../queue.ts';
 import {
   readRealmIgnoreRules,
   realmIgnoreMap,
@@ -395,6 +396,11 @@ export async function preWarmModulesTable({
     // `nextIndex++` is atomic between awaits (single-threaded event loop), so
     // each worker claims a distinct URL.
     for (let i = nextIndex++; i < urls.length; i = nextIndex++) {
+      // A sweep the queue has stopped waiting for warms nothing more. It ends
+      // quietly rather than throwing, and the pass's visit loop stops the job.
+      if (jobReleased(jobInfo.reservationId)) {
+        break;
+      }
       try {
         await definitionLookup.populateDefinitionCacheEntry({
           moduleURL: urls[i],

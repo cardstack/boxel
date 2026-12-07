@@ -484,13 +484,14 @@ module(basename(import.meta.filename), function (hooks) {
       }
     });
 
-    test('a read-only token on a route that needs boxel:write is answered 403 insufficient_scope, never 401', async function (assert) {
+    test('a read-only token on a route that needs boxel:write is answered 403 insufficient_scope, never 401, naming its own scopes as well', async function (assert) {
       let { token } = await accessToken();
       let response = await call('/test-a/write', token, { method: 'post' });
       assert.strictEqual(response.status, 403);
       assert.strictEqual(
         response.headers['www-authenticate'],
-        `Bearer error="insufficient_scope", resource_metadata="${METADATA_A}", scope="boxel:write"`,
+        `Bearer error="insufficient_scope", resource_metadata="${METADATA_A}", scope="boxel:read boxel:write"`,
+        'the challenge names the scopes the token holds plus the one the route needs, so a client that signs in again for them keeps what it had',
       );
     });
 

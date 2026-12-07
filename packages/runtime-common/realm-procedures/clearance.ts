@@ -1,0 +1,226 @@
+import type { AnonymousCaller } from '../anonymous-admission.ts';
+import {
+  scopeCallerFor,
+  type CoarseDeclined,
+  type ScopeInvocation,
+} from '../card-operations/dispatch.ts';
+import type { RealmPermissions } from '../index.ts';
+import type {
+  AutomationRunCall,
+  RequestContext,
+  RequiredPermission,
+} from '../realm.ts';
+import {
+  CoarseAuthenticationRequired,
+  isCoarseRefusal,
+  type ArchivedRealmError,
+  type CoarseRefusal,
+} from '../router.ts';
+import { coarseRefusalKindOf, type RefusalKind } from './refusal.ts';
+import type { Requester } from './requester.ts';
+
+// What a call asks for: the permission the realm's permission check tests.
+export type Level = RequiredPermission;
+
+// The realm ACL's answer for a call. `unjudged` is a call the ACL does not
+// judge: a realm-internal dispatch, or a context the check has not run on.
+// A declined call carries the ACL's own refusal and its kind, and whether
+// the ACL declined everything or only the writes of a call that also reads.
+// The kind is `final` for a declined administer call, whoever asked.
+export type CoarseVerdict =
+  | 'allowed'
+  | 'unjudged'
+  | {
+      declined: 'all' | 'writes';
+      kind: RefusalKind;
+      refusal: CoarseRefusal;
+    };
+
+// The part of a policy gate's invocation that clearance decides. A procedure
+// adds what is its own: the route, a trace, whether the gate is advisory,
+// and the seal, which only the card read hands to the gate (from
+// `Clearance.seal`); every other route applies the seal itself, at its own
+// point.
+export type GateInputs = Pick<
+  ScopeInvocation,
+  'caller' | 'coarseDeclined' | 'anonymousRequest'
+>;
+
+// What clearance grants a call: who is calling, at what level, what the ACL
+// decided, the realm's permission rows, and what the procedure needs to run
+// under it: the deferred archived seal, the admitted run, the admitted
+// anonymous caller, and the inputs the policy gate takes.
+export interface Clearance {
+  requester: Requester;
+  // The user the call acts as. The requester's bearer, except under
+  // assume-user, where it is the assumed user. Unset when the call
+  // authenticated nobody.
+  effectiveUser?: string;
+  // The user the call's credential vouches for as themselves: verified end
+  // to end, not revoked, not delegated, not assumed. Authority only where a
+  // realm has to know the caller as someone another realm would accept.
+  principal?: string;
+  level: Level;
+  coarse: CoarseVerdict;
+  // The realm's permission rows the call was judged against.
+  rows: RealmPermissions;
+  // An archived realm's seal, held for a caller the ACL declined whom the
+  // policy was handed. The procedure applies it at its own point, or hands
+  // it to the gate where the card read does.
+  seal?: ArchivedRealmError;
+  // The automation run the call was admitted as, in this realm.
+  run?: AutomationRunCall;
+  // The caller the realm's policy admitted though the call authenticated
+  // nobody.
+  anonymousCaller?: AnonymousCaller;
+  gateInputs: GateInputs;
+}
+
+// The requester a request context describes. The context records identity
+// as the permission check learned it, in several optional fields; this reads
+// them in one fixed order, the most specific marker first.
+//
+// The context does not record everything a requester distinguishes. Under
+// assume-user it holds only the assumed user, so the bearer reads as the
+// effective user. A delegated session judged on the main path, a render
+// session (read-only, as the user it names) and a signed capture URL set
+// only the user, so all three read as a `session`. A requester built where
+// the credential is verified records each of them; this view does not try
+// to.
+export function requesterOf(context: RequestContext): Requester {
+  if (context.realmInternal) {
+    return { kind: 'realm-internal' };
+  }
+  let run = context.automationRun;
+  if (run) {
+    return {
+      kind: 'run',
+      bearer: run.actsAs,
+      run: {
+        id: run.runId,
+        attempt: run.attempt,
+        automationId: run.automationId,
+      },
+    };
+  }
+  let oauth = context.oauthCaller;
+  if (oauth) {
+    return {
+      kind: 'user',
+      bearer: oauth.user,
+      via: oauth.tabPurpose ? 'tab' : 'oauth',
+      oauth: { clientId: oauth.clientId, scopes: oauth.scopes },
+      limits: {
+        ...(oauth.permissionCeiling
+          ? { ceiling: oauth.permissionCeiling }
+          : {}),
+        ...(oauth.tabPurpose ? { tabPurpose: oauth.tabPurpose } : {}),
+      },
+    };
+  }
+  let realmAuthority = context.realmAuthority
+    ? { realmAuthority: true as const }
+    : {};
+  if (context.diagnosticSession && context.authenticatedUser) {
+    return {
+      kind: 'user',
+      bearer: context.authenticatedUser,
+      via: 'diagnostic',
+      limits: realmAuthority,
+    };
+  }
+  let unvouched = context.unvouchedSession;
+  if (unvouched) {
+    return {
+      kind: 'user',
+      bearer: unvouched.user,
+      via: unvouched.delegated ? 'delegated' : 'session',
+      issuedAt: unvouched.iat,
+      limits: {
+        ...realmAuthority,
+        ...(unvouched.delegated ? { boundRealm: unvouched.realm } : {}),
+      },
+    };
+  }
+  if (context.authenticatedUser) {
+    return {
+      kind: 'user',
+      bearer: context.principal ?? context.authenticatedUser,
+      via: 'session',
+      limits: realmAuthority,
+    };
+  }
+  // The public path marks a call with no credential `anonymous`. A realm
+  // that is not public records such a call only as the ACL's unauthenticated
+  // refusal, which the missing credential alone raises, and, where its
+  // policy admitted the call, as the admitted caller.
+  if (
+    context.anonymous ||
+    context.anonymousCaller ||
+    context.coarseRefusal instanceof CoarseAuthenticationRequired
+  ) {
+    let address = context.anonymousCaller?.clientIP;
+    return { kind: 'anonymous', ...(address ? { address } : {}) };
+  }
+  return { kind: 'unidentified' };
+}
+
+// The clearance a request context describes, for a call at `level`: a typed
+// view over what the realm's request pipeline recorded. It reads the
+// context and changes nothing. The context does not record the level the
+// pipeline judged the call at, so `level` must be that level: the one the
+// route's registration derived (`_capabilities`, for one, is judged at
+// `read` though it answers both lanes). A view asked at another level
+// reports the ACL's verdict against the wrong question.
+export function clearanceOf(context: RequestContext, level: Level): Clearance {
+  let coarse = coarseVerdictOf(context, level);
+  let coarseDeclined: CoarseDeclined =
+    typeof coarse === 'string' ? 'none' : coarse.declined;
+  return {
+    requester: requesterOf(context),
+    ...(context.authenticatedUser
+      ? { effectiveUser: context.authenticatedUser }
+      : {}),
+    ...(context.principal ? { principal: context.principal } : {}),
+    level,
+    coarse,
+    rows: context.permissions,
+    ...(context.archivedSeal ? { seal: context.archivedSeal } : {}),
+    ...(context.automationRun ? { run: context.automationRun } : {}),
+    ...(context.anonymousCaller
+      ? { anonymousCaller: context.anonymousCaller }
+      : {}),
+    gateInputs: {
+      caller: scopeCallerFor(context.authenticatedUser ?? ''),
+      coarseDeclined,
+      ...(context.anonymousCaller
+        ? { anonymousRequest: context.anonymousCaller.request }
+        : {}),
+    },
+  };
+}
+
+function coarseVerdictOf(context: RequestContext, level: Level): CoarseVerdict {
+  if (context.coarseAllowed === undefined) {
+    return 'unjudged';
+  }
+  if (context.coarseAllowed) {
+    return 'allowed';
+  }
+  let refusal = context.coarseRefusal;
+  if (!refusal) {
+    throw new Error(
+      'a request context the ACL declined carries no coarse refusal',
+    );
+  }
+  if (!isCoarseRefusal(refusal)) {
+    throw new Error(
+      `a coarse refusal is one of the ACL's own decisions, not ${(refusal as object).constructor?.name ?? typeof refusal}`,
+    );
+  }
+  return {
+    declined: context.coarseReadAllowed ? 'writes' : 'all',
+    kind: coarseRefusalKindOf(refusal, level),
+    refusal,
+  };
+}
