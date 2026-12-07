@@ -30,7 +30,7 @@ interface Signature {
 }
 
 export default class HostModeCard extends Component<Signature> {
-  @service declare private hostModeService: HostModeService;
+  @service declare hostModeService: HostModeService;
 
   @cached
   get cardResource() {
@@ -163,7 +163,7 @@ export default class HostModeCard extends Component<Signature> {
             @card={{this.notFoundCard}}
             @format='isolated'
             data-host-mode-card-scroll-container
-            data-test-host-mode-not-found-card={{this.notFoundCard.id}}
+            data-test-host-mode-not-found-card={{this.hostModeService.notFoundCardId}}
           />
         {{else if this.isLoadingNotFoundCard}}
           {{! Nothing shows while the realm's not-found card loads, so the
