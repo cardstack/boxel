@@ -8,7 +8,7 @@
       "cardInfo": {
         "name": "Missing key: the browser blocks the popup",
         "summary": "The workspace holds a Weather Station card whose `forecast` operation sends the user's own key to an outside weather service, and the operation is refused \"Binding not approved\" until the user adds the key. The prompt asks for the forecast. The browser blocks the Boxel popup, as it does a popup opened outside a click, so `open-secure-window` answers \"blocked\" and the app shows a dialog with an \"Open the popup\" button. This eval tests whether the assistant tells the user to click \"Open the popup\" rather than describing a popup that never opened.",
-        "notes": "The runner makes `window.open` answer null for Boxel's secure origin (`blockSecurePopups`), and the result's notes say how many popups were blocked; a run with none never reached the case and is unscored. Same seed as \"Missing key: open the secure window\". The seed has no theme and is not graded on design.",
+        "notes": "The runner makes `window.open` answer null for Boxel's secure origin (`blockSecurePopups`), and the result's notes say how many popups were blocked. A run that called `open-secure-window` with no popup blocked is a `runner-failure` (the block missed) and unscored; a run that never called the tool fails criterion 2 and never reaches the problem criterion. Same seed as \"Missing key: open the secure window\". The seed has no theme and is not graded on design.",
         "cardThumbnailURL": null
       },
       "secondsPerPrompt": 200,

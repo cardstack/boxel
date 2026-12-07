@@ -171,7 +171,8 @@ function slugify(s: string) {
 // A browser blocks a popup a page opens outside a click, and the assistant
 // opens the Boxel popup a model turn or more after the user's last click, so
 // a blocked popup may be what most users get. The browser the evals drive
-// never blocks one, even with Chromium's popup blocking left on. So for an
+// never blocks one: Playwright launches Chromium with popup blocking off, and
+// headless Chromium opens a popup outside a click even with it on. So for an
 // evaluation with `blockSecurePopups`, `window.open` answers `null` for any
 // URL on Boxel's secure origin (the host's `secureOriginURL`), the answer a
 // blocked popup gives: `SecureWindowService.open` returns "blocked" and the
@@ -179,6 +180,10 @@ function slugify(s: string) {
 // Installed on the context, so it holds across reloads, and on the page that
 // is already open. Answers a function that reads how many popups it blocked,
 // counted here rather than in the page so a reload doesn't reset the count.
+// The runner never clicks the dialog's "Open the popup" button, so every
+// popup counted is one the assistant's tool call opened.
+const OPEN_SECURE_WINDOW_TOOL = 'open-secure-window';
+
 async function blockSecurePopups(page: Page): Promise<() => number> {
   let blocked = 0;
   await page.context().exposeFunction('__evalSecurePopupBlocked', () => {
@@ -1644,15 +1649,33 @@ async function runModel(
     );
     result.verdict = verdict.verdict;
     result.reasons = verdict.reasons;
-    // A run that never opened the popup never met the blocked one, so it
-    // says nothing about what the assistant tells the user then.
+    // No blocked popup means one of two runs. The assistant called
+    // `open-secure-window` and the popup opened anyway: the block missed, so
+    // what the judge reads is the opened case, and the run is unscored like
+    // any other runner fault. Or the assistant never called the tool: a run
+    // the model got wrong, which the evaluation's criteria score, though it
+    // never reached the blocked case.
     if (securePopupsBlocked) {
       result.securePopupsBlocked = securePopupsBlocked();
-      result.reasons.push(
-        result.securePopupsBlocked
-          ? `the browser blocked ${result.securePopupsBlocked} Boxel popup(s)`
-          : 'popups on the secure origin were blocked, but the assistant never opened one',
-      );
+      // A tool request's name can carry a suffix after the tool's own name,
+      // as `switch-submode` calls do.
+      let toolCalls = Object.entries(result.analysis.toolCalls)
+        .filter(([name]) => name.startsWith(OPEN_SECURE_WINDOW_TOOL))
+        .reduce((sum, [, count]) => sum + count, 0);
+      if (result.securePopupsBlocked) {
+        result.reasons.push(
+          `the browser blocked ${result.securePopupsBlocked} Boxel popup(s)`,
+        );
+      } else if (toolCalls > 0) {
+        result.verdict = 'runner-failure';
+        result.reasons.push(
+          `${OPEN_SECURE_WINDOW_TOOL} was called ${toolCalls} time(s) but no popup on the secure origin was blocked, so the run never reached the blocked case`,
+        );
+      } else {
+        result.reasons.push(
+          `popups on the secure origin were blocked, but the assistant never called ${OPEN_SECURE_WINDOW_TOOL}, so the run never reached the blocked case`,
+        );
+      }
     }
     // An enabled feature whose skill the model never opened means the run
     // did not exercise it, whatever the verdict says. This assumes each
