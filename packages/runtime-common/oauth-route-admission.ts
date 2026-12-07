@@ -119,6 +119,40 @@ function matches(mapped: OAuthRoute, route: SelectedRoute): boolean {
   );
 }
 
+// What a `403 insufficient_scope` challenge names (§1.3): the scopes the
+// caller holds as well as the ones that would admit the route (any one of
+// them), held first, without duplicates. When no scope would admit the
+// route, `needed` is empty and nothing is named: a client reads an empty
+// list as "no OAuth token can do this".
+export function stepUpScopes(
+  held: readonly string[],
+  needed: readonly string[],
+): string[] {
+  if (needed.length === 0) {
+    return [];
+  }
+  return [...new Set([...held, ...needed])];
+}
+
+// The scopes whose realm permission covers what a route requires: the ones a
+// caller refused at the realm's permission ceiling would need. Empty for
+// `administer`, which no scope gives.
+export function realmPermissionScopes(
+  scopes: readonly OAuthScope[],
+  requiredPermission: 'read' | 'write' | 'administer',
+): string[] {
+  if (requiredPermission === 'administer') {
+    return [];
+  }
+  return scopes
+    .filter(
+      ({ realmPermission }) =>
+        realmPermission === 'write' ||
+        (realmPermission === 'read' && requiredPermission === 'read'),
+    )
+    .map(({ name }) => name);
+}
+
 // The scopes of a resource with only the routes a realm reaches, which the
 // realm server hands each realm, since a realm can't read the registry
 // (§1.3).

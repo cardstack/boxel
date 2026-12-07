@@ -1,4 +1,4 @@
-import { flatten } from 'lodash-es';
+import { flatten, isEqual } from 'lodash-es';
 import {
   type CardResource,
   type JobInfo,
@@ -49,6 +49,7 @@ import type { CaptureManifest } from './capture-spec.ts';
 import type { RealmMetaTable } from './index-structure.ts';
 import {
   hostRouteTypeRefs,
+  hostRoutesReadURL,
   readRawHostRoutingRules,
   realmConfigCardURL,
   typeLookupKey,
@@ -677,6 +678,12 @@ export class Batch {
   // does visit. Always empty on the fused path, whose visits render HTML
   // inline and therefore must visit every renderer.
   #renderOnlyInvalidations = new Set<string>();
+  // The URLs this pass's commit added to `#renderOnlyInvalidations` because
+  // it changed the realm's host routes (see `#renderRouteReadersAgain`). The
+  // pass had already announced its invalidation set when the commit found
+  // the change, so the pass announces these to its `prerender_html` job once
+  // the commit is done.
+  #renderAgainAtCommit: string[] = [];
   // CSS content hashes this batch has already interned into the `scoped_css`
   // table, so a stylesheet shared by many rows in one pass is written once.
   #internedScopedCSSHashes = new Set<string>();
@@ -1330,6 +1337,11 @@ export class Batch {
   // reached but whose index rows it leaves alone.
   get renderOnlyInvalidations() {
     return [...this.#renderOnlyInvalidations];
+  }
+
+  // See `#renderAgainAtCommit`. Empty until the pass has committed.
+  get renderAgainAtCommit(): string[] {
+    return [...this.#renderAgainAtCommit];
   }
 
   /**
@@ -3405,7 +3417,10 @@ export class Batch {
   //  - its database writes roll back with the transaction;
   //  - its in-memory changes are idempotent: the loader-epoch getter returns the token it
   //    already minted, and `#publishedPrerenderedHtml` is set to the same
-  //    value.
+  //    value;
+  //  - the rows `#renderRouteReadersAgain` hands on are taken back before each
+  //    attempt, because an attempt can find the realm's host routes changed
+  //    and the next one find them equal.
   //
   // The attempt count and the time spent on attempts that rolled back say how
   // often a deadlock forced a re-run. They do not measure lock waits: a swap
@@ -3429,6 +3444,7 @@ export class Batch {
         swapAttempts++;
         attemptStart = now;
         this.#txQuerier = txQuerier;
+        this.#takeBackRenderAgainAtCommit();
         try {
           await this.assertAttemptHoldsJob();
           await body();
@@ -3665,8 +3681,100 @@ export class Batch {
   private async updateRealmMeta() {
     let value =
       (await this.scopedRealmMetaValue()) ?? (await this.fullRealmMetaValue());
+    let stored = storedHostRoutes(await this.currentRealmMetaValue());
     let hostRoutes = await this.hostRoutesForCommit();
     await this.writeRealmMeta(hostRoutes ? { ...value, hostRoutes } : value);
+    if (hostRoutesChanged(stored, hostRoutes)) {
+      await this.#renderRouteReadersAgain();
+    }
+  }
+
+  // Hands the rows whose stored HTML may hold an address the realm's new
+  // routes no longer give to the pass's `prerender_html` job, as render-only
+  // dependents. Called by the commit that changes the realm's host routes: a
+  // link's address is worked out from the routes when its card renders, and
+  // the stored HTML carries it. The index rows read nothing from the routes,
+  // so none is visited again.
+  //
+  // A render that works out a link's address records its read of the routes
+  // as a dependency of its row (`hostRoutesReadURL`), whether or not the
+  // routes give the link an address, so the rows to render are the ones that
+  // hold it. The default head template's `og:url` is such a link, so in a
+  // realm on the default head that is about every card. A row whose stored HTML is behind its index row
+  // is rendered too: an HTML job is still to render it, and may have read the
+  // routes before this commit. Its dependencies are not stored yet, so
+  // nothing says whether it has a link.
+  //
+  // Stored HTML that holds a link and no record is not found: HTML stored by
+  // a render that recorded no read keeps its addresses until its card next
+  // renders.
+  //
+  // Only the split path renders again. A fused pass renders in its visits,
+  // which are over when the commit compares the routes.
+  //
+  // The rows the pass already hands to the job are left out: those it
+  // visits, and its fan-out's render-only dependents, which the swap stamped
+  // and the pass announced. The job renders them after the commit, so with
+  // the routes it stored.
+  async #renderRouteReadersAgain(): Promise<void> {
+    if (!this.#splitPrerenderHtml) {
+      return;
+    }
+    // Read before the dependencies: an HTML job that stores a row between
+    // the two reads is then found by one of them.
+    let rows = (await this.#query([
+      `SELECT i.url, (ph.url IS NULL OR ph.generation < i.generation) AS html_behind`,
+      'FROM boxel_index AS i LEFT JOIN prerendered_html AS ph',
+      'ON ph.url = i.url AND ph.realm_url = i.realm_url AND ph.type = i.type',
+      'WHERE',
+      ...every([
+        ['i.realm_url =', param(this.realmURL.href)],
+        any([
+          ['i.type =', param('instance')],
+          ['i.type =', param('file')],
+        ]),
+        any([['i.is_deleted = false'], ['i.is_deleted IS NULL']]),
+      ]),
+    ] as Expression)) as (Pick<BoxelIndexTable, 'url'> & {
+      html_behind: boolean | number | null;
+    })[];
+    let readers = new Set(
+      (await this.itemsThatReference(hostRoutesReadURL(this.realmURL))).map(
+        ({ url }) => url,
+      ),
+    );
+    let urls = [
+      ...new Set(
+        rows
+          .filter(
+            ({ url, html_behind }) => Boolean(html_behind) || readers.has(url),
+          )
+          .map(({ url }) => url),
+      ),
+    ].filter(
+      (url) =>
+        !this.#invalidations.has(url) &&
+        !this.#renderOnlyInvalidations.has(url),
+    );
+    for (let url of urls) {
+      this.#renderOnlyInvalidations.add(url);
+    }
+    this.#renderAgainAtCommit = urls;
+    // The swap stamped the render-only rows it knew of before this ran.
+    await this.stampRenderOnlyEntries(urls);
+    this.#log.info(
+      `${jobIdentity(this.jobInfo)} the host routes of ${this.realmURL.href} changed: rendering the HTML of ${urls.length} more row(s) again`,
+    );
+  }
+
+  // Takes back the rows `#renderRouteReadersAgain` handed on in a commit attempt
+  // that rolled back. The attempt's stamps rolled back with it, and the next
+  // attempt hands the rows on again only if it finds the routes changed too.
+  #takeBackRenderAgainAtCommit(): void {
+    for (let url of this.#renderAgainAtCommit) {
+      this.#renderOnlyInvalidations.delete(url);
+    }
+    this.#renderAgainAtCommit = [];
   }
 
   // The host routes this commit stores: the rules of the realm.json it
@@ -3677,7 +3785,12 @@ export class Batch {
   // those rules, and validated them with the types it read. A type whose
   // read failed for a reason that may pass is validated with the definition
   // the stored tree was validated with. Without one, its route is dropped,
-  // and the tree asks for the type to be read again (`retryTypeReads`).
+  // and the tree asks for the type to be read again (`retryTypeReads`). A
+  // type whose module has an error is validated with that definition too,
+  // so a module saved with an error keeps its route, and the realm's stored
+  // HTML isn't rendered again for a route that goes and comes back. Without
+  // one, its route is dropped until an index of the corrected module reads
+  // the type.
   private async hostRoutesForCommit(): Promise<StoredHostRoutes | undefined> {
     let reads = this.#hostRouteTypes;
     let prior = async () =>
@@ -3710,11 +3823,12 @@ export class Batch {
     let types: Record<string, HostRouteTypeInfo | null> = {};
     let retryTypeReads = false;
     for (let [key, read] of reads) {
-      if (read === 'transient') {
+      if (read === 'transient' || read === 'errored') {
         let earlier = stored?.types?.[key];
         if (earlier !== undefined) {
           types[key] = earlier;
-        } else {
+        } else if (read === 'transient') {
+          // An errored module is read again by the index of its correction.
           retryTypeReads = true;
         }
       } else if (read !== 'unavailable') {
@@ -4135,11 +4249,12 @@ export class Batch {
   // pass's generation keeps a lost `prerender_html` job repairable, exactly
   // as it is for the rows this pass visits. One UPDATE stands in for the
   // visit the row no longer gets.
-  private async stampRenderOnlyEntries() {
-    if (this.#renderOnlyInvalidations.size === 0) {
+  private async stampRenderOnlyEntries(
+    urls: string[] = [...this.#renderOnlyInvalidations],
+  ) {
+    if (urls.length === 0) {
       return;
     }
-    let urls = [...this.#renderOnlyInvalidations];
     let indexedAt = Date.now();
     for (let offset = 0; offset < urls.length; offset += 5000) {
       await this.#query([
@@ -5788,6 +5903,20 @@ export class Batch {
     }
     return rewritten;
   }
+}
+
+// Whether the host routes a commit stores differ from the routes the realm
+// stored before it. The stored tree has been through JSON, which drops what
+// is undefined and may give an object's keys in another order, so the new
+// tree goes through JSON too and the two are compared by value. A realm that
+// stored no tree counts as one with no routes.
+function hostRoutesChanged(
+  stored: StoredHostRoutes | undefined,
+  committed: StoredHostRoutes | undefined,
+): boolean {
+  let routes = (tree: StoredHostRoutes | undefined) =>
+    JSON.parse(JSON.stringify(tree?.routes ?? []));
+  return !isEqual(routes(stored), routes(committed));
 }
 
 // The largest of `columns`, a NULL counting as 0, in the adapter's spelling.

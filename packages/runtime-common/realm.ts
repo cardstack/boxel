@@ -212,6 +212,12 @@ import {
   type DiagnosticSessionClaim,
 } from './diagnostic-session.ts';
 import {
+  acceptedRenderSessionClaim,
+  presentsAsRenderSession,
+  renderSessionSecret,
+  type RenderSessionClaim,
+} from './render-session.ts';
+import {
   carriesRunToken,
   runTokenOf,
   runTokenContext,
@@ -782,6 +788,8 @@ import {
   admitsRoute,
   isOAuthAccessTokenShaped,
   realmPermissionCeiling,
+  realmPermissionScopes,
+  stepUpScopes,
   type OAuthLookupResult,
   type OAuthCaller,
   type OAuthCallerRefusal,
@@ -2137,7 +2145,7 @@ export const FILE_META_RESERVED_KEYS = new Set([
 // What a request must hold to reach a route. `administer` is the realm's
 // administration: write through the caller's own permission row (see
 // `isRealmAdministrator`). No public row and no policy grant confers it.
-type RequiredPermission = 'read' | 'write' | 'administer';
+export type RequiredPermission = 'read' | 'write' | 'administer';
 
 type CachedSourceFileEntry = {
   type: 'file';
@@ -2746,6 +2754,13 @@ export interface TokenClaims {
   // authorization treats it specially. It is signed under its own key, which
   // `Realm.#verifySession` picks for a token carrying this claim.
   diagnostic?: DiagnosticSessionClaim;
+  // Set on a render session (see `render-session.ts`): the session a realm
+  // renders its own cards under, beside `realmAuthority`. It is read-only, and
+  // reads as its `user` in any realm that user may read; its `permissions` are
+  // only what the host reads to decide what it shows. It is signed under its
+  // own key, which `Realm.#verifySession` picks for a token carrying this
+  // claim.
+  renderSession?: RenderSessionClaim;
   // Set on a run token (see `run-token.ts`): the session an automation run's
   // calls carry, naming the run and the attempt it was minted for. It is
   // signed under its own key and accepted only by `Realm.handleAutomation`,
@@ -9012,9 +9027,12 @@ export class Realm {
   }
 
   // Whether a request is part of a render: one marked as a prerender's own
-  // fetch, or one made on a realm-authority session, which only a realm
-  // rendering its own cards holds. A render's operations batches carry the
-  // session and not always the mark.
+  // fetch, or one made on a realm-authority session, which a realm's own
+  // render and a diagnostic session carry.
+  // A render reaches no `callApi` today: one in a `QUERY` batch is refused as
+  // the wrong entry point, and a render session's `POST` batch as not a read.
+  // The session half is kept as a second line of defence, should either of
+  // those ever change.
   #duringRender(request: Request, requestContext: RequestContext): boolean {
     return (
       isDuringPrerenderRequest(request) ||
@@ -10079,14 +10097,21 @@ export class Realm {
   // to end, a capture-URL token (minted only for a reader this vouched for —
   // see `signCaptureURLs`), or a token a public realm's read path took
   // without checking it, once it passes those checks here. A delegated session
-  // reads this realm as the user it acts for. A diagnostic session and an
-  // automation run are drawn as no one: a capture outlives its request, and a
-  // capture-URL token its session, so either would carry the identity past
-  // the diagnostic session's scope or the run's row (see
-  // `RequestContext.diagnosticSession`, `RequestContext.automationRun`).
-  // Anyone else is `ANONYMOUS_RENDER`, drawn with no session at all.
+  // reads this realm as the user it acts for. A diagnostic session, an
+  // automation run and a realm-authority session (a render's) are drawn as no
+  // one: a capture outlives its request, and a capture-URL token its session,
+  // so either would carry the identity past the diagnostic session's scope or
+  // the run's row (see `RequestContext.diagnosticSession`,
+  // `RequestContext.automationRun`), and a capture a render asks for would
+  // render as its user on that user's own sessions, out of reach of the
+  // render session's read-only bound (ADR 051 §1.1). Anyone else is
+  // `ANONYMOUS_RENDER`, drawn with no session at all.
   async #captureReader(requestContext: RequestContext): Promise<string> {
-    if (requestContext.diagnosticSession || requestContext.automationRun) {
+    if (
+      requestContext.diagnosticSession ||
+      requestContext.automationRun ||
+      requestContext.realmAuthority
+    ) {
       return ANONYMOUS_RENDER;
     }
     let session = requestContext.unvouchedSession;
@@ -14024,21 +14049,29 @@ export class Realm {
       // the assumed-user tag the same client's writes carry, since writes
       // always take the main path.
       let publicAuthHeader = request.headers.get('Authorization');
-      // A diagnostic session is read-only even where the realm lets anyone
-      // write, so a write presented with one is refused rather than answered
-      // as an anonymous one. The token's own claim decides it, before
-      // verification and before any assume-user indirection, so the refusal
-      // holds for a session that has expired too.
+      // A diagnostic session and a render session are read-only even where
+      // the realm lets anyone write, so a write presented with one is refused
+      // rather than answered as an anonymous one. The token's own claim
+      // decides it, before verification and before any assume-user
+      // indirection, so the refusal holds for a session that has expired too.
       if (
         publicAuthHeader &&
-        presentsAsDiagnosticSession(publicAuthHeader.replace('Bearer ', '')) &&
         requiredPermission !== 'read' &&
         !answersWithoutCredentials
       ) {
-        warnRefusal(
-          `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), a diagnostic session attempted ${requiredPermission}; diagnostic sessions are read-only`,
-        );
-        throw new AuthorizationError('Diagnostic sessions are read-only');
+        let publicTokenString = publicAuthHeader.replace('Bearer ', '');
+        if (presentsAsDiagnosticSession(publicTokenString)) {
+          warnRefusal(
+            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), a diagnostic session attempted ${requiredPermission}; diagnostic sessions are read-only`,
+          );
+          throw new AuthorizationError('Diagnostic sessions are read-only');
+        }
+        if (presentsAsRenderSession(publicTokenString)) {
+          warnRefusal(
+            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), a render session attempted ${requiredPermission}; render sessions are read-only`,
+          );
+          throw new AuthorizationError('Render sessions are read-only');
+        }
       }
       if (!publicAuthHeader) {
         requestContext.anonymous = true;
@@ -14066,6 +14099,10 @@ export class Realm {
           requestContext.authenticatedUser = publicToken.user;
           if (publicToken.realmAuthority) {
             requestContext.realmAuthority = true;
+          }
+          // A render session is never a principal, here as on the main path.
+          if (publicToken.renderSession) {
+            return;
           }
           requestContext.unvouchedSession = {
             user: publicToken.user,
@@ -14135,6 +14172,50 @@ export class Realm {
         await this.#admitDiagnosticSession(request, requestContext, token, {
           warnRefusal,
         });
+        return;
+      }
+
+      // A render session reads, and does nothing else, as the user it names,
+      // whatever that user may do here; it never assumes another user, and
+      // its `permissions` claim is never matched. It reads only while its user
+      // still may. The realm's own Matrix account, which a realm with no human
+      // owner renders as, reads this realm on a session minted for it, and is
+      // judged by its permissions anywhere else, since every realm on the
+      // server shares it. A read its user may not make is refused as any of
+      // that user's would be, so a search the ACL declines answers with no
+      // rows.
+      if (token.renderSession) {
+        if (!acceptedRenderSessionClaim(token)) {
+          warnRefusal(
+            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), render session for user ${user} is malformed`,
+          );
+          throw new AuthenticationError(
+            AuthenticationErrorMessages.TokenInvalid,
+          );
+        }
+        if (requiredPermission !== 'read') {
+          warnRefusal(
+            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), render session for user ${user} attempted ${requiredPermission}; render sessions are read-only`,
+          );
+          throw new AuthorizationError('Render sessions are read-only');
+        }
+        let ownAccountHere =
+          user === this.#matrixClientUserId &&
+          this.#sameRealmSpelling(token.realm) ===
+            this.#sameRealmSpelling(this.url);
+        if (
+          !ownAccountHere &&
+          !(await realmPermissionChecker.can(user, 'read'))
+        ) {
+          warnRefusal(
+            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), render session reads as ${user}, who lacks read permission`,
+          );
+          requestContext.authenticatedUser = user;
+          throw new CoarsePermissionInsufficient(
+            'Insufficient permissions to perform this action',
+          );
+        }
+        requestContext.authenticatedUser = user;
         return;
       }
 
@@ -14758,7 +14839,7 @@ export class Realm {
         'insufficient_scope',
         oauth.challenge({
           error: 'insufficient_scope',
-          scope: admitted.scopes,
+          scope: stepUpScopes(caller.scopes, admitted.scopes),
         }),
       );
     }
@@ -14780,20 +14861,23 @@ export class Realm {
         `OAuth token refused for ${described}: requires ${requiredPermission}, scopes allow ${permissionCeiling ?? 'nothing'}`,
       );
       this.#oauthRefused(oauth, caller, 'insufficient-scope');
+      // The challenge names the scopes to sign in again for (ADR 021 §1.3),
+      // unless the scopes already allow this and the tab's purpose is what
+      // refused it: a capture never writes, whatever its grant holds, so
+      // there is nothing to sign in again for.
+      let scopesAllow =
+        scopeCeiling === 'write' || scopeCeiling === requiredPermission;
       return refuse(
         403,
         'insufficient_scope',
         oauth.challenge({
           error: 'insufficient_scope',
-          scope: oauth.scopes
-            .filter(
-              ({ realmPermission }) =>
-                requiredPermission !== 'administer' &&
-                (realmPermission === 'write' ||
-                  (realmPermission === 'read' &&
-                    requiredPermission === 'read')),
-            )
-            .map(({ name }) => name),
+          scope: stepUpScopes(
+            caller.scopes,
+            scopesAllow
+              ? []
+              : realmPermissionScopes(oauth.scopes, requiredPermission),
+          ),
         }),
       );
     }
@@ -14934,19 +15018,22 @@ export class Realm {
     requestContext.principal = caller.user;
   }
 
-  // Verifies a session presented to this realm: a diagnostic session under its
-  // own key, any other under the realm secret seed. The token's own claim
-  // picks the key, so one that claims to be a diagnostic session and is not
-  // fails verification.
+  // Verifies a session presented to this realm: a diagnostic session or a
+  // render session under its family's own key, any other under the realm
+  // secret seed. The token's own claim picks the key, so one that claims to be
+  // of a family and is not fails verification.
   #verifySession(
     tokenString: string,
   ): TokenClaims & { iat: number; exp: number } {
-    return this.#adapter.verifyJWT(
+    let claims = this.#adapter.verifyJWT(
       tokenString,
       presentsAsDiagnosticSession(tokenString)
         ? diagnosticSessionSecret(this.#realmSecretSeed)
-        : this.#realmSecretSeed,
+        : presentsAsRenderSession(tokenString)
+          ? renderSessionSecret(this.#realmSecretSeed)
+          : this.#realmSecretSeed,
     );
+    return claims;
   }
 
   // Admits a verified diagnostic session to a read: the caller is the realm
@@ -23206,21 +23293,27 @@ export class Realm {
   // validated with no types, so each field-match route and the routes under
   // it are dropped, and a stored tree with `retryTypeReads` dropped a route
   // whose type read may pass. In both cases a read starts an index of
-  // realm.json that stores the whole tree. Nothing runs the HTML visits that
-  // read the smaller tree again when that tree is stored; the ADR 036
-  // remediation file lists this. The validation's warnings are for the
-  // server's log, not for a reader.
+  // realm.json that stores the whole tree. The commit that stores a tree
+  // with other routes than the one before it has the stored HTML that read
+  // the routes rendered again (`Batch.renderAgainAtCommit`). The validation's warnings
+  // are for the server's log, not for a reader.
   //
   // When the index can't be read, this answers 503 with `Retry-After`, as a
   // page does, never an empty tree: a reader would take that for a realm
   // with no routes.
   private async hostRoutes(
-    _request: Request,
+    request: Request,
     requestContext: RequestContext,
   ): Promise<Response> {
     let routes: HostRoutesValidation['routes'];
     try {
-      ({ routes } = await this.getHostRoutes());
+      // A render stores the addresses it works out from this answer. The
+      // kept tree is dropped when this process hears of an index swap, which
+      // can be after the swap's HTML job starts to render, so a render reads
+      // the index.
+      ({ routes } = isDuringPrerenderRequest(request)
+        ? await this.#readHostRoutes()
+        : await this.getHostRoutes());
     } catch (e) {
       if (!(e instanceof HostRoutesReadError)) {
         throw e;

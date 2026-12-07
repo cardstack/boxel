@@ -88,10 +88,12 @@ import {
   AUTOMATION_COST_RESOURCE_TYPE,
   type AutomationCostChange,
   type AutomationCostDocument,
+  type AutomationCostCharges,
   type AutomationCostSpan,
   type AutomationRunLogDocument,
 } from '@cardstack/runtime-common/automation-routes';
 import {
+  automationByHandCreditsByDay,
   automationCreditsByDay,
   utcDayStart,
   type AutomationCostKind,
@@ -186,7 +188,8 @@ function automationHandler(fn: (ctxt: Koa.Context) => Promise<void>): Handler {
 // The person the request acts as: the session's own user. A
 // realm-authority session is a realm acting on its own authority and a
 // delegated session reads one realm for its user; neither is that person
-// switching on, running or paying for an automation.
+// switching on, running or paying for an automation. The session check ahead
+// of these routes already refuses both, so this is a second line.
 function callerOf(ctxt: Koa.Context): string {
   let token = ctxt.state.token as RealmServerTokenClaim | undefined;
   if (!token?.user) {
@@ -1826,8 +1829,8 @@ async function automationCostChanges(
 }
 
 // What one UTC day or month was charged, from the days it covers.
-function costSpan(entries: AutomationDayCredits[]): AutomationCostSpan {
-  let credits: AutomationCostSpan['credits'] = {};
+function costCharges(entries: AutomationDayCredits[]): AutomationCostCharges {
+  let credits: AutomationCostCharges['credits'] = {};
   let runs = 0;
   for (let entry of entries) {
     runs += entry.runs;
@@ -1842,17 +1845,28 @@ function costSpan(entries: AutomationDayCredits[]): AutomationCostSpan {
   return { credits, total, runs };
 }
 
+// One UTC day or month: the charges the caps count, from `counted`, and the
+// Previews' and Run nows', from `byHand`, each the days the span covers.
+function costSpan(
+  counted: AutomationDayCredits[],
+  byHand: AutomationDayCredits[],
+): AutomationCostSpan {
+  return { ...costCharges(counted), byHand: costCharges(byHand) };
+}
+
 // `GET /_automation-cost?realm=<realm URL>&automation=<card URL>`: what the
 // automation was charged on each of the last `AUTOMATION_COST_DAYS` UTC days
 // and in each of the last `AUTOMATION_COST_MONTHS` UTC months, by kind, every
 // span listed even when nothing was charged in it; the daily and monthly caps
 // its payer agreed to; and the changes in those months that a chart marks
 // (see `AutomationCostDocument`). The days and months are the UTC ones the
-// caps count, and the charges are the ones the caps count
+// caps count, and a span's charges are the ones the caps count
 // (`automationCreditsByDay`), so a span's total is what a cap compared for
-// it. A Preview or a Run now is charged to whoever clicked, so neither is
-// counted. With `span=days` it answers the days alone, with no months, so a
-// 30-day spark reads 30 days of charges and not up to a year's.
+// it. A Preview or a Run now is charged to whoever clicked, so no cap counts
+// it; each span gives what the automation's Previews and Run nows in this
+// realm were charged apart, as `byHand` (`automationByHandCreditsByDay`).
+// With `span=days` it answers the days alone, with no months, so a 30-day
+// spark reads 30 days of charges and not up to a year's.
 export function handleAutomationCost(args: CreateRoutesArgs): Handler {
   return automationHandler(async (ctxt) => {
     let caller = callerOf(ctxt);
@@ -1897,32 +1911,45 @@ export function handleAutomationCost(args: CreateRoutesArgs): Handler {
     let since =
       (daysOnly ? firstDay : Math.min(firstDay, monthStart(0).getTime())) /
       1000;
-    let [byDay, changes] = row
-      ? await Promise.all([
-          automationCreditsByDay(
-            dbAdapterQuerier(args.dbAdapter),
-            automationId,
-            since,
-          ),
-          automationCostChanges(args.dbAdapter, automationId, since),
-        ])
-      : [new Map<string, AutomationDayCredits>(), []];
+    // Previews and Run nows need no switch-on, so their charges are read
+    // whether or not the automation has a row, by the realm each run
+    // records.
+    let querier = dbAdapterQuerier(args.dbAdapter);
+    let [byDay, changes, byHandByDay] = await Promise.all([
+      row
+        ? automationCreditsByDay(querier, automationId, since)
+        : new Map<string, AutomationDayCredits>(),
+      row ? automationCostChanges(args.dbAdapter, automationId, since) : [],
+      automationByHandCreditsByDay(
+        querier,
+        automationId,
+        ri(args.virtualNetwork.unresolveURL(realmURL.href)),
+        since,
+      ),
+    ]);
+    let entriesIn = (
+      entries: Map<string, AutomationDayCredits>,
+      inSpan: (day: string) => boolean,
+    ) => [...entries].filter(([day]) => inSpan(day)).map(([, entry]) => entry);
 
     let days = Array.from({ length: AUTOMATION_COST_DAYS }, (_, i) => {
       let day = new Date(firstDay + i * dayMs).toISOString().slice(0, 10);
-      let entry = byDay.get(day);
-      return { day, ...costSpan(entry ? [entry] : []) };
+      let onDay = (key: string) => key === day;
+      return {
+        day,
+        ...costSpan(entriesIn(byDay, onDay), entriesIn(byHandByDay, onDay)),
+      };
     });
     let months = Array.from(
       { length: daysOnly ? 0 : AUTOMATION_COST_MONTHS },
       (_, i) => {
         let month = monthStart(i).toISOString().slice(0, 7);
+        let inMonth = (day: string) => day.startsWith(`${month}-`);
         return {
           month,
           ...costSpan(
-            [...byDay.entries()]
-              .filter(([day]) => day.startsWith(`${month}-`))
-              .map(([, entry]) => entry),
+            entriesIn(byDay, inMonth),
+            entriesIn(byHandByDay, inMonth),
           ),
         };
       },

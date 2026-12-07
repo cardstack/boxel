@@ -698,6 +698,12 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       );
       assert.strictEqual(response.status, 403, response.text);
       assert.strictEqual(response.body?.error, 'insufficient_scope');
+      assert.true(
+        /scope="boxel:read boxel:write"/.test(
+          response.headers['www-authenticate'] ?? '',
+        ),
+        `the challenge names the token’s scope plus the one the route needs: ${response.headers['www-authenticate']}`,
+      );
     });
   });
 });

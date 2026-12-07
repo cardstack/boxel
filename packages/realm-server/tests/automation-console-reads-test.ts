@@ -1508,6 +1508,11 @@ module(basename(import.meta.filename), function (hooks) {
       let downloadUsd = usage.downloaded_gb * pricing.values.usdPerDownloadedGb;
       let outside = (runCredits * downloadUsd) / (tabUsd + downloadUsd);
       assert.strictEqual(todays.runs, 1, 'the Run now is not counted');
+      assert.deepEqual(
+        todays.byHand,
+        { credits: { ai: 40 }, total: 40, runs: 0 },
+        'the Run now is given apart; it never started, so no run is counted',
+      );
       near(assert, todays.credits.outsideCalls, outside);
       near(assert, todays.credits.runTime, runCredits - outside);
       assert.strictEqual(todays.credits.ai, 7);
@@ -1636,6 +1641,174 @@ module(basename(import.meta.filename), function (hooks) {
         utcDayStart(Math.floor(Date.now() / 1000)),
       );
       near(assert, todays.total, spentToday, 'the daily cap counts the same');
+    });
+
+    test('a Preview’s and a Run now’s charges are given apart as `byHand`, on the day the ledger wrote them, and the caps’ figures leave them out', async function (assert) {
+      await switchOn();
+      let owner = await ownerUser();
+
+      // A scheduled run today, which the caps count.
+      let scheduled = await triggerRun();
+      await spendCredits(dbAdapter, owner.id, 4, {
+        kind: 'ai',
+        runId: scheduled.id,
+        realm: ri(realm.url),
+      });
+      // Today: a Run now with AI, run time and indexing, and a Preview the
+      // writer started. The route reads no payer, so every charge here is
+      // on the owner's account.
+      let runNow = await newRun(OWNER);
+      await setRun(runNow.id, 'started_at = created_at');
+      await spendCredits(dbAdapter, owner.id, 6, {
+        kind: 'ai',
+        runId: runNow.id,
+        realm: ri(realm.url),
+      });
+      await spendCredits(dbAdapter, owner.id, 3, {
+        kind: 'run',
+        runId: runNow.id,
+        realm: ri(realm.url),
+        pricingVersion: 'unrecorded',
+      });
+      await spendCredits(dbAdapter, owner.id, 1, {
+        kind: 'run_indexing',
+        runId: runNow.id,
+        realm: ri(realm.url),
+        pricingVersion: 'unrecorded',
+      });
+      let preview = await newRun(WRITER, { dryRun: true });
+      await setRun(preview.id, 'started_at = created_at');
+      await spendCredits(dbAdapter, owner.id, 2, {
+        kind: 'ai',
+        runId: preview.id,
+        realm: ri(realm.url),
+      });
+      // Two days ago: a Run now whose batched AI was billed today, once the
+      // batch settled. The run counts on its own day, the batch's charge on
+      // the day the ledger wrote it.
+      let earlier = await newRun(OWNER);
+      await setRun(earlier.id, 'started_at = created_at');
+      await spendCredits(dbAdapter, owner.id, 5, {
+        kind: 'run',
+        runId: earlier.id,
+        realm: ri(realm.url),
+        pricingVersion: 'unrecorded',
+      });
+      await backdate(earlier.id, 2);
+      await recordAIBatch(dbAdapter, {
+        batchId: 'batch-by-hand',
+        runId: earlier.id,
+        actsAs: OWNER,
+        realm: ri(realm.url),
+        automationId: rri(automationURL()),
+        model: 'test/model',
+        requestCount: 1,
+        estimatedUsd: 0.01,
+        runAIReservation: 'reservation-batch-by-hand',
+        reservedCredits: 10,
+        deadline: new Date(Date.now() + 60 * 60 * 1000),
+        expiresAt: null,
+        state: 'completed',
+      });
+      await spendCredits(dbAdapter, owner.id, 9, {
+        kind: 'batched_ai',
+        realm: ri(realm.url),
+        runId: earlier.id,
+        batchId: 'batch-by-hand',
+      });
+      await recordAIBatchSettled(dbAdapter, 'batch-by-hand', {
+        usd: 0.009,
+        estimated: false,
+      });
+      // A Run now recorded in another realm, whose clicker writes that
+      // realm, isn't this realm's.
+      let elsewhere = await createAutomationRun(dbAdapter, {
+        automationId: rri(automationURL()),
+        realm: ri(OTHER_REALM),
+        trigger: 'manual',
+        slot: randomUUID(),
+        actsAs: OWNER,
+        dryRun: false,
+      });
+      await setRun(elsewhere.id, 'started_at = created_at');
+      await spendCredits(dbAdapter, owner.id, 50, {
+        kind: 'ai',
+        runId: elsewhere.id,
+        realm: ri(OTHER_REALM),
+      });
+
+      let response = await costGet(WRITER);
+      assert.strictEqual(response.status, 200, response.text);
+      let a = response.body.data.attributes;
+      let todays = a.days[29];
+      assert.deepEqual(
+        todays.credits,
+        { ai: 4 },
+        'the caps count the scheduled run alone',
+      );
+      assert.strictEqual(todays.total, 4);
+      assert.strictEqual(todays.runs, 1);
+      assert.deepEqual(
+        todays.byHand,
+        {
+          credits: { ai: 17, runTime: 3, indexing: 1 },
+          total: 21,
+          runs: 2,
+        },
+        'today’s Run now and Preview, with the earlier Run now’s batch',
+      );
+      assert.deepEqual(
+        a.days[27].byHand,
+        { credits: { runTime: 5 }, total: 5, runs: 1 },
+        'the earlier Run now’s own day',
+      );
+      assert.deepEqual(
+        a.days[28].byHand,
+        { credits: {}, total: 0, runs: 0 },
+        'a day with no Preview or Run now',
+      );
+      let month = a.months[11];
+      let summed = a.days
+        .filter((d: { day: string }) => d.day.startsWith(month.month))
+        .reduce(
+          (sum: number, d: { byHand: { total: number } }) =>
+            sum + d.byHand.total,
+          0,
+        );
+      assert.strictEqual(month.byHand.total, summed, 'a month sums its days');
+      let spentToday = await automationCreditsSince(
+        dbAdapterQuerier(dbAdapter),
+        rri(automationURL()),
+        utcDayStart(Math.floor(Date.now() / 1000)),
+      );
+      assert.strictEqual(
+        spentToday,
+        todays.total,
+        'the daily cap counts what `total` gives, without `byHand`',
+      );
+    });
+
+    test('an automation that isn’t switched on still gives its Previews’ and Run nows’ charges', async function (assert) {
+      let owner = await ownerUser();
+      let preview = await newRun(OWNER, { dryRun: true });
+      await setRun(preview.id, 'started_at = created_at');
+      await spendCredits(dbAdapter, owner.id, 3, {
+        kind: 'ai',
+        runId: preview.id,
+        realm: ri(realm.url),
+      });
+
+      let response = await costGet(WRITER);
+      assert.strictEqual(response.status, 200, response.text);
+      let a = response.body.data.attributes;
+      assert.false(a.switchedOn);
+      assert.strictEqual(a.days[29].total, 0, 'nothing the caps count');
+      assert.deepEqual(a.days[29].byHand, {
+        credits: { ai: 3 },
+        total: 3,
+        runs: 1,
+      });
+      assert.strictEqual(a.months[11].byHand.total, 3);
     });
 
     test('an automation switched off and on again keeps its history, with the off and the on listed', async function (assert) {

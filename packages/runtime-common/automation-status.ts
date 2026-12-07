@@ -104,7 +104,9 @@ export interface AutomationTriggerStatus {
 export type AutomationLastRun = RunMilestones;
 
 // The automation's run in progress, with the milestones its script has
-// reported so far: the card shows the one it is in as running.
+// reported so far (`readCurrentRunMilestones`): a run that is running, whose
+// milestone the card shows as running, or one waiting for batched AI, whose
+// milestone the card shows as waiting.
 export type AutomationCurrentRun = RunMilestones;
 
 // What the automation's last ended run used of each per-run cap, read from
