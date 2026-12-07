@@ -61,28 +61,35 @@ export default class HostModeCard extends Component<Signature> {
     return this.cardError?.status === 404;
   }
 
-  // The card the realm's config names for a page that is not found. It is
-  // loaded only once this card is known to be missing. Until it loads, and
-  // when the realm names none or the card can't be loaded, the platform's
-  // own not-found page shows. Only the page's own card gets it: the 404
-  // card stands for an address that serves nothing, and a stacked card is
-  // not at an address, so a stacked card that is missing keeps the
-  // platform's view.
+  // The card the realm's config names for a page that is not found (its 404
+  // page) or whose card failed (its 500 page). It is loaded only once this
+  // card is known to have failed. Until it loads, and when the realm names
+  // none or the card can't be loaded, the platform's own view shows. Only
+  // the page's own card gets it: a status page stands for an address, and a
+  // stacked card is not at an address, so a stacked card that is missing or
+  // failed keeps the platform's view.
+  get statusCardId() {
+    if (!this.args.isPrimary || !this.cardError) {
+      return undefined;
+    }
+    return this.hostModeService.statusCardId(this.cardError.status);
+  }
+
   @cached
-  get notFoundCardResource() {
-    let id = this.hostModeService.notFoundCardId;
-    if (!this.args.isPrimary || !this.isNotFound || !id) {
+  get statusCardResource() {
+    let id = this.statusCardId;
+    if (!id) {
       return undefined;
     }
     return getCard(this, () => id);
   }
 
-  get notFoundCard() {
-    return this.notFoundCardResource?.card;
+  get statusCard() {
+    return this.statusCardResource?.card;
   }
 
-  get isLoadingNotFoundCard() {
-    let resource = this.notFoundCardResource;
+  get isLoadingStatusCard() {
+    let resource = this.statusCardResource;
     return Boolean(resource) && !resource?.card && !resource?.cardError;
   }
 
@@ -160,17 +167,24 @@ export default class HostModeCard extends Component<Signature> {
       ...attributes
     >
       {{#if this.cardError}}
-        {{#if this.notFoundCard}}
+        {{#if this.statusCard}}
           <CardRenderer
             class='card'
-            @card={{this.notFoundCard}}
+            @card={{this.statusCard}}
             @format='isolated'
             data-host-mode-card-scroll-container
-            data-test-host-mode-not-found-card={{this.hostModeService.notFoundCardId}}
+            data-test-host-mode-not-found-card={{if
+              this.isNotFound
+              this.statusCardId
+            }}
+            data-test-host-mode-error-card={{unless
+              this.isNotFound
+              this.statusCardId
+            }}
           />
-        {{else if this.isLoadingNotFoundCard}}
-          {{! Nothing shows while the realm's not-found card loads, so the
-              platform's page does not flash before it. }}
+        {{else if this.isLoadingStatusCard}}
+          {{! Nothing shows while the realm's status page loads, so the
+              platform's view does not flash before it. }}
         {{else if this.isNotFound}}
           <div class='not-found' data-test-host-mode-404>
             <p class='not-found-code'>404</p>

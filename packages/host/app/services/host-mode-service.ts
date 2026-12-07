@@ -379,6 +379,24 @@ export default class HostModeService extends Service {
     return typeof id === 'string' && id ? id : undefined;
   }
 
+  // The card the realm's config names for a page whose card failed to
+  // render, injected the same way. Undefined when the realm names none, and
+  // the app's own error view shows.
+  get errorCardId(): string | undefined {
+    let id = (config as { hostErrorCard?: unknown }).hostErrorCard;
+    return typeof id === 'string' && id ? id : undefined;
+  }
+
+  // The card the realm names for a page that ends in `status`: the 404 page
+  // for a card that is not found, the 500 page for a card that failed. A
+  // card the visitor may not read (401, 403) is neither.
+  statusCardId(status: number | undefined): string | undefined {
+    if (status === 404) {
+      return this.notFoundCardId;
+    }
+    return status !== undefined && status >= 500 ? this.errorCardId : undefined;
+  }
+
   // The dynamic routes as the realm server injected them on the config meta
   // tag, unchecked.
   get hostDynamicRoutesConfig(): unknown {

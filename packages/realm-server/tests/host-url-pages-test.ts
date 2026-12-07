@@ -102,6 +102,7 @@ function openRealmConfig() {
       match: { slug: ':slug' },
     },
     { path: '404', card: './lost' },
+    { path: '500', card: './oops' },
   ];
   return JSON.stringify(doc);
 }
@@ -202,6 +203,7 @@ module(basename(import.meta.filename), function (hooks) {
               headline: 'Governed home',
             }),
             'about.json': card('./home', 'Home', { headline: 'About us' }),
+            'broken.json': card('./no-such-module', 'Missing', {}),
             'secret.json': card('./secret', 'Secret', { note: 'Top secret' }),
             'docs/private.json': card('../secret', 'Secret', {
               note: 'Private doc',
@@ -230,6 +232,11 @@ module(basename(import.meta.filename), function (hooks) {
             'lost.json': card('./home', 'Home', {
               headline: 'Nothing lives here',
             }),
+            'oops.json': card('./home', 'Home', {
+              headline: 'Something broke here',
+            }),
+            // A card that fails to render: its module is not in the realm.
+            'broken.json': card('./no-such-module', 'Missing', {}),
           },
           permissions: { '*': ['read'], ...ownerOnly },
         },
@@ -454,6 +461,32 @@ module(basename(import.meta.filename), function (hooks) {
       hostConfig(served.text).hostNotFoundCard,
       `http://${OPEN_HOST}/lost`,
     );
+  });
+
+  test("a page whose card failed to render gets the realm's error card with status 500, and the app is told the card", async function (assert) {
+    let response = await page('/broken', OPEN_HOST);
+
+    assert.strictEqual(response.status, 500, response.text.slice(0, 300));
+    assert.true(
+      response.text.includes('Something broke here'),
+      "the error card's stored markup is served",
+    );
+    assert.strictEqual(response.headers['etag'], undefined);
+    assert.false(
+      /og:url|rel="canonical"/.test(response.text),
+      "an error page names no address, not the error card's either",
+    );
+    assert.strictEqual(
+      hostConfig(response.text).hostErrorCard,
+      `http://${OPEN_HOST}/oops`,
+    );
+  });
+
+  test('a realm whose rules name no 500 page serves a failed card as before', async function (assert) {
+    let response = await page('/broken', GOVERNED_HOST);
+
+    assert.notStrictEqual(response.status, 500);
+    assert.strictEqual(hostConfig(response.text).hostErrorCard, undefined);
   });
 
   test("a 404 page's card that visitors may not read is not sent as stored markup", async function (assert) {

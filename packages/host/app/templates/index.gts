@@ -160,6 +160,11 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
         }
         return `Card not found: ${error.id}`;
       }
+      // As for the 404 page: the realm's 500 page shows in place of the
+      // card.
+      if (error.status >= 500 && this.hostModeService.errorCardId) {
+        return 'Something went wrong';
+      }
       return `Error rendering ${error.id}`;
     }
 

@@ -219,6 +219,14 @@ serves no path, and it takes no part in matching, in a card's address or in
 the sitemap. Its card MUST be in the routing realm, and it MUST pass the
 validation of §1.5 like a route.
 
+A path that serves nothing MUST get the 404 page with status 404. On a host
+URL, a page whose card is in an error state in the index MUST get the 500
+page with status 500, and only where the visitor may read that card. A
+status page's stored markup goes through the same checks as any page's, and
+the page names no canonical address. The host app shows a status page only
+in place of the page's own card, not in place of a stacked card. A realm
+that names no status page gets the platform's own view.
+
 ## 2. Rationale
 
 Exact paths need one rule per card [1] (ADR 015 §3). Neither form computes,

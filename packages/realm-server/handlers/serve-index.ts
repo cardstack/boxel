@@ -50,6 +50,7 @@ import {
   getPublishedRealmInfo,
   hasDynamicHostRoutes,
   hasPublicPermissions,
+  isCardInstanceInError,
   isIndexedCardInstance,
   isRealmFilePath,
   matchHostRoutingRule,
@@ -1089,6 +1090,30 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       cardURL = new URL(notFoundCardURL);
     }
 
+    // The card the rule with the path `500` names is the page for a card
+    // that failed to render. On a host URL, a page whose card is in an error
+    // state in the index is that card's stored markup, served under the same
+    // checks, with status 500. The failed card counts only where the visitor
+    // may read it, so a card the visitor can't read answers as it does
+    // without the rule. A realm that names no 500 page is served as before.
+    let errorCardURL = hostRoutesValidation?.statusCards?.['500'];
+    let failed = false;
+    if (
+      hostURL &&
+      errorCardURL &&
+      !notFound &&
+      (await isCardInstanceInError(cardURL, routingDeps)) &&
+      (await visitorMayRead({ url: cardURL, isCard: true }))
+    ) {
+      hostRoutesLog.warn(
+        `${requestURL.href} answers 500: its card ${cardURL.href} is in an error state`,
+      );
+      failed = true;
+      cardURL = new URL(errorCardURL);
+    }
+    // A page that shows a status page's card in place of its own.
+    let statusPage = notFound || failed;
+
     headLog.debug(`Fetching head HTML for ${cardURL.href}`);
     isolatedLog.debug(`Fetching isolated HTML for ${cardURL.href}`);
     scopedCSSLog.debug(`Fetching scoped CSS for ${cardURL.href}`);
@@ -1200,10 +1225,10 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       }
     }
 
-    // A not-found page has no address to name, and the card whose head it
+    // A status page has no address to name, and the card whose head it
     // shows names its own: the canonical link and og:url of that head would
-    // send a link preview of the missing address to the 404 card.
-    if (notFound && headHTML != null) {
+    // send a link preview of the address to the status page's card.
+    if (statusPage && headHTML != null) {
       let container = doc.createElement('div');
       container.innerHTML = headHTML;
       for (let element of container.querySelectorAll(
@@ -1274,8 +1299,8 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     // head names one. The address is written in the realm's URL, and
     // `translateAtHostURLs` puts the canonical host URL in its place, so the
     // page names the same canonical address on every host URL it is served
-    // at. A not-found page has no address to name.
-    if (hostURL && routedRealm && !notFound) {
+    // at. A status page has no address to name.
+    if (hostURL && routedRealm && !statusPage) {
       let pageURL = escapeAttribute(
         new URL(requestURL.pathname, routedRealm.url).href,
       );
@@ -1353,6 +1378,9 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     if (notFoundCardURL) {
       configFields.hostNotFoundCard = notFoundCardURL;
     }
+    if (errorCardURL) {
+      configFields.hostErrorCard = errorCardURL;
+    }
 
     if (Object.keys(configFields).length > 0) {
       responseHTML = responseHTML.replace(
@@ -1374,7 +1402,7 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       responseHTML = injectIsolatedHTML(responseHTML, isolatedHTML);
     }
 
-    if (etag && !notFound) {
+    if (etag && !statusPage) {
       ctxt.set('ETag', etag);
       ctxt.set('Cache-Control', 'public, max-age=0, must-revalidate');
       ctxt.vary('Accept');
@@ -1392,7 +1420,7 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     // before the comparison, so a 304 saves the bytes, not the build.
     let servedMarkup =
       headHTML != null || isolatedHTML != null || pageScopedCSS != null;
-    if (hostURL && !notFound && servedMarkup) {
+    if (hostURL && !statusPage && servedMarkup) {
       let started = performance.now();
       let hostETag = `"${createHash('sha256')
         .update(responseHTML)
@@ -1427,6 +1455,8 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     ctxt.body = responseHTML;
     if (notFound) {
       ctxt.status = 404;
+    } else if (failed) {
+      ctxt.status = 500;
     }
     return;
   };

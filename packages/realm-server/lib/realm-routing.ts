@@ -407,6 +407,33 @@ export async function isIndexedCardInstance(
   return true;
 }
 
+// Whether the card at `cardURL` is in an error state in the index: its last
+// render failed, so no page can be built from it.
+export async function isCardInstanceInError(
+  cardURL: URL,
+  deps: RealmRoutingDeps,
+): Promise<boolean> {
+  let candidates = indexURLCandidates(cardURL);
+  if (candidates.length === 0) {
+    return false;
+  }
+  let rows = await query(deps.dbAdapter, [
+    `
+      SELECT 1
+      FROM boxel_index
+      WHERE type = 'instance'
+        AND is_deleted IS NOT TRUE
+        AND has_error IS TRUE
+        AND
+      `,
+    ...indexCandidateExpressions(candidates),
+    `
+      LIMIT 1
+    `,
+  ]);
+  return rows.length > 0;
+}
+
 export async function hasExtensionlessSourceModule(
   cardURL: URL,
   deps: RealmRoutingDeps,
