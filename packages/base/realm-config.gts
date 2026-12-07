@@ -179,7 +179,7 @@ export class RoutingRuleField extends FieldDef {
 
   @field card = contains(StringField, {
     description:
-      'Card id pattern the path resolves to, e.g. `./Person/:person_id`; each `:name` takes the value of the path parameter with that name',
+      'Card id pattern the path resolves to, e.g. `./Person/:person_id`; each `:name` takes the value of the path parameter with that name. On a rule whose path is `404` or `500`, the id of the card the site shows as that status page, e.g. `./not-found`',
   });
 
   @field type = contains(CodeRefField, {
@@ -1882,13 +1882,6 @@ export class RealmConfig extends CardDef {
   @field backgroundURL = contains(StringField);
   @field iconURL = contains(StringField);
   @field hostRoutingRules = containsMany(RoutingRuleField);
-  // The page a visitor gets, with status 404, for a path that serves
-  // nothing. The realm's author writes it like any other card. It has to be
-  // a card of this realm. Absent, the platform's own not-found page shows.
-  @field notFoundCard = linksTo(CardDef, {
-    description:
-      "The card shown, with status 404, for a path that serves nothing. A card of this realm. Absent, the platform's own not-found page shows",
-  });
   // Opt-in to keeping the full prerendered isolated HTML for the
   // realm's default CardsGrid index card. Default behaviour for this
   // card writes a small boilerplate placeholder instead — the

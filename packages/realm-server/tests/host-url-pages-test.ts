@@ -92,7 +92,7 @@ const MEMBER_MODULE = `
 `;
 
 // The open site's config: a field match for its Member cards, and the card
-// it shows for a page that is not found.
+// it shows as its 404 page.
 function openRealmConfig() {
   let doc = JSON.parse(realmConfigCardJSON({ name: 'Open' }));
   doc.data.attributes.hostRoutingRules = [
@@ -101,10 +101,8 @@ function openRealmConfig() {
       type: { module: './member', name: 'Member' },
       match: { slug: ':slug' },
     },
+    { path: '404', card: './lost' },
   ];
-  doc.data.relationships = {
-    notFoundCard: { links: { self: './lost' } },
-  };
   return JSON.stringify(doc);
 }
 
@@ -452,7 +450,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a realm that names no not-found card gets the platform page with status 404', async function (assert) {
+  test('a realm whose rules name no 404 page gets the platform page with status 404', async function (assert) {
     let response = await page('/docs/missing', GOVERNED_HOST);
 
     assert.strictEqual(response.status, 404, response.text.slice(0, 300));

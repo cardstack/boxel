@@ -4156,7 +4156,6 @@ export class Realm {
   // `getHostRoutes()` and `getHostRoutingMap()` are called on every host-mode
   // index request (serve-index), so the index isn't read each time.
   #cachedHostRoutes: Promise<HostRoutesValidation> | undefined;
-  #cachedNotFoundCardURL: Promise<string | undefined> | undefined;
   // The routing map built from the cached host routes, with the routes it was
   // built from.
   #cachedHostRoutingMap:
@@ -25137,7 +25136,11 @@ export class Realm {
         // realm for a long time, so an index of realm.json reads it again.
         this.#indexRealmConfigForHostRoutes();
       }
-      return { routes: stored.routes, warnings: stored.warnings };
+      return {
+        routes: stored.routes,
+        warnings: stored.warnings,
+        ...(stored.statusCards ? { statusCards: stored.statusCards } : {}),
+      };
     }
     // An index written before the index stored host routes. Its rules are
     // validated without type definitions, so each field-match route is
@@ -25205,58 +25208,6 @@ export class Realm {
   #invalidateHostRoutes(): void {
     this.#cachedHostRoutes = undefined;
     this.#cachedHostRoutingMap = undefined;
-    this.#cachedNotFoundCardURL = undefined;
-  }
-
-  // The card the realm's config names for a page that is not found
-  // (`notFoundCard`), as its URL, or undefined when the config names none.
-  // Read from the indexed config card, so an edit takes effect with its own
-  // index update. A card outside this realm is not used, as a route's
-  // `instance` outside it is not. Cached with the host routes.
-  async getNotFoundCardURL(): Promise<string | undefined> {
-    let cached = this.#cachedNotFoundCardURL;
-    if (cached) {
-      return await cached;
-    }
-    let read = this.#readNotFoundCardURL();
-    this.#cachedNotFoundCardURL = read;
-    try {
-      return await read;
-    } catch (e) {
-      if (this.#cachedNotFoundCardURL === read) {
-        this.#cachedNotFoundCardURL = undefined;
-      }
-      throw e;
-    }
-  }
-
-  async #readNotFoundCardURL(): Promise<string | undefined> {
-    let configURL = realmConfigCardURL(new URL(this.url));
-    let entry = await this.#realmIndexQueryEngine.instance(configURL);
-    if (entry?.type !== 'instance') {
-      return undefined;
-    }
-    let link = entry.instance.relationships?.notFoundCard;
-    let self =
-      link && !Array.isArray(link) && 'links' in link
-        ? link.links?.self
-        : undefined;
-    if (typeof self !== 'string' || !self) {
-      return undefined;
-    }
-    let url: URL;
-    try {
-      url = new URL(self, configURL);
-    } catch {
-      return undefined;
-    }
-    if (!url.href.startsWith(this.url) || url.href === configURL.href) {
-      this.#log.warn(
-        `the not-found card ${url.href} of ${this.url} is not a card of this realm, and is not used`,
-      );
-      return undefined;
-    }
-    return url.href;
   }
 
   // The fixed paths the realm routes: each top-level fixed card route and

@@ -1078,14 +1078,13 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       notFound = true;
     }
 
-    // The card the realm's config names for a page that is not found. A
-    // not-found page is that card's stored markup, served under the same
-    // checks as any page's, with status 404. The host app is told the card
-    // on every page of the realm, so a path it finds nothing at shows the
-    // same card. A realm that names none gets the app's own not-found page.
-    let notFoundCardURL = routedRealm
-      ? await routedRealm.getNotFoundCardURL()
-      : undefined;
+    // The card the realm's routing rules name as the 404 page (the rule
+    // with the path `404`). A not-found page is that card's stored markup,
+    // served under the same checks as any page's, with status 404. The host
+    // app is told the card on every page of the realm, so a path it finds
+    // nothing at shows the same card. A realm that names none gets the app's
+    // own not-found page.
+    let notFoundCardURL = hostRoutesValidation?.statusCards?.['404'];
     if (notFound && notFoundCardURL) {
       cardURL = new URL(notFoundCardURL);
     }

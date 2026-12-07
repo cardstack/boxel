@@ -44,6 +44,13 @@ MUST NOT compute a value. Filling a pattern and matching it MUST be inverses
 under one canonical encoding (`route-pattern.ts`). A field match's `where`
 MUST pass `isClientEvaluable`, so a loaded card can be checked against it.
 
+A top-level rule whose `path` is `404` or `500` names a **status page**: its
+`card` is the id of the card the site shows with that status. A route's path
+starts with `/`, so neither can be one. A status page MUST NOT be a route: it
+serves no path, and it takes no part in matching, in a card's address or in
+the sitemap. Its card MUST be in the routing realm, and it MUST pass the
+validation of §1.5 like a route.
+
 ### 1.2. Routes are an ordered tree, and order decides
 
 Routes MUST be an ordered list in `realm.json`, and a route MAY hold child
