@@ -680,18 +680,22 @@ export default class OperatorModeStateService extends Service {
     if (this.stackIsEmpty(stackIndex) && this._state.stacks.length >= 1) {
       this._state.stacks.splice(stackIndex, 1);
 
-      // If we just removed the last item in the stack, and we also removed the stack because of that, we need
-      // to update the stackIndex of all items in the stacks that come after the removed stack.
-      // This is another code smell that the stackIndex should perhaps not not live in the item. For now, we keep it for convenience.
-      this._state.stacks
-        .filter((_, stackIndex) => stackIndex >= item.stackIndex)
-        .forEach((stack, realStackIndex) => {
-          stack.forEach((stackItem: StackItem) => {
-            if (stackItem.stackIndex !== realStackIndex) {
-              stackItem.stackIndex = realStackIndex;
-            }
-          });
-        });
+      // Each item carries the index of the stack it stands in, and closing an
+      // item looks it up in that stack. The stacks to the right of the
+      // removed one each move one place left, so their items take their
+      // stack's new position; an item left pointing at its old position
+      // would be looked up in a neighbor's stack and could not be closed.
+      for (
+        let realStackIndex = stackIndex;
+        realStackIndex < this._state.stacks.length;
+        realStackIndex++
+      ) {
+        for (let stackItem of this._state.stacks[realStackIndex]) {
+          if (stackItem.stackIndex !== realStackIndex) {
+            stackItem.stackIndex = realStackIndex;
+          }
+        }
+      }
     }
 
     if (this._state.stacks.length === 0) {
