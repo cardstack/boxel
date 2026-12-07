@@ -1687,7 +1687,7 @@ module(
       );
       assert
         .dom('[data-test-status-page="404"] [data-test-status-page-card]')
-        .containsText('Mango', 'the field shows the chosen card');
+        .containsText('Pet', 'the field shows the chosen card');
       assert
         .dom('[data-test-route-item]')
         .exists({ count: 1 }, 'the page is not in the list of routes');
@@ -1734,7 +1734,7 @@ module(
       );
       assert
         .dom('[data-test-status-page="404"] [data-test-status-page-card]')
-        .containsText('Mango');
+        .containsText('Pet');
       await waitFor(
         '[data-test-status-page="500"] [data-test-status-page-missing]',
       );
