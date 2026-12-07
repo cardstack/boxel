@@ -4,6 +4,7 @@ import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import type Owner from '@ember/owner';
 import GlimmerComponent from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
+import { modifier } from 'ember-modifier';
 
 import {
   RealmPaths,
@@ -793,6 +794,21 @@ interface BrowseDialogSignature {
   };
 }
 
+// A modal owns its events. The dialog sits inside the card's DOM, so its key
+// presses and clicks would otherwise reach the host behind it: Escape would
+// leave edit mode or close the card instead of closing the dialog, and a click
+// would open a linked card that holds the field. The dialog's own Escape is
+// the native `cancel`, which stopping propagation leaves alone.
+const ownEvents = modifier((element: HTMLElement) => {
+  let stop = (event: Event) => event.stopPropagation();
+  element.addEventListener('keydown', stop);
+  element.addEventListener('click', stop);
+  return () => {
+    element.removeEventListener('keydown', stop);
+    element.removeEventListener('click', stop);
+  };
+});
+
 export const BrowseDialog: TemplateOnlyComponent<BrowseDialogSignature> =
   <template>
     <Dialog
@@ -800,6 +816,7 @@ export const BrowseDialog: TemplateOnlyComponent<BrowseDialogSignature> =
       @onClose={{@onClose}}
       @label={{@title}}
       @size='l'
+      {{ownEvents}}
       data-test-path-specifier-browse-dialog
     >
       <:title>{{@title}}</:title>

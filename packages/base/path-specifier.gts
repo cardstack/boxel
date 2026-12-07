@@ -136,7 +136,10 @@ class View extends Component<typeof PathSpecifierField> {
     return this.args.model ?? [];
   }
 
-  private openBrowser = () => {
+  // The click opens the browser and goes no further, so a linked card that
+  // shows this view doesn't open as well.
+  private openBrowser = (event: Event) => {
+    event.stopPropagation();
     this.browsing = true;
     this.browsed = true;
   };
