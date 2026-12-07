@@ -824,12 +824,12 @@ module(basename(import.meta.filename), function () {
           (issue) => `${issue.operation} ${issue.path}: ${issue.code}`,
         ),
         [
-          'aFile directory: invalid-directory',
-          'escapes directory: invalid-directory',
-          'noSetting directory: invalid-directory',
-          'extraKey directory: invalid-directory',
-          'notABoolean allowCreationPath: invalid-directory',
-          'close directory: invalid-directory',
+          'aFile directory: invalid-create-placement',
+          'escapes directory: invalid-create-placement',
+          'noSetting directory: invalid-create-placement',
+          'extraKey directory: invalid-create-placement',
+          'notABoolean allowCreationPath: invalid-create-placement',
+          'close directory: invalid-create-placement',
         ],
       );
       for (let name of Object.keys(operations)) {

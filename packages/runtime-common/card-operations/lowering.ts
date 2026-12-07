@@ -667,7 +667,7 @@ async function lowerOperation(
     for (let key of ['directory', 'allowCreationPath'] as const) {
       if (placement[key] !== undefined) {
         sink.add(
-          'invalid-directory',
+          'invalid-create-placement',
           key,
           `\`${key}\` says where a "create" stores the card it makes, and a "${base}" operation makes none`,
         );
@@ -1739,7 +1739,7 @@ function lowerCreatePlacement(
   if (directory !== undefined) {
     let problem = declaredDirectoryProblem(directory);
     if (problem) {
-      sink.add('invalid-directory', 'directory', problem);
+      sink.add('invalid-create-placement', 'directory', problem);
     } else {
       let declared = directory as DeclaredDirectory;
       operation.directory = {
@@ -1751,7 +1751,7 @@ function lowerCreatePlacement(
   if (allowCreationPath !== undefined) {
     if (typeof allowCreationPath !== 'boolean') {
       sink.add(
-        'invalid-directory',
+        'invalid-create-placement',
         'allowCreationPath',
         '`allowCreationPath` must be true or false',
       );

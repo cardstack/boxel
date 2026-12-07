@@ -437,9 +437,9 @@ export type OperationLoweringIssueCode =
   | 'invalid-label'
   // A create's `directory` that doesn't name a realm setting and a default
   // directory, or whose default isn't a directory a create can store cards
-  // in. Also a `directory` or `allowCreationPath` on a base other than
-  // `create`, which stores no new card.
-  | 'invalid-directory'
+  // in, or an `allowCreationPath` that isn't a boolean. Also either key on a
+  // base other than `create`, which stores no new card.
+  | 'invalid-create-placement'
   // An `html` declaration on a base other than `read` or `query`. It withholds
   // prerendered HTML a read of the target or a query's rows are served with,
   // and no other base serves any: a write answers with the card's data, and a
