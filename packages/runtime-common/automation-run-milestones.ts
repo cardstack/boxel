@@ -325,9 +325,13 @@ export async function readLastRunMilestones(
   return run ? await milestonesOf(dbAdapter, run, Date.now()) : undefined;
 }
 
-// The automation's run in progress, if one is running, with its milestones so
-// far: the one it is in reads as `current`, with the time spent in it so far.
-// A Preview in progress is left out, as in `readLastRunMilestones`.
+// The automation's run in progress, with its milestones so far: a run that
+// is running, or one waiting for batched AI between passes (ADR 030 §1.2),
+// whose last milestone is the one its pass sent the batched AI requests
+// from. A waiting run holds no queue job, so another of the automation's runs
+// can run meanwhile; the running run is the one in progress then. A running
+// run's milestone reads as `current`, with the time spent in it so far. A
+// Preview in progress is left out, as in `readLastRunMilestones`.
 export async function readCurrentRunMilestones(
   dbAdapter: DBAdapter,
   automationId: RealmResourceIdentifier,
@@ -336,8 +340,8 @@ export async function readCurrentRunMilestones(
   let [run] = (await query(dbAdapter, [
     `SELECT ${RUN_COLUMNS} FROM automation_runs WHERE automation_id =`,
     param(automationId),
-    "AND state = 'running' AND NOT dry_run",
-    'ORDER BY started_at DESC NULLS LAST, id LIMIT 1',
+    "AND state IN ('running', 'waiting') AND NOT dry_run",
+    "ORDER BY state = 'running' DESC, started_at DESC NULLS LAST, id LIMIT 1",
   ])) as unknown as RunRow[];
   return run ? await milestonesOf(dbAdapter, run, now) : undefined;
 }

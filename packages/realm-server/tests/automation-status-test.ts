@@ -301,7 +301,15 @@ module(basename(import.meta.filename), function (hooks) {
     async function waitingRun(
       batchId: string,
       deadline: string,
-      { requestCount = 2 }: { requestCount?: number } = {},
+      {
+        requestCount = 2,
+        milestones,
+      }: {
+        requestCount?: number;
+        // The plan and the milestones the run's pass reaches before the
+        // pass sends the batched AI requests.
+        milestones?: { plan: string[]; reached: string[] };
+      } = {},
     ) {
       let run = await createAutomationRun(dbAdapter, {
         automationId: rri(automationURL()),
@@ -311,6 +319,25 @@ module(basename(import.meta.filename), function (hooks) {
         actsAs: PAYER,
       });
       await startAutomationRunAttempt(dbAdapter, run.id, 1);
+      if (milestones) {
+        let at = Date.parse('2026-11-10T18:00:00.000Z');
+        await appendRunLog(dbAdapter, run.id, [
+          {
+            at,
+            source: 'script',
+            kind: 'plan',
+            message: `Plan: ${milestones.plan.join(' → ')}`,
+            data: { milestones: milestones.plan },
+          },
+          ...milestones.reached.map((name, index) => ({
+            at: at + index * 1_000,
+            source: 'script' as const,
+            kind: 'milestone' as const,
+            message: `Milestone: ${name}`,
+            data: { name },
+          })),
+        ]);
+      }
       await recordAIBatch(dbAdapter, {
         batchId,
         runId: run.id,
@@ -351,6 +378,17 @@ module(basename(import.meta.filename), function (hooks) {
         param(runId),
       ]);
       await startAutomationRunAttempt(dbAdapter, runId, attempt);
+    }
+
+    // Moves a run's start an hour before another run's, so a read that
+    // prefers the run can't be preferring the later start.
+    async function startedBefore(runId: string, otherRunId: string) {
+      await query(dbAdapter, [
+        `UPDATE automation_runs SET started_at = (SELECT started_at - interval '1 hour' FROM automation_runs WHERE id =`,
+        param(otherRunId),
+        `) WHERE id =`,
+        param(runId),
+      ]);
     }
 
     async function stateOf(runId: string) {
@@ -651,6 +689,67 @@ module(basename(import.meta.filename), function (hooks) {
         committing.milestones[0].endedAt,
         claimed!.commitStartedAt,
         'the milestone ends where the commit starts',
+      );
+    });
+
+    test('a run waiting for batched AI reads as currentRun, still in the milestone the run waits in, and lastRun stays the last run that ended', async function (assert) {
+      await writeAutomation();
+      let ended = await ranThrough(['Import'], ['Import'], {
+        state: 'complete',
+      });
+      let waiting = await waitingRun(
+        'batch_current',
+        '2026-11-10T19:00:00.000Z',
+        {
+          milestones: {
+            plan: ['Import', 'Write', 'Publish'],
+            reached: ['Import', 'Write'],
+          },
+        },
+      );
+
+      let attributes = attributesOf(
+        (await statusOf(ADMIN, ['read', 'write'])).body,
+      );
+      let current = attributes.currentRun;
+      assert.strictEqual(
+        current?.runId,
+        waiting.id,
+        'the waiting run is the run in progress',
+      );
+      assert.strictEqual(current?.state, 'waiting');
+      assert.deepEqual(
+        current?.milestones.map(({ name, endedAt }) => [name, endedAt]),
+        [
+          ['Import', current?.milestones[1].startedAt],
+          ['Write', null],
+        ],
+        'the milestone the run waits in has not ended',
+      );
+      assert.deepEqual(current?.ahead, ['Publish']);
+      assert.false(current?.commitStarted);
+      assert.strictEqual(
+        attributes.lastRun?.runId,
+        ended,
+        'the last run is the last run that ended',
+      );
+
+      // A waiting run holds no queue job, so another of the automation's
+      // runs can run meanwhile, and that run is the one in progress.
+      let running = await createAutomationRun(dbAdapter, {
+        automationId: rri(automationURL()),
+        realm: ri(testRealm.url),
+        trigger: 'nightly',
+        slot: 'running-beside-waiting-slot',
+        actsAs: PAYER,
+      });
+      await startAutomationRunAttempt(dbAdapter, running.id, 1);
+      await startedBefore(running.id, waiting.id);
+      assert.strictEqual(
+        attributesOf((await statusOf(ADMIN, ['read', 'write'])).body).currentRun
+          ?.runId,
+        running.id,
+        'a running run reads as currentRun over a waiting run',
       );
     });
 
@@ -2737,6 +2836,7 @@ module(basename(import.meta.filename), function (hooks) {
           milestone: 'Import',
           task: 'Imported the March invoices',
           committing: false,
+          waiting: false,
         });
         assert.ok(entry.attributes.currentRun?.startedAt, 'with its start');
 
@@ -2745,6 +2845,49 @@ module(basename(import.meta.filename), function (hooks) {
         assert.true(
           entry.attributes.currentRun?.committing,
           'a run that claimed its commit lists as committing',
+        );
+      });
+
+      test('an automation whose run waits for batched AI lists that run as the run in progress, in the milestone the run waits in, and a running run over it', async function (assert) {
+        await writeAutomation();
+        await switchOn();
+        let waiting = await waitingRun(
+          'list_batch_current',
+          '2026-11-10T19:00:00.000Z',
+          {
+            milestones: {
+              plan: ['Import', 'Write', 'Publish'],
+              reached: ['Import', 'Write'],
+            },
+          },
+        );
+        let [entry] = await entries();
+        assert.deepEqual(entry.attributes.currentRun, {
+          runId: waiting.id,
+          startedAt: entry.attributes.currentRun?.startedAt ?? null,
+          milestone: 'Write',
+          task: null,
+          committing: false,
+          waiting: true,
+        });
+
+        let running = await createAutomationRun(dbAdapter, {
+          automationId: rri(automationURL()),
+          realm: ri(testRealm.url),
+          trigger: 'nightly',
+          slot: 'list-running-beside-waiting-slot',
+          actsAs: PAYER,
+        });
+        await startAutomationRunAttempt(dbAdapter, running.id, 1);
+        await startedBefore(running.id, waiting.id);
+        [entry] = await entries();
+        assert.deepEqual(
+          [
+            entry.attributes.currentRun?.runId,
+            entry.attributes.currentRun?.waiting,
+          ],
+          [running.id, false],
+          'a running run lists as the run in progress over a waiting run',
         );
       });
 
