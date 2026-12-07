@@ -1,6 +1,8 @@
 import type { CodeRef } from '../code-ref.ts';
 import {
+  parsePathPrefix,
   pathPrefixContains,
+  pathPrefixMatches,
   pathSpecifierMatches,
   type PathKind,
   type PathPrefix,
@@ -85,6 +87,15 @@ export type GrantedPaths =
 
 const NONE: GrantedPaths = Object.freeze({ kind: 'none' as const });
 
+// The prefix `/`, which covers every path in the realm, its root included.
+const REALM_ROOT = (() => {
+  let parsed = parsePathPrefix('/');
+  if (!parsed.ok) {
+    throw new Error('`/` is a valid path prefix');
+  }
+  return parsed.prefix;
+})();
+
 // What a caller of `grantedPaths` asks: an operation on a type, for a caller
 // named by their user id, or `ANONYMOUS_ACTOR` for one who isn't signed in.
 export interface GrantedPathsQuestion {
@@ -123,6 +134,11 @@ export async function grantedPaths(
   // built-in behavior of that name. A name that is neither resolves to
   // nothing, and nothing grants it.
   let declared = ownDeclaration(entry?.definition?.operations, operation);
+  // Declared, but it couldn't be lowered, so invoking it fails whatever the
+  // policy says.
+  if (declared?.invalid) {
+    return NONE;
+  }
   let definition: OperationDefinition | undefined =
     declared ??
     (isBaseOperation(operation)
@@ -142,10 +158,11 @@ export async function grantedPaths(
   // The gate grants a file only the read of its stored bytes and the update
   // that replaces them, so any other operation on a file type is granted
   // nowhere.
+  let fileType = await isFileType(core, types);
   if (
+    fileType &&
     definition.base !== 'readSource' &&
-    definition.base !== 'update' &&
-    (await isFileType(core, types))
+    definition.base !== 'update'
   ) {
     return NONE;
   }
@@ -167,6 +184,11 @@ export async function grantedPaths(
     if (isWrite(definition.base)) {
       matched = await withResolvedActingUsers(core, matched);
     }
+  }
+  // A file's update changes no card for a `where` to read, so the gate admits
+  // one only through a grant with no `where`.
+  if (fileType && isWrite(definition.base)) {
+    matched = matched.filter(({ grant }) => !grant.where);
   }
   let covered: (readonly PathPrefix[] | 'every')[] = [];
   for (let candidate of matched) {
@@ -238,15 +260,14 @@ export async function grantedPathsAdmit(
   ) {
     return false;
   }
-  let local = path.replace(/^\/+/, '');
-  // Read as a resolved path is: never `.`, `..` or an empty segment, so no
-  // other spelling of a path out of reach gets past the comparison below.
-  let segments = (
-    kind === 'directory' ? local.replace(/\/$/, '') : local
-  ).split('/');
-  if (segments.some((s) => s === '' || s === '.' || s === '..')) {
+  // Read as the shared matcher reads a path, which takes the realm's root as
+  // a directory and refuses a `.`, `..` or empty segment, so no other
+  // spelling of a path out of reach gets past the comparisons below.
+  if (!pathPrefixMatches(REALM_ROOT, path, kind)) {
     return false;
   }
+  // The path the matcher read: it ignores a leading and a trailing `/`.
+  let local = path.replace(/^\/+/, '').replace(/\/$/, '');
   if (kind === 'file' && answer.outOfReach.includes(local)) {
     return false;
   }
@@ -374,12 +395,8 @@ async function admitsWhateverTheTarget(
 async function outOfReachPaths(core: OperationCore): Promise<string[]> {
   let paths: string[] = [];
   for (let id of await authorizationCardIds(core)) {
-    let url = new URL(`${id}.json`);
-    if (!url.href.startsWith(core.realmURL)) {
-      continue;
-    }
     try {
-      paths.push(localPathFor(core, url));
+      paths.push(localPathFor(core, new URL(`${id}.json`)));
     } catch {
       // Not this realm's to name.
     }

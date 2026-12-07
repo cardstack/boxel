@@ -52,6 +52,10 @@ const LOCKED: ResolvedCodeRef = {
 const DRAFT: ResolvedCodeRef = { module: rri(`${REALM}draft`), name: 'Draft' };
 // A file type: it descends from `FileDef`.
 const DOC: ResolvedCodeRef = { module: rri(`${REALM}doc`), name: 'Doc' };
+const BROKEN: ResolvedCodeRef = {
+  module: rri(`${REALM}broken`),
+  name: 'Broken',
+};
 const STRING_FIELD = {
   module: rri('@cardstack/base/card-api'),
   name: 'StringField',
@@ -93,6 +97,12 @@ const DEFINITIONS = new Map<string, Definition>([
   ],
   [key(DRAFT), definitionOf(DRAFT)],
   [key(DOC), definitionOf(DOC)],
+  [
+    key(BROKEN),
+    definitionOf(BROKEN, {
+      update: { base: 'update', deterministic: true, invalid: true },
+    }),
+  ],
   [key(baseFileRef), definitionOf(baseFileRef)],
   [key(realmPolicyRef), definitionOf(realmPolicyRef)],
 ]);
@@ -102,6 +112,7 @@ const CHAINS = new Map<string, string[]>([
   [key(FEATURE), [key(FEATURE), key(POST)]],
   [key(DRAFT), [key(DRAFT), key(LOCKED)]],
   [key(DOC), [key(DOC), key(baseFileRef)]],
+  [key(BROKEN), [key(BROKEN), key(POST)]],
 ]);
 
 function lookupEntry(codeRef: CodeRef) {
@@ -506,6 +517,9 @@ module(basename(import.meta.filename), function () {
       await admits('policies/', 'directory'),
       'the directory holding the policy card is not itself out of reach',
     );
+    assert.true(await admits('', 'directory'), 'the realm’s root');
+    assert.true(await admits('/', 'directory'), 'the realm’s root, as `/`');
+    assert.false(await admits('', 'file'), 'the root named as a file');
   });
 
   test('a list admits only under its prefixes', async function (assert) {
@@ -570,6 +584,15 @@ module(basename(import.meta.filename), function () {
       'none',
       'a type `Draft` descends from declares it non-grantable',
     );
+    assert.strictEqual(
+      summary(
+        await ask([{ grants: [{ operation: 'update' }] }], 'update', {
+          type: BROKEN,
+        }),
+      ),
+      'none',
+      'a subtype whose own declaration of it could not be lowered',
+    );
     for (let operation of ['explain', 'validate']) {
       assert.strictEqual(
         summary(await ask([{ grants: [{ operation }] }], operation)),
@@ -599,6 +622,34 @@ module(basename(import.meta.filename), function () {
       ),
       'none',
       'the metadata read the gate grants on no file',
+    );
+    let callerOnly = `actor() == "${EDITOR}"`;
+    assert.strictEqual(
+      summary(
+        await ask(
+          [{ on: DOC, grants: [{ operation: 'update', where: callerOnly }] }],
+          'update',
+          { type: DOC },
+        ),
+      ),
+      'none',
+      'an update through a grant with a `where`, which the gate never admits on a file',
+    );
+    assert.strictEqual(
+      summary(
+        await ask(
+          [
+            {
+              on: DOC,
+              grants: [{ operation: 'readSource', where: callerOnly }],
+            },
+          ],
+          'readSource',
+          { type: DOC },
+        ),
+      ),
+      'every',
+      'while a read through one still counts',
     );
   });
 
