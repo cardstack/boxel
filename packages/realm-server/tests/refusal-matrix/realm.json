@@ -9,6 +9,16 @@
       "x-boxel-realm-public-readable": "true",
       "x-boxel-realm-url": "<realm>/"
     },
+    "0338cf91f0": {
+      "access-control-allow-origin": "*",
+      "access-control-expose-headers": "X-Boxel-Realm-Url,X-Boxel-Realm-Public-Readable,X-Boxel-Realm-Archived,X-Boxel-Canonical-Path,X-Boxel-Not-Ready,Authorization,Cache-Control,ETag,Retry-After,Content-Range,Accept-Ranges,Content-Length,Content-Disposition,WWW-Authenticate",
+      "cache-control": "no-store, no-cache, must-revalidate",
+      "content-type": "application/json",
+      "vary": "Accept",
+      "www-authenticate": "Bearer error=\"insufficient_scope\", resource_metadata=\"<origin>/.well-known/oauth-protected-resource\", scope=\"boxel:spend-credit boxel:read boxel:write\"",
+      "x-boxel-realm-public-readable": "true",
+      "x-boxel-realm-url": "<realm>/"
+    },
     "04a648104a": {
       "access-control-allow-origin": "*",
       "access-control-expose-headers": "X-Boxel-Realm-Url,X-Boxel-Realm-Public-Readable,X-Boxel-Realm-Archived,X-Boxel-Canonical-Path,X-Boxel-Not-Ready,Authorization,Cache-Control,ETag,Retry-After,Content-Range,Accept-Ranges,Content-Length,Content-Disposition,WWW-Authenticate",
@@ -36,6 +46,15 @@
       "content-type": "text/markdown",
       "vary": "Accept",
       "x-boxel-realm-public-readable": "true",
+      "x-boxel-realm-url": "<realm>/"
+    },
+    "07c83f12c8": {
+      "access-control-allow-origin": "*",
+      "access-control-expose-headers": "X-Boxel-Realm-Url,X-Boxel-Realm-Public-Readable,X-Boxel-Realm-Archived,X-Boxel-Canonical-Path,X-Boxel-Not-Ready,Authorization,Cache-Control,ETag,Retry-After,Content-Range,Accept-Ranges,Content-Length,Content-Disposition,WWW-Authenticate",
+      "cache-control": "no-store, no-cache, must-revalidate",
+      "content-type": "application/json",
+      "vary": "Accept",
+      "www-authenticate": "Bearer error=\"insufficient_scope\", resource_metadata=\"<origin>/.well-known/oauth-protected-resource\", scope=\"boxel:spend-credit boxel:write\"",
       "x-boxel-realm-url": "<realm>/"
     },
     "07d75f3e30": {
@@ -83,16 +102,6 @@
       "vary": "Accept",
       "x-boxel-realm-url": "<realm>/"
     },
-    "21e6f32be7": {
-      "access-control-allow-origin": "*",
-      "access-control-expose-headers": "X-Boxel-Realm-Url,X-Boxel-Realm-Public-Readable,X-Boxel-Realm-Archived,X-Boxel-Canonical-Path,X-Boxel-Not-Ready,Authorization,Cache-Control,ETag,Retry-After,Content-Range,Accept-Ranges,Content-Length,Content-Disposition,WWW-Authenticate",
-      "cache-control": "no-store, no-cache, must-revalidate",
-      "content-type": "application/json",
-      "vary": "Accept",
-      "www-authenticate": "Bearer error=\"insufficient_scope\", resource_metadata=\"<origin>/.well-known/oauth-protected-resource\", scope=\"boxel:write\"",
-      "x-boxel-realm-public-readable": "true",
-      "x-boxel-realm-url": "<realm>/"
-    },
     "24e5d3d817": {
       "access-control-expose-headers": "X-Boxel-Realm-Url,X-Boxel-Realm-Public-Readable,X-Boxel-Realm-Archived,X-Boxel-Canonical-Path,X-Boxel-Not-Ready,Authorization,Cache-Control,ETag,Retry-After,Content-Range,Accept-Ranges,Content-Length,Content-Disposition,WWW-Authenticate",
       "content-type": "application/json",
@@ -130,6 +139,16 @@
       "cache-control": "private, max-age=0",
       "content-type": "application/json",
       "vary": "Accept",
+      "x-boxel-realm-url": "<realm>/"
+    },
+    "3bcb7a3ddd": {
+      "access-control-allow-origin": "*",
+      "access-control-expose-headers": "X-Boxel-Realm-Url,X-Boxel-Realm-Public-Readable,X-Boxel-Realm-Archived,X-Boxel-Canonical-Path,X-Boxel-Not-Ready,Authorization,Cache-Control,ETag,Retry-After,Content-Range,Accept-Ranges,Content-Length,Content-Disposition,WWW-Authenticate",
+      "cache-control": "no-store, no-cache, must-revalidate",
+      "content-type": "application/json",
+      "vary": "Accept",
+      "www-authenticate": "Bearer error=\"insufficient_scope\", resource_metadata=\"<origin>/.well-known/oauth-protected-resource\"",
+      "x-boxel-realm-public-readable": "true",
       "x-boxel-realm-url": "<realm>/"
     },
     "3e91f9826d": {
@@ -315,6 +334,16 @@
       "vary": "Accept",
       "x-boxel-realm-url": "<realm>/"
     },
+    "91a0837375": {
+      "access-control-allow-origin": "*",
+      "access-control-expose-headers": "X-Boxel-Realm-Url,X-Boxel-Realm-Public-Readable,X-Boxel-Realm-Archived,X-Boxel-Canonical-Path,X-Boxel-Not-Ready,Authorization,Cache-Control,ETag,Retry-After,Content-Range,Accept-Ranges,Content-Length,Content-Disposition,WWW-Authenticate",
+      "cache-control": "no-store, no-cache, must-revalidate",
+      "content-type": "application/json",
+      "vary": "Accept",
+      "www-authenticate": "Bearer error=\"insufficient_scope\", resource_metadata=\"<origin>/.well-known/oauth-protected-resource\", scope=\"boxel:spend-credit boxel:write\"",
+      "x-boxel-realm-public-readable": "true",
+      "x-boxel-realm-url": "<realm>/"
+    },
     "921c69c749": {
       "access-control-allow-origin": "*",
       "access-control-expose-headers": "ETag, Location, Retry-After, Content-Range, Accept-Ranges, Content-Length, Content-Disposition, X-Boxel-Live-Search-Cache, WWW-Authenticate",
@@ -353,6 +382,15 @@
       "content-type": "text/markdown",
       "vary": "Accept",
       "x-boxel-realm-public-readable": "true",
+      "x-boxel-realm-url": "<realm>/"
+    },
+    "98edc0473a": {
+      "access-control-allow-origin": "*",
+      "access-control-expose-headers": "X-Boxel-Realm-Url,X-Boxel-Realm-Public-Readable,X-Boxel-Realm-Archived,X-Boxel-Canonical-Path,X-Boxel-Not-Ready,Authorization,Cache-Control,ETag,Retry-After,Content-Range,Accept-Ranges,Content-Length,Content-Disposition,WWW-Authenticate",
+      "cache-control": "no-store, no-cache, must-revalidate",
+      "content-type": "application/json",
+      "vary": "Accept",
+      "www-authenticate": "Bearer error=\"insufficient_scope\", resource_metadata=\"<origin>/.well-known/oauth-protected-resource\", scope=\"boxel:spend-credit boxel:read boxel:write\"",
       "x-boxel-realm-url": "<realm>/"
     },
     "9985c67711": {
@@ -434,6 +472,15 @@
       "content-type": "text/plain;charset=UTF-8",
       "vary": "Origin"
     },
+    "ca1463a1cd": {
+      "access-control-allow-origin": "*",
+      "access-control-expose-headers": "X-Boxel-Realm-Url,X-Boxel-Realm-Public-Readable,X-Boxel-Realm-Archived,X-Boxel-Canonical-Path,X-Boxel-Not-Ready,Authorization,Cache-Control,ETag,Retry-After,Content-Range,Accept-Ranges,Content-Length,Content-Disposition,WWW-Authenticate",
+      "cache-control": "no-store, no-cache, must-revalidate",
+      "content-type": "application/json",
+      "vary": "Accept",
+      "www-authenticate": "Bearer error=\"insufficient_scope\", resource_metadata=\"<origin>/.well-known/oauth-protected-resource\"",
+      "x-boxel-realm-url": "<realm>/"
+    },
     "ce8f8c165c": {
       "access-control-allow-origin": "*",
       "access-control-expose-headers": "X-Boxel-Realm-Url,X-Boxel-Realm-Public-Readable,X-Boxel-Realm-Archived,X-Boxel-Canonical-Path,X-Boxel-Not-Ready,Authorization,Cache-Control,ETag,Retry-After,Content-Range,Accept-Ranges,Content-Length,Content-Disposition,WWW-Authenticate",
@@ -480,15 +527,6 @@
       "cache-control": "private, max-age=60",
       "content-type": "text/plain; charset=utf-8",
       "vary": "Accept",
-      "x-boxel-realm-url": "<realm>/"
-    },
-    "d95f86ffb7": {
-      "access-control-allow-origin": "*",
-      "access-control-expose-headers": "X-Boxel-Realm-Url,X-Boxel-Realm-Public-Readable,X-Boxel-Realm-Archived,X-Boxel-Canonical-Path,X-Boxel-Not-Ready,Authorization,Cache-Control,ETag,Retry-After,Content-Range,Accept-Ranges,Content-Length,Content-Disposition,WWW-Authenticate",
-      "cache-control": "no-store, no-cache, must-revalidate",
-      "content-type": "application/json",
-      "vary": "Accept",
-      "www-authenticate": "Bearer error=\"insufficient_scope\", resource_metadata=\"<origin>/.well-known/oauth-protected-resource\", scope=\"boxel:write\"",
       "x-boxel-realm-url": "<realm>/"
     },
     "defae369e5": {
@@ -764,18 +802,6 @@
       ],
       "telemetry": []
     },
-    "03579750cc": {
-      "status": 403,
-      "headers": "21e6f32be7",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- POST application/vnd.card+json <realm>/",
-        "info realm: OAuth token refused for POST <realm>/, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> POST application/vnd.card+json <realm>/: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "03661a9adc": {
       "status": 401,
       "headers": "891dcf7373",
@@ -886,6 +912,18 @@
       ],
       "telemetry": []
     },
+    "04e49d7f76": {
+      "status": 403,
+      "headers": "98edc0473a",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <realm>/_info",
+        "info realm: OAuth token refused for GET <realm>/_info, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> GET application/vnd.api+json <realm>/_info: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "04f48c0cda": {
       "status": 401,
       "headers": "514117a73b",
@@ -980,6 +1018,18 @@
       ],
       "telemetry": []
     },
+    "06b5d958ec": {
+      "status": 403,
+      "headers": "0338cf91f0",
+      "body": "",
+      "logs": [
+        "info realm:requests: <-- HEAD application/vnd.card+json <realm>/person-1",
+        "info realm: OAuth token refused for HEAD <realm>/person-1, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> HEAD application/vnd.card+json <realm>/person-1: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "06bfed94a9": {
       "status": 401,
       "headers": "891dcf7373",
@@ -1000,6 +1050,18 @@
         "info realm: OAuth token refused for PATCH <realm>/_permissions, client boxel-cli, run-command tab token: route not mapped",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"route-not-mapped\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: route not mapped, Boxel API realm route, client boxel-cli\"}",
         "info realm:requests: --> PATCH application/vnd.api+json <realm>/_permissions: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "074b133473": {
+      "status": 403,
+      "headers": "ca1463a1cd",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
+        "info realm: OAuth token refused for POST <realm>/_operations, client boxel-cli, capture tab token: requires write, scopes allow read",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -1046,18 +1108,6 @@
         "info realm: OAuth token refused for GET <realm>/person-1.json, client boxel-cli: it can't assume another user",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"assume-user\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: assume user, Boxel API realm route, client boxel-cli\"}",
         "info realm:requests: --> GET application/vnd.card+source <realm>/person-1.json: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "09007d154a": {
-      "status": 403,
-      "headers": "5372f9acdc",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- POST application/vnd.card+json <realm>/_search",
-        "info realm: OAuth token refused for QUERY <realm>/_search, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> QUERY application/vnd.card+json <realm>/_search: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -1139,15 +1189,15 @@
       ],
       "telemetry": []
     },
-    "0b4986815d": {
+    "0b373e0003": {
       "status": 403,
-      "headers": "21e6f32be7",
+      "headers": "0338cf91f0",
       "body": "{\"error\":\"insufficient_scope\"}",
       "logs": [
-        "info realm:requests: <-- DELETE application/vnd.card+json <realm>/no-such-card",
-        "info realm: OAuth token refused for DELETE <realm>/no-such-card, client boxel-cli: insufficient scope",
+        "info realm:requests: <-- GET application/vnd.api+json <realm>/_mtimes",
+        "info realm: OAuth token refused for GET <realm>/_mtimes, client boxel-cli: insufficient scope",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 403 dur=<n>"
+        "info realm:requests: --> GET application/vnd.api+json <realm>/_mtimes: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -1237,6 +1287,18 @@
         "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1?token=REDACTED",
         "warn realm: auth failed for PATCH <realm>/person-1?token=REDACTED (accept: application/vnd.card+json) missing auth header",
         "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1?token=REDACTED: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "0c29a6a00d": {
+      "status": 403,
+      "headers": "98edc0473a",
+      "body": "",
+      "logs": [
+        "info realm:requests: <-- HEAD application/vnd.card+source <realm>/person-1.json",
+        "info realm: OAuth token refused for HEAD <realm>/person-1.json, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> HEAD application/vnd.card+source <realm>/person-1.json: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -1394,15 +1456,15 @@
       ],
       "telemetry": []
     },
-    "10485c3f9e": {
+    "1083d1a964": {
       "status": 403,
-      "headers": "d95f86ffb7",
+      "headers": "07c83f12c8",
       "body": "{\"error\":\"insufficient_scope\"}",
       "logs": [
-        "info realm:requests: <-- POST application/vnd.card+json <realm>/",
-        "info realm: OAuth token refused for POST <realm>/, client boxel-cli, capture tab token: requires write, scopes allow read",
+        "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
+        "info realm: OAuth token refused for POST <realm>/_operations, client boxel-cli: insufficient scope",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> POST application/vnd.card+json <realm>/: 403 dur=<n>"
+        "info realm:requests: --> POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -1425,18 +1487,6 @@
         "info realm:requests: <-- GET application/json <realm>/_automations",
         "warn realm: run-token call GET <realm>/_automations refused: run <uuid> attempt 1: not-running (state complete, attempt 1)",
         "info realm:requests: --> GET application/json <realm>/_automations: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "112a646b2a": {
-      "status": 403,
-      "headers": "21e6f32be7",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
-        "info realm: OAuth token refused for PATCH <realm>/person-1, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -1470,18 +1520,6 @@
         "info realm:requests: <-- HEAD application/vnd.card+json <realm>/person-1",
         "warn realm: run-token call HEAD <realm>/person-1 refused: run <uuid> acts as the realm's own user, which no run may (ADR 026 §1.5)",
         "info realm:requests: --> HEAD application/vnd.card+json <realm>/person-1: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "135f5793a4": {
-      "status": 403,
-      "headers": "d95f86ffb7",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- POST application/vnd.api+json <realm>/_atomic",
-        "info realm: OAuth token refused for POST <realm>/_atomic, client boxel-cli, capture tab token: requires write, scopes allow read",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> POST application/vnd.api+json <realm>/_atomic: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -1527,6 +1565,18 @@
         "info realm:requests: <-- GET application/vnd.card+json <realm>/person-1",
         "warn realm: run-token call GET <realm>/person-1 refused: run <uuid> is in realm <public>/, not <realm>/",
         "info realm:requests: --> GET application/vnd.card+json <realm>/person-1: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "141acb3ae6": {
+      "status": 403,
+      "headers": "ca1463a1cd",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <realm>/_atomic",
+        "info realm: OAuth token refused for POST <realm>/_atomic, client boxel-cli, capture tab token: requires write, scopes allow read",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.api+json <realm>/_atomic: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -1612,18 +1662,6 @@
         "info realm: OAuth token refused for GET <realm>/_capture/person-1, client boxel-cli, capture tab token: route not mapped",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"route-not-mapped\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: route not mapped, Boxel API realm route, client boxel-cli\"}",
         "info realm:requests: --> GET image/png <realm>/_capture/person-1: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "1746e17095": {
-      "status": 403,
-      "headers": "d95f86ffb7",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- DELETE application/vnd.card+json <realm>/no-such-card",
-        "info realm: OAuth token refused for DELETE <realm>/no-such-card, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -1734,18 +1772,6 @@
         "info realm:requests: <-- GET application/vnd.card+json <realm>/person-1",
         "warn realm: auth failed for GET <realm>/person-1 (accept: application/vnd.card+json), for user @matrix-owner:localhost token permissions do not match realm permissions for user. token permissions: undefined, user's realm permissions: [\"read\",\"realm-owner\",\"write\"]",
         "info realm:requests: --> GET application/vnd.card+json <realm>/person-1: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "195fec6eb9": {
-      "status": 403,
-      "headers": "5372f9acdc",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- GET application/vnd.api+json <realm>/_info",
-        "info realm: OAuth token refused for GET <realm>/_info, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> GET application/vnd.api+json <realm>/_info: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -2053,18 +2079,6 @@
       ],
       "telemetry": []
     },
-    "1dc403979f": {
-      "status": 403,
-      "headers": "5372f9acdc",
-      "body": "",
-      "logs": [
-        "info realm:requests: <-- HEAD application/vnd.card+source <realm>/person-1.json",
-        "info realm: OAuth token refused for HEAD <realm>/person-1.json, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> HEAD application/vnd.card+source <realm>/person-1.json: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "1ddc0d41cd": {
       "status": 401,
       "headers": "ba1724bd59",
@@ -2096,18 +2110,6 @@
         "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
         "warn realm: auth failed for POST <realm>/_operations (accept: application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\"), delegated session for user @matrix-reader:localhost is scoped to realm <private>/, not <realm>/",
         "info realm:requests: --> POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "1e01d5b25a": {
-      "status": 403,
-      "headers": "5372f9acdc",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
-        "info realm: OAuth token refused for QUERY <realm>/_operations, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> QUERY application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -2143,6 +2145,18 @@
       ],
       "telemetry": []
     },
+    "1f3cae0c49": {
+      "status": 403,
+      "headers": "3bcb7a3ddd",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <realm>/_atomic",
+        "info realm: OAuth token refused for POST <realm>/_atomic, client boxel-cli, capture tab token: requires write, scopes allow read",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.api+json <realm>/_atomic: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "1f8a886f7b": {
       "status": 403,
       "headers": "45e8a1fd6c",
@@ -2171,18 +2185,6 @@
         "info realm:requests: <-- GET application/vnd.api+json <realm>/_readiness-check",
         "warn realm: run-token call GET <realm>/_readiness-check refused: the sessions of @matrix-revoked:localhost, whom run <uuid> acts as, were revoked after the token was minted",
         "info realm:requests: --> GET application/vnd.api+json <realm>/_readiness-check: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "200f4ed0cb": {
-      "status": 403,
-      "headers": "f6eb70c6b3",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- POST application/vnd.card+json <realm>/_search",
-        "info realm: OAuth token refused for QUERY <realm>/_search, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> QUERY application/vnd.card+json <realm>/_search: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -2215,6 +2217,18 @@
         "info realm:requests: <-- POST application/json <realm>/_session",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
         "info realm:requests: --> POST application/json <realm>/_session: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "2104f9468d": {
+      "status": 403,
+      "headers": "ca1463a1cd",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+json <realm>/no-such-card",
+        "info realm: OAuth token refused for DELETE <realm>/no-such-card, client boxel-cli, capture tab token: requires write, scopes allow read",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -2318,18 +2332,6 @@
         "info realm:requests: <-- POST application/vnd.api+json <realm>/_invalidate",
         "warn realm: auth failed for POST <realm>/_invalidate (accept: application/vnd.api+json), diagnostic session a-mint attempted write; diagnostic sessions are read-only",
         "info realm:requests: --> POST application/vnd.api+json <realm>/_invalidate: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "22f140ee04": {
-      "status": 403,
-      "headers": "5372f9acdc",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- GET application/vnd.card+source <realm>/person-1.json",
-        "info realm: OAuth token refused for GET <realm>/person-1.json, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> GET application/vnd.card+source <realm>/person-1.json: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -2535,18 +2537,6 @@
       ],
       "telemetry": []
     },
-    "27680882d8": {
-      "status": 403,
-      "headers": "5372f9acdc",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- GET application/vnd.api+json <realm>/_mtimes",
-        "info realm: OAuth token refused for GET <realm>/_mtimes, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> GET application/vnd.api+json <realm>/_mtimes: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "277cae31e8": {
       "status": 401,
       "headers": "891dcf7373",
@@ -2710,18 +2700,6 @@
       ],
       "telemetry": []
     },
-    "2af796235a": {
-      "status": 403,
-      "headers": "21e6f32be7",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- POST application/vnd.api+json <realm>/_atomic",
-        "info realm: OAuth token refused for POST <realm>/_atomic, client boxel-cli, capture tab token: requires write, scopes allow read",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> POST application/vnd.api+json <realm>/_atomic: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "2b09c82cc6": {
       "status": 403,
       "headers": "45e8a1fd6c",
@@ -2794,18 +2772,6 @@
         "info realm:requests: <-- POST application/json <realm>/_capabilities",
         "warn realm: run-token call POST <realm>/_capabilities refused: run <uuid> attempt 1: not-running (state complete, attempt 1)",
         "info realm:requests: --> POST application/json <realm>/_capabilities: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "2c4ca0cd8b": {
-      "status": 403,
-      "headers": "f6eb70c6b3",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- GET application/vnd.api+json <realm>/_info",
-        "info realm: OAuth token refused for GET <realm>/_info, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> GET application/vnd.api+json <realm>/_info: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -2954,18 +2920,6 @@
         "info realm:requests: <-- POST application/json <realm>/_session",
         "warn realm: run-token call POST <realm>/_session refused: the sessions of @matrix-revoked:localhost, whom run <uuid> acts as, were revoked after the token was minted",
         "info realm:requests: --> POST application/json <realm>/_session: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "2f5dd36004": {
-      "status": 403,
-      "headers": "f6eb70c6b3",
-      "body": "",
-      "logs": [
-        "info realm:requests: <-- HEAD application/vnd.card+json <realm>/person-1",
-        "info realm: OAuth token refused for HEAD <realm>/person-1, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> HEAD application/vnd.card+json <realm>/person-1: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -3153,6 +3107,18 @@
       ],
       "telemetry": []
     },
+    "31964528be": {
+      "status": 403,
+      "headers": "98edc0473a",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.card+json <realm>/person-1",
+        "info realm: OAuth token refused for GET <realm>/person-1, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> GET application/vnd.card+json <realm>/person-1: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "31f309db3b": {
       "status": 401,
       "headers": "514117a73b",
@@ -3258,6 +3224,18 @@
         "info realm:requests: <-- GET application/json <realm>/_automations",
         "warn realm: auth failed for GET <realm>/_automations (accept: application/json), for user @matrix-owner:localhost token permissions do not match realm permissions for user. token permissions: undefined, user's realm permissions: [\"read\",\"realm-owner\",\"write\"]",
         "info realm:requests: --> GET application/json <realm>/_automations: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "34542fa222": {
+      "status": 403,
+      "headers": "98edc0473a",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_capabilities",
+        "info realm: OAuth token refused for POST <realm>/_capabilities, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> POST application/json <realm>/_capabilities: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -3521,6 +3499,18 @@
       ],
       "telemetry": []
     },
+    "3965e32f36": {
+      "status": 403,
+      "headers": "ca1463a1cd",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+json <realm>/",
+        "info realm: OAuth token refused for POST <realm>/, client boxel-cli, capture tab token: requires write, scopes allow read",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.card+json <realm>/: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "39921d622a": {
       "status": 200,
       "headers": "468476a620",
@@ -3686,6 +3676,18 @@
       ],
       "telemetry": []
     },
+    "3eb1e35076": {
+      "status": 403,
+      "headers": "0338cf91f0",
+      "body": "",
+      "logs": [
+        "info realm:requests: <-- HEAD application/vnd.card+source <realm>/person-1.json",
+        "info realm: OAuth token refused for HEAD <realm>/person-1.json, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> HEAD application/vnd.card+source <realm>/person-1.json: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "3edde4c522": {
       "status": 401,
       "headers": "514117a73b",
@@ -3694,6 +3696,18 @@
         "info realm:requests: <-- POST application/vnd.card+json <realm>/",
         "warn realm: JWT verification failed for POST <realm>/ (accept: application/vnd.card+json): invalid token",
         "info realm:requests: --> POST application/vnd.card+json <realm>/: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "3f0f9b8017": {
+      "status": 403,
+      "headers": "f6eb70c6b3",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
+        "info realm: OAuth token refused for PATCH <realm>/person-1, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -3773,6 +3787,18 @@
       ],
       "telemetry": []
     },
+    "40c50cb25e": {
+      "status": 403,
+      "headers": "5372f9acdc",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
+        "info realm: OAuth token refused for POST <realm>/_operations, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "4134d1d029": {
       "status": 401,
       "headers": "514117a73b",
@@ -3815,18 +3841,6 @@
         "info realm:requests: <-- POST application/vnd.card+json <realm>/_search",
         "warn realm: auth failed for QUERY <realm>/_search (accept: application/vnd.card+json), delegated session for user @matrix-reader:localhost is scoped to realm <private>/, not <realm>/",
         "info realm:requests: --> QUERY application/vnd.card+json <realm>/_search: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "41d7571c4b": {
-      "status": 403,
-      "headers": "d95f86ffb7",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
-        "info realm: OAuth token refused for POST <realm>/_operations, client boxel-cli, capture tab token: requires write, scopes allow read",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -3983,6 +3997,18 @@
         "info realm: OAuth token refused for GET <realm>/_info, client boxel-cli: it can't assume another user",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"assume-user\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: assume user, Boxel API realm route, client boxel-cli\"}",
         "info realm:requests: --> GET application/vnd.api+json <realm>/_info: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "46c817dfdb": {
+      "status": 403,
+      "headers": "91a0837375",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+json <realm>/no-such-card",
+        "info realm: OAuth token refused for DELETE <realm>/no-such-card, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -4154,6 +4180,18 @@
         "info realm:requests: <-- GET application/vnd.api+json <realm>/",
         "info diagnostic-render: diagnostic session a-mint presented on GET <realm>/ as @matrix-reader:localhost; minted for card <realm>/person-1, operator note: \"refusal matrix\"",
         "info realm:requests: --> GET application/vnd.api+json <realm>/: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "4c5ce17a5d": {
+      "status": 403,
+      "headers": "98edc0473a",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.card+source <realm>/person-1.json",
+        "info realm: OAuth token refused for GET <realm>/person-1.json, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> GET application/vnd.card+source <realm>/person-1.json: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -4393,6 +4431,18 @@
       ],
       "telemetry": []
     },
+    "532d1e6ba0": {
+      "status": 403,
+      "headers": "07c83f12c8",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+json <realm>/no-such-card",
+        "info realm: OAuth token refused for DELETE <realm>/no-such-card, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "533d02d549": {
       "status": 401,
       "headers": "ba1724bd59",
@@ -4423,6 +4473,18 @@
         "info realm:requests: <-- DELETE application/vnd.card+json <realm>/no-such-card",
         "warn realm: run-token call DELETE <realm>/no-such-card refused: the sessions of @matrix-revoked:localhost, whom run <uuid> acts as, were revoked after the token was minted",
         "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "5397f36a1c": {
+      "status": 403,
+      "headers": "5372f9acdc",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <realm>/_atomic",
+        "info realm: OAuth token refused for POST <realm>/_atomic, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.api+json <realm>/_atomic: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -4468,15 +4530,15 @@
       ],
       "telemetry": []
     },
-    "546b5e485a": {
+    "5439f370e7": {
       "status": 403,
-      "headers": "f6eb70c6b3",
+      "headers": "0338cf91f0",
       "body": "{\"error\":\"insufficient_scope\"}",
       "logs": [
-        "info realm:requests: <-- GET application/vnd.card+json <realm>/person-1",
-        "info realm: OAuth token refused for GET <realm>/person-1, client boxel-cli: insufficient scope",
+        "info realm:requests: <-- GET application/vnd.api+json <realm>/",
+        "info realm: OAuth token refused for GET <realm>/, client boxel-cli: insufficient scope",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> GET application/vnd.card+json <realm>/person-1: 403 dur=<n>"
+        "info realm:requests: --> GET application/vnd.api+json <realm>/: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -4566,6 +4628,18 @@
       ],
       "telemetry": []
     },
+    "5765b43b0d": {
+      "status": 403,
+      "headers": "5372f9acdc",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
+        "info realm: OAuth token refused for PATCH <realm>/person-1, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "5797eae931": {
       "status": 401,
       "headers": "891dcf7373",
@@ -4650,6 +4724,18 @@
         "info realm:requests: <-- POST text/plain <realm>/sample.md",
         "warn realm: run-token call POST <realm>/sample.md refused: run <uuid> attempt 1: not-running (state complete, attempt 1)",
         "info realm:requests: --> POST text/plain <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "5983f33c96": {
+      "status": 403,
+      "headers": "98edc0473a",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+json <realm>/_search",
+        "info realm: OAuth token refused for QUERY <realm>/_search, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> QUERY application/vnd.card+json <realm>/_search: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -4786,18 +4872,6 @@
       ],
       "telemetry": []
     },
-    "5c2c9aa720": {
-      "status": 403,
-      "headers": "f6eb70c6b3",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- GET application/vnd.api+json <realm>/",
-        "info realm: OAuth token refused for GET <realm>/, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> GET application/vnd.api+json <realm>/: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "5c9b86d5be": {
       "status": 403,
       "headers": "45e8a1fd6c",
@@ -4916,18 +4990,6 @@
         "info realm:requests: <-- DELETE application/vnd.card+json <realm>/no-such-card",
         "warn realm: auth failed for DELETE <realm>/no-such-card (accept: application/vnd.card+json), delegated session for user @matrix-reader:localhost attempted write; delegated sessions are read-only",
         "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "5fce11942a": {
-      "status": 403,
-      "headers": "d95f86ffb7",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
-        "info realm: OAuth token refused for PATCH <realm>/person-1, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -5129,6 +5191,18 @@
         "info realm:requests: <-- GET application/vnd.api+json <realm>/",
         "warn realm: run-token call GET <realm>/ refused: the sessions of @matrix-revoked:localhost, whom run <uuid> acts as, were revoked after the token was minted",
         "info realm:requests: --> GET application/vnd.api+json <realm>/: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "62d4301d21": {
+      "status": 403,
+      "headers": "0338cf91f0",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <realm>/_info",
+        "info realm: OAuth token refused for GET <realm>/_info, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> GET application/vnd.api+json <realm>/_info: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -5568,6 +5642,18 @@
       ],
       "telemetry": []
     },
+    "6b86a43017": {
+      "status": 403,
+      "headers": "07c83f12c8",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <realm>/_atomic",
+        "info realm: OAuth token refused for POST <realm>/_atomic, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.api+json <realm>/_atomic: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "6b913c0386": {
       "status": 400,
       "headers": "bc88b6ab71",
@@ -5727,18 +5813,6 @@
       ],
       "telemetry": []
     },
-    "70b09f4b49": {
-      "status": 403,
-      "headers": "d95f86ffb7",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
-        "info realm: OAuth token refused for POST <realm>/_operations, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "71422463d1": {
       "status": 401,
       "headers": "514117a73b",
@@ -5882,18 +5956,6 @@
       ],
       "telemetry": []
     },
-    "7331d9aa4b": {
-      "status": 403,
-      "headers": "f6eb70c6b3",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- GET application/vnd.api+json <realm>/_mtimes",
-        "info realm: OAuth token refused for GET <realm>/_mtimes, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> GET application/vnd.api+json <realm>/_mtimes: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "733b476d7f": {
       "status": 401,
       "headers": "891dcf7373",
@@ -6015,6 +6077,18 @@
       ],
       "telemetry": []
     },
+    "74f9d3b366": {
+      "status": 403,
+      "headers": "98edc0473a",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <realm>/_mtimes",
+        "info realm: OAuth token refused for GET <realm>/_mtimes, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> GET application/vnd.api+json <realm>/_mtimes: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "751f7065e1": {
       "status": 401,
       "headers": "514117a73b",
@@ -6023,6 +6097,18 @@
         "info realm:requests: <-- PATCH application/vnd.api+json <realm>/_permissions",
         "warn realm: auth failed for PATCH <realm>/_permissions (accept: application/vnd.api+json), for user @matrix-stranger:localhost token permissions do not match realm permissions for user. token permissions: [], user's realm permissions: [\"read\"]",
         "info realm:requests: --> PATCH application/vnd.api+json <realm>/_permissions: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "752cf48186": {
+      "status": 403,
+      "headers": "0338cf91f0",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.card+source <realm>/person-1.json",
+        "info realm: OAuth token refused for GET <realm>/person-1.json, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> GET application/vnd.card+source <realm>/person-1.json: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -6694,6 +6780,18 @@
       ],
       "telemetry": []
     },
+    "850f79c196": {
+      "status": 403,
+      "headers": "98edc0473a",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
+        "info realm: OAuth token refused for QUERY <realm>/_operations, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> QUERY application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "851ee3e761": {
       "status": 400,
       "headers": "cf28d0dc86",
@@ -6861,15 +6959,15 @@
       ],
       "telemetry": []
     },
-    "895005b15b": {
+    "894cb8bf72": {
       "status": 403,
-      "headers": "d95f86ffb7",
+      "headers": "0338cf91f0",
       "body": "{\"error\":\"insufficient_scope\"}",
       "logs": [
-        "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
-        "info realm: OAuth token refused for PATCH <realm>/person-1, client boxel-cli, capture tab token: requires write, scopes allow read",
+        "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
+        "info realm: OAuth token refused for QUERY <realm>/_operations, client boxel-cli: insufficient scope",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 403 dur=<n>"
+        "info realm:requests: --> QUERY application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -6902,18 +7000,6 @@
         "info realm:requests: <-- POST application/json <realm>/_capabilities",
         "info diagnostic-render: diagnostic session a-mint presented on POST <realm>/_capabilities as @matrix-reader:localhost; minted for card <realm>/person-1, operator note: \"refusal matrix\"",
         "info realm:requests: --> POST application/json <realm>/_capabilities: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "8a3fa79de7": {
-      "status": 403,
-      "headers": "f6eb70c6b3",
-      "body": "",
-      "logs": [
-        "info realm:requests: <-- HEAD application/json <realm>/person-1",
-        "info realm: OAuth token refused for HEAD <realm>/person-1, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> HEAD application/json <realm>/person-1: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -7206,6 +7292,18 @@
         "{\"kind\":\"anonymous-request\",\"realmURL\":\"<realm>/\",\"operation\":\"read\",\"route\":\"HEAD <realm-path>/person-1\",\"clientIP\":\"127.0.0.1\",\"rateLimitKey\":\"127.0.0.1\",\"correlationId\":null,\"outcome\":\"admitted\",\"grant\":\"rules[0].grants[0]\",\"limit\":{\"requests\":300,\"windowSeconds\":60,\"requestsFrom\":\"platform\",\"windowSecondsFrom\":\"platform\"},\"count\":\"<n>\"}"
       ]
     },
+    "8e9ab694ac": {
+      "status": 403,
+      "headers": "91a0837375",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
+        "info realm: OAuth token refused for POST <realm>/_operations, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "8ea99bff26": {
       "status": 403,
       "headers": "ec46b0922a",
@@ -7306,6 +7404,18 @@
       ],
       "telemetry": []
     },
+    "91e9cfd3e2": {
+      "status": 403,
+      "headers": "98edc0473a",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <realm>/_readiness-check",
+        "info realm: OAuth token refused for GET <realm>/_readiness-check, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> GET application/vnd.api+json <realm>/_readiness-check: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "91ee0240c1": {
       "status": 401,
       "headers": "ba1724bd59",
@@ -7314,6 +7424,18 @@
         "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
         "info realm:requests: --> QUERY application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "926ad06251": {
+      "status": 403,
+      "headers": "3bcb7a3ddd",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
+        "info realm: OAuth token refused for PATCH <realm>/person-1, client boxel-cli, capture tab token: requires write, scopes allow read",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -7471,18 +7593,6 @@
       "telemetry": [
         "{\"kind\":\"anonymous-request\",\"realmURL\":\"<realm>/\",\"operation\":\"read\",\"route\":\"HEAD <realm-path>/person-1\",\"clientIP\":null,\"correlationId\":null,\"outcome\":\"blocked\",\"blockReason\":\"ip-undetermined\",\"grant\":\"rules[0].grants[0]\"}"
       ]
-    },
-    "9621e5159b": {
-      "status": 403,
-      "headers": "f6eb70c6b3",
-      "body": "",
-      "logs": [
-        "info realm:requests: <-- HEAD application/vnd.card+source <realm>/person-1.json",
-        "info realm: OAuth token refused for HEAD <realm>/person-1.json, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> HEAD application/vnd.card+source <realm>/person-1.json: 403 dur=<n>"
-      ],
-      "telemetry": []
     },
     "9643bba650": {
       "status": 401,
@@ -8072,15 +8182,15 @@
       ],
       "telemetry": []
     },
-    "a3e676568a": {
+    "a3d0e46dbb": {
       "status": 403,
-      "headers": "5372f9acdc",
+      "headers": "91a0837375",
       "body": "{\"error\":\"insufficient_scope\"}",
       "logs": [
-        "info realm:requests: <-- GET application/vnd.api+json <realm>/",
-        "info realm: OAuth token refused for GET <realm>/, client boxel-cli: insufficient scope",
+        "info realm:requests: <-- POST application/vnd.card+json <realm>/",
+        "info realm: OAuth token refused for POST <realm>/, client boxel-cli: insufficient scope",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> GET application/vnd.api+json <realm>/: 403 dur=<n>"
+        "info realm:requests: --> POST application/vnd.card+json <realm>/: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -8146,18 +8256,6 @@
         "info realm:requests: <-- POST text/plain <realm>/sample.md",
         "warn realm: auth failed for POST <realm>/sample.md (accept: text/plain), for user @matrix-stranger:localhost token permissions do not match realm permissions for user. token permissions: [], user's realm permissions: [\"read\"]",
         "info realm:requests: --> POST text/plain <realm>/sample.md: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "a68c3f9b2f": {
-      "status": 403,
-      "headers": "21e6f32be7",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
-        "info realm: OAuth token refused for PATCH <realm>/person-1, client boxel-cli, capture tab token: requires write, scopes allow read",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -8280,6 +8378,18 @@
       ],
       "telemetry": []
     },
+    "aa719954d5": {
+      "status": 403,
+      "headers": "91a0837375",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <realm>/_atomic",
+        "info realm: OAuth token refused for POST <realm>/_atomic, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.api+json <realm>/_atomic: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "aa7ba73972": {
       "status": 401,
       "headers": "a5809e8204",
@@ -8288,18 +8398,6 @@
         "info realm:requests: <-- GET image/png <realm>/_capture/person-1",
         "warn realm: run-token call GET <realm>/_capture/person-1 refused: the sessions of @matrix-revoked:localhost, whom run <uuid> acts as, were revoked after the token was minted",
         "info realm:requests: --> GET image/png <realm>/_capture/person-1: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "aaa21768f4": {
-      "status": 403,
-      "headers": "d95f86ffb7",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- POST application/vnd.api+json <realm>/_atomic",
-        "info realm: OAuth token refused for POST <realm>/_atomic, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> POST application/vnd.api+json <realm>/_atomic: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -8356,18 +8454,6 @@
       ],
       "telemetry": []
     },
-    "abeb593859": {
-      "status": 403,
-      "headers": "5372f9acdc",
-      "body": "",
-      "logs": [
-        "info realm:requests: <-- HEAD application/vnd.card+json <realm>/person-1",
-        "info realm: OAuth token refused for HEAD <realm>/person-1, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> HEAD application/vnd.card+json <realm>/person-1: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "abf11003bd": {
       "status": 401,
       "headers": "891dcf7373",
@@ -8387,18 +8473,6 @@
         "info realm:requests: <-- POST application/vnd.api+json <realm>/_invalidate?token=REDACTED",
         "warn realm: auth failed for POST <realm>/_invalidate?token=REDACTED (accept: application/vnd.api+json) missing auth header",
         "info realm:requests: --> POST application/vnd.api+json <realm>/_invalidate?token=REDACTED: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "ac27a08daf": {
-      "status": 403,
-      "headers": "21e6f32be7",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
-        "info realm: OAuth token refused for POST <realm>/_operations, client boxel-cli, capture tab token: requires write, scopes allow read",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -8458,6 +8532,18 @@
       ],
       "telemetry": []
     },
+    "acd2e98c4e": {
+      "status": 403,
+      "headers": "3bcb7a3ddd",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+json <realm>/",
+        "info realm: OAuth token refused for POST <realm>/, client boxel-cli, capture tab token: requires write, scopes allow read",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.card+json <realm>/: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "ad43e4d10e": {
       "status": 401,
       "headers": "891dcf7373",
@@ -8512,6 +8598,30 @@
       ],
       "telemetry": []
     },
+    "af266fd35a": {
+      "status": 403,
+      "headers": "0338cf91f0",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.card+json <realm>/person-1",
+        "info realm: OAuth token refused for GET <realm>/person-1, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> GET application/vnd.card+json <realm>/person-1: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "af38ff21aa": {
+      "status": 403,
+      "headers": "f6eb70c6b3",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <realm>/_atomic",
+        "info realm: OAuth token refused for POST <realm>/_atomic, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.api+json <realm>/_atomic: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "af3c83cf19": {
       "status": 401,
       "headers": "05883076dd",
@@ -8544,6 +8654,18 @@
       ],
       "telemetry": []
     },
+    "b000469a59": {
+      "status": 403,
+      "headers": "f6eb70c6b3",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+json <realm>/no-such-card",
+        "info realm: OAuth token refused for DELETE <realm>/no-such-card, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "b01402cc1a": {
       "status": 401,
       "headers": "891dcf7373",
@@ -8552,6 +8674,18 @@
         "info realm:requests: <-- POST application/vnd.card+json <realm>/",
         "warn realm: JWT verification failed for POST <realm>/ (accept: application/vnd.card+json): an operator token is not a realm session",
         "info realm:requests: --> POST application/vnd.card+json <realm>/: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "b05b2c2622": {
+      "status": 403,
+      "headers": "07c83f12c8",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
+        "info realm: OAuth token refused for PATCH <realm>/person-1, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -8774,18 +8908,6 @@
       ],
       "telemetry": []
     },
-    "b564f5c2db": {
-      "status": 403,
-      "headers": "f6eb70c6b3",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- GET application/vnd.api+json <realm>/_readiness-check",
-        "info realm: OAuth token refused for GET <realm>/_readiness-check, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> GET application/vnd.api+json <realm>/_readiness-check: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "b59640e37f": {
       "status": 401,
       "headers": "891dcf7373",
@@ -8929,6 +9051,18 @@
       ],
       "telemetry": []
     },
+    "b88a7ec1bb": {
+      "status": 403,
+      "headers": "0338cf91f0",
+      "body": "",
+      "logs": [
+        "info realm:requests: <-- HEAD application/json <realm>/person-1",
+        "info realm: OAuth token refused for HEAD <realm>/person-1, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> HEAD application/json <realm>/person-1: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "b8fc9c617b": {
       "status": 401,
       "headers": "514117a73b",
@@ -9024,6 +9158,18 @@
         "info realm: OAuth token refused for GET <realm>/_permissions, client boxel-cli, run-command tab token: route not mapped",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"route-not-mapped\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: route not mapped, Boxel API realm route, client boxel-cli\"}",
         "info realm:requests: --> GET application/vnd.api+json <realm>/_permissions: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "bc71a38d88": {
+      "status": 403,
+      "headers": "07c83f12c8",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+json <realm>/",
+        "info realm: OAuth token refused for POST <realm>/, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.card+json <realm>/: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -9277,6 +9423,18 @@
       ],
       "telemetry": []
     },
+    "c190a5eac8": {
+      "status": 403,
+      "headers": "98edc0473a",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <realm>/",
+        "info realm: OAuth token refused for GET <realm>/, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> GET application/vnd.api+json <realm>/: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "c1aee34412": {
       "status": 403,
       "headers": "45e8a1fd6c",
@@ -9438,6 +9596,18 @@
         "info realm:requests: <-- POST application/vnd.card+json <realm>/",
         "warn realm: auth failed for POST <realm>/ (accept: application/vnd.card+json), delegated session for user @matrix-reader:localhost is scoped to realm <private>/, not <realm>/",
         "info realm:requests: --> POST application/vnd.card+json <realm>/: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "c4fc6fcb13": {
+      "status": 403,
+      "headers": "0338cf91f0",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+json <realm>/_search",
+        "info realm: OAuth token refused for QUERY <realm>/_search, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> QUERY application/vnd.card+json <realm>/_search: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -9688,18 +9858,6 @@
       ],
       "telemetry": []
     },
-    "c8ef7957c4": {
-      "status": 403,
-      "headers": "5372f9acdc",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- GET application/vnd.api+json <realm>/_readiness-check",
-        "info realm: OAuth token refused for GET <realm>/_readiness-check, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> GET application/vnd.api+json <realm>/_readiness-check: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "c8f5084901": {
       "status": 401,
       "headers": "07d75f3e30",
@@ -9765,6 +9923,18 @@
       ],
       "telemetry": []
     },
+    "cadafcf4a4": {
+      "status": 403,
+      "headers": "5372f9acdc",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+json <realm>/no-such-card",
+        "info realm: OAuth token refused for DELETE <realm>/no-such-card, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "caf531d395": {
       "status": 401,
       "headers": "05883076dd",
@@ -9784,18 +9954,6 @@
         "info realm:requests: <-- POST text/plain <realm>/sample.md",
         "warn realm: auth failed for POST <realm>/sample.md (accept: text/plain) missing auth header",
         "info realm:requests: --> POST text/plain <realm>/sample.md: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "cbd4da6643": {
-      "status": 403,
-      "headers": "21e6f32be7",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- DELETE application/vnd.card+json <realm>/no-such-card",
-        "info realm: OAuth token refused for DELETE <realm>/no-such-card, client boxel-cli, capture tab token: requires write, scopes allow read",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -9836,6 +9994,18 @@
         "info realm:requests: <-- GET application/vnd.api+json <realm>/_permissions",
         "warn realm: run-token call GET <realm>/_permissions refused: run <uuid> is in realm <private>/, not <realm>/",
         "info realm:requests: --> GET application/vnd.api+json <realm>/_permissions: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "cd7f40705b": {
+      "status": 403,
+      "headers": "0338cf91f0",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_capabilities",
+        "info realm: OAuth token refused for POST <realm>/_capabilities, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> POST application/json <realm>/_capabilities: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -10289,18 +10459,6 @@
       ],
       "telemetry": []
     },
-    "d7c52a25ee": {
-      "status": 403,
-      "headers": "21e6f32be7",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- POST application/vnd.api+json <realm>/_atomic",
-        "info realm: OAuth token refused for POST <realm>/_atomic, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> POST application/vnd.api+json <realm>/_atomic: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "d7fa467a18": {
       "status": 403,
       "headers": "5d43bc5889",
@@ -10344,6 +10502,18 @@
       ],
       "telemetry": []
     },
+    "d8618872bf": {
+      "status": 403,
+      "headers": "91a0837375",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
+        "info realm: OAuth token refused for PATCH <realm>/person-1, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "d92a0b0289": {
       "status": 403,
       "headers": "c814fa5239",
@@ -10352,18 +10522,6 @@
         "info realm:requests: <-- PATCH application/vnd.api+json <realm>/_permissions",
         "warn realm: auth failed for PATCH <realm>/_permissions (accept: application/vnd.api+json), diagnostic session a-mint attempted administer; diagnostic sessions are read-only",
         "info realm:requests: --> PATCH application/vnd.api+json <realm>/_permissions: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "d9361abcf4": {
-      "status": 403,
-      "headers": "d95f86ffb7",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- DELETE application/vnd.card+json <realm>/no-such-card",
-        "info realm: OAuth token refused for DELETE <realm>/no-such-card, client boxel-cli, capture tab token: requires write, scopes allow read",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -10407,18 +10565,6 @@
         "info realm:requests: <-- POST application/vnd.api+json <realm>/_run-commit-check",
         "warn realm: auth failed for POST <realm>/_run-commit-check (accept: application/vnd.api+json) missing auth header",
         "info realm:requests: --> POST application/vnd.api+json <realm>/_run-commit-check: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "d9d7979924": {
-      "status": 403,
-      "headers": "f6eb70c6b3",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
-        "info realm: OAuth token refused for QUERY <realm>/_operations, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> QUERY application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -10606,18 +10752,6 @@
       ],
       "telemetry": []
     },
-    "dd9a215010": {
-      "status": 403,
-      "headers": "5372f9acdc",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- POST application/json <realm>/_capabilities",
-        "info realm: OAuth token refused for POST <realm>/_capabilities, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> POST application/json <realm>/_capabilities: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "dda6b1b675": {
       "status": 401,
       "headers": "891dcf7373",
@@ -10740,18 +10874,6 @@
       ],
       "telemetry": []
     },
-    "dfe032ce17": {
-      "status": 403,
-      "headers": "5372f9acdc",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- GET application/vnd.card+json <realm>/person-1",
-        "info realm: OAuth token refused for GET <realm>/person-1, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> GET application/vnd.card+json <realm>/person-1: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "e0a71b7c94": {
       "status": 401,
       "headers": "514117a73b",
@@ -10828,6 +10950,18 @@
       ],
       "telemetry": []
     },
+    "e17d9aa568": {
+      "status": 403,
+      "headers": "f6eb70c6b3",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
+        "info realm: OAuth token refused for POST <realm>/_operations, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "e1a3a6b031": {
       "status": 401,
       "headers": "891dcf7373",
@@ -10836,6 +10970,18 @@
         "info realm:requests: <-- POST application/vnd.api+json <realm>/_invalidate",
         "warn realm: auth failed for POST <realm>/_invalidate (accept: application/vnd.api+json), delegated session for user @matrix-reader:localhost is scoped to realm <public>/, not <realm>/",
         "info realm:requests: --> POST application/vnd.api+json <realm>/_invalidate: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "e1ab16bc56": {
+      "status": 403,
+      "headers": "5372f9acdc",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+json <realm>/",
+        "info realm: OAuth token refused for POST <realm>/, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.card+json <realm>/: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -10868,6 +11014,18 @@
         "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
         "warn realm: auth failed for PATCH <realm>/person-1 (accept: application/vnd.card+json), delegated session for user @matrix-reader:localhost attempted write; delegated sessions are read-only",
         "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "e1f7a78c1e": {
+      "status": 403,
+      "headers": "98edc0473a",
+      "body": "",
+      "logs": [
+        "info realm:requests: <-- HEAD application/json <realm>/person-1",
+        "info realm: OAuth token refused for HEAD <realm>/person-1, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> HEAD application/json <realm>/person-1: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -11017,6 +11175,18 @@
       ],
       "telemetry": []
     },
+    "e7bede0932": {
+      "status": 403,
+      "headers": "f6eb70c6b3",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+json <realm>/",
+        "info realm: OAuth token refused for POST <realm>/, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.card+json <realm>/: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "e7c8a7a9e6": {
       "status": 400,
       "headers": "005260b2a8",
@@ -11078,6 +11248,18 @@
         "info realm:requests: <-- GET application/vnd.api+json <realm>/_mtimes",
         "warn realm: JWT verification failed for GET <realm>/_mtimes (accept: application/vnd.api+json): jwt malformed",
         "info realm:requests: --> GET application/vnd.api+json <realm>/_mtimes: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "e8fc2fe1b4": {
+      "status": 403,
+      "headers": "0338cf91f0",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <realm>/_readiness-check",
+        "info realm: OAuth token refused for GET <realm>/_readiness-check, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> GET application/vnd.api+json <realm>/_readiness-check: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -11208,18 +11390,6 @@
         "info realm:requests: <-- POST application/vnd.card+json <realm>/_search",
         "info diagnostic-render: diagnostic session a-mint presented on QUERY <realm>/_search as @matrix-reader:localhost; minted for card <realm>/person-1, operator note: \"refusal matrix\"",
         "info realm:requests: --> QUERY application/vnd.card+json <realm>/_search: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "ecc6a724ef": {
-      "status": 403,
-      "headers": "f6eb70c6b3",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- POST application/json <realm>/_capabilities",
-        "info realm: OAuth token refused for POST <realm>/_capabilities, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> POST application/json <realm>/_capabilities: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -11371,18 +11541,6 @@
       ],
       "telemetry": []
     },
-    "eff0ca246a": {
-      "status": 403,
-      "headers": "21e6f32be7",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
-        "info realm: OAuth token refused for POST <realm>/_operations, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "f0c01575b8": {
       "status": 200,
       "headers": "04a648104a",
@@ -11449,18 +11607,6 @@
       ],
       "telemetry": []
     },
-    "f1a806315d": {
-      "status": 403,
-      "headers": "d95f86ffb7",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- POST application/vnd.card+json <realm>/",
-        "info realm: OAuth token refused for POST <realm>/, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> POST application/vnd.card+json <realm>/: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "f1eb2f1163": {
       "status": 401,
       "headers": "891dcf7373",
@@ -11483,15 +11629,15 @@
       ],
       "telemetry": []
     },
-    "f2252c77f8": {
+    "f2399288b4": {
       "status": 403,
-      "headers": "5372f9acdc",
-      "body": "",
+      "headers": "ca1463a1cd",
+      "body": "{\"error\":\"insufficient_scope\"}",
       "logs": [
-        "info realm:requests: <-- HEAD application/json <realm>/person-1",
-        "info realm: OAuth token refused for HEAD <realm>/person-1, client boxel-cli: insufficient scope",
+        "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
+        "info realm: OAuth token refused for PATCH <realm>/person-1, client boxel-cli, capture tab token: requires write, scopes allow read",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> HEAD application/json <realm>/person-1: 403 dur=<n>"
+        "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -11558,6 +11704,18 @@
         "info realm:requests: <-- POST application/vnd.card+json <realm>/_search?token=REDACTED",
         "warn realm: auth failed for QUERY <realm>/_search?token=REDACTED (accept: application/vnd.card+json) missing auth header",
         "info realm:requests: --> QUERY application/vnd.card+json <realm>/_search?token=REDACTED: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "f435db44dd": {
+      "status": 403,
+      "headers": "3bcb7a3ddd",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
+        "info realm: OAuth token refused for POST <realm>/_operations, client boxel-cli, capture tab token: requires write, scopes allow read",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -11756,6 +11914,18 @@
       ],
       "telemetry": []
     },
+    "f964b8a35a": {
+      "status": 403,
+      "headers": "98edc0473a",
+      "body": "",
+      "logs": [
+        "info realm:requests: <-- HEAD application/vnd.card+json <realm>/person-1",
+        "info realm: OAuth token refused for HEAD <realm>/person-1, client boxel-cli: insufficient scope",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> HEAD application/vnd.card+json <realm>/person-1: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "f9c7d768d5": {
       "status": 400,
       "headers": "4b350a6aca",
@@ -11785,6 +11955,18 @@
       ],
       "telemetry": []
     },
+    "fab7f6bdf0": {
+      "status": 403,
+      "headers": "3bcb7a3ddd",
+      "body": "{\"error\":\"insufficient_scope\"}",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+json <realm>/no-such-card",
+        "info realm: OAuth token refused for DELETE <realm>/no-such-card, client boxel-cli, capture tab token: requires write, scopes allow read",
+        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
+        "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "fb3a7e596f": {
       "status": 401,
       "headers": "ba1724bd59",
@@ -11805,18 +11987,6 @@
         "info realm:requests: <-- GET application/vnd.api+json <realm>/_mtimes",
         "warn realm: auth failed for GET <realm>/_mtimes (accept: application/vnd.api+json), for user @matrix-owner:localhost token permissions do not match realm permissions for user. token permissions: undefined, user's realm permissions: [\"read\",\"realm-owner\",\"write\"]",
         "info realm:requests: --> GET application/vnd.api+json <realm>/_mtimes: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "fb40d1e21b": {
-      "status": 403,
-      "headers": "f6eb70c6b3",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- GET application/vnd.card+source <realm>/person-1.json",
-        "info realm: OAuth token refused for GET <realm>/person-1.json, client boxel-cli: insufficient scope",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> GET application/vnd.card+source <realm>/person-1.json: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -11881,18 +12051,6 @@
         "info realm:requests: <-- DELETE application/vnd.card+json <realm>/no-such-card",
         "warn realm: auth failed for DELETE <realm>/no-such-card (accept: application/vnd.card+json), session for user @matrix-revoked:localhost was issued at <epoch> which predates that user's session revocation",
         "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "fc3e2c2bb8": {
-      "status": 403,
-      "headers": "21e6f32be7",
-      "body": "{\"error\":\"insufficient_scope\"}",
-      "logs": [
-        "info realm:requests: <-- POST application/vnd.card+json <realm>/",
-        "info realm: OAuth token refused for POST <realm>/, client boxel-cli, capture tab token: requires write, scopes allow read",
-        "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
-        "info realm:requests: --> POST application/vnd.card+json <realm>/: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -12019,12 +12177,12 @@
         "Grafana secret": "2aa488bb9a",
         "monitoring token": "8264ddca25",
         "none": "7d0aac0da5",
-        "OAuth tab token: capture": "d9361abcf4",
+        "OAuth tab token: capture": "2104f9468d",
         "OAuth tab token: run-command": "2b09c82cc6",
         "OAuth tab token: run-command, boxel:spend-credit": "2b09c82cc6",
-        "OAuth token: boxel:read": "1746e17095",
-        "OAuth token: boxel:read, assuming the reader": "1746e17095",
-        "OAuth token: boxel:spend-credit": "1746e17095",
+        "OAuth token: boxel:read": "b000469a59",
+        "OAuth token: boxel:read, assuming the reader": "b000469a59",
+        "OAuth token: boxel:spend-credit": "532d1e6ba0",
         "OAuth token: boxel:write": "2b09c82cc6",
         "operator token: system-keys": "d9834d8088",
         "realm session: expired": "1ddc69a0bb",
@@ -12150,7 +12308,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "785b886036",
         "OAuth token: boxel:read": "785b886036",
         "OAuth token: boxel:read, assuming the reader": "9539d4294f",
-        "OAuth token: boxel:spend-credit": "2c4ca0cd8b",
+        "OAuth token: boxel:spend-credit": "04e49d7f76",
         "OAuth token: boxel:write": "785b886036",
         "operator token: system-keys": "30af999d7c",
         "realm session: expired": "7a54b91db2",
@@ -12192,7 +12350,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "99272b2dcc",
         "OAuth token: boxel:read": "99272b2dcc",
         "OAuth token: boxel:read, assuming the reader": "83b42bfb43",
-        "OAuth token: boxel:spend-credit": "7331d9aa4b",
+        "OAuth token: boxel:spend-credit": "74f9d3b366",
         "OAuth token: boxel:write": "99272b2dcc",
         "operator token: system-keys": "cecc709794",
         "realm session: expired": "c7fa1dc108",
@@ -12276,7 +12434,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "af845c320e",
         "OAuth token: boxel:read": "af845c320e",
         "OAuth token: boxel:read, assuming the reader": "413a0b002e",
-        "OAuth token: boxel:spend-credit": "b564f5c2db",
+        "OAuth token: boxel:spend-credit": "91e9cfd3e2",
         "OAuth token: boxel:write": "af845c320e",
         "operator token: system-keys": "af845c320e",
         "realm session: expired": "af845c320e",
@@ -12318,7 +12476,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "a95ced1044",
         "OAuth token: boxel:read": "a95ced1044",
         "OAuth token: boxel:read, assuming the reader": "d8603449d2",
-        "OAuth token: boxel:spend-credit": "5c2c9aa720",
+        "OAuth token: boxel:spend-credit": "c190a5eac8",
         "OAuth token: boxel:write": "a95ced1044",
         "operator token: system-keys": "7827420aa2",
         "realm session: expired": "d6217c000b",
@@ -12360,7 +12518,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "647ba91652",
         "OAuth token: boxel:read": "647ba91652",
         "OAuth token: boxel:read, assuming the reader": "fb3a7e596f",
-        "OAuth token: boxel:spend-credit": "546b5e485a",
+        "OAuth token: boxel:spend-credit": "31964528be",
         "OAuth token: boxel:write": "647ba91652",
         "operator token: system-keys": "c0e4f013e7",
         "realm session: expired": "c4275338e4",
@@ -12402,7 +12560,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "f0fc1421c2",
         "OAuth token: boxel:read": "f0fc1421c2",
         "OAuth token: boxel:read, assuming the reader": "24ebbf1ff1",
-        "OAuth token: boxel:spend-credit": "fb40d1e21b",
+        "OAuth token: boxel:spend-credit": "4c5ce17a5d",
         "OAuth token: boxel:write": "f0fc1421c2",
         "operator token: system-keys": "ad43e4d10e",
         "realm session: expired": "3847828514",
@@ -12444,7 +12602,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "7807f5d280",
         "OAuth token: boxel:read": "7807f5d280",
         "OAuth token: boxel:read, assuming the reader": "b06221269b",
-        "OAuth token: boxel:spend-credit": "2f5dd36004",
+        "OAuth token: boxel:spend-credit": "f964b8a35a",
         "OAuth token: boxel:write": "7807f5d280",
         "operator token: system-keys": "79d9277662",
         "realm session: expired": "79d9277662",
@@ -12486,7 +12644,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "efccb39ad2",
         "OAuth token: boxel:read": "efccb39ad2",
         "OAuth token: boxel:read, assuming the reader": "dba8da48e2",
-        "OAuth token: boxel:spend-credit": "9621e5159b",
+        "OAuth token: boxel:spend-credit": "0c29a6a00d",
         "OAuth token: boxel:write": "efccb39ad2",
         "operator token: system-keys": "8cb34c8623",
         "realm session: expired": "8cb34c8623",
@@ -12528,7 +12686,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "c1aee34412",
         "OAuth token: boxel:read": "c1aee34412",
         "OAuth token: boxel:read, assuming the reader": "13b5bce018",
-        "OAuth token: boxel:spend-credit": "8a3fa79de7",
+        "OAuth token: boxel:spend-credit": "e1f7a78c1e",
         "OAuth token: boxel:write": "c1aee34412",
         "operator token: system-keys": "51073948f3",
         "realm session: expired": "51073948f3",
@@ -12607,12 +12765,12 @@
         "Grafana secret": "dcb4f9067c",
         "monitoring token": "a30b3992f4",
         "none": "6da8e89ad9",
-        "OAuth tab token: capture": "895005b15b",
+        "OAuth tab token: capture": "f2399288b4",
         "OAuth tab token: run-command": "1f8a886f7b",
         "OAuth tab token: run-command, boxel:spend-credit": "1f8a886f7b",
-        "OAuth token: boxel:read": "5fce11942a",
-        "OAuth token: boxel:read, assuming the reader": "5fce11942a",
-        "OAuth token: boxel:spend-credit": "5fce11942a",
+        "OAuth token: boxel:read": "3f0f9b8017",
+        "OAuth token: boxel:read, assuming the reader": "3f0f9b8017",
+        "OAuth token: boxel:spend-credit": "b05b2c2622",
         "OAuth token: boxel:write": "1f8a886f7b",
         "operator token: system-keys": "893b6eb5df",
         "realm session: expired": "969bff3482",
@@ -12649,12 +12807,12 @@
         "Grafana secret": "de5563bbf2",
         "monitoring token": "b93927a9e7",
         "none": "d64f0a2762",
-        "OAuth tab token: capture": "135f5793a4",
+        "OAuth tab token: capture": "141acb3ae6",
         "OAuth tab token: run-command": "f78f4ba234",
         "OAuth tab token: run-command, boxel:spend-credit": "f78f4ba234",
-        "OAuth token: boxel:read": "aaa21768f4",
-        "OAuth token: boxel:read, assuming the reader": "aaa21768f4",
-        "OAuth token: boxel:spend-credit": "aaa21768f4",
+        "OAuth token: boxel:read": "af38ff21aa",
+        "OAuth token: boxel:read, assuming the reader": "af38ff21aa",
+        "OAuth token: boxel:spend-credit": "6b86a43017",
         "OAuth token: boxel:write": "f78f4ba234",
         "operator token: system-keys": "e7000e7506",
         "realm session: expired": "9de384566f",
@@ -12696,7 +12854,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "37492ef11c",
         "OAuth token: boxel:read": "37492ef11c",
         "OAuth token: boxel:read, assuming the reader": "8efac63754",
-        "OAuth token: boxel:spend-credit": "ecc6a724ef",
+        "OAuth token: boxel:spend-credit": "34542fa222",
         "OAuth token: boxel:write": "37492ef11c",
         "operator token: system-keys": "b60a7349a0",
         "realm session: expired": "93607b4832",
@@ -12775,12 +12933,12 @@
         "Grafana secret": "7c4091e789",
         "monitoring token": "349678ca12",
         "none": "85869567a7",
-        "OAuth tab token: capture": "41d7571c4b",
+        "OAuth tab token: capture": "074b133473",
         "OAuth tab token: run-command": "893b736985",
         "OAuth tab token: run-command, boxel:spend-credit": "893b736985",
-        "OAuth token: boxel:read": "70b09f4b49",
-        "OAuth token: boxel:read, assuming the reader": "70b09f4b49",
-        "OAuth token: boxel:spend-credit": "70b09f4b49",
+        "OAuth token: boxel:read": "e17d9aa568",
+        "OAuth token: boxel:read, assuming the reader": "e17d9aa568",
+        "OAuth token: boxel:spend-credit": "1083d1a964",
         "OAuth token: boxel:write": "893b736985",
         "operator token: system-keys": "7b8a335419",
         "realm session: expired": "890ba3fd0e",
@@ -12901,12 +13059,12 @@
         "Grafana secret": "810217cf49",
         "monitoring token": "f4aa94e195",
         "none": "2432054a15",
-        "OAuth tab token: capture": "10485c3f9e",
+        "OAuth tab token: capture": "3965e32f36",
         "OAuth tab token: run-command": "9ab8a11914",
         "OAuth tab token: run-command, boxel:spend-credit": "9ab8a11914",
-        "OAuth token: boxel:read": "f1a806315d",
-        "OAuth token: boxel:read, assuming the reader": "f1a806315d",
-        "OAuth token: boxel:spend-credit": "f1a806315d",
+        "OAuth token: boxel:read": "e7bede0932",
+        "OAuth token: boxel:read, assuming the reader": "e7bede0932",
+        "OAuth token: boxel:spend-credit": "bc71a38d88",
         "OAuth token: boxel:write": "9ab8a11914",
         "operator token: system-keys": "b01402cc1a",
         "realm session: expired": "3f577548cf",
@@ -12990,7 +13148,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "009668474e",
         "OAuth token: boxel:read": "009668474e",
         "OAuth token: boxel:read, assuming the reader": "f1972b6f76",
-        "OAuth token: boxel:spend-credit": "d9d7979924",
+        "OAuth token: boxel:spend-credit": "850f79c196",
         "OAuth token: boxel:write": "009668474e",
         "operator token: system-keys": "f50069d44b",
         "realm session: expired": "8c7f9bc5ae",
@@ -13032,7 +13190,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "6986a04993",
         "OAuth token: boxel:read": "6986a04993",
         "OAuth token: boxel:read, assuming the reader": "b1751e8883",
-        "OAuth token: boxel:spend-credit": "200f4ed0cb",
+        "OAuth token: boxel:spend-credit": "5983f33c96",
         "OAuth token: boxel:write": "6986a04993",
         "operator token: system-keys": "dc1c4cd111",
         "realm session: expired": "41791dd955",
@@ -13071,12 +13229,12 @@
         "Grafana secret": "7b887440d2",
         "monitoring token": "550c24227b",
         "none": "748d98fd49",
-        "OAuth tab token: capture": "cbd4da6643",
+        "OAuth tab token: capture": "fab7f6bdf0",
         "OAuth tab token: run-command": "d81ac713bd",
         "OAuth tab token: run-command, boxel:spend-credit": "d81ac713bd",
-        "OAuth token: boxel:read": "0b4986815d",
-        "OAuth token: boxel:read, assuming the reader": "0b4986815d",
-        "OAuth token: boxel:spend-credit": "0b4986815d",
+        "OAuth token: boxel:read": "cadafcf4a4",
+        "OAuth token: boxel:read, assuming the reader": "cadafcf4a4",
+        "OAuth token: boxel:spend-credit": "46c817dfdb",
         "OAuth token: boxel:write": "d81ac713bd",
         "operator token: system-keys": "75deb4ecc5",
         "realm session: expired": "73884ea9f8",
@@ -13202,7 +13360,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "ee227fa7e9",
         "OAuth token: boxel:read": "ee227fa7e9",
         "OAuth token: boxel:read, assuming the reader": "469f21f2f8",
-        "OAuth token: boxel:spend-credit": "195fec6eb9",
+        "OAuth token: boxel:spend-credit": "62d4301d21",
         "OAuth token: boxel:write": "ee227fa7e9",
         "operator token: system-keys": "ee227fa7e9",
         "realm session: expired": "ee227fa7e9",
@@ -13244,7 +13402,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "32faa2a9e4",
         "OAuth token: boxel:read": "32faa2a9e4",
         "OAuth token: boxel:read, assuming the reader": "9fd913da0c",
-        "OAuth token: boxel:spend-credit": "27680882d8",
+        "OAuth token: boxel:spend-credit": "0b373e0003",
         "OAuth token: boxel:write": "32faa2a9e4",
         "operator token: system-keys": "32faa2a9e4",
         "realm session: expired": "32faa2a9e4",
@@ -13328,7 +13486,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "e0ef6473e7",
         "OAuth token: boxel:read": "e0ef6473e7",
         "OAuth token: boxel:read, assuming the reader": "25c2ccdf1c",
-        "OAuth token: boxel:spend-credit": "c8ef7957c4",
+        "OAuth token: boxel:spend-credit": "e8fc2fe1b4",
         "OAuth token: boxel:write": "e0ef6473e7",
         "operator token: system-keys": "e0ef6473e7",
         "realm session: expired": "e0ef6473e7",
@@ -13370,7 +13528,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "23fc0fc5de",
         "OAuth token: boxel:read": "23fc0fc5de",
         "OAuth token: boxel:read, assuming the reader": "93acf88e53",
-        "OAuth token: boxel:spend-credit": "a3e676568a",
+        "OAuth token: boxel:spend-credit": "5439f370e7",
         "OAuth token: boxel:write": "23fc0fc5de",
         "operator token: system-keys": "23fc0fc5de",
         "realm session: expired": "23fc0fc5de",
@@ -13412,7 +13570,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "7cfb322ef6",
         "OAuth token: boxel:read": "7cfb322ef6",
         "OAuth token: boxel:read, assuming the reader": "7584767251",
-        "OAuth token: boxel:spend-credit": "dfe032ce17",
+        "OAuth token: boxel:spend-credit": "af266fd35a",
         "OAuth token: boxel:write": "7cfb322ef6",
         "operator token: system-keys": "7cfb322ef6",
         "realm session: expired": "7cfb322ef6",
@@ -13454,7 +13612,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "d7fa467a18",
         "OAuth token: boxel:read": "d7fa467a18",
         "OAuth token: boxel:read, assuming the reader": "08b47322d6",
-        "OAuth token: boxel:spend-credit": "22f140ee04",
+        "OAuth token: boxel:spend-credit": "752cf48186",
         "OAuth token: boxel:write": "d7fa467a18",
         "operator token: system-keys": "d7fa467a18",
         "realm session: expired": "d7fa467a18",
@@ -13496,7 +13654,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "ab1d940c0b",
         "OAuth token: boxel:read": "ab1d940c0b",
         "OAuth token: boxel:read, assuming the reader": "6263034e65",
-        "OAuth token: boxel:spend-credit": "abeb593859",
+        "OAuth token: boxel:spend-credit": "06b5d958ec",
         "OAuth token: boxel:write": "ab1d940c0b",
         "operator token: system-keys": "ab1d940c0b",
         "realm session: expired": "ab1d940c0b",
@@ -13538,7 +13696,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "63f68dc3b4",
         "OAuth token: boxel:read": "63f68dc3b4",
         "OAuth token: boxel:read, assuming the reader": "a79b4eb4e9",
-        "OAuth token: boxel:spend-credit": "1dc403979f",
+        "OAuth token: boxel:spend-credit": "3eb1e35076",
         "OAuth token: boxel:write": "63f68dc3b4",
         "operator token: system-keys": "63f68dc3b4",
         "realm session: expired": "63f68dc3b4",
@@ -13580,7 +13738,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "895c7312d5",
         "OAuth token: boxel:read": "895c7312d5",
         "OAuth token: boxel:read, assuming the reader": "2278fad1b1",
-        "OAuth token: boxel:spend-credit": "f2252c77f8",
+        "OAuth token: boxel:spend-credit": "b88a7ec1bb",
         "OAuth token: boxel:write": "895c7312d5",
         "operator token: system-keys": "895c7312d5",
         "realm session: expired": "895c7312d5",
@@ -13659,12 +13817,12 @@
         "Grafana secret": "138c07daa8",
         "monitoring token": "30b6d64dd5",
         "none": "76ca006285",
-        "OAuth tab token: capture": "a68c3f9b2f",
+        "OAuth tab token: capture": "926ad06251",
         "OAuth tab token: run-command": "99379c8a90",
         "OAuth tab token: run-command, boxel:spend-credit": "99379c8a90",
-        "OAuth token: boxel:read": "112a646b2a",
-        "OAuth token: boxel:read, assuming the reader": "112a646b2a",
-        "OAuth token: boxel:spend-credit": "112a646b2a",
+        "OAuth token: boxel:read": "5765b43b0d",
+        "OAuth token: boxel:read, assuming the reader": "5765b43b0d",
+        "OAuth token: boxel:spend-credit": "d8618872bf",
         "OAuth token: boxel:write": "99379c8a90",
         "operator token: system-keys": "1520fe9389",
         "realm session: expired": "9b2da6e92d",
@@ -13701,12 +13859,12 @@
         "Grafana secret": "d183730806",
         "monitoring token": "91834789e1",
         "none": "75e519d09a",
-        "OAuth tab token: capture": "2af796235a",
+        "OAuth tab token: capture": "1f3cae0c49",
         "OAuth tab token: run-command": "f7e7345413",
         "OAuth tab token: run-command, boxel:spend-credit": "f7e7345413",
-        "OAuth token: boxel:read": "d7c52a25ee",
-        "OAuth token: boxel:read, assuming the reader": "d7c52a25ee",
-        "OAuth token: boxel:spend-credit": "d7c52a25ee",
+        "OAuth token: boxel:read": "5397f36a1c",
+        "OAuth token: boxel:read, assuming the reader": "5397f36a1c",
+        "OAuth token: boxel:spend-credit": "aa719954d5",
         "OAuth token: boxel:write": "f7e7345413",
         "operator token: system-keys": "dec639946c",
         "realm session: expired": "bf895ff23a",
@@ -13748,7 +13906,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "793cdc8cc3",
         "OAuth token: boxel:read": "793cdc8cc3",
         "OAuth token: boxel:read, assuming the reader": "ffb3158355",
-        "OAuth token: boxel:spend-credit": "dd9a215010",
+        "OAuth token: boxel:spend-credit": "cd7f40705b",
         "OAuth token: boxel:write": "793cdc8cc3",
         "operator token: system-keys": "793cdc8cc3",
         "realm session: expired": "793cdc8cc3",
@@ -13827,12 +13985,12 @@
         "Grafana secret": "2f9bd2f072",
         "monitoring token": "13c178902c",
         "none": "1bf4114a56",
-        "OAuth tab token: capture": "ac27a08daf",
+        "OAuth tab token: capture": "f435db44dd",
         "OAuth tab token: run-command": "69d9ccf2c1",
         "OAuth tab token: run-command, boxel:spend-credit": "69d9ccf2c1",
-        "OAuth token: boxel:read": "eff0ca246a",
-        "OAuth token: boxel:read, assuming the reader": "eff0ca246a",
-        "OAuth token: boxel:spend-credit": "eff0ca246a",
+        "OAuth token: boxel:read": "40c50cb25e",
+        "OAuth token: boxel:read, assuming the reader": "40c50cb25e",
+        "OAuth token: boxel:spend-credit": "8e9ab694ac",
         "OAuth token: boxel:write": "69d9ccf2c1",
         "operator token: system-keys": "d09d3cfcf8",
         "realm session: expired": "1af99f334f",
@@ -13953,12 +14111,12 @@
         "Grafana secret": "52c35cb5e6",
         "monitoring token": "ae7baaf1af",
         "none": "dce20e8935",
-        "OAuth tab token: capture": "fc3e2c2bb8",
+        "OAuth tab token: capture": "acd2e98c4e",
         "OAuth tab token: run-command": "4f00f4059b",
         "OAuth tab token: run-command, boxel:spend-credit": "4f00f4059b",
-        "OAuth token: boxel:read": "03579750cc",
-        "OAuth token: boxel:read, assuming the reader": "03579750cc",
-        "OAuth token: boxel:spend-credit": "03579750cc",
+        "OAuth token: boxel:read": "e1ab16bc56",
+        "OAuth token: boxel:read, assuming the reader": "e1ab16bc56",
+        "OAuth token: boxel:spend-credit": "a3d0e46dbb",
         "OAuth token: boxel:write": "4f00f4059b",
         "operator token: system-keys": "5a1d3904bf",
         "realm session: expired": "698f89fc5d",
@@ -14042,7 +14200,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "c6ff190504",
         "OAuth token: boxel:read": "c6ff190504",
         "OAuth token: boxel:read, assuming the reader": "3e293adff0",
-        "OAuth token: boxel:spend-credit": "1e01d5b25a",
+        "OAuth token: boxel:spend-credit": "894cb8bf72",
         "OAuth token: boxel:write": "c6ff190504",
         "operator token: system-keys": "c6ff190504",
         "realm session: expired": "c6ff190504",
@@ -14084,7 +14242,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "2f761d986f",
         "OAuth token: boxel:read": "2f761d986f",
         "OAuth token: boxel:read, assuming the reader": "2962656906",
-        "OAuth token: boxel:spend-credit": "09007d154a",
+        "OAuth token: boxel:spend-credit": "c4fc6fcb13",
         "OAuth token: boxel:write": "2f761d986f",
         "operator token: system-keys": "2f761d986f",
         "realm session: expired": "2f761d986f",
@@ -14123,12 +14281,12 @@
         "Grafana secret": "2aa488bb9a",
         "monitoring token": "8264ddca25",
         "none": "8d6bd74024",
-        "OAuth tab token: capture": "d9361abcf4",
+        "OAuth tab token: capture": "2104f9468d",
         "OAuth tab token: run-command": "9b78284e61",
         "OAuth tab token: run-command, boxel:spend-credit": "9b78284e61",
-        "OAuth token: boxel:read": "1746e17095",
-        "OAuth token: boxel:read, assuming the reader": "1746e17095",
-        "OAuth token: boxel:spend-credit": "1746e17095",
+        "OAuth token: boxel:read": "b000469a59",
+        "OAuth token: boxel:read, assuming the reader": "b000469a59",
+        "OAuth token: boxel:spend-credit": "532d1e6ba0",
         "OAuth token: boxel:write": "9b78284e61",
         "operator token: system-keys": "d9834d8088",
         "realm session: expired": "1ddc69a0bb",
@@ -14254,7 +14412,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "63ba5eb9bf",
         "OAuth token: boxel:read": "63ba5eb9bf",
         "OAuth token: boxel:read, assuming the reader": "9539d4294f",
-        "OAuth token: boxel:spend-credit": "2c4ca0cd8b",
+        "OAuth token: boxel:spend-credit": "04e49d7f76",
         "OAuth token: boxel:write": "63ba5eb9bf",
         "operator token: system-keys": "30af999d7c",
         "realm session: expired": "7a54b91db2",
@@ -14296,7 +14454,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "6d039d2e44",
         "OAuth token: boxel:read": "6d039d2e44",
         "OAuth token: boxel:read, assuming the reader": "83b42bfb43",
-        "OAuth token: boxel:spend-credit": "7331d9aa4b",
+        "OAuth token: boxel:spend-credit": "74f9d3b366",
         "OAuth token: boxel:write": "6d039d2e44",
         "operator token: system-keys": "cecc709794",
         "realm session: expired": "c7fa1dc108",
@@ -14380,7 +14538,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "af845c320e",
         "OAuth token: boxel:read": "af845c320e",
         "OAuth token: boxel:read, assuming the reader": "413a0b002e",
-        "OAuth token: boxel:spend-credit": "b564f5c2db",
+        "OAuth token: boxel:spend-credit": "91e9cfd3e2",
         "OAuth token: boxel:write": "af845c320e",
         "operator token: system-keys": "af845c320e",
         "realm session: expired": "af845c320e",
@@ -14422,7 +14580,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "85bbd7772f",
         "OAuth token: boxel:read": "85bbd7772f",
         "OAuth token: boxel:read, assuming the reader": "d8603449d2",
-        "OAuth token: boxel:spend-credit": "5c2c9aa720",
+        "OAuth token: boxel:spend-credit": "c190a5eac8",
         "OAuth token: boxel:write": "85bbd7772f",
         "operator token: system-keys": "7827420aa2",
         "realm session: expired": "d6217c000b",
@@ -14464,7 +14622,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "9430df9f84",
         "OAuth token: boxel:read": "9430df9f84",
         "OAuth token: boxel:read, assuming the reader": "fb3a7e596f",
-        "OAuth token: boxel:spend-credit": "546b5e485a",
+        "OAuth token: boxel:spend-credit": "31964528be",
         "OAuth token: boxel:write": "9430df9f84",
         "operator token: system-keys": "c0e4f013e7",
         "realm session: expired": "c4275338e4",
@@ -14506,7 +14664,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "d97e27da1f",
         "OAuth token: boxel:read": "d97e27da1f",
         "OAuth token: boxel:read, assuming the reader": "24ebbf1ff1",
-        "OAuth token: boxel:spend-credit": "fb40d1e21b",
+        "OAuth token: boxel:spend-credit": "4c5ce17a5d",
         "OAuth token: boxel:write": "d97e27da1f",
         "operator token: system-keys": "ad43e4d10e",
         "realm session: expired": "3847828514",
@@ -14548,7 +14706,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "49f2f47313",
         "OAuth token: boxel:read": "49f2f47313",
         "OAuth token: boxel:read, assuming the reader": "b06221269b",
-        "OAuth token: boxel:spend-credit": "2f5dd36004",
+        "OAuth token: boxel:spend-credit": "f964b8a35a",
         "OAuth token: boxel:write": "49f2f47313",
         "operator token: system-keys": "79d9277662",
         "realm session: expired": "79d9277662",
@@ -14590,7 +14748,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "97fe7a9c04",
         "OAuth token: boxel:read": "97fe7a9c04",
         "OAuth token: boxel:read, assuming the reader": "dba8da48e2",
-        "OAuth token: boxel:spend-credit": "9621e5159b",
+        "OAuth token: boxel:spend-credit": "0c29a6a00d",
         "OAuth token: boxel:write": "97fe7a9c04",
         "operator token: system-keys": "8cb34c8623",
         "realm session: expired": "8cb34c8623",
@@ -14632,7 +14790,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "51073948f3",
         "OAuth token: boxel:read": "51073948f3",
         "OAuth token: boxel:read, assuming the reader": "13b5bce018",
-        "OAuth token: boxel:spend-credit": "8a3fa79de7",
+        "OAuth token: boxel:spend-credit": "e1f7a78c1e",
         "OAuth token: boxel:write": "51073948f3",
         "operator token: system-keys": "51073948f3",
         "realm session: expired": "51073948f3",
@@ -14711,12 +14869,12 @@
         "Grafana secret": "dcb4f9067c",
         "monitoring token": "a30b3992f4",
         "none": "f4fd774c60",
-        "OAuth tab token: capture": "895005b15b",
+        "OAuth tab token: capture": "f2399288b4",
         "OAuth tab token: run-command": "94be93fd1f",
         "OAuth tab token: run-command, boxel:spend-credit": "94be93fd1f",
-        "OAuth token: boxel:read": "5fce11942a",
-        "OAuth token: boxel:read, assuming the reader": "5fce11942a",
-        "OAuth token: boxel:spend-credit": "5fce11942a",
+        "OAuth token: boxel:read": "3f0f9b8017",
+        "OAuth token: boxel:read, assuming the reader": "3f0f9b8017",
+        "OAuth token: boxel:spend-credit": "b05b2c2622",
         "OAuth token: boxel:write": "94be93fd1f",
         "operator token: system-keys": "893b6eb5df",
         "realm session: expired": "969bff3482",
@@ -14753,12 +14911,12 @@
         "Grafana secret": "de5563bbf2",
         "monitoring token": "b93927a9e7",
         "none": "be3bd94ad6",
-        "OAuth tab token: capture": "135f5793a4",
+        "OAuth tab token: capture": "141acb3ae6",
         "OAuth tab token: run-command": "5517fb1b9f",
         "OAuth tab token: run-command, boxel:spend-credit": "5517fb1b9f",
-        "OAuth token: boxel:read": "aaa21768f4",
-        "OAuth token: boxel:read, assuming the reader": "aaa21768f4",
-        "OAuth token: boxel:spend-credit": "aaa21768f4",
+        "OAuth token: boxel:read": "af38ff21aa",
+        "OAuth token: boxel:read, assuming the reader": "af38ff21aa",
+        "OAuth token: boxel:spend-credit": "6b86a43017",
         "OAuth token: boxel:write": "5517fb1b9f",
         "operator token: system-keys": "e7000e7506",
         "realm session: expired": "9de384566f",
@@ -14800,7 +14958,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "861ed7ccee",
         "OAuth token: boxel:read": "861ed7ccee",
         "OAuth token: boxel:read, assuming the reader": "8efac63754",
-        "OAuth token: boxel:spend-credit": "ecc6a724ef",
+        "OAuth token: boxel:spend-credit": "34542fa222",
         "OAuth token: boxel:write": "861ed7ccee",
         "operator token: system-keys": "b60a7349a0",
         "realm session: expired": "93607b4832",
@@ -14879,12 +15037,12 @@
         "Grafana secret": "7c4091e789",
         "monitoring token": "349678ca12",
         "none": "ed7be253c7",
-        "OAuth tab token: capture": "41d7571c4b",
+        "OAuth tab token: capture": "074b133473",
         "OAuth tab token: run-command": "204a60e90c",
         "OAuth tab token: run-command, boxel:spend-credit": "204a60e90c",
-        "OAuth token: boxel:read": "70b09f4b49",
-        "OAuth token: boxel:read, assuming the reader": "70b09f4b49",
-        "OAuth token: boxel:spend-credit": "70b09f4b49",
+        "OAuth token: boxel:read": "e17d9aa568",
+        "OAuth token: boxel:read, assuming the reader": "e17d9aa568",
+        "OAuth token: boxel:spend-credit": "1083d1a964",
         "OAuth token: boxel:write": "204a60e90c",
         "operator token: system-keys": "7b8a335419",
         "realm session: expired": "890ba3fd0e",
@@ -15005,12 +15163,12 @@
         "Grafana secret": "810217cf49",
         "monitoring token": "f4aa94e195",
         "none": "c8f5084901",
-        "OAuth tab token: capture": "10485c3f9e",
+        "OAuth tab token: capture": "3965e32f36",
         "OAuth tab token: run-command": "56420dde3a",
         "OAuth tab token: run-command, boxel:spend-credit": "56420dde3a",
-        "OAuth token: boxel:read": "f1a806315d",
-        "OAuth token: boxel:read, assuming the reader": "f1a806315d",
-        "OAuth token: boxel:spend-credit": "f1a806315d",
+        "OAuth token: boxel:read": "e7bede0932",
+        "OAuth token: boxel:read, assuming the reader": "e7bede0932",
+        "OAuth token: boxel:spend-credit": "bc71a38d88",
         "OAuth token: boxel:write": "56420dde3a",
         "operator token: system-keys": "b01402cc1a",
         "realm session: expired": "3f577548cf",
@@ -15094,7 +15252,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "fc111a3d21",
         "OAuth token: boxel:read": "fc111a3d21",
         "OAuth token: boxel:read, assuming the reader": "f1972b6f76",
-        "OAuth token: boxel:spend-credit": "d9d7979924",
+        "OAuth token: boxel:spend-credit": "850f79c196",
         "OAuth token: boxel:write": "fc111a3d21",
         "operator token: system-keys": "f50069d44b",
         "realm session: expired": "8c7f9bc5ae",
@@ -15136,7 +15294,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "35f0e8b762",
         "OAuth token: boxel:read": "35f0e8b762",
         "OAuth token: boxel:read, assuming the reader": "b1751e8883",
-        "OAuth token: boxel:spend-credit": "200f4ed0cb",
+        "OAuth token: boxel:spend-credit": "5983f33c96",
         "OAuth token: boxel:write": "35f0e8b762",
         "operator token: system-keys": "dc1c4cd111",
         "realm session: expired": "41791dd955",
@@ -15175,12 +15333,12 @@
         "Grafana secret": "2aa488bb9a",
         "monitoring token": "8264ddca25",
         "none": "7d0aac0da5",
-        "OAuth tab token: capture": "d9361abcf4",
+        "OAuth tab token: capture": "2104f9468d",
         "OAuth tab token: run-command": "9b78284e61",
         "OAuth tab token: run-command, boxel:spend-credit": "9b78284e61",
-        "OAuth token: boxel:read": "1746e17095",
-        "OAuth token: boxel:read, assuming the reader": "1746e17095",
-        "OAuth token: boxel:spend-credit": "1746e17095",
+        "OAuth token: boxel:read": "b000469a59",
+        "OAuth token: boxel:read, assuming the reader": "b000469a59",
+        "OAuth token: boxel:spend-credit": "532d1e6ba0",
         "OAuth token: boxel:write": "9b78284e61",
         "operator token: system-keys": "d9834d8088",
         "realm session: expired": "1ddc69a0bb",
@@ -15306,7 +15464,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "63ba5eb9bf",
         "OAuth token: boxel:read": "63ba5eb9bf",
         "OAuth token: boxel:read, assuming the reader": "9539d4294f",
-        "OAuth token: boxel:spend-credit": "2c4ca0cd8b",
+        "OAuth token: boxel:spend-credit": "04e49d7f76",
         "OAuth token: boxel:write": "63ba5eb9bf",
         "operator token: system-keys": "30af999d7c",
         "realm session: expired": "7a54b91db2",
@@ -15348,7 +15506,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "6d039d2e44",
         "OAuth token: boxel:read": "6d039d2e44",
         "OAuth token: boxel:read, assuming the reader": "83b42bfb43",
-        "OAuth token: boxel:spend-credit": "7331d9aa4b",
+        "OAuth token: boxel:spend-credit": "74f9d3b366",
         "OAuth token: boxel:write": "6d039d2e44",
         "operator token: system-keys": "cecc709794",
         "realm session: expired": "c7fa1dc108",
@@ -15432,7 +15590,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "af845c320e",
         "OAuth token: boxel:read": "af845c320e",
         "OAuth token: boxel:read, assuming the reader": "413a0b002e",
-        "OAuth token: boxel:spend-credit": "b564f5c2db",
+        "OAuth token: boxel:spend-credit": "91e9cfd3e2",
         "OAuth token: boxel:write": "af845c320e",
         "operator token: system-keys": "af845c320e",
         "realm session: expired": "af845c320e",
@@ -15474,7 +15632,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "85bbd7772f",
         "OAuth token: boxel:read": "85bbd7772f",
         "OAuth token: boxel:read, assuming the reader": "d8603449d2",
-        "OAuth token: boxel:spend-credit": "5c2c9aa720",
+        "OAuth token: boxel:spend-credit": "c190a5eac8",
         "OAuth token: boxel:write": "85bbd7772f",
         "operator token: system-keys": "7827420aa2",
         "realm session: expired": "d6217c000b",
@@ -15516,7 +15674,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "9430df9f84",
         "OAuth token: boxel:read": "9430df9f84",
         "OAuth token: boxel:read, assuming the reader": "fb3a7e596f",
-        "OAuth token: boxel:spend-credit": "546b5e485a",
+        "OAuth token: boxel:spend-credit": "31964528be",
         "OAuth token: boxel:write": "9430df9f84",
         "operator token: system-keys": "c0e4f013e7",
         "realm session: expired": "c4275338e4",
@@ -15558,7 +15716,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "d97e27da1f",
         "OAuth token: boxel:read": "d97e27da1f",
         "OAuth token: boxel:read, assuming the reader": "24ebbf1ff1",
-        "OAuth token: boxel:spend-credit": "fb40d1e21b",
+        "OAuth token: boxel:spend-credit": "4c5ce17a5d",
         "OAuth token: boxel:write": "d97e27da1f",
         "operator token: system-keys": "ad43e4d10e",
         "realm session: expired": "3847828514",
@@ -15600,7 +15758,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "49f2f47313",
         "OAuth token: boxel:read": "49f2f47313",
         "OAuth token: boxel:read, assuming the reader": "b06221269b",
-        "OAuth token: boxel:spend-credit": "2f5dd36004",
+        "OAuth token: boxel:spend-credit": "f964b8a35a",
         "OAuth token: boxel:write": "49f2f47313",
         "operator token: system-keys": "79d9277662",
         "realm session: expired": "79d9277662",
@@ -15642,7 +15800,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "97fe7a9c04",
         "OAuth token: boxel:read": "97fe7a9c04",
         "OAuth token: boxel:read, assuming the reader": "dba8da48e2",
-        "OAuth token: boxel:spend-credit": "9621e5159b",
+        "OAuth token: boxel:spend-credit": "0c29a6a00d",
         "OAuth token: boxel:write": "97fe7a9c04",
         "operator token: system-keys": "8cb34c8623",
         "realm session: expired": "8cb34c8623",
@@ -15684,7 +15842,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "51073948f3",
         "OAuth token: boxel:read": "51073948f3",
         "OAuth token: boxel:read, assuming the reader": "13b5bce018",
-        "OAuth token: boxel:spend-credit": "8a3fa79de7",
+        "OAuth token: boxel:spend-credit": "e1f7a78c1e",
         "OAuth token: boxel:write": "51073948f3",
         "operator token: system-keys": "51073948f3",
         "realm session: expired": "51073948f3",
@@ -15763,12 +15921,12 @@
         "Grafana secret": "dcb4f9067c",
         "monitoring token": "a30b3992f4",
         "none": "6da8e89ad9",
-        "OAuth tab token: capture": "895005b15b",
+        "OAuth tab token: capture": "f2399288b4",
         "OAuth tab token: run-command": "94be93fd1f",
         "OAuth tab token: run-command, boxel:spend-credit": "94be93fd1f",
-        "OAuth token: boxel:read": "5fce11942a",
-        "OAuth token: boxel:read, assuming the reader": "5fce11942a",
-        "OAuth token: boxel:spend-credit": "5fce11942a",
+        "OAuth token: boxel:read": "3f0f9b8017",
+        "OAuth token: boxel:read, assuming the reader": "3f0f9b8017",
+        "OAuth token: boxel:spend-credit": "b05b2c2622",
         "OAuth token: boxel:write": "94be93fd1f",
         "operator token: system-keys": "893b6eb5df",
         "realm session: expired": "969bff3482",
@@ -15805,12 +15963,12 @@
         "Grafana secret": "de5563bbf2",
         "monitoring token": "b93927a9e7",
         "none": "d64f0a2762",
-        "OAuth tab token: capture": "135f5793a4",
+        "OAuth tab token: capture": "141acb3ae6",
         "OAuth tab token: run-command": "5517fb1b9f",
         "OAuth tab token: run-command, boxel:spend-credit": "5517fb1b9f",
-        "OAuth token: boxel:read": "aaa21768f4",
-        "OAuth token: boxel:read, assuming the reader": "aaa21768f4",
-        "OAuth token: boxel:spend-credit": "aaa21768f4",
+        "OAuth token: boxel:read": "af38ff21aa",
+        "OAuth token: boxel:read, assuming the reader": "af38ff21aa",
+        "OAuth token: boxel:spend-credit": "6b86a43017",
         "OAuth token: boxel:write": "5517fb1b9f",
         "operator token: system-keys": "e7000e7506",
         "realm session: expired": "9de384566f",
@@ -15852,7 +16010,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "861ed7ccee",
         "OAuth token: boxel:read": "861ed7ccee",
         "OAuth token: boxel:read, assuming the reader": "8efac63754",
-        "OAuth token: boxel:spend-credit": "ecc6a724ef",
+        "OAuth token: boxel:spend-credit": "34542fa222",
         "OAuth token: boxel:write": "861ed7ccee",
         "operator token: system-keys": "b60a7349a0",
         "realm session: expired": "93607b4832",
@@ -15931,12 +16089,12 @@
         "Grafana secret": "7c4091e789",
         "monitoring token": "349678ca12",
         "none": "85869567a7",
-        "OAuth tab token: capture": "41d7571c4b",
+        "OAuth tab token: capture": "074b133473",
         "OAuth tab token: run-command": "204a60e90c",
         "OAuth tab token: run-command, boxel:spend-credit": "204a60e90c",
-        "OAuth token: boxel:read": "70b09f4b49",
-        "OAuth token: boxel:read, assuming the reader": "70b09f4b49",
-        "OAuth token: boxel:spend-credit": "70b09f4b49",
+        "OAuth token: boxel:read": "e17d9aa568",
+        "OAuth token: boxel:read, assuming the reader": "e17d9aa568",
+        "OAuth token: boxel:spend-credit": "1083d1a964",
         "OAuth token: boxel:write": "204a60e90c",
         "operator token: system-keys": "7b8a335419",
         "realm session: expired": "890ba3fd0e",
@@ -16057,12 +16215,12 @@
         "Grafana secret": "810217cf49",
         "monitoring token": "f4aa94e195",
         "none": "2432054a15",
-        "OAuth tab token: capture": "10485c3f9e",
+        "OAuth tab token: capture": "3965e32f36",
         "OAuth tab token: run-command": "56420dde3a",
         "OAuth tab token: run-command, boxel:spend-credit": "56420dde3a",
-        "OAuth token: boxel:read": "f1a806315d",
-        "OAuth token: boxel:read, assuming the reader": "f1a806315d",
-        "OAuth token: boxel:spend-credit": "f1a806315d",
+        "OAuth token: boxel:read": "e7bede0932",
+        "OAuth token: boxel:read, assuming the reader": "e7bede0932",
+        "OAuth token: boxel:spend-credit": "bc71a38d88",
         "OAuth token: boxel:write": "56420dde3a",
         "operator token: system-keys": "b01402cc1a",
         "realm session: expired": "3f577548cf",
@@ -16146,7 +16304,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "fc111a3d21",
         "OAuth token: boxel:read": "fc111a3d21",
         "OAuth token: boxel:read, assuming the reader": "f1972b6f76",
-        "OAuth token: boxel:spend-credit": "d9d7979924",
+        "OAuth token: boxel:spend-credit": "850f79c196",
         "OAuth token: boxel:write": "fc111a3d21",
         "operator token: system-keys": "f50069d44b",
         "realm session: expired": "8c7f9bc5ae",
@@ -16188,7 +16346,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "35f0e8b762",
         "OAuth token: boxel:read": "35f0e8b762",
         "OAuth token: boxel:read, assuming the reader": "b1751e8883",
-        "OAuth token: boxel:spend-credit": "200f4ed0cb",
+        "OAuth token: boxel:spend-credit": "5983f33c96",
         "OAuth token: boxel:write": "35f0e8b762",
         "operator token: system-keys": "dc1c4cd111",
         "realm session: expired": "41791dd955",
@@ -16227,12 +16385,12 @@
         "Grafana secret": "7b887440d2",
         "monitoring token": "550c24227b",
         "none": "748d98fd49",
-        "OAuth tab token: capture": "cbd4da6643",
+        "OAuth tab token: capture": "fab7f6bdf0",
         "OAuth tab token: run-command": "32610d8fec",
         "OAuth tab token: run-command, boxel:spend-credit": "32610d8fec",
-        "OAuth token: boxel:read": "0b4986815d",
-        "OAuth token: boxel:read, assuming the reader": "0b4986815d",
-        "OAuth token: boxel:spend-credit": "0b4986815d",
+        "OAuth token: boxel:read": "cadafcf4a4",
+        "OAuth token: boxel:read, assuming the reader": "cadafcf4a4",
+        "OAuth token: boxel:spend-credit": "46c817dfdb",
         "OAuth token: boxel:write": "32610d8fec",
         "operator token: system-keys": "75deb4ecc5",
         "realm session: expired": "73884ea9f8",
@@ -16358,7 +16516,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "295487c02d",
         "OAuth token: boxel:read": "295487c02d",
         "OAuth token: boxel:read, assuming the reader": "469f21f2f8",
-        "OAuth token: boxel:spend-credit": "195fec6eb9",
+        "OAuth token: boxel:spend-credit": "62d4301d21",
         "OAuth token: boxel:write": "295487c02d",
         "operator token: system-keys": "295487c02d",
         "realm session: expired": "295487c02d",
@@ -16400,7 +16558,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "d3e77b3191",
         "OAuth token: boxel:read": "d3e77b3191",
         "OAuth token: boxel:read, assuming the reader": "9fd913da0c",
-        "OAuth token: boxel:spend-credit": "27680882d8",
+        "OAuth token: boxel:spend-credit": "0b373e0003",
         "OAuth token: boxel:write": "d3e77b3191",
         "operator token: system-keys": "d3e77b3191",
         "realm session: expired": "d3e77b3191",
@@ -16484,7 +16642,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "e0ef6473e7",
         "OAuth token: boxel:read": "e0ef6473e7",
         "OAuth token: boxel:read, assuming the reader": "25c2ccdf1c",
-        "OAuth token: boxel:spend-credit": "c8ef7957c4",
+        "OAuth token: boxel:spend-credit": "e8fc2fe1b4",
         "OAuth token: boxel:write": "e0ef6473e7",
         "operator token: system-keys": "e0ef6473e7",
         "realm session: expired": "e0ef6473e7",
@@ -16526,7 +16684,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "51a8c03230",
         "OAuth token: boxel:read": "51a8c03230",
         "OAuth token: boxel:read, assuming the reader": "93acf88e53",
-        "OAuth token: boxel:spend-credit": "a3e676568a",
+        "OAuth token: boxel:spend-credit": "5439f370e7",
         "OAuth token: boxel:write": "51a8c03230",
         "operator token: system-keys": "51a8c03230",
         "realm session: expired": "51a8c03230",
@@ -16568,7 +16726,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "1cc1ea92ea",
         "OAuth token: boxel:read": "1cc1ea92ea",
         "OAuth token: boxel:read, assuming the reader": "7584767251",
-        "OAuth token: boxel:spend-credit": "dfe032ce17",
+        "OAuth token: boxel:spend-credit": "af266fd35a",
         "OAuth token: boxel:write": "1cc1ea92ea",
         "operator token: system-keys": "1cc1ea92ea",
         "realm session: expired": "1cc1ea92ea",
@@ -16610,7 +16768,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "5802b3d416",
         "OAuth token: boxel:read": "5802b3d416",
         "OAuth token: boxel:read, assuming the reader": "08b47322d6",
-        "OAuth token: boxel:spend-credit": "22f140ee04",
+        "OAuth token: boxel:spend-credit": "752cf48186",
         "OAuth token: boxel:write": "5802b3d416",
         "operator token: system-keys": "5802b3d416",
         "realm session: expired": "5802b3d416",
@@ -16652,7 +16810,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "aaad07d75e",
         "OAuth token: boxel:read": "aaad07d75e",
         "OAuth token: boxel:read, assuming the reader": "6263034e65",
-        "OAuth token: boxel:spend-credit": "abeb593859",
+        "OAuth token: boxel:spend-credit": "06b5d958ec",
         "OAuth token: boxel:write": "aaad07d75e",
         "operator token: system-keys": "aaad07d75e",
         "realm session: expired": "aaad07d75e",
@@ -16694,7 +16852,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "62776e5c1a",
         "OAuth token: boxel:read": "62776e5c1a",
         "OAuth token: boxel:read, assuming the reader": "a79b4eb4e9",
-        "OAuth token: boxel:spend-credit": "1dc403979f",
+        "OAuth token: boxel:spend-credit": "3eb1e35076",
         "OAuth token: boxel:write": "62776e5c1a",
         "operator token: system-keys": "62776e5c1a",
         "realm session: expired": "62776e5c1a",
@@ -16736,7 +16894,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "2ffb3468ae",
         "OAuth token: boxel:read": "2ffb3468ae",
         "OAuth token: boxel:read, assuming the reader": "2278fad1b1",
-        "OAuth token: boxel:spend-credit": "f2252c77f8",
+        "OAuth token: boxel:spend-credit": "b88a7ec1bb",
         "OAuth token: boxel:write": "2ffb3468ae",
         "operator token: system-keys": "2ffb3468ae",
         "realm session: expired": "2ffb3468ae",
@@ -16815,12 +16973,12 @@
         "Grafana secret": "138c07daa8",
         "monitoring token": "30b6d64dd5",
         "none": "76ca006285",
-        "OAuth tab token: capture": "a68c3f9b2f",
+        "OAuth tab token: capture": "926ad06251",
         "OAuth tab token: run-command": "94be93fd1f",
         "OAuth tab token: run-command, boxel:spend-credit": "94be93fd1f",
-        "OAuth token: boxel:read": "112a646b2a",
-        "OAuth token: boxel:read, assuming the reader": "112a646b2a",
-        "OAuth token: boxel:spend-credit": "112a646b2a",
+        "OAuth token: boxel:read": "5765b43b0d",
+        "OAuth token: boxel:read, assuming the reader": "5765b43b0d",
+        "OAuth token: boxel:spend-credit": "d8618872bf",
         "OAuth token: boxel:write": "94be93fd1f",
         "operator token: system-keys": "1520fe9389",
         "realm session: expired": "9b2da6e92d",
@@ -16857,12 +17015,12 @@
         "Grafana secret": "d183730806",
         "monitoring token": "91834789e1",
         "none": "75e519d09a",
-        "OAuth tab token: capture": "2af796235a",
+        "OAuth tab token: capture": "1f3cae0c49",
         "OAuth tab token: run-command": "e7c8a7a9e6",
         "OAuth tab token: run-command, boxel:spend-credit": "e7c8a7a9e6",
-        "OAuth token: boxel:read": "d7c52a25ee",
-        "OAuth token: boxel:read, assuming the reader": "d7c52a25ee",
-        "OAuth token: boxel:spend-credit": "d7c52a25ee",
+        "OAuth token: boxel:read": "5397f36a1c",
+        "OAuth token: boxel:read, assuming the reader": "5397f36a1c",
+        "OAuth token: boxel:spend-credit": "aa719954d5",
         "OAuth token: boxel:write": "e7c8a7a9e6",
         "operator token: system-keys": "dec639946c",
         "realm session: expired": "bf895ff23a",
@@ -16904,7 +17062,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "2f79f03afb",
         "OAuth token: boxel:read": "2f79f03afb",
         "OAuth token: boxel:read, assuming the reader": "ffb3158355",
-        "OAuth token: boxel:spend-credit": "dd9a215010",
+        "OAuth token: boxel:spend-credit": "cd7f40705b",
         "OAuth token: boxel:write": "2f79f03afb",
         "operator token: system-keys": "2f79f03afb",
         "realm session: expired": "2f79f03afb",
@@ -16983,12 +17141,12 @@
         "Grafana secret": "2f9bd2f072",
         "monitoring token": "13c178902c",
         "none": "1bf4114a56",
-        "OAuth tab token: capture": "ac27a08daf",
+        "OAuth tab token: capture": "f435db44dd",
         "OAuth tab token: run-command": "6af016c85b",
         "OAuth tab token: run-command, boxel:spend-credit": "6af016c85b",
-        "OAuth token: boxel:read": "eff0ca246a",
-        "OAuth token: boxel:read, assuming the reader": "eff0ca246a",
-        "OAuth token: boxel:spend-credit": "eff0ca246a",
+        "OAuth token: boxel:read": "40c50cb25e",
+        "OAuth token: boxel:read, assuming the reader": "40c50cb25e",
+        "OAuth token: boxel:spend-credit": "8e9ab694ac",
         "OAuth token: boxel:write": "6af016c85b",
         "operator token: system-keys": "d09d3cfcf8",
         "realm session: expired": "1af99f334f",
@@ -17109,12 +17267,12 @@
         "Grafana secret": "52c35cb5e6",
         "monitoring token": "ae7baaf1af",
         "none": "dce20e8935",
-        "OAuth tab token: capture": "fc3e2c2bb8",
+        "OAuth tab token: capture": "acd2e98c4e",
         "OAuth tab token: run-command": "a5470e8a2d",
         "OAuth tab token: run-command, boxel:spend-credit": "a5470e8a2d",
-        "OAuth token: boxel:read": "03579750cc",
-        "OAuth token: boxel:read, assuming the reader": "03579750cc",
-        "OAuth token: boxel:spend-credit": "03579750cc",
+        "OAuth token: boxel:read": "e1ab16bc56",
+        "OAuth token: boxel:read, assuming the reader": "e1ab16bc56",
+        "OAuth token: boxel:spend-credit": "a3d0e46dbb",
         "OAuth token: boxel:write": "a5470e8a2d",
         "operator token: system-keys": "5a1d3904bf",
         "realm session: expired": "698f89fc5d",
@@ -17198,7 +17356,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "9823221e27",
         "OAuth token: boxel:read": "9823221e27",
         "OAuth token: boxel:read, assuming the reader": "3e293adff0",
-        "OAuth token: boxel:spend-credit": "1e01d5b25a",
+        "OAuth token: boxel:spend-credit": "894cb8bf72",
         "OAuth token: boxel:write": "9823221e27",
         "operator token: system-keys": "9823221e27",
         "realm session: expired": "9823221e27",
@@ -17240,7 +17398,7 @@
         "OAuth tab token: run-command, boxel:spend-credit": "d4418e16a4",
         "OAuth token: boxel:read": "d4418e16a4",
         "OAuth token: boxel:read, assuming the reader": "2962656906",
-        "OAuth token: boxel:spend-credit": "09007d154a",
+        "OAuth token: boxel:spend-credit": "c4fc6fcb13",
         "OAuth token: boxel:write": "d4418e16a4",
         "operator token: system-keys": "d4418e16a4",
         "realm session: expired": "d4418e16a4",
