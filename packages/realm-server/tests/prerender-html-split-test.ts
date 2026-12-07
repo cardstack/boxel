@@ -32,6 +32,11 @@ import { runPrerenderHtmlPass } from '@cardstack/runtime-common/index-runner/pre
 // Registers the `prerender_html` coalesce handler at load time.
 import '@cardstack/runtime-common/tasks/prerender-html';
 import type { PrerenderHtmlArgs } from '@cardstack/runtime-common/tasks/prerender-html';
+import {
+  forgetReleasedJob,
+  JobReleasedError,
+  releaseJob,
+} from '@cardstack/runtime-common/queue';
 import type { SpawningIndexPass } from '@cardstack/runtime-common/jobs/prerender-html';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
@@ -2549,6 +2554,96 @@ module(basename(import.meta.filename), function () {
           'and records no index generation',
         );
         assert.strictEqual(result.generation, 5);
+      });
+
+      // The queue lets go of a job that something else finished, or that went
+      // quiet for its whole deadline, and runs its next job beside the handler
+      // it stopped waiting for. These pin how soon that handler stops.
+      module('a pass the queue released', function (hooks) {
+        const releasedReservation = 9101;
+
+        function releasedJobInfo() {
+          return { ...jobInfo(), reservationId: releasedReservation };
+        }
+
+        hooks.afterEach(function () {
+          forgetReleasedJob(releasedReservation);
+        });
+
+        test('stops waiting on its spawning pass and renders nothing', async function (assert) {
+          let spawner = await insertIndexJob();
+          let visited: string[] = [];
+          let pass = runPrerenderHtmlPass({
+            ...passArgs({ spawningIndexPasses: passes(spawner), visited }),
+            jobInfo: releasedJobInfo(),
+          });
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          assert.deepEqual(visited, [], 'the visits are held on the pass');
+
+          releaseJob(releasedReservation);
+          await assert.rejects(
+            pass,
+            (e: unknown) => e instanceof JobReleasedError,
+            'the pass ends as soon as the queue releases it, not when its spawning pass commits',
+          );
+          assert.deepEqual(visited, [], 'nothing was rendered');
+          assert.strictEqual(
+            await productionRow(cardURL),
+            undefined,
+            'and nothing was published',
+          );
+        });
+
+        test('stops after the file it is on', async function (assert) {
+          await commitIndexPass({
+            jobId: await insertIndexJob(),
+            generation: 1,
+            urls: [cardURL],
+          });
+          let urls = [
+            cardURL,
+            `${testRealm}gated-2.json`,
+            `${testRealm}gated-3.json`,
+          ];
+          let visited: string[] = [];
+          let recording = visitRecordingPrerenderer(visited);
+          let prerenderer: Prerenderer = {
+            ...recording,
+            async prerenderVisit(args) {
+              let result = await recording.prerenderVisit(args);
+              // The queue lets go while the first file is rendering.
+              releaseJob(releasedReservation);
+              return result;
+            },
+          };
+          await assert.rejects(
+            runPrerenderHtmlPass({
+              ...passArgs({ spawningIndexPasses: [], visited }),
+              changes: urls.map((url) => ({
+                url,
+                operation: 'update' as const,
+              })),
+              generation: 1,
+              spawningJobId: null,
+              reader: stubReader(new Map(urls.map((url) => [url, cardSource]))),
+              prerenderer,
+              jobInfo: releasedJobInfo(),
+            }),
+            (e: unknown) => e instanceof JobReleasedError,
+          );
+          assert.deepEqual(
+            visited,
+            [cardURL],
+            'the pass finished the file it was on and rendered no other',
+          );
+          for (let url of urls) {
+            assert.strictEqual(
+              await productionRow(url),
+              undefined,
+              `${url} was not published`,
+            );
+          }
+        });
       });
     });
 

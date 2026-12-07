@@ -138,7 +138,10 @@ export function heartbeatJob(reservationId: number | undefined): void {
 // itself is not interrupted: its worker moves on and the handler runs next to
 // the next job until it settles. A handler that loops over many files checks
 // `throwIfJobReleased` between them, so a released handler stops after the
-// file it is on instead of working through the rest of its batch.
+// file it is on instead of working through the rest of its batch. The
+// prerender pass's earlier phases that also run long, the module pre-warm
+// sweep and the wait for its spawning index passes, check `jobReleased` and
+// end early, leaving the visit loop's check to stop the pass.
 let releasedJobs = new Set<number>();
 
 export class JobReleasedError extends Error {
