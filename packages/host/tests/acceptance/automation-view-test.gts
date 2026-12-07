@@ -200,16 +200,31 @@ function onViewerClock(iso: string, known: Record<string, string>): string {
 
 // How a trigger zone's clock reads a moment, as the fitted and embedded
 // views word it beside the viewer's time: "(7:30 AM Denver time)", with the
-// day when the zone's day differs from the viewer's. The readings for the
-// zones the tests run in are spelled out; any other zone reads through Intl.
+// day when the zone's day differs from the viewer's. Empty when the zone's
+// clock reads the moment the same as the viewer's, since the card then
+// shows one time. The readings for the zones the tests run in are spelled
+// out; any other zone reads through Intl.
 function zoneTime(
   iso: string,
   timeZone: string,
   city: string,
   known: Record<string, string>,
 ): string {
-  if (known[VIEWER_ZONE]) {
+  if (VIEWER_ZONE in known) {
     return known[VIEWER_ZONE];
+  }
+  let wall = (zone: string) =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: zone,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(iso));
+  if (wall(timeZone) === wall(VIEWER_ZONE)) {
+    return '';
   }
   let day = (zone: string) =>
     new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date(iso));
@@ -2499,13 +2514,11 @@ module('Acceptance | automation view', function (hooks) {
       UTC: 'Jan 1, 9:30 AM',
       'America/New_York': 'Jan 1, 4:30 AM',
     })} your time`;
-    let chicagoDue =
-      VIEWER_ZONE === 'America/Chicago'
-        ? ''
-        : ` ${zoneTime(deadline, 'America/Chicago', 'Chicago', {
-            UTC: '(3:30 AM Chicago time)',
-            'America/New_York': '(3:30 AM Chicago time)',
-          })}`;
+    let chicagoZone = zoneTime(deadline, 'America/Chicago', 'Chicago', {
+      UTC: '(3:30 AM Chicago time)',
+      'America/New_York': '(3:30 AM Chicago time)',
+    });
+    let chicagoDue = chicagoZone ? ` ${chicagoZone}` : '';
     await openFormat('embedded');
     await waitFor('[data-test-automation-embedded-waiting-batch]', {
       timeout: 10000,
@@ -2600,10 +2613,12 @@ module('Acceptance | automation view', function (hooks) {
     assert
       .dom('[data-test-automation-embedded-next]')
       .includesText(viewerNext, "the next run reads on the viewer's clock");
-    if (!denverViewer) {
+    if (denverNext) {
       assert
         .dom('[data-test-automation-embedded-next-zone]')
         .hasText(denverNext, "the trigger's own clock follows, named");
+    } else {
+      assert.dom('[data-test-automation-embedded-next-zone]').doesNotExist();
     }
 
     await openFormat('fitted', DENVER);
@@ -2649,7 +2664,7 @@ module('Acceptance | automation view', function (hooks) {
     assert
       .dom(`${roomy} [data-test-automation-fitted-next]`)
       .includesText(viewerNext);
-    if (!denverViewer) {
+    if (denverNext) {
       assert
         .dom(`${roomy} [data-test-automation-fitted-next-zone]`)
         .isVisible("a roomy size has room for the trigger's own time")
@@ -2716,14 +2731,17 @@ module('Acceptance | automation view', function (hooks) {
       })} your time`,
       "the next run reads on the viewer's clock",
     );
-    if (VIEWER_ZONE !== 'America/Denver') {
-      assert.dom('[data-test-automation-embedded-next-zone]').hasText(
-        zoneTime(denverNext, 'America/Denver', 'Denver', {
-          UTC: '(7:30 AM Denver time)',
-          'America/New_York': '(7:30 AM Denver time)',
-        }),
-        "the next run names the zone of the trigger that fires it, Denver's",
-      );
+    let denverZone = zoneTime(denverNext, 'America/Denver', 'Denver', {
+      UTC: '(7:30 AM Denver time)',
+      'America/New_York': '(7:30 AM Denver time)',
+    });
+    if (denverZone) {
+      assert
+        .dom('[data-test-automation-embedded-next-zone]')
+        .hasText(
+          denverZone,
+          "the next run names the zone of the trigger that fires it, Denver's",
+        );
     }
 
     await openIsolated(TWO_ZONES);
@@ -2772,6 +2790,46 @@ module('Acceptance | automation view', function (hooks) {
         ),
         "the viewer's own time names the day when the viewer's day differs",
       );
+
+    // Tokyo's schedule, listed second, fires first: the bracket names
+    // Tokyo, with Tokyo's day when Tokyo's day differs from the viewer's.
+    let denverLater = '2030-01-03T14:30:00.000Z';
+    answer = {
+      status: 200,
+      attributes: {
+        ...ACTIVE,
+        nextRun: tokyoNext,
+        lastFinishedAt: lastRun,
+        triggers: [
+          { label: 'morning', runs: 4, nextRun: denverLater, spent: false },
+          { label: 'evening', runs: 4, nextRun: tokyoNext, spent: false },
+        ],
+      },
+    };
+    let tokyoZone = zoneTime(tokyoNext, 'Asia/Tokyo', 'Tokyo', {
+      UTC: '(Jan 3, 7:00 AM Tokyo time)',
+      'America/New_York': '(Jan 3, 7:00 AM Tokyo time)',
+    });
+    await openIsolated(TWO_ZONES);
+    await openFormat('embedded', TWO_ZONES);
+    await waitUntil(
+      () =>
+        text('[data-test-automation-embedded-next]')?.includes(
+          `${onViewerClock(tokyoNext, {
+            UTC: 'Jan 2, 10:00 PM',
+            'America/New_York': 'Jan 2, 5:00 PM',
+          })} your time`,
+        ),
+      { timeout: 10000, timeoutMessage: "Tokyo's next run never showed" },
+    );
+    if (tokyoZone) {
+      assert
+        .dom('[data-test-automation-embedded-next-zone]')
+        .hasText(
+          tokyoZone,
+          "the bracket names the zone of the trigger that fires next, not the first trigger's",
+        );
+    }
   });
 
   test("a schedule in the viewer's own zone shows one time", async function (assert) {
