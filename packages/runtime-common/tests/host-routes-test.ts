@@ -1475,7 +1475,9 @@ const tests: SharedTests<unknown> = Object.freeze({
         { path: '404', instance: instance('lost') },
         { path: '404' },
         { path: '404', card: './Person/:id' },
-        { path: '404', card: './lost' },
+        { path: '404', card: './lost?x=1' },
+        { path: '404', card: './lost#top' },
+        { path: '404', card: './lost.json', routes: [{ path: '/more' }] },
         { path: '404', card: './lost-again' },
         {
           path: '/people/:id',
@@ -1490,6 +1492,9 @@ const tests: SharedTests<unknown> = Object.freeze({
         { code: 'invalid-status-page', path: '404', dropped: true },
         { code: 'invalid-status-page', path: '404', dropped: true },
         { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-status-page', path: '404/more', dropped: true },
         { code: 'invalid-status-page', path: '404', dropped: true },
         { code: 'invalid-path', path: '/people/:id404', dropped: true },
       ]);

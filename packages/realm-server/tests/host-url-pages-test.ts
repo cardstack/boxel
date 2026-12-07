@@ -143,6 +143,8 @@ function governedRealmConfig() {
     { path: '/about' },
     { path: '/docs/:id', card: './docs/:id' },
     { path: '/people/:id', card: './team/:id' },
+    // A 404 page that visitors may not read.
+    { path: '404', card: './secret' },
   ];
   doc.data.relationships = {
     'hostRoutingRules.0.instance': { links: { self: './about' } },
@@ -435,6 +437,10 @@ module(basename(import.meta.filename), function (hooks) {
       "the page is the not-found card's stored markup",
     );
     assert.strictEqual(response.headers['etag'], undefined);
+    assert.false(
+      /og:url|rel="canonical"/.test(response.text),
+      "a not-found page names no address, not the 404 card's either",
+    );
     assert.strictEqual(
       hostConfig(response.text).hostNotFoundCard,
       `http://${OPEN_HOST}/lost`,
@@ -450,11 +456,16 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a realm whose rules name no 404 page gets the platform page with status 404', async function (assert) {
+  test("a 404 page's card that visitors may not read is not sent as stored markup", async function (assert) {
     let response = await page('/docs/missing', GOVERNED_HOST);
 
     assert.strictEqual(response.status, 404, response.text.slice(0, 300));
-    assert.strictEqual(hostConfig(response.text).hostNotFoundCard, undefined);
+    assert.false(response.text.includes('Top secret'));
+    assert.strictEqual(
+      hostConfig(response.text).hostNotFoundCard,
+      `http://${GOVERNED_HOST}/secret`,
+      'the app is still told the card, and loads it as the visitor',
+    );
   });
 
   test("the realm's own URL serves the bare shell to visitors when the realm has no public read", async function (assert) {

@@ -10,6 +10,7 @@ import stringify from 'safe-stable-stringify';
 
 import {
   HOST_APP_QUERY_PARAMS,
+  isCardErrorJSONAPI,
   isRedirectRoutingRule,
 } from '@cardstack/runtime-common';
 import { isFileDefInstance } from '@cardstack/runtime-common/code-ref';
@@ -523,7 +524,7 @@ export default class Card extends Route {
       notFoundCardId &&
       stackItems.length === 0 &&
       model &&
-      'status' in model &&
+      isCardErrorJSONAPI(model) &&
       model.status === 404
     ) {
       headCardId = notFoundCardId;

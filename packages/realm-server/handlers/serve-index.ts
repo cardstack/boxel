@@ -1200,6 +1200,20 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       }
     }
 
+    // A not-found page has no address to name, and the card whose head it
+    // shows names its own: the canonical link and og:url of that head would
+    // send a link preview of the missing address to the 404 card.
+    if (notFound && headHTML != null) {
+      let container = doc.createElement('div');
+      container.innerHTML = headHTML;
+      for (let element of container.querySelectorAll(
+        'link[rel~="canonical" i], meta[property="og:url" i], meta[name="og:url" i]',
+      )) {
+        element.remove();
+      }
+      headHTML = container.innerHTML;
+    }
+
     if (headHTML != null) {
       headLog.debug(
         `Injecting head HTML for ${cardURL.href} (length ${headHTML.length})\n${truncateLogLines(

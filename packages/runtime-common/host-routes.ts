@@ -691,17 +691,35 @@ class Validator {
     } catch {
       cardURL = undefined;
     }
-    if (!cardURL || hasParamSegment(cardURL.pathname)) {
+    if (
+      !cardURL ||
+      cardURL.search ||
+      cardURL.hash ||
+      hasParamSegment(cardURL.pathname)
+    ) {
       return drop(`The ${path} page's card ${card} is not the id of a card`);
     }
+    // A card's id has no `.json`; the file name of the card is taken as its
+    // id.
+    cardURL.pathname = cardURL.pathname.replace(/\.json$/, '');
     if (!this.realmPaths.inRealm(cardURL)) {
       return drop(`The ${path} page's card ${card} is outside this realm`);
     }
     if (this.statusCards[path]) {
       return drop(`An earlier rule already names the ${path} page`);
     }
-    if (rule.routes && rule.routes.length > 0) {
-      this.warnDescendantsDropped(rule.routes, position, path);
+    // The page is kept. It serves no path, so nothing can nest under it.
+    for (let [index, child] of (rule.routes ?? []).entries()) {
+      this.warn(
+        'invalid-status-page',
+        `The ${path} page cannot have child routes`,
+        [...position, index],
+        joinRoutingPaths(
+          path,
+          typeof child.path === 'string' ? child.path : '',
+        ),
+        true,
+      );
     }
     this.statusCards[path] = cardURL.href;
   }
