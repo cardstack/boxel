@@ -809,8 +809,8 @@ export interface RenderTimeoutDiagnostics extends BuildModelDiagnostics {
   // load-stability passes it ran, and the time those passes spent waiting on
   // the store's in-flight loads and on the next render frame. `totalMs` is
   // the loop's wall-clock as the page measured it. Absent when the page
-  // reported no settle (an older host build, or a terminal state before the
-  // settle hook ran).
+  // reported no settle (a host build whose settle hook resolves without a
+  // report, or a terminal state before the settle hook ran).
   metaSettle?: RenderSettleReport;
   // Render-phase breadcrumb set by the host app as it progresses. If
   // missing, we never reached the host route (stalled in launch/fetch).
