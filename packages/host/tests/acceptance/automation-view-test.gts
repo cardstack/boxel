@@ -2057,7 +2057,7 @@ module('Acceptance | automation view', function (hooks) {
       .includesText('Waiting for batched AI, due Jan 1');
   });
 
-  test('a run whose next pass is queued after batched AI is the run in progress: Run milestones marks the milestone the run waited in as continuing, and the fitted and embedded views say the run waits to go on', async function (assert) {
+  test('a run whose next pass is queued after batched AI is the run in progress: Run milestones marks the milestone the run waited in as continuing, and the fitted and embedded views say the run continues, with no batch line', async function (assert) {
     answer = {
       status: 200,
       attributes: {
@@ -2109,7 +2109,7 @@ module('Acceptance | automation view', function (hooks) {
     assert
       .dom('[data-test-automation-milestones-lead]')
       .hasText(
-        'The milestones the script has reported on the run in progress. The wait for batched AI is over, and Boxel continues the run once a Boxel worker is free.',
+        'The milestones the script has reported on the run in progress. The wait for batched AI is over, and the run continues once a Boxel worker is free.',
       );
     let states = [
       ...document.querySelectorAll(
@@ -2144,10 +2144,8 @@ module('Acceptance | automation view', function (hooks) {
       .includesText('Continuing in Write the forecast after batched AI');
     assert
       .dom('[data-test-automation-embedded-waiting-batch]')
-      .hasText(
-        'Waiting for the run to go on after batched AI',
-        'the run waits on no batch, though its deadline is ahead',
-      );
+      .doesNotExist('the run waits on no batch, though its deadline is ahead');
+    assert.dom('[data-test-automation-embedded-next]').exists();
     await openFormat('fitted');
     await waitFor('[data-test-automation-fitted-milestones="running"]', {
       timeout: 10000,
@@ -2155,9 +2153,8 @@ module('Acceptance | automation view', function (hooks) {
     assert
       .dom('[data-test-automation-fitted-focus]')
       .hasText('Continuing in Write the forecast after batched AI');
-    assert
-      .dom('[data-test-automation-fitted-waiting-batch]')
-      .hasText('Waiting for the run to go on after batched AI');
+    assert.dom('[data-test-automation-fitted-waiting-batch]').doesNotExist();
+    assert.dom('[data-test-automation-fitted-next]').exists();
   });
 
   test('the fitted and embedded views show the milestone a run is in', async function (assert) {
@@ -5370,6 +5367,79 @@ module('Acceptance | automation view', function (hooks) {
             ),
             'the batch says the run continues shortly, not at the deadline',
           );
+        });
+
+        test('a run whose next pass is queued after batched AI reads as continuing in the milestone its pass sent the batch in, with no time left', async function (assert) {
+          list([
+            run('digest', {
+              state: 'pending',
+              step: 'script',
+              finishedAt: null,
+              milestones: milestones(
+                'digest',
+                'pending',
+                [
+                  { name: 'Fetch open issues', ms: 3000 },
+                  { name: 'Group by label', ms: 4000, ended: false },
+                ],
+                { finishedAt: null },
+              ),
+              waitingFor: { kind: 'worker' },
+            }),
+          ]);
+          logs.set('digest', { state: 'pending', lines: [] });
+          // The batch stays open, its deadline ahead, until the queued pass
+          // reads the batch's results.
+          reports.set(
+            'digest',
+            report({
+              state: 'pending',
+              timings: WAITING_TIMINGS,
+              milestones: WAITING,
+              batches: [BATCH],
+            }),
+          );
+          await openRun('digest', 'Continuing after batched AI');
+          await waitFor(
+            '[data-test-automation-run-timeline="digest"] [data-test-automation-run-batch]',
+            { timeout: 10000 },
+          );
+          assert.deepEqual(
+            markers('digest'),
+            ['reached', 'reached', 'running', 'not-started', 'not-started'],
+            'the run is still in the milestone its pass sent the batch in',
+          );
+          let timeline =
+            text(
+              '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
+            ) ?? '';
+          assert.true(
+            timeline.includes('Continuing'),
+            'the milestone continues',
+          );
+          assert.false(
+            timeline.includes('Waiting for batched AI'),
+            'the run no longer waits on its batch',
+          );
+          assert.false(
+            timeline.includes('Waiting to start'),
+            'the run started long ago',
+          );
+          assert
+            .dom('[data-test-automation-run-batch-left]')
+            .doesNotExist('the run waits on no deadline');
+          assert.true(
+            batchText('digest').includes(
+              'The wait for the batch is over, and the run continues once a Boxel worker is free.',
+            ),
+          );
+          assert
+            .dom(
+              '[data-test-automation-run="digest"] [data-test-automation-run-progress]',
+            )
+            .hasText(
+              'Continuing after batched AI in milestone 2 of 3: Group by label',
+            );
         });
 
         test('the open row of a run whose batch cost is pending reads the batch again on any job event for the automation', async function (assert) {

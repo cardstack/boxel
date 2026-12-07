@@ -1880,7 +1880,9 @@ step or its run milestone changes. The event is `JobEventContent` in
   started has no step (`null`). An ended run keeps the step it got to, so a
   run that admission refused reads `error` at `admission`. An attempt that
   takes a run over from another clears `admitted_at`, so the retry's own
-  admission reads as `admission` again.
+  admission reads as `admission` again. A run between passes on batched AI
+  reads `script`: a `waiting` run, and a `pending` run that has waited on a
+  batch (`overlay_base_attempt` set) with its next pass queued.
 - **`milestone`** is the name of the run's last `automation_run_milestones`
   row, or `null` before its first. A `/_run-log` request that records a
   task inside a milestone sends the event too, with the same `milestone`, so
@@ -2184,7 +2186,8 @@ A batch of AI requests (_Batched AI: one run that replays_) shows on its run's t
 - **The run's row** in the list reads **Waiting for batched AI** while the run is `waiting`, and one run carries every pass: the list has no row per pass.
 - **The Cost tab** leaves a pending batch out of the receipt, and says which batches are pending under it; the `batched_ai` line fills in once the settle job writes the charge.
 - **The Batched AI section** of the isolated view lists the automation's open batches from `_automation-status`'s `openBatches` (each with **Show the run**, the request count, the submission time, the deadline, OpenRouter's status, whether a pause holds the run, and the cost), whenever the card turns on batched AI or any batch is open, with a Pret UI `EmptyState` when none is.
-- **The fitted and embedded views**, and the realm config's Automations entry, read **Waiting for batched AI, due …** with the earliest open batch's deadline while the automation is active (or done, with the run of its last slot still going), no run is running (the run in progress may be the run waiting for batched AI, or the run whose next pass is queued), and no next run comes before that deadline; past the deadline, or once the run's next pass is queued, they read **Waiting for the run to go on after batched AI**. The fitted view shows the wait in place of the next run; a card that doesn't load falls back to `_automations`' `openBatches`. While the run in progress is the run waiting for batched AI, the Automations entry's line names the milestone the run waits in: **Waiting for batched AI in “milestone”, due …**. While the run in progress is the run whose next pass is queued, the Automations entry shows no deadline line and its glance says **Continuing in “milestone” after batched AI**.
+- **The fitted and embedded views**, and the realm config's Automations entry, read **Waiting for batched AI, due …** with the earliest open batch's deadline while the automation is active (or done, with the run of its last slot still going), no run is running (the run in progress may be the run waiting for batched AI), and no next run comes before that deadline; past the deadline they read **Waiting for the run to go on after batched AI**. The fitted view shows the wait in place of the next run; a card that doesn't load falls back to `_automations`' `openBatches`. While the run in progress is the run waiting for batched AI, the Automations entry's line names the milestone the run waits in: **Waiting for batched AI in “milestone”, due …**. While the run in progress is the run whose next pass is queued, none of them shows a batch line, though the batch stays open until that pass reads it: the headline and the Automations entry's glance say **Continuing in “milestone” after batched AI**.
+- **A run whose next pass is queued** reads the same way under Runs: its row reads **Continuing after batched AI** (the run list's `step` is `script`, as for a waiting run), the milestone its pass sent the batch in reads **Continuing** rather than as the open batch does, and the batch shows no time left.
 
 To see why a batch reads as it does, read its row with the query under _Batched AI_, and the charge:
 
