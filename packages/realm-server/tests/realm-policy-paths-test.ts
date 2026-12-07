@@ -1102,6 +1102,50 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('a verbatim create carried out by a declared create lands in its declared directory, judged there', async function (assert) {
+      await usePolicy([
+        {
+          targetType: MEMO,
+          grants: [{ operation: 'create', paths: ['memos/'] }],
+        },
+      ]);
+      let response = await request
+        .post(`${path(EDUCATION)}_atomic`)
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .set('Authorization', AUTH.reader())
+        .send(
+          JSON.stringify({
+            'atomic:operations': [
+              {
+                op: 'add',
+                href: './blog/Memo/written-here.json',
+                data: {
+                  type: 'card',
+                  attributes: { title: 'Verbatim' },
+                  meta: {
+                    adoptsFrom: { module: rri(MEMO.module), name: 'Memo' },
+                  },
+                },
+              },
+            ],
+          }),
+        );
+      assert.strictEqual(response.status, 201, response.text);
+      let id = (
+        JSON.parse(response.text) as {
+          'atomic:results': { data: { id: string } }[];
+        }
+      )['atomic:results'][0].data.id;
+      assert.true(
+        id.startsWith(`${EDUCATION}memos/Memo/`),
+        `stored in the declared directory: ${id}`,
+      );
+      assert.false(
+        await stored('blog/Memo/written-here.json'),
+        'not at the path the write named',
+      );
+    });
+
     test('a verbatim write outside every grant’s paths reads nothing stored there', async function (assert) {
       let before = education.__testOnlyPolicyTargetReads();
       let response = await atomic(
