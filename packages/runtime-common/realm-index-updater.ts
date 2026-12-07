@@ -437,8 +437,11 @@ export class RealmIndexUpdater {
   //     cards that depend on the module, which writes only rows a staging
   //     write never reads. The pass holds this gate until that phase has run,
   //     and no longer, however many dependents it goes on to re-index. The
-  //     phase writes shared state rather than this process's, so a write on
-  //     any replica resolves the new definitions once it has run;
+  //     phase drops definitions in shared tables, so once it has run a
+  //     lookup on any replica re-derives, from that replica's view of the
+  //     module's bytes (see `Realm.#runDefinitionPhase` for the peer that
+  //     has not yet seen the write). The gate itself tracks only this
+  //     process's passes: a write on a peer replica does not wait on it;
   //   - the realm's config document, whose indexed row overlays — and wins
   //     over — the settings read off disk, so a program reading a setting
   //     would otherwise see one the realm has already replaced. That row is

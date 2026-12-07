@@ -75,7 +75,11 @@ export function indexingWriterLane(
 // has run (see `RealmIndexUpdater.enqueueChanges`). In the writer's own lane
 // the writer's next save would queue behind the whole fan-out; here it runs
 // beside it, and the two reconcile when they commit, as two writers' passes
-// do.
+// do. It runs beside it only while the family has a writer slot free: a
+// fan-out holds one of the family's writer slots
+// (`MAX_CONCURRENT_WRITER_LANES_PER_FAMILY`) for its whole run, so with as
+// many fan-outs in flight as there are slots, every writer-lane pass in the
+// realm queues behind one.
 export function indexingFanOutLane(
   realmURL: string,
   initiatedBy: string | null | undefined,

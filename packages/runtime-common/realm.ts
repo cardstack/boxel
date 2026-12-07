@@ -2860,10 +2860,10 @@ export interface WriteOptions {
   // callers depend on).
   //
   // Note: in a mixed-batch `writeMany` call where a module is followed by
-  // an instance, the *intermediate* index flush that fileSerialization
-  // depends on is still awaited inline regardless of this flag — without
-  // it, the next instance's serialization would fail. This flag governs
-  // only the final indexing await. `/_atomic` does write mixed batches and
+  // an instance, the *intermediate* index flush ahead of the instance's
+  // serialization is still awaited inline regardless of this flag (see the
+  // flush in `_batchWriteUnlocked`). This flag governs only the final
+  // indexing await. `/_atomic` does write mixed batches and
   // so does reach that intermediate flush; the per-file `+source` POST and
   // the JSON-API card handlers do not, writing a single file and instances
   // respectively.
@@ -2875,9 +2875,9 @@ export interface WriteOptions {
   // covers it until that broadcast is sent. Absent, the wait is unbounded.
   // Ignored when `waitForIndex` is false, which does not wait at all.
   //
-  // Only the write's own final pass is bounded. The drain ahead of staging and
-  // a mixed batch's module flush are what the write's serialization resolves
-  // against, so a write cannot proceed without them.
+  // Only the write's own final pass is bounded. The drain ahead of staging
+  // (which waits for a module pass only until its definition phase has run)
+  // and a mixed batch's module flush are awaited in full.
   indexWaitBudgetMs?: number;
   // When false, the commit broadcasts none of its realm events — the
   // initiation, the file `update` and the `incremental` index event — while
@@ -6889,11 +6889,18 @@ export class Realm {
               : undefined;
 
         // Flush any modules written so far in this batch to the index
-        // BEFORE we serialize the next instance. fileSerialization calls
-        // lookupDefinition, which needs dependent modules to be indexed;
-        // without this, the first instance after a module in the batch
-        // throws FilterRefersToNonexistentTypeError and the whole atomic
-        // batch rolls back.
+        // BEFORE we serialize the next instance. The flush awaits the
+        // modules' whole index pass, its re-indexing of their dependents
+        // included, while the batch holds its write locks. That is more than
+        // the serialization resolves: fileSerialization reaches the type
+        // through lookupDefinition, which reads no index row, and the write
+        // path dropped each module's cached definition as its bytes landed —
+        // what a module pass's definition phase does, and all a save outside
+        // a batch waits for (see
+        // `RealmIndexUpdater.incrementalIndexingAffectingStaging`). An
+        // instance after a module in the batch is serialized behind the
+        // flush all the same, so this is the one save path that still waits
+        // out a module's fan-out.
         // TODO: we could be more precise here and keep track of what
         // modules the instances depend on and only flush when an instance
         // depends on a module that is part of this operation.
@@ -8244,12 +8251,11 @@ export class Realm {
             // on the POST URL. The query-param path is intended for
             // one-shot CLI / agent flows where Matrix subscription is
             // impractical and a search poll-loop would race indexing
-            // latency. Mixed module+instance batches are still
-            // serialized correctly: the in-loop intermediate flush in
-            // _batchWriteUnlocked at the `lastWriteType === 'module' &&
-            // currentWriteType === 'instance'` gate is always awaited,
-            // so an instance's fileSerialization sees its module already
-            // indexed.
+            // latency. In a mixed module+instance batch the in-loop
+            // intermediate flush in _batchWriteUnlocked at the
+            // `lastWriteType === 'module' && currentWriteType ===
+            // 'instance'` gate is always awaited, so an instance is
+            // serialized after its module's pass has settled.
             writeResults = await this._batchWriteUnlocked(files, {
               clientRequestId: request.headers.get('X-Boxel-Client-Request-Id'),
               serializeFile: true,
@@ -18243,16 +18249,20 @@ export class Realm {
   // definitions of the modules and of every module built on them, so the next
   // lookup re-derives each from the new source — the order, and the reason
   // for it, the write path gives where it drops a written module's
-  // definition. Both land in shared tables, so the phase holds on every
-  // replica once it returns.
+  // definition. Both land in shared tables, so once the phase returns a
+  // lookup on any replica misses and re-derives. What it re-derives from is
+  // that replica's view of the module's bytes: a peer that has not yet
+  // applied the write's file notification, which is best-effort and applied
+  // asynchronously, can still derive and cache the old definition after this
+  // returns. Nothing here waits on peers.
   //
-  // For a module the write path wrote this repeats what it did as the bytes
-  // landed, and that is the point of running it here as well: by now the
-  // write's file notification has had time to reach peer replicas, so a peer
-  // that re-derived a definition from bytes it had not yet dropped has that
-  // definition dropped again. A module removed through the realm has had
-  // nothing done for it until now, since the removal path drops no
-  // definitions of its own.
+  // For a module the write path wrote this repeats the drop it made as the
+  // bytes landed, so a definition a peer re-derived from stale bytes between
+  // that drop and this phase is dropped again. That narrows the window to
+  // the gap between the write and this phase; it does not close it, and the
+  // pass's own invalidation when it settles is the backstop. A module
+  // removed through the realm has had nothing done for it until now, since
+  // the removal path drops no definitions of its own.
   async #runDefinitionPhase(moduleURLs: URL[]): Promise<void> {
     await mintRealmLoaderEpoch(this.#dbAdapter, this.url);
     await this.handleExecutableInvalidations(moduleURLs);
