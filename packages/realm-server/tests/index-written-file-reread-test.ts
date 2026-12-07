@@ -191,11 +191,14 @@ module(basename(import.meta.filename), function () {
         readSteps.reread +
         readSteps.createdAt +
         readSteps.parse +
-        (readSteps.contentMeta ?? 0) +
-        readSteps.prep;
+        (readSteps.contentMeta ?? 0);
       assert.ok(
-        serialReadSpans <= read,
-        `the read's serial spans (${serialReadSpans}) fit inside read (${read})`,
+        serialReadSpans <= readSteps.readStage,
+        `the read's serial spans (${serialReadSpans}) fit inside readStage (${readSteps.readStage})`,
+      );
+      assert.ok(
+        readSteps.readWait + readSteps.prep <= read,
+        `the wait on the read and the prep (${JSON.stringify(readSteps)}) fit inside read (${read})`,
       );
     });
 

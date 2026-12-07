@@ -74,8 +74,11 @@ import {
   type DiscoverInvalidationsResult,
 } from './index-runner/discover-invalidations.ts';
 import {
+  readFileForIndexing,
   renderFileForIndexing,
   routeIndexVisitResult,
+  type IndexVisitDeferredRereads,
+  type IndexVisitFileRead,
   type IndexVisitRenderResult,
 } from './index-runner/visit-file.ts';
 import { performCardIndexing } from './index-runner/card-indexer.ts';
@@ -94,6 +97,18 @@ type VisitRenderOutcome =
   | { status: 'rendered'; result: IndexVisitRenderResult }
   | { status: 'skipped' }
   | { status: 'error'; error: unknown };
+
+// A visit's read, folded so that a read held unclaimed never rejects
+// unobserved. `chars` is the content it holds, for the read-ahead window's cap.
+// `deferred` is a read made ahead that found no file and left its re-reads to
+// the visit.
+type VisitReadOutcome =
+  | { status: 'read'; read: IndexVisitFileRead; chars: number }
+  | { status: 'deferred'; deferred: IndexVisitDeferredRereads; chars: 0 }
+  | { status: 'skipped'; chars: 0 }
+  | { status: 'error'; error: unknown; chars: 0 };
+// A read once its visit has claimed it: any deferred re-reads have run.
+type ClaimedVisitRead = Exclude<VisitReadOutcome, { status: 'deferred' }>;
 
 // A render that times out while its page is idle — main thread responsive, no
 // script running, nothing fetching, no module import or document load in
@@ -127,6 +142,39 @@ const IDLE_SCRIPT_BUSY_MAX = 0.05;
 const RENDER_TIMEOUT_TITLE = 'Render timeout';
 // How many reads `#removalsBackOnDisk` keeps in flight against the realm.
 const REMOVAL_READ_CONCURRENCY = 8;
+
+// The visit loop reads files ahead of the visit rendering, so a visit starts
+// with its bytes in hand instead of waiting on a realm round-trip between
+// renders. At most this many visits' reads are in flight or held unclaimed at
+// once. The realm answers each read in milliseconds, so the window adds little
+// load on it; its job is to cover a read's round-trip latency, not to fan out.
+// 0 turns read-ahead off: each visit reads its file as it starts.
+const DEFAULT_VISIT_READ_AHEAD = 6;
+// The window also stops growing once the reads it holds unclaimed reach this
+// many characters of file content, so a realm of multi-megabyte files holds a
+// bounded amount in memory. A read already in flight finishes regardless, and
+// the read for the visit about to render is never held back.
+const DEFAULT_VISIT_READ_AHEAD_CHARS = 32 * 1024 * 1024;
+
+function nonNegativeIntFromEnv(name: string, fallback: number): number {
+  let value = Number(
+    (
+      globalThis as {
+        process?: { env?: Record<string, string | undefined> };
+      }
+    ).process?.env?.[name],
+  );
+  return Number.isInteger(value) && value >= 0 ? value : fallback;
+}
+
+export const VISIT_READ_AHEAD = nonNegativeIntFromEnv(
+  'INDEX_VISIT_READ_AHEAD',
+  DEFAULT_VISIT_READ_AHEAD,
+);
+export const VISIT_READ_AHEAD_CHARS = nonNegativeIntFromEnv(
+  'INDEX_VISIT_READ_AHEAD_CHARS',
+  DEFAULT_VISIT_READ_AHEAD_CHARS,
+);
 
 // A module every realm depends on and none owns. When consecutive renders
 // have timed out idle, whether this renders decides between a stack that
@@ -280,6 +328,8 @@ export class IndexRunner {
   #batchId!: string;
   #idleRenderTimeoutAbortAfter: number;
   #writtenFileRereadDelaysMs: readonly number[];
+  #visitReadAhead: number;
+  #visitReadAheadChars: number;
   // The re-read budget an incremental pass's visits share (see
   // WrittenFileRereads). Any URL the pass visits can be one another instance
   // just wrote: the job's own writes, and also a dependent or a validation
@@ -311,6 +361,8 @@ export class IndexRunner {
     realmOwnerUserId,
     idleRenderTimeoutAbortAfter = IDLE_RENDER_TIMEOUT_ABORT_AFTER,
     writtenFileRereadDelaysMs = WRITTEN_FILE_REREAD_DELAYS_MS,
+    visitReadAhead = VISIT_READ_AHEAD,
+    visitReadAheadChars = VISIT_READ_AHEAD_CHARS,
   }: {
     realmURL: URL;
     reader: Reader;
@@ -328,6 +380,11 @@ export class IndexRunner {
     // The delays an incremental pass re-reads a file the realm records through
     // when it reads as missing; see WRITTEN_FILE_REREAD_DELAYS_MS.
     writtenFileRereadDelaysMs?: readonly number[];
+    // How many visits the visit loop reads ahead of the one rendering, and
+    // how much file content those reads may hold unclaimed; see
+    // VISIT_READ_AHEAD and VISIT_READ_AHEAD_CHARS.
+    visitReadAhead?: number;
+    visitReadAheadChars?: number;
     jobInfo?: JobInfo;
     // Optional override of `jobInfo.priority`. When both are present,
     // `jobPriority` wins — this is the path the worker handler takes
@@ -380,6 +437,8 @@ export class IndexRunner {
     this.#realmOwnerUserId = realmOwnerUserId;
     this.#idleRenderTimeoutAbortAfter = idleRenderTimeoutAbortAfter;
     this.#writtenFileRereadDelaysMs = writtenFileRereadDelaysMs;
+    this.#visitReadAhead = visitReadAhead;
+    this.#visitReadAheadChars = visitReadAheadChars;
     this.#definitionLookup = definitionLookup;
     this.#dependencyResolver = new IndexRunnerDependencyManager({
       realmURL: this.#realmURL,
@@ -1077,16 +1136,17 @@ export class IndexRunner {
     return paths;
   }
 
-  // The render (tab-bound) half of a visit. Reads the file and runs the
-  // prerender round-trip(s) but never touches the index tables, so a
-  // prefetched render can run while the previous visit's rows are still being
-  // written. Rejections are folded into the returned outcome — a prefetched
-  // render sits un-awaited for a tick, and an escaping rejection there would
-  // be an unhandled-rejection rather than something the loop can route to a
-  // file-error row.
-  async #renderVisit(url: URL): Promise<VisitRenderOutcome> {
+  // The read half of a visit: the file's bytes and the index lookups its
+  // render options carry. Touches only the realm and its file-meta rows, so
+  // the loop runs it ahead of the visit. A read made ahead stops at a first
+  // read that finds no file rather than spend the pass's re-read budget (see
+  // `#claimRead`).
+  async #readVisit(
+    url: URL,
+    { ahead }: { ahead: boolean },
+  ): Promise<VisitReadOutcome> {
     try {
-      let result = await renderFileForIndexing({
+      let read = await readFileForIndexing({
         url,
         realmURL: this.#realmURL,
         ignoreMap: this.ignoreMap,
@@ -1094,21 +1154,87 @@ export class IndexRunner {
         reader: this.#reader,
         batch: this.batch,
         jobInfo: this.#jobInfo,
+        ...(this.#visitRereads
+          ? { writtenFileRereads: this.#visitRereads }
+          : {}),
+        deferRereads: ahead,
+        logDebug: (message) => this.#log.debug(message),
+        logInfo: (message) => this.#log.info(message),
+        logWarn: (message) => this.#log.warn(message),
+      });
+      if (!read) {
+        return { status: 'skipped', chars: 0 };
+      }
+      if ('resumeRereads' in read) {
+        return { status: 'deferred', deferred: read, chars: 0 };
+      }
+      return { status: 'read', read, chars: read.content.length };
+    } catch (error) {
+      return { status: 'error', error, chars: 0 };
+    }
+  }
+
+  // The read a visit renders from, once the loop is ready to render it. A
+  // read made ahead that found no file resumes its re-reads here, through
+  // the pass's budget: a file a peer just wrote can read as missing through a
+  // stale view, and the budget's waits are the pass's window of patience for
+  // that view to catch up, spent one visit at a time. Misses read ahead
+  // concurrently would otherwise spend it in parallel and give up in a
+  // fraction of the wall time.
+  async #claimRead(
+    url: URL,
+    readAhead: Promise<VisitReadOutcome> | undefined,
+  ): Promise<ClaimedVisitRead> {
+    let outcome = await (readAhead ?? this.#readVisit(url, { ahead: false }));
+    if (outcome.status !== 'deferred') {
+      return outcome;
+    }
+    try {
+      let read = await outcome.deferred.resumeRereads();
+      return { status: 'read', read, chars: read.content.length };
+    } catch (error) {
+      return { status: 'error', error, chars: 0 };
+    }
+  }
+
+  // The render (tab-bound) half of a visit. Waits on the visit's read and
+  // runs the prerender round-trip(s) but never touches the index tables, so a
+  // prefetched render can run while the previous visit's rows are still being
+  // written. Rejections are folded into the returned outcome — a prefetched
+  // render sits un-awaited for a tick, and an escaping rejection there would
+  // be an unhandled-rejection rather than something the loop can route to a
+  // file-error row.
+  async #renderVisit(
+    url: URL,
+    readAhead: Promise<VisitReadOutcome> | undefined,
+  ): Promise<VisitRenderOutcome> {
+    let claimedAt = Date.now();
+    try {
+      let read = await this.#claimRead(url, readAhead);
+      if (read.status === 'error') {
+        throw read.error;
+      }
+      if (read.status === 'skipped') {
+        return { status: 'skipped' };
+      }
+      let result = await renderFileForIndexing({
+        url,
+        realmURL: this.#realmURL,
+        fileRead: read.read,
+        claimedAt,
+        batch: this.batch,
+        jobInfo: this.#jobInfo,
         jobPriority: this.#jobPriority,
         auth: this.#auth,
         batchId: this.#batchId,
         renderScopeRound: this.#renderScopeRound,
         prerenderer: this.#prerenderer,
-        ...(this.#visitRereads
-          ? { writtenFileRereads: this.#visitRereads }
-          : {}),
         consumeClearCacheForRender: () => this.#consumeClearCacheForRender(),
         consumeResetStoreForRender: () => this.#consumeResetStoreForRender(),
         logDebug: (message) => this.#log.debug(message),
-        logInfo: (message) => this.#log.info(message),
         logWarn: (message) => this.#log.warn(message),
       });
-      return result ? { status: 'rendered', result } : { status: 'skipped' };
+      return { status: 'rendered', result };
     } catch (error) {
       return { status: 'error', error };
     }
@@ -1132,10 +1258,20 @@ export class IndexRunner {
   // (never this pass's uncommitted `boxel_index_pending` rows), rendering
   // ahead cannot observe a write that hasn't landed yet.
   //
-  // `skipReason` suppresses the render for URLs a prior attempt already
-  // resolved (`'resumed'`) or that were deleted (`'delete'`); it must be pure
-  // because the prefetch look-ahead and the finish cursor each call it. Every
-  // URL still reports progress in order via `onVisited`.
+  // Ahead of the render cursor, the loop keeps a window of file reads in
+  // flight (`#visitReadAhead` visits, capped by the content they hold), in
+  // the same visit order, so each render starts with its file already read
+  // rather than waiting a realm round-trip between renders. A file can change
+  // between its read and its render, as it can between a read and a render
+  // with no window at all; the window only widens that gap by a few renders.
+  // A write in that gap publishes its own incremental pass, and when that
+  // pass commits while this one runs, this pass's commit-time validation
+  // re-visits the file and reads it again.
+  //
+  // `skipReason` suppresses the read and render for URLs a prior attempt
+  // already resolved (`'resumed'`) or that were deleted (`'delete'`); it must
+  // be pure because the read-ahead, the render prefetch and the finish cursor
+  // each call it. Every URL still reports progress in order via `onVisited`.
   async #runVisitLoop(
     invalidations: URL[],
     {
@@ -1157,6 +1293,43 @@ export class IndexRunner {
     let n = invalidations.length;
     let renders = new Map<number, Promise<VisitRenderOutcome>>();
     let idleTimeouts: string[] = [];
+    // Reads started ahead and not yet claimed by a render, and the content
+    // the finished ones hold.
+    let reads = new Map<number, Promise<VisitReadOutcome>>();
+    let readChars = new Map<number, number>();
+    let heldChars = 0;
+    let readCursor = 0;
+    let readAhead = () => {
+      while (
+        readCursor < n &&
+        reads.size < this.#visitReadAhead &&
+        heldChars < this.#visitReadAheadChars
+      ) {
+        let j = readCursor++;
+        if (renders.has(j) || skipReason(invalidations[j])) {
+          continue;
+        }
+        let read = this.#readVisit(invalidations[j], { ahead: true });
+        reads.set(j, read);
+        void read.then((outcome) => {
+          if (reads.get(j) === read) {
+            readChars.set(j, outcome.chars);
+            heldChars += outcome.chars;
+          }
+        });
+      }
+    };
+    let claimRead = (j: number) => {
+      let read = reads.get(j);
+      reads.delete(j);
+      heldChars -= readChars.get(j) ?? 0;
+      readChars.delete(j);
+      // The render prefetch can pass the read cursor when the window is
+      // capped; the visit then reads for itself.
+      readCursor = Math.max(readCursor, j + 1);
+      readAhead();
+      return read;
+    };
     // Start the render for the next non-skipped URL at or after `from`,
     // keeping exactly one render in flight ahead of the finish cursor.
     let prefetch = (from: number) => {
@@ -1167,10 +1340,11 @@ export class IndexRunner {
         if (skipReason(invalidations[j])) {
           continue;
         }
-        renders.set(j, this.#renderVisit(invalidations[j]));
+        renders.set(j, this.#renderVisit(invalidations[j], claimRead(j)));
         return;
       }
     };
+    readAhead();
     prefetch(0);
     for (let i = 0; i < n; i++) {
       let url = invalidations[i];

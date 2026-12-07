@@ -1116,6 +1116,18 @@ export interface IndexVisitReadTimings {
   contentMeta?: number;
   // Building the visit's render options and card-source argument.
   prep?: number;
+  // The index loop reads a few visits ahead of the one rendering, so the read
+  // above (`fileRead` through `contentMeta`) mostly runs while earlier visits
+  // render. `readStage` is that read's wall, from its first step to its last.
+  readStage?: number;
+  // How long before the visit asked for its read the read had started: the
+  // part of `readStage` hidden behind earlier visits. 0 for a read the visit
+  // started itself.
+  readAhead?: number;
+  // How long the visit waited on its read after asking for it: the part of
+  // `readStage` still on the pass's critical path. 0 when the read had
+  // already finished.
+  readWait?: number;
   // How late a zero-delay timer set as the read began fired: the time the
   // worker's event loop was busy with other work when the read started.
   // Absent when the read finished before the timer fired.
@@ -1132,8 +1144,11 @@ export interface IndexVisitReadTimings {
 // are not attributable to a single row and live on the job result's
 // `phaseTimings` (`jobs.result.phaseTimings`) instead.
 export interface IndexVisitClientTimings {
-  // Wall before the render request: reading the file bytes and the
-  // file-metadata lookups (created-at, content hash/size).
+  // Wall on the pass's critical path before the render request: from the loop
+  // asking for the visit's read (the file bytes and the file-metadata
+  // lookups, read ahead of the visit) to the render request, so waiting on a
+  // read still in flight plus building the render options.
+  // `indexVisitReadMs` says how much of the read itself ran ahead.
   read?: number;
   // Render round-trip transport: the client-observed wall of the prerender
   // visit(s) minus the server-observed `totalElapsedMs` — the request/response

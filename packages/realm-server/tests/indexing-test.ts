@@ -1116,6 +1116,9 @@ module(basename(import.meta.filename), function () {
         'parse',
         'contentMeta',
         'prep',
+        'readStage',
+        'readAhead',
+        'readWait',
       ]) {
         assert.strictEqual(
           typeof readSteps[step],
@@ -1136,17 +1139,23 @@ module(basename(import.meta.filename), function () {
           readSteps.fileRead,
         `the read's HTTP spans (${JSON.stringify(readSteps)}) fit inside fileRead`,
       );
+      // The read runs ahead of the visit, so its spans reconcile against the
+      // read's own wall, and the visit's critical-path `read` against the
+      // wait on that read plus building the render options.
       let serialReadSpans = [
         readSteps.fileRead,
         readSteps.reread,
         readSteps.createdAt,
         readSteps.parse,
         readSteps.contentMeta,
-        readSteps.prep,
       ];
       assert.ok(
-        sum(serialReadSpans) <= read,
-        `the read's serial spans (${JSON.stringify(readSteps)}) fit inside indexVisitClientMs.read (${read})`,
+        sum(serialReadSpans) <= readSteps.readStage,
+        `the read's serial spans (${JSON.stringify(readSteps)}) fit inside readStage`,
+      );
+      assert.ok(
+        readSteps.readWait + readSteps.prep <= read,
+        `the wait on the read and the prep (${JSON.stringify(readSteps)}) fit inside indexVisitClientMs.read (${read})`,
       );
     });
 
