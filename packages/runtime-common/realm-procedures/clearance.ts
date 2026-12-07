@@ -12,8 +12,16 @@ import {
   type ArchivedRealmError,
   type CoarseRefusal,
 } from '../router.ts';
-import { coarseRefusalKindOf, type RefusalKind } from './refusal.ts';
+import {
+  coarseRefusalKindOf,
+  reasonOfThrown,
+  refusalKindOf,
+  type Refusal,
+  type RefusalKind,
+} from './refusal.ts';
 import type { Requester } from './requester.ts';
+
+export type { Refusal };
 
 // What a call asks for.
 export type Level = 'read' | 'write' | 'administer';
@@ -70,6 +78,36 @@ export interface Clearance {
   // nobody.
   anonymousCaller?: AnonymousCaller;
   gateInputs: GateInputs;
+}
+
+// What Clear produces for a call: the clearance it grants, or its refusal.
+// Tell them apart with `isRefusal`.
+export type Outcome = Clearance | Refusal;
+
+// The refusal a request context describes, for a refusal the realm's
+// pipeline threw as a class while judging a call at `level`: the thrown
+// class's kind and reason, with the requester and effective user the context
+// recorded, so the value names the caller the decision was about (rule E).
+// Undefined for an error that is no refusal, which the caller rethrows.
+export function refusalOf(
+  context: RequestContext,
+  level: Level,
+  error: unknown,
+): Refusal | undefined {
+  let kind = refusalKindOf(error, level);
+  let reason = reasonOfThrown(error);
+  if (kind === undefined || reason === undefined) {
+    return undefined;
+  }
+  return {
+    kind,
+    reason,
+    requester: requesterOf(context),
+    ...(context.authenticatedUser
+      ? { effectiveUser: context.authenticatedUser }
+      : {}),
+    message: (error as Error).message,
+  };
 }
 
 // The requester a request context describes. The context records identity
