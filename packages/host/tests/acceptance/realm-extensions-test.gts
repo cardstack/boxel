@@ -2,6 +2,7 @@ import {
   click,
   findAll,
   settled,
+  triggerEvent,
   waitFor,
   waitUntil,
 } from '@ember/test-helpers';
@@ -39,6 +40,7 @@ module('Acceptance | realm extensions', function (hooks) {
   });
 
   const roadmapId = `${testRealmURL}roadmap`;
+  const launchId = `${testRealmURL}launch`;
   const notesId = `${testRealmURL}notes.txt`;
 
   hooks.beforeEach(async function () {
@@ -112,6 +114,24 @@ module('Acceptance | realm extensions', function (hooks) {
             }
           `,
           'notes.txt': 'Some notes.',
+          'project.gts': `
+            import { CardDef, field, linksTo } from '@cardstack/base/card-api';
+            export class Project extends CardDef {
+              static displayName = 'Project';
+              @field roadmap = linksTo(CardDef);
+            }
+          `,
+          'launch.json': {
+            data: {
+              attributes: { cardInfo: { name: 'Launch' } },
+              relationships: {
+                roadmap: { links: { self: './roadmap' } },
+              },
+              meta: {
+                adoptsFrom: { module: './project', name: 'Project' },
+              },
+            },
+          },
           'roadmap.json': {
             data: {
               attributes: { cardInfo: { name: 'Roadmap' } },
@@ -185,6 +205,24 @@ module('Acceptance | realm extensions', function (hooks) {
     );
     assert.false(labels.includes('Not An Item'), labels.join(', '));
     assert.false(labels.includes('7'), labels.join(', '));
+  });
+
+  test("a linked card's overlay menu has its realm's extension items", async function (assert) {
+    await visitOperatorMode({
+      stacks: [[{ id: launchId, format: 'isolated' }]],
+    });
+    await triggerEvent(
+      `[data-test-stack-card="${launchId}"] [data-test-card="${roadmapId}"][data-test-field-component-card]`,
+      'mouseenter',
+    );
+    await click(
+      `[data-test-overlay-card="${roadmapId}"] [data-test-overlay-more-options]`,
+    );
+    await waitFor('[data-test-boxel-menu-item-text="Realm Extension Item"]');
+
+    let labels = menuLabels();
+    assert.true(labels.includes('Well-formed Item'), labels.join(', '));
+    assert.false(labels.includes('Realm File Item'), labels.join(', '));
   });
 
   test("a file's menu has the items of its realm's file hooks, and no card hook's", async function (assert) {
