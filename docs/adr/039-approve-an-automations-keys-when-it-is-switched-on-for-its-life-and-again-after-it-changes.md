@@ -34,8 +34,9 @@ asked for when it is switched on, not discovered when a run comes due. Until
 every approval lands, the automation waits and runs nothing. An approval
 belongs to the automation and lasts for its life, so no run asks again. The
 approval records what the key's owner saw: who pays, the automation's
-declared operations, its script, its triggers, its params and its `callApi`
-cap. A change to any of them asks the key's owner again. This ADR builds on
+declared operations, its script, its params, the webhooks that can start it,
+and its caps. A change to any of them asks the key's owner again, except that
+lowering a cap doesn't, and the schedule is never asked about. This ADR builds on
 ADR 005 (approvals happen only in the secure window or the CLI), ADR 011
 (whom a notice may name), ADR 026 (whom a run acts as) and ADR 028 (the card
 holds the definition, and a server row holds the payer and the state).
@@ -45,12 +46,14 @@ holds the definition, and a server row holds the payer and the state).
 In this ADR, a _binding_ is the API Keys record of a key owner's approval for
 one `callApi` operation in one realm to send a chosen key in one credential
 slot. An _automation approval_ is a key owner's approval for one automation,
-named by its card, to use one binding. An automation's _version_ is its
+named by its card, to use one binding. An automation's _capability_ is its
 payer, its declared operations, the SHA-256 hash of its script file's
-content, its triggers (each one's label, timing, run count and webhook), its
-params, and its `callApiCalls` cap. An approval _matches_ when the automation's version
-equals the approval's, except that a `callApiCalls` cap below the approved
-one still matches.
+content, its params, and the webhook each webhook trigger names. Its
+_version_ is the capability, its caps, and its schedule (each trigger's
+label, timing and run count). An approval _matches_ when the automation's
+capability equals the approval's and no cap is above the approved one; a cap
+with no limit is above any limit. The schedule MUST NOT be part of what an
+approval matches on. An approval MAY show it.
 
 ### 1.1. Switching on asks for every approval
 
@@ -101,8 +104,8 @@ and the automation approvals. The app page MUST NOT write an approval itself
 (ADR 005 §1.1). When the payer closes the window without confirming, the
 automation MUST stay in _waiting for key approval_.
 
-Every confirmation MUST name the version it showed, and MUST be refused when
-the automation's version differs when the confirmation lands.
+Every confirmation MUST name the capability and caps it showed, and MUST be
+refused when either differs when the confirmation lands.
 
 ### 1.4. A notice for every key owner who must approve
 
@@ -130,7 +133,7 @@ binding ends or changes (§1.2), or when the automation is removed. A version
 change doesn't end an approval: the approval stops matching, and matches
 again if the version returns to the approved one.
 
-### 1.6. A change to the version asks again
+### 1.6. A change to the capability or a raised cap asks again
 
 When the index sees an edit to the automation's card or to its script file,
 the server MUST compare the automation's version with each approval's. When
@@ -170,14 +173,24 @@ the card or the script file can change what that run does. So the approval
 has to name the automation and the version the owner agreed to. Then an edit
 that changes what the key is spent on goes back to the owner.
 
-The version holds what the key's owner can judge when approving: how much of
+The capability and the caps hold what the key's owner can judge when approving: how much of
 the key is spent, through which requests, and for whom. The operations fix
 each vendor request, and the script and the params decide how the run fills
-it. The triggers and the `callApiCalls` cap decide how often. A label
-is in it because renaming a trigger restarts its run count (ADR 028 §1.4).
-The payer is in it because a run acts as, and is paid for by, the payer
-(ADR 026 §1.1), and a key owner agrees to that person's use. A lower cap
-spends less, so it doesn't ask again.
+it. A webhook lets someone outside start runs, so it is part of the
+capability too. The payer is in it because a run acts as, and is paid for
+by, the payer (ADR 026 §1.1), and a key owner agrees to that person's use.
+
+The caps bound what the key can be spent on: calls and data per run, run
+time, saves, AI spending, and credits a day and a month. Each one is a
+ceiling, so raising any of them asks again and lowering one spends less and
+doesn't.
+
+The schedule decides when runs happen, not how much of the key they may
+spend: the caps already bound that, per run and per day and month. A
+schedule is also the part people correct most, often right after switching
+an automation on. Asking every key owner again for each correction would
+keep a key owner approving all day, including for a change that halves the
+spend.
 
 The version leaves out the realm data the script reads. A writer who edits a
 card the script reads, such as a list of places to look up, changes the
@@ -217,8 +230,15 @@ approval keeps the edit-then-run path from spending someone else's key.
 - **Approval per run.** This is too onerous for the key's owner. A scheduled
   run would stall until someone answered.
 - **Approval per realm operation only, as interactive use works.** An edit to
-  the script, the schedule or the params would change what the key's owner
+  the script, the caps or the params would change what the key's owner
   agreed to without asking.
+- **Match on the schedule too.** Every schedule correction would ask every
+  key owner again, though the caps already bound the spend. Renaming a
+  trigger restarts its run count (ADR 028 §1.4), but the daily and monthly
+  credit caps bound what the extra runs spend.
+- **Only the `callApiCalls` cap in the version.** Raising run time, data,
+  saves or the credit limits would spend more of the key without asking its
+  owner.
 - **Discover a missing approval at the first run.** The automation would
   silently fail its first runs.
 - **Ask only the payer, never the key's owner.** The automation would spend
