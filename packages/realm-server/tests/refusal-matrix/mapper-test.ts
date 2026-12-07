@@ -61,11 +61,11 @@ const PUBLIC_REALMS = ['public', 'archived-public'];
 // coverage this test gives. A change to the recording or to the inverse
 // that moves these is a deliberate one, re-counted here.
 const WORDED: Record<string, number> = {
-  'authentication-required': 484,
-  archived: 67,
-  'token-refused': 106,
-  forbidden: 63,
-  'insufficient-scope': 30,
+  'authentication-required': 546,
+  archived: 71,
+  'token-refused': 110,
+  forbidden: 65,
+  'insufficient-scope': 38,
 };
 
 // The recording names the realm `<realm>/` and the server `<origin>`. The
