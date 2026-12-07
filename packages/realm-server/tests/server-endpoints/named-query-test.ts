@@ -34,6 +34,7 @@ import {
   realmSecretSeed,
   runTestRealmServerWithRealms,
   setupDB,
+  testCreatePrerenderAuth,
 } from '../helpers/index.ts';
 import { createJWT as createRealmServerJWT } from '../../utils/jwt.ts';
 
@@ -336,7 +337,21 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     },
   });
 
-  // `realmAuthority` sends the session a realm renders its own cards under.
+  // The session a realm renders its own cards under, for one realm, reading
+  // as `user`.
+  function renderSession(user: string, realmURL: string): string {
+    let sessions = JSON.parse(
+      testCreatePrerenderAuth(
+        user,
+        { [realmURL]: ['read'] },
+        { realmAuthority: true },
+      ),
+    ) as Record<string, string>;
+    return sessions[realmURL];
+  }
+
+  // `realmAuthority` sends the session a realm renders its own cards under,
+  // minted for the first realm the request names.
   function federatedSearch(
     body: Record<string, unknown>,
     user?: string,
@@ -352,14 +367,14 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     if (user) {
       req = req.set(
         'Authorization',
-        `Bearer ${createRealmServerJWT(
-          {
-            user,
-            sessionRoom: `session-room-${user}`,
-            ...(opts?.realmAuthority ? { realmAuthority: true as const } : {}),
-          },
-          realmSecretSeed,
-        )}`,
+        `Bearer ${
+          opts?.realmAuthority
+            ? renderSession(user, (body.realms as string[])[0])
+            : createRealmServerJWT(
+                { user, sessionRoom: `session-room-${user}` },
+                realmSecretSeed,
+              )
+        }`,
       );
     }
     return req.send(body);
@@ -373,17 +388,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     opts?: { realmAuthority?: true },
   ) {
     let token = opts?.realmAuthority
-      ? realm.createJWT(
-          {
-            user,
-            realm: realm.url,
-            permissions: ['read'],
-            sessionRoom: `session-room-${user}`,
-            realmServerURL: realm.realmServerURL,
-            realmAuthority: true,
-          },
-          '1d',
-        )
+      ? renderSession(user, realm.url)
       : createJWT(realm, user, ['read']);
     return request
       .post(`${new URL(realm.url).pathname}_search`)
