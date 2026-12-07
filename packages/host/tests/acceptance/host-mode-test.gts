@@ -1842,6 +1842,21 @@ module('Acceptance | host mode tests', function (hooks) {
         .dom('[data-test-host-mode-404]')
         .doesNotExist("the platform's not-found page does not show");
     });
+
+    test("a stacked card that is not found keeps the platform's not-found view", async function (assert) {
+      let missingCardId = `${testHostModeRealmURL}Pet/nobody`;
+      let hostModeStackValue = encodeURIComponent(
+        JSON.stringify([missingCardId]),
+      );
+      await visit(`/test/Pet/mango.json?hostModeStack=${hostModeStackValue}`);
+
+      let stackItem = `[data-test-host-mode-stack-item="${missingCardId}"]`;
+      await waitFor(`${stackItem} [data-test-host-mode-404]`);
+      assert.dom(`${stackItem} [data-test-host-mode-404]`).exists();
+      assert
+        .dom('[data-test-host-mode-not-found-card]')
+        .doesNotExist("the realm's not-found card is only for the page");
+    });
   });
 
   module('with redirect routing rules', function (hooks) {

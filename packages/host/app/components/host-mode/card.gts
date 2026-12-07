@@ -64,11 +64,14 @@ export default class HostModeCard extends Component<Signature> {
   // The card the realm's config names for a page that is not found. It is
   // loaded only once this card is known to be missing. Until it loads, and
   // when the realm names none or the card can't be loaded, the platform's
-  // own not-found page shows.
+  // own not-found page shows. Only the page's own card gets it: the 404
+  // card stands for an address that serves nothing, and a stacked card is
+  // not at an address, so a stacked card that is missing keeps the
+  // platform's view.
   @cached
   get notFoundCardResource() {
     let id = this.hostModeService.notFoundCardId;
-    if (!this.isNotFound || !id) {
+    if (!this.args.isPrimary || !this.isNotFound || !id) {
       return undefined;
     }
     return getCard(this, () => id);
