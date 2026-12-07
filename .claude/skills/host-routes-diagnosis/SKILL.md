@@ -85,6 +85,8 @@ No line carries the query string, a header, a cookie or anything else about the 
 
 `outcome: "not-found"` with `resolution: "nothing"` is the routes' answer. But a path some route matched that resolved to nothing is still served when it is a card's own path or a file of the realm. Such a request records `resolution: "nothing"` with `outcome: "served"`. That is the designed fallback, not a bug.
 
+What a 404 page shows is not in the line. The realm names its 404 page with a top-level routing rule whose path is `404` (no leading `/`) and whose `card` is the card's id. The page is that card's stored markup; without the rule it is the platform's own screen. When a site shows the platform's screen and its `realm.json` has the rule, look for the `invalid-status-page` warning in the stored route tree (`realm_meta.value.hostRoutes.warnings`): validation drops a rule whose card is in another realm, that sets something other than `card`, or that comes after an earlier `404` rule. A card that a visitor who isn't signed in can't read is not sent as stored markup either.
+
 ### 3. A miss for a card the visitor can't read looks like a miss for no card
 
 A card the visitor can't read counts as a miss, so the next sibling tries. Only a `load` step tells the two apart, by `read: "denied"` against `read: "not-found"`. A `search` step can't: the realm leaves the cards the visitor can't read out of the results, so both read as `results: 0`. To tell them apart for a search, check the realm's permissions and the card's read policy.
