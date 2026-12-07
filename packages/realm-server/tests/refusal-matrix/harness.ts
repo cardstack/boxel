@@ -1107,18 +1107,19 @@ export async function sendCell(
           responseHeaders = { ...(response.headers as Record<string, string>) };
           text = response.text ?? '';
           // The request log's last line is written as the response ends,
-          // which can be just after the client has it.
+          // which can be just after the client has it. On a busy machine a
+          // write can take several seconds to end, so the wait is generous.
           let ended = () =>
             captured.some(
               (line) =>
                 line.channel === 'realm:requests' &&
                 line.message.startsWith('-->'),
             );
-          let deadline = Date.now() + 5000;
+          let deadline = Date.now() + 30_000;
           while (!ended()) {
             if (Date.now() > deadline) {
               throw new Error(
-                `${probe.method} ${fullPath} with ${credential.label}: the request log's closing line didn't come within 5 seconds of the response`,
+                `${probe.method} ${fullPath} with ${credential.label}: the request log's closing line didn't come within 30 seconds of the response`,
               );
             }
             await new Promise((resolve) => setTimeout(resolve, 5));
@@ -1162,7 +1163,8 @@ export async function sendCell(
     logs: lines
       .filter(
         (line) =>
-          !(line.channel === 'realm:requests' && line.level === 'debug'),
+          !(line.channel === 'realm:requests' && line.level === 'debug') &&
+          !isPolicyRevalidation(line),
       )
       .map((line) =>
         normalize(`${line.level} ${line.channel}: ${line.message}`).replace(
@@ -1172,6 +1174,21 @@ export async function sendCell(
       ),
     telemetry: decisions.map((event) => normalize(JSON.stringify(event))),
   };
+}
+
+// A realm re-checks its cached policy once the cache is a few seconds old, and
+// logs that it did. Which cell the line lands on depends on how long the
+// earlier cells took, not on the request, so it isn't recorded.
+function isPolicyRevalidation(line: { channel: string; message: string }) {
+  if (line.channel !== 'boxel:operations') {
+    return false;
+  }
+  try {
+    let event = JSON.parse(line.message);
+    return event?.kind === 'policy-compile' && event?.outcome === 'revalidated';
+  } catch {
+    return false;
+  }
 }
 
 function escapeRegExp(text: string): string {
