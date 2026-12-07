@@ -110,23 +110,22 @@ one of the token's scopes, so a route added later refuses OAuth tokens until
 an entry maps it. An entry MUST name a route as its router registers it: by
 method and path pattern, and in the realm by MIME type too. A controller MUST
 match the route its router selected for the request, after any method
-override, and never the request's URL against an entry. An entry MUST NOT
-name a method or path pattern that no route is registered with. The realm
-server MUST hand each realm the part of the map that names realm routes,
-since the realm can't read the registry. The check against the map MUST be
-one shared function, which each controller calls right after the lookup, and
-besides the map it MUST take only the verified caller and the route its
-router selected, never the request. A route that checks its caller another way, by an
-operator token, a shared secret, or a session token it verifies itself, never
-reaches a controller, and so refuses OAuth tokens. `/mcp` is one route for
-every tool, so the MCP server at `/mcp` MUST admit a tool call only when the
-tool, where it is defined, names a scope the token holds, and MUST refuse any
-other with `403 insufficient_scope`, logged as the controller logs that
-refusal. A tool that names no scope MUST NOT be served. A `403 insufficient_scope` challenge MUST
-name the scopes the token holds as well as the ones the route needs, since a
-client steps up by signing in again for exactly the scopes named and a new
-grant never adds to an older one; when no scope admits the route it MUST name
-none.
+override, and never the request's URL against an entry. An entry MUST NOT name
+a method or path pattern that no route is registered with. The realm server
+MUST hand each realm the part of the map that names realm routes, since the
+realm can't read the registry. The check against the map MUST be one shared
+function, which each controller calls right after the lookup, and besides the
+map it MUST take only the verified caller and the route its router selected,
+never the request. A route that checks its caller another way, by an operator
+token, a shared secret, or a session token it verifies itself, never reaches a
+controller, and so refuses OAuth tokens. `/mcp` is one route for every tool,
+so the MCP server at `/mcp` MUST admit a tool call only when the tool, where
+it is defined, names a scope the token holds, and MUST refuse any other with
+`403 insufficient_scope`, logged as the controller logs that refusal. A tool
+that names no scope MUST NOT be served. A `403 insufficient_scope` challenge
+MUST name the scopes the token holds as well as the ones that would admit the
+route. When no scope would admit the route, or the token's own purpose is what
+refused it, the challenge MUST name none.
 
 A resource that needs more than its scopes describe MUST be a new entry, not a
 wider scope. Each resource MUST publish protected-resource metadata (RFC 9728)
@@ -432,6 +431,14 @@ match `_sign-capture-urls`. The check reads only who is calling and which
 route was selected, never how the credential arrived, so how a token reached
 the server can't change what it admits, and one shared function keeps the
 check in one place.
+
+A refusal's challenge names the token's scopes beside the ones that would
+admit the route because a client steps up by signing in again for exactly the
+scopes the challenge names, and a new grant never adds to an older one
+(§1.3): a challenge naming only the route's scopes would trade the old grant
+for one that holds less. A challenge naming none says that no sign-in can
+help, as at a route that needs the realm's administer permission, or for a
+capture's token, which never writes whatever its grant holds.
 
 The library builds the URLs it publishes, and sets its cookies, from whatever
 host a request names. The realm server also answers for published sites,

@@ -53,18 +53,18 @@ export function grantsSignInAsYou(
 // A realm server refuses an OAuth token whose connection doesn't allow what a
 // route needs with `403` and a bearer challenge naming `insufficient_scope`
 // and the scopes to sign in again for (RFC 6750 §3, ADR 021 §1.3): the ones
-// the connection holds as well as the ones the route needs. The CLI's own
-// sign-in always asks for `boxel:read` and `boxel:write`, so this mostly
-// guards a connection made another way. A challenge naming no scope means no
-// OAuth token can do it at all, such as a route that needs the realm's
-// administer permission. Returns what to tell the user for such a response,
-// and undefined for any other.
+// the connection holds as well as the ones that would admit the route, any
+// one of which does. The CLI's own sign-in always asks for `boxel:read` and
+// `boxel:write`, so this mostly guards a connection made another way. A
+// challenge naming no scope means no OAuth token can do it at all, such as a
+// route that needs the realm's administer permission. Returns what to tell
+// the user for such a response, and undefined for any other.
 //
 // `heldScope` is the profile's recorded scopes (`profile.oauth.scope`,
 // space-separated), so the message names only the scopes the connection
-// lacks. When they weren't recorded, or the challenge names nothing the
-// record lacks (the record is stale), it names every scope the challenge
-// does.
+// lacks, any one of which would do. When they weren't recorded, or the
+// challenge names nothing the record lacks (the record is stale), it names
+// every scope the challenge does.
 export function describeInsufficientScope(
   response: Response,
   action: string,
@@ -86,7 +86,7 @@ export function describeInsufficientScope(
   let lacking = named.filter((scope) => !held.includes(scope));
   let needed = lacking.length > 0 ? lacking : named;
   return (
-    `${action} needs a connection that allows ${needed.join(' and ')}, ` +
+    `${action} needs a connection that allows ${needed.join(' or ')}, ` +
     `and this profile's OAuth connection doesn't. Run \`${signInAgain}\` again to get one that does.`
   );
 }

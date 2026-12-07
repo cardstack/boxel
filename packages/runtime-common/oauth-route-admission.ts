@@ -120,9 +120,10 @@ function matches(mapped: OAuthRoute, route: SelectedRoute): boolean {
 }
 
 // What a `403 insufficient_scope` challenge names (§1.3): the scopes the
-// caller holds as well as the ones the route needs, held first, without
-// duplicates. When no scope would admit the route, nothing is named: a
-// client reads an empty list as "no OAuth token can do this".
+// caller holds as well as the ones that would admit the route (any one of
+// them), held first, without duplicates. When no scope would admit the
+// route, `needed` is empty and nothing is named: a client reads an empty
+// list as "no OAuth token can do this".
 export function stepUpScopes(
   held: readonly string[],
   needed: readonly string[],

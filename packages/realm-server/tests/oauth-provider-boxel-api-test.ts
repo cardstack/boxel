@@ -1008,6 +1008,12 @@ module(basename(import.meta.filename), function (hooks) {
         403,
         `a boxel:read grant can't write: ${refused.text}`,
       );
+      assert.true(
+        /error="insufficient_scope", .*scope="boxel:read boxel:write"/.test(
+          refused.headers['www-authenticate'] ?? '',
+        ),
+        `refused at the scopes' ceiling, naming the grant's scope and the one to add: ${refused.headers['www-authenticate']}`,
+      );
     });
 
     test('a capture’s never writes, whatever its grant allows', async function (assert) {
@@ -1015,11 +1021,14 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual((await readCardWith(token)).status, 200);
       let refused = await writeSourceWith(token);
       assert.strictEqual(refused.status, 403, refused.text);
+      let challenge = refused.headers['www-authenticate'] ?? '';
       assert.true(
-        /error="insufficient_scope", .*scope="boxel:read boxel:write"/.test(
-          refused.headers['www-authenticate'] ?? '',
-        ),
-        `refused at the permission ceiling, naming the grant’s scopes: ${refused.headers['www-authenticate']}`,
+        /error="insufficient_scope"/.test(challenge),
+        `refused by the capture's purpose: ${challenge}`,
+      );
+      assert.false(
+        /scope=/.test(challenge),
+        `no sign-in can change what a capture may do, so the challenge names no scope: ${challenge}`,
       );
       let unwritten = await request()
         .get('/notes.md')

@@ -14782,6 +14782,12 @@ export class Realm {
         `OAuth token refused for ${described}: requires ${requiredPermission}, scopes allow ${permissionCeiling ?? 'nothing'}`,
       );
       this.#oauthRefused(oauth, caller, 'insufficient-scope');
+      // The challenge names the scopes to sign in again for (ADR 021 §1.3),
+      // unless the scopes already allow this and the tab's purpose is what
+      // refused it: a capture never writes, whatever its grant holds, so
+      // there is nothing to sign in again for.
+      let scopesAllow =
+        scopeCeiling === 'write' || scopeCeiling === requiredPermission;
       return refuse(
         403,
         'insufficient_scope',
@@ -14789,7 +14795,9 @@ export class Realm {
           error: 'insufficient_scope',
           scope: stepUpScopes(
             caller.scopes,
-            realmPermissionScopes(oauth.scopes, requiredPermission),
+            scopesAllow
+              ? []
+              : realmPermissionScopes(oauth.scopes, requiredPermission),
           ),
         }),
       );

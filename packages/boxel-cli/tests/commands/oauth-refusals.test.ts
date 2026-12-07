@@ -459,18 +459,39 @@ describe('commands an OAuth profile runs with its access token', () => {
     );
   });
 
-  it('names every scope the challenge does when the connection lacks several', async () => {
+  it('names each scope that would do when the connection lacks several', async () => {
+    // A read route is mapped under boxel:read and boxel:write alike, so its
+    // challenge names both, and either one would do.
+    let signInOnly = new ProfileManager(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-oauth-sign-in-only-')),
+    );
+    signInOnly.addOAuthProfile(
+      USER_ID,
+      {
+        issuer: REALM_SERVER_URL.replace(/\/$/, ''),
+        tokenEndpoint: `${REALM_SERVER_URL}_oauth-provider/token`,
+        accessToken: 'access-token-placeholder',
+        refreshToken: 'refresh-token-placeholder',
+        accessExpiresAt: new Date(Date.now() + 600_000).toISOString(),
+        connectionEndsAt: new Date(Date.now() + 86_400_000).toISOString(),
+        scope: 'boxel:sign-in-as-you',
+      },
+      {
+        matrixUrl: 'https://matrix.example.test/',
+        realmServerUrl: REALM_SERVER_URL,
+      },
+    );
     respond = () =>
-      insufficientScope('boxel:read boxel:write boxel:spend-credit');
+      insufficientScope('boxel:sign-in-as-you boxel:read boxel:write');
 
     let result = await runCommand('example-command', REALM_URL, {
-      profileManager: pm,
+      profileManager: signInOnly,
     });
 
     expect(result).toMatchObject({
       status: 'error',
       error: expect.stringContaining(
-        'needs a connection that allows boxel:write and boxel:spend-credit, ',
+        'needs a connection that allows boxel:read or boxel:write, ',
       ),
     });
   });
@@ -502,7 +523,7 @@ describe('commands an OAuth profile runs with its access token', () => {
     ).toMatchObject({
       status: 'error',
       error: expect.stringContaining(
-        'needs a connection that allows boxel:read and boxel:write, ',
+        'needs a connection that allows boxel:read or boxel:write, ',
       ),
     });
 
