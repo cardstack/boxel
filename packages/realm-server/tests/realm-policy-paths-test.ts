@@ -867,8 +867,8 @@ module(basename(import.meta.filename), function (hooks) {
           data: submissionDocument('Anywhere'),
         }),
       );
-      // Told as a refusal is told to a caller who can't read the realm, as if
-      // there were no such target.
+      // A caller who can't read the realm is told of a refusal as if there
+      // were no such target.
       assert.strictEqual(response.status, 404, response.text);
       assert.strictEqual(errorCode(response), 'target-not-found');
       assert.false(await stored('anywhere.json'));
@@ -961,7 +961,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(ignored.status, 400, 'a directory the realm ignores');
     });
 
-    test('a reader admitted by a grant with paths is told the setting, and a caller who can’t read the realm only that the create isn’t permitted', async function (assert) {
+    test('a reader admitted by a grant with paths is told the setting, and a caller who can’t read the realm only that there is no such target', async function (assert) {
       await usePolicy([
         {
           targetType: SUBMISSION,
@@ -978,11 +978,14 @@ module(basename(import.meta.filename), function (hooks) {
         detail.includes('"submissionDirectory"'),
         `the error names the setting: ${detail}`,
       );
-      assertNotPermitted(
-        assert,
-        await operations(AUTH.teacher(), submit('submit', 'Teacher')),
-        'a caller who can’t read the realm',
+      // A caller who can't read the realm is told of a refusal as if there
+      // were no such target.
+      let teacher = await operations(
+        AUTH.teacher(),
+        submit('submit', 'Teacher'),
       );
+      assert.strictEqual(teacher.status, 404, teacher.text);
+      assert.strictEqual(errorCode(teacher), 'target-not-found');
     });
 
     test('a caller who can read the realm gets the declared directory unless they name one', async function (assert) {
