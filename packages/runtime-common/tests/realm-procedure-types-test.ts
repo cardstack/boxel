@@ -1,6 +1,7 @@
 import type { AnonymousCaller } from '../anonymous-admission.ts';
 import type { AnonymousRequest } from '../card-operations/anonymous-request.ts';
 import type { SharedTests } from '../helpers/index.ts';
+import type { RealmPermissions } from '../index.ts';
 import type { Realm, RequestContext } from '../realm.ts';
 import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
 import {
@@ -12,7 +13,7 @@ import { postureOf } from '../realm-procedures/procedure.ts';
 import {
   isRefusal,
   refusalKindOf,
-  refuse,
+  type Refusal,
 } from '../realm-procedures/refusal.ts';
 import type { Requester } from '../realm-procedures/requester.ts';
 import {
@@ -26,14 +27,17 @@ import {
 const WRITER = '@writer-user:example.test';
 const READER = '@reader-user:example.test';
 const REALM = 'http://realm.test/private/';
-const ROWS = { [WRITER]: ['read', 'write'], [READER]: ['read'] } as const;
+const ROWS: RealmPermissions = {
+  [WRITER]: ['read', 'write'],
+  [READER]: ['read'],
+};
 
 // A request context as the realm's pipeline leaves it. The realm itself is
 // never read by the view, so a stand-in is enough.
 function context(fields: Partial<RequestContext> = {}): RequestContext {
   return {
     realm: {} as Realm,
-    permissions: { ...ROWS } as RequestContext['permissions'],
+    permissions: { ...ROWS },
     ...fields,
   };
 }
@@ -103,7 +107,11 @@ const tests = Object.freeze({
     assert.deepEqual(requester, {
       kind: 'run',
       bearer: WRITER,
-      run: { id: 'run-1', attempt: 2, automationId: 'auto-1' },
+      run: {
+        id: 'run-1',
+        attempt: 2,
+        automationId: 'auto-1' as RealmResourceIdentifier,
+      },
     });
   },
 
@@ -332,6 +340,7 @@ const tests = Object.freeze({
     assert.strictEqual(
       refusalKindOf(
         new CoarseAuthenticationRequired('Missing Authorization header'),
+        'read',
       ),
       'unauthenticated',
     );
@@ -343,48 +352,74 @@ const tests = Object.freeze({
         new CoarsePermissionInsufficient(
           'Insufficient permissions to perform this action',
         ),
+        'write',
       ),
       'insufficient',
     );
   },
 
-  'a credential the realm cannot accept is final': async (assert) => {
+  'the ACL refusing administration is final, whoever asked': async (assert) => {
     assert.strictEqual(
-      refusalKindOf(new AuthenticationError('Token invalid')),
+      refusalKindOf(
+        new CoarsePermissionInsufficient(
+          'Insufficient permissions to perform this action',
+        ),
+        'administer',
+      ),
       'final',
     );
     assert.strictEqual(
-      refusalKindOf(new AuthenticationError('Session revoked')),
+      refusalKindOf(
+        new CoarseAuthenticationRequired('Missing Authorization header'),
+        'administer',
+      ),
+      'final',
+    );
+  },
+
+  'a credential the realm cannot accept is final': async (assert) => {
+    assert.strictEqual(
+      refusalKindOf(new AuthenticationError('Token invalid'), 'read'),
+      'final',
+    );
+    assert.strictEqual(
+      refusalKindOf(new AuthenticationError('Session revoked'), 'read'),
       'final',
     );
     assert.strictEqual(
       refusalKindOf(
         new AuthorizationError('This OAuth token does not allow this action'),
+        'write',
       ),
       'final',
     );
     assert.strictEqual(
-      refusalKindOf(new AuthorizationError('Delegated sessions are read-only')),
+      refusalKindOf(
+        new AuthorizationError('Delegated sessions are read-only'),
+        'write',
+      ),
       'final',
     );
   },
 
   'the archived seal is final': async (assert) => {
     assert.strictEqual(
-      refusalKindOf(new ArchivedRealmError('Realm is archived')),
+      refusalKindOf(new ArchivedRealmError('Realm is archived'), 'write'),
       'final',
     );
   },
 
   'an error that is no refusal has no kind': async (assert) => {
-    assert.strictEqual(refusalKindOf(new Error('boom')), undefined);
-    assert.strictEqual(refusalKindOf(undefined), undefined);
-    assert.strictEqual(refusalKindOf('Token invalid'), undefined);
+    assert.strictEqual(refusalKindOf(new Error('boom'), 'read'), undefined);
+    assert.strictEqual(refusalKindOf(undefined, 'read'), undefined);
+    assert.strictEqual(refusalKindOf('Token invalid', 'read'), undefined);
   },
 
   // Refusal values
 
-  'a refusal keeps the requester it refused': async (assert) => {
+  'a refusal keeps the requester it refused and the user it acted as': async (
+    assert,
+  ) => {
     let clearance = clearanceOf(
       context({
         authenticatedUser: READER,
@@ -401,13 +436,19 @@ const tests = Object.freeze({
     let kind =
       typeof clearance.coarse === 'string' ? undefined : clearance.coarse.kind;
     assert.strictEqual(kind, 'insufficient');
-    let refusal = refuse(kind!, clearance.requester, 'no');
+    let refusal: Refusal = {
+      kind: kind!,
+      requester: clearance.requester,
+      effectiveUser: clearance.effectiveUser,
+      message: 'no',
+    };
     assert.deepEqual(refusal.requester, {
       kind: 'user',
       bearer: READER,
       via: 'session',
       limits: {},
     });
+    assert.strictEqual(refusal.effectiveUser, READER);
     assert.true(isRefusal(refusal));
   },
 
@@ -445,7 +486,7 @@ const tests = Object.freeze({
         principal: WRITER,
         level: 'write',
         coarse: 'allowed',
-        rows: ROWS as unknown as Clearance['rows'],
+        rows: ROWS,
         gateInputs: {
           caller: { kind: 'user', actor: WRITER },
           coarseDeclined: 'none',
@@ -518,6 +559,42 @@ const tests = Object.freeze({
     });
   },
 
+  'a declined administer call is final, whoever asked': async (assert) => {
+    let insufficient = new CoarsePermissionInsufficient(
+      'Insufficient permissions to perform this action',
+    );
+    let writer = clearanceOf(
+      context({
+        authenticatedUser: WRITER,
+        coarseAllowed: false,
+        coarseRefusal: insufficient,
+      }),
+      'administer',
+    );
+    assert.deepEqual(writer.coarse, {
+      declined: 'all',
+      kind: 'final',
+      refusal: insufficient,
+    });
+    assert.strictEqual(writer.level, 'administer');
+    let unauthenticated = new CoarseAuthenticationRequired(
+      'Missing Authorization header',
+    );
+    let nobody = clearanceOf(
+      context({
+        anonymous: true,
+        coarseAllowed: false,
+        coarseRefusal: unauthenticated,
+      }),
+      'administer',
+    );
+    assert.deepEqual(nobody.coarse, {
+      declined: 'all',
+      kind: 'final',
+      refusal: unauthenticated,
+    });
+  },
+
   'the deferred seal, the run and the anonymous caller pass through': async (
     assert,
   ) => {
@@ -544,7 +621,10 @@ const tests = Object.freeze({
     );
     assert.strictEqual(sealed.seal, seal);
     assert.strictEqual(sealed.anonymousCaller, caller);
-    assert.strictEqual(sealed.gateInputs.seal, seal);
+    assert.false(
+      'seal' in sealed.gateInputs,
+      "the seal is the clearance's, not a gate input",
+    );
     assert.strictEqual(sealed.gateInputs.anonymousRequest, caller.request);
     let admitted = clearanceOf(
       context({
@@ -576,7 +656,7 @@ const tests = Object.freeze({
           }),
           'read',
         ),
-      /one of the ACL's own decisions, not final/,
+      /one of the ACL's own decisions, not AuthenticationError/,
     );
   },
 

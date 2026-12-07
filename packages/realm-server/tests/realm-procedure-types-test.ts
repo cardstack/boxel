@@ -74,6 +74,10 @@ module(basename(import.meta.filename), function () {
       await runSharedTest(realmProcedureTypesTests, assert, {});
     });
 
+    test('the ACL refusing administration is final, whoever asked', async function (assert) {
+      await runSharedTest(realmProcedureTypesTests, assert, {});
+    });
+
     test('a credential the realm cannot accept is final', async function (assert) {
       await runSharedTest(realmProcedureTypesTests, assert, {});
     });
@@ -86,7 +90,7 @@ module(basename(import.meta.filename), function () {
       await runSharedTest(realmProcedureTypesTests, assert, {});
     });
 
-    test('a refusal keeps the requester it refused', async function (assert) {
+    test('a refusal keeps the requester it refused and the user it acted as', async function (assert) {
       await runSharedTest(realmProcedureTypesTests, assert, {});
     });
 
@@ -107,6 +111,10 @@ module(basename(import.meta.filename), function () {
     });
 
     test('a reader the ACL declined for writing is declined for writes only', async function (assert) {
+      await runSharedTest(realmProcedureTypesTests, assert, {});
+    });
+
+    test('a declined administer call is final, whoever asked', async function (assert) {
       await runSharedTest(realmProcedureTypesTests, assert, {});
     });
 

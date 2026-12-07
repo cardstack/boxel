@@ -20,8 +20,6 @@ export type Requester =
   | AnonymousRequester
   | RealmInternalRequester;
 
-export type RequesterKind = Requester['kind'];
-
 // How a user's credential came in. A realm session, including the realm's
 // own Matrix user's and a render's, is `session`; a read-only session minted
 // for ai-bot is `delegated`; an operator's diagnostic session is

@@ -4,7 +4,7 @@ import type { Refusal } from './refusal.ts';
 
 // What a procedure declares about itself, beside its code: its name, the
 // level it needs, and its posture, which is how it wants clearance's answer
-// treated (today's route options). A route's registration reads the level
+// treated, as the route options a route registers with. A route's registration reads the level
 // and the posture from here, so the two cannot drift apart. Where the
 // posture depends on what the call names (a path that is a file or a
 // directory), it is a function of the input.

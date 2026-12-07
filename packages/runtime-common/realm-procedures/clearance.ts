@@ -6,8 +6,13 @@ import {
 } from '../card-operations/dispatch.ts';
 import type { RealmPermissions } from '../index.ts';
 import type { AutomationRunCall, RequestContext } from '../realm.ts';
-import type { ArchivedRealmError, CoarseRefusal } from '../router.ts';
-import { refusalKindOf } from './refusal.ts';
+import {
+  CoarseAuthenticationRequired,
+  CoarsePermissionInsufficient,
+  type ArchivedRealmError,
+  type CoarseRefusal,
+} from '../router.ts';
+import { coarseRefusalKindOf, type RefusalKind } from './refusal.ts';
 import type { Requester } from './requester.ts';
 
 // What a call asks for.
@@ -17,20 +22,24 @@ export type Level = 'read' | 'write' | 'administer';
 // judge: a realm-internal dispatch, or a context the check has not run on.
 // A declined call carries the ACL's own refusal and its kind, and whether
 // the ACL declined everything or only the writes of a call that also reads.
+// The kind is `final` for a declined administer call, whoever asked.
 export type CoarseVerdict =
   | 'allowed'
   | 'unjudged'
   | {
       declined: 'all' | 'writes';
-      kind: 'unauthenticated' | 'insufficient';
+      kind: RefusalKind;
       refusal: CoarseRefusal;
     };
 
 // The part of a policy gate's invocation that clearance decides. A procedure
-// adds what is its own: the route, a trace, whether the gate is advisory.
+// adds what is its own: the route, a trace, whether the gate is advisory,
+// and the seal, which only the card read hands to the gate (from
+// `Clearance.seal`); every other route applies the seal itself, at its own
+// point.
 export type GateInputs = Pick<
   ScopeInvocation,
-  'caller' | 'coarseDeclined' | 'seal' | 'anonymousRequest'
+  'caller' | 'coarseDeclined' | 'anonymousRequest'
 >;
 
 // What clearance grants a call: who is calling, at what level, what the ACL
@@ -52,7 +61,8 @@ export interface Clearance {
   // The realm's permission rows the call was judged against.
   rows: RealmPermissions;
   // An archived realm's seal, held for a caller the ACL declined whom the
-  // policy was handed, on a route that applies the seal itself.
+  // policy was handed. The procedure applies it at its own point, or hands
+  // it to the gate where the card read does.
   seal?: ArchivedRealmError;
   // The automation run the call was admitted as, in this realm.
   run?: AutomationRunCall;
@@ -144,9 +154,13 @@ export function requesterOf(context: RequestContext): Requester {
 
 // The clearance a request context describes, for a call at `level`: a typed
 // view over what the realm's request pipeline recorded. It reads the
-// context and changes nothing.
+// context and changes nothing. The context does not record the level the
+// pipeline judged the call at, so `level` must be that level: the one the
+// route's registration derived (`_capabilities`, for one, is judged at
+// `read` though it answers both lanes). A view asked at another level
+// reports the ACL's verdict against the wrong question.
 export function clearanceOf(context: RequestContext, level: Level): Clearance {
-  let coarse = coarseVerdictOf(context);
+  let coarse = coarseVerdictOf(context, level);
   let coarseDeclined: CoarseDeclined =
     typeof coarse === 'string' ? 'none' : coarse.declined;
   return {
@@ -166,7 +180,6 @@ export function clearanceOf(context: RequestContext, level: Level): Clearance {
     gateInputs: {
       caller: scopeCallerFor(context.authenticatedUser ?? ''),
       coarseDeclined,
-      ...(context.archivedSeal ? { seal: context.archivedSeal } : {}),
       ...(context.anonymousCaller
         ? { anonymousRequest: context.anonymousCaller.request }
         : {}),
@@ -174,7 +187,7 @@ export function clearanceOf(context: RequestContext, level: Level): Clearance {
   };
 }
 
-function coarseVerdictOf(context: RequestContext): CoarseVerdict {
+function coarseVerdictOf(context: RequestContext, level: Level): CoarseVerdict {
   if (context.coarseAllowed === undefined) {
     return 'unjudged';
   }
@@ -187,15 +200,19 @@ function coarseVerdictOf(context: RequestContext): CoarseVerdict {
       'a request context the ACL declined carries no coarse refusal',
     );
   }
-  let kind = refusalKindOf(refusal);
-  if (kind !== 'unauthenticated' && kind !== 'insufficient') {
+  if (
+    !(
+      refusal instanceof CoarseAuthenticationRequired ||
+      refusal instanceof CoarsePermissionInsufficient
+    )
+  ) {
     throw new Error(
-      `a coarse refusal is one of the ACL's own decisions, not ${kind ?? 'an unknown error'}`,
+      `a coarse refusal is one of the ACL's own decisions, not ${(refusal as object).constructor?.name ?? typeof refusal}`,
     );
   }
   return {
     declined: context.coarseReadAllowed ? 'writes' : 'all',
-    kind,
+    kind: coarseRefusalKindOf(refusal, level),
     refusal,
   };
 }

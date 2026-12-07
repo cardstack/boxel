@@ -4,7 +4,9 @@ import {
   AuthorizationError,
   CoarseAuthenticationRequired,
   CoarsePermissionInsufficient,
+  type CoarseRefusal,
 } from '../router.ts';
+import type { Level } from './clearance.ts';
 import type { Requester } from './requester.ts';
 
 // The three kinds of refusal clearance makes, which decide what may still
@@ -18,23 +20,24 @@ import type { Requester } from './requester.ts';
 //   delegated or diagnostic session asked to write, a run the run's row
 //   refuses, a revoked session, administration, and an archived realm's seal
 //   are all final.
-export type RefusalKind = 'unauthenticated' | 'insufficient' | 'final';
+export const REFUSAL_KINDS = [
+  'unauthenticated',
+  'insufficient',
+  'final',
+] as const;
+export type RefusalKind = (typeof REFUSAL_KINDS)[number];
 
-// A refusal as a value. It keeps the requester it refused, so the policy
-// can judge a known user by who they are, and so a log or a response names
-// the same caller the decision was about.
+// A refusal as a value. It keeps the requester it refused and the user the
+// call acted as, so the policy can judge that user by who they are, and so a
+// log or a response names the same caller the decision was about.
 export interface Refusal {
   kind: RefusalKind;
   requester: Requester;
+  // The user the call acted as when it was refused: the requester's bearer,
+  // or the assumed user under assume-user. The policy judges this user, not
+  // the bearer. Unset when the call authenticated nobody.
+  effectiveUser?: string;
   message: string;
-}
-
-export function refuse(
-  kind: RefusalKind,
-  requester: Requester,
-  message: string,
-): Refusal {
-  return { kind, requester, message };
 }
 
 export function isRefusal(value: unknown): value is Refusal {
@@ -44,22 +47,24 @@ export function isRefusal(value: unknown): value is Refusal {
     'kind' in value &&
     'requester' in value &&
     'message' in value &&
-    (value.kind === 'unauthenticated' ||
-      value.kind === 'insufficient' ||
-      value.kind === 'final')
+    (REFUSAL_KINDS as readonly unknown[]).includes(value.kind)
   );
 }
 
-// The kind of a refusal the realm's permission check throws. The two coarse
-// classes are the ACL's own decisions, which the realm records and may admit
-// past; every other authentication or authorization error, and the archived
-// seal, is refused at once. Undefined for anything that is not a refusal.
-export function refusalKindOf(error: unknown): RefusalKind | undefined {
-  if (error instanceof CoarseAuthenticationRequired) {
-    return 'unauthenticated';
-  }
-  if (error instanceof CoarsePermissionInsufficient) {
-    return 'insufficient';
+// The kind of a refusal the realm's permission check throws, for a call at
+// `level`. The two coarse classes are the ACL's own decisions, which the
+// realm records and may admit past; every other authentication or
+// authorization error, and the archived seal, is refused at once. Undefined
+// for anything that is not a refusal.
+export function refusalKindOf(
+  error: unknown,
+  level: Level,
+): RefusalKind | undefined {
+  if (
+    error instanceof CoarseAuthenticationRequired ||
+    error instanceof CoarsePermissionInsufficient
+  ) {
+    return coarseRefusalKindOf(error, level);
   }
   if (
     error instanceof AuthenticationError ||
@@ -69,4 +74,19 @@ export function refusalKindOf(error: unknown): RefusalKind | undefined {
     return 'final';
   }
   return undefined;
+}
+
+// The kind of one of the ACL's own refusals, for a call at `level`. At
+// `administer` it is final whoever asked: administration is the ACL's alone
+// to grant, so neither anonymous admission nor the policy is asked about it.
+export function coarseRefusalKindOf(
+  refusal: CoarseRefusal,
+  level: Level,
+): RefusalKind {
+  if (level === 'administer') {
+    return 'final';
+  }
+  return refusal instanceof CoarseAuthenticationRequired
+    ? 'unauthenticated'
+    : 'insufficient';
 }

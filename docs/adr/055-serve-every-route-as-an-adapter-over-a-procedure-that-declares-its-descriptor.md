@@ -8,16 +8,17 @@ scope:
   - packages/realm-server/routes.ts
   - packages/realm-server/server.ts
   - packages/realm-server/handlers/**
-  - packages/realm-server/realm-procedures/**
+  - packages/realm-server/lib/oauth-provider/serve.ts
 ---
 
 # 055. Serve every route as an adapter over a procedure that declares its descriptor
 
-A realm route today is one method that parses HTTP, checks permission again,
-does the route's work, masks the answer and builds the response. A
-realm-server route is the same shape behind a middleware chain. Nothing in
-the process can call the route's work without building an HTTP request, and
-the level a route needs is derived from its HTTP method rather than declared.
+Before this decision, a realm route is one method that parses HTTP, checks
+permission again, does the route's work, masks the answer and builds the
+response. A realm-server route is the same shape behind a middleware chain.
+Nothing in the process can call the route's work without building an HTTP
+request, and the level a route needs is derived from its HTTP method rather
+than declared.
 This ADR splits a route in two: a **procedure**, the route's work as a
 function of typed input and a `Clearance`, which returns a result or a
 `Refusal` value, and an **adapter**, which decodes the request into that
@@ -37,7 +38,9 @@ adapter. The procedure MUST take typed input and a `Clearance`
 procedure's input only after clearance, MUST call the procedure, and MUST
 encode the result or the refusal as the response. What stays HTTP-shaped (a
 redirect by extension, `If-None-Match` and `304`, the response cache, the
-headers) belongs to the adapter.
+headers) belongs to the adapter. A route that only carries another protocol
+(the connector's `/mcp` transport, whose tools call procedures) or serves the
+worker manager's own page does no realm work of its own and is not bound.
 
 ### 1.2. The descriptor
 
@@ -47,7 +50,9 @@ needs (`read`, `write` or `administer`) and its posture, which is the set of
 route options that say how clearance's answer is treated. A posture that
 depends on what the call names MUST be a function of the input. The route's
 registration MUST take the level and the posture from the descriptor, and
-MUST NOT derive the level from the HTTP method.
+MUST NOT derive the level from the HTTP method. The level is the permission
+the call requires (ADR 006 §1.1), not a stored permission level (ADR 006
+§1.2): `administer` names what a `write` row of one's own grants.
 
 ### 1.3. What a procedure never does
 
@@ -61,7 +66,7 @@ procedure works MUST be caught at the procedure's boundary and returned as a
 While the realm's request pipeline still records its decisions on a
 `RequestContext`, an adapter MUST build the procedure's clearance with
 `clearanceOf` (`realm-procedures/clearance.ts`) and MUST answer a refusal the
-procedure returns with the response the route gives today.
+procedure returns with the response the route gave before it moved.
 
 ## 2. Rationale
 
