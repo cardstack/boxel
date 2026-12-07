@@ -780,6 +780,7 @@ async function attemptRun(
         ? { webhookPayload: input.webhookPayload }
         : {}),
       dryRun,
+      caps: { ...caps, seconds: runLimitSeconds },
     },
     secondsCap: remainingMs / 1000,
     endsAt: new Date(deadline).toISOString(),

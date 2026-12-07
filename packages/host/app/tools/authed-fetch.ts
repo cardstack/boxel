@@ -30,9 +30,14 @@ export default class AuthedFetchTool extends HostBaseTool<
     if (input.acceptHeader) {
       headers['Accept'] = input.acceptHeader;
     }
+    let hasBody = input.body !== undefined && input.body !== null;
+    if (hasBody && input.contentType) {
+      headers['Content-Type'] = input.contentType;
+    }
     const response = await this.network.authedFetch(input.url, {
       method: input.method ?? 'GET',
       headers,
+      ...(hasBody ? { body: input.body } : {}),
     });
     let body: Record<string, any> = {};
     if (response.ok) {

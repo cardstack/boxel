@@ -11,7 +11,10 @@
 
 import type * as JSONTypes from 'json-typescript';
 
-import { MAX_RUN_SECONDS } from './automation-declaration.ts';
+import {
+  MAX_RUN_SECONDS,
+  type AutomationCaps,
+} from './automation-declaration.ts';
 
 // The command a run executes, as the command runner resolves it. No other
 // path may run it: `prepareRunCommand` refuses it, so it runs only with a
@@ -149,6 +152,13 @@ export interface AutomationScriptInput extends JSONTypes.Object {
     params: Record<string, string>;
     webhookPayload?: JSONTypes.Value;
     dryRun: boolean;
+    // The limits the run is held to: the card's caps as the run's admission
+    // read them, with `seconds` the run's whole time limit, at most
+    // `MAX_RUN_SECONDS`. A run that has waited on a batch has spent part of
+    // that time already; `secondsCap` and `endsAt` are what this pass has.
+    // A mapped copy of `AutomationCaps`, which a JSON object type takes where
+    // the interface itself has no index signature.
+    caps: { [Cap in keyof AutomationCaps]: AutomationCaps[Cap] };
   };
   // What's left of the run's time limit when the worker sends the script.
   secondsCap: number;

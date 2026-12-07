@@ -1493,6 +1493,15 @@ of the person who switched the automation on.
 | `params`         | the automation card's params; a trigger has none of its own                                |
 | `webhookPayload` | the delivery's JSON body, for a webhook run                                                |
 | `dryRun`         | true for a Preview                                                                         |
+| `caps`           | the limits the run is held to, by the card's cap names (below)                             |
+
+`caps` is the card's caps as the run's admission read them (`limits.caps` in
+`runAutomationAttempt`), so a script sizes its deadlines and batches without
+reading its own card: `callApiCalls`, `responseBytes`, `resolveCalls`,
+`aiCredits`, `writes`, `seconds`, `dailyCredits` and `monthlyCredits`, the last
+two `null` when the card leaves them empty. `seconds` is the run's whole time
+limit, never more than `MAX_RUN_SECONDS`; a later pass of a run that waited on
+a batch gets only what its earlier passes left of it (_The time limit_, below).
 
 `realm.current.url` is the realm's root, as on the interactive surface.
 

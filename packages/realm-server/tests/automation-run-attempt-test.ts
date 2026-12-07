@@ -60,6 +60,7 @@ import {
 import {
   TEST_AUTOMATION_PATH,
   automationFixture,
+  ROOMY_AUTOMATION_CAPS,
   ensureTestUser,
   waitUntil,
   realmSecretSeed,
@@ -394,6 +395,11 @@ module(basename(import.meta.filename), function (hooks) {
       `${realm.url}${TEST_AUTOMATION_PATH}`,
     );
     assert.false(input.automation.dryRun);
+    assert.deepEqual(
+      input.automation.caps,
+      { ...ROOMY_AUTOMATION_CAPS, seconds: 300 },
+      "the script is told the limits the run is held to, by the card's cap names",
+    );
     assert.strictEqual(
       input.automation.scheduledAt,
       '2026-11-13T06:00:00.000Z',
