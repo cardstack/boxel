@@ -922,6 +922,75 @@ module(basename(import.meta.filename), function (hooks) {
         );
       }
     });
+
+    test('_capabilities lists the paths a caller who may read the realm is granted, and nothing to anyone else', async function (assert) {
+      await usePolicy([
+        {
+          targetType: POST,
+          grants: [
+            { operation: 'update', paths: ['blog/'] },
+            // Depends on the card, so it is in no list.
+            {
+              operation: 'update',
+              paths: ['drafts/'],
+              where: '.title == "A draft"',
+            },
+            { operation: 'create' },
+          ],
+        },
+      ]);
+      let questions = ['update', 'create', 'delete', 'read'].map(
+        (operation) => ({ type: POST, operation }),
+      );
+      let ask = (auth: string) =>
+        request
+          .post(`${path(EDUCATION)}_capabilities`)
+          .set('Accept', SupportedMimeType.JSON)
+          .set('Content-Type', SupportedMimeType.JSON)
+          .set('Authorization', auth)
+          .send({ grantedPaths: questions });
+      let listed = (response: Response) =>
+        (
+          response.body as {
+            grantedPaths?: { operation: string; paths: unknown }[];
+          }
+        ).grantedPaths?.map(({ operation, paths }) => [operation, paths]);
+
+      let reader = await ask(AUTH.reader());
+      assert.strictEqual(reader.status, 200);
+      assert.deepEqual(
+        listed(reader),
+        [
+          ['update', ['blog/']],
+          ['create', 'every'],
+          ['delete', 'none'],
+          // The realm's permissions let them read, so the policy isn't asked.
+          ['read', 'every'],
+        ],
+        'a reader is told what the policy grants their writes',
+      );
+      let drafts = await patchCard(IN_DRAFTS, AUTH.reader(), 'Still a draft');
+      assert.strictEqual(
+        drafts.status,
+        200,
+        'and a grant that depends on the card, left out of the list, still admits the card it holds for',
+      );
+
+      let teacher = await ask(AUTH.teacher());
+      assert.strictEqual(teacher.status, 200);
+      assert.strictEqual(
+        listed(teacher),
+        undefined,
+        'a caller who may not read the realm is told no paths at all',
+      );
+
+      let admin = await ask(AUTH.admin());
+      assert.deepEqual(
+        listed(admin)?.map(([, paths]) => paths),
+        ['every', 'every', 'every', 'every'],
+        'a writer’s permissions reach every path',
+      );
+    });
   });
 
   // A rule's `paths` limit every grant in it, and a target has to be under

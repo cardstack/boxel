@@ -468,7 +468,9 @@ import {
 } from './card-operations/executors.ts';
 import {
   checkCapabilities,
+  listGrantedPaths,
   parseCapabilityChecks,
+  parseGrantedPathsChecks,
   type CapabilityCaller,
 } from './card-operations/capabilities.ts';
 import {
@@ -9528,6 +9530,7 @@ export class Realm {
         });
       }
       let checks = parseCapabilityChecks(body);
+      let pathQuestions = parseGrantedPathsChecks(body, checks.length);
       // A caller admitted without a session is counted for every pair before
       // any is checked: each one loads its target and runs its grants as a
       // read would.
@@ -9542,17 +9545,22 @@ export class Realm {
       let { actor } = this.#callerOf(request, requestContext);
       let lanes = await this.#capabilityLanes(request, requestContext);
       let { coarseDeclined } = lanes;
+      let who: CapabilityCaller = {
+        caller: scopeCallerFor(actor),
+        searchPrincipal: this.#searchPrincipal(requestContext),
+        anonymousRequest: this.#anonymous.anonymousRequestFor(requestContext),
+        ...this.#callApiAnonymous(requestContext),
+        ...lanes,
+      };
       let { answers, admitsAny } = await checkCapabilities(
         this.operationCore,
         checks,
-        {
-          caller: scopeCallerFor(actor),
-          searchPrincipal: this.#searchPrincipal(requestContext),
-          anonymousRequest: this.#anonymous.anonymousRequestFor(requestContext),
-          ...this.#callApiAnonymous(requestContext),
-          ...lanes,
-        },
+        who,
       );
+      let pathAnswers =
+        pathQuestions.length > 0
+          ? await listGrantedPaths(this.operationCore, pathQuestions, who)
+          : undefined;
       // An archived realm answers a caller it reaches only through its policy
       // with its seal where the gate admits them to one of the pairs, and
       // with the answers themselves where it admits them to none, as it does
@@ -9578,7 +9586,10 @@ export class Realm {
         totalMs: Date.now() - started,
       } satisfies CapabilityCheckEvent);
       return this.#capabilitiesResponse(
-        { checks: answers },
+        {
+          checks: answers,
+          ...(pathAnswers ? { grantedPaths: pathAnswers } : {}),
+        },
         200,
         requestContext,
       );

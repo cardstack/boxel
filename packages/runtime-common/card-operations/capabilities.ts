@@ -6,6 +6,8 @@ import {
   CAPABILITY_CHECK_CAP,
   type CapabilityAnswer,
   type CapabilityCheck,
+  type GrantedPathsAnswer,
+  type GrantedPathsCheck,
   type KeyReadiness,
 } from './capability-wire.ts';
 import { settledWithin, STAGING_WIDTH } from './coordinator.ts';
@@ -26,6 +28,8 @@ import {
 import { needsActor } from './envelope.ts';
 import { GateTrace } from './gate-trace.ts';
 import { storedWriteRefusal } from './gate.ts';
+import { ANONYMOUS_ACTOR } from './anonymous-actor.ts';
+import { grantedPaths } from './granted-paths.ts';
 import { principalQueryScope, type SearchPrincipal } from './policy-query.ts';
 import {
   OperationFailure,
@@ -520,8 +524,16 @@ function targetKey(target: string | ResolvedCodeRef): string {
 // cap has to send fewer rather than have the tail silently dropped — a
 // truncated answer would read as "these are all denied" to the view driving
 // off it.
+//
+// A body that asks only `grantedPaths` may leave `checks` out.
 export function parseCapabilityChecks(body: unknown): CapabilityCheck[] {
-  let checks = (body as { checks?: unknown } | null)?.checks;
+  let { checks, grantedPaths: asked } = (body ?? {}) as {
+    checks?: unknown;
+    grantedPaths?: unknown;
+  };
+  if (checks === undefined && Array.isArray(asked)) {
+    return [];
+  }
   if (!Array.isArray(checks)) {
     throw invalidCapabilityRequest(
       `a capability check carries its pairs as "checks", an array of ` +
@@ -570,6 +582,130 @@ function parseCheck(check: unknown, index: number): CapabilityCheck {
     `pair ${index} names no target; a target is a card's URL or a type's ` +
       `{ module, name }`,
   );
+}
+
+// The request's `grantedPaths` questions, none where it asks none. They count
+// against the cap together with the request's `pairs`, so a request asks at
+// most `CAPABILITY_CHECK_CAP` questions of either kind.
+export function parseGrantedPathsChecks(
+  body: unknown,
+  pairs: number,
+): GrantedPathsCheck[] {
+  let asked = (body as { grantedPaths?: unknown } | null)?.grantedPaths;
+  if (asked === undefined) {
+    return [];
+  }
+  if (!Array.isArray(asked)) {
+    throw invalidCapabilityRequest(
+      `a capability check carries its path questions as "grantedPaths", an ` +
+        `array of { type, operation }`,
+    );
+  }
+  if (pairs + asked.length > CAPABILITY_CHECK_CAP) {
+    throw invalidCapabilityRequest(
+      `a capability check carries at most ${CAPABILITY_CHECK_CAP} pairs and ` +
+        `path questions together, and this one carries ${pairs + asked.length}`,
+    );
+  }
+  return asked.map((question, index) => {
+    let { type, operation } = (question ?? {}) as {
+      type?: unknown;
+      operation?: unknown;
+    };
+    if (typeof operation !== 'string' || !operation) {
+      throw invalidCapabilityRequest(
+        `path question ${index} names no operation`,
+      );
+    }
+    let { module, name } = (type ?? {}) as { module?: unknown; name?: unknown };
+    if (
+      typeof module !== 'string' ||
+      !module ||
+      typeof name !== 'string' ||
+      !name
+    ) {
+      throw invalidCapabilityRequest(
+        `path question ${index} names no type; a type is { module, name }`,
+      );
+    }
+    return { type: { module: rri(module), name }, operation };
+  });
+}
+
+// Under which paths the caller may invoke each operation on each type, in the
+// order asked, or undefined for a caller whose permissions don't let them read
+// the realm, who is told nothing about its paths (spec D14). A reader who
+// reads only through the policy's grants is such a caller: they may see only
+// part of the realm, and a list could name directories they can't otherwise
+// see.
+//
+// An operation the caller's permissions allow is theirs at every path, as
+// the policy is never asked about it. One their permissions decline is
+// answered from the policy's grants (`grantedPaths`), and one the realm
+// refuses them whatever a grant says, such as a write by a session that may
+// only read, at none. An operation that doesn't resolve on the type is
+// granted nowhere.
+export async function listGrantedPaths(
+  core: OperationCore,
+  questions: readonly GrantedPathsCheck[],
+  who: CapabilityCaller,
+): Promise<GrantedPathsAnswer[] | undefined> {
+  if (who.coarseDeclined === 'all') {
+    return undefined;
+  }
+  let scope = newOperationScope(core, {
+    caller: who.caller,
+    advisory: true,
+    coarseDeclined: 'none',
+  });
+  let outcomes = await settledWithin(STAGING_WIDTH, questions, (question) =>
+    pathsFor(core, question, who, scope),
+  );
+  return questions.map((question, index) => {
+    let outcome = outcomes[index];
+    return {
+      ...question,
+      // A question the realm couldn't answer is granted nowhere, as a pair it
+      // can't decide is denied.
+      paths: outcome.status === 'fulfilled' ? outcome.value : 'none',
+    };
+  });
+}
+
+async function pathsFor(
+  core: OperationCore,
+  { type, operation }: GrantedPathsCheck,
+  who: CapabilityCaller,
+  scope: OperationScope,
+): Promise<GrantedPathsAnswer['paths']> {
+  let definition: OperationDefinition;
+  try {
+    definition = await resolveOperation(
+      core,
+      { kind: 'type', codeRef: type, realm: core.realmURL },
+      operation,
+      scope,
+    );
+  } catch {
+    return 'none';
+  }
+  let write = travelsAsWrite(definition.base);
+  let declined =
+    who.coarseDeclined === 'writes' || who.writesDeclinedOutright === true;
+  if (!write || !declined) {
+    return 'every';
+  }
+  if (who.writesRefused) {
+    return 'none';
+  }
+  let answer = await grantedPaths(core, {
+    operation,
+    type,
+    actor: who.caller.kind === 'user' ? who.caller.actor : ANONYMOUS_ACTOR,
+  });
+  return answer.kind === 'prefixes'
+    ? answer.prefixes.map((prefix) => prefix.path)
+    : answer.kind;
 }
 
 function invalidCapabilityRequest(detail: string): OperationFailure {

@@ -98,3 +98,31 @@ export interface CapabilityAnswer {
   // tell, such as one that sends no request to an outside service.
   readiness?: KeyReadiness;
 }
+
+// One question about paths: under which paths may this caller invoke this
+// operation on cards of this type? The host asks it about a path the caller
+// chooses, such as the directory a create lands in or the path a history
+// read reads.
+//
+// Counted with the request's pairs against `CAPABILITY_CHECK_CAP`.
+export interface GrantedPathsCheck {
+  type: ResolvedCodeRef;
+  operation: string;
+}
+
+// One answer, in the position its question was asked in. `paths` is `'none'`
+// where the caller may invoke the operation nowhere, `'every'` where they may
+// anywhere their permissions or the policy reach, and otherwise the
+// realm-relative paths they may invoke it under, decoded as the realm resolves
+// a path: a directory ends in `/`, and a file doesn't. A grant whose `where`
+// reads the card it judges is in none of them, so a pair asked about one
+// target in `checks` stays the final answer for that target.
+//
+// Answered only to a caller whose permissions let them read the realm, who
+// can already see every directory it holds. A response to anyone else carries
+// no `grantedPaths` at all, since a directory's name can be sensitive.
+export interface GrantedPathsAnswer {
+  type: ResolvedCodeRef;
+  operation: string;
+  paths: 'none' | 'every' | string[];
+}

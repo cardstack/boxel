@@ -16,7 +16,9 @@ import {
 import {
   grantedPaths,
   grantedPathsAdmit,
+  listGrantedPaths,
   RealmPolicyCache,
+  type CapabilityCaller,
   type GrantedPaths,
   type OperationCore,
 } from '@cardstack/runtime-common/card-operations';
@@ -743,5 +745,57 @@ module(basename(import.meta.filename), function () {
     assert.false(await admits('realm.json/'), 'a trailing slash on a file');
     assert.false(await admits(''), 'no path at all');
     assert.true(await admits('blog/', 'directory'));
+  });
+  // What `_capabilities` lists for each question, which depends first on what
+  // the realm's permissions let the caller do.
+  module('listed in _capabilities', function () {
+    let rules: Rule[] = [
+      { grants: [{ operation: 'update', paths: ['blog/'] }] },
+    ];
+    let questions = ['update', 'read', 'delete', 'frobnicate'].map(
+      (operation) => ({ type: POST, operation }),
+    );
+    async function list(lanes: Partial<CapabilityCaller>) {
+      let answers = await listGrantedPaths(
+        stubCore(await compile(rules)),
+        questions,
+        {
+          caller: { kind: 'user', actor: EDITOR },
+          searchPrincipal: undefined,
+          coarseDeclined: 'writes',
+          ...lanes,
+        },
+      );
+      return answers?.map(({ operation, paths }) => [operation, paths]);
+    }
+
+    test('a caller who may read the realm is told what the policy grants the operations their permissions decline', async function (assert) {
+      assert.deepEqual(await list({}), [
+        ['update', ['blog/']],
+        ['read', 'every'],
+        ['delete', 'none'],
+        ['frobnicate', 'none'],
+      ]);
+    });
+
+    test('a caller whose permissions allow the operation is told every path', async function (assert) {
+      assert.deepEqual(
+        (await list({ coarseDeclined: 'none' }))?.map(([, paths]) => paths),
+        ['every', 'every', 'every', 'none'],
+      );
+    });
+
+    test('a write the realm refuses whatever a grant says is granted nowhere', async function (assert) {
+      assert.deepEqual(
+        (await list({ writesRefused: 'operation-not-permitted' }))?.map(
+          ([, paths]) => paths,
+        ),
+        ['none', 'every', 'none', 'none'],
+      );
+    });
+
+    test('a caller who may not read the realm is told nothing', async function (assert) {
+      assert.strictEqual(await list({ coarseDeclined: 'all' }), undefined);
+    });
   });
 });
