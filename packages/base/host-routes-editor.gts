@@ -82,12 +82,6 @@ import {
   type ResolvedCodeRef,
   type VirtualNetwork,
 } from '@cardstack/runtime-common';
-import {
-  BoxelInput,
-  BoxelInputGroup,
-  BoxelSelect,
-  RadioInput,
-} from '@cardstack/boxel-ui/components';
 import { and, eq, not } from '@cardstack/boxel-ui/helpers';
 import ArrowDownIcon from '@cardstack/boxel-icons/arrow-down';
 import ArrowUpIcon from '@cardstack/boxel-icons/arrow-up';
@@ -96,8 +90,15 @@ import TrashIcon from '@cardstack/boxel-icons/trash-2';
 import XIcon from '@cardstack/boxel-icons/x';
 import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
+import { Checkbox } from '@cardstack/pretui/components/checkbox';
 import { Chip } from '@cardstack/pretui/components/chip';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
+import { Input } from '@cardstack/pretui/components/input';
+import { InputGroup } from '@cardstack/pretui/components/input-group';
+import { RadioGroup } from '@cardstack/pretui/components/radio-group';
+import { Select } from '@cardstack/pretui/components/select';
+import type { SelectOption } from '@cardstack/pretui/components/select';
+import { Textarea } from '@cardstack/pretui/components/textarea';
 import { ignoredByPasswordManagers } from './components/password-managers';
 import { PermissionsConsumer } from './field-component';
 import type { RoutingRuleField } from './realm-config';
@@ -1268,7 +1269,7 @@ export class HostRoutesEditor extends GlimmerComponent<HostRoutesEditorSignature
       .empty {
         margin: 0;
         font-size: var(--boxel-font-size-sm);
-        color: var(--muted-foreground, var(--boxel-450));
+        color: var(--muted-foreground);
       }
       .host-routes-editor {
         display: grid;
@@ -1278,7 +1279,7 @@ export class HostRoutesEditor extends GlimmerComponent<HostRoutesEditorSignature
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: var(--boxel-sp-xxs);
+        gap: var(--boxel-sp-2xs);
         font-size: var(--boxel-font-size-sm);
       }
     </style>
@@ -1697,7 +1698,7 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
       .route-list {
         display: grid;
         grid-template-columns: minmax(0, 1fr) auto;
-        gap: var(--boxel-sp-xs) var(--boxel-sp-xxs);
+        gap: var(--boxel-sp-xs) var(--boxel-sp-2xs);
         justify-items: start;
       }
       .route-list > * {
@@ -1709,7 +1710,7 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
         align-items: center;
         gap: var(--boxel-sp-xs);
         font-size: var(--boxel-font-size-sm);
-        color: var(--muted-foreground, var(--boxel-450));
+        color: var(--muted-foreground);
       }
       .route-list > .routes {
         grid-column: 1 / -1;
@@ -1752,7 +1753,7 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
       .new-route-hint {
         font-size: var(--boxel-font-size-xs);
         line-height: var(--boxel-line-height-xs);
-        color: var(--muted-foreground, var(--boxel-450));
+        color: var(--muted-foreground);
       }
     </style>
   </template>
@@ -2021,14 +2022,29 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
 
   private guid = guidFor(this);
 
-  private kindItems: { id: RouteKind; text: string }[] = [
-    { id: 'card', text: KIND_LABELS.card },
-    { id: 'redirect', text: KIND_LABELS.redirect },
-    { id: 'card-id', text: KIND_LABELS['card-id'] },
-    { id: 'field-match', text: KIND_LABELS['field-match'] },
+  private kindOptions: { value: RouteKind; label: string }[] = [
+    { value: 'card', label: KIND_LABELS.card },
+    { value: 'redirect', label: KIND_LABELS.redirect },
+    { value: 'card-id', label: KIND_LABELS['card-id'] },
+    { value: 'field-match', label: KIND_LABELS['field-match'] },
   ];
 
-  private statusCodeOptions = [...REDIRECT_STATUS_CODES];
+  private statusCodeOptions: SelectOption[] = REDIRECT_STATUS_CODES.map(
+    (code) => ({
+      value: String(code),
+      label: code === 301 ? 'Permanent (301)' : 'Temporary (302)',
+    }),
+  );
+
+  private negateOptions: SelectOption[] = [
+    { value: 'false', label: 'is' },
+    { value: 'true', label: 'is not' },
+  ];
+
+  private booleanOptions: SelectOption[] = [
+    { value: 'true', label: 'Yes' },
+    { value: 'false', label: 'No' },
+  ];
 
   // Bound rather than written inline: the template linter reads braces in
   // template text as markup.
@@ -2474,7 +2490,8 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   // type it is saved with until the first value of the new type is entered
   // (see `applyKind`).
   @action
-  setKind(kind: RouteKind) {
+  setKind(value: string) {
+    let kind = value as RouteKind;
     let draft = draftsFor(this.rule);
     draft.kind = kind === this.savedKind ? undefined : kind;
     draft.path = undefined;
@@ -2783,11 +2800,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return true;
   }
 
-  // Template literals, not quoted strings: the host's bundled-base check reads
-  // a quoted string that starts with ./ as an import of a base module.
-  private cardPlaceholder = `./Post/:id`;
-  private typePlaceholder = `./site/Post`;
-
   // Redirect
 
   get redirectToValue(): string {
@@ -2883,21 +2895,16 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     }
   }
 
-  get selectedStatusCode(): number {
-    return this.statusCodeValue ?? DEFAULT_REDIRECT_STATUS;
+  get statusCodeText(): string {
+    return String(this.statusCodeValue ?? DEFAULT_REDIRECT_STATUS);
   }
 
   @action
-  setStatusCode(code: number | null) {
-    if (code == null) {
-      return;
+  setStatusCode(value: string) {
+    let code = Number(value);
+    if (Number.isFinite(code)) {
+      this.writeStatusCode(code);
     }
-    this.writeStatusCode(code);
-  }
-
-  @action
-  statusCodeLabel(code: number): string {
-    return code === 301 ? 'Permanent (301)' : 'Temporary (302)';
   }
 
   // Card id template and field match
@@ -2942,25 +2949,34 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return names.length === 1 ? names[0] : undefined;
   }
 
-  private get cardFolderOptions(): RealmFolderOption[] {
-    let options = this.routesEditor?.realmFolderOptions ?? [];
+  private get realmFolderOptions(): RealmFolderOption[] {
+    return this.routesEditor?.realmFolderOptions ?? [];
+  }
+
+  // Each folder with a sample of its file names, and the folder the route
+  // uses if it is not one of them.
+  private get cardFolderOptions(): SelectOption[] {
+    let options: SelectOption[] = this.realmFolderOptions.map((o) => ({
+      value: o.folder,
+      label: o.label,
+      meta: o.sample || undefined,
+    }));
     let current = this.selectedCardFolder;
-    return current && !options.some((o) => o.folder === current)
-      ? [...options, { folder: current, label: current, names: [], sample: '' }]
+    return current && !options.some((o) => o.value === current)
+      ? [...options, { value: current, label: current }]
       : options;
   }
 
-  private get selectedCardFolderOption(): RealmFolderOption | undefined {
-    let current = this.selectedCardFolder;
-    return this.cardFolderOptions.find((o) => o.folder === current);
+  private get cardFolderValue(): string {
+    return this.selectedCardFolder ?? '';
   }
 
   @action
-  setCardFolder(option: RealmFolderOption | null) {
-    if (!option) {
+  setCardFolder(folder: string) {
+    if (!folder) {
       return;
     }
-    draftsFor(this.rule).cardFolder = option.folder;
+    draftsFor(this.rule).cardFolder = folder;
     this.writeCardPath();
   }
 
@@ -3013,16 +3029,10 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       : text;
   }
 
-  private get selectedTypeOption(): RealmTypeOption | undefined {
-    let current = this.shownTypeValue;
-    return this.typeOptions.find((o) => o.value === current);
-  }
-
   // An option's value is a code ref as text, `<module>/<name>`: the module
   // is everything before the last `/`.
   @action
-  setTypeOption(option: RealmTypeOption | null) {
-    let text = option?.value ?? '';
+  setTypeOption(text: string) {
     let slash = text.lastIndexOf('/');
     if (slash > 0 && slash < text.length - 1) {
       this.setType({
@@ -3131,9 +3141,9 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   // The values a card value part can hold: the card's file name, or the
   // card type's fields that no other part uses.
   @action
-  valueChoices(index: number): string[] {
+  valueChoices(index: number): SelectOption[] {
     if (this.kind === 'card-id') {
-      return [FILE_NAME];
+      return [{ value: FILE_NAME, label: 'file name' }];
     }
     let segments = this.addressSegments;
     let own = segments[index]?.field;
@@ -3141,26 +3151,24 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       .filter((s, at) => at !== index && s.field)
       .map((s) => s.field);
     let fields = this.matchFieldOptions.filter((f) => !used.includes(f));
-    return own && !fields.includes(own) ? [own, ...fields] : fields;
+    return (own && !fields.includes(own) ? [own, ...fields] : fields).map(
+      (field) => ({ value: field, label: field }),
+    );
   }
 
+  // The value a card value part holds, or '' while none is picked.
   @action
-  valueChoice(index: number): string | undefined {
+  valueChoice(index: number): string {
     let segment = this.addressSegments[index];
     if (!segment?.isValue) {
-      return undefined;
+      return '';
     }
     if (this.kind === 'card-id') {
       return segment.param && segment.param === this.selectedCardParam
         ? FILE_NAME
-        : undefined;
+        : '';
     }
-    return segment.field;
-  }
-
-  @action
-  valueChoiceLabel(choice: string): string {
-    return choice === FILE_NAME ? 'file name' : choice;
+    return segment.field ?? '';
   }
 
   // A `:name` no other part of the address, or of its parents', uses.
@@ -3270,7 +3278,8 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     // The :name that is the file name gets the name of a real card file.
     let parts = this.cardPathParts;
     let realName = parts
-      ? this.cardFolderOptions.find((o) => o.folder === parts!.folder)?.names[0]
+      ? this.realmFolderOptions.find((o) => o.folder === parts!.folder)
+          ?.names[0]
       : undefined;
     let value = (name: string, encode: (v: string) => string = (v) => v) =>
       !names.includes(name)
@@ -3324,10 +3333,8 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   }
 
   @action
-  toggleAlias(event: Event) {
-    this.writeStatusCode(
-      (event.target as HTMLInputElement).checked ? 301 : undefined,
-    );
+  toggleAlias(checked: boolean) {
+    this.writeStatusCode(checked ? 301 : undefined);
   }
 
   // Keeps the picked card type in the form until the route can be saved
@@ -3558,10 +3565,12 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   // The fields a condition can test: the card type's fields that hold a
   // plain value, and the condition's own field.
   @action
-  conditionFields(index: number): string[] {
+  conditionFields(index: number): SelectOption[] {
     let fields = this.filterFields;
     let own = this.filterConditions?.[index]?.field;
-    return own && !fields.includes(own) ? [own, ...fields] : fields;
+    return (own && !fields.includes(own) ? [own, ...fields] : fields).map(
+      (field) => ({ value: field, label: field }),
+    );
   }
 
   @action
@@ -3602,12 +3611,9 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   }
 
   @action
-  setConditionNegate(index: number, negate: boolean | null) {
-    if (negate == null) {
-      return;
-    }
+  setConditionNegate(index: number, value: string) {
     let conditions = (this.filterConditions ?? []).map((c) => ({ ...c }));
-    conditions[index]!.negate = negate;
+    conditions[index]!.negate = value === 'true';
     this.commitConditions(conditions);
   }
 
@@ -3617,19 +3623,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     conditions[index]!.value = value ?? '';
     this.commitConditions(conditions);
   }
-
-  @action
-  negateLabel(negate: boolean): string {
-    return negate ? 'is not' : 'is';
-  }
-
-  @action
-  booleanLabel(value: string): string {
-    return value === 'true' ? 'Yes' : 'No';
-  }
-
-  private negateChoices = [false, true];
-  private booleanChoices = ['true', 'false'];
 
   // The JSON shows the saved filter: a row that is not filled in was never
   // saved, and a saved condition being changed is still saved as it was.
@@ -3677,6 +3670,10 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     draft.where = undefined;
     draft.conditions =
       this.isKindPending || this.isTypePending ? conditions : undefined;
+  }
+
+  private get whereInvalid(): boolean {
+    return this.whereStatus?.ok === false;
   }
 
   @cached
@@ -3803,31 +3800,32 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     return this.rule.parent ?? '';
   }
 
-  // With no automatic choice, nothing is selected until a link is named.
-  private get selectedParentChoice(): string | undefined {
-    let value = this.parentValue;
-    return value || !this.parentLinkMustBeNamed ? value : undefined;
+  // The automatic choice is ''. With no automatic choice, nothing is
+  // selected until a link is named.
+  private get parentSelectValue(): string {
+    return this.parentValue;
   }
 
   // The parent link choices: "found by the server" (no `parent`), then each
   // link between the two cards, and the saved link if it is not one of them.
   // When the server can't find the link by itself, there is no automatic
   // choice: the author names one.
-  private get parentChoices(): string[] {
+  private get parentChoices(): SelectOption[] {
     let fields = this.parentLinkCandidates.map((c) => c.field);
     let current = this.parentValue;
     if (current && !fields.includes(current)) {
       fields = [current, ...fields];
     }
-    return this.parentLinkMustBeNamed ? fields : ['', ...fields];
+    return (this.parentLinkMustBeNamed ? fields : ['', ...fields]).map(
+      (field) => ({ value: field, label: this.parentChoiceLabel(field) }),
+    );
   }
 
   private get parentLinkMustBeNamed(): boolean {
     return parentLinkMustBeNamed(this.rule, this.kind, this.parentEntry);
   }
 
-  @action
-  parentChoiceLabel(field: string): string {
+  private parentChoiceLabel(field: string): string {
     if (field) {
       return field;
     }
@@ -4052,36 +4050,27 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
           <div class='field-row'>
             <span class='form-label' id='{{this.guid}}-kind-label'>Route type</span>
             <div class='form-value'>
-              <div
-                class='kind-toggle'
-                role='group'
+              {{! RadioGroup names its radios once per instance, which keeps
+                each route's radios independent. }}
+              <RadioGroup
+                @options={{this.kindOptions}}
+                @value={{this.kind}}
+                @onValueChange={{this.setKind}}
+                @disabled={{this.readOnly}}
                 aria-labelledby='{{this.guid}}-kind-label'
+                aria-describedby='{{this.guid}}-kind-note'
                 data-test-routing-rule-kind
-              >
-                {{! RadioInput names the group after itself when @name is absent,
-                  which is what keeps each route's radios independent. }}
-                <RadioInput
-                  @items={{this.kindItems}}
-                  @groupDescription='Route type'
-                  @checkedId={{this.kind}}
-                  @spacing='compact'
-                  @hideBorder={{true}}
-                  @disabled={{this.readOnly}}
-                  as |item|
-                >
-                  <item.component @onChange={{fn this.setKind item.data.id}}>
-                    {{item.data.text}}
-                  </item.component>
-                </RadioInput>
-              </div>
-              <span class='hint' data-test-route-kind-description>
-                {{this.kindDescription}}
-              </span>
-              {{#if this.keptKindNote}}
-                <span class='hint pending' data-test-route-kind-kept>
-                  {{this.keptKindNote}}
+              />
+              <span id='{{this.guid}}-kind-note' class='kind-note'>
+                <span class='hint' data-test-route-kind-description>
+                  {{this.kindDescription}}
                 </span>
-              {{/if}}
+                {{#if this.keptKindNote}}
+                  <span class='hint pending' data-test-route-kind-kept>
+                    {{this.keptKindNote}}
+                  </span>
+                {{/if}}
+              </span>
               {{#if (eq this.kind 'field-match')}}
                 <details class='how-it-works' data-test-route-match-how>
                   <summary class='how-title'>How does this work?</summary>
@@ -4091,15 +4080,12 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                     <code>hello-world</code>. One route can show each post by
                     its slug:</p>
                   <dl class='how-settings'>
-                    <dt>Address</dt>
-                    <dd><code>/posts/:slug</code></dd>
                     <dt>Card type</dt>
-                    <dd><code>{{this.typePlaceholder}}</code></dd>
-                    <dt>Match</dt>
-                    <dd>The card's
-                      <code>slug</code>
-                      field equals
-                      <code>:slug</code></dd>
+                    <dd>Post</dd>
+                    <dt>Address</dt>
+                    <dd>The fixed text
+                      <code>posts</code>, then the card value
+                      <code>slug</code></dd>
                   </dl>
                   <p>A visitor to
                     <code>/posts/hello-world</code>
@@ -4117,10 +4103,12 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                     and
                     <code>Post/intro.json</code>. One route can show both:</p>
                   <dl class='how-settings'>
+                    <dt>Cards from</dt>
+                    <dd>Post</dd>
                     <dt>Address</dt>
-                    <dd><code>/posts/:id</code></dd>
-                    <dt>Card file path</dt>
-                    <dd><code>{{this.cardPlaceholder}}</code></dd>
+                    <dd>The fixed text
+                      <code>posts</code>, then the card value
+                      <code>file name</code></dd>
                   </dl>
                   <p>A visitor to
                     <code>/posts/hello</code>
@@ -4146,26 +4134,17 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                   <span class='hint'>This file path was written by hand. Choose
                     where the cards are to replace it.</span>
                 {{/if}}
-                <BoxelSelect
+                <Select
                   @options={{this.cardFolderOptions}}
-                  @selected={{this.selectedCardFolderOption}}
-                  @onChange={{this.setCardFolder}}
+                  @value={{this.cardFolderValue}}
+                  @onValueChange={{this.setCardFolder}}
                   @placeholder='Choose where the cards are'
                   @searchEnabled={{true}}
-                  @searchField='label'
                   @disabled={{this.readOnly}}
-                  aria-label='Cards from'
+                  @label='Cards from'
                   class='route-select'
                   data-test-route-card-folder
-                  as |option|
-                >
-                  <span class='folder-option'>
-                    <span>{{option.label}}</span>
-                    {{#if option.sample}}
-                      <span class='folder-sample'>{{option.sample}}</span>
-                    {{/if}}
-                  </span>
-                </BoxelSelect>
+                />
                 <span class='hint'>Each card is a file in a folder of this
                   workspace, such as Star/sirius.json. The route shows the cards
                   of the folder that you choose.</span>
@@ -4175,20 +4154,17 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
             <div class='field-row'>
               <span class='form-label'>Card type</span>
               <div class='form-value'>
-                <BoxelSelect
+                <Select
                   @options={{this.typeOptions}}
-                  @selected={{this.selectedTypeOption}}
-                  @onChange={{this.setTypeOption}}
+                  @value={{this.shownTypeValue}}
+                  @onValueChange={{this.setTypeOption}}
                   @placeholder='Choose a card type'
                   @searchEnabled={{true}}
-                  @searchField='label'
                   @disabled={{this.readOnly}}
-                  aria-label='Card type'
+                  @label='Card type'
+                  class='route-select'
                   data-test-route-type-select
-                  as |typeOption|
-                >
-                  {{typeOption.label}}
-                </BoxelSelect>
+                />
                 {{#if (eq this.typeRead 'checking')}}
                   <span class='hint' data-test-route-type-hint>
                     Checking the card type…
@@ -4225,22 +4201,19 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                     {{/if}}
                     <span class='address-part'>
                       {{#if segment.isValue}}
-                        <BoxelSelect
+                        <Select
                           @options={{this.valueChoices index}}
-                          @selected={{this.valueChoice index}}
-                          @onChange={{fn this.setSegmentValue index}}
+                          @value={{this.valueChoice index}}
+                          @onValueChange={{fn this.setSegmentValue index}}
                           @placeholder={{this.valuePlaceholder}}
                           @disabled={{this.readOnly}}
-                          aria-label='Card value in the address'
+                          @label='Card value in the address'
                           class='address-value'
                           data-test-address-value={{index}}
                           data-test-route-match-field={{segment.param}}
-                          as |choice|
-                        >
-                          {{this.valueChoiceLabel choice}}
-                        </BoxelSelect>
+                        />
                       {{else}}
-                        <BoxelInput
+                        <Input
                           @value={{segment.text}}
                           @onInput={{fn this.setSegmentText index}}
                           @placeholder='posts'
@@ -4325,34 +4298,50 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
             <div class='field-row'>
               <label class='form-label' for='{{this.guid}}-path'>Address</label>
               <div class='form-value'>
-                <div class='path-cell'>
-                  <BoxelInputGroup
-                    @id='{{this.guid}}-path'
-                    @value={{this.pathInputValue}}
-                    @onInput={{this.setPathFromInput}}
-                    @disabled={{this.readOnly}}
-                    @placeholder={{this.pathPlaceholder}}
-                    {{ignoredByPasswordManagers}}
-                    data-test-path-input
-                  >
-                    <:before as |Accessories|>
-                      <Accessories.Text>{{this.pathPrefix}}</Accessories.Text>
-                    </:before>
-                  </BoxelInputGroup>
-                </div>
-                {{#if this.pathWarning}}
-                  <span
-                    class='hint pending'
-                    data-test-path-warning
-                  >{{this.pathWarning}}</span>
-                {{/if}}
-                {{#if this.keptPath}}
-                  <span class='hint pending' data-test-path-kept>Until then, the
-                    route keeps the address
-                    {{this.keptPath}}.</span>
-                {{else if (not this.pathWarning)}}
-                  <span class='hint'>{{this.pathHelp}}</span>
-                {{/if}}
+                {{! The prefix is the parent's address, cut from its start
+                  when it is long: the end is the part next to the text. }}
+                <InputGroup
+                  @invalid={{if this.pathWarning true false}}
+                  @disabled={{this.readOnly}}
+                  class='path-cell'
+                  data-test-path-input
+                >
+                  <:before as |Accessories|>
+                    <Accessories.Text>
+                      <span class='path-prefix' title={{this.pathPrefix}}><bdi
+                          dir='ltr'
+                        >{{this.pathPrefix}}</bdi></span>
+                    </Accessories.Text>
+                  </:before>
+                  <:default as |Controls|>
+                    <Controls.Input
+                      @value={{this.pathInputValue}}
+                      @onInput={{this.setPathFromInput}}
+                      @disabled={{this.readOnly}}
+                      @placeholder={{this.pathPlaceholder}}
+                      id='{{this.guid}}-path'
+                      aria-invalid={{if this.pathWarning 'true'}}
+                      aria-describedby='{{this.guid}}-path-note'
+                      {{ignoredByPasswordManagers}}
+                    />
+                  </:default>
+                </InputGroup>
+                <span id='{{this.guid}}-path-note' class='field-note'>
+                  {{#if this.pathWarning}}
+                    <span
+                      class='hint pending'
+                      role='status'
+                      data-test-path-warning
+                    >{{this.pathWarning}}</span>
+                  {{/if}}
+                  {{#if this.keptPath}}
+                    <span class='hint pending' data-test-path-kept>Until then,
+                      the route keeps the address
+                      {{this.keptPath}}.</span>
+                  {{else if (not this.pathWarning)}}
+                    <span class='hint'>{{this.pathHelp}}</span>
+                  {{/if}}
+                </span>
               </div>
             </div>
           {{/if}}
@@ -4362,58 +4351,58 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
               <label class='form-label' for='{{this.guid}}-redirect'>Send
                 visitors to</label>
               <div class='form-value'>
-                <BoxelInput
-                  @id='{{this.guid}}-redirect'
+                <Input
+                  @controlId='{{this.guid}}-redirect'
                   @value={{this.redirectToValue}}
                   @onInput={{this.setRedirectTo}}
-                  @onChange={{this.commitRedirectTo}}
                   @placeholder='/about or https://example.com/page'
                   @disabled={{this.readOnly}}
+                  @invalid={{if this.redirectWarning true false}}
+                  @describedBy='{{this.guid}}-redirect-note'
+                  {{on 'change' this.commitRedirectTo}}
                   {{ignoredByPasswordManagers}}
                   data-test-redirect-input
                 />
-                {{#if this.redirectWarning}}
-                  <span
-                    class='hint pending'
-                    data-test-redirect-warning
-                  >{{this.redirectWarning}}</span>
-                {{/if}}
-                {{#if this.keptRedirectTo}}
-                  <span class='hint pending' data-test-redirect-kept>
-                    {{#if this.redirectToIsBlank}}
-                      Enter where to send visitors. Until you do, the route
-                      keeps sending them to
-                      {{this.keptRedirectTo}}.
-                    {{else}}
-                      Until then, the route keeps sending visitors to
-                      {{this.keptRedirectTo}}.
-                    {{/if}}
-                  </span>
-                {{else if (not this.redirectWarning)}}
-                  <span class='hint'>A path on this site or a full URL. It can
-                    use the :name parts of the address, such as /p/:id.</span>
-                {{/if}}
+                <span id='{{this.guid}}-redirect-note' class='field-note'>
+                  {{#if this.redirectWarning}}
+                    <span
+                      class='hint pending'
+                      role='status'
+                      data-test-redirect-warning
+                    >{{this.redirectWarning}}</span>
+                  {{/if}}
+                  {{#if this.keptRedirectTo}}
+                    <span class='hint pending' data-test-redirect-kept>
+                      {{#if this.redirectToIsBlank}}
+                        Enter where to send visitors. Until you do, the route
+                        keeps sending them to
+                        {{this.keptRedirectTo}}.
+                      {{else}}
+                        Until then, the route keeps sending visitors to
+                        {{this.keptRedirectTo}}.
+                      {{/if}}
+                    </span>
+                  {{else if (not this.redirectWarning)}}
+                    <span class='hint'>A path on this site or a full URL. It can
+                      use the :name parts of the address, such as /p/:id.</span>
+                  {{/if}}
+                </span>
               </div>
             </div>
             <div class='field-row'>
               <span class='form-label' id='{{this.guid}}-status-label'>Redirect
                 type</span>
               <div class='form-value'>
-                <div
-                  class='status-code-cell'
-                  role='group'
-                  aria-labelledby='{{this.guid}}-status-label'
-                >
-                  <BoxelSelect
+                <div class='status-code-cell'>
+                  <Select
                     @options={{this.statusCodeOptions}}
-                    @selected={{this.selectedStatusCode}}
-                    @onChange={{this.setStatusCode}}
+                    @value={{this.statusCodeText}}
+                    @onValueChange={{this.setStatusCode}}
                     @disabled={{this.readOnly}}
+                    @labelledBy='{{this.guid}}-status-label'
+                    class='status-code-select'
                     data-test-status-code-select
-                    as |code|
-                  >
-                    {{this.statusCodeLabel code}}
-                  </BoxelSelect>
+                  />
                 </div>
                 <span class='hint'>Permanent tells browsers and search engines
                   that the page moved for good. Temporary keeps the old address.</span>
@@ -4430,18 +4419,20 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                 data-test-route-filter
               >
                 {{#if this.filterIsJson}}
-                  <BoxelInput
-                    @type='textarea'
+                  <Textarea
                     @value={{this.whereText}}
                     @onInput={{this.setWhereText}}
                     @disabled={{this.readOnly}}
+                    @invalid={{this.whereInvalid}}
+                    @describedBy='{{this.guid}}-where-note'
                     aria-label='Filter as JSON'
-                    class='where-input'
                     data-test-route-where-input
                   />
                   {{#if this.whereStatus}}
                     <span
+                      id='{{this.guid}}-where-note'
                       class='hint {{if this.whereStatus.ok "ok" "bad"}}'
+                      role='status'
                       data-test-route-where-status={{if
                         this.whereStatus.ok
                         'ok'
@@ -4449,8 +4440,8 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                       }}
                     >{{this.whereStatus.message}}</span>
                   {{else}}
-                    <span class='hint'>Leave it empty to give every card of the
-                      type an address.</span>
+                    <span id='{{this.guid}}-where-note' class='hint'>Leave it
+                      empty to give every card of the type an address.</span>
                   {{/if}}
                   {{#if (and this.jsonFilterFitsRows (not this.readOnly))}}
                     <div class='address-actions'>
@@ -4479,45 +4470,34 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                           'and'
                           'Only cards where'
                         }}</span>
-                      <BoxelSelect
+                      <Select
                         @options={{this.conditionFields index}}
-                        @selected={{if condition.field condition.field}}
-                        @onChange={{fn this.setConditionField index}}
+                        @value={{condition.field}}
+                        @onValueChange={{fn this.setConditionField index}}
                         @placeholder='Choose a field'
                         @disabled={{this.conditionsLocked}}
-                        aria-label='Field'
+                        @label='Field'
                         data-test-filter-field={{index}}
-                        as |field|
-                      >
-                        {{field}}
-                      </BoxelSelect>
-                      <BoxelSelect
-                        @options={{this.negateChoices}}
-                        @selected={{condition.negate}}
-                        @onChange={{fn this.setConditionNegate index}}
+                      />
+                      <Select
+                        @options={{this.negateOptions}}
+                        @value={{if condition.negate 'true' 'false'}}
+                        @onValueChange={{fn this.setConditionNegate index}}
                         @disabled={{this.conditionsLocked}}
-                        aria-label='Is or is not'
+                        @label='Is or is not'
                         data-test-filter-negate={{index}}
-                        as |negate|
-                      >
-                        <span class='one-line'>{{this.negateLabel
-                            negate
-                          }}</span>
-                      </BoxelSelect>
+                      />
                       {{#if (eq (this.conditionKind index) 'boolean')}}
-                        <BoxelSelect
-                          @options={{this.booleanChoices}}
-                          @selected={{condition.value}}
-                          @onChange={{fn this.setConditionValue index}}
+                        <Select
+                          @options={{this.booleanOptions}}
+                          @value={{condition.value}}
+                          @onValueChange={{fn this.setConditionValue index}}
                           @disabled={{this.conditionsLocked}}
-                          aria-label='Value'
+                          @label='Value'
                           data-test-filter-value={{index}}
-                          as |value|
-                        >
-                          {{this.booleanLabel value}}
-                        </BoxelSelect>
+                        />
                       {{else}}
-                        <BoxelInput
+                        <Input
                           @type={{if
                             (eq (this.conditionKind index) 'number')
                             'number'
@@ -4644,16 +4624,14 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
             <div class='field-row'>
               <span class='form-label'>Old address</span>
               <div class='form-value'>
-                <label class='checkbox-row'>
-                  <input
-                    type='checkbox'
-                    checked={{this.isAlias}}
-                    disabled={{this.readOnly}}
-                    {{on 'change' this.toggleAlias}}
-                    data-test-route-alias
-                  />
-                  Redirect to the card's main address (301)
-                </label>
+                <Checkbox
+                  @checked={{this.isAlias}}
+                  @disabled={{this.readOnly}}
+                  @onCheckedChange={{this.toggleAlias}}
+                  @label="Redirect to the card's main address (301)"
+                  class='checkbox-row'
+                  data-test-route-alias
+                />
                 <span class='hint'>Turn this on for an address that you replaced
                   with a new one. Links to the old address keep working.</span>
               </div>
@@ -4664,21 +4642,19 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
             <div class='field-row' data-test-route-parent>
               <span class='form-label'>Parent link</span>
               <div class='form-value'>
-                <BoxelSelect
+                <Select
                   @options={{this.parentChoices}}
-                  @selected={{this.selectedParentChoice}}
+                  @value={{this.parentSelectValue}}
                   @placeholder={{if
                     this.parentLinkMustBeNamed
                     'Choose the link'
                   }}
-                  @onChange={{this.setParent}}
+                  @onValueChange={{this.setParent}}
                   @disabled={{this.readOnly}}
-                  aria-label='Parent link'
+                  @label='Parent link'
+                  class='route-select'
                   data-test-route-parent-select
-                  as |field|
-                >
-                  {{this.parentChoiceLabel field}}
-                </BoxelSelect>
+                />
                 <span
                   class='hint'
                   data-test-route-parent-hint
@@ -4691,22 +4667,26 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
             <label class='form-label' for='{{this.guid}}-name'>Route name
               <span class='optional'>optional</span></label>
             <div class='form-value name-value'>
-              <BoxelInput
-                @id='{{this.guid}}-name'
+              <Input
+                @controlId='{{this.guid}}-name'
                 @value={{this.nameValue}}
                 @onInput={{this.setName}}
                 @disabled={{this.readOnly}}
+                @invalid={{if this.nameProblem true false}}
+                @describedBy='{{this.guid}}-name-note'
                 {{ignoredByPasswordManagers}}
                 data-test-route-name-input
               />
               {{#if this.nameProblem}}
                 <span
+                  id='{{this.guid}}-name-note'
                   class='hint pending'
+                  role='status'
                   data-test-route-name-taken
                 >{{this.nameProblem}}</span>
               {{else}}
-                <span class='hint'>A name that card templates use to link to
-                  this route, such as
+                <span id='{{this.guid}}-name-note' class='hint'>A name that card
+                  templates use to link to this route, such as
                   <code>{{this.nameExample}}</code>. It must be unique.</span>
               {{/if}}
             </div>
@@ -4748,12 +4728,12 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     <style scoped>
       .route {
         container-type: inline-size;
-        border: 1px solid var(--border, var(--boxel-300));
+        border: 1px solid var(--border);
         border-radius: var(--boxel-border-radius);
-        background-color: var(--background, var(--boxel-light));
+        background-color: var(--background);
       }
       .route.dropped {
-        border-color: var(--destructive, var(--boxel-danger));
+        border-color: var(--destructive);
       }
       /* The title and the Edit button share the first line; the summary
          has a line of its own, so every closed route reads the same way. */
@@ -4761,14 +4741,14 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         display: grid;
         grid-template-columns: minmax(0, 1fr) auto;
         align-items: center;
-        gap: var(--boxel-sp-xxs) var(--boxel-sp-xs);
+        gap: var(--boxel-sp-2xs) var(--boxel-sp-xs);
         padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
       }
       .route-title {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: var(--boxel-sp-xxs) var(--boxel-sp-xs);
+        gap: var(--boxel-sp-2xs) var(--boxel-sp-xs);
         min-width: 0;
       }
       .route-header > .summary-text {
@@ -4776,11 +4756,11 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         grid-row: 2;
       }
       .route-header.open {
-        border-bottom: 1px solid var(--border, var(--boxel-200));
+        border-bottom: 1px solid var(--border);
       }
       .summary-text {
         font-size: var(--boxel-font-size-sm);
-        color: var(--muted-foreground, var(--boxel-450));
+        color: var(--muted-foreground);
         overflow-wrap: anywhere;
       }
       .toggle-button {
@@ -4792,32 +4772,32 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         padding: 0 var(--boxel-sp-sm) var(--boxel-sp-xs);
         font-size: var(--boxel-font-size-xs);
         line-height: var(--boxel-line-height-xs);
-        color: var(--warning-ink, var(--boxel-warning-300, #8a5a00));
+        color: var(--warning-ink);
       }
       .closed-problem.dropped {
-        color: var(--destructive-ink, var(--boxel-danger));
+        color: var(--destructive-ink);
       }
       .order-number {
         font: 500 var(--boxel-font-xs);
-        font-family: var(--boxel-font-family-mono, monospace);
-        background-color: var(--foreground, var(--boxel-dark));
-        color: var(--background, var(--boxel-light));
+        font-family: var(--font-mono);
+        background-color: var(--foreground);
+        color: var(--background);
         border-radius: var(--boxel-border-radius-xs);
-        padding: 0 var(--boxel-sp-xxs);
+        padding: 0 var(--boxel-sp-2xs);
       }
       .no-address {
         font-size: var(--boxel-font-size-sm);
         font-weight: 600;
-        color: var(--muted-foreground, var(--boxel-450));
+        color: var(--muted-foreground);
       }
       .full-path {
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
         font-size: var(--boxel-font-size-sm);
         font-weight: 600;
         overflow-wrap: anywhere;
       }
       .param {
-        color: var(--foreground, var(--boxel-dark));
+        color: var(--foreground);
         background-color: color-mix(
           in oklch,
           var(--boxel-highlight) 35%,
@@ -4825,17 +4805,17 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         );
         border-radius: 3px;
         padding: 0 2px;
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
       }
       .order-notes {
         list-style: none;
         margin: 0;
-        padding: var(--boxel-sp-xxs) var(--boxel-sp-sm) 0;
+        padding: var(--boxel-sp-2xs) var(--boxel-sp-sm) 0;
         display: grid;
         gap: var(--boxel-sp-5xs);
         font-size: var(--boxel-font-size-xs);
         line-height: var(--boxel-line-height-xs);
-        color: var(--muted-foreground, var(--boxel-450));
+        color: var(--muted-foreground);
       }
       .route-body {
         display: grid;
@@ -4847,48 +4827,48 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       .field-row {
         display: grid;
         grid-template-columns: 8.5rem minmax(0, 1fr);
-        gap: var(--boxel-sp-xxs) var(--boxel-sp-sm);
+        gap: var(--boxel-sp-2xs) var(--boxel-sp-sm);
         align-items: start;
         min-width: 0;
       }
       .form-label {
         font-size: var(--boxel-font-size-sm);
         font-weight: 600;
-        color: var(--foreground, var(--boxel-dark));
-        padding-top: var(--boxel-sp-xxs);
+        color: var(--foreground);
+        padding-top: var(--boxel-sp-2xs);
       }
       .optional {
         display: block;
         font-size: var(--boxel-font-size-xs);
         font-weight: 400;
-        color: var(--muted-foreground, var(--boxel-450));
+        color: var(--muted-foreground);
       }
       .form-value {
         display: grid;
         gap: var(--boxel-sp-5xs);
         min-width: 0;
       }
-      .form-value :deep(input),
-      .form-value :deep(textarea) {
-        font-family: var(--boxel-font-family-mono, monospace);
-        min-width: 0;
+      .kind-note,
+      .field-note {
+        display: grid;
+        gap: var(--boxel-sp-5xs);
       }
-      .kind-toggle {
-        margin-left: calc(-1 * var(--boxel-sp-xxs));
-      }
-      /* The fixed accessory holds the "/" (or the parent's path) in front of
-         the editable text. It is set in the same mono face so the two read as
-         one path. */
-      .path-cell :deep(.text-accessory) {
-        padding-right: 0;
-        font-family: var(--boxel-font-family-mono, monospace);
+      /* The fixed part in front of the editable text: "/", or the parent's
+         address. A long one is cut from its start, so the end next to the
+         text stays in view. */
+      .path-prefix {
+        display: block;
         max-width: 12rem;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-      }
-      .path-cell :deep(.form-control) {
-        padding-left: var(--boxel-sp-xxs);
+        direction: rtl;
+        font-family: var(--font-mono);
+        /* The accessory pads both its ends, and the input pads its start:
+           without the accessory's end padding, the prefix and the text
+           read as one address. The right side, as the span is right to
+           left. */
+        margin-right: calc(-1 * var(--boxel-input-group-padding-x));
       }
       .path-cell {
         max-width: 28rem;
@@ -4913,39 +4893,32 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       }
       .card-actions {
         display: flex;
-        gap: var(--boxel-sp-xxs);
+        gap: var(--boxel-sp-2xs);
       }
       .name-value {
         max-width: 28rem;
       }
-      :deep(.where-input) {
-        min-height: 4.5rem;
-      }
       .checkbox-row {
-        display: flex;
-        align-items: center;
-        gap: var(--boxel-sp-xxs);
-        font-size: var(--boxel-font-size-sm);
-        padding-top: var(--boxel-sp-xxs);
+        padding-top: var(--boxel-sp-2xs);
       }
       .hint,
       .example {
         font-size: var(--boxel-font-size-xs);
         line-height: var(--boxel-line-height-xs);
-        color: var(--muted-foreground, var(--boxel-450));
+        color: var(--muted-foreground);
       }
       .example {
-        color: var(--foreground, var(--boxel-dark));
+        color: var(--foreground);
       }
       .how-it-works {
         display: grid;
-        gap: var(--boxel-sp-xxs);
+        gap: var(--boxel-sp-2xs);
         max-width: 40rem;
         padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
         border-radius: var(--boxel-border-radius);
         background-color: color-mix(
           in oklch,
-          var(--foreground, var(--boxel-dark)) 4%,
+          var(--foreground) 4%,
           transparent
         );
         font-size: var(--boxel-font-size-xs);
@@ -4961,12 +4934,12 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: var(--boxel-sp-xxs);
+        gap: var(--boxel-sp-2xs);
       }
       .address-prefix,
       .address-slash {
-        font-family: var(--boxel-font-family-mono, monospace);
-        color: var(--muted-foreground, var(--boxel-450));
+        font-family: var(--font-mono);
+        color: var(--muted-foreground);
       }
       .address-part {
         display: inline-flex;
@@ -4982,29 +4955,11 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       .address-actions {
         display: flex;
         flex-wrap: wrap;
-        gap: var(--boxel-sp-xxs);
-      }
-      .folder-option {
-        display: grid;
-        min-width: 0;
-      }
-      .folder-sample {
-        font-size: var(--boxel-font-size-xs);
-        line-height: var(--boxel-line-height-xs);
-        color: var(--muted-foreground, var(--boxel-450));
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        gap: var(--boxel-sp-2xs);
       }
       .custom-value {
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
         overflow-wrap: anywhere;
-      }
-      /* An open dropdown puts an empty element beside its trigger, which a
-         grid or a flex row would count as one more item: the value and the
-         remove button would move while the list is open. */
-      .route :deep(.ember-basic-dropdown-content-wormhole-origin) {
-        display: contents;
       }
       /* One condition per row: field, is or is not, value, remove. */
       .filter-condition {
@@ -5013,26 +4968,23 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
           minmax(0, 1.2fr) minmax(5.5rem, auto) minmax(0, 1fr)
           auto;
         align-items: center;
-        gap: var(--boxel-sp-xxs);
+        gap: var(--boxel-sp-2xs);
       }
       .filter-json {
         margin: 0;
         padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
-        background: var(--muted, var(--boxel-100));
+        background: var(--muted);
         border-radius: var(--boxel-border-radius-sm);
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
         font-size: var(--boxel-font-size-xs);
         line-height: var(--boxel-line-height-xs);
         white-space: pre-wrap;
         overflow-wrap: anywhere;
       }
-      .one-line {
-        white-space: nowrap;
-      }
       .filter-word {
         grid-column: 1 / -1;
         font-size: var(--boxel-font-size-sm);
-        color: var(--muted-foreground, var(--boxel-450));
+        color: var(--muted-foreground);
       }
       .how-title {
         font-weight: 600;
@@ -5049,49 +5001,45 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         margin: 0;
       }
       .how-settings dt {
-        color: var(--muted-foreground, var(--boxel-450));
+        color: var(--muted-foreground);
       }
       .how-settings dd {
         margin: 0;
       }
       .how-it-works code {
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
         overflow-wrap: anywhere;
       }
       .hint code,
       .example code {
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
         overflow-wrap: anywhere;
       }
       .hint.ok {
-        color: var(--success-ink, var(--boxel-success-300));
+        color: var(--success-ink);
       }
       .hint.bad {
-        color: var(--destructive-ink, var(--boxel-danger));
+        color: var(--destructive-ink);
       }
       /* An edit the route waits for before it changes. */
       .hint.pending {
-        color: var(--warning-ink, var(--boxel-warning-300, #8a5a00));
+        color: var(--warning-ink);
       }
       .children {
         display: grid;
         gap: var(--boxel-sp-xs);
-        border-top: 1px dashed var(--border, var(--boxel-300));
+        border-top: 1px dashed var(--border);
         padding: var(--boxel-sp-xs) var(--boxel-sp-sm) var(--boxel-sp-sm)
           var(--boxel-sp);
-        background: linear-gradient(
-          90deg,
-          var(--muted, var(--boxel-100)) 0 3px,
-          transparent 3px
-        );
+        background: linear-gradient(90deg, var(--muted) 0 3px, transparent 3px);
       }
       .children-label {
         font-size: var(--boxel-font-size-xs);
         font-weight: 600;
-        color: var(--muted-foreground, var(--boxel-450));
+        color: var(--muted-foreground);
       }
       .children-label code {
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
       }
       @container (max-width: 520px) {
         .field-row {

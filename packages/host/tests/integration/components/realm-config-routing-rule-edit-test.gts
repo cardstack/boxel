@@ -578,7 +578,7 @@ module(
 
       assert
         .dom(
-          '[data-test-routing-rule-kind] [data-test-boxel-radio-option-id="redirect"] input[type="radio"]',
+          '[data-test-routing-rule-kind] [data-test-pretui-radio-option="redirect"] input[type="radio"]',
         )
         .isChecked('the kind toggle reflects the stored redirect');
       assert
@@ -600,7 +600,7 @@ module(
         .doesNotExist('a card rule shows no redirect editor');
 
       await click(
-        '[data-test-routing-rule-kind] [data-test-boxel-radio-option-id="redirect"] input[type="radio"]',
+        '[data-test-routing-rule-kind] [data-test-pretui-radio-option="redirect"] input[type="radio"]',
       );
       assert.dom('[data-test-redirect-input]').exists();
       assert
@@ -626,7 +626,7 @@ module(
         .doesNotExist('a realm-relative path is allowed');
 
       await click(
-        '[data-test-routing-rule-kind] [data-test-boxel-radio-option-id="card"] input[type="radio"]',
+        '[data-test-routing-rule-kind] [data-test-pretui-radio-option="card"] input[type="radio"]',
       );
       assert
         .dom('[data-test-redirect-input]')
@@ -645,7 +645,7 @@ module(
           .hostRoutingRules[0];
 
       await click(
-        '[data-test-routing-rule-kind] [data-test-boxel-radio-option-id="redirect"] input[type="radio"]',
+        '[data-test-routing-rule-kind] [data-test-pretui-radio-option="redirect"] input[type="radio"]',
       );
       let input = document.querySelector(
         '[data-test-redirect-input]',
@@ -705,7 +705,7 @@ module(
         .doesNotExist('clearing the target elsewhere flips this editor back');
       assert
         .dom(
-          '[data-test-routing-rule-kind] [data-test-boxel-radio-option-id="card"] input[type="radio"]',
+          '[data-test-routing-rule-kind] [data-test-pretui-radio-option="card"] input[type="radio"]',
         )
         .isChecked('the toggle follows the model rather than a stale copy');
     });
@@ -883,7 +883,7 @@ module(
       await renderRealmConfigEdit([{ path: '/pets/:kind/:slug' }]);
 
       await click(
-        '[data-test-routing-rule-kind] [data-test-boxel-radio-option-id="field-match"] input[type="radio"]',
+        '[data-test-routing-rule-kind] [data-test-pretui-radio-option="field-match"] input[type="radio"]',
       );
       assert
         .dom('[data-test-add-new="instance"]')
@@ -1099,7 +1099,7 @@ module(
 
       await click('[data-test-route-list] ~ [data-test-add-route]');
       await click(
-        `${newRoute} [data-test-boxel-radio-option-id="field-match"] input[type="radio"]`,
+        `${newRoute} [data-test-pretui-radio-option="field-match"] input[type="radio"]`,
       );
       assert
         .dom('[data-test-new-route-missing]')
@@ -1267,9 +1267,9 @@ module(
         };
       };
       let cardIdRadio =
-        '[data-test-routing-rule-kind] [data-test-boxel-radio-option-id="card-id"] input[type="radio"]';
+        '[data-test-routing-rule-kind] [data-test-pretui-radio-option="card-id"] input[type="radio"]';
       let cardRadio =
-        '[data-test-routing-rule-kind] [data-test-boxel-radio-option-id="card"] input[type="radio"]';
+        '[data-test-routing-rule-kind] [data-test-pretui-radio-option="card"] input[type="radio"]';
 
       await waitFor('[data-test-route-change-card]');
       await click(cardIdRadio);
@@ -1341,7 +1341,7 @@ module(
 
       await waitFor('[data-test-route-status="served"]');
       await click(
-        '[data-test-routing-rule-kind] [data-test-boxel-radio-option-id="field-match"] input[type="radio"]',
+        '[data-test-routing-rule-kind] [data-test-pretui-radio-option="field-match"] input[type="radio"]',
       );
       assert
         .dom('[data-test-route-status]')
@@ -1393,7 +1393,7 @@ module(
 
       await waitFor('[data-test-route-status="served"]');
       await click(
-        '[data-test-routing-rule-kind] [data-test-boxel-radio-option-id="redirect"] input[type="radio"]',
+        '[data-test-routing-rule-kind] [data-test-pretui-radio-option="redirect"] input[type="radio"]',
       );
       await fillIn('[data-test-path-input] input', 'old-docs');
 
@@ -1428,7 +1428,7 @@ module(
 
       await waitFor('[data-test-route-status="served"]');
       await click(
-        '[data-test-routing-rule-kind] [data-test-boxel-radio-option-id="field-match"] input[type="radio"]',
+        '[data-test-routing-rule-kind] [data-test-pretui-radio-option="field-match"] input[type="radio"]',
       );
       await choose('[data-test-route-type-select]', 'Pet');
       await fillIn('[data-test-address-text="0"]', 'pets');
@@ -1507,7 +1507,7 @@ module(
       await click(`${route} [data-test-route-toggle]`);
       await waitFor(`${route} [data-test-route-status="served"]`);
       await click(
-        `${route} [data-test-routing-rule-kind] [data-test-boxel-radio-option-id="redirect"] input[type="radio"]`,
+        `${route} [data-test-routing-rule-kind] [data-test-pretui-radio-option="redirect"] input[type="radio"]`,
       );
       await fillIn(`${route} [data-test-redirect-input]`, '/help');
       await triggerEvent(`${route} [data-test-redirect-input]`, 'change');
@@ -1683,7 +1683,7 @@ module(
       await renderRealmConfigEdit([{ path: '/tos', redirectTo: '/terms' }]);
       assert.dom('[data-test-route-card-how]').doesNotExist();
       await click(
-        '[data-test-routing-rule-kind] [data-test-boxel-radio-option-id="card-id"] input[type="radio"]',
+        '[data-test-routing-rule-kind] [data-test-pretui-radio-option="card-id"] input[type="radio"]',
       );
       assert
         .dom('[data-test-route-card-how]')
@@ -1893,7 +1893,7 @@ module(
       assert.dom('[data-test-route-item]').exists({ count: 1 });
 
       await click(
-        `${newRoute} [data-test-boxel-radio-option-id="redirect"] input[type="radio"]`,
+        `${newRoute} [data-test-pretui-radio-option="redirect"] input[type="radio"]`,
       );
       await fillIn(`${newRoute} [data-test-path-input] input`, 'help');
       assert.dom('[data-test-new-route-save]').isDisabled();
@@ -1932,7 +1932,7 @@ module(
 
       await click('[data-test-route-list] ~ [data-test-add-route]');
       await click(
-        `${newRoute} [data-test-boxel-radio-option-id="card-id"] input[type="radio"]`,
+        `${newRoute} [data-test-pretui-radio-option="card-id"] input[type="radio"]`,
       );
       await choose(`${newRoute} [data-test-route-card-folder]`, 'Pet');
       await choose(`${newRoute} [data-test-address-value="1"]`, 'file name');
@@ -1955,7 +1955,7 @@ module(
       // A saved route switched to this type is saved only when its address
       // is complete too.
       await click(
-        '[data-test-route="1"] [data-test-routing-rule-kind] [data-test-boxel-radio-option-id="card-id"] input[type="radio"]',
+        '[data-test-route="1"] [data-test-routing-rule-kind] [data-test-pretui-radio-option="card-id"] input[type="radio"]',
       );
       await choose(
         '[data-test-route="1"] [data-test-route-card-folder]',
@@ -2372,7 +2372,7 @@ module(
       await click('[data-test-add-route]');
       let newRoute = '[data-test-new-route]';
       await click(
-        `${newRoute} [data-test-boxel-radio-option-id="redirect"] input[type="radio"]`,
+        `${newRoute} [data-test-pretui-radio-option="redirect"] input[type="radio"]`,
       );
       assert
         .dom(`${newRoute} [data-test-route-warning]`)
@@ -2431,7 +2431,7 @@ module(
         .hasText('Enter an address. Choose a card.');
 
       await click(
-        `${newRoute} [data-test-boxel-radio-option-id="redirect"] input[type="radio"]`,
+        `${newRoute} [data-test-pretui-radio-option="redirect"] input[type="radio"]`,
       );
       await fillIn(`${newRoute} [data-test-redirect-input]`, '/b');
       assert
