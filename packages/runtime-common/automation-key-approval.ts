@@ -73,10 +73,11 @@ export type CurrentAutomationVersionKey = AutomationVersionKey & {
   capability: { key: string; caps: AutomationCaps };
 };
 
-// What a confirmation names as the version its approver was shown: the
-// capability and every cap together, so a confirmation is refused when
-// either has changed since, and never records a cap its approver didn't
-// see. A schedule change since doesn't refuse it.
+// What a confirmation names as the version its approve page was opened on:
+// the capability and every cap together, so a confirmation is refused when
+// either has changed since the page read it, and never records caps other
+// than the ones that page was given. A schedule change since doesn't refuse
+// it.
 export function confirmationOf(version: CurrentAutomationVersionKey): string {
   let { key, caps } = version.capability;
   return [
@@ -304,9 +305,11 @@ export async function automationVersion(
 }
 
 // The SHA-256 of the version's capability: its payer, operations, script,
-// params, and the webhook path of each webhook trigger, sorted. The
-// migration that adds `capability_key` computes the same key from each
-// approval's recorded `version`, so the two MUST stay in step.
+// params, and the webhook path of each webhook trigger, sorted. Every stored
+// approval is matched on this key, and the migration that adds
+// `capability_key` computes the same key from each approval's recorded
+// `version`; `automation-key-approval-test.ts` in the realm server pins both
+// to one value.
 export async function capabilityKeyOf(
   version: Pick<
     AutomationVersion,

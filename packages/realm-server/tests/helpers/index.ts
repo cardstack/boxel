@@ -4295,7 +4295,7 @@ async function approveRunForRealmBindings(
   );
   await dbAdapter.execute(
     `INSERT INTO automation_key_approvals (automation_id, binding_id, approved_by, version, version_key, call_api_calls, capability_key, caps)
-     SELECT $1, b.id, b.approved_by, '{}'::jsonb, $2, $3, $4, $5::jsonb
+     SELECT $1, b.id, b.approved_by, '{"caps": {}}'::jsonb, $2, $3, $4, $5::jsonb
        FROM key_bindings b
       WHERE b.realm_url = $6
      ON CONFLICT (automation_id, binding_id) DO UPDATE

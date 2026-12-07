@@ -33,7 +33,7 @@ to people other than its payer. So every key approval an automation needs is
 asked for when it is switched on, not discovered when a run comes due. Until
 every approval lands, the automation waits and runs nothing. An approval
 belongs to the automation and lasts for its life, so no run asks again. The
-approval records what the key's owner saw: who pays, the automation's
+approval records the version the key's owner approved: who pays, the automation's
 declared operations, its script, its params, the webhooks that can start it,
 and its caps. A change to any of them asks the key's owner again, except that
 lowering a cap doesn't, and the schedule is never asked about. This ADR builds on
@@ -185,12 +185,16 @@ time, saves, AI spending, and credits a day and a month. Each one is a
 ceiling, so raising any of them asks again and lowering one spends less and
 doesn't.
 
-The schedule decides when runs happen, not how much of the key they may
-spend: the caps already bound that, per run and per day and month. A
-schedule is also the part people correct most, often right after switching
-an automation on. Asking every key owner again for each correction would
-keep a key owner approving all day, including for a change that halves the
-spend.
+The schedule decides how often runs happen. Each run's calls with the key
+stay within the per-run caps the owner approved, and the payer's daily and
+monthly credit caps bound how many runs the automation can afford, since
+every run costs credits. They don't bound the calls made with the key
+directly: a schedule that runs twelve times as often can make twelve times
+as many calls a day, up to what those credits pay for. That is the accepted
+trade-off. A schedule is the part people correct most, often right after
+switching an automation on, and asking every key owner again for each
+correction would keep a key owner approving all day, including for a change
+that halves the calls.
 
 The version leaves out the realm data the script reads. A writer who edits a
 card the script reads, such as a list of places to look up, changes the
@@ -232,10 +236,11 @@ approval keeps the edit-then-run path from spending someone else's key.
 - **Approval per realm operation only, as interactive use works.** An edit to
   the script, the caps or the params would change what the key's owner
   agreed to without asking.
-- **Match on the schedule too.** Every schedule correction would ask every
-  key owner again, though the caps already bound the spend. Renaming a
-  trigger restarts its run count (ADR 028 §1.4), but the daily and monthly
-  credit caps bound what the extra runs spend.
+- **Match on the schedule too.** It would bound the calls a day the key
+  makes, but every schedule correction would ask every key owner again. The
+  per-run caps and the payer's credit caps bound the extra runs a correction
+  or a renamed trigger (which restarts its run count, ADR 028 §1.4) can
+  add.
 - **Only the `callApiCalls` cap in the version.** Raising run time, data,
   saves or the credit limits would spend more of the key without asking its
   owner.

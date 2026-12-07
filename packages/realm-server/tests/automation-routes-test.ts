@@ -2635,6 +2635,53 @@ module(basename(import.meta.filename), function (hooks) {
         );
       });
 
+      test('a version written without its capability clears the capability it no longer describes', async function (assert) {
+        await switchOnApproved();
+        let approved = await versionRead(KEYED, OWNER);
+        let { run } = await runReading(KEYED, OWNER, approved);
+        // A run's version cleared and recorded again with `version_key` only.
+        await dbAdapter.execute(
+          `UPDATE automation_runs SET version_key = NULL, version_call_api_calls = NULL WHERE id = $1`,
+          { bind: [run.id] },
+        );
+        await dbAdapter.execute(
+          `UPDATE automation_runs SET version_key = $1, version_call_api_calls = $2 WHERE id = $3`,
+          { bind: ['0'.repeat(64), approved.callApiCalls, run.id] },
+        );
+        let [runRow] = await dbAdapter.execute(
+          `SELECT version_capability_key, version_caps FROM automation_runs WHERE id = $1`,
+          { bind: [run.id] },
+        );
+        assert.deepEqual(
+          [runRow.version_capability_key, runRow.version_caps],
+          [null, null],
+          'clearing the run’s version key clears its capability',
+        );
+        assert.strictEqual(
+          await refusalOf(fillFor(run, 'list')),
+          'key-approval-ended',
+          'and its calls are judged by the version key it recorded',
+        );
+        // An approval recorded again with a version that has no caps.
+        await dbAdapter.execute(
+          `UPDATE automation_key_approvals SET version = '{}'::jsonb, version_key = $1 WHERE automation_id = $2`,
+          { bind: [approved.versionKey, automationId(KEYED)] },
+        );
+        let rows = await dbAdapter.execute(
+          `SELECT capability_key, caps FROM automation_key_approvals WHERE automation_id = $1`,
+          { bind: [automationId(KEYED)] },
+        );
+        assert.ok(rows.length > 0);
+        assert.true(
+          rows.every((row) => row.capability_key === null && row.caps === null),
+          'an approval whose version has no caps loses its capability',
+        );
+        assert.true(
+          (await keyApprovalsOf(KEYED)).approved,
+          'and matches on its version key',
+        );
+      });
+
       test('an approval recorded with no capability matches on its version key', async function (assert) {
         await switchOnApproved();
         await dbAdapter.execute(

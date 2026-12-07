@@ -18,6 +18,12 @@
 // approved `callApiCalls` cap. A run already recorded keeps comparing on its
 // `version_key`.
 //
+// Code that writes only `version_key` leaves the capability columns as they
+// were, so two triggers keep them from outliving the version they describe:
+// an approval whose recorded `version` has no `caps` loses its capability
+// key and caps, and a run whose `version_key` is cleared loses its own. Each
+// such row is then compared on `version_key`.
+//
 // The tables are server-only, and excluded from the SQLite schema dump.
 
 const { createHash } = require('crypto');
@@ -106,9 +112,63 @@ exports.up = async (pgm) => {
       ],
     );
   }
+  // After the backfill, which writes capabilities onto versions recorded
+  // without `caps`.
+  await pgm.db.query(`
+    CREATE OR REPLACE FUNCTION automation_key_approvals_capability_follows_version()
+    RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NOT (NEW.version ? 'caps') THEN
+        NEW.capability_key := NULL;
+        NEW.caps := NULL;
+      END IF;
+      RETURN NEW;
+    END $$
+  `);
+  await pgm.db.query(`
+    DROP TRIGGER IF EXISTS automation_key_approvals_capability_follows_version
+      ON automation_key_approvals
+  `);
+  await pgm.db.query(`
+    CREATE TRIGGER automation_key_approvals_capability_follows_version
+      BEFORE INSERT OR UPDATE ON automation_key_approvals
+      FOR EACH ROW
+      EXECUTE FUNCTION automation_key_approvals_capability_follows_version()
+  `);
+  await pgm.db.query(`
+    CREATE OR REPLACE FUNCTION automation_runs_capability_follows_version()
+    RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NEW.version_key IS NULL THEN
+        NEW.version_capability_key := NULL;
+        NEW.version_caps := NULL;
+      END IF;
+      RETURN NEW;
+    END $$
+  `);
+  await pgm.db.query(`
+    DROP TRIGGER IF EXISTS automation_runs_capability_follows_version
+      ON automation_runs
+  `);
+  await pgm.db.query(`
+    CREATE TRIGGER automation_runs_capability_follows_version
+      BEFORE UPDATE OF version_key ON automation_runs
+      FOR EACH ROW
+      EXECUTE FUNCTION automation_runs_capability_follows_version()
+  `);
 };
 
+exports.capabilityKeyOf = capabilityKeyOf;
+
 exports.down = (pgm) => {
+  pgm.sql(`
+    DROP TRIGGER IF EXISTS automation_key_approvals_capability_follows_version
+      ON automation_key_approvals;
+    DROP FUNCTION IF EXISTS automation_key_approvals_capability_follows_version();
+    DROP TRIGGER IF EXISTS automation_runs_capability_follows_version
+      ON automation_runs;
+    DROP FUNCTION IF EXISTS automation_runs_capability_follows_version();
+  `);
   pgm.sql(`
     ALTER TABLE automation_key_approvals
       DROP COLUMN IF EXISTS capability_key,
