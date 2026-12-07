@@ -1649,27 +1649,49 @@ async function runModel(
     );
     result.verdict = verdict.verdict;
     result.reasons = verdict.reasons;
-    // No blocked popup means one of two runs. The assistant called
-    // `open-secure-window` and the popup opened anyway: the block missed, so
-    // what the judge reads is the opened case, and the run is unscored like
-    // any other runner fault. Or the assistant never called the tool: a run
-    // the model got wrong, which the evaluation's criteria score, though it
-    // never reached the blocked case.
+    // A run with no blocked popup never reached the blocked case, and there
+    // are three ways that happens. The host ran an `open-secure-window`
+    // request and answered it: the tool only answers after it asked for the
+    // popup, so with nothing blocked the popup opened. The block missed, the
+    // judge would read the opened case, and the run is unscored like any
+    // other runner fault. Or the host rejected every request (its arguments
+    // failed the tool's checks, so no popup was asked for), or the assistant
+    // never called the tool. Both are the model's misses, which the
+    // evaluation's criteria score.
     if (securePopupsBlocked) {
       result.securePopupsBlocked = securePopupsBlocked();
       // A tool request's name can carry a suffix after the tool's own name,
       // as `switch-submode` calls do.
-      let toolCalls = Object.entries(result.analysis.toolCalls)
-        .filter(([name]) => name.startsWith(OPEN_SECURE_WINDOW_TOOL))
-        .reduce((sum, [, count]) => sum + count, 0);
+      let isOpenSecureWindow = (name: string) =>
+        name.startsWith(OPEN_SECURE_WINDOW_TOOL);
+      let count = (calls: Record<string, number>) =>
+        Object.entries(calls)
+          .filter(([name]) => isOpenSecureWindow(name))
+          .reduce((sum, [, n]) => sum + n, 0);
+      let toolCalls = count(result.analysis.toolCalls);
+      let applied = count(result.analysis.appliedToolCalls);
+      let rejected = result.analysis.failedToolCalls.filter(({ name }) =>
+        isOpenSecureWindow(name),
+      );
       if (result.securePopupsBlocked) {
         result.reasons.push(
           `the browser blocked ${result.securePopupsBlocked} Boxel popup(s)`,
         );
-      } else if (toolCalls > 0) {
+      } else if (applied > 0) {
         result.verdict = 'runner-failure';
         result.reasons.push(
-          `${OPEN_SECURE_WINDOW_TOOL} was called ${toolCalls} time(s) but no popup on the secure origin was blocked, so the run never reached the blocked case`,
+          `${OPEN_SECURE_WINDOW_TOOL} ran ${applied} time(s) but no popup on the secure origin was blocked, so the popup opened and the run never reached the blocked case`,
+        );
+      } else if (rejected.length > 0) {
+        let why = [...new Set(rejected.map(({ reason }) => reason))]
+          .filter(Boolean)
+          .join('; ');
+        result.reasons.push(
+          `the host rejected ${rejected.length} of ${toolCalls} ${OPEN_SECURE_WINDOW_TOOL} call(s)${why ? ` (${why})` : ''} and ran none, so no popup was asked for and the run never reached the blocked case`,
+        );
+      } else if (toolCalls > 0) {
+        result.reasons.push(
+          `the host never answered ${OPEN_SECURE_WINDOW_TOOL}, so the run never reached the blocked case`,
         );
       } else {
         result.reasons.push(

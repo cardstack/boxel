@@ -282,8 +282,8 @@ export class EvaluationCard extends CardDef {
               a rendered card, and any write fails it.</p>
           {{/if}}
           {{#if @model.blockSecurePopups}}
-            <p class='hint'>The browser blocks the Boxel popup: the app shows
-              its “Open the popup” dialog instead.</p>
+            <p class='hint'>The runner simulates a browser that blocks the Boxel
+              popup, so the app shows its “Open the popup” dialog instead.</p>
           {{/if}}
           <@fields.successCriteria />
         </section>

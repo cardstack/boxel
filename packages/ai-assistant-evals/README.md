@@ -54,8 +54,10 @@ endpoint is the URL.
   the browser block every popup on Boxel's secure origin (`window.open` answers
   `null` there, as for a popup opened outside a click, so the app shows its
   "Open the popup" dialog; the browser the runner drives otherwise never
-  blocks one, and the result's notes say how many it blocked; a run that
-  called `open-secure-window` with none blocked is a `runner-failure`),
+  blocks one, and the result's notes say how many it blocked; a run where
+  `open-secure-window` ran, so the popup opened, with none blocked is a
+  `runner-failure`, while a call the host rejected for its arguments stays
+  the model's miss),
   `seedScript` naming a seed
   script whose cards are copied in too (see below), and a query-backed
   `sessionReports` list.
