@@ -1005,6 +1005,42 @@ module('Acceptance | realm config | Automations', function (hooks) {
         );
     });
 
+    test('a run whose next pass is queued after batched AI lists as continuing in the milestone the run waited in, with no deadline line', async function (assert) {
+      // The run's batch stays open until the queued pass reads the batch's
+      // results, so the deadline is still ahead.
+      answer = {
+        status: 200,
+        data: [
+          summary(NIGHTLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            currentRun: {
+              runId: 'run-going-on',
+              startedAt: '2030-01-01T10:00:00.000Z',
+              milestone: 'Write the forecast',
+              task: null,
+              committing: false,
+              waiting: true,
+              goingOn: true,
+            },
+            openBatches: { count: 1, nextDeadline: '2030-01-01T09:30:00.000Z' },
+          }),
+        ],
+      };
+      await visitConfig();
+      let chip =
+        '[data-test-realm-automation-state="Continuing after batched AI"]';
+      await waitFor(chip);
+      assert
+        .dom(`${chip} [data-test-pretui-spinner]`)
+        .doesNotExist('the chip shows no spinner, since no pass is running');
+      assert
+        .dom('[data-test-realm-automation-waiting-batch]')
+        .doesNotExist('the run waits on no batch');
+      assert
+        .dom('[data-test-realm-automation-glance]')
+        .hasText('Continuing in “Write the forecast” after batched AI');
+    });
+
     test("an automation whose card the realm holds shows the card's fitted view, and opens in its isolated view", async function (assert) {
       answer = {
         status: 200,

@@ -2057,6 +2057,109 @@ module('Acceptance | automation view', function (hooks) {
       .includesText('Waiting for batched AI, due Jan 1');
   });
 
+  test('a run whose next pass is queued after batched AI is the run in progress: Run milestones marks the milestone the run waited in as continuing, and the fitted and embedded views say the run waits to go on', async function (assert) {
+    answer = {
+      status: 200,
+      attributes: {
+        ...ACTIVE,
+        lastRun: { ...FAILED_RUN, runId: 'run-1' },
+        currentRun: {
+          runId: 'run-continuing',
+          state: 'pending',
+          current: null,
+          commitStarted: false,
+          startedAt: '2030-01-01T08:59:00.000Z',
+          finishedAt: null,
+          plan: ['Fetch issues', 'Write the forecast', 'Publish'],
+          milestones: [
+            {
+              name: 'Fetch issues',
+              planned: true,
+              startedAt: '2030-01-01T08:59:00.000Z',
+              endedAt: '2030-01-01T08:59:04.000Z',
+              ms: 4_000,
+            },
+            {
+              name: 'Write the forecast',
+              planned: true,
+              startedAt: '2030-01-01T08:59:04.000Z',
+              endedAt: null,
+              ms: 90_000,
+            },
+          ],
+          ahead: ['Publish'],
+          failedIn: null,
+          dropped: 0,
+        },
+        // The run's batch stays open until the queued pass reads the
+        // batch's results, so the deadline is still ahead.
+        openBatches: [
+          {
+            batchId: 'batch_current',
+            deadline: '2030-01-01T09:30:00.000Z',
+            requestCount: 3,
+            held: false,
+          },
+        ],
+        openBatchCount: 1,
+      },
+    };
+    await openIsolated();
+    await waitForStatus();
+    assert
+      .dom('[data-test-automation-milestones-lead]')
+      .hasText(
+        'The milestones the script has reported on the run in progress. The wait for batched AI is over, and Boxel continues the run once a Boxel worker is free.',
+      );
+    let states = [
+      ...document.querySelectorAll(
+        '[data-test-automation-milestones] [data-test-milestone-state]',
+      ),
+    ].map((step) => step.getAttribute('data-test-milestone-state'));
+    assert.deepEqual(
+      states,
+      ['reached', 'running', 'not-started'],
+      'the run is still in the milestone the run waited in',
+    );
+    let milestones = text('[data-test-automation-milestones]') ?? '';
+    for (let expected of [
+      'Write the forecast',
+      'Continuing',
+      'In this milestone for 1 min 30 s',
+      'Publish',
+    ]) {
+      assert.true(milestones.includes(expected), `shows "${expected}"`);
+    }
+    assert.false(
+      milestones.includes('Group by label'),
+      'the last run’s milestones give way to the run in progress',
+    );
+
+    await openFormat('embedded');
+    await waitFor('[data-test-automation-embedded-milestones="running"]', {
+      timeout: 10000,
+    });
+    assert
+      .dom('[data-test-automation-embedded-milestones]')
+      .includesText('Continuing in Write the forecast after batched AI');
+    assert
+      .dom('[data-test-automation-embedded-waiting-batch]')
+      .hasText(
+        'Waiting for the run to go on after batched AI',
+        'the run waits on no batch, though its deadline is ahead',
+      );
+    await openFormat('fitted');
+    await waitFor('[data-test-automation-fitted-milestones="running"]', {
+      timeout: 10000,
+    });
+    assert
+      .dom('[data-test-automation-fitted-focus]')
+      .hasText('Continuing in Write the forecast after batched AI');
+    assert
+      .dom('[data-test-automation-fitted-waiting-batch]')
+      .hasText('Waiting for the run to go on after batched AI');
+  });
+
   test('the fitted and embedded views show the milestone a run is in', async function (assert) {
     answer = {
       status: 200,
