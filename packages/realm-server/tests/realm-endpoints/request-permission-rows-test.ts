@@ -183,10 +183,11 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       counts.permissionRows >= 1,
       'the spy saw the request read the rows',
     );
-    assert.strictEqual(
-      counts.accountLookups,
-      1,
-      `one account lookup (${counts.permissionRows} rows queries, ${counts.total} queries in all)`,
+    // At most one: a change that answers the `users` row's grant without the
+    // lookup would bring this to zero, which is an improvement, not a break.
+    assert.true(
+      counts.accountLookups <= 1,
+      `at most one account lookup, saw ${counts.accountLookups} (${counts.permissionRows} rows queries, ${counts.total} queries in all)`,
     );
   });
 });
