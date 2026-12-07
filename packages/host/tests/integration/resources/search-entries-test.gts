@@ -18,6 +18,7 @@ import {
   EntryResourceType,
   resetSearchBoundsForTests,
   setSearchBoundsForTests,
+  type CardErrorJSONAPI,
   type EntrySingleDocument,
   type Loader,
   type Realm,
@@ -25,6 +26,7 @@ import {
   type SearchEntryWireQuery,
 } from '@cardstack/runtime-common';
 
+import CardError from '@cardstack/host/components/operator-mode/card-error';
 import {
   knownFileMetaUrls,
   clearKnownFileMetaUrls,
@@ -2102,6 +2104,106 @@ module('Integration | search-entries resource', function (hooks) {
           'the next search loads its own first copy, not the one loaded before',
         );
       });
+    });
+
+    // A card error in the second realm that shows its last-known-good HTML,
+    // which names that realm's copy of the shared stylesheet.
+    async function renderCardErrorWithLastKnownGoodHtml() {
+      let error: CardErrorJSONAPI = {
+        id: `${testRealm2URL}books/broken`,
+        status: 500,
+        title: 'Internal Server Error',
+        message: 'the card failed to render',
+        realm: testRealm2URL,
+        meta: {
+          lastKnownGoodHtml: '<p data-test-last-known-good>Broken</p>',
+          cardTitle: 'Broken',
+          scopedCssUrls: [sharedHref(testRealm2URL)],
+          stack: null,
+        },
+      };
+      await render(<template><CardError @error={{error}} /></template>);
+    }
+
+    test("a card error's last-known-good HTML reuses the stylesheet a search loaded from another realm", async function (assert) {
+      await withStubbedStylesheets([], async (importCalls) => {
+        await searchRealms([testRealmURL]).loaded;
+        assert.deepEqual(importCalls, [sharedHref(testRealmURL)]);
+
+        await renderCardErrorWithLastKnownGoodHtml();
+        await waitUntil(() => importCalls.length === 2);
+        assert.dom('[data-test-last-known-good]').exists();
+        assert.deepEqual(
+          importCalls,
+          [sharedHref(testRealmURL), sharedHref(testRealmURL)],
+          "the card error imports the copy that loaded, not its own realm's",
+        );
+      });
+    });
+
+    test("a search reuses the stylesheet a card error's last-known-good HTML loaded from another realm", async function (assert) {
+      await withStubbedStylesheets([], async (importCalls) => {
+        await renderCardErrorWithLastKnownGoodHtml();
+        await waitUntil(() => importCalls.length === 1);
+        assert.deepEqual(importCalls, [sharedHref(testRealm2URL)]);
+
+        await searchRealms().loaded;
+        assert.deepEqual(
+          importCalls,
+          [sharedHref(testRealm2URL), sharedHref(testRealm2URL)],
+          "the search imports the card error's copy, not the first realm's",
+        );
+      });
+    });
+
+    test("a card error's last-known-good HTML renders unstyled, naming each copy's error, when no copy of its stylesheet loads", async function (assert) {
+      let failing: string[] = [];
+      let warnings: string[] = [];
+      let originalWarn = console.warn;
+      console.warn = (...args: unknown[]) => {
+        warnings.push(String(args[0]));
+        originalWarn.apply(console, args);
+      };
+      try {
+        await withStubbedStylesheets(failing, async (importCalls) => {
+          await searchRealms([testRealmURL]).loaded;
+          failing.push(sharedHref(testRealmURL), sharedHref(testRealm2URL));
+
+          await renderCardErrorWithLastKnownGoodHtml();
+          await waitUntil(() =>
+            warnings.some((w) => w.includes('glimmer-scoped.css')),
+          );
+          assert.dom('[data-test-last-known-good]').exists();
+          assert.deepEqual(importCalls, [
+            sharedHref(testRealmURL),
+            sharedHref(testRealmURL),
+            sharedHref(testRealm2URL),
+          ]);
+          let cssWarnings = warnings.filter((w) =>
+            w.includes('glimmer-scoped.css'),
+          );
+          assert.strictEqual(cssWarnings.length, 1, 'one warning');
+          let [warning] = cssWarnings;
+          assert.true(
+            warning.startsWith(
+              `could not load scoped stylesheet ${sharedHref(testRealm2URL)}; ` +
+                `last known good HTML renders unstyled: `,
+            ),
+            "the warning names the card error's stylesheet and its consequence",
+          );
+          for (let href of [
+            sharedHref(testRealmURL),
+            sharedHref(testRealm2URL),
+          ]) {
+            assert.true(
+              warning.includes(`${href}: Error: stylesheet fetch failed`),
+              `the warning labels ${href}'s error`,
+            );
+          }
+        });
+      } finally {
+        console.warn = originalWarn;
+      }
     });
   });
 
