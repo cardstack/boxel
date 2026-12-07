@@ -51,12 +51,14 @@ import {
 } from '@cardstack/runtime-common/automation-notices';
 import {
   addAutomationRunCounts,
+  addAutomationRunTabTime,
   cancelAutomationRun,
   createAutomationRun,
   endAutomationRunAtCap,
   finishAutomationRun,
   getAutomationRun,
   recordAutomationRunAdmitted,
+  recordAutomationRunScriptEnded,
   startAutomationRunAttempt,
   waitAutomationRun,
 } from '@cardstack/runtime-common/automation-runs';
@@ -592,6 +594,132 @@ module(basename(import.meta.filename), function (hooks) {
         on.lastRunLimits,
         held,
         'a switched-on automation reports them the same',
+      );
+    });
+
+    test('the last run’s run time is the time its time limit counted, which leaves out a wait for batched AI and the commit', async function (assert) {
+      await writeAutomation();
+      let held = {
+        callApiCalls: 0,
+        responseBytes: 0,
+        resolveCalls: 0,
+        aiCredits: 0,
+        writes: 5,
+        seconds: 1200,
+      };
+      let setRun = (id: string, set: string) =>
+        query(dbAdapter, [
+          `UPDATE automation_runs SET ${set} WHERE id =`,
+          param(id),
+        ]);
+      // A run held to 20 minutes, started and admitted as attempt 1.
+      let startRun = async (slot: string) => {
+        let run = await createAutomationRun(dbAdapter, {
+          automationId: rri(automationURL()),
+          realm: ri(testRealm.url),
+          trigger: 'nightly',
+          slot,
+          actsAs: PAYER,
+        });
+        await startAutomationRunAttempt(dbAdapter, run.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, run.id, 1, held);
+        return run;
+      };
+      let lastRunUsage = async (runId: string) => {
+        let status = attributesOf(
+          (await statusOf(ADMIN, ['read', 'write'])).body,
+        );
+        assert.strictEqual(status.lastRun?.runId, runId);
+        return status.lastRunUsage;
+      };
+
+      // A first pass of 2 minutes of tab time, a 46-minute wait for its
+      // batch, and a second pass whose script ran for a minute.
+      let waited = await startRun('slot-waited');
+      await addAutomationRunTabTime(dbAdapter, waited.id, 120_000);
+      assert.ok(
+        await waitAutomationRun(dbAdapter, waited.id, 1, {
+          runId: waited.id,
+          scheduledAt: new Date().toISOString(),
+          dryRun: false,
+        }),
+        'the run waits for its batch',
+      );
+      await setRun(
+        waited.id,
+        `state = 'pending', started_at = now() - interval '49 minutes'`,
+      );
+      await startAutomationRunAttempt(dbAdapter, waited.id, 2);
+      await setRun(waited.id, `pass_started_at = now() - interval '1 minute'`);
+      await recordAutomationRunScriptEnded(dbAdapter, waited.id, 2);
+      await addAutomationRunTabTime(dbAdapter, waited.id, 55_000);
+      await finishAutomationRun(dbAdapter, waited.id, 2, {
+        state: 'complete',
+      });
+      assert.strictEqual(
+        (await lastRunUsage(waited.id))?.seconds,
+        180,
+        'the run used 3 minutes of its 20-minute limit: the first pass’s tab time, and the second pass from its start until its script ended',
+      );
+
+      // A pass whose script ran for 3 minutes, then a 2-minute commit.
+      let committed = await startRun('slot-committed');
+      await setRun(
+        committed.id,
+        `started_at = now() - interval '5 minutes', pass_started_at = now() - interval '5 minutes'`,
+      );
+      await recordAutomationRunScriptEnded(dbAdapter, committed.id, 1);
+      await setRun(
+        committed.id,
+        `script_ended_at = now() - interval '2 minutes'`,
+      );
+      await finishAutomationRun(dbAdapter, committed.id, 1, {
+        state: 'complete',
+      });
+      assert.strictEqual(
+        (await lastRunUsage(committed.id))?.seconds,
+        180,
+        'the commit after the script ended doesn’t count',
+      );
+
+      // A pass that ran past its deadline, with the time before its
+      // prerender tab started left out of its tab time.
+      let timedOut = await startRun('slot-timed-out');
+      await setRun(
+        timedOut.id,
+        `started_at = now() - interval '1203 seconds', pass_started_at = now() - interval '1203 seconds'`,
+      );
+      await addAutomationRunTabTime(dbAdapter, timedOut.id, 1_198_000);
+      await finishAutomationRun(dbAdapter, timedOut.id, 1, {
+        state: 'complete',
+      });
+      assert.strictEqual(
+        (await lastRunUsage(timedOut.id))?.seconds,
+        1200,
+        'a run stopped at its time limit reads as reaching it',
+      );
+
+      // A run canceled an hour into its wait for a batch, after a first pass
+      // of 2 minutes of tab time.
+      let canceled = await startRun('slot-canceled');
+      await addAutomationRunTabTime(dbAdapter, canceled.id, 120_000);
+      assert.ok(
+        await waitAutomationRun(dbAdapter, canceled.id, 1, {
+          runId: canceled.id,
+          scheduledAt: new Date().toISOString(),
+          dryRun: false,
+        }),
+        'the run waits for its batch',
+      );
+      await setRun(canceled.id, `started_at = now() - interval '1 hour'`);
+      assert.ok(
+        await cancelAutomationRun(dbAdapter, canceled.id, PAYER),
+        'the waiting run is canceled',
+      );
+      assert.strictEqual(
+        (await lastRunUsage(canceled.id))?.seconds,
+        120,
+        'a run that ends while it waits counts its passes’ tab time, not the wait',
       );
     });
 
