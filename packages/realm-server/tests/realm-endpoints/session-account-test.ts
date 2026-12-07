@@ -14,12 +14,42 @@ import {
   matrixURL,
   realmServerTestMatrix,
   realmSecretSeed,
+  realmConfigCardJSON,
+  testRealmHref,
 } from '../helpers/index.ts';
 import { registerUser } from '../../synapse.ts';
+
+async function registerPerson(suffix = '') {
+  let username = `session-account-${randomBytes(6).toString('hex')}${suffix}`;
+  let password = `pw-${randomBytes(12).toString('hex')}`;
+  let { userId } = await registerUser({
+    matrixURL,
+    displayname: username,
+    username,
+    password,
+    registrationSecret: matrixRegistrationSecret,
+  });
+  return { username, password, userId };
+}
+
+async function openIdToken(client: MatrixClient) {
+  await client.login();
+  return await client.getOpenIdToken();
+}
+
+function postSession(request: SuperTest<Test>, token: unknown) {
+  return request
+    .post('/_session')
+    .set('Accept', 'application/json')
+    .set('Content-Type', 'application/json')
+    .send(JSON.stringify(token));
+}
 
 // A realm's `_session` mints a session carrying the room the realm messages
 // its holder in, which exists once the holder has a Boxel account. The realm's
 // own Matrix account, which the realm server reads realms as, is given none.
+// A realm that names a policy says so on each session it mints, since its
+// policy judges the holder wherever their permissions fall short.
 module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
   module('realm session for a Matrix account', function (hooks) {
     let testRealm: Realm;
@@ -40,35 +70,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       },
     });
 
-    async function registerPerson(suffix = '') {
-      let username = `session-account-${randomBytes(6).toString('hex')}${suffix}`;
-      let password = `pw-${randomBytes(12).toString('hex')}`;
-      let { userId } = await registerUser({
-        matrixURL,
-        displayname: username,
-        username,
-        password,
-        registrationSecret: matrixRegistrationSecret,
-      });
-      return { username, password, userId };
-    }
-
-    async function openIdToken(client: MatrixClient) {
-      await client.login();
-      return await client.getOpenIdToken();
-    }
-
-    function postSession(token: unknown) {
-      return request
-        .post('/_session')
-        .set('Accept', 'application/json')
-        .set('Content-Type', 'application/json')
-        .send(JSON.stringify(token));
-    }
-
     test('a person with no Boxel account is refused a session, naming them', async function (assert) {
       let { username, password, userId } = await registerPerson();
       let response = await postSession(
+        request,
         await openIdToken(
           new MatrixClient({
             serverName: 'localhost',
@@ -92,6 +97,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       // accounts use, so the name says nothing about who is asking.
       let { username, password } = await registerPerson('_realm');
       let response = await postSession(
+        request,
         await openIdToken(
           new MatrixClient({
             serverName: 'localhost',
@@ -109,6 +115,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       let { username, password, userId } = await registerPerson();
       await getOrCreateUser(dbAdapter, userId);
       let response = await postSession(
+        request,
         await openIdToken(
           new MatrixClient({
             serverName: 'localhost',
@@ -124,14 +131,21 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         user: string;
         sessionRoom?: string;
         realm: string;
+        policy?: true;
       };
       assert.strictEqual(claims.user, userId, 'the session is the person’s');
       assert.strictEqual(claims.realm, testRealm.url, 'for this realm');
       assert.ok(claims.sessionRoom, 'the session carries a session room');
+      assert.strictEqual(
+        claims.policy,
+        undefined,
+        'and does not say a policy judges them, since the realm names none',
+      );
     });
 
     test('the realm’s own Matrix account gets a session without a session room', async function (assert) {
       let response = await postSession(
+        request,
         await openIdToken(
           new MatrixClient({
             serverName: 'localhost',
@@ -147,6 +161,50 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         sessionRoom?: string;
       };
       assert.notOk(claims.sessionRoom, 'no session room is made for it');
+    });
+  });
+
+  module('realm session from a realm that names a policy', function (hooks) {
+    let request: SuperTest<Test>;
+    let dbAdapter: PgAdapter;
+
+    setupPermissionedRealmCached(hooks, {
+      // Only the pointer decides the claim; the card it names needn't exist.
+      fileSystem: {
+        'realm.json': realmConfigCardJSON({
+          name: 'Named policy',
+          policy: `${testRealmHref}policies/policy`,
+        }),
+      },
+      permissions: {},
+      onRealmSetup(args: { request: SuperTest<Test>; dbAdapter: PgAdapter }) {
+        request = args.request;
+        dbAdapter = args.dbAdapter;
+      },
+    });
+
+    test('a person its permissions give nothing gets a session saying its policy judges them', async function (assert) {
+      let { username, password, userId } = await registerPerson();
+      await getOrCreateUser(dbAdapter, userId);
+      let response = await postSession(
+        request,
+        await openIdToken(
+          new MatrixClient({
+            serverName: 'localhost',
+            matrixURL: new URL(matrixURL),
+            username,
+            password,
+          }),
+        ),
+      );
+
+      assert.strictEqual(response.status, 201, 'the session is created');
+      let claims = jsonwebtoken.decode(response.get('Authorization')!) as {
+        permissions: string[];
+        policy?: true;
+      };
+      assert.deepEqual(claims.permissions, [], 'with no permissions');
+      assert.true(claims.policy, 'saying the realm’s policy judges them');
     });
   });
 });

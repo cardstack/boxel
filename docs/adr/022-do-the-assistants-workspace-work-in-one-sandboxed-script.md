@@ -161,11 +161,11 @@ operations, and also `read`, `readSource` and `query` (ADR 024 §1.1, §1.7).
 So a run starts for that user and the realm answers each call (#7411). An
 operations-only run would refuse reads a grant admits, and
 `realm.operations.invoke` reads its target card before it invokes. The host
-knows such a user by the realm's info: a realm answers its info to a caller
-its permissions don't let read only when its policy judges them
-(`packages/runtime-common/realm.ts`). The host caches info longer than a
-session, so it reads that sign only while the user holds a session with the
-realm. The runner's own refusals only say
+knows such a user by their session with the realm: a realm that names a
+policy says so on each session it mints (the `policy` claim,
+`packages/runtime-common/realm.ts`), and the session's permissions give them
+neither read nor write. The host does not infer it from the realm's info,
+which it caches across sessions and accounts. The runner's own refusals only say
 early what the realm will answer. One the realm would not make leaves the
 runner, not the realm, deciding (§1.4), so the tables follow the realm's
 routes. The AI context and the gate are kept together (§1.8) because they

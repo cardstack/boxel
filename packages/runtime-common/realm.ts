@@ -1385,10 +1385,9 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 // grant admits them to shows (see `realmInfo`). The policy's own pointer is
 // kept out of it. Since it runs nothing a grant admits, an archived realm
 // answers such a caller as it does while active, so the answer does not say
-// the realm is archived (see `APPLIES_ARCHIVED_SEAL`). The host reads info a
-// realm answered a caller its permissions don't let read as the sign that its
-// policy judges them, and runs the assistant's scripts for such a caller
-// (ADR 022 §1.8), so a change to whom `_info` answers changes that too.
+// the realm is archived (see `APPLIES_ARCHIVED_SEAL`). The host tells that
+// a policy judges such a caller from the `policy` claim on their session (see
+// `TokenClaims`), not from whether `_info` answered them.
 //
 // The automation routes a card's view, its editor and the realm config read
 // consume it too, and resolve no operation either:
@@ -2766,6 +2765,13 @@ export interface TokenClaims {
   // signed under its own key and accepted only by `Realm.handleAutomation`,
   // which checks it against the run's row on every call.
   run?: RunTokenClaim;
+  // Set on a session a realm's own session route mints when the realm names a
+  // policy, so its policy judges the holder wherever their permissions fall
+  // short. The host reads it, with the permissions beside it, to tell that
+  // only the policy admits a user whose permissions give them neither read nor
+  // write (ADR 022 §1.8). It lives and dies with the session, so it is never
+  // read from a previous session or account. Verification ignores it.
+  policy?: true;
 }
 
 export interface AdapterWriteResult {
@@ -10610,6 +10616,7 @@ export class Realm {
             this.#dbAdapter,
             this.#matrixClient.serverName,
           ).for(user);
+          let namesPolicy = (await this.getRealmPolicy()) !== undefined;
           return this.#adapter.createJWT(
             {
               user,
@@ -10617,6 +10624,7 @@ export class Realm {
               permissions: userPermissions,
               realm: this.url,
               realmServerURL: this.#realmServerURL,
+              ...(namesPolicy ? { policy: true as const } : {}),
             },
             SESSION_TOKEN_TTL,
             this.#realmSecretSeed,
