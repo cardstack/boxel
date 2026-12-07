@@ -5700,6 +5700,13 @@ module('Acceptance | automation view', function (hooks) {
           },
         }),
       );
+      // The card reloads with the file, and the screen reads its estimate
+      // again; the screen takes a limit once it has that estimate.
+      await settled();
+      await waitFor(
+        '[data-test-automation-switch-on-confirm]:not([disabled])',
+        { timeout: 10000 },
+      );
       await fillIn('[data-test-automation-switch-on-cap] input', '40');
       await click('[data-test-automation-switch-on-confirm]');
       await waitUntil(() => posted.length > 0, { timeout: 20000 });
