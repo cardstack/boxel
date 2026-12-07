@@ -5,6 +5,7 @@
 // the figure a direct writer reads is the one the monthly cap compares.
 
 import { MANUAL_RUN_TRIGGER } from './automation-declaration.ts';
+import type { RealmIdentifier } from './realm-identifiers.ts';
 import {
   addExplicitParens,
   param,
@@ -172,8 +173,10 @@ export type AutomationCostKind =
   | 'other';
 
 // What an automation was charged on one UTC day, the day a daily credit cap
-// counts: `credits` by kind, and how many of its own runs (not Previews or
-// Run nows) were created that day and started.
+// counts: `credits` by kind, and how many runs were created that day and
+// started. Which runs depends on the reader: `automationCreditsByDay` counts
+// the automation's own runs (not Previews or Run nows), and
+// `automationByHandCreditsByDay` counts its Previews and Run nows.
 export interface AutomationDayCredits {
   credits: Partial<Record<AutomationCostKind, number>>;
   runs: number;
@@ -196,6 +199,60 @@ export async function automationCreditsByDay(
   automationId: string,
   since: number,
 ): Promise<Map<string, AutomationDayCredits>> {
+  return await creditsByDay(querier, automationId, since, { counted: true });
+}
+
+// What the automation's Previews and Run nows in `realm` were charged on each
+// UTC day since `since`, keyed and split by kind as `automationCreditsByDay`
+// keys and splits the charges the caps count, with `runs` counting the
+// Previews and Run nows created that day that started. Boxel charges a
+// Preview or a Run now to whoever clicked, so no cap counts these charges
+// and `automationCreditsByDay` leaves them out. A charge counts on the day
+// the ledger wrote it, so a Run now's batched AI, billed once the provider
+// reports the batch's cost, can land on a later day than its run.
+//
+// `realm` is the realm the runs were made in: an automation id under one
+// realm's URL can belong to another realm mounted beneath it, and each run
+// records the realm its clicker directly writes.
+export async function automationByHandCreditsByDay(
+  querier: Querier,
+  automationId: string,
+  realm: RealmIdentifier,
+  since: number,
+): Promise<Map<string, AutomationDayCredits>> {
+  return await creditsByDay(querier, automationId, since, {
+    counted: false,
+    realm,
+  });
+}
+
+// The charges the caps count (`counted`), or the Previews' and Run nows' in
+// one realm.
+type CreditsScope =
+  | { counted: true }
+  | { counted: false; realm: RealmIdentifier };
+
+async function creditsByDay(
+  querier: Querier,
+  automationId: string,
+  since: number,
+  scope: CreditsScope,
+): Promise<Map<string, AutomationDayCredits>> {
+  // Which of the automation's runs the scope reads, as a condition on the
+  // run `r`. A batch's run is joined with a LEFT JOIN, so the counted scope
+  // keeps a batch whose run row is gone.
+  let runsInScope = (): Expression =>
+    scope.counted
+      ? ([
+          'r.trigger IS DISTINCT FROM',
+          param(MANUAL_RUN_TRIGGER),
+        ] as Expression)
+      : ([
+          'r.trigger =',
+          param(MANUAL_RUN_TRIGGER),
+          'AND r.realm =',
+          param(scope.realm),
+        ] as Expression);
   let earliest = since - CHARGE_LAG_SECONDS;
   let day = (column: string) =>
     `to_char(to_timestamp(${column}) AT TIME ZONE 'UTC', 'YYYY-MM-DD')`;
@@ -215,8 +272,8 @@ export async function automationCreditsByDay(
     param(automationId),
     'AND r.created_at >= to_timestamp(',
     param(earliest),
-    ') AND r.trigger <>',
-    param(MANUAL_RUN_TRIGGER),
+    ') AND',
+    ...runsInScope(),
     'AND l.created_at >=',
     param(since),
     "AND l.charge_kind IS DISTINCT FROM 'batched_ai'",
@@ -238,22 +295,26 @@ export async function automationCreditsByDay(
     param(since),
     ') AND l.created_at >=',
     param(since),
-    'AND r.trigger IS DISTINCT FROM',
-    param(MANUAL_RUN_TRIGGER),
+    'AND',
+    ...runsInScope(),
     'GROUP BY 1',
   ] as Expression)) as { day: string; credits: unknown }[];
-  let storage = (await querier([
-    `SELECT ${day('l.created_at')} AS day,`,
-    'COALESCE(-SUM(l.credit_amount), 0) AS credits FROM credits_ledger l',
-    "WHERE l.charge_kind = 'storage' AND l.run_id IS NULL AND l.batch_id IS NULL",
-    'AND l.automation_id =',
-    param(automationId),
-    'AND l.charge_day >= to_timestamp(',
-    param(earliest),
-    ')::date AND l.created_at >=',
-    param(since),
-    'GROUP BY 1',
-  ] as Expression)) as { day: string; credits: unknown }[];
+  // Storage is the automation's own, charged to its payer, so only the
+  // counted scope has any.
+  let storage = !scope.counted
+    ? []
+    : ((await querier([
+        `SELECT ${day('l.created_at')} AS day,`,
+        'COALESCE(-SUM(l.credit_amount), 0) AS credits FROM credits_ledger l',
+        "WHERE l.charge_kind = 'storage' AND l.run_id IS NULL AND l.batch_id IS NULL",
+        'AND l.automation_id =',
+        param(automationId),
+        'AND l.charge_day >= to_timestamp(',
+        param(earliest),
+        ')::date AND l.created_at >=',
+        param(since),
+        'GROUP BY 1',
+      ] as Expression)) as { day: string; credits: unknown }[]);
   let started = (await querier([
     "SELECT to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,",
     'COUNT(*) AS runs FROM automation_runs r',
@@ -261,8 +322,8 @@ export async function automationCreditsByDay(
     param(automationId),
     'AND r.created_at >= to_timestamp(',
     param(since),
-    ') AND r.trigger <>',
-    param(MANUAL_RUN_TRIGGER),
+    ') AND',
+    ...runsInScope(),
     'AND r.started_at IS NOT NULL',
     'GROUP BY 1',
   ] as Expression)) as { day: string; runs: unknown }[];

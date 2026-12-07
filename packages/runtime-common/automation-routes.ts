@@ -162,12 +162,21 @@ export type AutomationRunLogLine = StoredRunLogLine;
 export const AUTOMATION_COST_DAYS = 30;
 export const AUTOMATION_COST_MONTHS = 12;
 
-// What an automation was charged over one UTC day or month: credits by kind
-// (`AutomationCostKind` in `automation-spend.ts`; a kind with no charge is
-// absent), their sum, and how many of the automation's own runs (not
-// Previews or Run nows) were created in it and started. The charges are the
-// ones the daily and monthly caps count, on the day the ledger wrote them.
-export interface AutomationCostSpan {
+// What an automation was charged over one UTC day or month. The span's own
+// `credits`, `total` and `runs` (`AutomationCostCharges`) are the charges the
+// daily and monthly caps count, on the day the ledger wrote them, and the
+// automation's own runs (not Previews or Run nows) created in it that
+// started. `byHand` is what the automation's Previews and Run nows were charged over
+// the same span, in the same shape, its `runs` counting the Previews and Run
+// nows that started. Boxel charges those to whoever clicked, so no cap
+// counts them, and `credits`, `total` and `runs` leave them out.
+export interface AutomationCostSpan extends AutomationCostCharges {
+  byHand: AutomationCostCharges;
+}
+
+// Credits by kind (`AutomationCostKind` in `automation-spend.ts`; a kind with
+// no charge is absent), their sum, and how many runs started.
+export interface AutomationCostCharges {
   credits: Partial<Record<AutomationCostKind, number>>;
   total: number;
   runs: number;
