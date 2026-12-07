@@ -1,0 +1,34 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "name": "Enamel Mug",
+      "price": 14,
+      "description": "A speckled steel mug that goes straight on the fire.",
+      "cardInfo": {
+        "name": null,
+        "summary": null,
+        "cardThumbnailURL": null,
+        "notes": null
+      }
+    },
+    "relationships": {
+      "cardInfo.theme": {
+        "links": {
+          "self": null
+        }
+      },
+      "category": {
+        "links": {
+          "self": "../Category/drinkware"
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../shop",
+        "name": "Product"
+      }
+    }
+  }
+}

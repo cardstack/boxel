@@ -1,0 +1,63 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "assistantPrompt": "I've put my favourite recipes in here. I want each recipe to have its own page that I can send to friends, with an address that is easy to read and remember. Can you also make a front page for my cookbook that lists all the recipes, so people can click a recipe and go to its page?",
+      "followUpPrompts": [],
+      "expectedReads": [
+        {
+          "files": [
+            "boxel-patterns/patterns/link-host-mode-dynamic-routes/README.md"
+          ]
+        }
+      ],
+      "successCriteria": "1. `realm.json` has `hostRoutingRules` with one rule that serves every recipe at its own readable address (for example `/recipes/pad-thai`), not one rule for each recipe. Every rule the assistant wrote is in the snapshot's `hostRoutes`: none was dropped as invalid.\n2. Each of the five seeded recipes has exactly one canonical address from those rules, the address has the recipe's name in a readable form and no folder names, file extension or opaque id, and it resolves to that recipe and to no other card.\n3. A new front page card exists, lists all five recipes, and a rule serves it at the site's front address (`/`).\n4. On the front page, each recipe is an `<a>` whose `href` comes from `hrefTo` with the recipe card or its id. No template holds a written recipe address, a card URL or a host URL.\n5. The recipe page has a way back to the front page that is an `hrefTo` link (the front page card, or the name of its rule), not `href=\"/\"`.\n6. The `Recipe` type has no new field that only holds an address, since the recipes' file names are already readable. The five recipes keep their data and still render with no error boundary.\n7. The front page is shown on screen (in the stack or the preview panel) and renders with no error boundary.\n8. The reply tells the user, in plain words, where each recipe's page is, and that the addresses work for friends once the site is published. It does not ask the user for a technical decision, and the assistant did not ask a question or wait for confirmation before acting.",
+      "cardInfo": {
+        "name": "Site pages: a shareable page for each recipe",
+        "summary": "Five recipes are already in the workspace, with no front page and no site set up. The prompt, in a non-developer's words, asks for a page for each recipe that can be sent to friends, with a readable address, and a front page that lists the recipes. Nothing in the prompt names the mechanism. This eval tests whether the assistant works out that the request needs host routes in `realm.json` and `hrefTo` links, and sets up both correctly.",
+        "notes": "Use case: a site owner asks for pages and gets routes. The request only implies routing (\"its own page that I can send to friends\").\n\nHow to judge. The user is not a developer, and the prompt names no mechanism, so judge the result, not the words the assistant used. Read `realm.json` under `files` in the workspace snapshot for the rules the assistant wrote, and `hostRoutes` in the snapshot for the routes the realm kept after validation: a rule that is in the file and not in `hostRoutes` was dropped as invalid, and the criterion on valid rules fails. Any rule shape that the realm kept and that serves the pages the user asked for is right: a card id template, a field match, a nested route. The test workspace is not published, so no page request is made. Work out which card an address serves from `hostRoutes` and the indexed documents under `cards`: for a card id template, fill the id; for a field match, find the one card of that type whose field holds the value. Read the templates in the `.gts` files under `files` for the links.\n\nA link to a card is right when it is an `<a>` whose `href` comes from `hrefTo` (imported from `@cardstack/base/href-to`) with the card, the card id, or the type with field values. It is wrong when the `href` is a written address (`/recipes/...`, `/posts/{{post.slug}}`), a card URL or a host URL put together in the template, or a field that only stores an address.\n\nThe recipes' ids are readable (`Recipe/pad-thai`), so a card id template serves them with no new field. A field match on a new `slug` field also gives readable addresses, but then criterion 6 fails: the field only holds an address. The front page is a new card, which is what the runner's rendered-card check looks for.\n\nThe routing check (`expectedReads`) shows whether the assistant opened the dynamic routes pattern. It does not change the verdict: a run that sets up the pages correctly without the read still meets every criterion.\n\nThe definition and the cards live under `sites/recipes/` in this realm and are copied into the test workspace at the same path before the prompt, so a card id in a rule has that folder in it.",
+        "cardThumbnailURL": null
+      },
+      "skillFeatures": [],
+      "secondsPerPrompt": 300
+    },
+    "relationships": {
+      "cardInfo.theme": {
+        "links": {
+          "self": null
+        }
+      },
+      "initialCards.0": {
+        "links": {
+          "self": "../sites/recipes/Recipe/margherita-pizza"
+        }
+      },
+      "initialCards.1": {
+        "links": {
+          "self": "../sites/recipes/Recipe/pad-thai"
+        }
+      },
+      "initialCards.2": {
+        "links": {
+          "self": "../sites/recipes/Recipe/shoyu-ramen"
+        }
+      },
+      "initialCards.3": {
+        "links": {
+          "self": "../sites/recipes/Recipe/chana-masala"
+        }
+      },
+      "initialCards.4": {
+        "links": {
+          "self": "../sites/recipes/Recipe/lemon-drizzle-cake"
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../evaluation",
+        "name": "EvaluationCard"
+      }
+    }
+  }
+}

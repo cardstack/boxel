@@ -1,0 +1,39 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "dish": "Pad Thai",
+      "cuisine": "Thai",
+      "servings": 2,
+      "minutes": 30,
+      "ingredients": [
+        "200 g flat rice noodles",
+        "200 g prawns",
+        "2 eggs",
+        "3 tbsp tamarind paste",
+        "2 tbsp fish sauce",
+        "Roasted peanuts and lime to serve"
+      ],
+      "method": "Soak the noodles. Fry the prawns, push aside and scramble the eggs, then toss in the noodles with the tamarind and fish sauce. Serve with peanuts and lime.",
+      "cardInfo": {
+        "name": null,
+        "summary": null,
+        "cardThumbnailURL": null,
+        "notes": null
+      }
+    },
+    "relationships": {
+      "cardInfo.theme": {
+        "links": {
+          "self": null
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../recipe",
+        "name": "Recipe"
+      }
+    }
+  }
+}

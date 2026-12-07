@@ -1,0 +1,35 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "title": "Planting garlic before winter",
+      "slug": null,
+      "publishedOn": "2026-11-28",
+      "body": "Garlic wants a cold spell to split into cloves. Push each clove in a thumb deep, pointed end up, a hand apart.",
+      "cardInfo": {
+        "name": null,
+        "summary": null,
+        "cardThumbnailURL": null,
+        "notes": null
+      }
+    },
+    "relationships": {
+      "cardInfo.theme": {
+        "links": {
+          "self": null
+        }
+      },
+      "author": {
+        "links": {
+          "self": "../Author/tomas-lindqvist"
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../blog",
+        "name": "Post"
+      }
+    }
+  }
+}

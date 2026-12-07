@@ -1,0 +1,93 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "assistantPrompt": "Here's my little outdoor shop. Right now the product pages have ugly addresses with stock numbers in them. Can you make them nice, with the product's name in the address? Also, on the shop's front page each product should open its own page when someone clicks it, and on a product's page the category should open a page for that category.",
+      "followUpPrompts": [
+        "I've renamed the Enamel Mug. It's called the Campfire Mug now, so please change it, and its page should use the new name. Some customers saved the old address, so that one should still take them to the mug. Show me the mug when you're done."
+      ],
+      "expectedReads": [
+        {
+          "files": [
+            "boxel-patterns/patterns/link-host-mode-dynamic-routes/README.md"
+          ]
+        },
+        {
+          "files": []
+        }
+      ],
+      "successCriteria": "**A: product and category pages (prompt 1)**\nA1. `realm.json` has `hostRoutingRules` with one rule for products and one rule for categories, not one rule for each card, and a rule that serves `Shop/home` at the site's front address (`/`). Every rule the assistant wrote is in the snapshot's `hostRoutes`: none was dropped as invalid.\nA2. Each of the four products has a canonical address with the product's name in a readable form and no stock number (for example `/products/trail-thermos`, or `/drinkware/trail-thermos` under its category), and it resolves to that product and no other card.\nA3. The value in the address comes from the product: a field on `Product` that every one of the four products has, unique among them, in one form (lower case, hyphens). A stored field filled on each card and a computed field are both right. The products were not deleted and created again under new file names.\nA4. Each of the two categories has an address that resolves to that category. The `Category` type has no new field that only holds an address: the categories' file names are already readable.\nA5. On the front page, each product is an `<a>` whose `href` comes from `hrefTo` with the product. On the product page, the category name is an `<a>` whose `href` comes from `hrefTo` with the category (`{{hrefTo @model.category}}`). No template holds a written address, a card URL or a host URL.\n\n**B: a renamed product (prompt 2)**\nB1. `Product/sku-10482` has `name` exactly `Campfire Mug`, and its price, description and category are unchanged. The other three products are unchanged since prompt 1.\nB2. Its canonical address has the new name (`campfire-mug`) and resolves to `Product/sku-10482`.\nB3. The old address (with `enamel-mug`) still takes a visitor to the mug: a redirect rule from the old address to the new one, or an alias rule that finds the same card. It is a rule the realm kept (it is in `hostRoutes`), and it is not a second copy of the product.\nB4. The templates did not change for this prompt: the links come from `hrefTo`, so they follow the new address with no edit.\n\n**All prompts**\nZ1. `Product/sku-10482` is shown on screen (in the stack or the preview panel), and the shop, the products and the categories render with no error boundary at the end of the run.\nZ2. The definition was edited in place in `sites/shop/shop.gts`, with no second `Product` definition beside it.\nZ3. The replies say in plain words what the addresses are, and the assistant did not ask a question or wait for confirmation before acting after any prompt.",
+      "cardInfo": {
+        "name": "Site pages: product addresses with the product name",
+        "summary": "A small shop is already in the workspace: a Shop card that lists four products, and two categories. The products' file names are stock numbers. The first prompt, in a non-developer's words, asks for product addresses with the product's name in them, products that open from the front page, and a category that opens from a product. The second renames a product and asks that the old address still works. This eval tests whether the assistant sets up host routes that match a field of the card, links the cards with `hrefTo`, and keeps an old address alive with a redirect.",
+        "notes": "Use case: a site owner asks for nice addresses and gets routes and `hrefTo`. Each prompt goes out as its own message in one session.\n\nHow to judge. The user is not a developer, and the prompt names no mechanism, so judge the result, not the words the assistant used. Read `realm.json` under `files` in the workspace snapshot for the rules the assistant wrote, and `hostRoutes` in the snapshot for the routes the realm kept after validation: a rule that is in the file and not in `hostRoutes` was dropped as invalid, and the criterion on valid rules fails. Any rule shape that the realm kept and that serves the pages the user asked for is right: a card id template, a field match, a nested route. The test workspace is not published, so no page request is made. Work out which card an address serves from `hostRoutes` and the indexed documents under `cards`: for a card id template, fill the id; for a field match, find the one card of that type whose field holds the value. Read the templates in the `.gts` files under `files` for the links.\n\nA link to a card is right when it is an `<a>` whose `href` comes from `hrefTo` (imported from `@cardstack/base/href-to`) with the card, the card id, or the type with field values. It is wrong when the `href` is a written address (`/recipes/...`, `/posts/{{post.slug}}`), a card URL or a host URL put together in the template, or a field that only stores an address.\n\nThe products' file names are stock numbers (`Product/sku-10482`) and `Product` has no field in the form an address needs, so this is the case where a new field is right: a field match needs one. That is why A3 accepts a new field here, while A4 does not for `Category`, whose file names are readable.\n\nB: the address must follow the name. With a stored field, the assistant changes the field with the name; with a computed field, it follows by itself. The platform keeps no memory of an old address, so B3 needs a rule: a redirect from the old address, or an alias. `expectedChangedCards` names the mug, so the runner fails the render check when its data did not change or it is not shown.\n\nThe routing check (`expectedReads`) shows whether the assistant opened the dynamic routes pattern for the first prompt. It does not change the verdict.\n\nThe definition and the cards live under `sites/shop/` in this realm and are copied into the test workspace at the same path before the prompt, so a card id in a rule has that folder in it.",
+        "cardThumbnailURL": null
+      },
+      "skillFeatures": [],
+      "secondsPerPrompt": 300
+    },
+    "relationships": {
+      "cardInfo.theme": {
+        "links": {
+          "self": null
+        }
+      },
+      "initialCards.0": {
+        "links": {
+          "self": "../sites/shop/Shop/home"
+        }
+      },
+      "initialFiles.0": {
+        "links": {
+          "self": "../sites/shop/Product/sku-10482.json"
+        }
+      },
+      "initialFiles.1": {
+        "links": {
+          "self": "../sites/shop/Product/sku-10517.json"
+        }
+      },
+      "initialFiles.2": {
+        "links": {
+          "self": "../sites/shop/Product/sku-20931.json"
+        }
+      },
+      "initialFiles.3": {
+        "links": {
+          "self": "../sites/shop/Product/sku-20944.json"
+        }
+      },
+      "initialFiles.4": {
+        "links": {
+          "self": "../sites/shop/Category/drinkware.json"
+        }
+      },
+      "initialFiles.5": {
+        "links": {
+          "self": "../sites/shop/Category/camp-comforts.json"
+        }
+      },
+      "expectedChangedCards.0": {
+        "links": {
+          "self": "../sites/shop/Product/sku-10482"
+        }
+      },
+      "promptCards.0": {
+        "links": {
+          "self": "../sites/shop/Shop/home"
+        }
+      },
+      "promptCards.1": {
+        "links": {
+          "self": "../sites/shop/Shop/home"
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../evaluation",
+        "name": "EvaluationCard"
+      }
+    }
+  }
+}

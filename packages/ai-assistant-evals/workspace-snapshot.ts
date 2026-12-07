@@ -31,6 +31,11 @@ export interface WorkspaceSnapshot {
   // instance on disk holds what was written, the indexed document holds what
   // the card actually evaluates to.
   cards: Record<string, CardDocument>;
+  // The host routes the realm serves: the validated tree, in which a rule of
+  // `realm.json` that failed validation is missing. `realm.json` under
+  // `files` holds what was written; this holds what the realm kept. Absent
+  // when the read failed, which `errors` then says.
+  hostRoutes?: unknown[];
   // Reads that failed, so a gap in the evidence is visible rather than silent.
   // A judge told to say when evidence is missing reads this, so only real
   // gaps belong here.
@@ -97,6 +102,12 @@ export async function captureWorkspace(
         );
       }
     }
+  }
+
+  try {
+    snapshot.hostRoutes = await client.getHostRoutes(realmUrl);
+  } catch (error) {
+    snapshot.errors.push(`reading the host routes failed: ${message(error)}`);
   }
 
   return snapshot;

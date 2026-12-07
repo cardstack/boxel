@@ -1,0 +1,34 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "name": "Wool Blanket",
+      "price": 89,
+      "description": "A heavy recycled-wool blanket with a waxed carry strap.",
+      "cardInfo": {
+        "name": null,
+        "summary": null,
+        "cardThumbnailURL": null,
+        "notes": null
+      }
+    },
+    "relationships": {
+      "cardInfo.theme": {
+        "links": {
+          "self": null
+        }
+      },
+      "category": {
+        "links": {
+          "self": "../Category/camp-comforts"
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../shop",
+        "name": "Product"
+      }
+    }
+  }
+}

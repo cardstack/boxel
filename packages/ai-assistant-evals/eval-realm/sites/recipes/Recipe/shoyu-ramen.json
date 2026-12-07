@@ -1,0 +1,38 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "dish": "Shoyu Ramen",
+      "cuisine": "Japanese",
+      "servings": 2,
+      "minutes": 50,
+      "ingredients": [
+        "1 litre chicken stock",
+        "4 tbsp soy sauce",
+        "2 portions ramen noodles",
+        "2 soft-boiled eggs",
+        "2 spring onions"
+      ],
+      "method": "Simmer the stock with the soy sauce for 30 minutes. Cook the noodles, divide into bowls, pour over the broth and top with the eggs and spring onions.",
+      "cardInfo": {
+        "name": null,
+        "summary": null,
+        "cardThumbnailURL": null,
+        "notes": null
+      }
+    },
+    "relationships": {
+      "cardInfo.theme": {
+        "links": {
+          "self": null
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../recipe",
+        "name": "Recipe"
+      }
+    }
+  }
+}

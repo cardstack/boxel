@@ -1,0 +1,35 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "title": "A bench from old pallets",
+      "slug": "a-bench-from-old-pallets",
+      "publishedOn": "2026-10-02",
+      "body": "Two pallets, a handsaw and an afternoon. The trick is to cut along the stringers so the seat keeps its strength.",
+      "cardInfo": {
+        "name": null,
+        "summary": null,
+        "cardThumbnailURL": null,
+        "notes": null
+      }
+    },
+    "relationships": {
+      "cardInfo.theme": {
+        "links": {
+          "self": null
+        }
+      },
+      "author": {
+        "links": {
+          "self": "../Author/tomas-lindqvist"
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../blog",
+        "name": "Post"
+      }
+    }
+  }
+}

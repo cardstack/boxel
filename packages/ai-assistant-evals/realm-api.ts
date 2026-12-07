@@ -266,6 +266,23 @@ export class RealmClient {
     return (await response.json()) as CardDocument;
   }
 
+  // The realm's validated host route tree, as the realm's last index stored
+  // it: a rule in `realm.json` that failed validation is not in it.
+  async getHostRoutes(realmUrl: string): Promise<unknown[]> {
+    let url = `${ensureTrailingSlash(realmUrl)}_host-routes`;
+    let response = await this.#fetch(realmUrl, url, {
+      headers: { accept: MIME.json },
+    });
+    if (!response.ok) {
+      throw new RealmResponseError(
+        response.status,
+        `GET ${url} failed: ${response.status} ${await response.text()}`,
+      );
+    }
+    let { routes } = (await response.json()) as { routes?: unknown };
+    return Array.isArray(routes) ? routes : [];
+  }
+
   async cardExists(realmUrl: string, cardUrl: string): Promise<boolean> {
     let response = await this.#fetch(realmUrl, cardUrl, {
       headers: { accept: MIME.cardJson },

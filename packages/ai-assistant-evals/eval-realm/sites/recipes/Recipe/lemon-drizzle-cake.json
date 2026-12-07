@@ -1,0 +1,39 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "dish": "Lemon Drizzle Cake",
+      "cuisine": "British",
+      "servings": 8,
+      "minutes": 60,
+      "ingredients": [
+        "225 g butter",
+        "225 g caster sugar",
+        "4 eggs",
+        "225 g self-raising flour",
+        "2 lemons",
+        "85 g icing sugar"
+      ],
+      "method": "Beat the butter and sugar, add the eggs, fold in the flour and the zest. Bake at 180 C for 45 minutes, then pour over the lemon juice mixed with the icing sugar.",
+      "cardInfo": {
+        "name": null,
+        "summary": null,
+        "cardThumbnailURL": null,
+        "notes": null
+      }
+    },
+    "relationships": {
+      "cardInfo.theme": {
+        "links": {
+          "self": null
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../recipe",
+        "name": "Recipe"
+      }
+    }
+  }
+}

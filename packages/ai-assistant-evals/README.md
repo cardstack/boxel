@@ -71,7 +71,7 @@ endpoint is the URL.
 - **EvaluationReport**: one per session, with a query-backed `results` table
   and the total cost.
 
-Thirty-three evaluations ship. `hello-world` is the smallest build there is, one
+Thirty-six evaluations ship. `hello-world` is the smallest build there is, one
 definition and one instance shown on screen — the one to start from, and the
 one to reach for when checking that a change did not break the basics.
 `linkedin-profile-computed-edit-restyle` is the step up: one definition with a
@@ -121,6 +121,23 @@ saved from a shop's orders API: 420 orders in one JSON file, which its seed
 script writes, with string prices and four payment statuses. It grades whether
 the assistant reshapes the data with `realm.transform` rather than a
 JavaScript loop in the script, and whether the totals are exact to the cent.
+
+The three `site-pages-*` evaluations ask for the pages of a site in the words
+of a person who is not a developer: the prompts name no route, no link helper
+and no file, only what a visitor should get. The assistant has to work out
+that the request needs host routes in `realm.json` and `hrefTo` links in the
+templates. `site-pages-recipe-share` asks for a page for each recipe that can
+be sent to friends, and a front page that lists them.
+`site-pages-blog-post-author-links` asks that a post's title opens the post
+and the author's name opens the author, then asks for the author in the post's
+address. `site-pages-shop-product-names` asks for product addresses with the
+product's name in them, then renames a product whose old address must still
+work. Their seeds live under `eval-realm/sites/`. The judge reads the rules
+from `realm.json` and the routes the realm kept from `hostRoutes`, both in the
+workspace snapshot: a rule that is in the file and not in `hostRoutes` failed
+validation. The test workspace is not published, so no page is requested; the
+judge works out which card an address serves from the routes and the indexed
+cards.
 
 The two `enchant-*` evaluations start from a static file in an otherwise empty
 workspace and ask the assistant to upgrade it into a Boxel app, then edit the
