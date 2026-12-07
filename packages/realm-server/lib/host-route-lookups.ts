@@ -15,6 +15,7 @@ import {
   beginSearchRequest,
   type SearchRequest,
 } from '../search-inflight.ts';
+import { noteHostRouteLookupStatus } from './host-route-telemetry.ts';
 
 // A host route lookup the realm refused or failed to answer. `status` is the
 // status the page answers with: 429 when the realm rate-limited the visitor or
@@ -74,7 +75,11 @@ export function visitorHostRouteLookups({
     realmURL: realm.url,
     virtualNetwork: realm.virtualNetwork,
     headers,
-    send: async (request) => (await realm.handle(request)) ?? undefined,
+    send: async (request) => {
+      let response = (await realm.handle(request)) ?? undefined;
+      noteHostRouteLookupStatus(response?.status);
+      return response;
+    },
     withSearchSlot: async (run) => {
       let release = await admitSearch();
       if (!release) {
