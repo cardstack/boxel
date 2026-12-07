@@ -803,6 +803,55 @@ async function cloneTestDBFromTemplate(
   } finally {
     await client.end();
   }
+  await startJobIdsAboveEarlierDatabases(database);
+}
+
+// Job ids each test database hands out start this far above the previous
+// database's start. No test database queues anywhere near this many jobs, and
+// `jobs.id` is a 4-byte serial, which this stride keeps a process of over
+// 20,000 test databases within.
+const JOB_IDS_PER_TEST_DATABASE = 100_000;
+let nextTestDatabaseJobIdFloor = JOB_IDS_PER_TEST_DATABASE;
+
+// A job id names one job for as long as the prerender server runs, as it does
+// in a deployment, where one database hands out every id. The test process
+// shares one prerender server across every database it creates, and its tabs
+// keep state keyed by the job a render is for (the realm routes an HTML visit
+// read, the render's store scope, the server's job-scoped search cache). Two
+// databases copied from one template would otherwise hand out the same ids,
+// and a render for a job in one database would find state a job with the same
+// id in an earlier database left on its tab: in a realm at the same URL, the
+// routes that realm had.
+async function startJobIdsAboveEarlierDatabases(
+  databaseName: string,
+): Promise<void> {
+  let floor = nextTestDatabaseJobIdFloor;
+  nextTestDatabaseJobIdFloor += JOB_IDS_PER_TEST_DATABASE;
+  let client = new PgClient({
+    ...pgAdminConnectionConfig(),
+    database: databaseName,
+  });
+  try {
+    await client.connect();
+    let {
+      rows: [{ next_id }],
+    } = await client.query<{ next_id: string }>(
+      `SELECT setval(
+         pg_get_serial_sequence('jobs', 'id'),
+         GREATEST((SELECT COALESCE(MAX(id), 0) FROM jobs), $1::bigint)
+       ) + 1 AS next_id`,
+      [floor],
+    );
+    if (Number(next_id) > floor + 1) {
+      // A template whose jobs reach past the floor this copy was given: its
+      // ids may meet the ids a later copy hands out.
+      console.warn(
+        `test database ${databaseName} starts its job ids at ${next_id}, above its floor ${floor}`,
+      );
+    }
+  } finally {
+    await client.end();
+  }
 }
 
 export async function cloneTestDBFromMigratedTemplate(): Promise<void> {
