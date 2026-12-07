@@ -10330,6 +10330,7 @@ export class Realm {
           return {
             pristine: row.instance,
             searchDoc: row.searchDoc ?? undefined,
+            ...(row.types ? { types: row.types } : {}),
           };
         },
         commitUnlocked: (batch, options) =>

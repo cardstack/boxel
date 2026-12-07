@@ -94,6 +94,9 @@ const CLASSROOM_MODULE = `
       set: { title: params('title') },
     };
 
+    // A patch of the classroom's fields, under a name a policy can grant.
+    @operation static revise = { base: 'update' };
+
     static isolated = class Isolated extends Component<typeof this> {
       @tracked renamed = false;
       get mayRename() {
@@ -116,6 +119,12 @@ const CLASSROOM_MODULE = `
         {{#if this.renamed}}<span data-test-renamed>Renamed</span>{{/if}}
       </template>
     };
+  }
+
+  // A classroom with benches. A grant on classrooms reaches it, and names
+  // its type as the classroom's.
+  export class Lab extends Classroom {
+    @field benches = contains(StringField);
   }
 
   // A student's place in a course. A school starts with none, so enrolling
@@ -213,6 +222,24 @@ const classroomRenameOnlyPolicy: LooseSingleCardDocument = {
         {
           targetType: { module: `${DEFINITIONS}classroom`, name: 'Classroom' },
           grants: [{ operation: 'rename', where: TEACHES }],
+        },
+      ],
+    },
+    meta: { adoptsFrom: REALM_POLICY },
+  },
+};
+
+// Lets any signed-in caller revise a classroom, a lab among them, and grants
+// nobody a read of one.
+const classroomReviseOnlyPolicy: LooseSingleCardDocument = {
+  data: {
+    type: 'card',
+    attributes: {
+      cardInfo: { name: 'Classrooms' },
+      rules: [
+        {
+          targetType: { module: `${DEFINITIONS}classroom`, name: 'Classroom' },
+          grants: [{ operation: 'revise' }],
         },
       ],
     },
@@ -1343,6 +1370,54 @@ return { untyped, renamed: renamed.id, refused };`,
       await storedTitle(adapter, 'classrooms/room-205.json'),
       'Room 205',
       'and nothing was written',
+    );
+  });
+
+  test("the AI assistant runs an update the policy grants on classrooms on a lab it doesn't let the user read, named with the classroom's type, and the lab stays a lab", async function (assert) {
+    let adapter = await setupSchool({
+      enforcePermissions: true,
+      policy: classroomReviseOnlyPolicy,
+      contents: {
+        'labs/lab-1.json': {
+          data: {
+            type: 'card',
+            attributes: { title: 'Lab 1', teacherIds: [], benches: '12' },
+            meta: {
+              adoptsFrom: { module: `${DEFINITIONS}classroom`, name: 'Lab' },
+            },
+          },
+        },
+      },
+    });
+    await signInToSchoolAfresh();
+
+    let tool = new InvokeCardOperationTool(
+      getService('tool-service').toolContext,
+    );
+    // The type as the AI context names it, from the policy's rule: the
+    // classroom, which the lab extends.
+    let result = await tool.execute({
+      cardId: `${SCHOOL}labs/lab-1`,
+      type: { module: `${DEFINITIONS}classroom`, name: 'Classroom' },
+      operation: 'revise',
+      payload: { attributes: { title: 'Chemistry lab' } },
+    } as any);
+
+    assert.strictEqual(
+      result.cardId,
+      `${SCHOOL}labs/lab-1`,
+      'the update the policy grants runs, and answers the lab it wrote',
+    );
+    let file = await adapter.openFile('labs/lab-1.json');
+    let { attributes, meta } = JSON.parse(file!.content as string).data;
+    assert.deepEqual(
+      {
+        title: attributes.title,
+        benches: attributes.benches,
+        type: meta.adoptsFrom.name,
+      },
+      { title: 'Chemistry lab', benches: '12', type: 'Lab' },
+      'the patch lands, and the lab keeps its own type and fields',
     );
   });
 });

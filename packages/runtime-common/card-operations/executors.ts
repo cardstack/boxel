@@ -154,6 +154,9 @@ export interface IndexedCardValues {
   // `search_doc`: the card's searchable fields, with each `searchable` link's
   // target expanded in place.
   searchDoc: Record<string, unknown> | undefined;
+  // `types`: the card's adoption chain, its own type first, keyed as
+  // `codeRefKey` keys a type.
+  types?: string[];
 }
 
 // A stored file read in bounded pieces rather than whole: its byte length, and
@@ -666,6 +669,29 @@ async function primaryCreateResource(
 // `update`
 // ---------------------------------------------------------------------------
 
+// Whether a patch's type describes the stored card: the card's own type, or
+// one the card's adoption chain on its index row records it extending. A
+// patch naming one it extends is given the card's own type, so the merge
+// keeps the card what it is.
+async function patchNamesStoredType(
+  patch: CardResource,
+  original: CardResource,
+  url: URL,
+  ctx: StagingContext,
+): Promise<boolean> {
+  let stored = original.meta.adoptsFrom;
+  let sentKey = ctx.codeRefKey(patch.meta.adoptsFrom, url);
+  if (sentKey === ctx.codeRefKey(stored, url)) {
+    return true;
+  }
+  let chain = (await ctx.indexedCardValues(url))?.types;
+  if (!chain?.includes(sentKey)) {
+    return false;
+  }
+  patch.meta.adoptsFrom = stored;
+  return true;
+}
+
 export async function stageUpdate(
   entry: UpdateEntry,
   ctx: StagingContext,
@@ -748,10 +774,15 @@ export async function stageUpdate(
   // A card's type is fixed for its life: an instance of another type is
   // another card, so changing it is a create and a delete rather than a
   // patch.
+  //
+  // A patch may still name a type the card extends, and is read as a patch of
+  // the card as it is. The card's own type is what the realm resolves the
+  // operation against and judges the caller on, so the type a patch names
+  // only has to describe the card: a caller who can't read it knows it by the
+  // type a policy's grant names, which is often one it extends.
   if (
     original.meta?.adoptsFrom &&
-    ctx.codeRefKey(patch.meta.adoptsFrom, url) !==
-      ctx.codeRefKey(original.meta.adoptsFrom, url)
+    !(await patchNamesStoredType(patch, original, url, ctx))
   ) {
     throw new OperationFailure({
       id: url.href,
