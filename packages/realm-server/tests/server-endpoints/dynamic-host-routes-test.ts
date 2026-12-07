@@ -3,6 +3,7 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 import type { Test, SuperTest } from 'supertest';
 import {
+  DefinitionReadScope,
   HostRoutesReadError,
   param,
   parseSearchEntryQueryFromPayload,
@@ -338,6 +339,51 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           `${name}: the total from the page`,
         );
       }
+    });
+
+    test('the searches that share a definition read scope share its reads', async function (assert) {
+      let postsWhere = (...conditions: { eq: Record<string, string> }[]) =>
+        parseSearchEntryQueryFromPayload(
+          searchEntryWireQueryFromQuery(
+            {
+              filter: {
+                on: { module: rri(`${realmURL.href}site`), name: 'Post' },
+                every: conditions,
+              },
+              page: { size: 10 },
+            },
+            { fields: ['item'] },
+          ),
+        );
+      let slug = { eq: { slug: 'hello' } };
+      let status = { eq: { status: 'published' } };
+      let definitionReadScope = new DefinitionReadScope();
+
+      let oneField = await testRealm.searchEntries(postsWhere(slug), {
+        definitionReadScope,
+      });
+      assert.strictEqual(oneField.meta?.page?.total, 2, 'one field');
+      let contexts = definitionReadScope.contexts.size;
+      let entries = definitionReadScope.entries.size;
+      assert.ok(contexts > 0, 'the search keeps lookup contexts in the scope');
+      assert.ok(entries > 0, 'the search keeps definitions in the scope');
+
+      // A second field is more definition lookups, in the same realm and
+      // modules: the scope already has what they read.
+      let twoFields = await testRealm.searchEntries(postsWhere(slug, status), {
+        definitionReadScope,
+      });
+      assert.strictEqual(twoFields.meta?.page?.total, 2, 'two fields');
+      assert.strictEqual(
+        definitionReadScope.contexts.size,
+        contexts,
+        'the second search adds no lookup context',
+      );
+      assert.strictEqual(
+        definitionReadScope.entries.size,
+        entries,
+        'the second search adds no definitions',
+      );
     });
 
     test('a card id template serves its card', async function (assert) {
