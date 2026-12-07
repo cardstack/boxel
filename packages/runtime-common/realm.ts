@@ -2143,7 +2143,7 @@ export const FILE_META_RESERVED_KEYS = new Set([
 // What a request must hold to reach a route. `administer` is the realm's
 // administration: write through the caller's own permission row (see
 // `isRealmAdministrator`). No public row and no policy grant confers it.
-type RequiredPermission = 'read' | 'write' | 'administer';
+export type RequiredPermission = 'read' | 'write' | 'administer';
 
 type CachedSourceFileEntry = {
   type: 'file';
