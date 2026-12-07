@@ -867,8 +867,10 @@ module(basename(import.meta.filename), function (hooks) {
           data: submissionDocument('Anywhere'),
         }),
       );
-      assert.strictEqual(response.status, 403, response.text);
-      assert.strictEqual(errorCode(response), 'operation-not-permitted');
+      // Told as a refusal is told to a caller who can't read the realm, as if
+      // there were no such target.
+      assert.strictEqual(response.status, 404, response.text);
+      assert.strictEqual(errorCode(response), 'target-not-found');
       assert.false(await stored('anywhere.json'));
     });
   });
