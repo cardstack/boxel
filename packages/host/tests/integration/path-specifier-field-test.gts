@@ -5,6 +5,7 @@ import {
   find,
   findAll,
   waitFor,
+  waitUntil,
   type RenderingTestContext,
 } from '@ember/test-helpers';
 
@@ -453,7 +454,7 @@ module('Integration | PathSpecifierField', function (hooks) {
     const twisty = (id: string) => `[data-tree-id="${id}"] [data-tree-twisty]`;
 
     async function setupSite(paths: string[]) {
-      await setupIntegrationTestRealm({
+      return await setupIntegrationTestRealm({
         mockMatrixUtils,
         contents: {
           'site.gts': { Site, OwnRealmSite },
@@ -719,6 +720,32 @@ module('Integration | PathSpecifierField', function (hooks) {
       await fillIn('[data-test-realm-path-browser-realm]', 'not a url');
       await click('[data-test-realm-path-browser-browse]');
       assert.dom('[data-test-realm-path-browser-bad-url]').exists();
+    });
+
+    test('a directory that failed to list is listed again when it is opened again', async function (assert) {
+      let { realm, adapter } = await setupSite(['blog/']);
+      let site = await loadCard<Site>('site');
+      await renderCard(loader, site, 'isolated');
+      await click('[data-test-path-specifier-show-in-realm]');
+      await waitFor(entry('news/'));
+
+      // The directory goes away after the realm's root is listed.
+      await adapter.remove('news');
+      await click(twisty('news/'));
+      await waitUntil(() =>
+        find('[data-test-realm-path-browser-tree]')?.textContent?.includes(
+          "Couldn't list this directory",
+        ),
+      );
+      assert.dom(entry('news/today.txt')).doesNotExist();
+
+      await realm.write('news/today.txt', 'Today, again.');
+      await click(twisty('news/'));
+      await click(twisty('news/'));
+      await waitFor(entry('news/today.txt'));
+      assert
+        .dom('[data-test-realm-path-browser-tree]')
+        .doesNotIncludeText("Couldn't list this directory");
     });
 
     test("a field configured with chooseRealm: false browses only its card's own realm", async function (assert) {

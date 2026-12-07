@@ -354,8 +354,11 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
     }
   }
 
+  // Lists a directory once. A listing that failed is asked for again, so
+  // opening the directory again retries it.
   private async load(entry: RealmEntry, generation: number) {
-    if (this.listings[entry.path]) {
+    let cached = this.listings[entry.path];
+    if (cached && cached.state !== 'failed') {
       return;
     }
     this.listings = { ...this.listings, [entry.path]: { state: 'loading' } };
@@ -379,10 +382,11 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
       : undefined;
   }
 
-  // Opening a directory lists it, the first time.
+  // Opening a directory lists it, unless it is listed already.
   private changeExpanded = (ids: string[]) => {
+    let opened = ids.filter((id) => !this.expanded.includes(id));
     this.expanded = ids;
-    for (let id of ids) {
+    for (let id of opened) {
       let target = entryFor(id);
       if (!target || target.path === '' || target.kind !== 'directory') {
         continue;
@@ -418,7 +422,8 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
       return [
         {
           id: `${id}${STAND_IN}`,
-          label: "Couldn't list this directory",
+          label:
+            "Couldn't list this directory. Collapse it and open it again to retry.",
           disabled: true,
         },
       ];
