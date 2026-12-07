@@ -1044,6 +1044,111 @@ return { title: card.attributes.title, source, exists };`,
     );
   });
 
+  // A script that makes each call the run-realm-code description names, by
+  // the name it gives. A name missing here fails the test below, so a call
+  // added to the description gets a script before the test passes.
+  const CALLS_BY_DESCRIBED_NAME: Record<string, string[]> = {
+    'realm.images.generate': [
+      `realm.images.generate({ prompt: 'a cat', path: 'cat.png' })`,
+    ],
+    'realm.index.*': [
+      `realm.index.invalidate('classrooms/room-204.json')`,
+      `realm.index.reindex()`,
+      `realm.index.fullReindex()`,
+      `realm.index.cancelJob()`,
+    ],
+    'realm.fs.list': [`realm.fs.list('')`],
+  };
+
+  // The calls the run-realm-code description says the run refuses without
+  // direct write access, and without direct read access, each as the calls
+  // a script makes.
+  function describedRefusals() {
+    let { description } = new RunRealmCodeTool(
+      getService('tool-service').toolContext,
+    );
+    let match = description.match(
+      /The run refuses some calls before they start: (.+?) without direct write access to the workspace, and (.+?) without direct read access/,
+    );
+    if (!match) {
+      throw new Error(`the description names no refused calls: ${description}`);
+    }
+    let calls = (names: string) =>
+      names.split(/, | and /).flatMap((name) => {
+        let scripts = CALLS_BY_DESCRIBED_NAME[name];
+        if (!scripts) {
+          throw new Error(
+            `no script makes ${name}, which the description names`,
+          );
+        }
+        return scripts;
+      });
+    return { write: calls(match[1]), read: calls(match[2]) };
+  }
+
+  // Makes each call in its own try, so one refusal doesn't stop the rest, and
+  // answers each call's error message, or 'ran'.
+  async function outcomesInSchool(calls: string[]): Promise<string[]> {
+    return await runInSchool(
+      `let outcomes = [];\n` +
+        calls
+          .map(
+            (call) =>
+              `try { await ${call}; outcomes.push('ran'); } catch (e) { outcomes.push(e.message); }`,
+          )
+          .join('\n') +
+        `\nreturn outcomes;`,
+    );
+  }
+
+  let methodOf = (call: string) =>
+    call.slice('realm.'.length, call.indexOf('('));
+
+  test('a user who can only read is refused, before it starts, each call the run-realm-code description says needs direct write access', async function (assert) {
+    let { write, read } = describedRefusals();
+
+    await setupSchool({ enforcePermissions: true, readableByTestUser: true });
+    let asReader = await outcomesInSchool([...write, ...read]);
+    assert.deepEqual(
+      asReader,
+      [
+        ...write.map(
+          (call) =>
+            `You can only read this workspace; realm.${methodOf(call)} was not run`,
+        ),
+        ...read.map(() => 'ran'),
+      ],
+      'a reader is refused each call the description says needs write access, and makes the ones that need only read access',
+    );
+  });
+
+  test('a user the realm admits only through its policy is refused, before it starts, each call the run-realm-code description says needs direct access', async function (assert) {
+    let { write, read } = describedRefusals();
+
+    await setupSchool({ enforcePermissions: true });
+    await signInToSchoolAfresh();
+    let asPolicyOnly = await outcomesInSchool([...write, ...read]);
+    assert.deepEqual(
+      asPolicyOnly,
+      [
+        ...write.map(
+          (call) =>
+            `You can't write this workspace directly; realm.${methodOf(call)} ` +
+            `was not run. A change the realm's policy grants runs as an ` +
+            `operation, with realm.operations.invoke`,
+        ),
+        ...read.map(
+          (call) =>
+            `You can't read this workspace directly; realm.${methodOf(call)} ` +
+            `was not run. Read what the realm's policy grants with ` +
+            `realm.cards.get (a read grant), realm.cards.search (a query ` +
+            `grant) or realm.fs.readText (a readSource grant)`,
+        ),
+      ],
+      'a user the realm admits only through its policy is refused each of them',
+    );
+  });
+
   test('neither the Realm Runner nor the AI context reads realm info as the sign of a policy once the session it came with is gone', async function (assert) {
     await setupSchool({ enforcePermissions: true });
     await signInToSchoolAfresh();
