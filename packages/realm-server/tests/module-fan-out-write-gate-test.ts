@@ -3,17 +3,26 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 import type { SuperTest, Test } from 'supertest';
 import {
+  Batch,
+  Deferred,
+  IndexWriter,
+  Worker,
   rri,
   type LooseSingleCardDocument,
+  type QueuePublisher,
   type Realm,
+  type VirtualNetwork,
 } from '@cardstack/runtime-common';
 import { indexingFanOutLane } from '@cardstack/runtime-common/jobs/indexing';
-import { JobClaimHold } from '@cardstack/runtime-common/jobs/claim-hold';
-import type { PgAdapter } from '@cardstack/postgres';
+import { PgQueueRunner, type PgAdapter } from '@cardstack/postgres';
 import {
   createJWT,
+  getTestPrerenderer,
+  realmSecretSeed,
+  realmServerTestMatrix,
   setupPermissionedRealmCached,
-  waitUntil,
+  testCreatePrerenderAuth,
+  testRealmServerMatrixUsername,
   withRealmPath,
   type RealmRequest,
 } from './helpers/index.ts';
@@ -25,10 +34,11 @@ import {
 // dependents runs in the editing writer's fan-out lane, so neither another
 // writer's save nor the editing writer's own next save waits for it.
 //
-// Each test holds the editing writer's fan-out lane with a claim hold taken
-// before the edit, so the module's pass is still queued — its dependents not
-// yet re-indexed — for as long as the test makes its saves. A held pass keeps
-// no worker, so the suite's own worker is free for the saves' passes.
+// Each test holds the module's pass in the editing writer's fan-out lane after
+// its visits and before its commit, so its dependents' rows are not yet
+// re-indexed for as long as the test makes its saves. The held pass keeps a
+// worker, and so can the render job it spawns, which waits on its commit, so
+// the suite runs two workers beside its own for the saves' passes.
 
 const AUTHOR = '@author:localhost';
 const OTHER_WRITER = '@other-writer:localhost';
@@ -71,6 +81,47 @@ function studentDoc(
   };
 }
 
+// Holds the commit of every incremental pass published to `lane`, after its
+// visits and before `Batch.done` takes the realm's commit lock, until the test
+// releases it. Identified from the job row, so it holds the fan-out and
+// nothing the writer publishes to their own lane.
+function holdPassesBeforeCommit(
+  dbAdapter: PgAdapter,
+  lane: string,
+): { reached: Promise<void>; release: () => void; restore: () => void } {
+  let original = Batch.prototype.done;
+  let reached = new Deferred<void>();
+  let gate = new Deferred<void>();
+  Batch.prototype.done = async function (
+    this: Batch,
+    ...args: Parameters<Batch['done']>
+  ) {
+    let jobId = (this as unknown as { jobInfo?: { jobId: number } }).jobInfo
+      ?.jobId;
+    if (jobId !== undefined && jobId > 0) {
+      let [row] = (await dbAdapter.execute(
+        `SELECT job_type, concurrency_group FROM jobs WHERE id = $1`,
+        { bind: [jobId] },
+      )) as { job_type: string; concurrency_group: string | null }[];
+      if (
+        row?.job_type === 'incremental-index' &&
+        row.concurrency_group === lane
+      ) {
+        reached.fulfill();
+        await gate.promise;
+      }
+    }
+    return await original.apply(this, args);
+  };
+  return {
+    reached: reached.promise,
+    release: () => gate.fulfill(),
+    restore: () => {
+      Batch.prototype.done = original;
+    },
+  };
+}
+
 async function fanOutJobsIn(
   dbAdapter: PgAdapter,
   lane: string,
@@ -89,7 +140,10 @@ module(basename(import.meta.filename), function () {
     let realm: Realm;
     let request: RealmRequest;
     let dbAdapter: PgAdapter;
-    let hold: JobClaimHold | undefined;
+    let publisher: QueuePublisher;
+    let virtualNetwork: VirtualNetwork;
+    let hold: ReturnType<typeof holdPassesBeforeCommit> | undefined;
+    let runners: PgQueueRunner[] = [];
 
     setupPermissionedRealmCached(hooks, {
       mode: 'beforeEach',
@@ -110,18 +164,51 @@ module(basename(import.meta.filename), function () {
         testRealm: Realm;
         request: SuperTest<Test>;
         dbAdapter: PgAdapter;
+        publisher: QueuePublisher;
+        virtualNetwork: VirtualNetwork;
       }) {
         realm = args.testRealm;
         request = withRealmPath(args.request, realmURL);
         dbAdapter = args.dbAdapter;
+        publisher = args.publisher;
+        virtualNetwork = args.virtualNetwork;
       },
     });
 
+    hooks.beforeEach(async function () {
+      for (let n of [2, 3]) {
+        let runner = new PgQueueRunner({
+          adapter: dbAdapter,
+          workerId: `module-fan-out-worker-${n}`,
+        });
+        runners.push(runner);
+        let worker = new Worker({
+          indexWriter: new IndexWriter(dbAdapter),
+          queue: runner,
+          dbAdapter,
+          queuePublisher: publisher,
+          virtualNetwork,
+          matrixURL: realmServerTestMatrix.url,
+          matrixServerName: 'localhost',
+          secretSeed: realmSecretSeed,
+          realmServerMatrixUsername: testRealmServerMatrixUsername,
+          prerenderer: await getTestPrerenderer(),
+          createPrerenderAuth: testCreatePrerenderAuth,
+        });
+        await worker.run();
+      }
+    });
+
     hooks.afterEach(async function () {
-      await hold?.release();
+      hold?.release();
+      hold?.restore();
       hold = undefined;
       // Lets the released pass land before the realm is torn down.
       await realm.incrementalIndexing();
+      for (let runner of runners) {
+        await runner.destroy();
+      }
+      runners = [];
     });
 
     function auth(writer: string) {
@@ -155,24 +242,21 @@ module(basename(import.meta.filename), function () {
       }
     }
 
-    // Holds the author's fan-out lane, then makes the module change and
-    // waits for its pass to be queued there. The change's own response
-    // comes back wrapped, unawaited: whether a source write waits for its
-    // pass is not what these tests are about, and one that did would wait
-    // out the hold.
+    // Makes the module change and waits for its pass in the author's
+    // fan-out lane to reach the hold before its commit. The change's own
+    // response comes back wrapped, unawaited: whether a source write waits
+    // for its pass is not what these tests are about, and one that did would
+    // wait out the hold.
     async function startHeldModuleChange(
-      change: (lane: string) => Promise<{ status: number; text: string }>,
+      change: () => Promise<{ status: number; text: string }>,
     ): Promise<{
       lane: string;
       changed: Promise<{ status: number; text: string }>;
     }> {
       let lane = indexingFanOutLane(realmURL.href, AUTHOR).concurrencyGroup;
-      hold = await JobClaimHold.acquire(dbAdapter, lane, 10 * 60_000);
-      let changed = change(lane);
-      await waitUntil(
-        async () => (await fanOutJobsIn(dbAdapter, lane)).length > 0,
-        { timeout: 30_000, timeoutMessage: `no pass was queued in ${lane}` },
-      );
+      hold = holdPassesBeforeCommit(dbAdapter, lane);
+      let changed = change();
+      await hold.reached;
       return { lane, changed };
     }
 
@@ -231,8 +315,7 @@ module(basename(import.meta.filename), function () {
         "the module's dependents were still waiting to be re-indexed",
       );
 
-      await hold!.release();
-      hold = undefined;
+      hold!.release();
       assert.strictEqual(
         (await changed).status,
         204,
@@ -275,8 +358,7 @@ module(basename(import.meta.filename), function () {
         "the module's dependents were still waiting to be re-indexed",
       );
 
-      await hold!.release();
-      hold = undefined;
+      hold!.release();
       assert.strictEqual(
         (await changed).status,
         204,
@@ -331,8 +413,7 @@ module(basename(import.meta.filename), function () {
         "the module's dependents were still waiting to be re-indexed",
       );
 
-      await hold!.release();
-      hold = undefined;
+      hold!.release();
       assert.strictEqual(
         (await changed).status,
         204,
