@@ -183,6 +183,38 @@ realm: a scan's sweep is moved past, an initial snapshot is skipped, and
 either one sets `sweep_requested_at` for the daily sweep's schedule to pick
 up.
 
+## Reconcile passes, gaps and journal retention
+
+A reconcile pass (`src/reconciler.ts`) catches a write whose journal row was
+lost: the realm server updates `realm_file_meta` and appends the event in one
+transaction, and only the event's insert can fail on its own. The pass runs
+when the task loads a realm with a HEAD and every 5 minutes after, in the
+realm's recorder queue. One statement compares the realm's file meta with its
+path state, leaving out every path with an event after the cursor. A path left
+over is recorded only when the disk agrees with its file meta and differs from
+the path state; anything else, such as file meta an out-of-band edit left
+stale, or a row with no hash, is the daily sweep's. What it records is one
+`Unattributed changes` revision by `boxel-system`, with a warning that starts
+`unattributed changes in <realm url>`. A mismatch it has checked and left is
+not read again until one of its hashes changes.
+
+Turning a realm's recording back on while it has a HEAD sets
+`realm_history_state.gap_pending`, by a trigger: its writes while recording
+was off have no events, and neither have the events retention deleted before
+they were recorded. The next reconcile pass records the difference as a
+revision with a `Boxel-Gap: true` trailer, which `readHistory` reports as
+`gap`, and clears the flag in the same transaction, or on its own when nothing
+differs.
+
+The task that holds shard 0 deletes expired journal events and their path
+rows every hour, in batches of 1000 (`src/journal-retention.ts`).
+`--journalRetentionHours` sets the period, 168 (7 days) by default until Gate 2
+sets it. An event is deleted once it is older than that and its realm's cursor
+has passed it, or its realm doesn't record: recording off, published, or gone
+from the registry. An enabled realm's unrecorded events are never deleted,
+a stalled realm's included, and neither is a `delete-realm` event while its
+realm still has history to remove.
+
 ## Deleting a realm
 
 Deleting a realm removes its history at once: its repo, its

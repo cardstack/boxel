@@ -185,6 +185,7 @@ import {
   readRealmFile,
   walkRealm,
   type RecordedPath,
+  type SweptChange,
   type WalkResult,
 } from './sweeper.ts';
 
@@ -243,7 +244,23 @@ export interface BackgroundContext {
   // ended, or at once when the realm has a sweep under way already. Only a
   // job that runs outside the queue can sweep.
   sweep(): Promise<void>;
+  // Records `changes`, which the job found on disk with no event behind
+  // them, as one `Unattributed changes` revision by `boxel-system`. With
+  // `gap`, the revision carries `Boxel-Gap: true` and clears the realm's
+  // `gap_pending` in the same transaction, or clears it on its own when
+  // nothing differs from HEAD. `stale` when another writer moved HEAD
+  // first: the job compared the disk with an earlier HEAD's path state, so
+  // nothing is recorded and the flag stays. Only a job in the queue can
+  // record, since it runs while the realm has nothing else in hand.
+  recordUnattributed(
+    changes: SweptChange[],
+    options?: { gap?: boolean },
+  ): Promise<UnattributedOutcome>;
 }
+
+export type UnattributedOutcome =
+  | { outcome: 'recorded'; revision: string }
+  | { outcome: 'unchanged' | 'stale' };
 
 export interface BackgroundJob {
   // Names the job in logs.
@@ -681,6 +698,8 @@ export class Recorder implements ManagedRecorder {
               'a job in the queue cannot sweep: it would wait on itself',
             ),
           ),
+        recordUnattributed: (changes, options) =>
+          this.#recordForJob(changes, options),
       });
       work.resolve(abortedOutcome(abort.signal) ?? 'ran');
     } catch (error) {
@@ -719,6 +738,12 @@ export class Recorder implements ManagedRecorder {
         head: this.#head,
         signal,
         sweep: () => this.#sweepForJob(),
+        recordUnattributed: () =>
+          Promise.reject(
+            new Error(
+              'a job outside the queue cannot record: the realm may have events in hand',
+            ),
+          ),
       });
       return signal.aborted ? 'unavailable' : 'ran';
     } catch (error) {
@@ -1916,6 +1941,95 @@ export class Recorder implements ManagedRecorder {
     );
   }
 
+  // Records what a job in the queue found on disk with no event behind it
+  // (`BackgroundContext.recordUnattributed`).
+  async #recordForJob(
+    swept: SweptChange[],
+    { gap = false }: { gap?: boolean } = {},
+  ): Promise<UnattributedOutcome> {
+    let { realm } = this.#options;
+    await this.#hook('commit');
+    if (await this.#syncWithRepo()) {
+      return { outcome: 'stale' };
+    }
+    let changes = new Map<string, FileEntry | null>();
+    let upserts: PathState[] = [];
+    let deletes: string[] = [];
+    for (let change of swept) {
+      changes.set(change.path, change.entry);
+      if (change.entry) {
+        upserts.push({
+          path: change.path,
+          contentHash: change.fingerprint!,
+          size: change.size!,
+          objectId: change.entry.id,
+        });
+      } else {
+        deletes.push(change.path);
+      }
+    }
+    let tree = await this.#tree.apply(this.#store, changes);
+    let net = netChanges(this.#tree, tree, changes.keys()).sort((a, b) =>
+      a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
+    );
+    if (net.length === 0) {
+      if (gap || upserts.length > 0 || deletes.length > 0) {
+        await this.#hook('cursor');
+        await this.#persist({
+          cursor: this.#cursor,
+          head: this.#head,
+          upserts,
+          deletes,
+          clearGap: gap,
+        });
+      }
+      return { outcome: 'unchanged' };
+    }
+    let includes = this.#includesSuperseded(net.map(({ path }) => path));
+    let message = buildMessage(
+      revisionMessage({ subject: { kind: 'unattributed' }, writeCount: 0 }),
+      {
+        channel: ['system'],
+        writeCount: ['0'],
+        ...(includes.length > 0 ? { includesSuperseded: includes } : {}),
+        ...(gap ? { gap: ['true'] } : {}),
+      },
+    );
+    let commit = await this.#writeRevision(
+      tree,
+      authorIdentity(SYSTEM_AUTHOR, new Date()),
+      message,
+    );
+    if (!(await this.#moveHead(commit))) {
+      return { outcome: 'stale' };
+    }
+    await this.#hook('cursor');
+    try {
+      await this.#persist({
+        cursor: this.#cursor,
+        head: commit,
+        upserts,
+        deletes,
+        clearGap: gap,
+      });
+    } finally {
+      this.#head = commit;
+      this.#tree = tree;
+      this.#options.onCommits?.(1);
+    }
+    this.#settleSuperseded(net.map(({ path }) => path));
+    let summary = `recorded ${commit} for ${realm.url}: unattributed changes to ${net.length} path(s)`;
+    if (gap) {
+      log.info(`${summary}, a gap revision`);
+    } else {
+      // A lost journal row. Alerts match this line's start.
+      log.warn(
+        `unattributed changes in ${realm.url}: ${net.length} path(s) changed with no event; ${summary}`,
+      );
+    }
+    return { outcome: 'recorded', revision: commit };
+  }
+
   async #writeRevision(
     tree: HeadTree,
     author: Identity,
@@ -2070,8 +2184,8 @@ export class Recorder implements ManagedRecorder {
   // that this task still holds the realm's shard. The cursor moves only from
   // the one this recorder holds, so a cursor someone else moved is caught
   // rather than overwritten.
-  // `lastSweptAt` records a sweep whose walk started then, and
-  // `requestSweep` asks for a sweep.
+  // `lastSweptAt` records a sweep whose walk started then, `requestSweep`
+  // asks for a sweep, and `clearGap` says a gap has been recorded.
   async #persist({
     cursor,
     head,
@@ -2079,6 +2193,7 @@ export class Recorder implements ManagedRecorder {
     deletes = [],
     lastSweptAt,
     requestSweep = false,
+    clearGap = false,
   }: {
     cursor: ReadPosition;
     head: string | undefined;
@@ -2086,6 +2201,7 @@ export class Recorder implements ManagedRecorder {
     deletes?: string[];
     lastSweptAt?: number;
     requestSweep?: boolean;
+    clearGap?: boolean;
   }): Promise<void> {
     let { db, realm } = this.#options;
     let previous = this.#cursor;
@@ -2108,6 +2224,7 @@ export class Recorder implements ManagedRecorder {
               ]
             : []),
           ...(requestSweep ? [', sweep_requested_at = now()'] : []),
+          ...(clearGap ? [', gap_pending = false'] : []),
           'WHERE realm_id =',
           param(realm.id),
           'AND cursor_xid =',
