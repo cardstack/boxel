@@ -25957,9 +25957,13 @@ export class Realm {
   // Every request carries the realm's full rows, whatever it is judged by. A
   // read of a realm anyone may read needs only the `*` row to be answered,
   // but a route may go on to ask the ACL about a write on the same request
-  // (`#capabilityLanes` does), and from `*` alone a realm writer on a public
+  // (`_capabilities` does), and from `*` alone a realm writer on a public
   // realm reads as someone who may not write. The rows are fetched whole
-  // either way, so keeping them costs nothing.
+  // either way. A session's or an anonymous read of a public realm is
+  // answered from the `*` row and resolves nobody's own rows, so it costs
+  // nothing more; a run, OAuth or capture-URL token's read resolves its
+  // user's rows, and on a realm that also has a `users` row that is one
+  // account lookup, for the same answer.
   private async createRequestContext(): Promise<RequestContext> {
     let permissions: RealmPermissions = {
       [this.#matrixClientUserId]: ['assume-user'],
