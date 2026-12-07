@@ -163,7 +163,7 @@ function runsGoOn(automation: Automation) {
 }
 
 // The automation's run in progress, when the run is between passes on
-// batched AI (waiting for the batched AI, or continuing with its next pass
+// batched AI (waiting for the batched AI, or resuming with its next pass
 // queued) and the automation's state has nothing more pressing to say. A
 // pause or a wait for key approval holds a waiting run too, so the
 // automation's state says why. Waiting for credits doesn't hold the run, but
@@ -176,7 +176,7 @@ function runWaitingForBatchedAI(automation: Automation) {
 
 // The automation's state as a chip. A running run reads as Running whatever
 // the row's state, and a run between passes on batched AI reads as Waiting
-// for batched AI, or as Continuing after batched AI once its next pass is
+// for batched AI, or as Resuming once its next pass is
 // queued, while the automation is on, since the run is what a viewer
 // watches.
 export function automationStateLook(automation: Automation): StateLook {
@@ -184,7 +184,7 @@ export function automationStateLook(automation: Automation): StateLook {
   let betweenPasses = runWaitingForBatchedAI(automation);
   if (betweenPasses) {
     return betweenPasses.goingOn
-      ? { label: 'Continuing after batched AI', tone: 'info', dot: true }
+      ? { label: 'Resuming', tone: 'info', dot: true }
       : { label: 'Waiting for batched AI', tone: 'info', dot: true };
   }
   if (attributes.currentRun && !attributes.currentRun.waiting) {
@@ -519,14 +519,14 @@ function credentialFix(notice: AutomationNotice): string {
 
 // Where a run in progress is: the milestone the script last reported, with
 // the last task the script reported inside the milestone, the milestone a
-// run waits for batched AI in or continues in after batched AI, or, once the
+// run waits for batched AI in or resumes in after batched AI, or, once the
 // script is over, the commit.
 export function runningText(automation: Automation): string | undefined {
   let waiting = runWaitingForBatchedAI(automation);
   if (waiting?.goingOn) {
     return waiting.milestone
-      ? `Continuing in “${waiting.milestone}” after batched AI`
-      : 'Continuing after batched AI';
+      ? `Resuming in “${waiting.milestone}”`
+      : 'Resuming';
   }
   if (waiting) {
     return waiting.milestone
@@ -1234,7 +1234,7 @@ class AutomationGlance extends GlimmerComponent<AutomationGlanceSignature> {
   // running, when the earliest deadline comes before the next run: the
   // automation's run waits on batched AI until then. Past the deadline, the
   // run waits for the tick to start its next pass. A run whose next pass is
-  // queued waits on no batch, so the glance says where the run continues.
+  // queued waits on no batch, so the glance says where the run resumes.
   private get waitingBatches() {
     let { attributes } = this.args.automation;
     let batches =

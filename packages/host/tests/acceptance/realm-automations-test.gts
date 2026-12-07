@@ -1005,7 +1005,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
         );
     });
 
-    test('a run whose next pass is queued after batched AI lists as continuing in the milestone the run waited in, with no deadline line', async function (assert) {
+    test('a run whose next pass is queued after batched AI lists as resuming in the milestone the run waited in, with no deadline line', async function (assert) {
       // The run's batch stays open until the queued pass reads the batch's
       // results, so the deadline is still ahead.
       answer = {
@@ -1027,8 +1027,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
         ],
       };
       await visitConfig();
-      let chip =
-        '[data-test-realm-automation-state="Continuing after batched AI"]';
+      let chip = '[data-test-realm-automation-state="Resuming"]';
       await waitFor(chip);
       assert
         .dom(`${chip} [data-test-pretui-spinner]`)
@@ -1038,7 +1037,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
         .doesNotExist('the run waits on no batch');
       assert
         .dom('[data-test-realm-automation-glance]')
-        .hasText('Continuing in “Write the forecast” after batched AI');
+        .hasText('Resuming in “Write the forecast”');
     });
 
     test("an automation whose card the realm holds shows the card's fitted view, and opens in its isolated view", async function (assert) {
