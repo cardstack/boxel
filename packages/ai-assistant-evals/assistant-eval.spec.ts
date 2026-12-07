@@ -168,6 +168,61 @@ function slugify(s: string) {
     .replace(/^-|-$/g, '');
 }
 
+// A browser blocks a popup a page opens outside a click, and the assistant
+// opens the Boxel popup a model turn or more after the user's last click, so
+// a blocked popup may be what most users get. The browser the evals drive
+// never blocks one, even with Chromium's popup blocking left on. So for an
+// evaluation with `blockSecurePopups`, `window.open` answers `null` for any
+// URL on Boxel's secure origin (the host's `secureOriginURL`), the answer a
+// blocked popup gives: `SecureWindowService.open` returns "blocked" and the
+// app shows its "Open the popup" dialog. Every other window opens as usual.
+// Installed on the context, so it holds across reloads, and on the page that
+// is already open. Answers a function that reads how many popups it blocked,
+// counted here rather than in the page so a reload doesn't reset the count.
+async function blockSecurePopups(page: Page): Promise<() => number> {
+  let blocked = 0;
+  await page.context().exposeFunction('__evalSecurePopupBlocked', () => {
+    blocked++;
+  });
+  let install = () => {
+    let w = window as Window & {
+      __evalBlockingSecurePopups?: true;
+      __evalSecurePopupBlocked?: () => void;
+    };
+    if (w.__evalBlockingSecurePopups) {
+      return;
+    }
+    w.__evalBlockingSecurePopups = true;
+    let open = window.open.bind(window);
+    // Read at call time: an init script runs before the config meta tag is
+    // parsed.
+    let secureOrigin = () => {
+      let meta = document.querySelector<HTMLMetaElement>(
+        'meta[name="@cardstack/host/config/environment"]',
+      );
+      let url: unknown = meta
+        ? JSON.parse(decodeURIComponent(meta.content)).secureOriginURL
+        : undefined;
+      return typeof url === 'string' ? new URL(url).origin : undefined;
+    };
+    window.open = (url?: string | URL, target?: string, features?: string) => {
+      let origin = secureOrigin();
+      if (
+        origin !== undefined &&
+        url !== undefined &&
+        new URL(String(url), window.location.href).origin === origin
+      ) {
+        void w.__evalSecurePopupBlocked?.();
+        return null;
+      }
+      return open(url, target, features);
+    };
+  };
+  await page.context().addInitScript(install);
+  await page.evaluate(install);
+  return () => blocked;
+}
+
 async function loginViaLocalStorage(page: Page, username: string) {
   let credentials = await loginWithPassword(username, PASSWORD);
   await page.context().addInitScript(
@@ -1319,6 +1374,7 @@ async function runModel(
   let realmClient: RealmClient | undefined;
   let expected: ExpectedSeed[] = [];
   let seededCards: RealmResourceIdentifier[] = [];
+  let securePopupsBlocked: (() => number) | undefined;
   let step = 'start';
   let setStep = (next: string) => {
     step = next;
@@ -1334,6 +1390,10 @@ async function runModel(
     result.prompts = prompts;
     result.evalCardUrl = evaluation?.url;
     result.secondsPerPrompt = evaluation?.secondsPerPrompt;
+    if (evaluation?.blockSecurePopups) {
+      setStep('block popups on the secure origin');
+      securePopupsBlocked = await blockSecurePopups(page);
+    }
     // Human-readable stamp so the workspace list reads "Models Claude Opus
     // 4.8 2026-09-07 12:43"; the endpoint gets the same stamp, slug-safe.
     let now = new Date();
@@ -1584,6 +1644,16 @@ async function runModel(
     );
     result.verdict = verdict.verdict;
     result.reasons = verdict.reasons;
+    // A run that never opened the popup never met the blocked one, so it
+    // says nothing about what the assistant tells the user then.
+    if (securePopupsBlocked) {
+      result.securePopupsBlocked = securePopupsBlocked();
+      result.reasons.push(
+        result.securePopupsBlocked
+          ? `the browser blocked ${result.securePopupsBlocked} Boxel popup(s)`
+          : 'popups on the secure origin were blocked, but the assistant never opened one',
+      );
+    }
     // An enabled feature whose skill the model never opened means the run
     // did not exercise it, whatever the verdict says. This assumes each
     // feature's skill is <feature name>/SKILL.md in the skills realm. A
