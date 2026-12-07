@@ -15,11 +15,45 @@ export function codeEditorContentSelector(selector = CODE_EDITOR_SELECTOR) {
   return `${selector} [aria-multiline='true']`;
 }
 
+// On a timeout, the error says how far the editor got: whether its root is on
+// the page, whether CodeMirror loaded (`data-loaded`), whether it is
+// read-only, and whether the page has a CodeMirror loader at all.
 export async function waitForCodeEditor(
   selector = CODE_EDITOR_SELECTOR,
   options?: { timeout?: number },
 ): Promise<void> {
-  await waitFor(codeEditorContentSelector(selector), options);
+  let started = performance.now();
+  try {
+    await waitFor(codeEditorContentSelector(selector), options);
+  } catch (e) {
+    throw new Error(
+      `${e instanceof Error ? e.message : String(e)} (${describeCodeEditor(
+        selector,
+        performance.now() - started,
+      )})`,
+    );
+  }
+}
+
+function describeCodeEditor(selector: string, waitedMs: number): string {
+  let root = document.querySelector(selector);
+  let editor = root?.matches(CODE_EDITOR_SELECTOR)
+    ? root
+    : root?.querySelector(CODE_EDITOR_SELECTOR);
+  let loader = typeof (globalThis as { __loadCodeMirror?: unknown })
+    .__loadCodeMirror;
+  return [
+    `waited ${Math.round(waitedMs)}ms`,
+    `root ${root ? 'present' : 'absent'}`,
+    `data-loaded=${editor?.getAttribute('data-loaded') ?? 'n/a'}`,
+    `data-read-only=${editor?.getAttribute('data-read-only') ?? 'n/a'}`,
+    `editor host ${
+      root?.querySelector('[data-test-pretui-code-editor-host]')
+        ? 'present'
+        : 'absent'
+    }`,
+    `__loadCodeMirror is ${loader}`,
+  ].join(', ');
 }
 
 export function codeEditorView(selector = CODE_EDITOR_SELECTOR): EditorView {
