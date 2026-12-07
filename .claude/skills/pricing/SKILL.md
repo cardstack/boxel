@@ -1,6 +1,6 @@
 ---
 name: pricing
-description: The cost model metered usage is charged by (hosting unit cost times one margin, at 1,000 credits to the dollar, ADR 029), the `PRICING_*` environment variables that carry the unit rates, task shapes, margin and minimum-balance floor to the realm-server, worker and prerender processes, the startup check and pricing version each process logs on the `pricing` log channel, how to change a price (an SSM edit under `/${env}/boxel/` and a redeploy), and how to read the credits ledger by charge kind (run, run indexing, storage, AI, batched AI, grant, purchase, expiry) and reference (realm, run, batch, automation and day), including entries with no kind and the write-once rule for a charge, auditing the usage each charge priced (tab-seconds, worker-seconds, GB downloaded, GB-months, AI cost and tokens), the record of each pricing version's values and unit rates (`pricing_versions`), and the cost coverage report that compares, for a period, the credits each charge kind drew with the hosting cost of the usage it priced, by pricing version (`getCostCoverage` and the `credit_charge_costs` view). Use when asking whether the margin covers our cost, which charge kind under-charges, or what prices a pricing version stands for, when changing a price, the margin or the floor, when a process logs `pricing check failed`, when a pricing alert fires, when asking which prices a charge used or why two processes report different pricing versions, when adding a pricing value, when working on the monthly estimate the switch-on screen shows (the per-run ceiling under an automation's caps times the runs its triggers start in a month), when asking why that ceiling and the minimum balance leave out the indexing a run's writes cause or how much of a run's indexing went unpaid, when an automation run was refused for its balance or a credit cap (`insufficient-credits`, `daily-credit-cap-reached`, `monthly-credit-cap-reached`, `pricing-unavailable`), when asking how a run's minimum balance is computed, what runs in flight and unsettled batches hold against a balance, why an automation that turns on `batchedAI` counts its AI twice in its minimum balance and estimate (the 2× reserve), or which charges count toward an automation's daily and monthly caps, when asking how a run's AI requests (its `resolve` calls) are billed, to whom and against which cap, when asking how a batch of AI requests is recorded before it is billed (the `ai_batches` row, its estimate at the model's listed batch price, and the batch path that writes it), how and when the settle job bills a batch that has ended (its reported cost, or its estimate for an expired batch with no reported cost), why a batch's cost reads as pending, why a late batch's results are discarded, or what an `unrecorded_ai_batches` row means, when an operator handles a batch the settle job reports (one whose charge drew nothing because the payer's balance was empty or the payer has no `users` row, or one OpenRouter lists with no `ai_batches` row), meaning how to find each, check it against both environments (staging and production share one OpenRouter workspace), and bill it later, write it off, record it or dismiss it with the `/_grafana-*-ai-batch` endpoints and the Automations dashboard's Batches panels, when asking how a run's own compute (its prerender tab time) and network (the bytes its `callApi` calls downloaded) are charged, to whom and when, including failed and canceled runs, when asking what a user, run, realm or automation was charged or how much it used or why a charge didn't write twice, or where an operator sees a user's or realm's charges and automations (the Grafana Users and Realms dashboards), when asking why an automation's storage was or wasn't charged, which files it counts or how big they are, or when changing `packages/realm-server/lib/pricing.ts`, `packages/realm-server/lib/automation-estimate.ts`, `packages/realm-server/lib/automation-spending.ts`, `packages/realm-server/lib/ai-batch-estimate.ts`, `packages/realm-server/lib/ai-batch-settle.ts`, `packages/realm-server/handlers/handle-ai-batch-operator.ts`, `packages/runtime-common/automation-spend.ts`, `packages/runtime-common/automation-files.ts`, `packages/runtime-common/automation-storage-charge.ts`, `packages/runtime-common/automation-run-charge.ts` or the ledger functions in `packages/billing/billing-queries.ts`.
+description: The cost model metered usage is charged by (hosting unit cost times one margin, at 1,000 credits to the dollar, ADR 029), the `PRICING_*` environment variables that carry the unit rates, task shapes, margin and minimum-balance floor to the realm-server, worker and prerender processes, the startup check and pricing version each process logs on the `pricing` log channel, how to change a price (an SSM edit under `/${env}/boxel/` and a redeploy), and how to read the credits ledger by charge kind (run, run indexing, storage, AI, batched AI, grant, purchase, expiry) and reference (realm, run, batch, automation and day), including entries with no kind and the write-once rule for a charge, auditing the usage each charge priced (tab-seconds, worker-seconds, GB downloaded, GB-months, AI cost and tokens), the record of each pricing version's values and unit rates (`pricing_versions`), and the cost coverage report that compares, for a period, the credits each charge kind drew with the hosting cost of the usage it priced, by pricing version (`getCostCoverage` and the `credit_charge_costs` view). Use when asking whether the margin covers our cost, which charge kind under-charges, or what prices a pricing version stands for, when changing a price, the margin or the floor, when a process logs `pricing check failed`, when a pricing alert fires, when asking which prices a charge used or why two processes report different pricing versions, when adding a pricing value, when working on the monthly estimate the switch-on screen shows (the per-run ceiling under an automation's caps times the runs its triggers start in a month), when asking why that ceiling and the minimum balance leave out the indexing a run's writes cause or how much of a run's indexing went unpaid, when an automation run was refused for its balance or a credit cap (`insufficient-credits`, `daily-credit-cap-reached`, `monthly-credit-cap-reached`, `pricing-unavailable`), when asking how a run's minimum balance is computed, what runs in flight and unsettled batches hold against a balance, why an automation that turns on `batchedAI` counts its AI twice in its minimum balance and estimate (the 2× reserve), or which charges count toward an automation's daily and monthly caps, when asking how a run's AI requests (its `resolve` calls) are billed, to whom and against which cap, when asking how a batch of AI requests is recorded before it is billed (the `ai_batches` row, its estimate at the model's listed batch price, and the batch path that writes it), how and when the settle job bills a batch that has ended (its reported cost, or its estimate for an expired batch with no reported cost), why a batch's cost reads as pending, why a late batch's results are discarded, when an operator handles a batch the settle job reports (one whose charge drew nothing because the payer's balance was empty or the payer has no `users` row, or one a submit may have left with no `ai_batches` row, found from its `ai-batch-submit` Sentry event), meaning how to find each, check it against both environments (staging and production share one OpenRouter workspace, so the settle job never reads OpenRouter's batch list), and bill it later, write it off or record it with the `/_grafana-*-ai-batch` endpoints and the Automations dashboard's Batches panels, when asking how a run's own compute (its prerender tab time) and network (the bytes its `callApi` calls downloaded) are charged, to whom and when, including failed and canceled runs, when asking what a user, run, realm or automation was charged or how much it used or why a charge didn't write twice, or where an operator sees a user's or realm's charges and automations (the Grafana Users and Realms dashboards), when asking why an automation's storage was or wasn't charged, which files it counts or how big they are, or when changing `packages/realm-server/lib/pricing.ts`, `packages/realm-server/lib/automation-estimate.ts`, `packages/realm-server/lib/automation-spending.ts`, `packages/realm-server/lib/ai-batch-estimate.ts`, `packages/realm-server/lib/ai-batch-settle.ts`, `packages/realm-server/handlers/handle-ai-batch-operator.ts`, `packages/runtime-common/automation-spend.ts`, `packages/runtime-common/automation-files.ts`, `packages/runtime-common/automation-storage-charge.ts`, `packages/runtime-common/automation-run-charge.ts` or the ledger functions in `packages/billing/billing-queries.ts`.
 ---
 
 # Pricing (operators and boxel developers)
@@ -782,31 +782,16 @@ extras (`runId`, `actsAs`, `realm`, `automationId`, `model`,
 `requestCount`, `estimatedUsd`, `runAIReservation`) and the tag
 `ai-batch-submit` (`outcome-unknown` or `not-recorded`). A process that stops between the answer and the insert leaves no event.
 
-Each settle pass also reads OpenRouter's batch list
-(`GET /api/v1/batches`, newest first, every key in the workspace sees the
-same list) for the batches created in the last 48 hours, and records each
-one older than 30 minutes (three times the longest a submit waits for
-OpenRouter's answer) that has no `ai_batches` row in
-`unrecorded_ai_batches` (batch id, model, status, request count, reported
-cost, created at). Each is logged once, as `OpenRouter batch <id> has no
-ai_batches row`, and sent to Sentry once, as an event of the one issue
-`An OpenRouter batch has no ai_batches row, so nothing bills it`, tagged
-`ai-batch-id:<id>` with the batch's fields in its extras. Staging and production share an OpenRouter
-workspace, so it may be the other environment's batch; _Batches the settle
-job reports_ says how to tell, and how to record it from its submit's Sentry
-event or dismiss it. A row whose batch turns up in `ai_batches` after all is resolved by the next
-pass, as `recorded`. A pass reads every page of the window, and the
-job heartbeats after each batch and page, so a long pass isn't timed out:
+The settle job works only from `ai_batches` rows and never reads
+OpenRouter's batch list. That list covers every batch in the workspace of
+the key that asks, whichever key submitted it, with no field saying which
+environment submitted it, and staging and production share one OpenRouter
+workspace. So a batch OpenRouter lists with no row here is taken to be
+another environment's, and nothing reports it. A batch this environment may
+have submitted with no row is found from its submit's Sentry event instead
+(_Batches the settle job reports_):
 
 ```sql
--- Batches OpenRouter lists that nothing bills.
-SELECT batch_id, model, status, request_count, cost_usd, created_at, found_at
-FROM unrecorded_ai_batches WHERE resolved_at IS NULL ORDER BY created_at;
-
--- How each resolved one was resolved: `recorded`, or an operator's reason.
-SELECT batch_id, resolved_at, resolution
-FROM unrecorded_ai_batches WHERE resolved_at IS NOT NULL ORDER BY resolved_at DESC;
-
 -- Batches still unsettled a day after submission.
 SELECT batch_id, run_id, state, state_read_at, submitted_at
 FROM ai_batches
@@ -816,17 +801,17 @@ ORDER BY submitted_at;
 
 ## Batches the settle job reports
 
-The settle job finishes almost every batch on its own. Two cases it reports
-and leaves to an operator: a batch it billed whose charge drew nothing, and a
-batch OpenRouter lists that has no `ai_batches` row. Both are in the
-Automations dashboard's **Batched AI** row (Boxel Status folder), each with its
-actions, and each action is a Grafana endpoint an operator can also call with
-the Grafana secret (`curl -X POST -H "Authorization: Bearer $GRAFANA_SECRET"
-"$REALM_SERVER/_grafana-…"`, as in the `indexing-diagnostics` skill). The
-endpoints are in `packages/realm-server/handlers/handle-ai-batch-operator.ts`
-and log in the realm-server logs. The dashboard's **Reason** box
-holds the reason a write-off or a dismissal records; type it before
-clicking.
+The settle job finishes almost every batch on its own. Two cases are left
+to an operator: a batch it billed whose charge drew nothing, and a batch a
+submit may have left with no `ai_batches` row. The first is in the
+Automations dashboard's **Batched AI** row (Boxel Status folder) with its
+actions; the second is found in Sentry. Each action is a Grafana endpoint an
+operator can also call with the Grafana secret (`curl -X POST -H
+"Authorization: Bearer $GRAFANA_SECRET" "$REALM_SERVER/_grafana-…"`, as in
+the `indexing-diagnostics` skill). The endpoints are in
+`packages/realm-server/handlers/handle-ai-batch-operator.ts` and log in the
+realm-server logs. The dashboard's **Reason** box holds the reason a
+write-off records; type it before clicking.
 
 ### A batch the payer couldn't pay for
 
@@ -884,72 +869,56 @@ ORDER BY b.settled_at;
 A batch charged only in part isn't in this list: it has a charge. Its
 shortfall is the charge's `unpaid_credits` in `credit_charge_costs`.
 
-### A batch OpenRouter lists with no record
+### A batch a submit may have left with no record
 
-**Find it.** The _OpenRouter Batched AI with no record_ panel lists the
-unresolved `unrecorded_ai_batches` rows, and is the list to work from. Each
-was sent to Sentry once, as an event of the issue `An OpenRouter batch has no
-ai_batches row, so nothing bills it`; search the issue's events by
-`ai-batch-id:<batch id>`. That one issue holds every unrecorded batch, so
-resolve it only once the panel is empty.
+**Find it.** Every report of a submit that may have reached OpenRouter with
+no row carries the Sentry tag `ai-batch-submit`: `outcome-unknown` (the
+submit timed out, its answer couldn't be read, OpenRouter answered with a
+5xx, or OpenRouter accepted it and named no batch), or `not-recorded`
+(OpenRouter named the batch and the insert failed). Search
+`ai-batch-submit:*` in the environment's realm-server project. Each event's
+extras hold the run, identity, realm, automation, model, request count,
+estimate and reservation (`runId`, `actsAs`, `realm`, `automationId`,
+`model`, `requestCount`, `estimatedUsd`, `runAIReservation`); a
+`not-recorded` event also names the batch in `batchId`.
 
-**Staging and production share one OpenRouter workspace.** Both
-environments' batch system keys are the same OpenRouter key, and
-OpenRouter's batch list covers every batch in the key's workspace, with no
-field saying which key or environment submitted it. So each environment's
-settle job lists the other's batches too, and records each one as having no
-row about 30 minutes after it is submitted. Expect one report per batch the
-other environment submits.
-
-**Check both environments at once.** An operator can hold read-only
-connections to staging and production at the same time (the `aws-access`
-skill: one tunnel per environment, each on its own local port). Look the
-reported batch ids up in both:
+**Find the batch id** of an `outcome-unknown` event in OpenRouter: the
+workspace's batch list (`GET https://openrouter.ai/api/v1/batches` with the
+batch key, or OpenRouter's dashboard) shows each batch's model, request
+count and `created_at`. Match the event's model and request count near its
+time. Staging and production share the workspace, so check that neither
+environment has a row for the batch before recording it:
 
 ```sql
--- Run in each environment, with the ids from the reporting environment's
--- unrecorded_ai_batches.
+-- Run in each environment (the `aws-access` skill: one read-only tunnel
+-- per environment, each on its own local port).
 SELECT batch_id, run_id, acts_as, settled_at, billed_usd
-FROM ai_batches WHERE batch_id IN ('<batch id>', '<batch id>');
+FROM ai_batches WHERE batch_id = '<batch id>';
 ```
 
-**Act.**
+No matching batch means OpenRouter never accepted the submit, and nothing
+needs recording; the reservation the submit held stays held on the run.
 
-- **The other environment has the row.** That environment bills it.
-  Dismiss it here: the panel's _Dismiss_ action, or
-  `POST /_grafana-dismiss-unrecorded-ai-batch?batch=<batch id>&reason=<why>`,
-  with a reason such as `production ai_batches row`. It records
-  `resolved_at` and the reason as `resolution`.
-- **Neither environment has the row.** This environment's submit may have
-  reached OpenRouter with its outcome unknown. Find its Sentry event in the
-  reporting environment: every report of such a submit carries the tag
-  `ai-batch-submit` (`outcome-unknown`, or `not-recorded` when OpenRouter
-  named the batch and the insert failed), whatever its title, so search
-  `ai-batch-submit:*` near the batch's `created_at` for the same model and
-  request count. A `not-recorded` event names the batch in `batchId`. Record
-  the batch from the event's extras:
-  `POST /_grafana-record-ai-batch?batch=<batch id>&run=<runId>&estimate=<estimatedUsd>&reservation=<runAIReservation>`.
-  That writes the `ai_batches` row the submit didn't, with the payer, realm
-  and automation from the run's row, and the model, request count, status
-  and submit time OpenRouter listed. The settle job then bills it like any
-  batch (its reported cost, or the estimate given), and settles the
-  reservation on the run's AI cap. Until then it holds what that
-  reservation holds (`reserved_credits`) against its payer's balance and
-  caps, like any unsettled batch. The reservation must be one the run still
-  holds and no other batch names, since a submit holds one reservation, so
-  an event matched to the wrong batch is refused with a `400`. When the run's row is
-  gone with its realm, also pass `acts_as`, `realm` and `automation` from the
-  event. The unrecorded row resolves as `recorded`.
-- **Neither environment has it, and no Sentry event matches.** Something
-  else in the workspace submitted it, such as someone using the key by hand,
-  or a webhook probe (the `automation-diagnostics` skill). An automation
-  can't: `callApi` and `_request-forward` refuse OpenRouter's batch URLs.
-  Investigate who before dismissing it. The platform pays for it either way,
-  and nothing here can bill it.
+**Record it** from the event's extras:
+`POST /_grafana-record-ai-batch?batch=<batch id>&run=<runId>&estimate=<estimatedUsd>&reservation=<runAIReservation>&model=<model>&requests=<requestCount>&submitted=<event time, ISO 8601>`.
+That writes the `ai_batches` row the submit didn't, with the payer, realm
+and automation from the run's row. `submitted` is what the batch's deadline
+counts from, and defaults to the time of the call. The settle job then reads
+the batch's status from OpenRouter and bills it like any batch (its reported
+cost, or the estimate given), and settles the reservation on the run's AI
+cap. Until then it holds what that reservation holds (`reserved_credits`)
+against its payer's balance and caps, like any unsettled batch. The
+reservation must be one the run still holds and no other batch names, since
+a submit holds one reservation, so an event matched to the wrong batch is
+refused with a `400`. When the run's row is gone with its realm, also pass
+`acts_as`, `realm` and `automation` from the event. A batch that already has
+a row is refused with a `409`.
 
-A batch reported less than 30 minutes after its submit isn't reported at all
-(the reconciliation's grace period), and one whose row lands after it was
-reported resolves on the next pass, so neither needs an operator.
+A batch in the workspace that no Sentry event in either environment matches
+was submitted by something else, such as someone using the key by hand, or a
+webhook probe (the `automation-diagnostics` skill). An automation can't:
+`callApi` and `_request-forward` refuse OpenRouter's batch URLs. The
+platform pays for it either way, and nothing here can bill it.
 
 ## The daily storage charge
 

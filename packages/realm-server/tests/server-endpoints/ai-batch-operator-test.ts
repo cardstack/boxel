@@ -5,11 +5,9 @@ import {
   createAutomationRun,
   getAIBatch,
   getAutomationRun,
-  getUnrecordedAIBatch,
   insertPermissions,
   recordAIBatch,
   recordAIBatchSettled,
-  recordUnrecordedAIBatches,
   reserveAutomationRunAICredits,
   ri,
   rri,
@@ -355,25 +353,44 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       assert.strictEqual(batch?.writtenOffAt, null);
     });
 
-    test('recording an unrecorded batch gives the settle job a row to bill it from', async function (assert) {
+    test('recording a batch with no row gives the settle job a row to bill it from', async function (assert) {
       let { run, reservationId } = await runWithReservation();
-      let createdAt = new Date(Date.now() - 2 * 3600 * 1000);
-      await recordUnrecordedAIBatches(context.dbAdapter, [
-        {
-          batchId: 'batch_lost',
-          model: MODEL,
-          status: 'in_progress',
-          requestCount: 3,
-          costUsd: null,
-          createdAt,
-        },
-      ]);
+      let submitted = new Date(Date.now() - 2 * 3600 * 1000);
+
+      let missingModel = await post('/_grafana-record-ai-batch', {
+        batch: 'batch_lost',
+        run: run.id,
+        estimate: '0.02',
+        reservation: reservationId,
+      });
+      assert.strictEqual(
+        missingModel.status,
+        400,
+        'the model and request count must be given',
+      );
+
+      let badSubmitted = await post('/_grafana-record-ai-batch', {
+        batch: 'batch_lost',
+        run: run.id,
+        estimate: '0.02',
+        reservation: reservationId,
+        model: MODEL,
+        requests: '3',
+        submitted: 'yesterday',
+      });
+      assert.strictEqual(
+        badSubmitted.status,
+        400,
+        'the submit time must be an ISO 8601 time',
+      );
 
       let wrongReservation = await post('/_grafana-record-ai-batch', {
         batch: 'batch_lost',
         run: run.id,
         estimate: '0.02',
         reservation: 'not-a-reservation',
+        model: MODEL,
+        requests: '3',
       });
       assert.strictEqual(
         wrongReservation.status,
@@ -387,6 +404,9 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         run: run.id,
         estimate: '0.02',
         reservation: reservationId,
+        model: MODEL,
+        requests: '3',
+        submitted: submitted.toISOString(),
       });
       assert.strictEqual(response.status, 200);
       let batch = (await getAIBatch(context.dbAdapter, 'batch_lost'))!;
@@ -415,42 +435,30 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           estimatedUsd: 0.02,
           runAIReservation: reservationId,
           reservedCredits: 40,
-          state: 'in_progress',
-          submittedAt: createdAt.toISOString(),
+          state: 'validating',
+          submittedAt: submitted.toISOString(),
           settledAt: null,
         },
-        'the row names the run’s payer, realm and automation, what its reservation holds, and what OpenRouter listed',
+        'the row names the run’s payer, realm and automation, what its reservation holds, and the model, request count and submit time given',
       );
-      let unrecorded = await getUnrecordedAIBatch(
-        context.dbAdapter,
-        'batch_lost',
-      );
-      assert.ok(unrecorded?.resolvedAt, 'the unrecorded row is resolved');
-      assert.strictEqual(unrecorded?.resolution, 'recorded');
 
       let again = await post('/_grafana-record-ai-batch', {
         batch: 'batch_lost',
         run: run.id,
         estimate: '0.02',
         reservation: reservationId,
+        model: MODEL,
+        requests: '3',
       });
       assert.strictEqual(again.status, 409, 'a batch is recorded once');
 
-      await recordUnrecordedAIBatches(context.dbAdapter, [
-        {
-          batchId: 'batch_other',
-          model: MODEL,
-          status: 'in_progress',
-          requestCount: 3,
-          costUsd: null,
-          createdAt,
-        },
-      ]);
       let reused = await post('/_grafana-record-ai-batch', {
         batch: 'batch_other',
         run: run.id,
         estimate: '0.02',
         reservation: reservationId,
+        model: MODEL,
+        requests: '3',
       });
       assert.strictEqual(
         reused.status,
@@ -461,16 +469,6 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
     });
 
     test('a batch whose run is gone is recorded from the payer, realm and automation given', async function (assert) {
-      await recordUnrecordedAIBatches(context.dbAdapter, [
-        {
-          batchId: 'batch_orphan',
-          model: MODEL,
-          status: 'completed',
-          requestCount: 2,
-          costUsd: 0.01,
-          createdAt: new Date(Date.now() - 3600 * 1000),
-        },
-      ]);
       let goneRun = '0b5f4c9e-6a1d-4e7b-9c3a-2d8e1f7a6b50';
       assert.notOk(await getAutomationRun(context.dbAdapter, goneRun));
 
@@ -479,6 +477,8 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         run: goneRun,
         estimate: '0.012',
         reservation: 'reservation-from-sentry',
+        model: MODEL,
+        requests: '2',
       });
       assert.strictEqual(
         missingPayer.status,
@@ -491,6 +491,8 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         run: goneRun,
         estimate: '0.012',
         reservation: 'reservation-from-sentry',
+        model: MODEL,
+        requests: '2',
         acts_as: PAYER,
         realm: REALM,
         automation: AUTOMATION,
@@ -506,53 +508,6 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       );
     });
 
-    test('an unrecorded batch another environment billed is dismissed with its reason', async function (assert) {
-      await recordUnrecordedAIBatches(context.dbAdapter, [
-        {
-          batchId: 'batch_elsewhere',
-          model: MODEL,
-          status: 'completed',
-          requestCount: 2,
-          costUsd: 0.01,
-          createdAt: new Date(Date.now() - 3600 * 1000),
-        },
-      ]);
-
-      let reserved = await post('/_grafana-dismiss-unrecorded-ai-batch', {
-        batch: 'batch_elsewhere',
-        reason: 'recorded',
-      });
-      assert.strictEqual(
-        reserved.status,
-        400,
-        '"recorded" is kept for batches with a row',
-      );
-
-      let response = await post('/_grafana-dismiss-unrecorded-ai-batch', {
-        batch: 'batch_elsewhere',
-        reason: 'production ai_batches row',
-      });
-      assert.strictEqual(response.status, 200);
-      let unrecorded = await getUnrecordedAIBatch(
-        context.dbAdapter,
-        'batch_elsewhere',
-      );
-      assert.ok(unrecorded?.resolvedAt);
-      assert.strictEqual(unrecorded?.resolution, 'production ai_batches row');
-
-      let again = await post('/_grafana-dismiss-unrecorded-ai-batch', {
-        batch: 'batch_elsewhere',
-        reason: 'again',
-      });
-      assert.strictEqual(again.status, 409, 'a batch is resolved once');
-
-      let missing = await post('/_grafana-dismiss-unrecorded-ai-batch', {
-        batch: 'batch_none',
-        reason: 'nothing',
-      });
-      assert.strictEqual(missing.status, 404);
-    });
-
     test('the levers need the Grafana secret', async function (assert) {
       await unbilledBatch();
       await topUp(1_000);
@@ -560,7 +515,6 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         '/_grafana-bill-ai-batch?batch=batch_unbilled',
         '/_grafana-write-off-ai-batch?batch=batch_unbilled&reason=x',
         '/_grafana-record-ai-batch?batch=batch_unbilled',
-        '/_grafana-dismiss-unrecorded-ai-batch?batch=batch_unbilled&reason=x',
       ]) {
         let response = await context.request.post(path);
         assert.strictEqual(response.status, 401, path);

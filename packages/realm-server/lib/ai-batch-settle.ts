@@ -7,14 +7,11 @@ import {
   recordAIBatchSettleRead,
   recordAIBatchState,
   recordAIBatchWaitingCheck,
-  recordUnrecordedAIBatches,
-  resolveRecordedAIBatches,
   type AIBatch,
   type AIBatchSettlement,
   type AIBatchSettlementResult,
   type AIBatchWaitingCheckResult,
   type DBAdapter,
-  type UnrecordedAIBatch,
 } from '@cardstack/runtime-common';
 import {
   chargeAIBatch,
@@ -26,12 +23,8 @@ import { currentPricing, type Pricing } from './pricing.ts';
 import { settleAutomationRunAIRequest } from './automation-ai-spending.ts';
 import {
   callOpenRouterBatchAPI,
-  openRouterBatchListURL,
   openRouterBatchURL,
   readOpenRouterBatch,
-  readOpenRouterBatchList,
-  UNRECORDED_AI_BATCH_MESSAGE,
-  type OpenRouterBatch,
   type OpenRouterBatchCall,
 } from './openrouter-batches.ts';
 
@@ -41,39 +34,26 @@ const log = logger('ai-batch-settle');
 // the ones read longest ago first.
 const MAX_BATCHES_PER_PASS = 500;
 
-// How far back a pass looks in OpenRouter's batch list for batches with no
-// row. Twice the 24 hours a batch can run, so a day of missed passes still
-// finds every batch submitted in it.
-const RECONCILE_WINDOW_MS = 48 * 60 * 60 * 1000;
-
-// How old a listed batch must be before it counts as unrecorded: three times
-// the longest a submit waits for OpenRouter's answer, after which it records
-// the batch at once. A row that lands later all the same resolves the
-// batch's `unrecorded_ai_batches` row on the next pass.
-const RECONCILE_GRACE_MS = 30 * 60 * 1000;
-
-// The batch settle job (ADR 030 §1.4). Each pass:
+// The batch settle job (ADR 030 §1.4). Each pass reads every unsettled batch
+// from OpenRouter, records its status, and settles each one that has ended.
+// Settling bills the batch once, to the person its run acted as, at the cost
+// OpenRouter reported, or at the estimate made at submit when OpenRouter
+// reported none, as a `batched_ai` charge naming its run and batch. It then
+// settles the batch's reservation on the run's AI spending cap with what the
+// batch was billed, and records the batch as settled. Each step is safe to
+// repeat, so a pass that stops partway is finished by the next one without
+// billing twice.
 //
-// 1. Reads every unsettled batch from OpenRouter, records its status, and
-//    settles each one that has ended. Settling bills the batch once, to the
-//    person its run acted as, at the cost OpenRouter reported, or at the
-//    estimate made at submit when OpenRouter reported none, as a
-//    `batched_ai` charge naming its run and batch. It then settles the
-//    batch's reservation on the run's AI spending cap with what the batch was
-//    billed, and records the batch as settled. Each step is safe to repeat,
-//    so a pass that stops partway is finished by the next one without
-//    billing twice.
-// 2. Lists every batch OpenRouter has accepted in the last 48 hours and
-//    records any with no `ai_batches` row as unrecorded: a batch the platform
-//    may pay for that nothing bills. Each is reported to Sentry once.
-//    OpenRouter lists every batch in the workspace of the key that asks,
-//    whichever key submitted it, and nothing in a listed batch says which
-//    server submitted it. So each environment's OpenRouter key needs a
-//    workspace no other environment submits through; environments that
-//    share one each report the others' batches.
+// A pass works only from `ai_batches` rows, never from OpenRouter's batch
+// list. OpenRouter lists every batch in the workspace of the key that asks,
+// whichever key submitted it, and nothing in a listed batch says which server
+// submitted it, so a listed batch with no row here is taken to be another
+// environment's. A submit whose outcome is unknown is reported to Sentry when
+// it happens (the `ai-batch-submit` tag), with what an operator needs to
+// record its batch.
 //
-// `onProgress` is called after each batch and each page of the list, so the
-// job can tell the queue it is still making progress.
+// `onProgress` is called after each batch, so the job can tell the queue it
+// is still making progress.
 //
 // A batch OpenRouter no longer has results for (a `410`, 30 days after it
 // was submitted) is settled at its estimate. A batch OpenRouter doesn't know
@@ -191,11 +171,9 @@ async function checkWaitingAIBatch(
 export async function settleAIBatches(
   dbAdapter: DBAdapter,
   {
-    now = new Date(),
     onProgress = () => {},
     pricing = currentPricing,
   }: {
-    now?: Date;
     onProgress?: () => void;
     pricing?: () => Pricing | undefined;
   } = {},
@@ -204,7 +182,6 @@ export async function settleAIBatches(
     settled: 0,
     open: 0,
     failed: 0,
-    unrecorded: 0,
   };
   let pricingVersion = pricing()?.version;
   let batches = await listUnsettledAIBatches(dbAdapter, {
@@ -220,16 +197,6 @@ export async function settleAIBatches(
       Sentry.captureException(error, { extra: { batchId: batch.batchId } });
     }
     onProgress();
-  }
-  try {
-    result.unrecorded = await reconcileOpenRouterBatches(
-      dbAdapter,
-      now,
-      onProgress,
-    );
-  } catch (error) {
-    log.error(`could not reconcile OpenRouter's batch list:`, error);
-    Sentry.captureException(error);
   }
   return result;
 }
@@ -338,101 +305,6 @@ async function settle(
   log.info(
     `settled batch ${batch.batchId} of run ${batch.runId} (${batch.state}): billed ${usd} USD to ${batch.actsAs}${estimated ? ' at its estimate, since OpenRouter reported no cost' : ''}; ${describeCharge(charged)}`,
   );
-}
-
-// Records the batches OpenRouter accepted in the reconcile window that have
-// no `ai_batches` row, and reports each the first time it is found. Returns
-// how many were found this pass.
-async function reconcileOpenRouterBatches(
-  dbAdapter: DBAdapter,
-  now: Date,
-  onProgress: () => void,
-): Promise<number> {
-  let resolved = await resolveRecordedAIBatches(dbAdapter);
-  if (resolved > 0) {
-    log.info(
-      `${resolved} unrecorded batch(es) have an ai_batches row after all, so they are resolved`,
-    );
-  }
-  let createdAfter = new Date(now.getTime() - RECONCILE_WINDOW_MS);
-  let createdBefore = now.getTime() - RECONCILE_GRACE_MS;
-  let found: UnrecordedAIBatch[] = [];
-  let after: string | undefined;
-  let pagesRead = new Set<string>();
-  // The list is bounded by `created_after`, so it ends; a cursor OpenRouter
-  // repeats ends it too, rather than reading the same page forever.
-  for (;;) {
-    let answer = await callOpenRouterBatchAPI(dbAdapter, {
-      url: openRouterBatchListURL({ createdAfter, after }),
-      method: 'GET',
-    });
-    if (answer.kind !== 'answered') {
-      log.warn(
-        `could not list OpenRouter's batches: ${describeUnanswered(answer)}`,
-      );
-      break;
-    }
-    let list =
-      answer.status >= 200 && answer.status < 300
-        ? readOpenRouterBatchList(answer.json)
-        : undefined;
-    if (!list) {
-      log.warn(
-        `could not list OpenRouter's batches: OpenRouter answered ${answer.status}`,
-      );
-      break;
-    }
-    found.push(
-      ...(await recordUnrecordedAIBatches(
-        dbAdapter,
-        list.batches
-          .filter(
-            (batch) =>
-              batch.createdAt && batch.createdAt.getTime() <= createdBefore,
-          )
-          .map(unrecorded),
-      )),
-    );
-    onProgress();
-    if (!list.hasMore || !list.lastId || pagesRead.has(list.lastId)) {
-      break;
-    }
-    pagesRead.add(list.lastId);
-    after = list.lastId;
-  }
-  for (let batch of found) {
-    log.error(
-      `OpenRouter batch ${batch.batchId} has no ai_batches row, so nothing bills it (${batch.requestCount ?? 'unknown'} requests to ${batch.model ?? 'an unknown model'}, created ${batch.createdAt?.toISOString() ?? 'at an unknown time'}, status ${batch.status ?? 'unknown'}, cost ${batch.costUsd ?? 'not reported'})`,
-    );
-    // One Sentry issue holds every unrecorded batch: the message and
-    // fingerprint are fixed, and the batch id is a tag, so an issue's events
-    // can be searched and grouped by batch.
-    Sentry.captureMessage(UNRECORDED_AI_BATCH_MESSAGE, {
-      level: 'error',
-      fingerprint: ['unrecorded-ai-batch'],
-      tags: { 'ai-batch-id': batch.batchId },
-      extra: {
-        batchId: batch.batchId,
-        model: batch.model,
-        requestCount: batch.requestCount,
-        createdAt: batch.createdAt?.toISOString(),
-        status: batch.status,
-        costUsd: batch.costUsd,
-      },
-    });
-  }
-  return found.length;
-}
-
-function unrecorded(batch: OpenRouterBatch): UnrecordedAIBatch {
-  return {
-    batchId: batch.id,
-    model: batch.model,
-    status: batch.status,
-    requestCount: batch.total,
-    costUsd: batch.costUsd,
-    createdAt: batch.createdAt,
-  };
 }
 
 function describeUnanswered(
