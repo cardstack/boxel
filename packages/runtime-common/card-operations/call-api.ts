@@ -6,6 +6,7 @@ import {
   type CallApiSlot,
   type CallApiSlotKey,
   type CallApiSlotPlacement,
+  type CallApiSlotTransform,
   type OperationCallApi,
   type OperationError,
   type OperationCallApiResult,
@@ -83,13 +84,17 @@ const SLOT =
 // as written.
 const SLOT_LIKE = /\{\{\s*(?:userKey|apiKey)\b[^}]*\}\}/g;
 
-const SLOT_TRANSFORMS = ['basic'] as const;
+const SLOT_TRANSFORMS: readonly CallApiSlotTransform[] = [
+  'basic',
+  'cdpJwt',
+  'cdpWalletAuth',
+] as const;
 
 export interface SlotUse {
   text: string;
   name: string;
   key: CallApiSlotKey;
-  transform?: 'basic';
+  transform?: CallApiSlotTransform;
 }
 
 // Every slot written in `text`, and every `{{…}}` that opens like one and is
@@ -118,7 +123,7 @@ export function slotsIn(text: string): {
       text: match[0],
       key: key as CallApiSlotKey,
       name: name ?? key,
-      ...(transform ? { transform: transform as 'basic' } : {}),
+      ...(transform ? { transform: transform as CallApiSlotTransform } : {}),
     });
   }
   return { slots, malformed };
@@ -223,7 +228,7 @@ export function lowerCallApi(
       fail(
         'invalid-slot',
         at,
-        `\`${bad}\` in \`${at}\` is not a slot — write {{userKey}} or {{apiKey}}, with an optional :name and an optional |basic`,
+        `\`${bad}\` in \`${at}\` is not a slot — write {{userKey}} or {{apiKey}}, with an optional :name and an optional |basic, |cdpJwt, or |cdpWalletAuth`,
       );
     }
     for (let slot of found) {
@@ -232,6 +237,17 @@ export function lowerCallApi(
           'slot-out-of-place',
           at,
           `\`${slot.text}\` in \`${at}\` is outside a header value, a query value, a path value and the body, which are the only places a credential is filled into`,
+        );
+        continue;
+      }
+      if (
+        (slot.transform === 'cdpJwt' || slot.transform === 'cdpWalletAuth') &&
+        placement !== 'header'
+      ) {
+        fail(
+          'slot-out-of-place',
+          at,
+          `\`${slot.text}\` in \`${at}\` uses \`|${slot.transform}\`, which is only allowed in an HTTP request header`,
         );
         continue;
       }
@@ -508,11 +524,23 @@ function lowerKeyKind(
     return () => undefined;
   }
   let basicOnly = (kind: CallApiKeyKind, name: string, path: string) => {
-    if (kind !== 'static' && slots.get(name)?.transform === 'basic') {
+    let transform = slots.get(name)?.transform;
+    if (kind !== 'static' && transform === 'basic') {
       fail(
         'invalid-request',
         path,
         `the "${name}" slot is sent as HTTP Basic credentials, which only a key sent as it is can be, so \`${path}\` is "static"`,
+      );
+      return false;
+    }
+    if (
+      kind !== 'static' &&
+      (transform === 'cdpJwt' || transform === 'cdpWalletAuth')
+    ) {
+      fail(
+        'invalid-request',
+        path,
+        `the "${name}" slot uses \`|${transform}\`, which requires a static signing credential, so \`${path}\` is "static"`,
       );
       return false;
     }
@@ -566,7 +594,11 @@ export function slotKeyKinds(
   if (slot.keyKind) {
     return [slot.keyKind];
   }
-  if (slot.transform === 'basic') {
+  if (
+    slot.transform === 'basic' ||
+    slot.transform === 'cdpJwt' ||
+    slot.transform === 'cdpWalletAuth'
+  ) {
     return ['static'];
   }
   return isGoogleDestination(request.destination)
