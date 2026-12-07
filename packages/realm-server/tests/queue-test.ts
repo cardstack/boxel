@@ -2939,9 +2939,9 @@ module(basename(import.meta.filename), function () {
         // The elapsed figure is real wall clock, so match the shape rather
         // than pinning a number that can drift by a tick.
         assert.true(
-          /^Timed-out after 1s without progress from job 1 \(ran \d+s\)$/.test(
-            error.message,
-          ),
+          new RegExp(
+            `^Timed-out after 1s without progress from job ${job.id} \\(ran \\d+s\\)$`,
+          ).test(error.message),
           `the timeout names the silence window and the elapsed time (got: ${error.message})`,
         );
       }
@@ -3093,9 +3093,9 @@ module(basename(import.meta.filename), function () {
           throw new Error('expected the timed-out job to be rejected');
         } catch (error: any) {
           assert.true(
-            /^Timed-out after 1s without progress from job 1 \(ran \d+s\)$/.test(
-              error.message,
-            ),
+            new RegExp(
+              `^Timed-out after 1s without progress from job ${job.id} \\(ran \\d+s\\)$`,
+            ).test(error.message),
             `the attempt that ran owns the failure (got: ${error.message})`,
           );
         }

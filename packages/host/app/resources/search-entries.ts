@@ -18,8 +18,8 @@ import {
   subscribeToRealm,
   Deferred,
   htmlQueryRenderingSelection,
-  HashedScopedCSSLoadError,
-  importHashedScopedCSS,
+  importScopedCSS,
+  scopedCSSLoadWarnings,
   isCardResource,
   isCssResource,
   isFileMetaResource,
@@ -28,14 +28,12 @@ import {
   logger as runtimeLogger,
   resourceIdentity,
   rri,
-  scopedCSSContentHash,
   stringifyErrorForLog,
   wireFilterHasMatches,
   wireFilterTypeAnchors,
   RealmPaths,
   type CardResource,
   type ErrorEntry,
-  type ScopedCSSCopyFailure,
   type FileMetaResource,
   type HtmlResource,
   type IconResource,
@@ -1041,54 +1039,18 @@ export class SearchEntriesResource extends Resource<Args> {
   // its realm's path with the same content hash, and loads once.
   private async loadStylesheets(doc: EntryCollectionDocument) {
     let { loader } = this.loaderService;
-    let importModule = (href: string) => loader.import(href);
-    let hrefsByHash = new Map<string, Set<string>>();
-    let loads: { label: string; load: Promise<ScopedCSSCopyFailure[]> }[] = [];
-    for (let resource of (doc.included ?? []).filter(isCssResource)) {
-      let { href } = resource.attributes;
-      let cssHash = scopedCSSContentHash(href);
-      if (cssHash === undefined) {
-        loads.push({
-          label: href,
-          load: importModule(href).then(() => []),
-        });
-      } else {
-        let hrefs = hrefsByHash.get(cssHash) ?? new Set<string>();
-        hrefs.add(href);
-        hrefsByHash.set(cssHash, hrefs);
-      }
-    }
-    for (let [cssHash, hrefs] of hrefsByHash) {
-      loads.push({
-        label: [...hrefs].join(', '),
-        load: importHashedScopedCSS(cssHash, [...hrefs], importModule),
-      });
-    }
-    let results = await Promise.allSettled(loads.map(({ load }) => load));
-    for (let [i, result] of results.entries()) {
-      if (result.status === 'fulfilled') {
-        for (let { href, error } of result.value) {
-          this.#log.warn(
-            `could not load scoped stylesheet ${href}; loaded another ` +
-              `realm's copy instead: ${stringifyErrorForLog(error)}`,
-          );
-        }
-      } else {
-        let reason = result.reason;
-        let errors =
-          reason instanceof HashedScopedCSSLoadError
-            ? reason.failures
-                .map(
-                  ({ href, error }) =>
-                    `${href}: ${stringifyErrorForLog(error)}`,
-                )
-                .join('; ')
-            : stringifyErrorForLog(reason);
-        this.#log.warn(
-          `could not load scoped stylesheet ${loads[i].label}; results ` +
-            `render unstyled: ${errors}`,
-        );
-      }
+    let cssHrefs = (doc.included ?? [])
+      .filter(isCssResource)
+      .map((resource) => resource.attributes.href);
+    let results = await importScopedCSS(cssHrefs, (href) =>
+      loader.import(href),
+    );
+    for (let warning of scopedCSSLoadWarnings(
+      results,
+      'results render unstyled',
+      stringifyErrorForLog,
+    )) {
+      this.#log.warn(warning);
     }
   }
 
