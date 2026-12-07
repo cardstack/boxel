@@ -660,6 +660,29 @@ module(basename(import.meta.filename), function (hooks) {
         1200,
         'a run stopped at its time limit reads as reaching it',
       );
+
+      // A run canceled an hour into its wait for a batch, after a first pass
+      // of 2 minutes of tab time.
+      let canceled = await startRun('slot-canceled');
+      await addAutomationRunTabTime(dbAdapter, canceled.id, 120_000);
+      assert.ok(
+        await waitAutomationRun(dbAdapter, canceled.id, 1, {
+          runId: canceled.id,
+          scheduledAt: new Date().toISOString(),
+          dryRun: false,
+        }),
+        'the run waits for its batch',
+      );
+      await setRun(canceled.id, `started_at = now() - interval '1 hour'`);
+      assert.ok(
+        await cancelAutomationRun(dbAdapter, canceled.id, PAYER),
+        'the waiting run is canceled',
+      );
+      assert.strictEqual(
+        (await lastRunUsage(canceled.id))?.seconds,
+        120,
+        'a run that ends while it waits counts its passes’ tab time, not the wait',
+      );
     });
 
     test('a Preview never reads as the last run or the run in progress', async function (assert) {
