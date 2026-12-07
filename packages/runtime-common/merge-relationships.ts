@@ -46,8 +46,37 @@ export function mergeRelationships(
   return _revertMergeFormat({ ...kept, ...Object.fromEntries(patched) });
 }
 
+// Sets a resource's relationships to what a patch leaves: the stored ones
+// merged with the patch's, with the patch's attributes settling the links of
+// the arrays they replace (see `mergeRelationships`). When none are left, the
+// resource has no `relationships`, never an empty one.
+export function applyPatchedRelationships(
+  resource: { relationships?: LooseCardResource['relationships'] },
+  patch: {
+    attributes?: Record<string, unknown>;
+    relationships?: LooseCardResource['relationships'];
+  },
+): void {
+  if (!resource.relationships && !patch.relationships) {
+    return;
+  }
+  let merged = mergeRelationships(
+    resource.relationships,
+    patch.relationships,
+    patch.attributes,
+  );
+  if (merged && Object.keys(merged).length !== 0) {
+    resource.relationships = merged;
+  } else {
+    delete resource.relationships;
+  }
+}
+
 // The dotted paths of the attributes a patch replaces whole: every array, and
-// every null, which leaves no items for a link to belong to. An object is
+// every null. The links of the items of such a path go (see `isItemLinkOf`):
+// a replaced array's items are new, and a nulled containsMany has none. A
+// link of a nulled compound field itself, such as `address.country`, has no
+// item index, so it stays. An object is
 // merged rather than replaced, so its members are walked, which is how the
 // containsMany of a contained field (`address.phones`) is found. Nothing under
 // an array is walked, since the array's own path already covers its items.

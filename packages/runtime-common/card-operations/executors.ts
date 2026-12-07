@@ -17,7 +17,7 @@ import {
   isBinaryContentType,
   isJSONContentType,
 } from '../infer-content-type.ts';
-import { mergeRelationships } from '../merge-relationships.ts';
+import { applyPatchedRelationships } from '../merge-relationships.ts';
 import type { RealmPaths } from '../paths.ts';
 import { ensureTrailingSlash, type LocalPath } from '../paths.ts';
 import { normalizeRelationships } from '../relationship-utils.ts';
@@ -835,22 +835,7 @@ export async function stageUpdate(
       ctx,
     );
   }
-  if (primary.relationships || patch.relationships) {
-    // The patch's attributes go along so that an array it replaces also
-    // settles the links of that array's items (see `mergeRelationships`).
-    let mergedRelationships = mergeRelationships(
-      primary.relationships,
-      patch.relationships,
-      patch.attributes,
-    );
-    if (mergedRelationships && Object.keys(mergedRelationships).length !== 0) {
-      primary.relationships = mergedRelationships;
-    } else if (Object.keys(primary.relationships ?? {}).length !== 0) {
-      // Every stored relationship was an item link of an array the patch
-      // replaced, and the patch names none, so the card has none left.
-      delete primary.relationships;
-    }
-  }
+  applyPatchedRelationships(primary, patch);
 
   let writes: StagedWrite[] = [];
   if (

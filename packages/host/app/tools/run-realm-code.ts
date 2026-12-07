@@ -4,6 +4,7 @@ import { cloneDeep, mergeWith } from 'lodash-es';
 
 import {
   assertQuery,
+  applyPatchedRelationships,
   clearReplacedArrayFieldMeta,
   coerceErrorMessage,
   describeError,
@@ -2389,6 +2390,9 @@ class RealmFsSession {
     let patch = attributes as Record<string, unknown>;
     let doc = cloneDeep(pending.doc);
     clearReplacedArrayFieldMeta(doc.data.meta, patch);
+    // The links of a replaced array's items go too, as the realm drops them
+    // on a PATCH: an item at the same position may be another one now.
+    applyPatchedRelationships(doc.data, { attributes: patch });
     doc.data.attributes = mergeWith(
       doc.data.attributes ?? {},
       patch,

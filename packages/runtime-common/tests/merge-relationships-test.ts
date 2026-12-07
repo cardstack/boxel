@@ -1,4 +1,7 @@
-import { mergeRelationships } from '../merge-relationships.ts';
+import {
+  applyPatchedRelationships,
+  mergeRelationships,
+} from '../merge-relationships.ts';
 import type { SharedTests } from '../helpers/index.ts';
 
 const storedFriends = {
@@ -266,6 +269,27 @@ const tests = Object.freeze({
       { ...stored, 'rules.1.instance': { links: { self: null } } },
       'a patch of relationships alone',
     );
+  },
+
+  'a patch that leaves no link removes the relationships whole': async (
+    assert,
+  ) => {
+    let resource: Parameters<typeof applyPatchedRelationships>[0] = {
+      relationships: {
+        'rules.0.instance': { links: { self: './home' } },
+      },
+    };
+    applyPatchedRelationships(resource, {
+      attributes: { rules: [{ path: '/moved' }] },
+    });
+    assert.false(
+      'relationships' in resource,
+      'no empty relationships object is left',
+    );
+
+    let untouched: Parameters<typeof applyPatchedRelationships>[0] = {};
+    applyPatchedRelationships(untouched, { attributes: { title: 'x' } });
+    assert.deepEqual(untouched, {}, 'a card with no links gets none');
   },
 } as SharedTests<{}>);
 

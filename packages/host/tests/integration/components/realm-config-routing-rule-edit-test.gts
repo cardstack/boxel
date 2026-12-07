@@ -182,6 +182,18 @@ module(
       return { adapter };
     }
 
+    // Waits until `check` resolves to a truthy value. `waitUntil` can't wait
+    // for an async check: it reads the Promise as a truthy value at once.
+    async function waitForAsync(check: () => Promise<unknown>, timeout = 3000) {
+      let start = Date.now();
+      while (!(await check())) {
+        if (Date.now() - start > timeout) {
+          throw new Error('waitForAsync timed out');
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    }
+
     // A saved route shows only its summary line until it is opened. Opens
     // every route, child routes included.
     async function openAllRoutes() {
@@ -443,14 +455,16 @@ module(
     });
 
     test('a route with no path says so, and opening the editor writes nothing', async function (assert) {
-      let { adapter } = await renderRealmConfigEdit([
-        { path: '/', redirectTo: '/a' },
-        { redirectTo: '/b' },
-      ]);
+      let { adapter } = await renderRealmConfigEdit(
+        [{ path: '/', redirectTo: '/a' }, { redirectTo: '/b' }],
+        undefined,
+        { closed: true },
+      );
       let before = JSON.stringify(
         (await adapter.openFile('realm.json'))?.content,
       );
 
+      await openAllRoutes();
       await waitFor('[data-test-route="2"] [data-test-route-warning]');
       assert
         .dom('[data-test-route="2"] [data-test-route-warning="invalid-path"]')
@@ -945,7 +959,7 @@ module(
         .dom('[data-test-filter-json-preview]')
         .doesNotExist('a condition with no value makes no filter');
       await fillIn('[data-test-filter-value="0"]', 'Mango');
-      await waitUntil(async () => (await storedWhere()) !== undefined);
+      await waitForAsync(async () => (await storedWhere()) !== undefined);
       assert.deepEqual(await storedWhere(), { eq: { name: 'Mango' } });
       assert.deepEqual(
         JSON.parse(
@@ -957,7 +971,7 @@ module(
       );
 
       await choose('[data-test-filter-negate="0"]', 'is not');
-      await waitUntil(async () => (await storedWhere())?.not);
+      await waitForAsync(async () => (await storedWhere())?.not);
       assert.deepEqual(await storedWhere(), {
         not: { eq: { name: 'Mango' } },
       });
@@ -965,7 +979,7 @@ module(
       // A yes or no field offers Yes and No, and saves true or false.
       await click('[data-test-filter-add]');
       await choose('[data-test-filter-field="1"]', 'adopted');
-      await waitUntil(async () => (await storedWhere())?.every);
+      await waitForAsync(async () => (await storedWhere())?.every);
       assert.deepEqual(await storedWhere(), {
         every: [{ not: { eq: { name: 'Mango' } } }, { eq: { adopted: true } }],
       });
@@ -976,7 +990,7 @@ module(
 
       await click('[data-test-filter-remove="1"]');
       await click('[data-test-filter-remove="0"]');
-      await waitUntil(async () => (await storedWhere()) === undefined);
+      await waitForAsync(async () => (await storedWhere()) === undefined);
       assert.dom('[data-test-filter-condition]').doesNotExist();
     });
 
@@ -1059,7 +1073,9 @@ module(
         '[data-test-route-where-input]',
         '{ "eq": { "name": "Kiwi" } }',
       );
-      await waitUntil(async () => (await storedWhere())?.eq?.name === 'Kiwi');
+      await waitForAsync(
+        async () => (await storedWhere())?.eq?.name === 'Kiwi',
+      );
       await click('[data-test-filter-rows]');
       assert.dom('[data-test-filter-condition="0"]').exists();
       assert.dom('[data-test-filter-value="0"]').hasValue('Kiwi');
@@ -1123,7 +1139,7 @@ module(
       assert.dom('[data-test-new-route-save]').isEnabled();
 
       await click('[data-test-new-route-save]');
-      await waitUntil(async () => (await storedRules())?.length === 2);
+      await waitForAsync(async () => (await storedRules())?.length === 2);
       assert.deepEqual((await storedRules())[1], {
         path: '/pets/:name',
         type: { module: './pet', name: 'Pet' },
@@ -1180,7 +1196,7 @@ module(
         '[data-test-route="1.1"] [data-test-route-name-input]',
         'product',
       );
-      await waitUntil(async () => (await storedChild())?.name === 'product');
+      await waitForAsync(async () => (await storedChild())?.name === 'product');
       assert.notOk(
         'parent' in (await storedChild()),
         'an edit of the route does not write parent either',
@@ -1195,7 +1211,7 @@ module(
     });
 
     test('a card route whose saved type is {} is still a card route', async function (assert) {
-      // A save writes an empty CodeRefField as `"type": {}`.
+      // An empty CodeRefField, as a realm.json written by hand can hold.
       await renderRealmConfigEdit([{ path: '/', type: {} }], {
         'hostRoutingRules.0.instance': {
           links: { self: './Pet/mango' },
@@ -1225,7 +1241,7 @@ module(
       };
 
       await fillIn('[data-test-route-name-input]', 'docs');
-      await waitUntil(async () => (await storedRule())?.name === 'docs');
+      await waitForAsync(async () => (await storedRule())?.name === 'docs');
       assert.deepEqual(
         await storedRule(),
         { path: '/docs', redirectTo: '/a', name: 'docs' },
@@ -1271,7 +1287,7 @@ module(
 
       // A save for another reason writes the route as it was.
       await fillIn('[data-test-route-name-input]', 'start');
-      await waitUntil(async () => (await stored()).rule?.name === 'start');
+      await waitForAsync(async () => (await stored()).rule?.name === 'start');
       let saved = await stored();
       assert.deepEqual(
         saved.rule,
@@ -1293,7 +1309,9 @@ module(
       await fillIn('[data-test-address-text="0"]', 'p');
       await choose('[data-test-address-value="1"]', 'file name');
       await choose('[data-test-route-card-folder]', 'Pet');
-      await waitUntil(async () => (await stored()).rule?.card === './Pet/:id');
+      await waitForAsync(
+        async () => (await stored()).rule?.card === './Pet/:id',
+      );
       saved = await stored();
       assert.deepEqual(saved.rule, {
         path: '/p/:id',
@@ -1340,7 +1358,7 @@ module(
 
       // A save for another reason writes the route as it was.
       await fillIn('[data-test-route-name-input]', 'start');
-      await waitUntil(async () => (await stored()).rule?.name === 'start');
+      await waitForAsync(async () => (await stored()).rule?.name === 'start');
       let saved = await stored();
       assert.deepEqual(
         saved.rule,
@@ -1361,6 +1379,163 @@ module(
         match: { name: ':name' },
       });
       assert.strictEqual(saved.link, undefined, 'the card link is removed');
+    });
+
+    test('an address typed while the route type is not saved is saved with the type', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([{ path: '/docs' }], {
+        'hostRoutingRules.0.instance': { links: { self: './Pet/mango' } },
+      });
+      let storedRule = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules[0];
+      };
+
+      await waitFor('[data-test-route-status="served"]');
+      await click(
+        '[data-test-routing-rule-kind] [data-test-boxel-radio-option-id="redirect"] input[type="radio"]',
+      );
+      await fillIn('[data-test-path-input] input', 'old-docs');
+
+      assert.deepEqual(
+        await storedRule(),
+        { path: '/docs' },
+        'the one-card route keeps its address',
+      );
+      assert.dom('[data-test-path-input] input').hasValue('old-docs');
+
+      await fillIn('[data-test-redirect-input]', '/help');
+      await triggerEvent('[data-test-redirect-input]', 'change');
+      await waitForAsync(
+        async () => (await storedRule()).redirectTo === '/help',
+      );
+      assert.strictEqual(
+        (await storedRule()).path,
+        '/old-docs',
+        'the address is saved with the redirect',
+      );
+    });
+
+    test('a route switched to a card by field value waits for its filter to be filled in', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([{ path: '/' }], {
+        'hostRoutingRules.0.instance': { links: { self: './Pet/mango' } },
+      });
+      let storedRule = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules[0];
+      };
+
+      await waitFor('[data-test-route-status="served"]');
+      await click(
+        '[data-test-routing-rule-kind] [data-test-boxel-radio-option-id="field-match"] input[type="radio"]',
+      );
+      await choose('[data-test-route-type-select]', 'Pet');
+      await fillIn('[data-test-address-text="0"]', 'pets');
+      await click('[data-test-filter-add]');
+      await choose('[data-test-filter-field="0"]', 'name');
+      await waitUntil(() =>
+        document
+          .querySelector('[data-test-address-value="1"]')
+          ?.textContent?.includes('Choose a card value'),
+      );
+      await choose('[data-test-address-value="1"]', 'name');
+      await settled();
+      assert.deepEqual(
+        await storedRule(),
+        { path: '/' },
+        'a condition with no value keeps the route as it is',
+      );
+
+      await fillIn('[data-test-filter-value="0"]', 'Mango');
+      await waitForAsync(
+        async () => (await storedRule()).path === '/pets/:name',
+      );
+      assert.deepEqual(await storedRule(), {
+        path: '/pets/:name',
+        type: { module: './pet', name: 'Pet' },
+        match: { name: ':name' },
+        where: { eq: { name: 'Mango' } },
+      });
+    });
+
+    test('an address part the server would not serve is not saved', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([
+        {
+          path: '/pets/:name',
+          type: { module: './pet', name: 'Pet' },
+          match: { name: ':name' },
+        },
+      ]);
+      let storedRule = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules[0];
+      };
+
+      await waitFor('[data-test-route-status="served"]');
+      await fillIn('[data-test-address-text="0"]', '..');
+
+      assert.strictEqual(
+        (await storedRule()).path,
+        '/pets/:name',
+        'the route keeps its address',
+      );
+      assert.dom('[data-test-route-refused]').containsText('Not saved:');
+      assert.dom('[data-test-address-text="0"]').hasValue('..');
+
+      await fillIn('[data-test-address-text="0"]', 'animals');
+      await waitUntil(
+        async () => (await storedRule()).path === '/animals/:name',
+      );
+      assert.dom('[data-test-route-refused]').doesNotExist();
+    });
+
+    test('a route with child routes is not saved as a redirect until they are removed', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit(
+        [{ path: '/', routes: [{ path: '/old', redirectTo: '/' }] }],
+        { 'hostRoutingRules.0.instance': { links: { self: './Pet/mango' } } },
+        { closed: true },
+      );
+      let storedRule = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules[0];
+      };
+      let route = '[data-test-route="1"]';
+
+      await click(`${route} [data-test-route-toggle]`);
+      await waitFor(`${route} [data-test-route-status="served"]`);
+      await click(
+        `${route} [data-test-routing-rule-kind] [data-test-boxel-radio-option-id="redirect"] input[type="radio"]`,
+      );
+      await fillIn(`${route} [data-test-redirect-input]`, '/help');
+      await triggerEvent(`${route} [data-test-redirect-input]`, 'change');
+
+      assert.strictEqual(
+        (await storedRule()).redirectTo,
+        undefined,
+        'the redirect is not saved',
+      );
+      assert
+        .dom(`${route} [data-test-route-refused]`)
+        .containsText(
+          'Not saved: A redirect can’t have routes under it. Remove them first.',
+        );
+      assert
+        .dom('[data-test-route="1.1"]')
+        .exists('the child routes still show, to be removed');
+      assert
+        .dom(`${route} [data-test-child-routes] [data-test-add-route]`)
+        .doesNotExist('a redirect gets no new child routes');
+
+      await click(`${route} [data-test-child-routes] [data-test-remove-route]`);
+      await waitForAsync(async () => !(await storedRule()).routes?.length);
+      await triggerEvent(`${route} [data-test-redirect-input]`, 'change');
+      await waitForAsync(
+        async () => (await storedRule()).redirectTo === '/help',
+      );
+      assert.dom(`${route} [data-test-route-refused]`).doesNotExist();
     });
 
     test('a chosen card can be changed with a labeled button', async function (assert) {
@@ -1458,7 +1633,9 @@ module(
           ?.textContent?.includes('Choose a card value'),
       );
       await choose('[data-test-address-value="1"]', 'name');
-      await waitUntil(async () => (await storedRule()).path === '/pets/:name');
+      await waitForAsync(
+        async () => (await storedRule()).path === '/pets/:name',
+      );
       let rule = await storedRule();
       assert.deepEqual(rule.match, { name: ':name' });
       assert
@@ -1468,7 +1645,7 @@ module(
         );
 
       await click('[data-test-address-remove="0"]');
-      await waitUntil(async () => (await storedRule()).path === '/:name');
+      await waitForAsync(async () => (await storedRule()).path === '/:name');
       assert.deepEqual((await storedRule()).match, { name: ':name' });
     });
 
@@ -1731,7 +1908,7 @@ module(
       await click('[data-test-new-route-save]');
       assert.dom(newRoute).doesNotExist();
       assert.dom('[data-test-route-item]').exists({ count: 2 });
-      await waitUntil(async () => (await storedRules())?.length === 2);
+      await waitForAsync(async () => (await storedRules())?.length === 2);
       assert.deepEqual((await storedRules())[1], {
         path: '/help',
         redirectTo: '/docs',
@@ -1769,7 +1946,7 @@ module(
       await fillIn(`${newRoute} [data-test-address-text="0"]`, 'pets');
       assert.dom('[data-test-new-route-save]').isEnabled();
       await click('[data-test-new-route-save]');
-      await waitUntil(async () => (await storedRules())?.length === 2);
+      await waitForAsync(async () => (await storedRules())?.length === 2);
       assert.deepEqual((await storedRules())[1], {
         path: '/pets/:id',
         card: './Pet/:id',
@@ -1796,7 +1973,7 @@ module(
         'the route keeps its redirect while a part of the address is empty',
       );
       await fillIn('[data-test-route="1"] [data-test-address-text="1"]', 'p');
-      await waitUntil(async () => (await storedRules())[0]?.card);
+      await waitForAsync(async () => (await storedRules())[0]?.card);
       assert.deepEqual((await storedRules())[0], {
         path: '/docs/p/:id',
         card: './Pet/:id',
@@ -1877,7 +2054,7 @@ module(
           'Until the address is complete, the route keeps the address /pets/:slug.',
         );
       await fillIn('[data-test-route-name-input]', 'pets');
-      await waitUntil(async () => (await storedRule())?.name === 'pets');
+      await waitForAsync(async () => (await storedRule())?.name === 'pets');
       assert.deepEqual(
         await storedRule(),
         {
@@ -1891,7 +2068,9 @@ module(
 
       await click('[data-test-address-add-value]');
       await choose('[data-test-address-value="1"]', 'name');
-      await waitUntil(async () => (await storedRule())?.path === '/pets/:name');
+      await waitForAsync(
+        async () => (await storedRule())?.path === '/pets/:name',
+      );
       assert.dom('[data-test-address-kept]').doesNotExist();
       assert.deepEqual((await storedRule()).match, { name: ':name' });
     });
@@ -2074,7 +2253,9 @@ module(
       await fillIn('[data-test-path-input] input', 'go2/:id');
       assert.dom('[data-test-path-warning]').doesNotExist();
       assert.dom('[data-test-path-kept]').doesNotExist();
-      await waitUntil(async () => (await storedRules())[0].path === '/go2/:id');
+      await waitForAsync(
+        async () => (await storedRules())[0].path === '/go2/:id',
+      );
     });
 
     test('a name that another route has is not saved', async function (assert) {
@@ -2106,7 +2287,9 @@ module(
       assert
         .dom('[data-test-route="2"] [data-test-route-name-taken]')
         .doesNotExist();
-      await waitUntil(async () => (await storedRules())[1].name === 'about-us');
+      await waitForAsync(
+        async () => (await storedRules())[1].name === 'about-us',
+      );
     });
 
     test('a wrong redirect target is not saved, and the route says what it keeps', async function (assert) {
@@ -2173,7 +2356,7 @@ module(
 
       await fillIn('[data-test-redirect-input]', '/newer');
       assert.dom('[data-test-redirect-kept]').doesNotExist();
-      await waitUntil(async () => {
+      await waitForAsync(async () => {
         let f = await adapter.openFile('realm.json');
         return (
           JSON.parse(f!.content as string).data.attributes.hostRoutingRules[0]

@@ -1504,8 +1504,8 @@ function linkCandidates(
 // The stored link fields a nested route's `parent` may name, as validation
 // counts them: each field that connects the child route's card type and its
 // parent route's card type, in either direction, less the query-backed ones.
-// The routes editor offers these, and writes the one there is into the route
-// (ADR 036 §1.3).
+// The routes editor offers these. It writes none of them: with one, the
+// route leaves `parent` out and validation infers it (ADR 036 §1.3).
 export function hostRouteParentLinkCandidates(
   childType: HostRouteTypeInfo,
   parentType: HostRouteTypeInfo,
@@ -1519,8 +1519,6 @@ export function hostRouteParentLinkCandidates(
     .map(({ isQueryBacked: _, ...link }) => link);
 }
 
-// Why a field-match route's `where` would be dropped, as validation words it,
-// or `undefined` when the filter is one the browser can check.
 // What is wrong with a field that a field-match route's `match` names on a
 // card type, or nothing: a field the type doesn't have, or a link or a
 // compound field without a dotted path into it.
@@ -1546,8 +1544,11 @@ export function hostRouteMatchFieldProblem(
   return undefined;
 }
 
+// Why a field-match route's `where` would be dropped, as validation words it,
+// or `undefined` when the filter is one the browser can check. An empty
+// filter is no filter, as validation reads it.
 export function hostRouteWhereProblem(where: unknown): string | undefined {
-  return checkWhere(where);
+  return isEmptyObject(where) ? undefined : checkWhere(where);
 }
 
 type Fields = HostRouteTypeInfo['fields'];

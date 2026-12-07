@@ -46,6 +46,10 @@ module(basename(import.meta.filename), function () {
       await runSharedTest(mergeRelationshipsTests, assert, {});
     });
 
+    test('a patch that leaves no link removes the relationships whole', async function (assert) {
+      await runSharedTest(mergeRelationshipsTests, assert, {});
+    });
+
     test('item links of an array the patch does not replace are kept', async function (assert) {
       await runSharedTest(mergeRelationshipsTests, assert, {});
     });

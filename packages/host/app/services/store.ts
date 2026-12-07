@@ -41,7 +41,7 @@ import {
   userInitiatedPriority,
   Deferred,
   delay,
-  mergeRelationships,
+  applyPatchedRelationships,
   isLocalId,
   realmURL as realmURLSymbol,
   localId as localIdSymbol,
@@ -1537,14 +1537,10 @@ export default class StoreService extends Service implements StoreInterface {
       }
       clearReplacedArrayFieldMeta(doc.data.meta, patch.attributes);
     }
-    if (patch.relationships) {
-      let mergedRel = mergeRelationships(
-        doc.data.relationships,
-        patch.relationships,
-      );
-      if (mergedRel && Object.keys(mergedRel).length !== 0) {
-        doc.data.relationships = mergedRel;
-      }
+    if (patch.relationships || patch.attributes) {
+      // An array the patch replaces also settles the links of its items, as
+      // the realm does on a PATCH.
+      applyPatchedRelationships(doc.data, patch);
     }
     if (patch.meta) {
       doc.data.meta = merge(doc.data.meta, patch.meta);
