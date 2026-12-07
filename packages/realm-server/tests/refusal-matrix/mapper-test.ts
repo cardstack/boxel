@@ -65,7 +65,7 @@ const WORDED: Record<string, number> = {
   archived: 71,
   'token-refused': 110,
   forbidden: 65,
-  'insufficient-scope': 38,
+  'insufficient-scope': 48,
 };
 
 // The recording names the realm `<realm>/` and the server `<origin>`. The
