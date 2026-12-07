@@ -425,8 +425,9 @@ export class RenderRunner {
   }
 
   // Drops the auth kept for every affinity not in `liveAffinityKeys`. A key
-  // can lose its last tab without being disposed (a steal moves it away), and
-  // its auth would otherwise stay for the life of the process.
+  // can lose its last tab without being disposed through here (an eviction
+  // or a retired wedged tab), and its auth would otherwise stay for the life
+  // of the process.
   pruneAuthCache(liveAffinityKeys: Set<string>) {
     for (let affinityKey of [...this.#lastAuthByAffinity.keys()]) {
       if (!liveAffinityKeys.has(affinityKey)) {
@@ -2009,7 +2010,7 @@ export class RenderRunner {
         };
         if (runHtmlSteps) {
           reproduceLog.debug(
-            `manually visit prerendered url ${url} at: ${this.#boxelHostURL}/render/${encodeURIComponent(url)}/${nonce}/${optionsSegment}/html/isolated/0 with boxel-session = ${auth}`,
+            `manually visit prerendered url ${url} at: ${this.#boxelHostURL}/render/${encodeURIComponent(url)}/${nonce}/${optionsSegment}/html/isolated/0 (with sessions from \`boxel realm-server render-token\`)`,
           );
         }
 
@@ -2373,22 +2374,25 @@ export class RenderRunner {
           if (escalation) {
             applyStepError(escalation.error, escalation.evicted);
           }
-          if (!cardShortCircuit) {
-            // The settle-time deps snapshot read after the isolated render
-            // predates the captures above — a capture-only component's loads
-            // (linked cards, their images) land in the tracker only during
-            // its render.capture render. Re-snapshot now so those loads
-            // fan into the row's deps and edits to that data invalidate the
-            // capture. Best-effort like the initial read: a null refresh
-            // (stale host build, dead page) keeps the settle-time deps.
-            let refreshedDeps = await abortable(signal, () =>
-              this.#refreshCapturedDeps(page),
-            );
-            if (refreshedDeps) {
-              capturedDeps = [
-                ...new Set([...(capturedDeps ?? []), ...refreshedDeps]),
-              ].sort();
-            }
+        }
+
+        if (visitType === 'prerender-html' && !cardShortCircuit) {
+          // The settle-time deps snapshot read after the isolated render
+          // predates the renders above. What only another format reads (a
+          // linked card that only the fitted template shows), and a
+          // capture-only component's loads (linked cards, their images),
+          // land in the tracker during those renders. Re-snapshot now so
+          // those loads fan into the row's deps and edits to that data
+          // render the row again. Best-effort like the initial read: a null
+          // refresh (stale host build, dead page) keeps the settle-time
+          // deps.
+          let refreshedDeps = await abortable(signal, () =>
+            this.#refreshCapturedDeps(page),
+          );
+          if (refreshedDeps) {
+            capturedDeps = [
+              ...new Set([...(capturedDeps ?? []), ...refreshedDeps]),
+            ].sort();
           }
         }
 
@@ -3135,9 +3139,9 @@ export class RenderRunner {
   }
 
   // Post-settle re-snapshot via the render route's refresh hook: the card's
-  // tracking session accumulates through child-route renders (capture-only
-  // capture components), so a late snapshot is a superset of the
-  // settle-time one. Best-effort like #readCapturedDeps; null when the hook
+  // tracking session accumulates through child-route renders (the other
+  // formats, capture-only capture components), so a late snapshot is a
+  // superset of the settle-time one. Best-effort like #readCapturedDeps; null when the hook
   // is absent (stale host build) or the page died mid-call.
   async #refreshCapturedDeps(page: Page): Promise<string[] | null> {
     try {

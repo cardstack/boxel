@@ -17,7 +17,10 @@ import { logCallerRefused } from './events.ts';
 import { resolveOAuthAccessToken } from './lookup.ts';
 import type { OAuthResource } from './registry.ts';
 import { OAUTH_PROTECTED_RESOURCE_PATH } from '../request-telemetry.ts';
-import { admitsRoute } from '@cardstack/runtime-common/oauth-route-admission';
+import {
+  admitsRoute,
+  stepUpScopes,
+} from '@cardstack/runtime-common/oauth-route-admission';
 
 // The route-map check is shared with the realm, so it lives in runtime-common
 // (ADR 021 §1.3).
@@ -238,7 +241,7 @@ export function oauthResourceController({
         'WWW-Authenticate',
         bearerChallenge(issuer, resource, {
           error: 'insufficient_scope',
-          scope: admitted.scopes,
+          scope: stepUpScopes(caller.scopes, admitted.scopes),
         }),
       );
       ctxt.body = { error: 'insufficient_scope' };

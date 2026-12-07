@@ -1682,9 +1682,10 @@ GET /_automation-run-log?realm=<realm URL>&run=<run id>&after=<seq>&limit=<n>&le
 
 It answers only the session's own user, and only a direct writer of `realm`,
 like the other automation routes. The session check refuses a delegated
-session and a run token with 401. The route refuses a reader and a
-realm-authority session with 403 before it looks the run up, so that refusal
-is the same whether or not the run exists. A run of another realm, or an id
+session, a run token, a render session (ADR 051) and an ordinary session
+carrying the realm-authority claim with 401. The route refuses a reader with
+403 before it looks the run up, so that refusal is the same whether or not the
+run exists. A run of another realm, or an id
 that names no run, is 404. A parameter out of range is 400.
 
 The answer is one page (`readRunLogPage` in `automation-run-log.ts`):
@@ -2414,8 +2415,8 @@ service's session store and `restoreSessionsFromStorage`
 (`host/app/utils/realm-sessions.ts`), `RealmAuthClient.getJWT` in a render
 context, and the realm-server service's session read. No session is synced to
 the auth service worker, which would keep the token past the run, and the
-visit's start clears the worker's tokens (`clearServiceWorkerTokens`), since a
-tab taken from another affinity brings that affinity's worker with it. The
+visit's start clears the worker's tokens (`clearServiceWorkerTokens`), since the
+tab's earlier visits for the same affinity may have synced tokens to it. The
 `command-runner` route answers through `#answer`, which first calls
 `RealmService.dropInMemorySessions`: every realm holding a session is removed,
 along with its token and refresher, and the global is deleted, so nothing of
@@ -2424,8 +2425,8 @@ the run is left in the tab once the run answers. A run that doesn't answer
 script with the token, so `runCommandAttempt` evicts the run's affinity and
 the page never goes back to the pool. Every other prerender visit
 (render, module, capture, ordinary command) sets `boxel-session` and deletes
-the global, so a tab that served a run and is then handed to another affinity
-never reads the run's sessions in place of its own.
+the global, so a later visit to a tab that served a run never reads the run's
+sessions in place of its own. A tab never serves another affinity (ADR 051).
 
 To check a tab by hand after a run, read `localStorage` and
 `globalThis.__boxelInMemorySessions` in it: neither holds the run's token.
@@ -2528,8 +2529,9 @@ realm-server routes
 types in `packages/runtime-common/automation-routes.ts`). They are not on a
 realm: each takes the realm-server session (`Authorization: Bearer <realm-server
 token>`, behind `jwtMiddleware`) and acts as that session's own user, never as
-a user a header names (ADR 006). A realm-authority session is refused (403),
-and a delegated or revoked one by the session check (401).
+a user a header names (ADR 006). The session check refuses (401) a
+delegated, revoked or render session, and an ordinary session carrying the
+realm-authority claim, which only a render or diagnostic session may carry.
 
 Every request names the realm, and the route asks `isDirectWriter` of that
 realm and the caller **before it reads anything else**, so a caller who isn't

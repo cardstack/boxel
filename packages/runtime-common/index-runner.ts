@@ -8,6 +8,7 @@ import {
   logger,
   passInvalidatesExecutables,
   invalidationsMayChangeHostRoutes,
+  hasExecutableExtension,
   isCardResource,
   jobIdentity,
   Deferred,
@@ -50,7 +51,7 @@ import {
 } from './host-routes.ts';
 import { canonicalURL } from './index-runner/dependency-url.ts';
 import { moduleFrom, type CodeRef } from './code-ref.ts';
-import { baseRRI } from './constants.ts';
+import { baseRRI, executableExtensions } from './constants.ts';
 import type { RealmResourceIdentifier } from './realm-identifiers.ts';
 import type { CacheScope, DefinitionLookup } from './definition-lookup.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
@@ -65,6 +66,7 @@ import {
 } from './error.ts';
 import type { IndexingProgressEvent } from './worker.ts';
 import { progressLaneOf } from './jobs/queue-claim.ts';
+import { throwIfJobReleased } from './queue.ts';
 import { IndexRunnerDependencyManager } from './index-runner/dependency-resolver.ts';
 import { resolveModuleCacheContext } from './index-runner/prewarm-modules.ts';
 import {
@@ -82,6 +84,7 @@ import {
   WRITTEN_FILE_REREAD_DELAYS_MS,
   WrittenFileRereads,
 } from './index-runner/written-file-rereads.ts';
+import { moduleFileIsServed } from './index-runner/module-file-presence.ts';
 
 // The result of a prefetched render, with any thrown error captured rather
 // than rejected so an un-awaited prefetch can't surface as an unhandled
@@ -570,6 +573,7 @@ export class IndexRunner {
       });
       swapMs = Date.now() - finalizeStart - (commit.validationMs ?? 0);
       swapCommit = commit;
+      current.#notifyRenderAgainAtCommit();
       current.#perfLog.debug(
         `${jobIdentity(current.#jobInfo)} completed index finalization in ${swapMs} ms`,
       );
@@ -848,6 +852,7 @@ export class IndexRunner {
       });
       swapMs = Date.now() - finalizeStart - (commit.validationMs ?? 0);
       swapCommit = commit;
+      current.#notifyRenderAgainAtCommit();
       current.stats.totalIndexEntries = totalIndexEntries;
     } finally {
       current.#onProgress?.({
@@ -945,6 +950,15 @@ export class IndexRunner {
       [...new Set([...visited, ...this.batch.renderOnlyInvalidations])],
       deletes,
     );
+  }
+
+  // Announce what the commit added to the pass's HTML work after the pass
+  // had announced its invalidation set: the rows whose stored HTML read the
+  // realm's host routes, when the commit changed them (see
+  // `Batch.renderAgainAtCommit`). The pass has committed, so the HTML job
+  // renders them against the routes it stored.
+  #notifyRenderAgainAtCommit() {
+    this.#announceToPrerenderHtml(this.batch.renderAgainAtCommit, new Set());
   }
 
   #announceToPrerenderHtml(urls: string[], deletes: Set<string>) {
@@ -1169,6 +1183,8 @@ export class IndexRunner {
       }
       let outcome = await renders.get(i)!;
       renders.delete(i);
+      // A pass the queue has stopped waiting for renders nothing more.
+      throwIfJobReleased(this.#jobInfo?.reservationId);
       // Kick off the next render now so its round-trip overlaps the finish
       // work below.
       prefetch(i + 1);
@@ -1702,7 +1718,8 @@ export class IndexRunner {
   // are those this pass leaves: the realm.json it staged, else the one the
   // index holds. A type that can't be read is `'unavailable'`, and its route
   // is dropped with a warning; a read that failed for a reason that may
-  // pass is `'transient'` (see `Batch.done`).
+  // pass is `'transient'`, and a type whose module is there and has an error
+  // is `'errored'` (see `Batch.done`).
   //
   // An incremental pass that changed neither realm.json nor any module
   // reads nothing, and resolves to undefined: the commit keeps the stored
@@ -1753,14 +1770,19 @@ export class IndexRunner {
   async #readHostRouteType(
     ref: ResolvedCodeRef,
     contexts: Map<string, Promise<ModuleCacheContext>>,
-  ): Promise<HostRouteTypeInfo | 'unavailable' | 'transient' | undefined> {
+  ): Promise<
+    HostRouteTypeInfo | 'unavailable' | 'transient' | 'errored' | undefined
+  > {
     let keyFor = (codeRef: CodeRef) =>
       internalKeyFor(codeRef, undefined, this.#virtualNetwork);
-    let fail = (reason: unknown, transient: boolean) => {
+    let fail = <Read extends 'unavailable' | 'transient' | 'errored'>(
+      reason: unknown,
+      read: Read,
+    ) => {
       this.#log.warn(
-        `${jobIdentity(this.#jobInfo)} could not read the definition of ${ref.name} from ${ref.module} for a host route of ${this.#realmURL.href}${transient ? ', for a reason that may pass' : ''}: ${reason}`,
+        `${jobIdentity(this.#jobInfo)} could not read the definition of ${ref.name} from ${ref.module} for a host route of ${this.#realmURL.href}${read === 'transient' ? ', for a reason that may pass' : ''}: ${reason}`,
       );
-      return transient ? ('transient' as const) : ('unavailable' as const);
+      return read;
     };
     let moduleURL: string;
     let entry: Awaited<
@@ -1770,7 +1792,13 @@ export class IndexRunner {
       moduleURL = canonicalURL(ref.module, undefined, this.#virtualNetwork);
       let context = await this.#moduleCacheContextFor(moduleURL, contexts);
       if (context === 'not-found') {
-        return fail(`${moduleURL} was not found`, false);
+        return fail(`${moduleURL} was not found`, 'unavailable');
+      }
+      // The definition cache holds a module this pass removed until the pass
+      // commits, so a read through it would still find the definition. The
+      // module's file says that it is gone.
+      if (!(await this.#moduleFileIsThere(moduleURL))) {
+        return fail(`${moduleURL} was not found`, 'unavailable');
       }
       entry = await this.#definitionLookup.populateDefinitionCacheEntry({
         moduleURL,
@@ -1778,18 +1806,22 @@ export class IndexRunner {
         priority: this.#jobPriority,
       });
     } catch (e) {
-      // A request that failed or got no answer: a prerender server, or
-      // another realm's server, that couldn't be reached or answered with a
-      // 5xx.
-      return fail(e, true);
+      // A request that failed or got no answer: a prerender server, another
+      // realm's server, or this realm's read of the module's file, that
+      // couldn't be reached or answered with a 5xx.
+      return fail(e, 'transient');
     }
+    // The module's file is there. A read with no definitions, or with an
+    // error that won't pass on its own, is then a module that can't be
+    // evaluated, as while its author is editing it.
     if (!entry) {
-      return fail('the module has no definitions', false);
+      return fail('the module has no definitions', 'errored');
     }
     if (entry.error) {
+      let error = entry.error.error;
       return fail(
-        entry.error.error.message,
-        isTransientRenderError(entry.error.error),
+        error.message,
+        isTransientRenderError(error) ? 'transient' : 'errored',
       );
     }
     let found =
@@ -1802,9 +1834,32 @@ export class IndexRunner {
       return undefined;
     }
     if (found.type !== 'definition') {
-      return fail(found.error.message ?? 'the definition has an error', false);
+      return fail(
+        found.error.message ?? 'the definition has an error',
+        'errored',
+      );
     }
     return hostRouteTypeInfo(found, keyFor);
+  }
+
+  // Whether the file of a route type's module is there. Another realm has
+  // answered for its module by the time this is asked (see
+  // `#moduleCacheContextFor`). Only the realm's answer that the file is not
+  // there drops the route as an unreadable type; a read that fails, or a 5xx,
+  // throws, and the caller keeps the definition the index read before (see
+  // `moduleFileIsServed`).
+  async #moduleFileIsThere(moduleURL: string): Promise<boolean> {
+    let url = this.#virtualNetwork.toURL(moduleURL);
+    if (!this.#realmPaths.inRealm(url)) {
+      return true;
+    }
+    let hrefs = hasExecutableExtension(url.href)
+      ? [url.href]
+      : executableExtensions.map((extension) => `${url.href}${extension}`);
+    return await moduleFileIsServed(
+      this.#reader,
+      hrefs.map((href) => new URL(href)),
+    );
   }
 
   // The cache context a module's definition is read under: this realm's, or,

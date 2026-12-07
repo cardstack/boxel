@@ -880,10 +880,10 @@ export default class CodeSubmode extends Component<Signature> {
     await this.operatorModeStateService.updateCodePath(codePath);
   }
 
-  // While code mode shows, a plain click on a link to a routed address,
-  // such as one in a card's preview, opens the card's file here, as a click
-  // on a linked card in the preview does. An address the app can't show
-  // opens in a new tab, so the editor stays open. See
+  // While code mode shows, a plain click on a link to a routed address or
+  // to a card's own URL, such as one in a card's preview, opens the card's
+  // file here, as a click on a linked card in the preview does. An address
+  // the app can't show opens in a new tab, so the editor stays open. See
   // `HostRouteLinksService.followRoutedLinks`.
   private followRoutedLinks = modifier((element: HTMLElement) =>
     this.hostRouteLinks.followRoutedLinks(element.ownerDocument, {

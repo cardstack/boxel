@@ -643,7 +643,7 @@ async function backMapAtRealmURL(
 const TRANSLATOR_CACHE_SIZE = 500;
 const translators = new Map<string, HostURLTranslator>();
 
-function translatorFor(match: HostURLMatch): HostURLTranslator {
+export function translatorFor(match: HostURLMatch): HostURLTranslator {
   let key = [
     match.hostURL,
     match.realmURL,

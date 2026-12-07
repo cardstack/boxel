@@ -28,6 +28,7 @@ scope:
   - packages/host/app/utils/auth-service-worker-registration.ts
   - packages/host/public/auth-service-worker.js
   - packages/realm-server/prerender/affinity.ts
+  - packages/realm-server/prerender/auth.ts
   - packages/realm-server/prerender/page-pool.ts
   - packages/realm-server/prerender/render-runner.ts
   - packages/postgres/migrations/*oauth-provider*
@@ -122,7 +123,11 @@ reaches a controller, and so refuses OAuth tokens. `/mcp` is one route for
 every tool, so the MCP server at `/mcp` MUST admit a tool call only when the
 tool, where it is defined, names a scope the token holds, and MUST refuse any
 other with `403 insufficient_scope`, logged as the controller logs that
-refusal. A tool that names no scope MUST NOT be served.
+refusal. A tool that names no scope MUST NOT be served. A
+`403 insufficient_scope` challenge MUST name the scopes the token holds as
+well as the ones that would admit the route. When no scope would admit the
+route, or the token's own purpose is what refused it, the challenge MUST name
+none.
 
 A resource that needs more than its scopes describe MUST be a new entry, not a
 wider scope. Each resource MUST publish protected-resource metadata (RFC 9728)
@@ -224,7 +229,10 @@ A session the realm server mints in process for work a route starts, such as
 publishing a realm, is not an exchange when it never reaches the caller, nor
 any code the caller chose, and acts only for that work. A route that runs code
 the caller chose, such as running a command or capturing a card, MUST hand
-that code no credential but tab tokens, and MUST NOT be mapped otherwise.
+that code no credential but tab tokens, and MUST NOT be mapped otherwise. A
+realm's own render of code a caller may have written, such as indexing it,
+MUST hold only read-only render sessions in a tab that never changes hands
+(ADR 051).
 
 A tab token names the user and the OAuth grant, never the OAuth token or its
 hash. It MUST be signed under a key no other verifier accepts, and MUST expire
@@ -428,6 +436,14 @@ match `_sign-capture-urls`. The check reads only who is calling and which
 route was selected, never how the credential arrived, so how a token reached
 the server can't change what it admits, and one shared function keeps the
 check in one place.
+
+A refusal's challenge names the token's scopes beside the ones that would
+admit the route because a client steps up by signing in again for exactly the
+scopes the challenge names, and a new grant never adds to an older one
+(§1.3): a challenge naming only the route's scopes would trade the old grant
+for one that holds less. A challenge naming none says that no sign-in can
+help, as at a route that needs the realm's administer permission, or for a
+capture's token, which never writes whatever its grant holds.
 
 The library builds the URLs it publishes, and sets its cookies, from whatever
 host a request names. The realm server also answers for published sites,
