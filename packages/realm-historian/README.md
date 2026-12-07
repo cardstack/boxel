@@ -30,6 +30,28 @@ degraded: a lost lease, a query failure or an unhandled error logs the reason
 and exits non-zero, and SIGTERM finishes the step in progress, releases the
 lease and exits 0.
 
+## Deploying
+
+realm-historian runs as its own ECS service, `boxel-realm-historian-<env>`,
+from the image `Dockerfile` builds, staging only for now. The image installs
+the package's dependencies and runs it unbuilt. `scripts/start-staging.sh` and
+`scripts/start-production.sh` start it against the realm server's EFS file
+system, mounted at `/persistent`: realms under `/persistent/realms` (and
+bootstrap realms at their own paths), history under
+`/persistent/realm-history`, with `/health` on port 4214 for the container
+health check.
+
+The release phase deploys it once the migrations have run
+(`deploy-realm-historian` in `.github/workflows/deploy-release.yml`). The old
+and new tasks overlap during a rollout. The old task releases its shard lease
+on SIGTERM, and the new task takes the shard over on its next claim.
+
+The image and the realm server's image build the same git, from a pinned
+release, with `docker/build-git.sh`: Debian's git is too old for Bloom
+filters with several path filters (see [Maintenance](#maintenance)). The
+build fails unless that git uses version 2 Bloom filters for a `git log`
+with two path filters.
+
 ## Local development
 
 `mise run dev` starts realm-historian (`mise-tasks/services/realm-historian`),
