@@ -702,6 +702,22 @@ module('Integration | PathSpecifierField', function (hooks) {
       assert.dom(entry('docs/')).hasAttribute('data-test-realm-path-covered');
     });
 
+    test('the author can browse a realm by its identifier in prefix form', async function (assert) {
+      await setupSite(['blog/']);
+      let site = await loadCard<Site>('site');
+      await renderCard(loader, site, 'isolated');
+      await click('[data-test-path-specifier-show-in-realm]');
+      await waitFor(entry('blog/'));
+
+      await fillIn('[data-test-realm-path-browser-realm]', '@cardstack/base');
+      await click('[data-test-realm-path-browser-browse]');
+      await waitFor(entry('card-api.gts'));
+      assert
+        .dom('[data-test-realm-path-browser-root] code')
+        .hasText(/^https?:\/\/.+\/$/, 'the root is the URL the realm serves');
+      assert.dom(entry('blog/')).doesNotExist();
+    });
+
     test('a URL that serves no realm, or that is no URL, lists nothing', async function (assert) {
       await setupSite(['blog/']);
       let site = await loadCard<Site>('site');

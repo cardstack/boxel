@@ -9,6 +9,7 @@ import {
   RealmPaths,
   SupportedMimeType,
   ensureTrailingSlash,
+  isPrefixForm,
   parsePathPrefix,
   parsePathSpecifier,
   pathSpecifierMatches,
@@ -51,17 +52,23 @@ type Listing =
   | { state: 'loaded'; entries: RealmEntry[] }
   | { state: 'failed' };
 
-// Lists one directory of a realm as the author. Undefined when the realm
-// refuses or the URL serves no listing. `root` is the realm's own URL, which
-// every realm response names, so a URL inside a realm is browsed from the
-// realm's root.
-async function listDirectory(
-  directoryURL: string,
-): Promise<{ root: string; entries: RealmEntry[] } | undefined> {
+// Lists one directory of a realm as the author. `directory` is a URL, or an
+// identifier in prefix form, which the loader resolves. Undefined when the
+// realm refuses or nothing there serves a listing. `listed` is the URL of the
+// directory listed, and `root` is the realm's own URL, which every realm
+// response names, so a URL inside a realm is browsed from the realm's root.
+async function listDirectory(directory: string): Promise<
+  | {
+      listed: string;
+      root: string;
+      entries: RealmEntry[];
+    }
+  | undefined
+> {
   let response: Response;
   try {
     // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
-    response = await import.meta.loader.fetch(directoryURL, {
+    response = await import.meta.loader.fetch(directory, {
       headers: { Accept: SupportedMimeType.DirectoryListing },
     });
   } catch {
@@ -70,20 +77,19 @@ async function listDirectory(
   if (!response.ok) {
     return undefined;
   }
+  let listed: string;
   let root: string;
   let relationships: Record<
     string,
     { links?: { related?: string }; meta?: { kind?: string } }
   >;
   try {
-    root = ensureTrailingSlash(
-      new URL(
-        response.headers.get('x-boxel-realm-url') ?? directoryURL,
-        directoryURL,
-      ).href,
-    );
     let document = await response.json();
-    relationships = document?.data?.relationships ?? {};
+    listed = ensureTrailingSlash(new URL(document.data.id).href);
+    root = ensureTrailingSlash(
+      new URL(response.headers.get('x-boxel-realm-url') ?? listed, listed).href,
+    );
+    relationships = document.data.relationships ?? {};
   } catch {
     return undefined;
   }
@@ -108,7 +114,7 @@ async function listDirectory(
       url,
     });
   }
-  return { root, entries };
+  return { listed, root, entries };
 }
 
 // A tree node's id: `/` for the realm's root, a directory's path with a
@@ -290,14 +296,20 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
     return this.specifier?.prefixes.length === 0;
   }
 
+  // Browses a realm by its URL, or by its identifier in prefix form, such as
+  // a card's realm in a realm registered under a prefix.
   private browse = async (typed: string) => {
     let generation = ++this.generation;
-    let url: string;
-    try {
-      url = ensureTrailingSlash(new URL(typed.trim()).href);
-    } catch {
-      this.status = 'bad-url';
-      return;
+    let realm = typed.trim();
+    if (isPrefixForm(realm)) {
+      realm = ensureTrailingSlash(realm);
+    } else {
+      try {
+        realm = ensureTrailingSlash(new URL(realm).href);
+      } catch {
+        this.status = 'bad-url';
+        return;
+      }
     }
     this.status = 'loading';
     this.root = undefined;
@@ -306,8 +318,8 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
     this.selectedId = undefined;
     this.added = undefined;
 
-    let listing = await listDirectory(url);
-    if (listing && listing.root !== url) {
+    let listing = await listDirectory(realm);
+    if (listing && listing.listed !== listing.root) {
       listing = await listDirectory(listing.root);
     }
     if (this.gone || generation !== this.generation) {

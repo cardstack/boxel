@@ -7,6 +7,7 @@ import { consume } from 'ember-provide-consume-context';
 import {
   RealmURLContextName,
   fieldSerializer,
+  isCardInstance,
   parsePathPrefix,
   primitive,
 } from '@cardstack/runtime-common';
@@ -24,7 +25,7 @@ import XIcon from '@cardstack/boxel-icons/x';
 
 import { cn } from '@cardstack/boxel-ui/helpers';
 
-import { Component, FieldDef, realmURL, type BaseDef } from './card-api';
+import { Component, FieldDef, instanceRealmId, type BaseDef } from './card-api';
 import { BrowseDialog } from './realm-path-browser';
 
 // A path specifier: a list of path prefixes, naming the set of paths in a
@@ -546,11 +547,12 @@ export default class PathSpecifierField extends FieldDef {
   static icon = FolderSearchIcon;
   static [primitive]: string[];
   static [fieldSerializer] = 'path-specifier';
-  // The browser starts on the realm of the card holding the field. A card's
-  // own configuration for the field is merged over this.
+  // The browser starts on the realm of the card holding the field. A field
+  // held by another field has no card here, so it starts on the stack item's
+  // realm. A card's own configuration for the field is merged over this.
   static configuration = function (this: BaseDef) {
-    let realm = (this as unknown as { [realmURL]?: URL })[realmURL];
-    return realm ? { realm: realm.href } : {};
+    let realm = isCardInstance(this) ? instanceRealmId(this) : undefined;
+    return realm ? { realm } : {};
   };
   static embedded = View;
   static atom = View;
