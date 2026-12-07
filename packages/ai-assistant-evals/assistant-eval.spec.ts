@@ -1193,6 +1193,7 @@ function classify(
   promptsSent: number,
   promptsTotal: number,
   expectsNoWrites = false,
+  judgedFromSnapshot = false,
 ): { verdict: Verdict; reasons: string[] } {
   let reasons: string[] = [];
   // A run the runner cut short is a failure whatever is on screen when it
@@ -1288,8 +1289,10 @@ function classify(
       `only ${promptsSent} of ${promptsTotal} prompts were sent before the run ended`,
     );
   }
+  // An evaluation judged from the workspace snapshot asks for no card on
+  // screen, so the write and the expected changes are all the runner checks.
   if (
-    cardId &&
+    (cardId || judgedFromSnapshot) &&
     cardReasons.length === 0 &&
     writes > 0 &&
     promptsSent === promptsTotal
@@ -1613,20 +1616,22 @@ async function runModel(
     cardReasons.push(...indexProblems.filter((p): p is string => !!p));
     // A conversation-only evaluation renders no card of its own, so there is
     // nothing to wait for.
-    let rendered = evaluation?.expectsNoWrites
-      ? { cardId: undefined, reasons: [], where: undefined }
-      : expected.length === 0
-        ? await findRenderedCard(page, result.realmUrl, {
-            seeded: seededCards,
-          })
-        : changed.length === 0
-          ? { cardId: undefined, reasons: [], where: undefined }
-          : await findRenderedCard(page, result.realmUrl, {
-              required: result.changedCards,
-              missingReason: `no card the evaluation expects to change is shown in the stack or the preview panel (${changed
-                .map(({ seed }) => seed.path)
-                .join(', ')} changed)`,
-            });
+    // Nor does one judged from the workspace snapshot look at the screen.
+    let rendered =
+      evaluation?.expectsNoWrites || evaluation?.judgedFromSnapshot
+        ? { cardId: undefined, reasons: [], where: undefined }
+        : expected.length === 0
+          ? await findRenderedCard(page, result.realmUrl, {
+              seeded: seededCards,
+            })
+          : changed.length === 0
+            ? { cardId: undefined, reasons: [], where: undefined }
+            : await findRenderedCard(page, result.realmUrl, {
+                required: result.changedCards,
+                missingReason: `no card the evaluation expects to change is shown in the stack or the preview panel (${changed
+                  .map(({ seed }) => seed.path)
+                  .join(', ')} changed)`,
+              });
     rendered.reasons = [...cardReasons, ...rendered.reasons];
     result.cardRendered = rendered.cardId;
     result.renderedIn = rendered.where;
@@ -1649,6 +1654,7 @@ async function runModel(
       result.promptsSent,
       prompts.length,
       evaluation?.expectsNoWrites ?? false,
+      evaluation?.judgedFromSnapshot ?? false,
     );
     result.verdict = verdict.verdict;
     result.reasons = verdict.reasons;

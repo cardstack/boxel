@@ -151,6 +151,11 @@ ones) is judged as below, but there is nothing built to check: judge the assista
 replies in the room against each criterion, and the snapshot only to confirm
 nothing was written.
 
+An evaluation with `judgedFromSnapshot` asks for no card on screen: its
+prompts do not ask to see one, and the runner passes it on the writes and the
+expected changes alone. Judge every criterion from the workspace snapshot, and
+do not count a missing card on screen against the run.
+
 The runner cannot tell whether the work was right. That is your job, per
 model, from four sources:
 

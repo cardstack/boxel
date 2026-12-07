@@ -57,8 +57,12 @@ endpoint is the URL.
   blocks one, and the result's notes say how many it blocked; a run where
   `open-secure-window` ran, so the popup opened, with none blocked is a
   `runner-failure`, while a call the host rejected for its arguments stays
-  the model's miss),
-  `seedScript` naming a seed
+  the model's miss), `judgedFromSnapshot` marking
+  an evaluation whose prompts do not ask to see a card, as a person who only
+  asks for the work would not (the run passes when every prompt was sent and
+  a write was applied, with no card on screen; a card in
+  `expectedChangedCards` must still change, but need not be shown; the judge
+  settles every criterion from the workspace snapshot), `seedScript` naming a seed
   script whose cards are copied in too (see below), and a query-backed
   `sessionReports` list.
 - **EvaluationResult**: one per model per session. The runner fills the
@@ -132,7 +136,8 @@ be sent to friends, and a front page that lists them.
 and the author's name opens the author, then asks for the author in the post's
 address. `site-pages-shop-product-names` asks for product addresses with the
 product's name in them, then renames a product whose old address must still
-work. Their seeds live under `eval-realm/sites/`. The judge reads the rules
+work. Their seeds live under `eval-realm/sites/`. No prompt asks to see a
+card, so the three are `judgedFromSnapshot`. The judge reads the rules
 from `realm.json` and the routes the realm kept from `hostRoutes`, both in the
 workspace snapshot: a rule that is in the file and not in `hostRoutes` failed
 validation. The test workspace is not published, so no page is requested; the
