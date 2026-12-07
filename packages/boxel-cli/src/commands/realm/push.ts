@@ -514,10 +514,9 @@ class RealmPusher extends RealmSyncBase {
       !this.options.dryRun &&
       (filesToUpload.size > 0 || changedSince !== undefined)
     ) {
-      let remoteNow: Set<string> = new Set(initialRemoteFiles.keys());
+      let freshMtimes: Map<string, number> | undefined;
       try {
-        const freshMtimes = await this.getRemoteMtimes();
-        remoteNow = new Set(freshMtimes.keys());
+        freshMtimes = await this.getRemoteMtimes();
         for (const rel of Object.keys(newManifest.files)) {
           const mtime = freshMtimes.get(rel);
           if (
@@ -532,18 +531,19 @@ class RealmPusher extends RealmSyncBase {
       }
       // A file this push didn't confirm writing keeps what the last manifest
       // knew of it, its realm mtime included, so the next push treats it as
-      // this one did. The exception is a new file in a request that got no
-      // answer and is on the realm now: this push wrote it, so it's recorded
-      // with a hash no file has and the next push sends it as an update.
+      // this one did. The exception is a file in a request that got no answer
+      // and is on the realm now. The realm's copy can't show whether this push
+      // wrote it, since a card instance is stored re-serialized rather than as
+      // sent, so the file is recorded with a hash no file has and the realm
+      // mtime read after the upload. The next push sends it again, as an
+      // update, unless the realm changes it after that read.
       const unanswered = new Set(uploadUnanswered);
       for (const rel of filesToUpload.keys()) {
         if (newManifest.files[rel] !== undefined) continue;
-        if (
-          unanswered.has(rel) &&
-          !initialRemoteFiles.has(rel) &&
-          remoteNow.has(rel)
-        ) {
+        const realmMtime = freshMtimes?.get(rel);
+        if (unanswered.has(rel) && realmMtime !== undefined) {
           newManifest.files[rel] = '';
+          newManifest.remoteMtimes![rel] = realmMtime;
         } else if (manifest?.files[rel] !== undefined) {
           newManifest.files[rel] = manifest.files[rel];
           const mtime = manifest.remoteMtimes?.[rel];

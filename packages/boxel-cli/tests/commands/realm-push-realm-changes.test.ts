@@ -63,27 +63,38 @@ describe('realm push → changes made on the realm', () => {
     expect(realm.files.get('claim.gts')).toBe('approved\n');
   });
 
-  it('treats a file the realm already holds as in sync when a push that wrote it got no answer', async () => {
-    realm = new FakeRealm(ROOT, { 'a.gts': 'a1\n', 'b.gts': 'b1\n' });
+  it('sends files again after a push that wrote them got no answer', async () => {
+    const card = (title: string) =>
+      `{"data":{"type":"card","attributes":{"title":"${title}"}}}\n`;
+    realm = new FakeRealm(ROOT, {
+      'a.gts': 'a1\n',
+      'b.gts': 'b1\n',
+      'card.json': card('v1'),
+    });
     await runPull();
     writeLocal('a.gts', 'a2\n');
+    writeLocal('card.json', card('v2'));
     realm.unansweredAtomicWrites = 1;
 
     const unanswered = await runPush();
     expect(unanswered.exitCode).toBe(2);
     expect(realm.files.get('a.gts')).toBe('a2\n');
+    // The realm stores the card re-serialized, not as the local bytes.
+    expect(realm.files.get('card.json')).not.toBe(card('v2'));
+    expect(JSON.parse(realm.files.get('card.json')!)).toEqual(
+      JSON.parse(card('v2')),
+    );
 
     const retry = await runPush();
     expect(retry.exitCode, retry.stderr).toBe(0);
     expect(retry.stderr).not.toContain('Push stopped');
-    expect(retry.stdout).toContain('No files to upload');
+    expect(retry.stdout).toContain('Uploading 2 file(s)');
 
-    // The retry recorded the realm's current state, so the next push has
-    // nothing to say about a.gts.
     const next = await runPush();
     expect(next.exitCode).toBe(0);
     expect(next.stdout).toContain('No files to upload');
     expect(next.stderr).not.toContain('a.gts');
+    expect(next.stderr).not.toContain('card.json');
   });
 
   it("stops without uploading when the realm's mtimes can't be read", async () => {

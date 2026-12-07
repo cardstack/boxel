@@ -5,6 +5,8 @@ import type { RealmAuthenticator } from '../../src/lib/realm-authenticator.ts';
 // and watch without a realm server. It serves directory listings (raw names),
 // file bodies, `_mtimes` (keyed by encoded hrefs, as a realm sends them),
 // `/_atomic` writes and DELETEs. Every write gives the file a newer mtime.
+// Like a realm, `/_atomic` stores a card instance re-serialized rather than
+// byte for byte as sent.
 export class FakeRealm {
   readonly root: string;
   readonly files = new Map<string, string>();
@@ -129,7 +131,7 @@ export class FakeRealm {
     for (const operation of operations) {
       this.write(
         this.relativePathOf(new URL(operation.href, this.root).href),
-        operation.data.attributes.content,
+        serializeCard(operation.data.attributes.content),
       );
     }
     if (this.unansweredAtomicWrites > 0) {
@@ -145,6 +147,20 @@ export class FakeRealm {
       { status: 201 },
     );
   }
+}
+
+// A card instance document in the realm's own formatting; any other content
+// unchanged.
+function serializeCard(content: string): string {
+  try {
+    const doc = JSON.parse(content);
+    if (doc?.data?.type === 'card') {
+      return JSON.stringify(doc, null, 2);
+    }
+  } catch {
+    // Not JSON, so not a card instance.
+  }
+  return content;
 }
 
 export interface CommandRun {
