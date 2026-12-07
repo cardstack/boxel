@@ -1383,7 +1383,10 @@ return { untyped, renamed: renamed.id, refused };`,
             type: 'card',
             attributes: { title: 'Lab 1', teacherIds: [], benches: '12' },
             meta: {
-              adoptsFrom: { module: `${DEFINITIONS}classroom`, name: 'Lab' },
+              adoptsFrom: {
+                module: rri(`${DEFINITIONS}classroom`),
+                name: 'Lab',
+              },
             },
           },
         },
