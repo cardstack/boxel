@@ -91,7 +91,8 @@ const MEMBER_MODULE = `
   }
 `;
 
-// The open site's config: a field match for its Member cards.
+// The open site's config: a field match for its Member cards, and the card
+// it shows for a page that is not found.
 function openRealmConfig() {
   let doc = JSON.parse(realmConfigCardJSON({ name: 'Open' }));
   doc.data.attributes.hostRoutingRules = [
@@ -101,6 +102,9 @@ function openRealmConfig() {
       match: { slug: ':slug' },
     },
   ];
+  doc.data.relationships = {
+    notFoundCard: { links: { self: './lost' } },
+  };
   return JSON.stringify(doc);
 }
 
@@ -222,6 +226,9 @@ module(basename(import.meta.filename), function (hooks) {
             'index.json': card('./home', 'Home', { headline: 'Open home' }),
             'landing.json': card('./home', 'Home', {
               headline: 'Open landing',
+            }),
+            'lost.json': card('./home', 'Home', {
+              headline: 'Nothing lives here',
             }),
           },
           permissions: { '*': ['read'], ...ownerOnly },
@@ -419,6 +426,37 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(nothing.status, 404, nothing.text.slice(0, 300));
     assert.strictEqual(privateCard.status, 404, privateCard.text.slice(0, 300));
     assert.false(privateCard.text.includes('Private doc'));
+  });
+
+  test("a path that serves nothing gets the realm's not-found card with status 404, and the app is told the card", async function (assert) {
+    let response = await page('/people/nobody', OPEN_HOST);
+
+    assert.strictEqual(response.status, 404, response.text.slice(0, 300));
+    assert.true(
+      /<h1 data-headline[^>]*>[\s\S]*Nothing lives here/.test(response.text),
+      "the page is the not-found card's stored markup",
+    );
+    assert.strictEqual(response.headers['etag'], undefined);
+    assert.strictEqual(
+      hostConfig(response.text).hostNotFoundCard,
+      `http://${OPEN_HOST}/lost`,
+      'the app shows the same card for a path it finds nothing at',
+    );
+
+    let served = await page('/people/ada-lovelace', OPEN_HOST);
+    assert.strictEqual(served.status, 200, served.text.slice(0, 300));
+    assert.false(served.text.includes('Nothing lives here'));
+    assert.strictEqual(
+      hostConfig(served.text).hostNotFoundCard,
+      `http://${OPEN_HOST}/lost`,
+    );
+  });
+
+  test('a realm that names no not-found card gets the platform page with status 404', async function (assert) {
+    let response = await page('/docs/missing', GOVERNED_HOST);
+
+    assert.strictEqual(response.status, 404, response.text.slice(0, 300));
+    assert.strictEqual(hostConfig(response.text).hostNotFoundCard, undefined);
   });
 
   test("the realm's own URL serves the bare shell to visitors when the realm has no public read", async function (assert) {

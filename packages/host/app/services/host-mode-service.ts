@@ -371,6 +371,14 @@ export default class HostModeService extends Service {
     );
   }
 
+  // The card the realm's config names for a page that is not found, as the
+  // realm server injected it on the config meta tag. Undefined when the
+  // realm names none, and the app's own not-found page shows.
+  get notFoundCardId(): string | undefined {
+    let id = (config as { hostNotFoundCard?: unknown }).hostNotFoundCard;
+    return typeof id === 'string' && id ? id : undefined;
+  }
+
   // The dynamic routes as the realm server injected them on the config meta
   // tag, unchecked.
   get hostDynamicRoutesConfig(): unknown {

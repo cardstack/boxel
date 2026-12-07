@@ -1078,6 +1078,18 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       notFound = true;
     }
 
+    // The card the realm's config names for a page that is not found. A
+    // not-found page is that card's stored markup, served under the same
+    // checks as any page's, with status 404. The host app is told the card
+    // on every page of the realm, so a path it finds nothing at shows the
+    // same card. A realm that names none gets the app's own not-found page.
+    let notFoundCardURL = routedRealm
+      ? await routedRealm.getNotFoundCardURL()
+      : undefined;
+    if (notFound && notFoundCardURL) {
+      cardURL = new URL(notFoundCardURL);
+    }
+
     headLog.debug(`Fetching head HTML for ${cardURL.href}`);
     isolatedLog.debug(`Fetching isolated HTML for ${cardURL.href}`);
     scopedCSSLog.debug(`Fetching scoped CSS for ${cardURL.href}`);
@@ -1323,6 +1335,10 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
         realmURL: routedRealm.url,
         routes: hostRoutes,
       };
+    }
+
+    if (notFoundCardURL) {
+      configFields.hostNotFoundCard = notFoundCardURL;
     }
 
     if (Object.keys(configFields).length > 0) {

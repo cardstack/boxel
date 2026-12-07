@@ -100,6 +100,14 @@ class StubRoutingHostModeService extends StubHostModeService {
   }
 }
 
+// The card the realm's config names for a page that is not found arrives on
+// the same config meta tag, so stub the getter that reads it.
+class StubNotFoundCardHostModeService extends StubHostModeService {
+  get notFoundCardId() {
+    return `${testHostModeRealmURL}Pet/mango`;
+  }
+}
+
 // `hostModeOrigin` is visitor-controllable — it hands back the
 // `?hostModeOrigin=` query param verbatim whenever one is present — so a
 // redirect must never resolve a realm-relative target against it. This
@@ -1757,6 +1765,26 @@ module('Acceptance | host mode tests', function (hooks) {
       end.remove();
       fakeContainer.remove();
     }
+  });
+
+  module("with a not-found card in the realm's config", function (hooks) {
+    hooks.beforeEach(function (this) {
+      useHostModeService(this, StubNotFoundCardHostModeService);
+    });
+
+    test("a path that holds no card shows the realm's not-found card", async function (assert) {
+      await visit('/test/Pet/non-existent.json');
+
+      await waitFor('[data-test-host-mode-not-found-card]');
+      assert
+        .dom(
+          `[data-test-host-mode-not-found-card="${testHostModeRealmURL}Pet/mango"]`,
+        )
+        .exists();
+      assert
+        .dom('[data-test-host-mode-404]')
+        .doesNotExist("the platform's not-found page does not show");
+    });
   });
 
   module('with redirect routing rules', function (hooks) {

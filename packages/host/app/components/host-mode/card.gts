@@ -1,5 +1,6 @@
 import { on } from '@ember/modifier';
 import { cancel, next, scheduleOnce } from '@ember/runloop';
+import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { cached } from '@glimmer/tracking';
 
@@ -12,6 +13,8 @@ import { cn } from '@cardstack/boxel-ui/helpers';
 import CardRenderer from '@cardstack/host/components/card-renderer';
 import CardError from '@cardstack/host/components/operator-mode/card-error';
 import { getCard } from '@cardstack/host/resources/card-resource';
+
+import type HostModeService from '@cardstack/host/services/host-mode-service';
 
 interface Signature {
   Element: HTMLElement;
@@ -27,6 +30,8 @@ interface Signature {
 }
 
 export default class HostModeCard extends Component<Signature> {
+  @service declare private hostModeService: HostModeService;
+
   @cached
   get cardResource() {
     if (!this.args.cardId) {
@@ -54,6 +59,28 @@ export default class HostModeCard extends Component<Signature> {
   // its error is surfaced instead of a bare 404.
   get isNotFound() {
     return this.cardError?.status === 404;
+  }
+
+  // The card the realm's config names for a page that is not found. It is
+  // loaded only once this card is known to be missing. Until it loads, and
+  // when the realm names none or the card can't be loaded, the platform's
+  // own not-found page shows.
+  @cached
+  get notFoundCardResource() {
+    let id = this.hostModeService.notFoundCardId;
+    if (!this.isNotFound || !id) {
+      return undefined;
+    }
+    return getCard(this, () => id);
+  }
+
+  get notFoundCard() {
+    return this.notFoundCardResource?.card;
+  }
+
+  get isLoadingNotFoundCard() {
+    let resource = this.notFoundCardResource;
+    return Boolean(resource) && !resource?.card && !resource?.cardError;
   }
 
   get isLoading() {
@@ -130,7 +157,18 @@ export default class HostModeCard extends Component<Signature> {
       ...attributes
     >
       {{#if this.cardError}}
-        {{#if this.isNotFound}}
+        {{#if this.notFoundCard}}
+          <CardRenderer
+            class='card'
+            @card={{this.notFoundCard}}
+            @format='isolated'
+            data-host-mode-card-scroll-container
+            data-test-host-mode-not-found-card={{this.notFoundCard.id}}
+          />
+        {{else if this.isLoadingNotFoundCard}}
+          {{! Nothing shows while the realm's not-found card loads, so the
+              platform's page does not flash before it. }}
+        {{else if this.isNotFound}}
           <div class='not-found' data-test-host-mode-404>
             <p class='not-found-code'>404</p>
             <p class='not-found-message'>This page could not be found.</p>

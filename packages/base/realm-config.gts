@@ -1882,6 +1882,13 @@ export class RealmConfig extends CardDef {
   @field backgroundURL = contains(StringField);
   @field iconURL = contains(StringField);
   @field hostRoutingRules = containsMany(RoutingRuleField);
+  // The page a visitor gets, with status 404, for a path that serves
+  // nothing. The realm's author writes it like any other card. It has to be
+  // a card of this realm. Absent, the platform's own not-found page shows.
+  @field notFoundCard = linksTo(CardDef, {
+    description:
+      "The card shown, with status 404, for a path that serves nothing. A card of this realm. Absent, the platform's own not-found page shows",
+  });
   // Opt-in to keeping the full prerendered isolated HTML for the
   // realm's default CardsGrid index card. Default behaviour for this
   // card writes a small boilerplate placeholder instead — the
