@@ -5583,6 +5583,14 @@ export class Realm {
       }
     }
 
+    // A pass over modules holds the write-path gate no longer than its
+    // definition phase, which drops definitions only for the modules it
+    // removes. These modules' bytes may have changed without the write path
+    // or the file watcher dropping theirs, so they are dropped here first.
+    let modules = urls.filter((url) => hasExecutableExtension(url.href));
+    if (modules.length > 0) {
+      await this.#runDefinitionPhase(modules);
+    }
     let { invalidations, generation, invalidatedTypes, sharedPass } =
       await this.updateIndexAndCollectInvalidations(
         urls.map((url) => ({ url, operation: 'update' as const })),
@@ -18239,30 +18247,26 @@ export class Realm {
     return this.cloneFileRefWithContent(ref, text);
   }
 
-  // The definition phase of an index pass over changed modules (see
-  // `RealmIndexUpdater.incrementalIndexingAffectingStaging`): what makes every
-  // later staging write resolve the modules' new definitions, without waiting
-  // for the pass to re-index the cards that depend on them.
+  // Drops what a staging write resolves for modules whose definitions
+  // nothing else has dropped: the definition phase of an index pass that
+  // removes modules (see
+  // `RealmIndexUpdater.incrementalIndexingAffectingStaging`), and the
+  // `_invalidate` route, which re-indexes URLs whose bytes may have changed
+  // without the realm seeing it. A module whose new bytes land through the
+  // write path or the file watcher has this done there, as they land.
   //
   // A fresh loader epoch first, so a prerender tab that evaluated a module
   // before it changed stops serving that copy, and only then the cached
   // definitions of the modules and of every module built on them, so the next
-  // lookup re-derives each from the new source — the order, and the reason
-  // for it, the write path gives where it drops a written module's
-  // definition. Both land in shared tables, so once the phase returns a
-  // lookup on any replica misses and re-derives. What it re-derives from is
-  // that replica's view of the module's bytes: a peer that has not yet
-  // applied the write's file notification, which is best-effort and applied
-  // asynchronously, can still derive and cache the old definition after this
-  // returns. Nothing here waits on peers.
-  //
-  // For a module the write path wrote this repeats the drop it made as the
-  // bytes landed, so a definition a peer re-derived from stale bytes between
-  // that drop and this phase is dropped again. That narrows the window to
-  // the gap between the write and this phase; it does not close it, and the
-  // pass's own invalidation when it settles is the backstop. A module
-  // removed through the realm has had nothing done for it until now, since
-  // the removal path drops no definitions of its own.
+  // lookup re-derives each from the current source — the order, and the
+  // reason for it, the write path gives where it drops a written module's
+  // definition. Both land in shared tables, so once this returns a lookup on
+  // any replica misses and re-derives. What it re-derives from is that
+  // replica's view of the module's bytes: a peer that has not yet applied the
+  // change's file notification, which is best-effort and applied
+  // asynchronously, can still derive and cache the old definition. Nothing
+  // here waits on peers; the pass's own invalidation when it settles is the
+  // backstop.
   async #runDefinitionPhase(moduleURLs: URL[]): Promise<void> {
     await mintRealmLoaderEpoch(this.#dbAdapter, this.url);
     await this.handleExecutableInvalidations(moduleURLs);

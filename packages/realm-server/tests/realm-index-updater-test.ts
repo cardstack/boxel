@@ -359,7 +359,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a module pass holds the write-path gate only until its definition phase has run', async function (assert) {
+  test('a pass that writes a module leaves the write-path gate at once, since its definitions were dropped as the bytes landed', async function (assert) {
     let { queue, waiters } = makeStubQueue();
     let { definitionPhase, runs } = makeControlledDefinitionPhase();
     let updater = new RealmIndexUpdater({
@@ -369,38 +369,21 @@ module(basename(import.meta.filename), function (hooks) {
       definitionPhase,
     });
 
-    let enqueued = updater.enqueueUpdate([
+    let { settled } = await updater.enqueueUpdate([
       new URL(`${realmURL}person.gts`),
       new URL(`${realmURL}Person/mango.json`),
     ]);
-    await settleMicrotasks();
-
-    assert.deepEqual(
-      runs.map(({ moduleURLs }) => moduleURLs),
-      [[`${realmURL}person.gts`]],
-      'the phase is handed the changed modules alone',
-    );
-    let gate = updater.incrementalIndexingAffectingStaging();
-    assert.notStrictEqual(
-      gate,
-      undefined,
-      'a staging write waits while the definitions may still be the old ones',
-    );
-    assert.strictEqual(
-      waiters.length,
-      0,
-      'the pass is published once its definition phase has run',
-    );
-
-    runs[0].done.fulfill();
-    let { settled } = await enqueued;
     settled.catch(() => {});
-    await gate;
 
+    assert.strictEqual(
+      runs.length,
+      0,
+      'the definition phase is left to the removals it exists for',
+    );
     assert.strictEqual(
       updater.incrementalIndexingAffectingStaging(),
       undefined,
-      'the definitions are in force, so the fan-out gates no writer',
+      'so the fan-out gates no writer',
     );
     assert.notStrictEqual(
       updater.incrementalIndexing(),
@@ -412,7 +395,7 @@ module(basename(import.meta.filename), function (hooks) {
     await updater.incrementalIndexing();
   });
 
-  test('a module removal runs the definition phase as a module write does', async function (assert) {
+  test('a module removal holds the write-path gate only until its definition phase has run', async function (assert) {
     let { queue, waiters } = makeStubQueue();
     let { definitionPhase, runs } = makeControlledDefinitionPhase();
     let updater = new RealmIndexUpdater({
@@ -424,18 +407,25 @@ module(basename(import.meta.filename), function (hooks) {
 
     let enqueued = updater.enqueueChanges([
       { url: new URL(`${realmURL}person.gts`), operation: 'delete' },
+      { url: new URL(`${realmURL}employee.gts`), operation: 'update' },
+      { url: new URL(`${realmURL}Person/mango.json`), operation: 'delete' },
     ]);
     await settleMicrotasks();
 
     assert.deepEqual(
       runs.map(({ moduleURLs }) => moduleURLs),
       [[`${realmURL}person.gts`]],
-      'a module that is gone takes its definitions with it',
+      'the phase is handed the removed modules alone: a module that is gone takes its definitions with it',
     );
     assert.notStrictEqual(
       updater.incrementalIndexingAffectingStaging(),
       undefined,
       'and a staging write waits until they are dropped',
+    );
+    assert.strictEqual(
+      waiters.length,
+      0,
+      'the pass is published once its definition phase has run',
     );
 
     runs[0].done.fulfill();
@@ -461,7 +451,9 @@ module(basename(import.meta.filename), function (hooks) {
       definitionPhase,
     });
 
-    let enqueued = updater.enqueueUpdate([new URL(`${realmURL}person.gts`)]);
+    let enqueued = updater.enqueueChanges([
+      { url: new URL(`${realmURL}person.gts`), operation: 'delete' },
+    ]);
     await settleMicrotasks();
     runs[0].done.reject(new Error('the definition cache could not be reached'));
     let { settled } = await enqueued;
@@ -495,7 +487,7 @@ module(basename(import.meta.filename), function (hooks) {
     });
 
     let enqueued = updater.enqueueChanges([
-      { url: new URL(`${realmURL}person.gts`), operation: 'update' },
+      { url: new URL(`${realmURL}person.gts`), operation: 'delete' },
       { url: new URL(`${realmURL}realm.json`), operation: 'update' },
     ]);
     await settleMicrotasks();
@@ -521,7 +513,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   test("a pass over changed modules runs in the writer's fan-out lane, and other passes in the writer's own lane", async function (assert) {
     let { queue, waiters, lanes } = makeStubQueue();
-    let { definitionPhase, runs } = makeControlledDefinitionPhase();
+    let { definitionPhase } = makeControlledDefinitionPhase();
     let updater = new RealmIndexUpdater({
       realm: makeStubRealm(),
       dbAdapter: {} as DBAdapter,
@@ -530,12 +522,11 @@ module(basename(import.meta.filename), function (hooks) {
     });
     let writer = '@writer:localhost';
 
-    let modulePass = updater.enqueueUpdate([new URL(`${realmURL}person.gts`)], {
-      initiatedBy: writer,
-    });
-    await settleMicrotasks();
-    runs[0].done.fulfill();
-    (await modulePass).settled.catch(() => {});
+    (
+      await updater.enqueueUpdate([new URL(`${realmURL}person.gts`)], {
+        initiatedBy: writer,
+      })
+    ).settled.catch(() => {});
     (
       await updater.enqueueUpdate([new URL(`${realmURL}Person/mango.json`)], {
         initiatedBy: writer,
