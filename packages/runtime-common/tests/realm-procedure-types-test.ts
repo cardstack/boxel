@@ -312,6 +312,40 @@ const tests = Object.freeze({
     );
   },
 
+  'a call with no credential a private realm refused is anonymous': async (
+    assert,
+  ) => {
+    let requester = requesterOf(
+      context({
+        coarseAllowed: false,
+        coarseRefusal: new CoarseAuthenticationRequired(
+          'Missing Authorization header',
+        ),
+      }),
+    );
+    assert.deepEqual(requester, { kind: 'anonymous' });
+  },
+
+  'a caller the policy admitted to a private realm is anonymous at its address':
+    async (assert) => {
+      // The admission path sets the admitted caller on the context the ACL
+      // declined, and nothing else.
+      let requester = requesterOf(
+        context({
+          coarseAllowed: false,
+          coarseRefusal: new CoarseAuthenticationRequired(
+            'Missing Authorization header',
+          ),
+          coarseReadAllowed: false,
+          anonymousCaller: anonymousCaller(),
+        }),
+      );
+      assert.deepEqual(requester, {
+        kind: 'anonymous',
+        address: '203.0.113.7',
+      });
+    },
+
   'an admitted anonymous caller with no address is anonymous': async (
     assert,
   ) => {

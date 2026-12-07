@@ -146,7 +146,15 @@ export function requesterOf(context: RequestContext): Requester {
       limits: realmAuthority,
     };
   }
-  if (context.anonymous) {
+  // The public path marks a call with no credential `anonymous`. A realm
+  // that is not public records such a call only as the ACL's unauthenticated
+  // refusal, which the missing credential alone raises, and, where its
+  // policy admitted the call, as the admitted caller.
+  if (
+    context.anonymous ||
+    context.anonymousCaller ||
+    context.coarseRefusal instanceof CoarseAuthenticationRequired
+  ) {
     let address = context.anonymousCaller?.clientIP;
     return { kind: 'anonymous', ...(address ? { address } : {}) };
   }

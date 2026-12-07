@@ -58,6 +58,14 @@ module(basename(import.meta.filename), function () {
       await runSharedTest(realmProcedureTypesTests, assert, {});
     });
 
+    test('a call with no credential a private realm refused is anonymous', async function (assert) {
+      await runSharedTest(realmProcedureTypesTests, assert, {});
+    });
+
+    test('a caller the policy admitted to a private realm is anonymous at its address', async function (assert) {
+      await runSharedTest(realmProcedureTypesTests, assert, {});
+    });
+
     test('an admitted anonymous caller with no address is anonymous', async function (assert) {
       await runSharedTest(realmProcedureTypesTests, assert, {});
     });
