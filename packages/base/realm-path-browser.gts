@@ -625,30 +625,32 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
         >
           <:label as |node|>
             {{#let (this.entryState node) as |state|}}
-              <span
-                class={{cn 'entry' covered=state.covered}}
-                data-test-realm-path-entry={{node.id}}
-                data-test-realm-path-covered={{if state.covered 'true'}}
-                data-test-realm-path-holds-covered={{if
-                  state.holdsCovered
-                  'true'
-                }}
-              >{{node.label}}</span>
-              {{#if state.covered}}
-                <Chip
-                  @label='covered'
-                  @tone='primary'
-                  @appearance='soft'
-                  @dot={{false}}
-                  class='mark'
-                />
-              {{else if state.holdsCovered}}
-                <Chip
-                  @label='holds covered paths'
-                  @appearance='plain'
-                  class='mark'
-                />
-              {{/if}}
+              <span class='entry-row'>
+                <span
+                  class={{cn 'entry' covered=state.covered}}
+                  data-test-realm-path-entry={{node.id}}
+                  data-test-realm-path-covered={{if state.covered 'true'}}
+                  data-test-realm-path-holds-covered={{if
+                    state.holdsCovered
+                    'true'
+                  }}
+                >{{node.label}}</span>
+                {{#if state.covered}}
+                  <Chip
+                    @label='covered'
+                    @tone='primary'
+                    @appearance='soft'
+                    @dot={{false}}
+                    class='mark'
+                  />
+                {{else if state.holdsCovered}}
+                  <Chip
+                    @label='holds covered paths'
+                    @appearance='plain'
+                    class='mark'
+                  />
+                {{/if}}
+              </span>
             {{/let}}
           </:label>
         </Tree>
@@ -730,7 +732,19 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
         border: 1px solid var(--border);
         border-radius: var(--boxel-border-radius-sm);
       }
+      /* A long name is cut short before its chip is, so the chip always
+         shows. */
+      .entry-row {
+        display: flex;
+        align-items: center;
+        gap: var(--boxel-sp-2xs);
+        min-width: 0;
+      }
       .entry {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
         padding: 0 var(--boxel-sp-4xs);
         border-radius: var(--boxel-border-radius-xs);
       }
@@ -739,7 +753,7 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
         color: var(--foreground);
       }
       .mark {
-        margin-inline-start: var(--boxel-sp-2xs);
+        flex: none;
       }
       .pick {
         display: grid;
