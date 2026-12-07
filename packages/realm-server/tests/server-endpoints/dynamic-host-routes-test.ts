@@ -5,8 +5,10 @@ import type { Test, SuperTest } from 'supertest';
 import {
   HostRoutesReadError,
   param,
+  parseSearchEntryQueryFromPayload,
   query,
   rri,
+  searchEntryWireQueryFromQuery,
 } from '@cardstack/runtime-common';
 import type {
   CachingDefinitionLookup,
@@ -296,6 +298,47 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
     function page(path: string) {
       return request.get(`${realmPath}${path}`).set('Accept', 'text/html');
     }
+
+    test('a search that takes its total from a short page reports the total a count gives', async function (assert) {
+      let posts = (size: number, number: number) =>
+        parseSearchEntryQueryFromPayload(
+          searchEntryWireQueryFromQuery(
+            {
+              filter: {
+                type: { module: rri(`${realmURL.href}site`), name: 'Post' },
+              },
+              page: { size, number },
+            },
+            { fields: ['item'] },
+          ),
+        );
+      // The realm has five posts. A page that is full, or empty past the
+      // last match, does not say how many matches there are, so its total
+      // comes from a count.
+      for (let [size, number, rows, name] of [
+        [10, 0, 5, 'a short first page'],
+        [2, 2, 1, 'a short later page'],
+        [2, 0, 2, 'a full page'],
+        [5, 0, 5, 'a full page that holds every match'],
+        [2, 5, 0, 'an empty page past the last match'],
+      ] as const) {
+        let counted = await testRealm.searchEntries(posts(size, number));
+        let fromPage = await testRealm.searchEntries(posts(size, number), {
+          totalFromShortPage: true,
+        });
+        assert.strictEqual(fromPage.data.length, rows, `${name}: its rows`);
+        assert.strictEqual(
+          counted.meta?.page?.total,
+          5,
+          `${name}: the counted total`,
+        );
+        assert.strictEqual(
+          fromPage.meta?.page?.total,
+          5,
+          `${name}: the total from the page`,
+        );
+      }
+    });
 
     test('a card id template serves its card', async function (assert) {
       let response = await page('people/robin');
