@@ -316,8 +316,9 @@ export interface BuildModelDiagnostics {
   // `moduleEvaluationsMs` this keeps evaluations under the timing floor, so a
   // small nonzero count on a warm tab always says which modules it was.
   evaluatedModules?: string[];
-  // Present only when this visit cleared the tab's loader before building
-  // the model, naming what cleared it. Each makes a nonzero
+  // Present only when the tab's loader was cleared since its previous render
+  // visit, by this visit or by something else on the tab, naming what
+  // cleared it. Each makes a nonzero
   // `moduleEvaluationCount` expected rather than surprising, and each says
   // something different about who is answerable for it:
   //
@@ -332,18 +333,21 @@ export interface BuildModelDiagnostics {
   //     the host app before serving anything, so a reset always discards
   //     something; what varies is whether the pass caused the reset.
   //
-  //   - `betweenVisits` names a reset this visit did not make: something
-  //     other than the render route replaced the loader after the tab's
-  //     previous render visit synchronized it. `loaderReplacedBy` carries the
-  //     reason the replacement gave.
+  //   - `betweenVisits` names a replacement the render route did not make:
+  //     something else holding the loader service replaced the loader after
+  //     the tab's previous render visit. `loaderReplacedBy` carries the
+  //     reason the replacement gave, which says who is answerable, for
+  //     example the module route synchronizing its own epoch series, the
+  //     store rebuilding for a code change, or an in-browser indexing pass
+  //     clearing the loader before it renders.
   //
   // So a count attributable to the pass is `clearCache` or `loaderEpoch`, and
   // a fleet showing mostly `firstEpoch` is a pool-routing finding rather than
-  // an indexing one. Absence alongside a count is the page's first
-  // evaluation of those modules when `moduleReEvaluationCount` is zero —
-  // another visit reset this loader, or the page is new. Absence alongside
-  // re-evaluations is none of these, and is worth a look: a reset nothing
-  // recorded.
+  // an indexing one. Absence alongside a count whose
+  // `moduleReEvaluationCount` is zero is each module's first evaluation on
+  // this page: a newly opened page, or a card reaching modules no earlier
+  // visit on it had. Absence alongside re-evaluations is none of these, and
+  // is worth a look: a graph lost without a replacement being recorded.
   loaderResetReason?:
     | 'clearCache'
     | 'loaderEpoch'

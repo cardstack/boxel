@@ -2156,21 +2156,23 @@ module(basename(import.meta.filename), function () {
 
         // `firstEpoch` says the tab a visit landed on had never synchronized
         // to this realm's epoch series, which is a fact about where the pool
-        // ran it. An invalidation set holding no executable is the condition
-        // under which a pass may record nothing else: not `loaderEpoch` or
-        // `clearCache`, which the pass would have asked for, and not
-        // `betweenVisits` either, since nothing in a pass that changed no
-        // module has a reason to replace the loader.
+        // ran it. `betweenVisits` is the same fact about the module route,
+        // which keeps an epoch of its own: a module render that lands on a
+        // page before that page has synchronized it replaces the loader on
+        // its first sync, and the next card visit names that replacement.
+        // An invalidation set holding no executable is the condition under
+        // which a pass may record nothing else: not `loaderEpoch` or
+        // `clearCache`, which the pass would have asked for.
+        let pageFirstReasons = ['firstEpoch', 'betweenVisits'];
         for (let [index, pass] of passes.entries()) {
           assert.ok(
             pass.rows.some(({ url }) => url === `${testRealm}ringo.json`),
             `pass ${index + 1}'s rows are read by the pass id on ringo.json's own row; passes: ${describePasses(passes)}`,
           );
           for (let reason of reasonsOf(pass)) {
-            assert.strictEqual(
-              reason,
-              'firstEpoch',
-              `pass ${index + 1} holds no executable in its invalidation set, so nothing the pass did can have cleared the loader; passes: ${describePasses(passes)}`,
+            assert.ok(
+              pageFirstReasons.includes(reason),
+              `pass ${index + 1} holds no executable in its invalidation set, so nothing the pass did can have cleared the loader, got: ${reason}; passes: ${describePasses(passes)}`,
             );
           }
         }
@@ -2211,11 +2213,29 @@ module(basename(import.meta.filename), function () {
           }
         `,
         );
-        let afterModule = (await readPass()).ringo;
+        let modulePass = await readPass();
         assert.ok(
-          (afterModule?.moduleEvaluationCount ?? 0) > 0,
-          `a pass carrying an executable drops the graph, so the card that adopts from it re-evaluates, got: ${JSON.stringify(afterModule?.moduleEvaluationCount)}`,
+          (modulePass.ringo?.moduleEvaluationCount ?? 0) > 0,
+          `a pass carrying an executable drops the graph, so the card that adopts from it re-evaluates, got: ${JSON.stringify(modulePass.ringo?.moduleEvaluationCount)}; pass: ${describePasses([modulePass])}`,
         );
+        // And the re-evaluation counter sees it, so the warm passes' zeros
+        // above are a reading rather than a counter that never counts. The
+        // first row of the pass to render against the rebuilt graph pays for
+        // it, which may be `hassan.json` rather than `ringo.json`, so the
+        // pass's rows are summed. A pass that landed on a newly opened page
+        // evaluates everything for the first time and has nothing to count
+        // again, which its `firstEpoch` says.
+        if (!reasonsOf(modulePass).includes('firstEpoch')) {
+          let reEvaluations = modulePass.rows.reduce(
+            (sum, { diagnostics }) =>
+              sum + (diagnostics?.moduleReEvaluationCount ?? 0),
+            0,
+          );
+          assert.ok(
+            reEvaluations > 0,
+            `a pass that drops the graph on a page that had evaluated it counts the evaluations again; pass: ${describePasses([modulePass])}`,
+          );
+        }
       });
 
       test('a write that changes what a card adopts from stamps the type it left', async function (assert) {

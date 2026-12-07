@@ -185,6 +185,10 @@ export default class RenderRoute extends Route<Model> {
     | undefined;
   private lastRenderErrorSignature: string | undefined;
   #windowListenersAttached = false;
+  // The loader service's replacement count as this route's previous visit
+  // left it. Kept on the route rather than the window, so it lives exactly
+  // as long as the loader service whose count it is.
+  #replacementsAtPreviousVisit: number | undefined;
   #cardTypeTracker = new RenderCardTypeTracker();
   #modelStates = new Map<Model, ModelState>();
   #pendingReadyModels = new Set<Model>();
@@ -538,11 +542,9 @@ export default class RenderRoute extends Route<Model> {
     // the loader service can reset it too. Compared against the replacement
     // count this route left behind on its previous visit, so a graph emptied
     // between two visits is named on the visit that pays to rebuild it.
-    let replacementsAtPreviousVisit = (globalThis as any)
-      .__boxelRenderLoaderReplacements as number | undefined;
     let replacedBetweenVisits =
-      replacementsAtPreviousVisit !== undefined &&
-      replacementsAtPreviousVisit !== this.loaderService.replacementCount;
+      this.#replacementsAtPreviousVisit !== undefined &&
+      this.#replacementsAtPreviousVisit !== this.loaderService.replacementCount;
     if (replacedBetweenVisits) {
       loaderReplacedBy = this.loaderService.lastReplacementReason;
     }
@@ -600,8 +602,7 @@ export default class RenderRoute extends Route<Model> {
     if (replacedBetweenVisits) {
       loaderResetReason ??= 'betweenVisits';
     }
-    (globalThis as any).__boxelRenderLoaderReplacements =
-      this.loaderService.replacementCount;
+    this.#replacementsAtPreviousVisit = this.loaderService.replacementCount;
     // The store half on its own. An index pass sends this on its first render
     // whether or not it changed a module, because a pass must never be handed
     // an instance, a cached document, or a local-id pairing another pass left
