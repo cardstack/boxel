@@ -114,6 +114,15 @@ export function realmConfigCardURL(realmURL: URL): URL {
   return new URL('realm', realmURL);
 }
 
+// The URL of a realm's routes endpoint. An HTML visit reads the routes from
+// it, and a render that works out a link's address records this URL as a
+// dependency of the row it renders, whether or not the routes give the link
+// an address. No file is behind it, so no change to a file reaches the row
+// through it: the commit that stores other routes looks the rows up by it.
+export function hostRoutesReadURL(realmURL: URL | string): string {
+  return `${typeof realmURL === 'string' ? realmURL : realmURL.href}_host-routes`;
+}
+
 // The most dynamic routes a realm may have. Routes after the limit, in
 // depth-first authored order, are dropped.
 export const MAX_DYNAMIC_HOST_ROUTES = 20;
@@ -473,13 +482,14 @@ export type HostRouteTypes = ReadonlyMap<
 >;
 
 // What the index read for each type a realm's field-match routes name, by
-// `typeLookupKey`: as `HostRouteTypes`, and `'transient'` for a read that
+// `typeLookupKey`: as `HostRouteTypes`, `'transient'` for a read that
 // failed for a reason that may pass (a render timeout, a prerender server
-// or another realm's server that can't be reached). The commit then
+// or another realm's server that can't be reached), and `'errored'` for a
+// type whose module is there and has an error. For those two the commit
 // validates with the definition the stored routes were validated with.
 export type HostRouteTypeReads = ReadonlyMap<
   string,
-  HostRouteTypeInfo | 'unavailable' | 'transient' | undefined
+  HostRouteTypeInfo | 'unavailable' | 'transient' | 'errored' | undefined
 >;
 
 // How long a server asks a client to wait before it asks again for what it

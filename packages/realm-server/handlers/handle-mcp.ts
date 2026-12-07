@@ -18,7 +18,10 @@
 // MCP server answers a JSON-RPC batch `400`.
 
 import type Koa from 'koa';
-import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';
+import {
+  stepUpScopes,
+  type OAuthCaller,
+} from '@cardstack/runtime-common/oauth-route-admission';
 import { createMcpHandler } from '@cardstack/mcp-server/src/handler';
 import type { McpTool } from '@cardstack/mcp-server/src/types';
 import {
@@ -92,15 +95,13 @@ export function mcpHandler({
         `token refused: insufficient scope for tool ${result.tool}, resource ${resource.id}, client ${caller.clientId}`,
       );
       ctxt.status = 403;
-      // The challenge names the scopes the caller holds as well as the tool's.
-      // A client signs in again for exactly the scopes it names, and a new
-      // grant never adds to an old one, so naming the tool's alone would
-      // leave the connection without the scopes it had.
+      // The challenge names the scopes the caller holds as well as the
+      // tool's (ADR 021 §1.3).
       ctxt.set(
         'WWW-Authenticate',
         bearerChallenge(issuer, resource, {
           error: 'insufficient_scope',
-          scope: [...new Set([...caller.scopes, result.scope])],
+          scope: stepUpScopes(caller.scopes, [result.scope]),
         }),
       );
       ctxt.body = { error: 'insufficient_scope' };

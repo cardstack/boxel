@@ -793,6 +793,8 @@ import {
   admitsRoute,
   isOAuthAccessTokenShaped,
   realmPermissionCeiling,
+  realmPermissionScopes,
+  stepUpScopes,
   type OAuthLookupResult,
   type OAuthCaller,
   type OAuthCallerRefusal,
@@ -14828,7 +14830,10 @@ export class Realm {
       );
       this.#oauthRefused(oauth, caller, 'insufficient-scope');
       return refuse(
-        { code: 'insufficient-scope', scope: admitted.scopes },
+        {
+          code: 'insufficient-scope',
+          scope: stepUpScopes(caller.scopes, admitted.scopes),
+        },
         'insufficient scope',
         oauthCaller,
       );
@@ -14841,18 +14846,21 @@ export class Realm {
       let message = `requires ${requiredPermission}, scopes allow ${permissionCeiling ?? 'nothing'}`;
       this.#log.info(`OAuth token refused for ${described}: ${message}`);
       this.#oauthRefused(oauth, caller, 'insufficient-scope');
+      // The challenge names the scopes to sign in again for (ADR 021 §1.3),
+      // unless the scopes already allow this and the tab's purpose is what
+      // refused it: a capture never writes, whatever its grant holds, so
+      // there is nothing to sign in again for.
+      let scopesAllow =
+        scopeCeiling === 'write' || scopeCeiling === requiredPermission;
       return refuse(
         {
           code: 'ceiling-exceeded',
-          scope: oauth.scopes
-            .filter(
-              ({ realmPermission }) =>
-                requiredPermission !== 'administer' &&
-                (realmPermission === 'write' ||
-                  (realmPermission === 'read' &&
-                    requiredPermission === 'read')),
-            )
-            .map(({ name }) => name),
+          scope: stepUpScopes(
+            caller.scopes,
+            scopesAllow
+              ? []
+              : realmPermissionScopes(oauth.scopes, requiredPermission),
+          ),
         },
         message,
         oauthCaller,
@@ -23264,21 +23272,27 @@ export class Realm {
   // validated with no types, so each field-match route and the routes under
   // it are dropped, and a stored tree with `retryTypeReads` dropped a route
   // whose type read may pass. In both cases a read starts an index of
-  // realm.json that stores the whole tree. Nothing runs the HTML visits that
-  // read the smaller tree again when that tree is stored; the ADR 036
-  // remediation file lists this. The validation's warnings are for the
-  // server's log, not for a reader.
+  // realm.json that stores the whole tree. The commit that stores a tree
+  // with other routes than the one before it has the stored HTML that read
+  // the routes rendered again (`Batch.renderAgainAtCommit`). The validation's warnings
+  // are for the server's log, not for a reader.
   //
   // When the index can't be read, this answers 503 with `Retry-After`, as a
   // page does, never an empty tree: a reader would take that for a realm
   // with no routes.
   private async hostRoutes(
-    _request: Request,
+    request: Request,
     requestContext: RequestContext,
   ): Promise<Response> {
     let routes: HostRoutesValidation['routes'];
     try {
-      ({ routes } = await this.getHostRoutes());
+      // A render stores the addresses it works out from this answer. The
+      // kept tree is dropped when this process hears of an index swap, which
+      // can be after the swap's HTML job starts to render, so a render reads
+      // the index.
+      ({ routes } = isDuringPrerenderRequest(request)
+        ? await this.#readHostRoutes()
+        : await this.getHostRoutes());
     } catch (e) {
       if (!(e instanceof HostRoutesReadError)) {
         throw e;

@@ -29,6 +29,7 @@ import {
   isRealmIndexCardId,
   isLocalId,
   localId as localIdSymbol,
+  logger,
   Deferred,
   SupportedMimeType,
   internalKeyFor,
@@ -99,6 +100,8 @@ import type {
 // without them, and the rules never take the context past that quarter. A
 // policy of a dozen grants takes about 1 KB.
 const MAX_CONTEXT_BYTES_WITH_POLICY_RULES = MAX_MATRIX_EVENT_CONTENT_BYTES / 4;
+
+const log = logger('service:operator-mode-state-service');
 
 // The fields the AI context reads from a realm's config card and from the
 // policy card it names, a `RealmPolicy`, whose definition is in the catalog.
@@ -667,11 +670,20 @@ export default class OperatorModeStateService extends Service {
   trimItemsFromStack(item: StackItem) {
     let stackIndex = item.stackIndex;
     let stack = this._state.stacks[stackIndex];
-    if (!stack) {
-      return;
-    }
-    let itemIndex = stack.indexOf(item);
+    let itemIndex = stack ? stack.indexOf(item) : -1;
     if (itemIndex === -1) {
+      // An item in no stack at all is a close that raced another change to
+      // the stacks, and there is nothing left to close. An item standing in a
+      // different stack than its index names is an index out of step with
+      // the stacks, which leaves the item's close doing nothing; that is
+      // logged rather than corrected here, so the step that let the index
+      // drift is the one that gets fixed.
+      let standingIn = this._state.stacks.findIndex((s) => s.includes(item));
+      if (standingIn !== -1) {
+        log.warn(
+          `cannot close stack item ${item.id ?? '(no id)'}: its stackIndex is ${stackIndex} but it stands in stack ${standingIn}`,
+        );
+      }
       return;
     }
     stack.splice(itemIndex); // Remove anything above the item
@@ -680,18 +692,22 @@ export default class OperatorModeStateService extends Service {
     if (this.stackIsEmpty(stackIndex) && this._state.stacks.length >= 1) {
       this._state.stacks.splice(stackIndex, 1);
 
-      // If we just removed the last item in the stack, and we also removed the stack because of that, we need
-      // to update the stackIndex of all items in the stacks that come after the removed stack.
-      // This is another code smell that the stackIndex should perhaps not not live in the item. For now, we keep it for convenience.
-      this._state.stacks
-        .filter((_, stackIndex) => stackIndex >= item.stackIndex)
-        .forEach((stack, realStackIndex) => {
-          stack.forEach((stackItem: StackItem) => {
-            if (stackItem.stackIndex !== realStackIndex) {
-              stackItem.stackIndex = realStackIndex;
-            }
-          });
-        });
+      // Each item carries the index of the stack it stands in, and closing an
+      // item looks it up in that stack. The stacks to the right of the
+      // removed one each move one place left, so their items take their
+      // stack's new position; an item left pointing at its old position
+      // would be looked up in a neighbor's stack and could not be closed.
+      for (
+        let realStackIndex = stackIndex;
+        realStackIndex < this._state.stacks.length;
+        realStackIndex++
+      ) {
+        for (let stackItem of this._state.stacks[realStackIndex]) {
+          if (stackItem.stackIndex !== realStackIndex) {
+            stackItem.stackIndex = realStackIndex;
+          }
+        }
+      }
     }
 
     if (this._state.stacks.length === 0) {
