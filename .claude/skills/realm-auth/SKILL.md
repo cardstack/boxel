@@ -60,18 +60,16 @@ A prerender session carries `realmAuthority: true` when what it renders is kept
 and served to others — indexing, the HTML render, a module's definition render,
 skill validation — and not when the result goes back only to whoever asked (a
 command, a capture). Such a session is a **render session** (ADR 051;
-`packages/runtime-common/render-session.ts`), once `BOXEL_MINT_RENDER_SESSIONS`
-is `true` (`mintsRenderSessions` in `prerender/auth.ts`). Until then it is the
-older realm-authority session: an ordinary session for the user, under the
+`packages/runtime-common/render-session.ts`). Realms and routes still accept
+the older realm-authority session (an ordinary session for the user, under the
 bare seed, that also carries `realmAuthority`, judged by the exact permission
-match like any session. Realms and routes accept both shapes, so the worker can
-start minting render sessions only once every realm server verifies them
-(`docs/adr/remediation/051.md`). A render session: the tab runs code anyone who may
-write the realm put there, an OAuth app with `boxel:write` among them, so it
-only reads. It is signed under `renderSessionSecret(seed)`; a realm judges its
-read as the named user's (the realm's own Matrix account reads the realm its
-session names, and is judged by its permissions elsewhere),
-refuses it for anything more before any assume-user indirection and without
+match like any session), which nothing mints any more, until the release that
+refuses it (`docs/adr/remediation/051.md`). A render session: the tab runs code
+anyone who may write the realm put there, an OAuth app with `boxel:write` among
+them, so it only reads. It is signed under `renderSessionSecret(seed)`; a realm
+judges its read as the named user's (the realm's own Matrix account reads the
+realm its session names, and is judged by its permissions elsewhere), refuses
+it for anything more before any assume-user indirection and without
 the permission match, and never reads its `permissions` claim, which is only
 what the host reads to decide what it shows. `multiRealmAuthorization` accepts
 it as its user; every other realm-server route refuses it on its signature, so
