@@ -902,25 +902,8 @@ module('Acceptance | realm config | Automations', function (hooks) {
         committing: false,
         waiting: true,
       };
-      answer = {
-        status: 200,
-        data: [
-          summary(NIGHTLY, {
-            ...(ACTIVE.attributes as Record<string, unknown>),
-            currentRun: waitingRun,
-          }),
-        ],
-      };
-      await visitConfig();
-      let chip = '[data-test-realm-automation-state="Waiting for batched AI"]';
-      await waitFor(chip);
-      assert
-        .dom(`${chip} [data-test-pretui-spinner]`)
-        .doesNotExist('the chip shows no spinner, since no pass is running');
-      assert
-        .dom('[data-test-realm-automation-glance]')
-        .hasText('Waiting for batched AI in “Write the forecast”');
-
+      // A waiting run's batch is open until the run's next pass reads the
+      // batch's results.
       answer = {
         status: 200,
         data: [
@@ -931,14 +914,36 @@ module('Acceptance | realm config | Automations', function (hooks) {
           }),
         ],
       };
-      sendRealmEvent({ eventName: 'automation', automation: NIGHTLY });
-      await waitFor('[data-test-realm-automation-waiting-batch]');
+      await visitConfig();
+      let chip = '[data-test-realm-automation-state="Waiting for batched AI"]';
+      await waitFor(chip);
+      assert
+        .dom(`${chip} [data-test-pretui-spinner]`)
+        .doesNotExist('the chip shows no spinner, since no pass is running');
       assert
         .dom('[data-test-realm-automation-waiting-batch]')
         .includesText(
-          'Waiting for batched AI, due Jan 1, 2030',
-          'the run waiting for batched AI shows the deadline of the batched AI requests',
+          'Waiting for batched AI in “Write the forecast”, due Jan 1, 2030',
+          'the line names the milestone the run waits in beside the deadline of the batched AI requests',
         );
+
+      // A next run before the deadline gives the line back to the glance,
+      // which names the milestone too.
+      answer = {
+        status: 200,
+        data: [
+          summary(NIGHTLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            currentRun: waitingRun,
+            openBatches: { count: 1, nextDeadline: '2030-01-01T11:00:00.000Z' },
+          }),
+        ],
+      };
+      sendRealmEvent({ eventName: 'automation', automation: NIGHTLY });
+      await waitFor('[data-test-realm-automation-glance]');
+      assert
+        .dom('[data-test-realm-automation-glance]')
+        .hasText('Waiting for batched AI in “Write the forecast”');
       assert.dom(chip).exists();
 
       // A pause holds the waiting run, so the chip and the line say why.
@@ -960,8 +965,8 @@ module('Acceptance | realm config | Automations', function (hooks) {
           'Boxel paused the automation because the payer’s account can no longer pay for runs.',
         );
 
-      // Waiting for credits keeps the run's next pass from spending, so the
-      // chip says that.
+      // Waiting for credits doesn't hold the run, but the payer has to add
+      // credits for the run's next pass to go on, so the chip says that.
       answer = {
         status: 200,
         data: [
@@ -995,7 +1000,9 @@ module('Acceptance | realm config | Automations', function (hooks) {
       assert.dom(chip).exists('the run reads as waiting for batched AI');
       assert
         .dom('[data-test-realm-automation-waiting-batch]')
-        .includesText('Waiting for batched AI, due Jan 1, 2030');
+        .includesText(
+          'Waiting for batched AI in “Write the forecast”, due Jan 1, 2030',
+        );
     });
 
     test("an automation whose card the realm holds shows the card's fitted view, and opens in its isolated view", async function (assert) {

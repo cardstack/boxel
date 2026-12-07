@@ -163,10 +163,11 @@ function runsGoOn(automation: Automation) {
 }
 
 // The automation's run in progress, when the run is waiting for batched AI
-// between passes and nothing but the batched AI holds the run. A pause or a
-// wait for key approval holds a waiting run too, and waiting for credits
-// keeps the run's next pass from spending, so the automation's state then
-// says why.
+// between passes and the automation's state has nothing more pressing to
+// say. A pause or a wait for key approval holds a waiting run too, so the
+// automation's state says why. Waiting for credits doesn't hold the run, but
+// the payer has to add credits for the run's next pass to go on, so the
+// chip says that.
 function runWaitingForBatchedAI(automation: Automation) {
   let { currentRun } = automation.attributes;
   return currentRun?.waiting && runsGoOn(automation) ? currentRun : undefined;
@@ -1239,6 +1240,12 @@ class AutomationGlance extends GlimmerComponent<AutomationGlanceSignature> {
     return { ...batches, due: deadline > now() };
   }
 
+  // The milestone the run waiting for batched AI waits in, which the
+  // waiting-batch line names beside the deadline.
+  private get waitingIn() {
+    return runWaitingForBatchedAI(this.args.automation)?.milestone ?? undefined;
+  }
+
   private get nextRun() {
     let { attributes } = this.args.automation;
     return !attributes.currentRun &&
@@ -1258,7 +1265,8 @@ class AutomationGlance extends GlimmerComponent<AutomationGlanceSignature> {
         {{#if this.waitingBatches}}
           <span data-test-realm-automation-waiting-batch>
             {{#if this.waitingBatches.due}}
-              Waiting for batched AI, due
+              Waiting for batched AI{{#if this.waitingIn}}
+                in “{{this.waitingIn}}”{{/if}}, due
               <FormatDate
                 @date={{this.waitingBatches.nextDeadline}}
                 @dateStyle='medium'
