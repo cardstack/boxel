@@ -1,15 +1,6 @@
 {
   "main": [
     {
-      "run": 46553600811,
-      "at": "2026-12-01T01:28:27Z",
-      "minutes": 197,
-      "slowestShard": 14.8,
-      "shards": 16,
-      "runsOn": true,
-      "indexCache": false
-    },
-    {
       "run": 46563046669,
       "at": "2026-12-01T02:42:01Z",
       "minutes": 195.4,
@@ -359,36 +350,18 @@
       "shards": 16,
       "runsOn": true,
       "indexCache": false
+    },
+    {
+      "run": 47784811787,
+      "at": "2026-12-07T08:55:07Z",
+      "minutes": 198.7,
+      "slowestShard": 18.3,
+      "shards": 16,
+      "runsOn": true,
+      "indexCache": false
     }
   ],
   "pullRequest": [
-    {
-      "run": 46733310895,
-      "at": "2026-12-01T20:03:17Z",
-      "minutes": 245.3,
-      "slowestShard": 17.4,
-      "shards": 16,
-      "runsOn": true,
-      "indexCache": false
-    },
-    {
-      "run": 46733318716,
-      "at": "2026-12-01T20:03:19Z",
-      "minutes": 252.5,
-      "slowestShard": 19.3,
-      "shards": 16,
-      "runsOn": true,
-      "indexCache": false
-    },
-    {
-      "run": 46733321397,
-      "at": "2026-12-01T20:03:20Z",
-      "minutes": 245.6,
-      "slowestShard": 17,
-      "shards": 16,
-      "runsOn": true,
-      "indexCache": false
-    },
     {
       "run": 46733325486,
       "at": "2026-12-01T20:03:21Z",
@@ -2984,6 +2957,11 @@
       "indexCache": false
     },
     {
+      "run": 47771898014,
+      "at": "2026-12-07T07:27:13Z",
+      "minutes": null
+    },
+    {
       "run": 47772517570,
       "at": "2026-12-07T07:31:38Z",
       "minutes": 281.4,
@@ -3008,6 +2986,24 @@
       "slowestShard": 20.4,
       "shards": 16,
       "runsOn": true,
+      "indexCache": false
+    },
+    {
+      "run": 47778154924,
+      "at": "2026-12-07T08:11:55Z",
+      "minutes": 214.2,
+      "slowestShard": 26.3,
+      "shards": 16,
+      "runsOn": false,
+      "indexCache": false
+    },
+    {
+      "run": 47778305459,
+      "at": "2026-12-07T08:12:55Z",
+      "minutes": 213.4,
+      "slowestShard": 17.3,
+      "shards": 16,
+      "runsOn": false,
       "indexCache": false
     }
   ]
