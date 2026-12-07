@@ -729,6 +729,13 @@ async function dropDatabase(databaseName: string): Promise<void> {
 // failing brings that growth back.
 async function dropTestDatabase(databaseName: string): Promise<void> {
   try {
+    await reportJobIdsPastRange(databaseName);
+  } catch (e) {
+    console.warn(
+      `could not check the job ids of test database ${databaseName}: ${String(e)}`,
+    );
+  }
+  try {
     await dropDatabase(databaseName);
   } catch (e) {
     console.warn(`could not drop test database ${databaseName}: ${String(e)}`);
@@ -806,27 +813,40 @@ async function cloneTestDBFromTemplate(
   await startJobIdsAboveEarlierDatabases(database);
 }
 
-// Job ids each test database hands out start this far above the previous
-// database's start. No test database queues anywhere near this many jobs, and
-// `jobs.id` is a 4-byte serial, which this stride keeps a process of over
-// 20,000 test databases within.
-const JOB_IDS_PER_TEST_DATABASE = 100_000;
-let nextTestDatabaseJobIdFloor = JOB_IDS_PER_TEST_DATABASE;
+// The job ids test databases hand out start at this floor. Ids below it are
+// free for a test to give a pass that has no `jobs` row, and never meet an id
+// the table hands out.
+export const TEST_DATABASE_JOB_ID_BASE = 100_000_000;
+// Each test database's job ids start this far above the previous database's.
+// A database that hands out more is reported when it is dropped (see
+// `reportJobIdsPastRange`).
+export const JOB_IDS_PER_TEST_DATABASE = 10_000;
+// `jobs.id` is a 4-byte serial.
+const MAX_JOB_ID = 2 ** 31 - 1;
+let nextTestDatabaseJobIdFloor = TEST_DATABASE_JOB_ID_BASE;
+// The floor each test database's job ids start at, by database name.
+const testDatabaseJobIdFloors = new Map<string, number>();
 
 // A job id names one job for as long as the prerender server runs, as it does
 // in a deployment, where one database hands out every id. The test process
-// shares one prerender server across every database it creates, and its tabs
-// keep state keyed by the job a render is for (the realm routes an HTML visit
-// read, the render's store scope, the server's job-scoped search cache). Two
-// databases copied from one template would otherwise hand out the same ids,
-// and a render for a job in one database would find state a job with the same
-// id in an earlier database left on its tab: in a realm at the same URL, the
+// shares one prerender server across every database it creates, and its tab
+// keeps state keyed by the job a render is for: the realm routes an HTML
+// visit read, and the store's caches for the render's scope. Two databases
+// copied from one template would otherwise hand out the same ids, and a
+// render for a job in one database would find state a job with the same id
+// in an earlier database left on the tab: in a realm at the same URL, the
 // routes that realm had.
 async function startJobIdsAboveEarlierDatabases(
   databaseName: string,
 ): Promise<void> {
   let floor = nextTestDatabaseJobIdFloor;
+  if (floor + JOB_IDS_PER_TEST_DATABASE > MAX_JOB_ID) {
+    throw new Error(
+      `test database ${databaseName} has no job ids left to start at: the next range starts at ${floor}, each test database's range is ${JOB_IDS_PER_TEST_DATABASE} ids, and jobs.id ends at ${MAX_JOB_ID}`,
+    );
+  }
   nextTestDatabaseJobIdFloor += JOB_IDS_PER_TEST_DATABASE;
+  testDatabaseJobIdFloors.set(databaseName, floor);
   let client = new PgClient({
     ...pgAdminConnectionConfig(),
     database: databaseName,
@@ -843,10 +863,46 @@ async function startJobIdsAboveEarlierDatabases(
       [floor],
     );
     if (Number(next_id) > floor + 1) {
-      // A template whose jobs reach past the floor this copy was given: its
-      // ids may meet the ids a later copy hands out.
+      // A template whose jobs reach past the floor this copy was given. The
+      // next database's ids start past the ids this copy hands out.
+      nextTestDatabaseJobIdFloor = Math.max(
+        nextTestDatabaseJobIdFloor,
+        Number(next_id) + JOB_IDS_PER_TEST_DATABASE,
+      );
       console.warn(
         `test database ${databaseName} starts its job ids at ${next_id}, above its floor ${floor}`,
+      );
+    }
+  } finally {
+    await client.end();
+  }
+}
+
+// Reports a test database that handed out job ids past its range, into the
+// range of the database after it, whose jobs can then meet its jobs' ids on
+// the prerender tab. Called before the database is dropped.
+async function reportJobIdsPastRange(databaseName: string): Promise<void> {
+  let floor = testDatabaseJobIdFloors.get(databaseName);
+  testDatabaseJobIdFloors.delete(databaseName);
+  if (floor === undefined) {
+    return;
+  }
+  let client = new PgClient({
+    ...pgAdminConnectionConfig(),
+    database: databaseName,
+  });
+  try {
+    await client.connect();
+    let {
+      rows: [{ max_id }],
+    } = await client.query<{ max_id: string | null }>(
+      `SELECT MAX(id) AS max_id FROM jobs`,
+    );
+    if (Number(max_id ?? 0) >= floor + JOB_IDS_PER_TEST_DATABASE) {
+      console.warn(
+        `test database ${databaseName} handed out job ids up to ${max_id}, past its range ${floor}-${
+          floor + JOB_IDS_PER_TEST_DATABASE - 1
+        }; raise JOB_IDS_PER_TEST_DATABASE`,
       );
     }
   } finally {
