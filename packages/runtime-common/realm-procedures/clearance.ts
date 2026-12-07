@@ -78,10 +78,11 @@ export interface Clearance {
 //
 // The context does not record everything a requester distinguishes. Under
 // assume-user it holds only the assumed user, so the bearer reads as the
-// effective user. A delegated session judged on the main path, and a signed
-// capture URL, set only the user, so both read as a `session`. A requester
-// built where the credential is verified records all three; this view does
-// not try to.
+// effective user. A delegated session judged on the main path, a render
+// session (read-only, as the user it names) and a signed capture URL set
+// only the user, so all three read as a `session`. A requester built where
+// the credential is verified records each of them; this view does not try
+// to.
 export function requesterOf(context: RequestContext): Requester {
   if (context.realmInternal) {
     return { kind: 'realm-internal' };
