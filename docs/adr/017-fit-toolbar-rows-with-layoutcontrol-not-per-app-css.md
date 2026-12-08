@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-03
 scope:
   - packages/pretui/components/layout-control*
@@ -50,7 +50,3 @@ Redesigning the Matrix apps (Talent & Resource Tracker first) showed that Pret U
 - **Per-app CSS breakpoints.** What the apps did before: duplicated per app, keyed to the viewport rather than the row, and it hides variants with CSS, which leaves them in the DOM.
 - **Container queries inside each control.** A control only knows its own box, not the rest of the row, so it can't decide which control should give up space first, and a shrink-to-fit control loses its content width once it becomes an inline-size container.
 - **Callers swap components per form in the slot block.** Works without `@display`, but every app rewrites the swap and the small forms drift apart; it remains the fallback for controls that don't have `@display` yet.
-
-## 4. Remediation
-
-Known gaps are listed in [remediation/017.md](remediation/017.md).
