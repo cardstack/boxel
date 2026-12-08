@@ -1,5 +1,6 @@
 import { on } from '@ember/modifier';
 import { isDestroyed, isDestroying } from '@ember/destroyable';
+import { guidFor } from '@ember/object/internals';
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import type Owner from '@ember/owner';
 import GlimmerComponent from '@glimmer/component';
@@ -48,74 +49,97 @@ interface RealmEntry {
   url: string;
 }
 
+// A directory's listing. One that is loading holds the request, so a second
+// caller waits for the same listing rather than asking again.
 type Listing =
-  | { state: 'loading' }
+  | { state: 'loading'; done: Promise<void> }
   | { state: 'loaded'; entries: RealmEntry[] }
   | { state: 'failed' };
 
-// Lists one directory of a realm as the author. `directory` is a URL, or an
-// identifier in prefix form, which the loader resolves. Undefined when the
-// realm refuses or nothing there serves a listing. `listed` is the URL of the
-// directory listed, and `root` is the realm's own URL, which every realm
-// response names, so a URL inside a realm is browsed from the realm's root.
-async function listDirectory(directory: string): Promise<
-  | {
-      listed: string;
-      root: string;
-      entries: RealmEntry[];
-    }
-  | undefined
-> {
-  let response: Response;
+// Fetches as the author. `url` is a URL, or an identifier in prefix form,
+// which the loader resolves.
+function fetchAsAuthor(url: string, init: RequestInit): Promise<Response> {
+  // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
+  return import.meta.loader.fetch(url, init);
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+// The root of the realm that holds `url`, which can be a realm's, a
+// directory's, a card's or a file's. Asked for a card document, a realm names
+// itself in its response for any path inside it, including one it doesn't
+// have. With a trailing slash, a realm's own URL typed without one is inside
+// the realm, and a URL already inside it stays there. Undefined when nothing
+// there names a realm.
+async function realmOf(url: string): Promise<string | undefined> {
   try {
-    // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
-    response = await import.meta.loader.fetch(directory, {
+    let response = await fetchAsAuthor(ensureTrailingSlash(url), {
+      method: 'HEAD',
+      headers: { Accept: SupportedMimeType.CardJson },
+    });
+    let realm = response.headers.get('x-boxel-realm-url');
+    return realm ? ensureTrailingSlash(new URL(realm).href) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Lists one directory of the realm at `root` as the author. Undefined when
+// the realm refuses, nothing there serves a listing, or the response isn't a
+// directory listing whose every entry names a file or a directory inside the
+// realm.
+async function listDirectory(
+  directory: string,
+  root: string,
+): Promise<RealmEntry[] | undefined> {
+  try {
+    let response = await fetchAsAuthor(directory, {
       headers: { Accept: SupportedMimeType.DirectoryListing },
     });
+    if (!response.ok) {
+      return undefined;
+    }
+    let document: unknown = await response.json();
+    let data = isObject(document) ? document.data : undefined;
+    if (!isObject(data) || data.type !== 'directory') {
+      return undefined;
+    }
+    let relationships = data.relationships ?? {};
+    if (!isObject(relationships)) {
+      return undefined;
+    }
+    let paths = new RealmPaths(new URL(root));
+    let entries: RealmEntry[] = [];
+    for (let [key, relationship] of Object.entries(relationships)) {
+      let url =
+        isObject(relationship) && isObject(relationship.links)
+          ? relationship.links.related
+          : undefined;
+      let kind =
+        isObject(relationship) && isObject(relationship.meta)
+          ? relationship.meta.kind
+          : undefined;
+      if (
+        typeof url !== 'string' ||
+        (kind !== 'file' && kind !== 'directory')
+      ) {
+        return undefined;
+      }
+      // Throws for a URL outside the realm, which fails the listing.
+      let path = paths.local(new URL(url));
+      entries.push({
+        path,
+        name: kind === 'directory' ? key.replace(/\/$/, '') : key,
+        kind,
+        url,
+      });
+    }
+    return entries;
   } catch {
     return undefined;
   }
-  if (!response.ok) {
-    return undefined;
-  }
-  let listed: string;
-  let root: string;
-  let relationships: Record<
-    string,
-    { links?: { related?: string }; meta?: { kind?: string } }
-  >;
-  try {
-    let document = await response.json();
-    listed = ensureTrailingSlash(new URL(document.data.id).href);
-    root = ensureTrailingSlash(
-      new URL(response.headers.get('x-boxel-realm-url') ?? listed, listed).href,
-    );
-    relationships = document.data.relationships ?? {};
-  } catch {
-    return undefined;
-  }
-  let paths = new RealmPaths(new URL(root));
-  let entries: RealmEntry[] = [];
-  for (let [key, relationship] of Object.entries(relationships)) {
-    let url = relationship.links?.related;
-    let kind = relationship.meta?.kind;
-    if (!url || (kind !== 'file' && kind !== 'directory')) {
-      continue;
-    }
-    let path: string;
-    try {
-      path = paths.local(new URL(url));
-    } catch {
-      continue;
-    }
-    entries.push({
-      path,
-      name: kind === 'directory' ? key.replace(/\/$/, '') : key,
-      kind,
-      url,
-    });
-  }
-  return { listed, root, entries };
 }
 
 // A tree node's id: `/` for the realm's root, a directory's path with a
@@ -243,8 +267,10 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
     | 'bad-url' = this.args.realm ? 'loading' : 'idle';
   // The root of the realm being browsed.
   @tracked private root: string | undefined;
-  // Each listed directory's entries, by the directory's path.
-  @tracked private listings: Record<string, Listing> = {};
+  // Each listed directory's entries, by the directory's path. A Map, so a
+  // directory named like an object's own property, such as `constructor`, is
+  // looked up like any other.
+  @tracked private listings: Map<string, Listing> = new Map();
   @tracked private expanded: string[] = [];
   @tracked private selectedId: string | undefined;
   @tracked private added: string | undefined;
@@ -297,16 +323,16 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
     return this.specifier?.prefixes.length === 0;
   }
 
-  // Browses a realm by its URL, or by its identifier in prefix form, such as
-  // a card's realm in a realm registered under a prefix.
+  // Browses the realm that holds a URL, or an identifier in prefix form, such
+  // as a card's in a realm registered under a prefix. The URL can be the
+  // realm's own, or that of a directory, a card or a file inside it; the
+  // realm is browsed from its root.
   private browse = async (typed: string) => {
     let generation = ++this.generation;
-    let realm = typed.trim();
-    if (isPrefixForm(realm)) {
-      realm = ensureTrailingSlash(realm);
-    } else {
+    let url = typed.trim();
+    if (!isPrefixForm(url)) {
       try {
-        realm = ensureTrailingSlash(new URL(realm).href);
+        url = new URL(url).href;
       } catch {
         this.status = 'bad-url';
         return;
@@ -314,28 +340,30 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
     }
     this.status = 'loading';
     this.root = undefined;
-    this.listings = {};
+    this.listings = new Map();
     this.expanded = [];
     this.selectedId = undefined;
     this.added = undefined;
 
-    let listing = await listDirectory(realm);
-    if (listing && listing.listed !== listing.root) {
-      listing = await listDirectory(listing.root);
-    }
+    let root = await realmOf(url);
+    let entries = root ? await listDirectory(root, root) : undefined;
     if (this.gone || generation !== this.generation) {
       return;
     }
-    if (!listing) {
+    if (!root || !entries) {
       this.status = 'failed';
       return;
     }
-    this.root = listing.root;
-    this.listings = { '': { state: 'loaded', entries: listing.entries } };
+    this.root = root;
+    this.listings = new Map([['', { state: 'loaded', entries }]]);
     this.expanded = [ROOT_ID];
     this.status = 'loaded';
     await this.revealPrefixes(generation);
   };
+
+  private setListing(path: string, listing: Listing) {
+    this.listings = new Map(this.listings).set(path, listing);
+  }
 
   // Opens the directories that lead to each prefix, so what it covers shows
   // without the author opening them one by one.
@@ -367,29 +395,42 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
     }
   }
 
-  // Lists a directory once. A listing that failed is asked for again, so
-  // opening the directory again retries it.
-  private async load(entry: RealmEntry, generation: number) {
-    let cached = this.listings[entry.path];
-    if (cached && cached.state !== 'failed') {
-      return;
+  // Lists a directory once, and settles when its listing has landed. A
+  // caller that finds the listing loading waits for that same request. A
+  // listing that failed is asked for again, so opening the directory again
+  // retries it.
+  private load(entry: RealmEntry, generation: number): Promise<void> {
+    let cached = this.listings.get(entry.path);
+    if (cached?.state === 'loading') {
+      return cached.done;
     }
-    this.listings = { ...this.listings, [entry.path]: { state: 'loading' } };
-    let listing = await listDirectory(entry.url);
+    let root = this.root;
+    if (cached?.state === 'loaded' || !root) {
+      return Promise.resolve();
+    }
+    let done = this.fetchListing(entry, root, generation);
+    this.setListing(entry.path, { state: 'loading', done });
+    return done;
+  }
+
+  private async fetchListing(
+    entry: RealmEntry,
+    root: string,
+    generation: number,
+  ) {
+    let entries = await listDirectory(entry.url, root);
     if (this.gone || generation !== this.generation) {
       return;
     }
-    this.listings = {
-      ...this.listings,
-      [entry.path]: listing
-        ? { state: 'loaded', entries: listing.entries }
-        : { state: 'failed' },
-    };
+    this.setListing(
+      entry.path,
+      entries ? { state: 'loaded', entries } : { state: 'failed' },
+    );
   }
 
   // The directory at `path`, once its parent has been listed.
   private findDirectory(path: string): RealmEntry | undefined {
-    let parent = this.listings[parentOf(path)];
+    let parent = this.listings.get(parentOf(path));
     return parent?.state === 'loaded'
       ? parent.entries.find((e) => e.path === path && e.kind === 'directory')
       : undefined;
@@ -412,7 +453,7 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
   };
 
   private get nodes(): TreeNode[] {
-    if (!this.root || this.listings['']?.state !== 'loaded') {
+    if (!this.root || this.listings.get('')?.state !== 'loaded') {
       return [];
     }
     return [
@@ -427,7 +468,7 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
   }
 
   private childNodes(path: string, id: string): TreeNode[] | undefined {
-    let listing = this.listings[path];
+    let listing = this.listings.get(path);
     if (!listing || listing.state === 'loading') {
       return [{ id: `${id}${STAND_IN}`, label: 'Loading…', disabled: true }];
     }
@@ -449,7 +490,7 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
       if (entry.kind === 'file') {
         return { id: entryId, label: entry.name, icon: 'file-text' };
       }
-      let inner = this.listings[entry.path];
+      let inner = this.listings.get(entry.path);
       let empty = inner?.state === 'loaded' && inner.entries.length === 0;
       return {
         id: entryId,
@@ -517,6 +558,11 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
     };
   }
 
+  // The picked prefix's element, which describes the Add button.
+  private get pickedId(): string {
+    return `${guidFor(this)}-picked`;
+  }
+
   private get pickedPrefix(): string | undefined {
     let selection = this.selection;
     return selection && 'prefix' in selection ? selection.prefix : undefined;
@@ -567,8 +613,14 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
   <template>
     <div class='realm-path-browser' data-test-realm-path-browser>
       {{#if @chooseRealm}}
-        <div class='realm-row'>
-          <Field @label='Realm (URL)' @reserveMessage={{false}} as |controlId|>
+        {{! The Browse button sits in the input's own row, so the two line up
+          whatever the field draws around its control. }}
+        <Field
+          @label='Realm (URL)'
+          @reserveMessage={{false}}
+          class='realm-field'
+        >
+          <:default as |controlId|>
             <Input
               @controlId={{controlId}}
               @value={{this.realmInput}}
@@ -577,15 +629,18 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
               {{on 'keydown' this.realmKeydown}}
               data-test-realm-path-browser-realm
             />
-          </Field>
-          <Button
-            @appearance='outlined'
-            {{on 'click' this.browseTyped}}
-            data-test-realm-path-browser-browse
-          >
-            Browse
-          </Button>
-        </div>
+          </:default>
+          <:inlineEnd>
+            <Button
+              @appearance='outlined'
+              class='browse'
+              {{on 'click' this.browseTyped}}
+              data-test-realm-path-browser-browse
+            >
+              Browse
+            </Button>
+          </:inlineEnd>
+        </Field>
       {{/if}}
 
       {{#if this.isIdle}}
@@ -611,9 +666,9 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
           to read it.
         </p>
       {{else if this.isLoaded}}
-        <p class='realm' data-test-realm-path-browser-root>
-          <span class='realm-label'>Realm</span>
-          <code class='realm-url'>{{this.root}}</code>
+        <p class='labelled' data-test-realm-path-browser-root>
+          <span class='label'>Realm</span>
+          <code class='value'>{{this.root}}</code>
         </p>
         {{#if this.isInvalid}}
           <p class='note' data-test-realm-path-browser-invalid>
@@ -670,20 +725,31 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
         {{#if @onAdd}}
           <div class='pick' data-test-realm-path-browser-pick>
             {{#if this.pickedPrefix}}
-              <Button
-                @icon={{PlusIcon}}
-                @disabled={{this.pickedIsListed}}
-                {{on 'click' this.add}}
-                data-test-realm-path-browser-add
-              >
-                Add
-                <code class='picked'>{{this.pickedPrefix}}</code>
-              </Button>
-              {{#if this.showListedNote}}
-                <p class='hint' data-test-realm-path-browser-listed>
-                  It's already a prefix.
-                </p>
-              {{/if}}
+              {{! The prefix sits outside the button, so it stays readable
+                while the button is disabled. }}
+              <p class='labelled' data-test-realm-path-browser-picked>
+                <span class='label'>Prefix</span>
+                <code
+                  class='value'
+                  id={{this.pickedId}}
+                >{{this.pickedPrefix}}</code>
+              </p>
+              <div class='add-row'>
+                <Button
+                  @icon={{PlusIcon}}
+                  @disabled={{this.pickedIsListed}}
+                  aria-describedby={{this.pickedId}}
+                  {{on 'click' this.add}}
+                  data-test-realm-path-browser-add
+                >
+                  Add prefix
+                </Button>
+                {{#if this.showListedNote}}
+                  <p class='hint' data-test-realm-path-browser-listed>
+                    It's already a prefix.
+                  </p>
+                {{/if}}
+              </div>
             {{else if this.pickRefusal}}
               <p class='hint' data-test-realm-path-browser-unnamed>
                 {{this.pickRefusal}}
@@ -704,15 +770,18 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
     </div>
     <style scoped>
       .realm-path-browser {
+        --_tree-max-height: 20rem;
+        --_covered: color-mix(in oklab, var(--primary) 18%, transparent);
         display: grid;
         gap: var(--boxel-sp-sm);
-        color: var(--foreground);
       }
-      .realm-row {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
-        align-items: end;
-        gap: var(--boxel-sp-xs);
+      /* The input and the Browse button share one height, so their top and
+         bottom edges line up. */
+      .realm-field {
+        --pretui-row-h: var(--boxel-form-control-height-sm);
+      }
+      .browse {
+        margin-inline-start: var(--boxel-sp-xs);
       }
       .message,
       .note,
@@ -720,49 +789,51 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
         color: var(--muted-foreground);
         font-size: var(--boxel-font-size-sm);
       }
-      .realm {
+      .labelled {
         display: flex;
-        flex-wrap: wrap;
         align-items: baseline;
         gap: var(--boxel-sp-2xs);
+        justify-self: stretch;
         font-size: var(--boxel-font-size-sm);
       }
-      .realm-label {
+      .label {
+        flex: none;
         color: var(--muted-foreground);
       }
-      .realm-url,
-      .picked {
+      .value {
+        flex: 1 1 0;
+        min-width: 0;
         font-family: var(--font-mono);
-        overflow-wrap: anywhere;
+        overflow-wrap: break-word;
       }
       /* The selected row takes the card's own selected tier, and keeps the
          card's text color. */
       .tree {
         --pretui-selected: var(--selected);
         --pretui-primary-ink: var(--foreground);
-        max-height: 20rem;
+        max-height: var(--_tree-max-height);
         overflow: auto;
         border: 1px solid var(--border);
         border-radius: var(--boxel-border-radius-sm);
       }
-      /* A long name is cut short before its chip is, so the chip always
-         shows. */
+      /* A long name wraps, rather than being cut short, and its chip stays
+         beside it. The Tree keeps a label on one line, so the row sets its
+         own wrapping. */
       .entry-row {
         display: flex;
         align-items: center;
         gap: var(--boxel-sp-2xs);
         min-width: 0;
+        white-space: normal;
       }
       .entry {
         min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        overflow-wrap: break-word;
         padding: 0 var(--boxel-sp-4xs);
         border-radius: var(--boxel-border-radius-xs);
       }
       .entry.covered {
-        background-color: color-mix(in oklab, var(--primary) 18%, transparent);
+        background-color: var(--_covered);
         color: var(--foreground);
       }
       .mark {
@@ -772,6 +843,12 @@ export class RealmPathBrowser extends GlimmerComponent<RealmPathBrowserSignature
         display: grid;
         justify-items: start;
         gap: var(--boxel-sp-2xs);
+      }
+      .add-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--boxel-sp-xs);
       }
     </style>
   </template>

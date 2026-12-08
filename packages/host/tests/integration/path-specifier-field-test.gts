@@ -526,8 +526,17 @@ module('Integration | PathSpecifierField', function (hooks) {
       await openDirectory('blog/', 'blog/drafts/');
       await click(entry('blog/drafts/'));
       assert
+        .dom('[data-test-realm-path-browser-picked] code')
+        .hasText('blog/drafts/');
+      let picked = find('[data-test-realm-path-browser-picked] code')!;
+      assert
         .dom('[data-test-realm-path-browser-add]')
-        .hasText('Add blog/drafts/');
+        .hasText('Add prefix')
+        .hasAttribute(
+          'aria-describedby',
+          picked.id,
+          'the button is described by the prefix it adds',
+        );
       await click('[data-test-realm-path-browser-add]');
       assert.deepEqual(site.paths, ['news/', 'blog/drafts/']);
       assert
@@ -562,6 +571,9 @@ module('Integration | PathSpecifierField', function (hooks) {
         .dom('[data-test-realm-path-browser-add]')
         .isDisabled('a prefix already in the list is not added twice');
       assert.dom('[data-test-realm-path-browser-listed]').exists();
+      assert
+        .dom('[data-test-realm-path-browser-picked] code')
+        .hasText('blog/drafts/', 'the prefix still shows beside the button');
 
       await click('[data-test-path-specifier-browse-close]');
       assert
@@ -688,6 +700,15 @@ module('Integration | PathSpecifierField', function (hooks) {
 
       await click('[data-test-path-specifier-show-in-realm]');
       await waitFor(entry('blog/'));
+      let input = find('[data-test-realm-path-browser-realm]')!;
+      let button = find('[data-test-realm-path-browser-browse]')!;
+      for (let edge of ['top', 'bottom'] as const) {
+        assert.strictEqual(
+          Math.round(button.getBoundingClientRect()[edge]),
+          Math.round(input.getBoundingClientRect()[edge]),
+          `the Browse button's ${edge} edge lines up with the input's`,
+        );
+      }
       // A URL inside the realm is browsed from the realm's root.
       await fillIn(
         '[data-test-realm-path-browser-realm]',
@@ -716,6 +737,190 @@ module('Integration | PathSpecifierField', function (hooks) {
         .dom('[data-test-realm-path-browser-root] code')
         .hasText(/^https?:\/\/.+\/$/, 'the root is the URL the realm serves');
       assert.dom(entry('blog/')).doesNotExist();
+    });
+
+    test('the URL of a file or a card in a realm browses that realm from its root', async function (assert) {
+      let otherRealmURL = 'http://test-realm/other/';
+      await setupIntegrationTestRealm({
+        mockMatrixUtils,
+        realmURL: otherRealmURL,
+        contents: { 'docs/guide.txt': 'A guide.' },
+      });
+      await setupSite(['blog/']);
+      let site = await loadCard<Site>('site');
+      await renderCard(loader, site, 'isolated');
+      await click('[data-test-path-specifier-show-in-realm]');
+      await waitFor(entry('blog/'));
+
+      await fillIn(
+        '[data-test-realm-path-browser-realm]',
+        `${otherRealmURL}docs/guide.txt`,
+      );
+      await click('[data-test-realm-path-browser-browse]');
+      await waitFor(entry('docs/'));
+      assert
+        .dom('[data-test-realm-path-browser-root] code')
+        .hasText(otherRealmURL, "a file's URL browses the realm holding it");
+
+      await fillIn(
+        '[data-test-realm-path-browser-realm]',
+        `${testRealmURL}site`,
+      );
+      await click('[data-test-realm-path-browser-browse]');
+      await waitFor(entry('blog/'));
+      assert
+        .dom('[data-test-realm-path-browser-root] code')
+        .hasText(testRealmURL, "a card's URL browses the realm holding it");
+    });
+
+    // Serves a realm at `realmURL` that names itself as a realm server does,
+    // and answers each listing request with the document `listingAt` gives
+    // for its URL. Returns a function that stops serving it.
+    function serveRealm(realmURL: string, listingAt: (url: string) => unknown) {
+      let handler = async (request: Request) => {
+        if (!request.url.startsWith(realmURL)) {
+          return null;
+        }
+        let headers = { 'x-boxel-realm-url': realmURL };
+        return request.method === 'HEAD'
+          ? new Response(null, { headers })
+          : new Response(JSON.stringify(listingAt(request.url) ?? null), {
+              headers,
+            });
+      };
+      let { virtualNetwork } = getService('network');
+      virtualNetwork.mount(handler, { prepend: true });
+      return () => virtualNetwork.unmount(handler);
+    }
+
+    // A realm's listing of the directory at `url`.
+    function listingOf(
+      url: string,
+      entries: Record<string, 'file' | 'directory'>,
+    ) {
+      return {
+        data: {
+          id: url,
+          type: 'directory',
+          relationships: Object.fromEntries(
+            Object.entries(entries).map(([name, kind]) => [
+              name,
+              { links: { related: `${url}${name}` }, meta: { kind } },
+            ]),
+          ),
+        },
+      };
+    }
+
+    async function browseTo(url: string) {
+      await fillIn('[data-test-realm-path-browser-realm]', url);
+      await click('[data-test-realm-path-browser-browse]');
+    }
+
+    test("directories named like an object's own properties are listed like any other", async function (assert) {
+      const realmURL = 'http://test-realm/own-property-names/';
+      let listings = new Map<string, unknown>([
+        [
+          realmURL,
+          listingOf(realmURL, {
+            'constructor/': 'directory',
+            'toString/': 'directory',
+          }),
+        ],
+        [
+          `${realmURL}constructor/`,
+          listingOf(`${realmURL}constructor/`, { 'inside.txt': 'file' }),
+        ],
+        [
+          `${realmURL}toString/`,
+          listingOf(`${realmURL}toString/`, { 'inside.txt': 'file' }),
+        ],
+      ]);
+      let stopServing = serveRealm(realmURL, (url) => listings.get(url));
+      try {
+        await setupSite(['constructor/inside.txt']);
+        let site = await loadCard<Site>('site');
+        await renderCard(loader, site, 'isolated');
+        await click('[data-test-path-specifier-show-in-realm]');
+        await waitFor(entry('blog/'));
+        await browseTo(realmURL);
+
+        // The directory holding the prefix's file opens by itself.
+        await waitFor(entry('constructor/inside.txt'));
+        assert
+          .dom(entry('constructor/inside.txt'))
+          .hasAttribute('data-test-realm-path-covered');
+        await openDirectory('toString/', 'toString/inside.txt');
+        assert.dom(entry('toString/inside.txt')).exists();
+      } finally {
+        stopServing();
+      }
+    });
+
+    test("a response that isn't a realm's directory listing lists nothing", async function (assert) {
+      const realmURL = 'http://test-realm/malformed/';
+      let documents: unknown[] = [
+        // An entry that is null.
+        {
+          data: {
+            id: realmURL,
+            type: 'directory',
+            relationships: { 'a.txt': null },
+          },
+        },
+        // A card's document, not a directory listing.
+        { data: { id: `${realmURL}card`, type: 'card', attributes: {} } },
+        // An entry outside the realm.
+        listingOf('http://elsewhere.example/', { 'a.txt': 'file' }),
+      ];
+      let served: unknown;
+      let stopServing = serveRealm(realmURL, () => served);
+      try {
+        await setupSite(['blog/']);
+        let site = await loadCard<Site>('site');
+        await renderCard(loader, site, 'isolated');
+        await click('[data-test-path-specifier-show-in-realm]');
+
+        for (let document of documents) {
+          // Browsing the card's own realm first clears the last message.
+          await browseTo(testRealmURL);
+          await waitFor(entry('blog/'));
+
+          served = document;
+          await browseTo(realmURL);
+          await waitFor('[data-test-realm-path-browser-failed]');
+          assert.dom('[data-test-realm-path-browser-tree]').doesNotExist();
+        }
+      } finally {
+        stopServing();
+      }
+    });
+
+    test('a long entry name wraps rather than being cut short', async function (assert) {
+      let longName = `${'a-long-file-name-'.repeat(12)}end.txt`;
+      let { realm } = await setupSite(['blog/']);
+      await realm.write(longName, 'A long name.');
+      let site = await loadCard<Site>('site');
+      await renderCard(loader, site, 'isolated');
+      await click('[data-test-path-specifier-show-in-realm]');
+      await waitFor(entry(longName));
+
+      let name = find(entry(longName)) as HTMLElement;
+      let row = find(`[data-tree-id="${longName}"]`)!;
+      assert.true(
+        name.getBoundingClientRect().right <=
+          row.getBoundingClientRect().right + 0.5,
+        'the name ends inside its row',
+      );
+      assert.true(
+        name.scrollWidth <= name.clientWidth,
+        'none of the name overflows its box',
+      );
+      assert.true(
+        name.getBoundingClientRect().height >
+          find(entry('blog.txt'))!.getBoundingClientRect().height,
+        'the name wraps onto more than one line',
+      );
     });
 
     test('a URL that serves no realm, or that is no URL, lists nothing', async function (assert) {
