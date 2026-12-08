@@ -1308,6 +1308,12 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     dbAdapter,
     lookupMountedRealm: (url) => realms.find((r) => r.url === url),
     listMountedRealms: () => realms,
+    isRealmRegistered: async (url) =>
+      (
+        await dbAdapter.execute('SELECT 1 FROM realm_registry WHERE url = $1', {
+          bind: [url],
+        })
+      ).length > 0,
   });
   await indexUpdatedListener.start();
 

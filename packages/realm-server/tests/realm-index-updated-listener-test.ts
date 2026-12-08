@@ -14,20 +14,22 @@ import {
 import { RealmIndexUpdatedListener } from '../lib/realm-index-updated-listener.ts';
 import { stubPolicyCache } from './helpers/policy-cache-stub.ts';
 
-// Minimal fake `Realm` — the listener only calls `.url` (via lookup),
-// `.clearRealmIndexCaches()` and `.rebuildIndexIfLost()`, so that's all we
-// need to stub.
+// Minimal fake `Realm` — the listener only calls `.url` (via lookup) and
+// `.clearRealmIndexCaches()`, so that's all we need to stub.
 function makeFakeRealm(url: string, onClear: () => void): Realm {
   return {
     url,
     clearRealmIndexCaches() {
       onClear();
     },
-    async rebuildIndexIfLost() {
-      return false;
-    },
   } as unknown as Realm;
 }
+
+// A database whose crash-recovery sentinel is always there, so a reconnect
+// finds no lost index.
+const noCrashAdapter = {
+  execute: async () => [{ found: 1 }],
+} as unknown as PgAdapter;
 
 function waitFor<T>(
   getValue: () => T | undefined,
@@ -60,9 +62,10 @@ module(basename(import.meta.filename), function () {
         makeFakeRealm(url, () => cleared.push(url)),
       );
       const listener = new RealmIndexUpdatedListener({
-        dbAdapter: {} as unknown as PgAdapter,
+        dbAdapter: noCrashAdapter,
         lookupMountedRealm: () => undefined,
         listMountedRealms: () => realms,
+        isRealmRegistered: async () => true,
       });
 
       listener.handleReconnect();
@@ -80,10 +83,11 @@ module(basename(import.meta.filename), function () {
         cleared++;
       });
       const listener = new RealmIndexUpdatedListener({
-        dbAdapter: {} as unknown as PgAdapter,
+        dbAdapter: noCrashAdapter,
         lookupMountedRealm: (url) =>
           url === 'http://x.test/a/' ? realmA : undefined,
         listMountedRealms: () => [],
+        isRealmRegistered: async () => true,
       });
 
       listener.handleNotification('http://x.test/a/');
@@ -97,9 +101,10 @@ module(basename(import.meta.filename), function () {
 
     test('handleNotification drops silently when the realm is not mounted', function (assert) {
       const listener = new RealmIndexUpdatedListener({
-        dbAdapter: {} as unknown as PgAdapter,
+        dbAdapter: noCrashAdapter,
         lookupMountedRealm: () => undefined,
         listMountedRealms: () => [],
+        isRealmRegistered: async () => true,
       });
 
       listener.handleNotification('http://x.test/unmounted/');
@@ -109,11 +114,12 @@ module(basename(import.meta.filename), function () {
 
     test('handleNotification ignores an undefined payload', function (assert) {
       const listener = new RealmIndexUpdatedListener({
-        dbAdapter: {} as unknown as PgAdapter,
+        dbAdapter: noCrashAdapter,
         lookupMountedRealm: () => {
           throw new Error('should not be called for empty payloads');
         },
         listMountedRealms: () => [],
+        isRealmRegistered: async () => true,
       });
 
       listener.handleNotification(undefined);
@@ -129,9 +135,10 @@ module(basename(import.meta.filename), function () {
       });
       await cache.get();
       const listener = new RealmIndexUpdatedListener({
-        dbAdapter: {} as unknown as PgAdapter,
+        dbAdapter: noCrashAdapter,
         lookupMountedRealm: () => undefined,
         listMountedRealms: () => [],
+        isRealmRegistered: async () => true,
       });
 
       listener.handleNotification('http://x.test/unmounted-org/');
@@ -148,11 +155,12 @@ module(basename(import.meta.filename), function () {
 
     test('handleNotification ignores an empty payload', function (assert) {
       const listener = new RealmIndexUpdatedListener({
-        dbAdapter: {} as unknown as PgAdapter,
+        dbAdapter: noCrashAdapter,
         lookupMountedRealm: () => {
           throw new Error('should not be called for empty payloads');
         },
         listMountedRealms: () => [],
+        isRealmRegistered: async () => true,
       });
 
       listener.handleNotification('');
@@ -180,6 +188,7 @@ module(basename(import.meta.filename), function () {
         dbAdapter,
         lookupMountedRealm: (url) => (url === realmUrl ? realmA : undefined),
         listMountedRealms: () => [],
+        isRealmRegistered: async () => true,
       });
       await listener.start();
       try {
@@ -205,6 +214,7 @@ module(basename(import.meta.filename), function () {
           return undefined;
         },
         listMountedRealms: () => [],
+        isRealmRegistered: async () => true,
       });
       await listener.start();
       try {
@@ -223,9 +233,10 @@ module(basename(import.meta.filename), function () {
     });
   });
 
-  // Postgres empties `boxel_index` and `realm_generations` (both UNLOGGED)
-  // when it recovers from a crash, while the realm server keeps running and
-  // only sees its notification connection drop and come back.
+  // Postgres empties every UNLOGGED table (`boxel_index`, `realm_generations`
+  // and `crash_recovery_sentinels` among them) when it recovers from a crash,
+  // while the realm server keeps running and only sees its notification
+  // connection drop and come back.
   module('RealmIndexUpdatedListener (index lost in a crash)', function (hooks) {
     let dbAdapter: PgAdapter;
     let testRealm: Realm;
@@ -247,12 +258,34 @@ module(basename(import.meta.filename), function () {
       },
     });
 
-    function listenerFor(realm: Realm) {
-      return new RealmIndexUpdatedListener({
+    async function withListener(
+      opts: { registered: boolean },
+      fn: (listener: RealmIndexUpdatedListener) => Promise<void>,
+    ) {
+      let listener = new RealmIndexUpdatedListener({
         dbAdapter,
-        lookupMountedRealm: () => undefined,
-        listMountedRealms: () => [realm],
+        lookupMountedRealm: (url) =>
+          url === testRealm.url ? testRealm : undefined,
+        listMountedRealms: () => [testRealm],
+        isRealmRegistered: async () => opts.registered,
       });
+      await listener.start();
+      try {
+        await fn(listener);
+      } finally {
+        await listener.shutDown();
+      }
+    }
+
+    // What crash recovery leaves: every unlogged table empty.
+    async function crash() {
+      await dbAdapter.execute('DELETE FROM crash_recovery_sentinels');
+      for (let table of ['boxel_index', 'realm_generations']) {
+        await dbAdapter.execute(`DELETE FROM ${table} WHERE realm_url = $1`, {
+          bind: [testRealm.url],
+        });
+      }
+      testRealm.clearRealmIndexCaches();
     }
 
     async function fromScratchJobCount() {
@@ -266,42 +299,79 @@ module(basename(import.meta.filename), function () {
       return request.get('/person-1').set('Accept', SupportedMimeType.CardJson);
     }
 
-    test('a reconnect rebuilds an index that crash recovery emptied', async function (assert) {
-      for (let table of ['boxel_index', 'realm_generations']) {
-        await dbAdapter.execute(`DELETE FROM ${table} WHERE realm_url = $1`, {
-          bind: [testRealm.url],
-        });
-      }
-      testRealm.clearRealmIndexCaches();
-      assert.notStrictEqual(
-        (await readCard()).status,
-        200,
-        'the card is unreadable while the index is gone',
-      );
+    test('a reconnect after a crash rebuilds the index, even when a write gave the realm its generation row back', async function (assert) {
+      await withListener({ registered: true }, async (listener) => {
+        await crash();
+        // A module write landing before the notification connection comes
+        // back mints a loader epoch, which inserts the realm's row.
+        await dbAdapter.execute(
+          `INSERT INTO realm_generations (realm_url, current_generation, loader_epoch) VALUES ($1, 0, 'after-crash')`,
+          { bind: [testRealm.url] },
+        );
+        assert.notStrictEqual(
+          (await readCard()).status,
+          200,
+          'the card is unreadable while the index is gone',
+        );
 
-      await listenerFor(testRealm).handleReconnect();
-      await testRealm.indexing();
+        await listener.handleReconnect();
+        await testRealm.indexing();
 
-      let response = await readCard();
-      assert.strictEqual(response.status, 200, 'the card reads again');
-      assert.strictEqual(
-        response.body.data.attributes.firstName,
-        'Mango',
-        'from the rebuilt index',
-      );
+        let response = await readCard();
+        assert.strictEqual(response.status, 200, 'the card reads again');
+        assert.strictEqual(
+          response.body.data.attributes.firstName,
+          'Mango',
+          'from the rebuilt index',
+        );
+
+        await listener.handleReconnect();
+        assert.strictEqual(
+          testRealm.realmIndexUpdater.indexing(),
+          undefined,
+          'a later reconnect without a crash queues nothing',
+        );
+      });
     });
 
-    test('a reconnect leaves an intact index alone', async function (assert) {
-      let before = await fromScratchJobCount();
+    test('a reconnect without a crash leaves the index alone', async function (assert) {
+      await withListener({ registered: true }, async (listener) => {
+        let before = await fromScratchJobCount();
 
-      await listenerFor(testRealm).handleReconnect();
+        await listener.handleReconnect();
 
-      assert.strictEqual(
-        await fromScratchJobCount(),
-        before,
-        'no from-scratch pass is queued',
-      );
-      assert.strictEqual((await readCard()).status, 200);
+        assert.strictEqual(
+          testRealm.realmIndexUpdater.indexing(),
+          undefined,
+          'no pass is pending',
+        );
+        assert.strictEqual(
+          await fromScratchJobCount(),
+          before,
+          'no from-scratch pass is queued',
+        );
+        assert.strictEqual((await readCard()).status, 200);
+      });
+    });
+
+    test('a reconnect after a crash skips a realm that is no longer registered', async function (assert) {
+      await withListener({ registered: false }, async (listener) => {
+        await crash();
+        let before = await fromScratchJobCount();
+
+        await listener.handleReconnect();
+
+        assert.strictEqual(
+          testRealm.realmIndexUpdater.indexing(),
+          undefined,
+          'no pass is pending',
+        );
+        assert.strictEqual(
+          await fromScratchJobCount(),
+          before,
+          'no from-scratch pass is queued',
+        );
+      });
     });
   });
 });

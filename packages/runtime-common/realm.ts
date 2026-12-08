@@ -10802,31 +10802,39 @@ export class Realm {
     );
   }
 
-  // Builds the realm's index again when it is gone, as a boot does for a new
-  // index. Postgres empties its unlogged tables, `boxel_index` and
-  // `realm_generations` among them, when it recovers from a crash or fails
-  // over, and that leaves this process running with no boot to notice. Called
-  // once the database connection comes back. Resolves once it has checked,
-  // to whether it started a pass; `indexing()` waits for the pass.
-  async rebuildIndexIfLost(): Promise<boolean> {
-    if (this.#skipBootIndex || !(await this.#realmIndexUpdater.isNewIndex())) {
-      return false;
+  // Builds the realm's index again from scratch, as a boot does for a new
+  // index, after Postgres emptied its unlogged tables (`boxel_index` and
+  // `realm_generations` among them) in a crash recovery or a failover, which
+  // leaves this process running with no boot to notice. Resolves once the
+  // pass is queued, and rejects when it could not be; `indexing()` waits for
+  // the pass itself.
+  async rebuildLostIndex(): Promise<void> {
+    if (this.#skipBootIndex) {
+      return;
     }
     this.#log.warn(
-      `Realm ${this.url} has no index after the database connection came back; indexing it from scratch`,
+      `Realm ${this.url} lost its index in a database crash; indexing it from scratch`,
     );
-    // `fullIndex` never rejects: it logs a failed pass.
-    void this.#realmIndexUpdater
-      .fullIndex(this.#fromScratchIndexPriority, { realmEvents: true })
-      .then(() => {
+    let { published, completed } = this.#realmIndexUpdater.publishFullIndex(
+      this.#fromScratchIndexPriority,
+      { realmEvents: true },
+    );
+    completed.then(
+      () => {
         this.clearRealmIndexCaches();
         this.broadcastRealmEvent({
           eventName: 'index',
           indexType: 'full',
           realmURL: this.url,
         });
-      });
-    return true;
+      },
+      (e: any) => {
+        this.#log.error(
+          `Realm ${this.url} failed indexing: error running from-scratch-index: ${e?.message}`,
+        );
+      },
+    );
+    await published;
   }
 
   // A changed root ignore file: the from-scratch pass rereads the rules and,
