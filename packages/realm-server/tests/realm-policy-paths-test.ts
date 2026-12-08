@@ -246,7 +246,10 @@ module(basename(import.meta.filename), function (hooks) {
               name: 'Education',
               policy: POLICY_CARD,
             }),
-            '.gitignore': 'ignored/\n',
+            // `quarantine/` itself isn't ignored, only the directories cards
+            // of these types are stored in beneath it.
+            '.gitignore':
+              'ignored/\nquarantine/Post/\nquarantine/Submission/\n',
             'post.gts': POST_MODULE,
             'submission.gts': SUBMISSION_MODULE,
             'blog/Post/1.json': post('In the blog'),
@@ -959,6 +962,22 @@ module(basename(import.meta.filename), function (hooks) {
         submit('submit', 'Ignored'),
       );
       assert.strictEqual(ignored.status, 400, 'a directory the realm ignores');
+
+      // The realm picks the card's id, and ignores the directory its file is
+      // stored in though not the one the setting names.
+      await useSettings({ submissionDirectory: 'quarantine/' });
+      let quarantined = await operations(
+        AUTH.reader(),
+        submit('submit', 'Quarantined'),
+      );
+      assert.strictEqual(quarantined.status, 400, quarantined.text);
+      let quarantinedDetail =
+        (quarantined.body as { errors?: { detail?: string }[] }).errors?.[0]
+          ?.detail ?? '';
+      assert.true(
+        quarantinedDetail.includes('"submissionDirectory"'),
+        `the error names the setting: ${quarantinedDetail}`,
+      );
     });
 
     test('a reader admitted by a grant with paths is told the setting, and a caller who can’t read the realm only that there is no such target', async function (assert) {
@@ -1232,6 +1251,15 @@ module(basename(import.meta.filename), function (hooks) {
         assert,
         await postCard('ignored/', AUTH.reader(), 'Into an ignored directory'),
         'nor a create into an ignored directory',
+      );
+      assertNotPermitted(
+        assert,
+        await postCard(
+          'quarantine/',
+          AUTH.reader(),
+          'Into an ignored type directory',
+        ),
+        'nor a create whose card is stored in a directory the realm ignores, under one it doesn’t',
       );
       assertNotPermitted(
         assert,

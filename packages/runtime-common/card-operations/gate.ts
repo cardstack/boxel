@@ -1,3 +1,4 @@
+import { v4 as uuidV4 } from 'uuid';
 import type { CodeRef, ResolvedCodeRef } from '../code-ref.ts';
 import { isFilterRefersToNonexistentTypeError } from '../definition-lookup.ts';
 import type { Definition, FieldDefinition } from '../definitions.ts';
@@ -717,7 +718,7 @@ async function decide(
   // No grant reaches a path the realm ignores, whatever its paths say. A
   // stored target there has no index row either, but a create into an ignored
   // directory would otherwise be admitted.
-  if (target && (await core.isIgnored(pathsFor(core).fileURL(target.path)))) {
+  if (target && (await ignoresTarget(core, target))) {
     return refuse('unmatchable-target');
   }
   // Every other behavior is matched on its card's index row. A stored-bytes
@@ -2195,6 +2196,30 @@ function specifierCovers(
   );
 }
 
+// A create's landing as a target path: its file where the create fixes one,
+// and otherwise the directory its card lands in.
+export function landingTarget(landing: CreateLanding): TargetPath {
+  return landing.file !== undefined
+    ? { path: landing.file, kind: 'file' }
+    : { path: landing.directory, kind: 'directory' };
+}
+
+// Whether the realm ignores the path a target is stored at. A directory is a
+// create whose card the realm names, so the question is asked of a file in it
+// named the way the realm names one: what the realm ignores is the file the
+// card is stored at, and a rule naming a directory, such as `Post/`, matches
+// the paths beneath it but not the directory's own path.
+export async function ignoresTarget(
+  core: OperationCore,
+  target: TargetPath,
+): Promise<boolean> {
+  let path =
+    target.kind === 'directory'
+      ? `${target.path}${uuidV4()}.json`
+      : target.path;
+  return await core.isIgnored(pathsFor(core).fileURL(path));
+}
+
 // Where a subject's target is in the realm for an operation on `base`, or
 // undefined where the realm can't place it: a URL outside the realm, an
 // unmatched target, or a create with no landing. A create is placed where its
@@ -2213,12 +2238,7 @@ export function targetPathOf(
       subject.kind === 'type' || subject.kind === 'card'
         ? subject.landing
         : undefined;
-    if (!landing) {
-      return undefined;
-    }
-    return landing.file !== undefined
-      ? { path: landing.file, kind: 'file' }
-      : { path: landing.directory, kind: 'directory' };
+    return landing ? landingTarget(landing) : undefined;
   }
   if (subject.kind !== 'card' && subject.kind !== 'file') {
     return undefined;

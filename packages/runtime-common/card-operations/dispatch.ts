@@ -27,6 +27,8 @@ import {
   gateRefusal,
   grantCoversPath,
   grantsNaming,
+  ignoresTarget,
+  landingTarget,
   leavesToLock,
   loadPolicy,
   noteTargetRead,
@@ -992,18 +994,16 @@ export async function placeCreate(
         ...(creationPath === undefined ? {} : { creationPath }),
         allowCreationPath: definition.allowCreationPath === true,
       });
-  // Nor does a declared directory the realm ignores, where a card would be
-  // stored and never indexed. The gate refuses a landing there too, but the
-  // setting is what went wrong, so the refusal names it. Asked at the landing,
-  // as the gate asks: a rule naming a directory, such as `ignored/`, matches
-  // the paths beneath it rather than the directory's own URL.
+  // Nor does a declared directory where the realm ignores the card's file,
+  // which would be stored and never indexed. The gate refuses a landing there
+  // too, but the setting is what went wrong, so the refusal names it. Asked of
+  // the file the card is stored at, as the gate asks (see `ignoresTarget`),
+  // including where the realm picks the card's id.
   if (
     declared?.resolved.ok &&
     declared.resolved.directory !== '' &&
     landing &&
-    (await core.isIgnored(
-      pathsFor(core).fileURL(landing.file ?? landing.directory),
-    ))
+    (await ignoresTarget(core, landingTarget(landing)))
   ) {
     let { declaration, resolved } = declared;
     return {
@@ -1014,10 +1014,10 @@ export async function placeCreate(
         resolved.fromSetting,
         `${
           resolved.fromSetting
-            ? `realm setting "${declaration.setting}" names "${resolved.source}", which`
-            : `the default directory this create declares, "${resolved.source}",`
-        } is a directory the realm ignores, so a card stored there would ` +
-          `never be indexed`,
+            ? `realm setting "${declaration.setting}" names "${resolved.source}"`
+            : `this create declares "${resolved.source}" as its default directory`
+        }, and a card created there is stored at a path the realm ignores, ` +
+          `so it would never be indexed`,
       ),
     };
   }
