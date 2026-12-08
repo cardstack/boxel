@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Command } from 'commander';
 import {
   RealmSyncBase,
@@ -125,7 +126,37 @@ class RealmPusher extends RealmSyncBase {
     }
   }
 
+  // The remote files `--delete` removes, sorted, and the realm-managed ones it
+  // leaves.
+  private remoteDeletePlan(
+    remoteFiles: Map<string, boolean>,
+    localFiles: Map<string, string>,
+  ): { plan: string[]; skippedArtifacts: string[] } {
+    const filesToDelete = new Set(remoteFiles.keys());
+    const skippedArtifacts: string[] = [];
+
+    for (const relativePath of filesToDelete) {
+      if (isProtectedFile(relativePath)) {
+        filesToDelete.delete(relativePath);
+        continue;
+      }
+      if (REMOTE_DELETE_EXCLUSIONS.has(relativePath)) {
+        filesToDelete.delete(relativePath);
+        skippedArtifacts.push(relativePath);
+      }
+    }
+
+    for (const relativePath of localFiles.keys()) {
+      filesToDelete.delete(relativePath);
+    }
+
+    return { plan: Array.from(filesToDelete).sort(), skippedArtifacts };
+  }
+
   async sync(): Promise<void> {
+    // One id for every write this push sends, so the realm's history records
+    // the push as one revision.
+    this.pushId = randomUUID();
     console.log(
       `Starting push from ${this.options.localDir} to ${this.options.realmUrl}`,
     );
@@ -385,6 +416,9 @@ class RealmPusher extends RealmSyncBase {
 
     let uploadFailed = false;
     let uploadUnanswered: string[] = [];
+    const remoteDeletes = this.pushOptions.deleteRemote
+      ? this.remoteDeletePlan(initialRemoteFiles, localFiles)
+      : undefined;
 
     if (filesToUpload.size === 0) {
       console.log('No files to upload - everything is up to date');
@@ -413,7 +447,10 @@ class RealmPusher extends RealmSyncBase {
         }
       }
 
-      const result = await this.uploadFilesAtomic(filesToUpload, addPaths);
+      // The upload's last request ends the push unless deletes follow it.
+      const result = await this.uploadFilesAtomic(filesToUpload, addPaths, {
+        final: !remoteDeletes?.plan.length,
+      });
       uploadUnanswered = result.unanswered;
 
       // Record every file the server actually wrote before surfacing
@@ -460,24 +497,9 @@ class RealmPusher extends RealmSyncBase {
       // Deleting after a partial upload would leave the realm matching
       // neither the old local state nor the new one.
       console.error('Skipping --delete because the upload did not complete');
-    } else if (this.pushOptions.deleteRemote) {
-      const filesToDelete = new Set(initialRemoteFiles.keys());
-      const skippedDeleteArtifacts: string[] = [];
-
-      for (const relativePath of filesToDelete) {
-        if (isProtectedFile(relativePath)) {
-          filesToDelete.delete(relativePath);
-          continue;
-        }
-        if (REMOTE_DELETE_EXCLUSIONS.has(relativePath)) {
-          filesToDelete.delete(relativePath);
-          skippedDeleteArtifacts.push(relativePath);
-        }
-      }
-
-      for (const relativePath of localFiles.keys()) {
-        filesToDelete.delete(relativePath);
-      }
+    } else if (remoteDeletes) {
+      const { plan: deletePlan, skippedArtifacts: skippedDeleteArtifacts } =
+        remoteDeletes;
 
       if (skippedDeleteArtifacts.length > 0) {
         console.log(
@@ -485,15 +507,17 @@ class RealmPusher extends RealmSyncBase {
         );
       }
 
-      if (filesToDelete.size > 0) {
-        const deletePlan = Array.from(filesToDelete).sort();
+      if (deletePlan.length > 0) {
         console.log(
           `Deleting ${deletePlan.length} remote files that don't exist locally: ${deletePlan.join(', ')}`,
         );
 
-        for (const relativePath of deletePlan) {
+        for (const [index, relativePath] of deletePlan.entries()) {
           try {
-            await this.deleteFile(relativePath);
+            await this.deleteFile(
+              relativePath,
+              index === deletePlan.length - 1,
+            );
           } catch (error) {
             this.hasError = true;
             console.error(`Error deleting ${relativePath}:`, error);

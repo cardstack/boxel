@@ -4,7 +4,8 @@ import type { RealmAuthenticator } from '../../src/lib/realm-authenticator.ts';
 // An in-memory realm behind a RealmAuthenticator, for driving pull, push, sync
 // and watch without a realm server. It serves directory listings (raw names),
 // file bodies, `_mtimes` (keyed by encoded hrefs, as a realm sends them),
-// `/_atomic` writes and DELETEs. Every write gives the file a newer mtime.
+// `/_atomic` writes, binary uploads and DELETEs, and records each write
+// request in `writes`. Every write gives the file a newer mtime.
 // Like a realm, `/_atomic` stores a card instance re-serialized rather than
 // byte for byte as sent.
 export class FakeRealm {
@@ -18,6 +19,10 @@ export class FakeRealm {
   unansweredAtomicWrites = 0;
   // Files whose body the realm answers with a 500.
   readonly unreadable = new Set<string>();
+  // How long a binary upload takes to answer.
+  binaryUploadMs = 0;
+  // Every request that writes or deletes, in the order the realm answered it.
+  readonly writes: { method: string; path: string; headers: Headers }[] = [];
   private clock = 1000;
 
   constructor(root: string, initial: Record<string, string> = {}) {
@@ -54,6 +59,20 @@ export class FakeRealm {
       return new Response('not found', { status: 404 });
     }
     const relativePath = this.relativePathOf(url);
+    const binaryUpload =
+      method === 'POST' &&
+      new Headers(init?.headers).get('Content-Type') ===
+        'application/octet-stream';
+    if (binaryUpload && this.binaryUploadMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, this.binaryUploadMs));
+    }
+    if (method !== 'GET') {
+      this.writes.push({
+        method,
+        path: relativePath,
+        headers: new Headers(init?.headers),
+      });
+    }
 
     if (relativePath === '_mtimes') {
       if (this.mtimesStatus !== 200) {
@@ -72,6 +91,11 @@ export class FakeRealm {
 
     if (method === 'DELETE') {
       this.remove(relativePath);
+      return new Response(null, { status: 204 });
+    }
+
+    if (method === 'POST') {
+      this.write(relativePath, '(binary)');
       return new Response(null, { status: 204 });
     }
 

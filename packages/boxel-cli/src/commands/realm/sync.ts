@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Command } from 'commander';
 import {
   RealmSyncBase,
@@ -79,6 +80,9 @@ class RealmSyncer extends RealmSyncBase {
   }
 
   async sync(): Promise<void> {
+    // One id for every write this sync sends, so the realm's history records
+    // its uploads and remote deletes as one revision.
+    this.pushId = randomUUID();
     console.log(
       `Starting sync between ${this.options.localDir} and ${this.options.realmUrl}`,
     );
@@ -330,7 +334,10 @@ class RealmSyncer extends RealmSyncBase {
         }
       }
 
-      const result = await this.uploadFilesAtomic(filesToUpload, addPaths);
+      // The upload's last request ends the push unless deletes follow it.
+      const result = await this.uploadFilesAtomic(filesToUpload, addPaths, {
+        final: toPushDelete.length === 0,
+      });
       // Record every file the server actually wrote, even when other
       // files in the same batch failed — see push.ts for the symmetric
       // reasoning.
@@ -364,20 +371,25 @@ class RealmSyncer extends RealmSyncBase {
     // Remote deletions
     if (toPushDelete.length > 0) {
       console.log(`\nDeleting ${toPushDelete.length} remote file(s)...`);
+      const deleteRemote = async (rel: string, final = false) => {
+        try {
+          await this.deleteFile(rel, final);
+          return rel;
+        } catch (error) {
+          this.hasError = true;
+          console.error(`Error deleting remote ${rel}:`, error);
+          return null;
+        }
+      };
+      // The deletes run concurrently, so the one that ends the push is sent
+      // once the others are answered.
+      const lastDelete = toPushDelete[toPushDelete.length - 1]!;
       const deleteResults = await Promise.all(
-        toPushDelete.map((rel) =>
-          this.remoteLimit(async () => {
-            try {
-              await this.deleteFile(rel);
-              return rel;
-            } catch (error) {
-              this.hasError = true;
-              console.error(`Error deleting remote ${rel}:`, error);
-              return null;
-            }
-          }),
-        ),
+        toPushDelete
+          .slice(0, -1)
+          .map((rel) => this.remoteLimit(() => deleteRemote(rel))),
       );
+      deleteResults.push(await deleteRemote(lastDelete, true));
       this.remoteDeletedFiles.push(
         ...deleteResults.filter((f): f is string => f !== null),
       );

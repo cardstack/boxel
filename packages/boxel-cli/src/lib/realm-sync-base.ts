@@ -7,6 +7,7 @@ import {
   isBinaryContentType,
   isBinaryFilename,
 } from '@cardstack/runtime-common/infer-content-type';
+import { PUSH_FINAL_HEADER, PUSH_ID_HEADER } from './realm-fetch.ts';
 import {
   sendConfirmingPolicyAudit,
   type ConfirmPolicyAudit,
@@ -152,6 +153,9 @@ export abstract class RealmSyncBase {
   protected normalizedRealmUrl: string;
   private ignoreCache = new Map<string, Promise<Ignore>>();
   protected remoteLimit = pLimit(REMOTE_CONCURRENCY);
+  // The id every write of one push carries, so the realm's history records
+  // the push as one revision. Unset for a write that is not part of a push.
+  protected pushId: string | undefined;
 
   constructor(options: SyncOptions, authenticator: RealmAuthenticator) {
     this.options = options;
@@ -193,13 +197,21 @@ export abstract class RealmSyncBase {
   }
 
   // Headers for a request that writes or removes a file, with the realm-event
-  // opt-out added when this sync asked for it.
+  // opt-out added when this sync asked for it, and the push id when the write
+  // is part of a push. `final` marks the push's last request, which closes
+  // its revision.
   protected writeHeaders(
     headers: Record<string, string>,
+    final = false,
   ): Record<string, string> {
-    return this.options.realmEvents === false
-      ? { ...headers, 'X-Boxel-Realm-Events': 'none' }
-      : headers;
+    return {
+      ...headers,
+      ...(this.options.realmEvents === false
+        ? { 'X-Boxel-Realm-Events': 'none' }
+        : {}),
+      ...(this.pushId ? { [PUSH_ID_HEADER]: this.pushId } : {}),
+      ...(this.pushId && final ? { [PUSH_FINAL_HEADER]: 'true' } : {}),
+    };
   }
 
   protected buildFileUrl(relativePath: string): string {
@@ -529,15 +541,19 @@ export abstract class RealmSyncBase {
   protected async uploadBinaryFile(
     relativePath: string,
     localPath: string,
+    final = false,
   ): Promise<void> {
     const bytes = await fs.readFile(localPath);
     const url = this.buildFileUrl(relativePath);
 
     const response = await this.authenticator.authedRealmFetch(url, {
       method: 'POST',
-      headers: this.writeHeaders({
-        'Content-Type': SupportedMimeType.OctetStream,
-      }),
+      headers: this.writeHeaders(
+        {
+          'Content-Type': SupportedMimeType.OctetStream,
+        },
+        final,
+      ),
       body: bytes,
     });
 
@@ -554,9 +570,15 @@ export abstract class RealmSyncBase {
   // ones after it are not sent. Returns the paths the server reported as
   // written, the paths of a request that got no answer (they may or may not
   // have been written), and an error payload when the upload stopped.
+  //
+  // `final` asks for the upload's last request to carry the push's final
+  // mark. Binary uploads run concurrently with the text batches, so the
+  // marked request is held back until every other request has been answered:
+  // the last text batch, or the last binary file when there is no text.
   protected async uploadFilesAtomic(
     files: Map<string, string>,
     addPaths: Set<string>,
+    opts?: { final?: boolean },
   ): Promise<{
     succeeded: string[];
     unanswered: string[];
@@ -598,10 +620,23 @@ export abstract class RealmSyncBase {
       }
     }
 
+    const final = Boolean(opts?.final);
+    const heldBinary =
+      final && textEntries.length === 0 ? binaryEntries.pop() : undefined;
+    const binaryUploads = this.uploadBinaryBatch(binaryEntries);
     const [binaryOutcome, textOutcome] = await Promise.all([
-      this.uploadBinaryBatch(binaryEntries),
-      this.uploadTextAtomic(textEntries, addPaths),
+      binaryUploads,
+      this.uploadTextAtomic(
+        textEntries,
+        addPaths,
+        final ? { finalAfter: binaryUploads } : undefined,
+      ),
     ]);
+    if (heldBinary) {
+      const held = await this.uploadBinaryBatch([heldBinary], true);
+      binaryOutcome.succeeded.push(...held.succeeded);
+      binaryOutcome.failed.push(...held.failed);
+    }
 
     const succeeded = [...textOutcome.succeeded, ...binaryOutcome.succeeded];
     const unanswered = textOutcome.unanswered;
@@ -641,6 +676,7 @@ export abstract class RealmSyncBase {
   // failure rather than silently aborting other in-flight uploads.
   private async uploadBinaryBatch(
     binaryEntries: Array<[string, string]>,
+    final = false,
   ): Promise<{ succeeded: string[]; failed: UploadFailure[] }> {
     if (binaryEntries.length === 0) {
       return { succeeded: [], failed: [] };
@@ -650,7 +686,7 @@ export abstract class RealmSyncBase {
       binaryEntries.map(([relativePath, localPath]) =>
         this.remoteLimit(async () => {
           try {
-            await this.uploadBinaryFile(relativePath, localPath);
+            await this.uploadBinaryFile(relativePath, localPath, final);
             console.log(`  Uploaded: ${relativePath}`);
             return { relativePath, ok: true as const };
           } catch (err) {
@@ -701,10 +737,12 @@ export abstract class RealmSyncBase {
   // files per request, one request at a time. Modules go first: the realm
   // indexes each request as it lands, and an instance that lands before the
   // module it adopts from indexes as an error. A rejected or unanswered
-  // request stops the upload.
+  // request stops the upload. With `finalAfter`, the last request waits for
+  // it to settle and carries the push's final mark.
   private async uploadTextAtomic(
     textEntries: Array<[string, string]>,
     addPaths: Set<string>,
+    last?: { finalAfter: Promise<unknown> },
   ): Promise<{
     succeeded: string[];
     unanswered: string[];
@@ -719,7 +757,15 @@ export abstract class RealmSyncBase {
     const succeeded: string[] = [];
     for (let i = 0; i < ordered.length; i += batchSize) {
       const batch = ordered.slice(i, i + batchSize);
-      const outcome = await this.postTextAtomic(batch, addPaths);
+      const isLast = i + batchSize >= ordered.length;
+      if (isLast && last) {
+        await last.finalAfter;
+      }
+      const outcome = await this.postTextAtomic(
+        batch,
+        addPaths,
+        isLast && Boolean(last),
+      );
       succeeded.push(...outcome.succeeded);
       if (outcome.fatal) {
         const notSent = ordered.length - i - batch.length;
@@ -748,6 +794,7 @@ export abstract class RealmSyncBase {
   private async postTextAtomic(
     textEntries: Array<[string, string]>,
     addPaths: Set<string>,
+    final = false,
   ): Promise<{
     succeeded: string[];
     failed: UploadFailure[];
@@ -780,11 +827,14 @@ export abstract class RealmSyncBase {
         (confirmation) =>
           this.authenticator.authedRealmFetch(url, {
             method: 'POST',
-            headers: this.writeHeaders({
-              ...confirmation,
-              'Content-Type': 'application/vnd.api+json',
-              Accept: 'application/vnd.api+json',
-            }),
+            headers: this.writeHeaders(
+              {
+                ...confirmation,
+                'Content-Type': 'application/vnd.api+json',
+                Accept: 'application/vnd.api+json',
+              },
+              final,
+            ),
             body: JSON.stringify({ 'atomic:operations': operations }),
           }),
         this.options.confirmPolicyAudit,
@@ -930,7 +980,10 @@ export abstract class RealmSyncBase {
     console.log(`  Downloaded: ${relativePath}`);
   }
 
-  protected async deleteFile(relativePath: string): Promise<void> {
+  protected async deleteFile(
+    relativePath: string,
+    final = false,
+  ): Promise<void> {
     if (isProtectedFile(relativePath)) {
       console.log(`  Skipped (protected): ${relativePath}`);
       return;
@@ -950,9 +1003,12 @@ export abstract class RealmSyncBase {
     try {
       response = await this.authenticator.authedRealmFetch(url, {
         method: 'DELETE',
-        headers: this.writeHeaders({
-          Accept: SupportedMimeType.CardSource,
-        }),
+        headers: this.writeHeaders(
+          {
+            Accept: SupportedMimeType.CardSource,
+          },
+          final,
+        ),
         signal: AbortSignal.timeout(DELETE_TIMEOUT_MS),
       });
     } catch (error) {
