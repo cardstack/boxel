@@ -11,7 +11,10 @@
 
 import type * as JSONTypes from 'json-typescript';
 
-import { MAX_RUN_SECONDS } from './automation-declaration.ts';
+import {
+  MAX_RUN_SECONDS,
+  type AutomationCaps,
+} from './automation-declaration.ts';
 
 // The command a run executes, as the command runner resolves it. No other
 // path may run it: `prepareRunCommand` refuses it, so it runs only with a
@@ -149,6 +152,15 @@ export interface AutomationScriptInput extends JSONTypes.Object {
     params: Record<string, string>;
     webhookPayload?: JSONTypes.Value;
     dryRun: boolean;
+    // The limits the run is held to: the card's per-run caps as the run's
+    // first admission read them, which every later pass keeps, with
+    // `seconds` the run's whole time limit, at most `MAX_RUN_SECONDS`, and
+    // the daily and monthly credit caps the payer agreed to, both null for a
+    // run started by hand, which no credit cap holds. A run that has waited on a batch has spent part of its time
+    // already; `secondsCap` and `endsAt` are what this pass has.
+    // A mapped copy of `AutomationCaps`, which a JSON object type takes where
+    // the interface itself has no index signature.
+    caps: { [Cap in keyof AutomationCaps]: AutomationCaps[Cap] };
   };
   // What's left of the run's time limit when the worker sends the script.
   secondsCap: number;
@@ -200,7 +212,13 @@ export function isAutomationScriptInput(
     !!automation.params &&
     typeof automation.params === 'object' &&
     !!trigger &&
-    typeof trigger.kind === 'string'
+    typeof trigger.kind === 'string' &&
+    // Absent from a worker built without the caps field; anything else must
+    // be the caps object.
+    (automation.caps === undefined ||
+      (!!automation.caps &&
+        typeof automation.caps === 'object' &&
+        !Array.isArray(automation.caps)))
   );
 }
 

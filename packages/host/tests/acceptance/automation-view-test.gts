@@ -6259,6 +6259,72 @@ module('Acceptance | automation view', function (hooks) {
       );
     });
 
+    test('another monthly limit is written as that one field, keeping what the card’s file holds besides it', async function (assert) {
+      let patches: { method: string; body: any }[] = [];
+      getService('network').virtualNetwork.mount(
+        async (request: Request) => {
+          if (request.url === AUTOMATION && request.method === 'PATCH') {
+            patches.push({
+              method: request.method,
+              body: await request.clone().json(),
+            });
+          }
+          return null;
+        },
+        { prepend: true },
+      );
+      // The card's file holds another schedule and another run time limit
+      // than the fixture, which the write of the monthly limit leaves in
+      // place.
+      await realm.write(
+        'automations/nightly.json',
+        JSON.stringify({
+          ...automationJSON,
+          data: {
+            ...automationJSON.data,
+            attributes: {
+              ...automationJSON.data.attributes,
+              triggers: [
+                trigger('cron', { label: 'nightly', expression: '0 4 * * *' }),
+              ],
+              caps: { ...automationJSON.data.attributes.caps, seconds: 120 },
+            },
+          },
+        }),
+      );
+      await openScreen(OFF);
+      await fillIn('[data-test-automation-switch-on-cap] input', '40');
+      await click('[data-test-automation-switch-on-confirm]');
+      await waitUntil(() => posted.length > 0, { timeout: 20000 });
+      assert.strictEqual(patches.length, 1, 'the screen writes the card once');
+      assert.deepEqual(
+        patches[0].body.data.attributes,
+        { caps: { monthlyCredits: 40 } },
+        'the write names the monthly limit alone',
+      );
+      assert.deepEqual(
+        patches[0].body.data.meta.adoptsFrom,
+        { module: AUTOMATION_MODULE, name: 'Automation' },
+        'and the card’s type, which a write names',
+      );
+      let response = await getService('network').virtualNetwork.fetch(
+        `${AUTOMATION}.json`,
+        { headers: { Accept: 'application/vnd.card+source' } },
+      );
+      let { attributes } = (await response.json()).data;
+      assert.strictEqual(attributes.caps.monthlyCredits, 40);
+      assert.strictEqual(
+        attributes.caps.seconds,
+        120,
+        'the file keeps its run time limit',
+      );
+      assert.deepEqual(
+        attributes.triggers.map((t: { expression: string }) => t.expression),
+        ['0 4 * * *'],
+        'and so does the schedule',
+      );
+    });
+
     test('a monthly limit below the card’s daily limit is refused before anything is written or sent', async function (assert) {
       await openScreen(OFF);
       await fillIn('[data-test-automation-switch-on-cap] input', '3');
