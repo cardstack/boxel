@@ -2197,53 +2197,97 @@ module(basename(import.meta.filename), function () {
         // a pass over one card has nothing to amortize it against — so a pass
         // that changed no module must not ask for the drop.
         //
-        // `loaderResetReason` is the direct reading and `moduleEvaluationCount`
-        // is its consequence, and the two are asserted over different sets of
-        // passes. The reason is the pass's own doing, so every pass is held to
-        // it. The count is only the pass's doing on a tab whose loader already
-        // holds this card's graph, and no single pass can be known to have
-        // landed on one:
+        // `loaderResetReason` is the direct reading and
+        // `moduleReEvaluationCount` is its consequence, and the two are
+        // asserted over different sets of passes. The reason is the pass's own
+        // doing, so every pass is held to it. The re-evaluations are only the
+        // pass's doing on a tab already synchronized to this realm's epoch
+        // series: a pass routed onto a tab that is not rebuilds the reachable
+        // set whatever it asks for, and says so by naming `firstEpoch`.
         //
-        //   - A tab that had never synchronized to this realm's epoch series
-        //     rebuilds the whole reachable set whatever the pass asks for, and
-        //     says so by naming `firstEpoch`.
-        //   - A tab that names nothing holds the realm's epoch, which says it
-        //     rendered something in this realm, not that its loader still
-        //     holds `pet.gts`. The pool runs several tabs, and the first pass
-        //     over `ringo.json` on a tab can evaluate `pet.gts` with nothing
-        //     reset, even on a tab that rendered `ringo.json` in an earlier
-        //     test.
+        // A reset is named on the row of the visit that made it, and a pass
+        // renders `hassan.json`, the PetPerson linking to `ringo`, as well as
+        // `ringo.json` itself. So reasons are read off every row the pass
+        // wrote, and only a pass none of whose rows names one counts as warm.
         //
-        // That first evaluation is paid once per tab, while a pass that dropped
-        // the graph would pay it on every pass. So passes are written until one
-        // that named nothing evaluates nothing, and the bound on how many it
-        // may take is what fails a version that drops the graph unannounced.
-        let diagnosticsFor = async (localPath: string) => {
-          let [row] = (await testDbAdapter.execute(
-            `SELECT diagnostics FROM boxel_index WHERE realm_url = $1 AND url = $2 AND type = 'instance'`,
-            { bind: [realm.url, `${testRealm}${localPath}`] },
-          )) as {
-            diagnostics: {
-              loaderResetReason?: string;
-              moduleEvaluationCount?: number;
-              moduleEvaluationsMs?: { url: string; ms: number }[];
-              tabReused?: boolean;
-            } | null;
-          }[];
-          return row?.diagnostics ?? undefined;
+        // Re-evaluations rather than all evaluations, because a tab's page is
+        // not always the one that rendered this card before. The pool replaces
+        // a tab it evicts with a newly opened page, and the first visit of a
+        // pass that lands there names `firstEpoch`. A pass that lands there
+        // after another one has synchronized the page names nothing, yet can
+        // still evaluate `pet.gts` for the first time on that page. That
+        // evaluation is the page's first, not a dropped graph; only a module
+        // evaluated again counts against the pass.
+        type Diagnostics = {
+          passId?: string;
+          loaderResetReason?: string;
+          loaderReplacedBy?: string;
+          moduleEvaluationCount?: number;
+          moduleReEvaluationCount?: number;
+          evaluatedModules?: string[];
+          tabReused?: boolean;
         };
-        // What a failure needs to say about each pass: the reset it named,
-        // what it evaluated, and whether the pool handed it a warm tab.
-        let describePasses = (
-          passes: Awaited<ReturnType<typeof diagnosticsFor>>[],
-        ) =>
+        type Pass = {
+          ringo: Diagnostics | undefined;
+          rows: { url: string; diagnostics: Diagnostics }[];
+        };
+        let readPass = async (): Promise<Pass> => {
+          let [ringoRow] = (await testDbAdapter.execute(
+            `SELECT diagnostics FROM boxel_index WHERE realm_url = $1 AND url = $2 AND type = 'instance'`,
+            { bind: [realm.url, `${testRealm}ringo.json`] },
+          )) as { diagnostics: Diagnostics | null }[];
+          let ringo = ringoRow?.diagnostics ?? undefined;
+          let rows = ringo?.passId
+            ? ((await testDbAdapter.execute(
+                `SELECT url, diagnostics FROM boxel_index WHERE realm_url = $1 AND type = 'instance' AND diagnostics->>'passId' = $2`,
+                { bind: [realm.url, ringo.passId] },
+              )) as { url: string; diagnostics: Diagnostics }[])
+            : [];
+          return { ringo, rows };
+        };
+        let reasonsOf = (pass: Pass) =>
+          pass.rows.flatMap(({ diagnostics }) =>
+            diagnostics?.loaderResetReason
+              ? [diagnostics.loaderResetReason]
+              : [],
+          );
+        // Summed over every row of the pass: a lost graph is paid on whichever
+        // row first renders against it, which can be `hassan.json`'s, since
+        // the PetPerson it adopts from imports `pet.gts` too.
+        let reEvaluationsOf = (pass: Pass) =>
+          pass.rows.reduce(
+            (sum, { diagnostics }) =>
+              sum + (diagnostics?.moduleReEvaluationCount ?? 0),
+            0,
+          );
+        // What a failure needs to say about each pass: the resets its rows
+        // named and who made them, which rows evaluated a module again, what
+        // `ringo.json` evaluated, and whether the pool handed it a warm tab.
+        let describePasses = (passes: Pass[]) =>
           JSON.stringify(
             passes.map((pass, index) => ({
               pass: index + 1,
-              loaderResetReason: pass?.loaderResetReason ?? null,
-              moduleEvaluationCount: pass?.moduleEvaluationCount ?? null,
-              moduleEvaluationsMs: pass?.moduleEvaluationsMs ?? null,
-              tabReused: pass?.tabReused ?? null,
+              resets: pass.rows
+                .filter(({ diagnostics }) => diagnostics?.loaderResetReason)
+                .map(({ url, diagnostics }) => ({
+                  url,
+                  loaderResetReason: diagnostics.loaderResetReason,
+                  loaderReplacedBy: diagnostics.loaderReplacedBy ?? null,
+                })),
+              reEvaluations: pass.rows
+                .filter(
+                  ({ diagnostics }) =>
+                    (diagnostics?.moduleReEvaluationCount ?? 0) > 0,
+                )
+                .map(({ url, diagnostics }) => ({
+                  url,
+                  moduleReEvaluationCount: diagnostics.moduleReEvaluationCount,
+                })),
+              moduleEvaluationCount: pass.ringo?.moduleEvaluationCount ?? null,
+              moduleReEvaluationCount:
+                pass.ringo?.moduleReEvaluationCount ?? null,
+              evaluatedModules: pass.ringo?.evaluatedModules ?? null,
+              tabReused: pass.ringo?.tabReused ?? null,
             })),
           );
 
@@ -2261,38 +2305,54 @@ module(basename(import.meta.filename), function () {
 
         // Each write is its own isolated pass, so a per-pass drop is paid
         // again on every one of them rather than once. At least three passes
-        // run, so the reason is read on more than whichever tab came first;
-        // the cap leaves room for every tab in the pool to take its one
-        // first evaluation of `pet.gts` with passes to spare.
+        // run, so the reason is read on more than whichever tab came first,
+        // and more run until one lands on a tab that named nothing; the cap
+        // leaves room for every tab in the pool to take its `firstEpoch`.
         let minPasses = 3;
         let maxPasses = 12;
-        let isWarm = (pass: Awaited<ReturnType<typeof diagnosticsFor>>) =>
-          pass?.loaderResetReason === undefined;
-        let passes: Awaited<ReturnType<typeof diagnosticsFor>>[] = [];
+        let isWarm = (pass: Pass) => reasonsOf(pass).length === 0;
+        let passes: Pass[] = [];
         while (passes.length < maxPasses) {
           await write(`Ringo ${passes.length + 1}`);
-          passes.push(await diagnosticsFor('ringo.json'));
-          if (
-            passes.length >= minPasses &&
-            passes.some(
-              (pass) => isWarm(pass) && pass?.moduleEvaluationCount === 0,
-            )
-          ) {
+          passes.push(await readPass());
+          if (passes.length >= minPasses && passes.some(isWarm)) {
             break;
           }
         }
 
-        // `firstEpoch` says the tab it landed on had never synchronized to
-        // this realm's epoch series, which is a fact about where the pool ran
-        // the pass. The pass is answerable for `loaderEpoch` and `clearCache`
-        // only, and an invalidation set holding no executable is the condition
-        // under which it may record neither.
+        // `firstEpoch` says the tab a visit landed on had never synchronized
+        // to this realm's epoch series, which is a fact about where the pool
+        // ran it. `betweenVisits` is the same fact about the module route,
+        // which keeps an epoch of its own: a module render that lands on a
+        // page before that page has synchronized it replaces the loader on
+        // its first sync, and the next card visit names that replacement.
+        // Only that replacer is accepted; any other replacement between two
+        // visits of a pass that changed no module is a graph lost for no
+        // reason. An invalidation set holding no executable is the condition
+        // under which a pass may record nothing else: not `loaderEpoch` or
+        // `clearCache`, which the pass would have asked for.
+        let moduleRouteEpochSync = 'module-route loader epoch changed';
         for (let [index, pass] of passes.entries()) {
-          let reason = pass?.loaderResetReason ?? 'none';
           assert.ok(
-            ['none', 'firstEpoch'].includes(reason),
-            `pass ${index + 1} holds no executable in its invalidation set, so nothing the pass did can have cleared the loader, got: ${reason}; passes: ${describePasses(passes)}`,
+            pass.rows.some(({ url }) => url === `${testRealm}ringo.json`),
+            `pass ${index + 1}'s rows are read by the pass id on ringo.json's own row; passes: ${describePasses(passes)}`,
           );
+          for (let { url, diagnostics } of pass.rows) {
+            let reason = diagnostics?.loaderResetReason;
+            if (reason === undefined || reason === 'firstEpoch') {
+              continue;
+            }
+            assert.strictEqual(
+              reason,
+              'betweenVisits',
+              `pass ${index + 1} holds no executable in its invalidation set, so nothing the pass did can have cleared the loader, on ${url}; passes: ${describePasses(passes)}`,
+            );
+            assert.strictEqual(
+              diagnostics.loaderReplacedBy,
+              moduleRouteEpochSync,
+              `and a replacement between its visits can only be a page's first module-route synchronization, on ${url}; passes: ${describePasses(passes)}`,
+            );
+          }
         }
 
         let warmPasses = passes.filter(isWarm);
@@ -2300,10 +2360,13 @@ module(basename(import.meta.filename), function () {
           warmPasses.length > 0,
           `at least one pass ran on a tab that already held this realm's epoch, so the count below measures something; passes: ${describePasses(passes)}`,
         );
-        assert.ok(
-          warmPasses.some((pass) => pass?.moduleEvaluationCount === 0),
-          `a pass on a tab that already evaluated the card's graph evaluates no module, so within ${maxPasses} passes one that named no reset reads zero; passes: ${describePasses(passes)}`,
-        );
+        for (let pass of warmPasses) {
+          assert.strictEqual(
+            reEvaluationsOf(pass),
+            0,
+            `a pass on a tab synchronized to this realm's epoch evaluates no module again; passes: ${describePasses(passes)}`,
+          );
+        }
 
         // The mirror: a pass that rewrites the module the card adopts from
         // must still drop the graph. Without this, the assertions above would
@@ -2328,11 +2391,22 @@ module(basename(import.meta.filename), function () {
           }
         `,
         );
-        let afterModule = await diagnosticsFor('ringo.json');
+        let modulePass = await readPass();
         assert.ok(
-          (afterModule?.moduleEvaluationCount ?? 0) > 0,
-          `a pass carrying an executable drops the graph, so the card that adopts from it re-evaluates, got: ${JSON.stringify(afterModule?.moduleEvaluationCount)}`,
+          (modulePass.ringo?.moduleEvaluationCount ?? 0) > 0,
+          `a pass carrying an executable drops the graph, so the card that adopts from it re-evaluates, got: ${JSON.stringify(modulePass.ringo?.moduleEvaluationCount)}; pass: ${describePasses([modulePass])}`,
         );
+        // And the re-evaluation counter sees it, so the warm passes' zeros
+        // above are a reading rather than a counter that never counts. Summed
+        // over the pass's rows for the same reason as there. A pass that
+        // landed on a newly opened page evaluates everything for the first
+        // time and has nothing to count again, which its `firstEpoch` says.
+        if (!reasonsOf(modulePass).includes('firstEpoch')) {
+          assert.ok(
+            reEvaluationsOf(modulePass) > 0,
+            `a pass that drops the graph on a page that had evaluated it counts the evaluations again; pass: ${describePasses([modulePass])}`,
+          );
+        }
       });
 
       test('a write that changes what a card adopts from stamps the type it left', async function (assert) {

@@ -302,8 +302,23 @@ export interface BuildModelDiagnostics {
   // earlier card in the same job rather than not happening.
   moduleEvaluationCount?: number;
   moduleEvaluationTotalMs?: number;
-  // Present only when this visit cleared the tab's loader before building
-  // the model, naming what cleared it. Each makes a nonzero
+  // How many of those evaluations were of a module the tab's page had
+  // already evaluated, whether in a loader since replaced or in the same
+  // loader after it dropped the module: the evaluations a lost graph cost.
+  // The rest are each module's first evaluation on the page, which a
+  // newly opened page — a pool spawn, or a replacement for an evicted tab —
+  // pays for whatever it renders, so a nonzero `moduleEvaluationCount` with
+  // no `loaderResetReason` and no re-evaluations is a cold page rather than a
+  // dropped graph.
+  moduleReEvaluationCount?: number;
+  // Every module the build evaluated, in the order it evaluated them, when
+  // there were few enough to name them all (ten or fewer). Unlike
+  // `moduleEvaluationsMs` this keeps evaluations under the timing floor, so a
+  // small nonzero count on a warm tab always says which modules it was.
+  evaluatedModules?: string[];
+  // Present only when the tab's loader was cleared since its previous render
+  // visit, by this visit or by something else on the tab, naming what
+  // cleared it. Each makes a nonzero
   // `moduleEvaluationCount` expected rather than surprising, and each says
   // something different about who is answerable for it:
   //
@@ -318,12 +333,31 @@ export interface BuildModelDiagnostics {
   //     the host app before serving anything, so a reset always discards
   //     something; what varies is whether the pass caused the reset.
   //
+  //   - `betweenVisits` names a replacement the render route did not make:
+  //     something else holding the loader service replaced the loader after
+  //     the tab's previous render visit. `loaderReplacedBy` carries the
+  //     reason the replacement gave, which says who is answerable, for
+  //     example the module route synchronizing its own epoch series, the
+  //     store rebuilding for a code change, or an in-browser indexing pass
+  //     clearing the loader before it renders.
+  //
   // So a count attributable to the pass is `clearCache` or `loaderEpoch`, and
   // a fleet showing mostly `firstEpoch` is a pool-routing finding rather than
-  // an indexing one. Absence alongside a large count is none of the three,
-  // and is worth a look: a warm tab that nothing cleared has no accounted
-  // reason to evaluate a graph.
-  loaderResetReason?: 'clearCache' | 'loaderEpoch' | 'firstEpoch';
+  // an indexing one. Absence alongside a count whose
+  // `moduleReEvaluationCount` is zero is each module's first evaluation on
+  // this page: a newly opened page, or a card reaching modules no earlier
+  // visit on it had. Absence alongside re-evaluations is none of these, and
+  // is worth a look: a graph lost without a replacement being recorded.
+  loaderResetReason?:
+    | 'clearCache'
+    | 'loaderEpoch'
+    | 'firstEpoch'
+    | 'betweenVisits';
+  // Present only with `loaderResetReason: 'betweenVisits'`: the reason the
+  // replacing caller gave the loader service, such as the module route's
+  // epoch synchronization. When several replacements landed between two
+  // visits, the last one's.
+  loaderReplacedBy?: string;
   // Where the card branch got the instance's stored bytes: 'stash' when the
   // visit carried them (`PrerenderVisitArgs.cardSource`) and the model was
   // built without a `card+source` GET, 'fetch' when the render read them
