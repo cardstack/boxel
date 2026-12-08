@@ -529,11 +529,8 @@ module(basename(import.meta.filename), function () {
       // states a visit can leave behind is pinned here.
       //
       // The module's `afterEach` disposes the affinity, and the wait below
-      // settles the refill that dispose kicked off. Both are needed: a
-      // `getPage` that finds no standby falls through to the cross-affinity
-      // steal, which hands back another affinity's warm tab and still reports
-      // `reused: false`, so `pool.reused` alone cannot say the page is new and
-      // the first assertion would read a real drop as a cold page.
+      // settles the refill that dispose kicked off, so the first visit
+      // commandeers a fresh standby at once rather than parking for one.
       await prerenderer.warmStandbys();
       const cardURL = `${realmURL}1`;
       let visit = (loaderEpoch: string) =>
@@ -557,6 +554,11 @@ module(basename(import.meta.filename), function () {
         (cold.meta?.diagnostics?.moduleEvaluationCount ?? 0) > 0,
         `and rebuilds the graph the reset discarded, got: ${JSON.stringify(cold.meta?.diagnostics?.moduleEvaluationCount)}`,
       );
+      assert.strictEqual(
+        cold.meta?.diagnostics?.moduleReEvaluationCount,
+        0,
+        `each of which is the card's first evaluation on this page, got: ${JSON.stringify(cold.meta?.diagnostics?.moduleReEvaluationCount)}`,
+      );
 
       let warm = await visit('epoch-1');
       assert.true(warm.pool.reused, 'the second visit reuses that page');
@@ -570,6 +572,11 @@ module(basename(import.meta.filename), function () {
         0,
         `so the graph the first visit evaluated is still there, got: ${JSON.stringify(warm.meta?.diagnostics?.moduleEvaluationCount)}`,
       );
+      assert.strictEqual(
+        warm.meta?.diagnostics?.moduleReEvaluationCount,
+        0,
+        `and nothing is evaluated again, got: ${JSON.stringify(warm.meta?.diagnostics?.moduleReEvaluationCount)}`,
+      );
 
       let changed = await visit('epoch-2');
       assert.true(changed.pool.reused, 'the third visit reuses it too');
@@ -582,6 +589,75 @@ module(basename(import.meta.filename), function () {
         (changed.meta?.diagnostics?.moduleEvaluationCount ?? 0) > 0,
         `and evaluates the graph again, got: ${JSON.stringify(changed.meta?.diagnostics?.moduleEvaluationCount)}`,
       );
+      assert.ok(
+        (changed.meta?.diagnostics?.moduleReEvaluationCount ?? 0) > 0,
+        `which counts as evaluating again, since an earlier loader on this page had evaluated it, got: ${JSON.stringify(changed.meta?.diagnostics?.moduleReEvaluationCount)}`,
+      );
+    });
+
+    test('a card visit names a loader replacement that happened between its visits', async function (assert) {
+      // The render route is not the only thing on a tab that replaces the
+      // loader. The module route synchronizes to the realm's loader epoch
+      // under a key of its own, so a module render that moves that key
+      // replaces the loader between two card visits whose own epoch never
+      // changed. The next card visit names the replacement and what made it,
+      // so whatever the visit evaluates reads as the cost of a replacement
+      // made elsewhere rather than as a warm tab that evaluated a graph for
+      // no reason. How much it evaluates depends on what the module render
+      // already evaluated again in the new loader, so only the naming is
+      // asserted here.
+      //
+      // Settles the refill for the same reason as the test above.
+      await prerenderer.warmStandbys();
+      const cardURL = `${realmURL}1`;
+      let visit = () =>
+        prerenderCard(prerenderer, {
+          affinityType: 'realm',
+          affinityValue: realmURL,
+          realm: realmURL,
+          url: cardURL,
+          auth: auth(),
+          renderOptions: { loaderEpoch: 'epoch-1' },
+        });
+
+      await visit();
+      let warm = await visit();
+      assert.strictEqual(
+        warm.meta?.diagnostics?.loaderResetReason,
+        undefined,
+        `a second visit at the same epoch names no reset, got: ${JSON.stringify(warm.meta?.diagnostics?.loaderResetReason)}`,
+      );
+
+      let moduleRender = await prerenderer.prerenderModule({
+        affinityType: 'realm',
+        affinityValue: realmURL,
+        realm: realmURL,
+        url: `${realmURL}person.gts`,
+        auth: auth(),
+        renderOptions: { loaderEpoch: 'module-epoch-1' },
+      });
+      assert.strictEqual(
+        moduleRender.pool.pageId,
+        warm.pool.pageId,
+        'the module render runs on the same page',
+      );
+
+      let after = await visit();
+      assert.strictEqual(
+        after.pool.pageId,
+        warm.pool.pageId,
+        'and so does the next card visit',
+      );
+      assert.strictEqual(
+        after.meta?.diagnostics?.loaderResetReason,
+        'betweenVisits',
+        `the card visit names the replacement it did not make, got: ${JSON.stringify(after.meta?.diagnostics?.loaderResetReason)}`,
+      );
+      assert.strictEqual(
+        after.meta?.diagnostics?.loaderReplacedBy,
+        'module-route loader epoch changed',
+        `and what made it, got: ${JSON.stringify(after.meta?.diagnostics?.loaderReplacedBy)}`,
+      );
     });
 
     test('a page warmed without an epoch reports a discard the pass did not cause', async function (assert) {
@@ -592,9 +668,9 @@ module(basename(import.meta.filename), function () {
       // graph without the pass having done anything to deserve it, which is
       // the case `loaderEpoch` describes wrongly by billing the pass for it.
       //
-      // Settles the refill for the same reason as the test above: a stolen
-      // tab arrives warm, so the warming visit would find nothing left to
-      // evaluate and the count assertion below would read zero.
+      // Settles the refill for the same reason as the test above, so the
+      // warming visit commandeers a fresh standby at once rather than parking
+      // for one.
       await prerenderer.warmStandbys();
       const cardURL = `${realmURL}1`;
       let base = {
@@ -630,6 +706,10 @@ module(basename(import.meta.filename), function () {
       assert.ok(
         (epochCarrying.meta?.diagnostics?.moduleEvaluationCount ?? 0) > 0,
         `and pays to rebuild it, got: ${JSON.stringify(epochCarrying.meta?.diagnostics?.moduleEvaluationCount)}`,
+      );
+      assert.ok(
+        (epochCarrying.meta?.diagnostics?.moduleReEvaluationCount ?? 0) > 0,
+        `by evaluating again what the warming visit evaluated, got: ${JSON.stringify(epochCarrying.meta?.diagnostics?.moduleReEvaluationCount)}`,
       );
     });
 
@@ -5629,14 +5709,8 @@ module(basename(import.meta.filename), function () {
           }),
         ]);
         // `disposeAffinity` only KICKS standby refill — it doesn't await
-        // it. If the next test claims a tab before that kick produces a
-        // standby AND `#ensureStandbyPool`'s awaited retry also can't
-        // produce one, `#selectEntryForAffinity` falls through to the
-        // cross-affinity-steal escape hatch and reassigns an idle tab
-        // from another realm — keeping the donor's `pageId`. The
-        // "distinct pages per realm" test then sees `r1.pool.pageId ===
-        // r2.pool.pageId` and fails. Waiting here makes the next
-        // affinity-pooling test deterministic on the standby path.
+        // it. Waiting here lets the next affinity-pooling test commandeer
+        // a ready standby rather than park for one.
         await prerenderer.warmStandbys();
       };
 
@@ -7053,14 +7127,10 @@ module(basename(import.meta.filename), function () {
             url: testCardURL2,
             auth: auth(),
           });
-          // When this fails it's almost always the cross-affinity-steal
-          // fallback in `#selectEntryForAffinity` — `pageId` is equal
-          // because realm2's `getPage` repurposed realm1's idle tab
-          // when `#ensureStandbyPool` couldn't conjure a standby. Dump
-          // both call's `tabStartupMs` / `tabQueueMs` (a steal returns
-          // `tabStartupMs=0`, the standby path is non-zero) and the
-          // live queue snapshot so the CI log shows where the standby
-          // pool was when the race fired.
+          // A tab never moves to another affinity, so realm2's render gets
+          // a fresh standby. Dump both call's `tabStartupMs` / `tabQueueMs`
+          // and the live queue snapshot so the CI log shows where the
+          // standby pool was if this ever fails.
           let queueSnapshot = prerenderer.getQueueDepthSnapshot();
           assert.notStrictEqual(
             r1.pool.pageId,
@@ -7084,20 +7154,11 @@ module(basename(import.meta.filename), function () {
           // `desiredStandbyCount` caps at 1 once any tab is active, so a
           // fire-and-forget refill kicked off by the previous acquisition
           // may not have produced a real standby by the time the next
-          // sequential acquisition runs. With `queue='file'` (the path
-          // every `prerenderCard` takes) the entryList-empty branch in
-          // `#selectEntryForAffinity` skips its `ensureStandbyPool` await
-          // whenever a refill is in flight (`creatingStandbys` already
-          // counts toward `currentStandbyCount`), and the caller falls
-          // through to cross-affinity-steal. That steal repurposes a
-          // donor tab and KEEPS the donor's `pageId` — see the warning
-          // log around `#selectEntryForAffinity`'s reassign path. A
-          // chain of steals (A→B, B→C, C→A) makes `firstA.pageId ===
-          // secondA.pageId` and trips the eviction assertion below.
-          // Awaiting `warmStandbys` between phases blocks until any
-          // in-flight standby creation AND any LRU eviction kicked by
-          // the post-acquire refill have settled, so the next call
-          // commandeers a fresh standby instead of stealing.
+          // sequential acquisition runs, and that acquisition would park
+          // for it. Awaiting `warmStandbys` between phases blocks until any
+          // in-flight standby creation AND any LRU eviction kicked by the
+          // post-acquire refill have settled, so the next call commandeers
+          // a fresh standby at once.
           let firstA = await prerenderCard(prerenderer, {
             affinityType: 'realm',
             affinityValue: realmURL1,
@@ -7139,11 +7200,9 @@ module(basename(import.meta.filename), function () {
           });
           let secondAWaits = secondA.timings.waits;
           // Snapshot the live pool state at the assertion site so that
-          // if the flake recurs the YAML failure block names the donor
-          // affinity, the in-flight standby count, and per-call wait
-          // shape (`tabStartupMs=0` signals a steal; non-zero signals
-          // the standby path). Without this the only hint a reviewer
-          // gets is two identical UUIDs and no provenance.
+          // if it ever fails the YAML failure block names the in-flight
+          // standby count and per-call wait shape. Without this the only
+          // hint a reviewer gets is two identical UUIDs and no provenance.
           let queueSnapshot = prerenderer.getQueueDepthSnapshot();
           let diagnostics =
             `firstA.pageId=${firstA.pool.pageId} ` +
@@ -7985,7 +8044,7 @@ module(basename(import.meta.filename), function () {
           }
         });
 
-        test('queued cross-realm requests realign the tab per request', async function (assert) {
+        test('a queued cross-realm request waits for a tab of its own realm', async function (assert) {
           let { pool } = makeStubPagePool({ maxPages: 1 });
           await pool.warmStandbys();
 
@@ -8022,7 +8081,17 @@ module(basename(import.meta.filename), function () {
           );
           assert.true(
             pool.getWarmAffinities().includes('realm-b'),
-            'tab realigned to realm-b when queued request starts',
+            'realm-b has a tab when its queued request starts',
+          );
+          assert.notStrictEqual(
+            third.pageId,
+            first.pageId,
+            "realm-b's request does not run on realm-a's tab",
+          );
+          assert.notStrictEqual(
+            third.pageId,
+            blocker.pageId,
+            "realm-b's request does not run on realm-c's tab",
           );
           third.release();
 
@@ -8067,7 +8136,7 @@ module(basename(import.meta.filename), function () {
           }
         });
 
-        test('queues same-realm request when tab is transitioning', async function (assert) {
+        test("a cross-realm request never takes another realm's tab, busy or freed", async function (assert) {
           let { pool } = makeStubPagePool({
             maxPages: 1,
             disableStandbyRefill: true,
@@ -8078,46 +8147,31 @@ module(basename(import.meta.filename), function () {
 
             let first = await pool.getPage('realm-a');
 
-            let crossResolved = false;
             let sameResolved = false;
-            let crossPromise = pool.getPage('realm-b').then((lease) => {
-              crossResolved = true;
-              return lease;
-            });
+            let crossPromise = pool.getPage('realm-b');
             let samePromise = pool.getPage('realm-a').then((lease) => {
               sameResolved = true;
               return lease;
             });
 
-            await new Promise((resolve) => setTimeout(resolve, 5));
-            assert.false(
-              crossResolved,
-              'cross-realm request waits for the busy tab',
+            await assert.rejects(
+              crossPromise,
+              /No standby page available for prerender/,
+              'the cross-realm request finds no tab it may take',
             );
-            assert.false(
-              sameResolved,
-              'same-realm request queues even while transitioning',
-            );
+            assert.false(sameResolved, 'the same-realm request queues');
 
             first.release();
-
-            let cross = await crossPromise;
-            assert.strictEqual(
-              cross.pageId,
-              first.pageId,
-              'cross-realm request uses the existing tab',
-            );
-            cross.release();
 
             let same = await samePromise;
             assert.strictEqual(
               same.pageId,
               first.pageId,
-              'same-realm request uses the same tab',
+              'the same-realm request uses the same tab',
             );
             assert.false(
               pool.getWarmAffinities().includes('realm-b'),
-              'tab realigned back to realm-a after same-realm request',
+              "the tab is still realm-a's",
             );
             same.release();
           } finally {
@@ -10225,9 +10279,79 @@ module(basename(import.meta.filename), function () {
                 },
               },
             },
+            // Reads its linked card in the fitted template only.
+            'shelf.gts': `
+              import { CardDef, field, linksTo, Component } from '@cardstack/base/card-api';
+              import { Person } from './person';
+              export class Shelf extends CardDef {
+                static displayName = "Shelf";
+                @field favorite = linksTo(Person);
+                static isolated = class extends Component<typeof this> {
+                  <template>A shelf</template>
+                }
+                static fitted = class extends Component<typeof this> {
+                  <template>{{@model.favorite.name}}</template>
+                }
+              }
+            `,
+            'shelf.json': {
+              data: {
+                attributes: {},
+                relationships: {
+                  favorite: {
+                    links: {
+                      self: './maple',
+                    },
+                  },
+                },
+                meta: {
+                  adoptsFrom: {
+                    module: rri('./shelf'),
+                    name: 'Shelf',
+                  },
+                },
+              },
+            },
           },
         },
       ],
+    });
+
+    test('a prerender-html visit reports what only a format other than isolated reads', async function (assert) {
+      let html = (
+        await prerenderer.prerenderVisit({
+          affinityType: 'realm',
+          affinityValue: realmURL,
+          realm: realmURL,
+          url: `${realmURL}shelf.json`,
+          auth: auth(),
+          visitType: 'prerender-html',
+          renderOptions: { cardRender: true },
+        })
+      ).response;
+
+      assert.notOk(
+        html.card?.error,
+        `the visit completed without error: ${JSON.stringify(html.card?.error?.error ?? null)}`,
+      );
+      let isolatedHTML = html.card?.isolatedHTML;
+      assert.strictEqual(
+        typeof isolatedHTML,
+        'string',
+        'the isolated template renders',
+      );
+      assert.false(
+        String(isolatedHTML).includes('Maple'),
+        'the isolated template does not read the linked card',
+      );
+      assert.true(
+        JSON.stringify(html.card?.fittedHTML ?? null).includes('Maple'),
+        'the fitted template reads the linked card',
+      );
+      assert.true(
+        (html.card?.deps ?? []).some((dep) => dep.endsWith('/maple.json')),
+        `the deps name the linked card: ${JSON.stringify(html.card?.deps ?? null)}`,
+      );
     });
 
     test('all three passes populate all sub-fields', async function (assert) {

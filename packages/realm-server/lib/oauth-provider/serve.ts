@@ -4,8 +4,8 @@ import type Router from '@koa/router';
 import { CLIENT_IP_HEADER } from '@cardstack/runtime-common';
 import { fullRequestURL } from '../../middleware/index.ts';
 import {
-  handleMCP,
   handleMCPMethodNotAllowed,
+  mcpHandler,
 } from '../../handlers/handle-mcp.ts';
 import {
   OAUTH_AUTHORIZATION_PATH,
@@ -74,6 +74,7 @@ export function registerOAuthProviderRoutes(
     issuer,
     registry,
     resourceController,
+    mcpTools,
   }: OAuthProviderService,
   consentDeps: ConsentRouteDeps,
 ) {
@@ -114,15 +115,17 @@ export function registerOAuthProviderRoutes(
       Promise.resolve(handle(ctxt, async () => {}));
 
   router.get(OAUTH_DISCOVERY_PATH, onIssuerHost(serve));
-  // The placeholder MCP endpoint (`handle-mcp.ts`), behind its resource's
-  // controller. It is stateless, so `GET` (an event stream) and `DELETE` (a
-  // session's end) serve nothing and look at no token.
+  // The MCP server (`handle-mcp.ts`), behind its resource's controller. It is
+  // stateless, so `GET` (an event stream) and `DELETE` (a session's end)
+  // serve nothing and look at no token. `/mcp` is in the registry only where
+  // the provider serves every resource: never in `pre-registered` mode.
   let mcp = registry.find(
     (resource) =>
       !resource.testOnly && resourcePath(resource) === MCP_RESOURCE_PATH,
   );
   if (mcp) {
     let controller = resourceController(mcp);
+    let handleMCP = mcpHandler({ issuer, resource: mcp, tools: mcpTools });
     router.post(
       MCP_RESOURCE_PATH,
       onIssuerHost((ctxt) =>

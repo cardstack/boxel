@@ -1,7 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { basename, join } from 'path';
 import { randomBytes } from 'node:crypto';
+import { basename, join } from 'path';
 import fsExtra from 'fs-extra';
 import { dirSync } from 'tmp';
 
@@ -46,6 +46,7 @@ import {
   OAUTH_TEST_SERVER_URL,
   ROOMY_LIMIT,
   ROOMY_TOKEN_LIMIT,
+  mintOAuthToken,
 } from './helpers/oauth-provider-flow.ts';
 import {
   testOAuthProviderConfig,
@@ -60,7 +61,6 @@ import {
   revokeUserOAuthGrants,
 } from '../lib/oauth-provider/grants.ts';
 import { pseudonym } from '../lib/oauth-provider/events.ts';
-import { sha256Hex } from '../lib/oauth-provider/objects.ts';
 import { logLinesDuring } from './helpers/log-capture.ts';
 import { oauthEvents } from './helpers/oauth-provider-events.ts';
 import {
@@ -192,38 +192,19 @@ module(basename(import.meta.filename), function (hooks) {
     },
   });
 
-  // An access token as the provider stores one: its hash, bound to one
-  // resource, on a grant of its own.
-  async function oauthToken(
+  // An access token as the provider stores one, on a grant of its own.
+  function oauthToken(
     user: string,
     {
       scope = 'boxel:read boxel:write',
       resource = BOXEL_API,
     }: { scope?: string; resource?: string } = {},
   ): Promise<{ token: string; grantId: string }> {
-    let grantId = randomBytes(16).toString('base64url');
-    let token = randomBytes(32).toString('base64url');
-    await dbAdapter.execute(
-      `INSERT INTO oauth_provider_grants
-         (id, user_id, client_id, resources, renewing, expires_at)
-         VALUES ($1, $2::uuid, 'boxel-cli', $3::jsonb, false,
-                 now() + interval '1 hour')`,
-      {
-        bind: [
-          grantId,
-          userIds[user],
-          JSON.stringify({ [resource]: scope.split(' ') }),
-        ],
-      },
-    );
-    await dbAdapter.execute(
-      `INSERT INTO oauth_provider_tokens
-         (id_hash, kind, grant_id, resource, scope, payload, expires_at)
-         VALUES (decode($1, 'hex'), 'AccessToken', $2, $3, $4, '{}'::jsonb,
-                 now() + interval '10 minutes')`,
-      { bind: [sha256Hex(token), grantId, resource, scope] },
-    );
-    return { token, grantId };
+    return mintOAuthToken(dbAdapter, {
+      userId: userIds[user],
+      resource,
+      scope,
+    });
   }
 
   // A tab token as `/_run-command` or a capture mints one, for the realm
@@ -397,8 +378,10 @@ module(basename(import.meta.filename), function (hooks) {
         response.headers['www-authenticate'],
       );
       assert.true(
-        /scope="boxel:write"/.test(response.headers['www-authenticate'] ?? ''),
-        'the challenge names the scope that would admit it',
+        /scope="boxel:read boxel:write"/.test(
+          response.headers['www-authenticate'] ?? '',
+        ),
+        'the challenge names the scope the token holds plus the one that would admit it',
       );
       let unwritten = await request()
         .get('/notes.md')
@@ -448,7 +431,17 @@ module(basename(import.meta.filename), function (hooks) {
         .set('Authorization', `Bearer ${token}`)
         .send({});
       assert.strictEqual(response.status, 403, response.text);
-      assert.strictEqual(response.body.error, 'insufficient_scope');
+      assert.true(
+        /scope="boxel:read boxel:write"/.test(
+          response.headers['www-authenticate'] ?? '',
+        ),
+        'the challenge names the scope the token holds plus the one that would admit it',
+      );
+      assert.deepEqual(
+        response.body,
+        { error: 'insufficient_scope', scope: 'boxel:read boxel:write' },
+        'the body names the same scopes',
+      );
     });
   });
 
@@ -1015,6 +1008,12 @@ module(basename(import.meta.filename), function (hooks) {
         403,
         `a boxel:read grant can't write: ${refused.text}`,
       );
+      assert.true(
+        /error="insufficient_scope", .*scope="boxel:read boxel:write"/.test(
+          refused.headers['www-authenticate'] ?? '',
+        ),
+        `refused at the scopes' ceiling, naming the grant's scope and the one to add: ${refused.headers['www-authenticate']}`,
+      );
     });
 
     test('a capture’s never writes, whatever its grant allows', async function (assert) {
@@ -1022,6 +1021,15 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual((await readCardWith(token)).status, 200);
       let refused = await writeSourceWith(token);
       assert.strictEqual(refused.status, 403, refused.text);
+      let challenge = refused.headers['www-authenticate'] ?? '';
+      assert.true(
+        /error="insufficient_scope"/.test(challenge),
+        `refused by the capture's purpose: ${challenge}`,
+      );
+      assert.false(
+        /scope=/.test(challenge),
+        `no sign-in can change what a capture may do, so the challenge names no scope: ${challenge}`,
+      );
       let unwritten = await request()
         .get('/notes.md')
         .set('Accept', SupportedMimeType.CardSource)
@@ -1254,13 +1262,16 @@ module(basename(import.meta.filename), function (hooks) {
         `${label}: the challenge says insufficient_scope`,
       );
       assert.true(
-        /scope="boxel:spend-credit"/.test(challenge),
-        `${label}: the challenge names boxel:spend-credit`,
+        /scope="boxel:read boxel:write boxel:spend-credit"/.test(challenge),
+        `${label}: the challenge names the grant's scopes plus boxel:spend-credit`,
       );
       assert.deepEqual(
         response.body,
-        { error: 'insufficient_scope', scope: 'boxel:spend-credit' },
-        `${label}: the body names it too`,
+        {
+          error: 'insufficient_scope',
+          scope: 'boxel:read boxel:write boxel:spend-credit',
+        },
+        `${label}: the body names them too`,
       );
     }
 
@@ -1437,14 +1448,14 @@ module(basename(import.meta.filename), function (hooks) {
       let response = await signInToken(`Bearer ${token}`, 'browser');
       assert.strictEqual(response.status, 403, response.text);
       assert.true(
-        /scope="boxel:sign-in-as-you"/.test(
+        /scope="boxel:read boxel:write boxel:sign-in-as-you"/.test(
           response.headers['www-authenticate'] ?? '',
         ),
-        'the challenge names boxel:sign-in-as-you',
+        'the challenge names the grant’s scopes plus boxel:sign-in-as-you',
       );
       assert.deepEqual(response.body, {
         error: 'insufficient_scope',
-        scope: 'boxel:sign-in-as-you',
+        scope: 'boxel:read boxel:write boxel:sign-in-as-you',
       });
     });
 

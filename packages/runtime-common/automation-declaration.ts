@@ -628,8 +628,8 @@ function readRealms(
         'invalid-realm',
         path,
         value === undefined
-          ? 'Every workspace the automation reads needs the workspace URL'
-          : `"${value}" is not a workspace URL; give the URL of the workspace the automation reads`,
+          ? 'Every workspace the automation reads or writes needs the workspace URL'
+          : `"${value}" is not a workspace URL; give the URL of the workspace the automation reads or writes`,
       );
       continue;
     }
@@ -641,7 +641,7 @@ function readRealms(
       report(
         'own-realm',
         path,
-        `Every run reads the automation's own workspace already; remove ${realm} from the workspaces the automation reads`,
+        `Every run reads the automation's own workspace already; remove ${realm} from the workspaces the automation reads or writes`,
       );
       continue;
     }
@@ -649,7 +649,7 @@ function readRealms(
       report(
         'always-readable-realm',
         path,
-        `Every run reads ${realm} already; remove ${realm} from the workspaces the automation reads`,
+        `Every run reads ${realm} already; remove ${realm} from the workspaces the automation reads or writes`,
       );
       continue;
     }
@@ -657,7 +657,7 @@ function readRealms(
       report(
         'duplicate-realm',
         path,
-        `The workspaces the automation reads name ${realm} more than once`,
+        `The workspaces the automation reads or writes name ${realm} more than once`,
       );
       continue;
     }

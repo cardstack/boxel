@@ -130,6 +130,46 @@ export function heartbeatJob(reservationId: number | undefined): void {
   jobHeartbeats.get(reservationId)?.();
 }
 
+// ── Released jobs ──────────────────────────────────────────────────────────
+//
+// The queue stops waiting for a handler when the job goes quiet for a whole
+// deadline, or when something other than its worker finishes the job (a realm
+// delete cancels the realm's running index and prerender jobs). The handler
+// itself is not interrupted: its worker moves on and the handler runs next to
+// the next job until it settles. A handler that loops over many files checks
+// `throwIfJobReleased` between them, so a released handler stops after the
+// file it is on instead of working through the rest of its batch. The
+// prerender pass's earlier phases that also run long, the module pre-warm
+// sweep and the wait for its spawning index passes, check `jobReleased` and
+// end early, leaving the visit loop's check to stop the pass.
+let releasedJobs = new Set<number>();
+
+export class JobReleasedError extends Error {
+  name = 'JobReleasedError';
+}
+
+// Called by the queue once it stops waiting for the handler holding
+// `reservationId`; the queue forgets the reservation when the handler settles.
+export function releaseJob(reservationId: number): void {
+  releasedJobs.add(reservationId);
+}
+
+export function forgetReleasedJob(reservationId: number): void {
+  releasedJobs.delete(reservationId);
+}
+
+export function jobReleased(reservationId: number | undefined): boolean {
+  return reservationId != null && releasedJobs.has(reservationId);
+}
+
+export function throwIfJobReleased(reservationId: number | undefined): void {
+  if (jobReleased(reservationId)) {
+    throw new JobReleasedError(
+      `the queue released reservation ${reservationId}, so its handler stops`,
+    );
+  }
+}
+
 export const systemInitiatedPriority = 1;
 export const systemInitiatedPrerenderHtmlPriority = 0;
 

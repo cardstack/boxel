@@ -51,6 +51,7 @@ import {
   returnAutomationRunToWaiting,
   recordAutomationRunAdmitted,
   recordAutomationRunScript,
+  recordAutomationRunScriptEnded,
   recordAutomationRunVersion,
   startAutomationRunAttempt,
   waitAutomationRun,
@@ -697,7 +698,12 @@ async function attemptRun(
       operationsAdmitted,
     );
   }
-  if (!(await recordAutomationRunAdmitted(dbAdapter, runId, attempt))) {
+  if (
+    !(await recordAutomationRunAdmitted(dbAdapter, runId, attempt, {
+      ...caps,
+      seconds: runLimitSeconds,
+    }))
+  ) {
     log.info(`${tag} left alone: another attempt owns the run, or it ended`);
     return { state: 'left', reason: 'superseded' };
   }
@@ -895,6 +901,17 @@ async function attemptRun(
     // staged as the batch it shows, discards the overlay, and nothing
     // reaches the realm.
     return await finish(ctx, tag, runId, attempt, { state: 'complete' });
+  }
+  // The script is over, and what follows is the commit, whichever way it
+  // ends: a realm can refuse it before the run claims it, or release the
+  // claim, and the run's last milestone still ends here. An attempt that no
+  // longer owns the running run records no end; the commit refuses it too.
+  if (await recordAutomationRunScriptEnded(dbAdapter, runId, attempt)) {
+    await ctx.reportRunChange?.(runId);
+  } else {
+    log.info(
+      `${tag} recorded no script end: another attempt owns the run, or it ended`,
+    );
   }
   return await commit(
     ctx,

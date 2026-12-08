@@ -1,99 +1,125 @@
-// A placeholder MCP endpoint at `/mcp`. It exists only to prove that an OAuth
-// access token reaches a resource, for tests and the staging run with an MCP
-// client such as MCP Inspector. The MCP server replaces it.
+// Boxel's MCP server at `/mcp` (`@cardstack/mcp-server`), mounted behind its
+// OAuth resource's controller (`lib/oauth-provider/resource.ts`), so only a
+// request with a valid token for `/mcp` gets here. Its caller is
+// `ctxt.state.oauthCaller`; the token itself never gets here (ADR 021 §1.5).
+// The MCP server reads only the caller's scopes, and hands the caller back to
+// its telemetry, which names it on the log line.
 //
-// It answers the MCP basics and nothing more: `initialize`, `ping` and
-// `tools/list`, which lists no tools. It is stateless, with plain JSON
-// responses: no session, and no event stream. A body over
-// `MCP_MAX_BODY_BYTES` is answered `413` unread. The resource's controller
-// runs first (`lib/oauth-provider/resource.ts`), so only a request with a
-// valid token for `/mcp` gets here. Its caller, with the scopes the token
-// holds, is `ctxt.state.oauthCaller`; the token itself never gets here
-// (ADR 021 §1.5).
+// Each tool names the scope it needs where it is defined, and a request that
+// calls a tool whose scope the caller doesn't hold is answered `403
+// insufficient_scope`, as the controller answers a route outside a token's
+// scopes, and logged as the same refusal (ADR 021 §1.3).
 //
-// Each tool names the scope it needs where it is defined, and a tool call is
-// admitted only when the caller's scopes include it (ADR 021 §1.3). There are
-// no tools, so every tool call is refused.
+// Each tool call is logged on the `boxel:mcp` channel (`lib/mcp-telemetry.ts`),
+// a refused one included.
+//
+// It is stateless, with plain JSON responses: no session, and no event
+// stream. A body over `MCP_MAX_BODY_BYTES` is answered `413` unread, and the
+// MCP server answers a JSON-RPC batch `400`.
 
 import type Koa from 'koa';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import {
-  CallToolRequestSchema,
-  ErrorCode,
-  ListToolsRequestSchema,
-  McpError,
-} from '@modelcontextprotocol/sdk/types.js';
+  stepUpScopes,
+  type OAuthCaller,
+} from '@cardstack/runtime-common/oauth-route-admission';
+import { createMcpHandler } from '@cardstack/mcp-server/src/handler';
+import type { McpTool } from '@cardstack/mcp-server/src/types';
 import {
   fetchRequestFromContext,
   setRequestText,
 } from '../middleware/index.ts';
+import { clientIdForLogs } from '../lib/oauth-provider/client-metadata-document.ts';
+import { logCallerRefused } from '../lib/oauth-provider/events.ts';
+import {
+  mcpTelemetry,
+  type RealmServerMcpCaller,
+} from '../lib/mcp-telemetry.ts';
+import type { OAuthResource } from '../lib/oauth-provider/registry.ts';
+import { bearerChallenge } from '../lib/oauth-provider/resource.ts';
 
-export const MCP_SERVER_NAME = 'boxel-mcp-placeholder';
+export { MCP_SERVER_NAME } from '@cardstack/mcp-server/src/handler';
 
 // The largest body `/mcp` reads. Any account can get a token, so a body is
 // refused as soon as its declared length or the bytes received pass this,
-// and is never held whole. The placeholder's requests are a few hundred bytes.
-export const MCP_MAX_BODY_BYTES = 64 * 1024;
+// and is never held whole. It leaves room for a tool call that writes a file.
+export const MCP_MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 class BodyTooLarge extends Error {}
 
-function placeholderServer(): Server {
-  let server = new Server(
-    { name: MCP_SERVER_NAME, version: '0.0.0' },
-    { capabilities: { tools: {} } },
-  );
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }));
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    throw new McpError(
-      ErrorCode.InvalidParams,
-      `Unknown tool: ${request.params.name}`,
-    );
+// `POST /mcp`, for the `/mcp` resource of the provider at `issuer`.
+export function mcpHandler({
+  issuer,
+  resource,
+  tools,
+}: {
+  issuer: string;
+  resource: OAuthResource;
+  tools: readonly McpTool[];
+}): (ctxt: Koa.Context) => Promise<void> {
+  let handle = createMcpHandler<RealmServerMcpCaller>({
+    realmAccess: {},
+    outcomes: {},
+    limits: {},
+    telemetry: mcpTelemetry,
+    docs: {},
+    tools,
   });
-  return server;
-}
-
-// `POST /mcp`. A new server and transport answer each request, since nothing
-// is kept between requests.
-export async function handleMCP(ctxt: Koa.Context): Promise<void> {
-  try {
-    setRequestText(ctxt, await readBody(ctxt));
-  } catch (error) {
-    if (error instanceof BodyTooLarge) {
-      return jsonRPCError(
-        ctxt,
-        413,
-        `The request body is larger than ${MCP_MAX_BODY_BYTES} bytes.`,
-      );
+  return async (ctxt) => {
+    // The controller, mounted ahead of this handler, sets it.
+    let caller = ctxt.state.oauthCaller as OAuthCaller | undefined;
+    if (!caller) {
+      throw new Error('/mcp was reached without its OAuth controller');
     }
-    throw error;
-  }
-  let server = placeholderServer();
-  let transport = new WebStandardStreamableHTTPServerTransport({
-    sessionIdGenerator: undefined,
-    enableJsonResponse: true,
-  });
-  try {
-    await server.connect(transport);
-    let response = await transport.handleRequest(
-      await fetchRequestFromContext(ctxt),
-    );
+    try {
+      setRequestText(ctxt, await readBody(ctxt));
+    } catch (error) {
+      if (error instanceof BodyTooLarge) {
+        return jsonRPCError(
+          ctxt,
+          413,
+          `The request body is larger than ${MCP_MAX_BODY_BYTES} bytes.`,
+        );
+      }
+      throw error;
+    }
+    let result = await handle(await fetchRequestFromContext(ctxt), {
+      scopes: caller.scopes,
+      oauthCaller: caller,
+    });
+    if (!(result instanceof Response)) {
+      logCallerRefused(
+        caller,
+        clientIdForLogs(caller.clientId),
+        'insufficient-scope',
+        resource.id,
+        `token refused: insufficient scope for tool ${result.tool}, resource ${resource.id}, client ${caller.clientId}`,
+      );
+      ctxt.status = 403;
+      // The challenge names the scopes the caller holds as well as the
+      // tool's (ADR 021 §1.3).
+      ctxt.set(
+        'WWW-Authenticate',
+        bearerChallenge(issuer, resource, {
+          error: 'insufficient_scope',
+          scope: stepUpScopes(caller.scopes, [result.scope]),
+        }),
+      );
+      ctxt.body = { error: 'insufficient_scope' };
+      return;
+    }
     // The body is set before the status, and an empty one as `null`: Koa
     // would otherwise write its status message as the body of a response
     // that has none, such as the `202` that answers notifications.
-    let body = await response.text();
+    let body = await result.text();
     ctxt.body = body || null;
-    ctxt.status = response.status;
+    ctxt.status = result.status;
     // Koa sets the length from the body it writes.
-    response.headers.forEach((value, name) => {
+    result.headers.forEach((value, name) => {
       if (name !== 'content-length') {
         ctxt.set(name, value);
       }
     });
-  } finally {
-    await transport.close();
-    await server.close();
-  }
+  };
 }
 
 // `GET` and `DELETE /mcp`. A stateless server opens no event stream and has no

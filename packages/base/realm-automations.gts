@@ -151,11 +151,38 @@ interface StateLook {
   dot: boolean;
 }
 
-// The automation's state as a chip. A run in progress reads as Running
-// whatever the row's state, since the run is what a viewer watches.
+// Whether Boxel goes on running the automation's runs: active, or done with
+// the run of its last slot still going, since the tick marks the automation
+// done in the pass that starts that run.
+function runsGoOn(automation: Automation) {
+  let { attributes } = automation;
+  return (
+    attributes.switchedOn &&
+    (attributes.state === 'active' || attributes.state === 'done')
+  );
+}
+
+// The automation's run in progress, when the run is waiting for batched AI
+// between passes and the automation's state has nothing more pressing to
+// say. A pause or a wait for key approval holds a waiting run too, so the
+// automation's state says why. Waiting for credits doesn't hold the run, but
+// the payer has to add credits for the run's next pass to go on, so the
+// chip says that.
+function runWaitingForBatchedAI(automation: Automation) {
+  let { currentRun } = automation.attributes;
+  return currentRun?.waiting && runsGoOn(automation) ? currentRun : undefined;
+}
+
+// The automation's state as a chip. A running run reads as Running whatever
+// the row's state, and a run waiting for batched AI reads as Waiting for
+// batched AI while the automation is on, since the run is what a viewer
+// watches.
 export function automationStateLook(automation: Automation): StateLook {
   let { attributes } = automation;
-  if (attributes.currentRun) {
+  if (runWaitingForBatchedAI(automation)) {
+    return { label: 'Waiting for batched AI', tone: 'info', dot: true };
+  }
+  if (attributes.currentRun && !attributes.currentRun.waiting) {
     return { label: 'Running', tone: 'info', dot: false };
   }
   if (!attributes.switchedOn) {
@@ -189,13 +216,13 @@ const PAUSED_BECAUSE: Record<string, string> = {
   'payer-lost-access':
     'Boxel paused the automation because the payer’s account can no longer pay for runs.',
   'realms-changed':
-    'Boxel paused the automation because someone added a workspace for the automation to read that the payer didn’t agree to.',
+    'Boxel paused the automation because someone added a workspace to the automation, or set a workspace to Read and write, without the payer’s agreement.',
   'realm-access-lost':
-    'Boxel paused the automation because the payer is no longer a realm administrator of a workspace the automation reads.',
+    'Boxel paused the automation because the payer is no longer a realm administrator of a workspace the automation reads or writes.',
   'read-realm-archived':
-    'Boxel paused the automation because someone archived a workspace the automation reads.',
+    'Boxel paused the automation because someone archived a workspace the automation reads or writes.',
   'read-realm-deleted':
-    'Boxel paused the automation because someone deleted a workspace the automation reads.',
+    'Boxel paused the automation because someone deleted a workspace the automation reads or writes.',
   'realm-archived':
     'Boxel paused the automation because someone archived this workspace.',
   'repeated-failures':
@@ -217,19 +244,19 @@ const PAUSED_SHORT: Record<string, string> = {
     'Paused: the maker of a trigger’s webhook is no longer a realm administrator',
   'payer-lost-access': 'Paused: the payer’s account can no longer pay for runs',
   'realms-changed':
-    'Paused: the automation reads a workspace the payer didn’t agree to',
+    'Paused: the payer didn’t agree to a workspace the automation reads or writes',
   'realm-access-lost':
-    'Paused: the payer no longer administers a workspace the automation reads',
+    'Paused: the payer no longer administers a workspace the automation reads or writes',
   'read-realm-archived':
-    'Paused: someone archived a workspace the automation reads',
+    'Paused: someone archived a workspace the automation reads or writes',
   'read-realm-deleted':
-    'Paused: someone deleted a workspace the automation reads',
+    'Paused: someone deleted a workspace the automation reads or writes',
   'realm-archived': 'Paused: someone archived this workspace',
   'repeated-failures': 'Paused: the runs failed several times in a row',
   'invalid-declaration': 'Paused: the automation’s settings have problems',
 };
 
-// The pauses about a workspace the runs read, which name that workspace when
+// The pauses about a workspace the runs read or write, which name that workspace when
 // the pause recorded it.
 function readRealmPause(
   reason: string | null,
@@ -242,17 +269,17 @@ function readRealmPause(
   switch (reason) {
     case 'realm-access-lost':
       return {
-        because: `Boxel paused the automation because the payer is no longer a realm administrator of ${named}, which the automation reads.`,
+        because: `Boxel paused the automation because the payer is no longer a realm administrator of ${named}, which the automation reads or writes.`,
         short: `Paused: the payer no longer administers ${named}`,
       };
     case 'read-realm-archived':
       return {
-        because: `Boxel paused the automation because someone archived ${named}, which the automation reads.`,
+        because: `Boxel paused the automation because someone archived ${named}, which the automation reads or writes.`,
         short: `Paused: someone archived ${named}`,
       };
     case 'read-realm-deleted':
       return {
-        because: `Boxel paused the automation because someone deleted ${named}, which the automation reads.`,
+        because: `Boxel paused the automation because someone deleted ${named}, which the automation reads or writes.`,
         short: `Paused: someone deleted ${named}`,
       };
     default:
@@ -288,10 +315,10 @@ export function pausedBecause(automation: Automation): string {
   );
 }
 
-// Why Boxel paused an automation in another workspace that reads this one, in
-// a few words for the automation's row in this workspace's list. A reason
-// about the automation's own workspace says so, since “this workspace” here
-// is the workspace the automation reads.
+// Why Boxel paused an automation in another workspace that reads or writes
+// this one, in a few words for the automation's row in this workspace's list.
+// A reason about the automation's own workspace says so, since “this
+// workspace” here is the workspace the automation reads or writes.
 const READER_PAUSED_SHORT: Record<string, string> = {
   requested: 'Paused by a realm administrator of the automation’s workspace',
   'webhook-owner-lost-access':
@@ -330,13 +357,13 @@ export function automationNoticeText(
     (
       readRealmPause(reason, notice.realms)?.because ?? PAUSED_BECAUSE[reason]!
     ).replace('Boxel paused the automation', `Boxel paused ${name}`);
-  // The workspaces a pause about the realms the runs read names, or words
+  // The workspaces a pause about the realms the runs read or write names, or words
   // for them when the notice doesn't name them.
   let named = notice.realms?.length
     ? workspaceList(notice.realms)
     : 'the workspace';
   let resume =
-    'Then someone who administers this workspace and each workspace the automation reads can resume the automation.';
+    'Then someone who administers this workspace and each workspace the automation reads or writes can resume the automation.';
   let operation = notice.operation
     ? `the operation “${notice.operation.name}”`
     : undefined;
@@ -371,7 +398,7 @@ export function automationNoticeText(
     case 'realms-changed':
       return {
         happened: paused(notice.reason),
-        fix: 'The payer should resume the automation to agree to the workspaces the automation reads.',
+        fix: 'The payer should resume the automation to agree to the workspaces the automation reads or writes.',
       };
     case 'realm-access-lost':
       return {
@@ -486,11 +513,21 @@ function credentialFix(notice: AutomationNotice): string {
 }
 
 // Where a run in progress is: the milestone the script last reported, with
-// the last task the script reported inside the milestone.
+// the last task the script reported inside the milestone, the milestone a
+// run waits for batched AI in, or, once the script is over, the commit.
 export function runningText(automation: Automation): string | undefined {
+  let waiting = runWaitingForBatchedAI(automation);
+  if (waiting) {
+    return waiting.milestone
+      ? `Waiting for batched AI in “${waiting.milestone}”`
+      : 'Waiting for batched AI';
+  }
   let run = automation.attributes.currentRun;
-  if (!run) {
+  if (!run || run.waiting) {
     return undefined;
+  }
+  if (run.committing) {
+    return 'Saving the script’s changes';
   }
   if (!run.milestone) {
     return 'Running, before the first milestone';
@@ -985,7 +1022,8 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                 data-test-realm-automation-readers
               >
                 <h3 id='realm-automation-readers-title' class='readers-title'>
-                  Automations in other workspaces that read this workspace
+                  Automations in other workspaces that read or write this
+                  workspace
                 </h3>
                 {{#if this.readersFailed}}
                   <Alert
@@ -1022,7 +1060,7 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                   </p>
                   <List
                     @items={{this.readers}}
-                    @label='Automations in other workspaces that read this workspace'
+                    @label='Automations in other workspaces that read or write this workspace'
                     @rowLabel={{readerTitle}}
                     @divided={{false}}
                     data-test-realm-automation-readers-list
@@ -1040,7 +1078,8 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                     @size='s'
                     data-test-realm-automation-readers-empty
                   >
-                    No automation in another workspace reads this workspace.
+                    No automation in another workspace reads or writes this
+                    workspace.
                   </EmptyState>
                 {{/if}}
               </section>
@@ -1180,16 +1219,15 @@ class AutomationGlance extends GlimmerComponent<AutomationGlanceSignature> {
     return glanceText(this.args.automation);
   }
 
-  // The open batches of an active automation with no run in progress, when
-  // the earliest deadline comes before the next run: the automation's run
-  // waits on batched AI until then. Past the deadline, the run waits for the
-  // tick to start its next pass.
+  // The open batches of an automation whose runs go on, with no run
+  // running, when the earliest deadline comes before the next run: the
+  // automation's run waits on batched AI until then. Past the deadline, the
+  // run waits for the tick to start its next pass.
   private get waitingBatches() {
     let { attributes } = this.args.automation;
     let batches =
-      !attributes.currentRun &&
-      attributes.switchedOn &&
-      attributes.state === 'active'
+      (!attributes.currentRun || attributes.currentRun.waiting) &&
+      runsGoOn(this.args.automation)
         ? attributes.openBatches
         : null;
     if (!batches) {
@@ -1200,6 +1238,12 @@ class AutomationGlance extends GlimmerComponent<AutomationGlanceSignature> {
       return undefined;
     }
     return { ...batches, due: deadline > now() };
+  }
+
+  // The milestone the run waiting for batched AI waits in, which the
+  // waiting-batch line names beside the deadline.
+  private get waitingIn() {
+    return runWaitingForBatchedAI(this.args.automation)?.milestone ?? undefined;
   }
 
   private get nextRun() {
@@ -1221,7 +1265,8 @@ class AutomationGlance extends GlimmerComponent<AutomationGlanceSignature> {
         {{#if this.waitingBatches}}
           <span data-test-realm-automation-waiting-batch>
             {{#if this.waitingBatches.due}}
-              Waiting for batched AI, due
+              Waiting for batched AI{{#if this.waitingIn}}
+                in “{{this.waitingIn}}”{{/if}}, due
               <FormatDate
                 @date={{this.waitingBatches.nextDeadline}}
                 @dateStyle='medium'
@@ -1254,9 +1299,9 @@ class AutomationGlance extends GlimmerComponent<AutomationGlanceSignature> {
           @dot={{this.look.dot}}
           data-test-realm-automation-state={{this.look.label}}
         >
-          {{#if @automation.attributes.currentRun}}
+          {{#unless this.look.dot}}
             <Spinner @size='xs' aria-hidden='true' />
-          {{/if}}
+          {{/unless}}
           {{this.look.label}}
         </Chip>
       </:trailing>

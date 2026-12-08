@@ -212,6 +212,12 @@ import {
   type DiagnosticSessionClaim,
 } from './diagnostic-session.ts';
 import {
+  acceptedRenderSessionClaim,
+  presentsAsRenderSession,
+  renderSessionSecret,
+  type RenderSessionClaim,
+} from './render-session.ts';
+import {
   carriesRunToken,
   runTokenOf,
   runTokenContext,
@@ -593,6 +599,7 @@ import { TRANSPILE_VERSION, transpileJS } from './transpile.ts';
 import { moduleSchemaChanged } from './module-schema-change.ts';
 import { recordModuleCompile } from './module-compile-stats.ts';
 import type {
+  AnonymousRouteOptions,
   CoarseRefusal,
   Method,
   Route,
@@ -782,6 +789,8 @@ import {
   admitsRoute,
   isOAuthAccessTokenShaped,
   realmPermissionCeiling,
+  realmPermissionScopes,
+  stepUpScopes,
   type OAuthLookupResult,
   type OAuthCaller,
   type OAuthCallerRefusal,
@@ -838,6 +847,100 @@ function assignRealmConfig(
   // their lifetimes together for no gain; a settings map is small enough that
   // copying it costs nothing.
   realmInfo.config = structuredClone(config) as Record<string, JsonValue>;
+}
+
+// The RealmConfig card's `realmExtensionModules`, as data. Each entry that is
+// a code ref keeps its name and has its module resolved against the card to
+// its canonical RRI, so the host can load it from any page. An entry that is
+// not a code ref, or whose module doesn't resolve to an absolute identifier, is
+// dropped with a warning, and the realm server never loads what remains (ADR
+// 050). A realm that lists none gets null rather than no key, so the host's
+// refresh, which assigns onto the info it holds, drops a list the realm no
+// longer has.
+function assignRealmExtensionModules(
+  realmInfo: RealmInfo,
+  value: unknown,
+  relativeTo: RealmResourceIdentifier,
+  virtualNetwork: VirtualNetwork,
+  log: { warn: (message: string) => void },
+): void {
+  realmInfo.realmExtensionModules = null;
+  if (value == null) {
+    return;
+  }
+  if (!Array.isArray(value)) {
+    log.warn(
+      `ignoring the RealmConfig card's \`realmExtensionModules\`, which is ${typeof value} rather than a list of code refs`,
+    );
+    return;
+  }
+  let refs: ResolvedCodeRef[] = [];
+  for (let entry of value as unknown[]) {
+    let module = (entry as Partial<ResolvedCodeRef> | null)?.module;
+    let name = (entry as Partial<ResolvedCodeRef> | null)?.name;
+    if (
+      typeof module !== 'string' ||
+      !module ||
+      typeof name !== 'string' ||
+      !name
+    ) {
+      log.warn(
+        `ignoring an entry of the RealmConfig card's \`realmExtensionModules\` that is not a code ref: ${JSON.stringify(entry)}`,
+      );
+      continue;
+    }
+    let absolute = codeRefWithAbsoluteIdentifier(
+      { module: rri(module), name },
+      relativeTo,
+      undefined,
+    );
+    let canonical = isResolvedCodeRef(absolute)
+      ? canonicalExtensionModule(absolute.module, virtualNetwork)
+      : undefined;
+    if (!canonical) {
+      log.warn(
+        `ignoring an entry of the RealmConfig card's \`realmExtensionModules\` whose module does not resolve to an absolute identifier: ${JSON.stringify(entry)}`,
+      );
+      continue;
+    }
+    let ref: ResolvedCodeRef = { module: canonical, name };
+    // Listed twice, an extension would add its items twice. `./x` and
+    // `./x.gts` load the same module, so they count as one.
+    if (
+      refs.some(
+        (r) =>
+          r.name === ref.name &&
+          trimExecutableExtension(r.module) ===
+            trimExecutableExtension(ref.module),
+      )
+    ) {
+      continue;
+    }
+    refs.push(ref);
+  }
+  if (refs.length > 0) {
+    realmInfo.realmExtensionModules = refs;
+  }
+}
+
+// A resolved extension module in canonical RRI form (ADR 002 §1.3): an
+// http(s) URL, normalized, or its prefix form in a prefix-mapped realm.
+// Undefined for anything the virtual network can't resolve to one, such as an
+// unregistered prefix.
+function canonicalExtensionModule(
+  module: RealmResourceIdentifier,
+  virtualNetwork: VirtualNetwork,
+): RealmResourceIdentifier | undefined {
+  let url: URL;
+  try {
+    url = virtualNetwork.toURL(module);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return undefined;
+  }
+  return virtualNetwork.unresolveURL(url.href);
 }
 
 // Which card holds the realm's policy, as the RealmConfig card at `realm.json`
@@ -1025,6 +1128,11 @@ export type RealmInfo = {
   // without this, through `RenderRouteOptions.prerenderDefaultIndex`.
   // Optional to avoid forcing every RealmInfo fixture to update.
   includePrerenderedDefaultRealmIndex?: boolean | null;
+  // The RealmConfig card's `realmExtensionModules`, with each module resolved
+  // to an absolute RRI. The host loads them; the realm server only reads them
+  // as data (ADR 050). Null when the realm lists none. Optional to avoid
+  // forcing every RealmInfo fixture to update.
+  realmExtensionModules?: ResolvedCodeRef[] | null;
 };
 
 // Counts behind a favorite workspace tile's Cards / Files / Definitions row.
@@ -2137,7 +2245,7 @@ export const FILE_META_RESERVED_KEYS = new Set([
 // What a request must hold to reach a route. `administer` is the realm's
 // administration: write through the caller's own permission row (see
 // `isRealmAdministrator`). No public row and no policy grant confers it.
-type RequiredPermission = 'read' | 'write' | 'administer';
+export type RequiredPermission = 'read' | 'write' | 'administer';
 
 type CachedSourceFileEntry = {
   type: 'file';
@@ -2746,6 +2854,13 @@ export interface TokenClaims {
   // authorization treats it specially. It is signed under its own key, which
   // `Realm.#verifySession` picks for a token carrying this claim.
   diagnostic?: DiagnosticSessionClaim;
+  // Set on a render session (see `render-session.ts`): the session a realm
+  // renders its own cards under, beside `realmAuthority`. It is read-only, and
+  // reads as its `user` in any realm that user may read; its `permissions` are
+  // only what the host reads to decide what it shows. It is signed under its
+  // own key, which `Realm.#verifySession` picks for a token carrying this
+  // claim.
+  renderSession?: RenderSessionClaim;
   // Set on a run token (see `run-token.ts`): the session an automation run's
   // calls carry, naming the run and the attempt it was minted for. It is
   // signed under its own key and accepted only by `Realm.handleAutomation`,
@@ -3382,6 +3497,10 @@ interface RequestDispatch {
   // the request's path alone (a capture, a hashed stylesheet, a reserved or
   // partially written path) has none, and no OAuth token reaches it.
   route?: { method: string; mimeType: string; path: string };
+  // The entry of `Realm.routeDescriptions` this dispatch is, where `route`
+  // doesn't name it: the hashed stylesheet serve, which dispatches on its path
+  // and so has no route for an OAuth token's scopes to match.
+  described?: { method: string; mimeType: string; path: string };
   coarseReadOnly?: boolean;
   appliesArchivedSeal?: boolean;
   // The dispatch admits a verified user the ACL refused in a realm with no
@@ -3427,7 +3546,16 @@ export type DispatchDescription =
       grantableBytes: boolean;
       operationalEndpoint: boolean;
       aclOnly: boolean;
+      takesRunWrites: boolean;
+      anonymous?: AnonymousRouteOptions;
     };
+
+// The hashed stylesheet serve as `Realm.routeDescriptions` lists it.
+const SCOPED_CSS_SERVE = {
+  method: 'GET' as const,
+  mimeType: '*' as const,
+  path: `/${SCOPED_CSS_SERVING_PREFIX}*` as const,
+};
 
 type CoarseAdmission = (
   request: Request,
@@ -4578,7 +4706,7 @@ export class Realm {
         mimeType !== SupportedMimeType.CardJson
       ) {
         let discovery = async () => {
-          let requestContext = await this.createRequestContext('read');
+          let requestContext = await this.createRequestContext();
           return this.realmIdentityResponse(requestContext);
         };
         this.#router
@@ -4601,7 +4729,7 @@ export class Realm {
     // reporting that the realm has no card there. Registered first, since the
     // catch-all below would otherwise claim it.
     this.#router.head('/_search', SupportedMimeType.CardJson, async () => {
-      let requestContext = await this.createRequestContext('read');
+      let requestContext = await this.createRequestContext();
       return this.realmIdentityResponse(requestContext);
     });
     this.#router.head(
@@ -9012,9 +9140,12 @@ export class Realm {
   }
 
   // Whether a request is part of a render: one marked as a prerender's own
-  // fetch, or one made on a realm-authority session, which only a realm
-  // rendering its own cards holds. A render's operations batches carry the
-  // session and not always the mark.
+  // fetch, or one made on a realm-authority session, which a realm's own
+  // render and a diagnostic session carry.
+  // A render reaches no `callApi` today: one in a `QUERY` batch is refused as
+  // the wrong entry point, and a render session's `POST` batch as not a read.
+  // The session half is kept as a second line of defence, should either of
+  // those ever change.
   #duringRender(request: Request, requestContext: RequestContext): boolean {
     return (
       isDuringPrerenderRequest(request) ||
@@ -10079,14 +10210,21 @@ export class Realm {
   // to end, a capture-URL token (minted only for a reader this vouched for —
   // see `signCaptureURLs`), or a token a public realm's read path took
   // without checking it, once it passes those checks here. A delegated session
-  // reads this realm as the user it acts for. A diagnostic session and an
-  // automation run are drawn as no one: a capture outlives its request, and a
-  // capture-URL token its session, so either would carry the identity past
-  // the diagnostic session's scope or the run's row (see
-  // `RequestContext.diagnosticSession`, `RequestContext.automationRun`).
-  // Anyone else is `ANONYMOUS_RENDER`, drawn with no session at all.
+  // reads this realm as the user it acts for. A diagnostic session, an
+  // automation run and a realm-authority session (a render's) are drawn as no
+  // one: a capture outlives its request, and a capture-URL token its session,
+  // so either would carry the identity past the diagnostic session's scope or
+  // the run's row (see `RequestContext.diagnosticSession`,
+  // `RequestContext.automationRun`), and a capture a render asks for would
+  // render as its user on that user's own sessions, out of reach of the
+  // render session's read-only bound (ADR 051 §1.1). Anyone else is
+  // `ANONYMOUS_RENDER`, drawn with no session at all.
   async #captureReader(requestContext: RequestContext): Promise<string> {
-    if (requestContext.diagnosticSession || requestContext.automationRun) {
+    if (
+      requestContext.diagnosticSession ||
+      requestContext.automationRun ||
+      requestContext.realmAuthority
+    ) {
       return ANONYMOUS_RENDER;
     }
     let session = requestContext.unvouchedSession;
@@ -10644,9 +10782,7 @@ export class Realm {
       requiredPermission = 'write';
     }
 
-    let requestContext = await this.createRequestContext(requiredPermission, {
-      asksBothLanes: localPath === CAPABILITIES_PATH,
-    });
+    let requestContext = await this.createRequestContext();
     if (isLocal) {
       requestContext.realmInternal = true;
     }
@@ -10957,6 +11093,7 @@ export class Realm {
       return {
         ...APPLIES_ARCHIVED_SEAL,
         anonymous: ANONYMOUS_STYLESHEET,
+        described: SCOPED_CSS_SERVE,
         handle: () => this.serveHashedScopedCSS(request, requestContext),
       };
     }
@@ -11459,9 +11596,7 @@ export class Realm {
     return [
       ...this.#router.routes(),
       {
-        method: 'GET' as const,
-        mimeType: '*' as const,
-        path: `/${SCOPED_CSS_SERVING_PREFIX}*` as const,
+        ...SCOPED_CSS_SERVE,
         consumesCoarseOutcome: true,
         coarseReadOnly: false,
         appliesArchivedSeal: true,
@@ -11469,6 +11604,8 @@ export class Realm {
         grantableBytes: false,
         operationalEndpoint: false,
         aclOnly: false,
+        takesRunWrites: false,
+        anonymous: ANONYMOUS_STYLESHEET,
       },
       ...ROUTER_METHODS.map((method) => ({
         method,
@@ -11481,8 +11618,25 @@ export class Realm {
         grantableBytes: method === 'GET' || method === 'HEAD',
         operationalEndpoint: false,
         aclOnly: false,
+        takesRunWrites: false,
       })),
     ];
+  }
+
+  // Which entry of `routeDescriptions()` would answer `request`, without
+  // running it, so a check can confirm a request reaches the route it means
+  // to. Undefined for a dispatch on the request's path that the list leaves
+  // out (a capture, a reserved or partially written path), and for a request
+  // the realm redirects or reads as another method before it dispatches.
+  async routeFor(
+    request: Request,
+  ): Promise<{ method: string; mimeType: string; path: string } | undefined> {
+    let dispatch = this.#routeRequest(
+      request,
+      this.paths.local(new URL(request.url)),
+      await this.createRequestContext(),
+    );
+    return dispatch.route ?? dispatch.described;
   }
 
   // Requests for the root of the realm without a trailing slash aren't
@@ -14024,21 +14178,29 @@ export class Realm {
       // the assumed-user tag the same client's writes carry, since writes
       // always take the main path.
       let publicAuthHeader = request.headers.get('Authorization');
-      // A diagnostic session is read-only even where the realm lets anyone
-      // write, so a write presented with one is refused rather than answered
-      // as an anonymous one. The token's own claim decides it, before
-      // verification and before any assume-user indirection, so the refusal
-      // holds for a session that has expired too.
+      // A diagnostic session and a render session are read-only even where
+      // the realm lets anyone write, so a write presented with one is refused
+      // rather than answered as an anonymous one. The token's own claim
+      // decides it, before verification and before any assume-user
+      // indirection, so the refusal holds for a session that has expired too.
       if (
         publicAuthHeader &&
-        presentsAsDiagnosticSession(publicAuthHeader.replace('Bearer ', '')) &&
         requiredPermission !== 'read' &&
         !answersWithoutCredentials
       ) {
-        warnRefusal(
-          `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), a diagnostic session attempted ${requiredPermission}; diagnostic sessions are read-only`,
-        );
-        throw new AuthorizationError('Diagnostic sessions are read-only');
+        let publicTokenString = publicAuthHeader.replace('Bearer ', '');
+        if (presentsAsDiagnosticSession(publicTokenString)) {
+          warnRefusal(
+            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), a diagnostic session attempted ${requiredPermission}; diagnostic sessions are read-only`,
+          );
+          throw new AuthorizationError('Diagnostic sessions are read-only');
+        }
+        if (presentsAsRenderSession(publicTokenString)) {
+          warnRefusal(
+            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), a render session attempted ${requiredPermission}; render sessions are read-only`,
+          );
+          throw new AuthorizationError('Render sessions are read-only');
+        }
       }
       if (!publicAuthHeader) {
         requestContext.anonymous = true;
@@ -14066,6 +14228,10 @@ export class Realm {
           requestContext.authenticatedUser = publicToken.user;
           if (publicToken.realmAuthority) {
             requestContext.realmAuthority = true;
+          }
+          // A render session is never a principal, here as on the main path.
+          if (publicToken.renderSession) {
+            return;
           }
           requestContext.unvouchedSession = {
             user: publicToken.user,
@@ -14135,6 +14301,50 @@ export class Realm {
         await this.#admitDiagnosticSession(request, requestContext, token, {
           warnRefusal,
         });
+        return;
+      }
+
+      // A render session reads, and does nothing else, as the user it names,
+      // whatever that user may do here; it never assumes another user, and
+      // its `permissions` claim is never matched. It reads only while its user
+      // still may. The realm's own Matrix account, which a realm with no human
+      // owner renders as, reads this realm on a session minted for it, and is
+      // judged by its permissions anywhere else, since every realm on the
+      // server shares it. A read its user may not make is refused as any of
+      // that user's would be, so a search the ACL declines answers with no
+      // rows.
+      if (token.renderSession) {
+        if (!acceptedRenderSessionClaim(token)) {
+          warnRefusal(
+            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), render session for user ${user} is malformed`,
+          );
+          throw new AuthenticationError(
+            AuthenticationErrorMessages.TokenInvalid,
+          );
+        }
+        if (requiredPermission !== 'read') {
+          warnRefusal(
+            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), render session for user ${user} attempted ${requiredPermission}; render sessions are read-only`,
+          );
+          throw new AuthorizationError('Render sessions are read-only');
+        }
+        let ownAccountHere =
+          user === this.#matrixClientUserId &&
+          this.#sameRealmSpelling(token.realm) ===
+            this.#sameRealmSpelling(this.url);
+        if (
+          !ownAccountHere &&
+          !(await realmPermissionChecker.can(user, 'read'))
+        ) {
+          warnRefusal(
+            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), render session reads as ${user}, who lacks read permission`,
+          );
+          requestContext.authenticatedUser = user;
+          throw new CoarsePermissionInsufficient(
+            'Insufficient permissions to perform this action',
+          );
+        }
+        requestContext.authenticatedUser = user;
         return;
       }
 
@@ -14758,7 +14968,7 @@ export class Realm {
         'insufficient_scope',
         oauth.challenge({
           error: 'insufficient_scope',
-          scope: admitted.scopes,
+          scope: stepUpScopes(caller.scopes, admitted.scopes),
         }),
       );
     }
@@ -14780,20 +14990,23 @@ export class Realm {
         `OAuth token refused for ${described}: requires ${requiredPermission}, scopes allow ${permissionCeiling ?? 'nothing'}`,
       );
       this.#oauthRefused(oauth, caller, 'insufficient-scope');
+      // The challenge names the scopes to sign in again for (ADR 021 §1.3),
+      // unless the scopes already allow this and the tab's purpose is what
+      // refused it: a capture never writes, whatever its grant holds, so
+      // there is nothing to sign in again for.
+      let scopesAllow =
+        scopeCeiling === 'write' || scopeCeiling === requiredPermission;
       return refuse(
         403,
         'insufficient_scope',
         oauth.challenge({
           error: 'insufficient_scope',
-          scope: oauth.scopes
-            .filter(
-              ({ realmPermission }) =>
-                requiredPermission !== 'administer' &&
-                (realmPermission === 'write' ||
-                  (realmPermission === 'read' &&
-                    requiredPermission === 'read')),
-            )
-            .map(({ name }) => name),
+          scope: stepUpScopes(
+            caller.scopes,
+            scopesAllow
+              ? []
+              : realmPermissionScopes(oauth.scopes, requiredPermission),
+          ),
         }),
       );
     }
@@ -14934,19 +15147,22 @@ export class Realm {
     requestContext.principal = caller.user;
   }
 
-  // Verifies a session presented to this realm: a diagnostic session under its
-  // own key, any other under the realm secret seed. The token's own claim
-  // picks the key, so one that claims to be a diagnostic session and is not
-  // fails verification.
+  // Verifies a session presented to this realm: a diagnostic session or a
+  // render session under its family's own key, any other under the realm
+  // secret seed. The token's own claim picks the key, so one that claims to be
+  // of a family and is not fails verification.
   #verifySession(
     tokenString: string,
   ): TokenClaims & { iat: number; exp: number } {
-    return this.#adapter.verifyJWT(
+    let claims = this.#adapter.verifyJWT(
       tokenString,
       presentsAsDiagnosticSession(tokenString)
         ? diagnosticSessionSecret(this.#realmSecretSeed)
-        : this.#realmSecretSeed,
+        : presentsAsRenderSession(tokenString)
+          ? renderSessionSecret(this.#realmSecretSeed)
+          : this.#realmSecretSeed,
     );
+    return claims;
   }
 
   // Admits a verified diagnostic session to a read: the caller is the realm
@@ -23206,21 +23422,27 @@ export class Realm {
   // validated with no types, so each field-match route and the routes under
   // it are dropped, and a stored tree with `retryTypeReads` dropped a route
   // whose type read may pass. In both cases a read starts an index of
-  // realm.json that stores the whole tree. Nothing runs the HTML visits that
-  // read the smaller tree again when that tree is stored; the ADR 036
-  // remediation file lists this. The validation's warnings are for the
-  // server's log, not for a reader.
+  // realm.json that stores the whole tree. The commit that stores a tree
+  // with other routes than the one before it has the stored HTML that read
+  // the routes rendered again (`Batch.renderAgainAtCommit`). The validation's warnings
+  // are for the server's log, not for a reader.
   //
   // When the index can't be read, this answers 503 with `Retry-After`, as a
   // page does, never an empty tree: a reader would take that for a realm
   // with no routes.
   private async hostRoutes(
-    _request: Request,
+    request: Request,
     requestContext: RequestContext,
   ): Promise<Response> {
     let routes: HostRoutesValidation['routes'];
     try {
-      ({ routes } = await this.getHostRoutes());
+      // A render stores the addresses it works out from this answer. The
+      // kept tree is dropped when this process hears of an index swap, which
+      // can be after the swap's HTML job starts to render, so a render reads
+      // the index.
+      ({ routes } = isDuringPrerenderRequest(request)
+        ? await this.#readHostRoutes()
+        : await this.getHostRoutes());
     } catch (e) {
       if (!(e instanceof HostRoutesReadError)) {
         throw e;
@@ -24434,10 +24656,11 @@ export class Realm {
     codeRef: ResolvedCodeRef,
   ): Promise<string[]> {
     let policy = await this.getCompiledPolicy();
-    let rules = (policy?.anonymous ? policy.rules : []).filter((rule) =>
-      rule.grants.some((grant) => grant.anonymous?.sendsSharedKey),
+    let policyRules = (policy?.anonymous ? policy.rules : []).filter(
+      (policyRule) =>
+        policyRule.grants.some((grant) => grant.anonymous?.sendsSharedKey),
     );
-    if (rules.length === 0) {
+    if (policyRules.length === 0) {
       return [];
     }
     let chain: string[];
@@ -24449,12 +24672,14 @@ export class Realm {
       return [];
     }
     let names = new Set<string>();
-    for (let rule of rules) {
-      let keys = await this.#realmIndexQueryEngine.typeKeysFor(rule.targetType);
+    for (let policyRule of policyRules) {
+      let keys = await this.#realmIndexQueryEngine.typeKeysFor(
+        policyRule.targetType,
+      );
       if (!keys.some((key) => chain.includes(key))) {
         continue;
       }
-      for (let grant of rule.grants) {
+      for (let grant of policyRule.grants) {
         if (grant.anonymous?.sendsSharedKey) {
           names.add(grant.operation);
         }
@@ -24488,15 +24713,15 @@ export class Realm {
     let currentPolicy = await this.getCompiledPolicy();
     let openings = async (policy: CompiledRealmPolicy | undefined) => {
       let found: { operation: string; typeKeys: string[] }[] = [];
-      for (let rule of policy?.anonymous ? policy.rules : []) {
-        let operations = rule.grants
+      for (let policyRule of policy?.anonymous ? policy.rules : []) {
+        let operations = policyRule.grants
           .filter((grant) => grant.anonymous?.sendsSharedKey)
           .map((grant) => grant.operation);
         if (operations.length === 0) {
           continue;
         }
         let typeKeys = await this.#realmIndexQueryEngine.typeKeysFor(
-          rule.targetType,
+          policyRule.targetType,
         );
         for (let operation of operations) {
           found.push({ operation, typeKeys });
@@ -24861,6 +25086,7 @@ export class Realm {
       publishable: metadata.publishable,
       lastPublishedAt,
       includePrerenderedDefaultRealmIndex: null,
+      realmExtensionModules: null,
       anonymousRateLimitDefault: { ...this.#platformAnonymousRateLimit },
     };
 
@@ -24878,6 +25104,9 @@ export class Realm {
     // /index's prerendered head HTML carries the wrong og:title.
     let realmConfigCardURL = new URL(
       this.paths.fileURL('realm.json').href.replace(/\.json$/, ''),
+    );
+    let realmConfigCardId = rri(
+      this.#virtualNetwork.unresolveURL(realmConfigCardURL.href),
     );
     try {
       let cardFilePath: LocalPath = this.paths.local(
@@ -24916,6 +25145,15 @@ export class Realm {
         }
         if ('config' in attrs) {
           assignRealmConfig(realmInfo, attrs.config, this.#log);
+        }
+        if ('realmExtensionModules' in attrs) {
+          assignRealmExtensionModules(
+            realmInfo,
+            attrs.realmExtensionModules,
+            realmConfigCardId,
+            this.#virtualNetwork,
+            this.#log,
+          );
         }
         if ('policy' in attrs) {
           assignRealmPolicy(
@@ -24964,6 +25202,15 @@ export class Realm {
         }
         if ('config' in attrs) {
           assignRealmConfig(realmInfo, attrs.config, this.#log);
+        }
+        if ('realmExtensionModules' in attrs) {
+          assignRealmExtensionModules(
+            realmInfo,
+            attrs.realmExtensionModules,
+            realmConfigCardId,
+            this.#virtualNetwork,
+            this.#log,
+          );
         }
         // `policy` is not overlaid from here. The file overlay above is the
         // only one that reads it, so the file on disk is authoritative for the
@@ -25579,8 +25826,8 @@ export class Realm {
     if (!policy || policy.uncompilable) {
       return false;
     }
-    for (let rule of policy.rules) {
-      for (let grant of rule.grants) {
+    for (let policyRule of policy.rules) {
+      for (let grant of policyRule.grants) {
         let readLane =
           grant.operation === 'read' ||
           grant.operation === 'readSource' ||
@@ -25603,7 +25850,7 @@ export class Realm {
         if (
           (await settleForSearch(
             this.operationCore,
-            { rule, grant, policy },
+            { policyRule, grant, policy },
             user,
           )) === 'holds'
         ) {
@@ -25703,38 +25950,25 @@ export class Realm {
     })(automation);
   }
 
-  // CS-11126: no memoization. `realm_permissions` is indexed by
-  // realm_url and a permissions PATCH from a peer replica must take
-  // effect here without a restart, so every read-path callsite fetches
-  // fresh. For requests, this is one extra indexed SELECT; for
-  // world-readable reads `createRequestContext` derives the flag from
-  // the same single fetch rather than calling this helper plus a
-  // second fetch.
-  private async createRequestContext(
-    requiredPermission: RequiredPermission,
-    // Whether this request will go on to ask the ACL about a permission other
-    // than the one it is judged by. The world-readable shortcut below answers a
-    // read from `*` alone and leaves the realm's own map out, which is
-    // everything a read needs and not enough for a route that also asks whether
-    // the caller may write: read from `*` alone, a realm writer on a public
-    // realm reads as someone who may not write.
-    { asksBothLanes = false }: { asksBothLanes?: boolean } = {},
-  ): Promise<RequestContext> {
-    let fetched = await fetchRealmPermissions(
-      this.#dbAdapter,
-      new URL(this.url),
-    );
-    let isWorldReadable = fetched['*']?.includes('read') ?? false;
-    let permissions: RealmPermissions =
-      requiredPermission === 'read' && isWorldReadable && !asksBothLanes
-        ? {
-            [this.#matrixClientUserId]: ['assume-user'],
-            '*': ['read'],
-          }
-        : {
-            [this.#matrixClientUserId]: ['assume-user'],
-            ...fetched,
-          };
+  // No memoization. `realm_user_permissions` is indexed by realm_url and a
+  // permissions PATCH from a peer replica must take effect here without a
+  // restart, so every request fetches the rows fresh: one indexed SELECT.
+  //
+  // Every request carries the realm's full rows, whatever it is judged by. A
+  // read of a realm anyone may read needs only the `*` row to be answered,
+  // but a route may go on to ask the ACL about a write on the same request
+  // (`_capabilities` does), and from `*` alone a realm writer on a public
+  // realm reads as someone who may not write. The rows are fetched whole
+  // either way. A session's or an anonymous read of a public realm is
+  // answered from the `*` row and resolves nobody's own rows, so it costs
+  // nothing more; a run, OAuth or capture-URL token's read resolves its
+  // user's rows, and on a realm that also has a `users` row that is one
+  // account lookup, for the same answer.
+  private async createRequestContext(): Promise<RequestContext> {
+    let permissions: RealmPermissions = {
+      [this.#matrixClientUserId]: ['assume-user'],
+      ...(await fetchRealmPermissions(this.#dbAdapter, new URL(this.url))),
+    };
 
     return {
       realm: this,

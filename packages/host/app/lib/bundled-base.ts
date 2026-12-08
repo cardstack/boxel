@@ -389,6 +389,7 @@ export const BUNDLED_BASE_MODULES: Record<
   'realm-api-keys': () => import('@cardstack/base/realm-api-keys'),
   'realm-automations': () => import('@cardstack/base/realm-automations'),
   'realm-config': () => import('@cardstack/base/realm-config'),
+  'realm-extension': () => import('@cardstack/base/realm-extension'),
   'realm-path-browser': () => import('@cardstack/base/realm-path-browser'),
   'remix-card': () => import('@cardstack/base/remix-card'),
   'render-context': () => import('@cardstack/base/render-context'),

@@ -8,6 +8,8 @@ scope:
   - packages/runtime-common/host-route*.ts
   - packages/runtime-common/host-routing-validation.ts
   - packages/runtime-common/realm.ts
+  - packages/runtime-common/index-runner.ts
+  - packages/runtime-common/index-writer.ts
   - packages/realm-server/handlers/serve-index.ts
   - packages/realm-server/lib/host-route-lookups.ts
   - packages/realm-server/lib/realm-routing.ts
@@ -57,6 +59,12 @@ literal or fixed route at the same level, since the path serves that route. A
 card route (card id template or field match) with `"statusCode": 301` is an
 **alias**. An alias MUST NOT be canonical. It MUST answer 301 to the card's
 canonical address when the card has one, and serve the card when it doesn't.
+On a host URL (ADR 033), a card's own path MUST answer 302 to the card's
+canonical address when the card has one, and serve the card when it doesn't.
+It MUST NOT answer 301: a browser keeps a 301, and the card's own path is
+stable while its address moves when a route or a value changes. Off a host URL, a card's own path MUST serve the card. A realm with
+no card routes MUST NOT pay for this check, and a field match MUST search for
+the card only when the path is a card's own.
 
 ### 1.3. Nested routes resolve within their parent's card
 
@@ -96,7 +104,8 @@ routes at one level that match the same path. Keeping values unique is the
 author's job. A lookup that fails or is refused MUST end resolution with an error,
 which the server answers with 429 for a rate limit and 503 otherwise, never
 as not found. When a route matches a path but resolves to nothing, a card's
-own path and a realm file MUST still be served there.
+own path and a realm file MUST still be served there, or for a card's own
+path on a host URL, answer the 302 of §1.2.
 
 ### 1.5. Validation is the only way in
 
@@ -110,21 +119,25 @@ field match's type MUST be in the routing realm or in a realm the server
 maps by prefix (the base realm, the catalog), told from the module's
 address alone; validation MUST drop any other route with a warning, without
 reading its type. A
-type that can't be read (a module error, a missing export, a render
-timeout, a server that can't be reached) MUST make its route invalid, and
-the next index MUST read it again. A read that fails for a reason that may
-pass (a render timeout, a server that can't be reached) MUST use the
-definition the stored tree was validated with, when there is one. When
+type that can't be read (a module that is missing or has an error, a missing
+export, a render timeout, a server that can't be reached) MUST make its
+route invalid, and the next index MUST read it again, except where the
+definition the stored tree was validated with stands in. A read that fails
+for a reason that may pass (a render timeout, a server that can't be
+reached) MUST use that definition, when there is one. When
 there is none, the stored tree MUST say so, and a read of the routes MUST
 start an index of realm.json, at most once a minute, to read the type again.
+A type whose module is there and has an error MUST use that definition too,
+when there is one, so a module saved with an error keeps its route until an
+index reads the corrected module.
 An index pass that changes neither realm.json nor a module SHOULD keep the
 stored tree without reading a type. A reader MUST read the stored tree,
 and MUST NOT read a type to answer a request, so a reader always gets the
 whole tree the last index validated. A path that a route dropped for a type
 that couldn't be read may answer, and that nothing else serves, MUST answer
 503, not 404: the next index may route it. While such a route is dropped,
-an alias MUST serve its card at its own path rather than answer a 301, as
-the tree may be missing the card's canonical route. When the index can't
+an alias, and a card's own path on a host URL, MUST serve the card rather
+than redirect, as the tree may be missing the card's canonical route. When the index can't
 be read, a read of the routes MUST fail rather than answer no routes, and
 the page MUST answer 503. Validation MUST drop each
 dynamic route past `MAX_DYNAMIC_HOST_ROUTES`, with a warning. Validation
@@ -166,8 +179,10 @@ that host URL. The stored HTML MUST carry the address. Whether the realm has
 a host URL MUST NOT change the routed path of an address. The server MUST NOT work
 out a routed address when a response leaves it. Translating between the
 realm's URL and a host URL at that boundary is ADR 033 §1.5: it changes the
-URL an address is on, never its routed path. A change to the realm's routes MUST run the realm's HTML visits
-again. A link into another realm MUST keep that card's own URL.
+URL an address is on, never its routed path. A render that works out an
+address MUST record that its card read the realm's routes. A change to the
+realm's routes MUST run again the HTML visit of each card that holds that
+record. A link into another realm MUST keep that card's own URL.
 
 ### 1.8. Links are portable across realms
 
@@ -220,6 +235,10 @@ admits, limits and refuses each one as it would the visitor's own request
 [6], and a failed lookup isn't a not-found, so a crawler keeps the page [6].
 Route validation reads a type's definition as a search does, so the first
 request after a restart serves the page instead of not-found [15].
+A type whose module has an error keeps its route on the last definition
+read, as a card with an error keeps its last good data. Dropped, the route
+would come back when the module is corrected, and each of the two changes
+would run HTML visits again (§1.7), with card URLs stored in between [18].
 A link can't tell cards with the same value apart, because it doesn't
 search, but the resolver's search returns them all and can warn at no extra
 cost [13]. The route tree endpoint gives no more than the realm does to the
@@ -248,7 +267,19 @@ realm's URL opens its page, because the realm server resolves a publicly
 readable realm's routes at the realm's URL too, as it does for a published
 realm, which has no host URL [17]. So the stored path depends only on the
 realm's routes, whose change already runs the HTML visits again, and not on
-whether a host URL exists [17]. A change to a realm's host URLs that changes
+whether a host URL exists [17]. Only the cards that read the routes have a
+visit run again, because only their stored HTML can hold a routed address
+[19]. That skips file rows, and cards whose own head and templates have no
+link. It does not make a route change cheap: the default head template
+gives `og:url` through `hrefTo`, so in a realm on the default head every
+card reads the routes, and a route change runs again the visit of about
+every card of the realm. The record is
+made for a link that gets no routed address too, because a route added later
+can give it one. HTML stored by a render that made no record keeps its
+addresses until its card next renders. When [20] was chosen, only test cards
+had links in their templates. The default head's `og:url` began to use
+`hrefTo` before renders made the record, so HTML stored between the two
+also holds an `og:url` with no record. A change to a realm's host URLs that changes
 the URL its stored HTML is on runs the HTML visits again too (ADR 033 §1.8),
 but it changes only that URL, never a path.
 
@@ -284,6 +315,18 @@ A hand-written redirect is explicit [10].
   Rationale [10].
 - **A uniqueness check on field values at indexing.** It needs a search for
   each card that a field match serves [13].
+- **A module error makes its route invalid, as a missing module does.** One
+  save of a route type's module with an error would run HTML visits twice;
+  see Rationale [18].
+- **Every HTML visit of the realm runs again on a route change.** It needs
+  no record of which cards read the routes, but it also renders file rows,
+  and cards whose own head and templates have no link [19].
+- **A way to find stored HTML that holds a link and no record** (a flag on
+  the realm, set once a card holds the record, or a second record that every
+  HTML visit makes). It would run again the visits of HTML stored before
+  renders made the record. When it was rejected, only test cards had links
+  in their templates [20]; the default head's `og:url` link, stored before
+  the record, is not found either (see Rationale).
 - **A realm with no host URL keeps card URLs [16].** The realm's URL serves
   its routes when the realm is publicly readable, so this would take the
   `href` from links to pages that work. A realm gaining its first host URL
@@ -325,6 +368,12 @@ A hand-written redirect is explicit [10].
     https://github.com/cardstack/boxel/pull/7645#discussion_r4663634509:
     `serve-index.ts` resolves routes at the URL of a publicly readable realm,
     and adding or removing a host URL runs no HTML visit.
+18. Matic Jurglic, 2026-12-02: chose that a type whose module has an error
+    keeps its route, validated with the definition the stored tree holds.
+19. Matic Jurglic, 2026-12-02: chose that a route change renders again only
+    the cards that read the routes, not the whole realm.
+20. Matic Jurglic, 2026-12-03: chose not to find HTML stored before renders
+    recorded their reads of the routes, because only test cards had links.
 
 ## 5. Remediation
 

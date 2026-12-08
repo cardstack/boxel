@@ -1121,7 +1121,7 @@ export async function moveShareBindingsIn(
   if (!via) {
     throw new UserKeyError(
       403,
-      'the share has approved operations, so a key is swapped into it only from the secure window or the CLI',
+      'the share has approved operations, so a key is swapped into it only from the Boxel popup or the CLI',
     );
   }
   let batchId = randomUUID();

@@ -115,13 +115,7 @@ export class RealmWatcher extends RealmSyncBase {
     const data = (await response.json()) as {
       data?: { attributes?: { mtimes?: Record<string, number> } };
     };
-    const mtimes = new Map<string, number>();
-    for (const [fileUrl, mtime] of Object.entries(
-      data.data?.attributes?.mtimes ?? {},
-    )) {
-      mtimes.set(fileUrl.replace(this.normalizedRealmUrl, ''), mtime);
-    }
-    return mtimes;
+    return this.relativeMtimes(data.data?.attributes?.mtimes ?? {});
   }
 
   get localDir(): string {

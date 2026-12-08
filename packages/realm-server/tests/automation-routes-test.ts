@@ -4163,7 +4163,9 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(refused.status, 422, refused.text);
       assert.strictEqual(refused.body.meta.code, 'insufficient-credits');
       assert.true(
-        refused.body.errors[0].includes(`${minimum(true)} credits`),
+        refused.body.errors[0].includes(
+          `${minimum(true).toLocaleString('en-US')} credits`,
+        ),
         'the refusal names the doubled minimum',
       );
       await assertStillPaused(assert, BATCHED, OWNER);

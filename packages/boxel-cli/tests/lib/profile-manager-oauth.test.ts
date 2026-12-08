@@ -470,7 +470,7 @@ describe('ProfileManager on an OAuth profile, spending AI credits', () => {
         status: 403,
         headers: {
           'WWW-Authenticate':
-            'Bearer error="insufficient_scope", scope="boxel:spend-credit"',
+            'Bearer error="insufficient_scope", scope="boxel:read boxel:write boxel:spend-credit"',
         },
       });
     await expect(
@@ -478,6 +478,29 @@ describe('ProfileManager on an OAuth profile, spending AI credits', () => {
         method: 'POST',
       }),
     ).rejects.toThrow(AiCreditsNotAllowedError);
+    expect(requests).toHaveLength(1);
+  });
+
+  // The spend routes are mapped only under boxel:spend-credit, so a realm
+  // server never refuses its holder for another scope there; the guard is
+  // for a server whose route map differs from this CLI's.
+  it('passes on a refusal for another scope, on a connection that holds boxel:spend-credit, since the challenge names the scopes the connection holds too', async () => {
+    signIn('boxel:read boxel:spend-credit');
+    let pm = manager();
+    expect(pm.canSpendAiCredits()).toBe(true);
+    answer = () =>
+      new Response(JSON.stringify({ error: 'insufficient_scope' }), {
+        status: 403,
+        headers: {
+          'WWW-Authenticate':
+            'Bearer error="insufficient_scope", scope="boxel:read boxel:spend-credit boxel:write"',
+        },
+      });
+    let response = await pm.authedRealmServerFetch(
+      `${REALM_SERVER_URL}_request-forward`,
+      { method: 'POST' },
+    );
+    expect(response.status).toBe(403);
     expect(requests).toHaveLength(1);
   });
 

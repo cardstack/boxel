@@ -42,7 +42,7 @@ export function handleSecureWindowContext(args: CreateRoutesArgs): Handler {
     ) {
       throw new UserKeyError(
         403,
-        'the secure window asks this with its own session',
+        "this request needs a session signed in at Boxel's secure address",
       );
     }
     let body = await readJSON(ctxt);
@@ -96,7 +96,7 @@ export function handleSecureWindowRealms(args: CreateRoutesArgs): Handler {
     ) {
       throw new UserKeyError(
         403,
-        'the secure window asks this with its own session',
+        "this request needs a session signed in at Boxel's secure address",
       );
     }
     let found = await (
@@ -138,7 +138,7 @@ export function handleSecureWindowCards(args: CreateRoutesArgs): Handler {
     ) {
       throw new UserKeyError(
         403,
-        'the secure window asks this with its own session',
+        "this request needs a session signed in at Boxel's secure address",
       );
     }
     let body = await readJSON(ctxt);

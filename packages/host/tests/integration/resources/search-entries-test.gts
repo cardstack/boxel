@@ -11,12 +11,14 @@ import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
 import {
+  clearInjectedScopedCSS,
   htmlResourceId,
   CssResourceType,
   HtmlResourceType,
   EntryResourceType,
   resetSearchBoundsForTests,
   setSearchBoundsForTests,
+  type CardErrorJSONAPI,
   type EntrySingleDocument,
   type Loader,
   type Realm,
@@ -24,6 +26,7 @@ import {
   type SearchEntryWireQuery,
 } from '@cardstack/runtime-common';
 
+import CardError from '@cardstack/host/components/operator-mode/card-error';
 import {
   knownFileMetaUrls,
   clearKnownFileMetaUrls,
@@ -1851,6 +1854,355 @@ module('Integration | search-entries resource', function (hooks) {
           second.notModified,
           'the reconstructed validator matches the server ETag, so the GET 304s',
         );
+      }
+    });
+  });
+
+  // Each searched realm names a shared hashed stylesheet under its own
+  // `_scoped-css/` path; the copies carry one content hash.
+  module('stylesheets shared across realms', function () {
+    const sharedHash = '0123456789abcdef0123456789abcdef';
+    let sharedHref = (realmURL: string) =>
+      `${realmURL}_scoped-css/book.md5-${sharedHash}.glimmer-scoped.css`;
+    let specs: BookEntrySpec[] = [
+      {
+        id: `${testRealmURL}books/1`,
+        indexGen: 1,
+        htmlGen: 1,
+        cssHref: sharedHref(testRealmURL),
+      },
+      {
+        id: `${testRealm2URL}books/other`,
+        indexGen: 1,
+        htmlGen: 1,
+        cssHref: sharedHref(testRealm2URL),
+      },
+    ];
+
+    // The rows, and their stylesheets, of the searched realms.
+    function styledDoc(
+      realms: string[],
+      rows: BookEntrySpec[],
+    ): SearchEntryResults {
+      let searched = rows.filter((spec) =>
+        realms.some((realm) => spec.id.startsWith(realm)),
+      );
+      let doc = entryCollectionDoc(searched);
+      doc.included = [...(doc.included ?? []), ...cssResourcesFor(searched)];
+      return doc;
+    }
+
+    function searchRealms(realms = [testRealmURL, testRealm2URL]) {
+      return getResourceForTest(storeService, () => ({
+        named: {
+          query: { filter: { 'item.on': bookRef }, realms },
+        },
+      }));
+    }
+
+    // Records every search and every stylesheet import on the current loader;
+    // `failing` hrefs reject, once `failuresWaitFor` settles when it is given,
+    // and the rest resolve without a fetch. Searches return `rows`.
+    async function withStubbedStylesheets(
+      failing: string[],
+      run: (importCalls: string[], searchCount: () => number) => Promise<void>,
+      {
+        failuresWaitFor,
+        rows = specs,
+      }: { failuresWaitFor?: Promise<void>; rows?: BookEntrySpec[] } = {},
+    ) {
+      let originalSearchEntries = storeService.searchEntries.bind(storeService);
+      let searches = 0;
+      storeService.searchEntries = async (_query, realms) => {
+        searches++;
+        return styledDoc(realms ?? [], rows);
+      };
+      let stubbedLoader = loaderService.loader;
+      let originalImport = stubbedLoader.import.bind(stubbedLoader);
+      let importCalls: string[] = [];
+      stubbedLoader.import = (async (url: string) => {
+        if (!url.endsWith('.glimmer-scoped.css')) {
+          return originalImport(url);
+        }
+        importCalls.push(url);
+        if (failing.includes(url)) {
+          await failuresWaitFor;
+          throw new Error('stylesheet fetch failed');
+        }
+        return {};
+      }) as Loader['import'];
+      try {
+        await run(importCalls, () => searches);
+      } finally {
+        storeService.searchEntries = originalSearchEntries;
+        stubbedLoader.import = originalImport;
+      }
+    }
+
+    test('a stylesheet several realms share loads once', async function (assert) {
+      await withStubbedStylesheets([], async (importCalls) => {
+        let search = searchRealms();
+        await search.loaded;
+        assert.strictEqual(search.entries.length, 2, 'both realms have a row');
+        assert.deepEqual(
+          importCalls,
+          [sharedHref(testRealmURL)],
+          "one realm's copy loads; the other realm's copy is not fetched",
+        );
+
+        // The loader serves this import from its cache; it still runs, so it
+        // records the stylesheet as a dependency of whatever is rendering.
+        let again = searchRealms();
+        await again.loaded;
+        assert.deepEqual(
+          importCalls,
+          [sharedHref(testRealmURL), sharedHref(testRealmURL)],
+          'a later search imports the copy that loaded, never the other copy',
+        );
+      });
+    });
+
+    test('realms whose stylesheets differ each load their own', async function (assert) {
+      let otherHref = `${testRealm2URL}_scoped-css/book.md5-fedcba9876543210fedcba9876543210.glimmer-scoped.css`;
+      let rows = [specs[0], { ...specs[1], cssHref: otherHref }];
+      await withStubbedStylesheets(
+        [],
+        async (importCalls) => {
+          await searchRealms().loaded;
+          assert.deepEqual(importCalls, [sharedHref(testRealmURL), otherHref]);
+        },
+        { rows },
+      );
+    });
+
+    test("a realm whose copy fails to load falls back to another realm's copy", async function (assert) {
+      await withStubbedStylesheets(
+        [sharedHref(testRealmURL)],
+        async (importCalls) => {
+          let search = searchRealms();
+          await search.loaded;
+          assert.deepEqual(importCalls, [
+            sharedHref(testRealmURL),
+            sharedHref(testRealm2URL),
+          ]);
+
+          let again = searchRealms();
+          await again.loaded;
+          assert.deepEqual(
+            importCalls,
+            [
+              sharedHref(testRealmURL),
+              sharedHref(testRealm2URL),
+              sharedHref(testRealm2URL),
+            ],
+            'the copy that loaded serves later searches',
+          );
+        },
+      );
+    });
+
+    test('a stylesheet that no copy could load is tried again by the next search', async function (assert) {
+      await withStubbedStylesheets(
+        [sharedHref(testRealmURL), sharedHref(testRealm2URL)],
+        async (importCalls) => {
+          let search = searchRealms();
+          await search.loaded;
+          assert.strictEqual(
+            search.entries.length,
+            2,
+            'the rows render unstyled',
+          );
+          assert.strictEqual(importCalls.length, 2, 'both copies were tried');
+
+          let again = searchRealms();
+          await again.loaded;
+          assert.strictEqual(importCalls.length, 4, 'both copies tried again');
+        },
+      );
+    });
+
+    test("a search that joined another search's failing load falls back to its own realm's copy", async function (assert) {
+      let releaseFailure!: () => void;
+      let failureHeld = new Promise<void>((resolve) => {
+        releaseFailure = resolve;
+      });
+      await withStubbedStylesheets(
+        [sharedHref(testRealmURL)],
+        async (importCalls, searchCount) => {
+          let first = searchRealms([testRealmURL]).loaded;
+          let second = searchRealms([testRealm2URL]).loaded;
+          await waitUntil(
+            () =>
+              searchCount() === 2 &&
+              importCalls.includes(sharedHref(testRealmURL)),
+          );
+          // Lets the second search reach its stylesheets, joining the first
+          // search's load while that load is still pending.
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          assert.deepEqual(
+            importCalls,
+            [sharedHref(testRealmURL)],
+            'the second search joined the load already running',
+          );
+
+          releaseFailure();
+          await Promise.all([first, second]);
+          assert.deepEqual(importCalls, [
+            sharedHref(testRealmURL),
+            sharedHref(testRealm2URL),
+          ]);
+        },
+        { failuresWaitFor: failureHeld },
+      );
+    });
+
+    test("a search loads its own realm's copy when the copy that loaded earlier stops loading", async function (assert) {
+      let failing: string[] = [];
+      await withStubbedStylesheets(failing, async (importCalls) => {
+        await searchRealms().loaded;
+        failing.push(sharedHref(testRealmURL));
+
+        await searchRealms([testRealm2URL]).loaded;
+        assert.deepEqual(importCalls, [
+          sharedHref(testRealmURL),
+          sharedHref(testRealmURL),
+          sharedHref(testRealm2URL),
+        ]);
+      });
+    });
+
+    test('a copy that failed before another copy loaded is tried again when the loaded copy stops loading', async function (assert) {
+      let failing = [sharedHref(testRealmURL)];
+      await withStubbedStylesheets(failing, async (importCalls) => {
+        await searchRealms().loaded;
+        failing.splice(0, failing.length, sharedHref(testRealm2URL));
+
+        let again = searchRealms();
+        await again.loaded;
+        assert.deepEqual(importCalls, [
+          sharedHref(testRealmURL),
+          sharedHref(testRealm2URL),
+          sharedHref(testRealm2URL),
+          sharedHref(testRealmURL),
+        ]);
+      });
+    });
+
+    test('clearing the injected stylesheets lets the next search load them again', async function (assert) {
+      await withStubbedStylesheets([], async (importCalls) => {
+        let search = searchRealms([testRealm2URL]);
+        await search.loaded;
+        assert.deepEqual(importCalls, [sharedHref(testRealm2URL)]);
+
+        clearInjectedScopedCSS();
+
+        let again = searchRealms();
+        await again.loaded;
+        assert.deepEqual(
+          importCalls,
+          [sharedHref(testRealm2URL), sharedHref(testRealmURL)],
+          'the next search loads its own first copy, not the one loaded before',
+        );
+      });
+    });
+
+    // A card error in the second realm that shows its last-known-good HTML,
+    // which names that realm's copy of the shared stylesheet.
+    async function renderCardErrorWithLastKnownGoodHtml() {
+      let error: CardErrorJSONAPI = {
+        id: `${testRealm2URL}books/broken`,
+        status: 500,
+        title: 'Internal Server Error',
+        message: 'the card failed to render',
+        realm: testRealm2URL,
+        meta: {
+          lastKnownGoodHtml: '<p data-test-last-known-good>Broken</p>',
+          cardTitle: 'Broken',
+          scopedCssUrls: [sharedHref(testRealm2URL)],
+          stack: null,
+        },
+      };
+      await render(<template><CardError @error={{error}} /></template>);
+    }
+
+    test("a card error's last-known-good HTML reuses the stylesheet a search loaded from another realm", async function (assert) {
+      await withStubbedStylesheets([], async (importCalls) => {
+        await searchRealms([testRealmURL]).loaded;
+        assert.deepEqual(importCalls, [sharedHref(testRealmURL)]);
+
+        await renderCardErrorWithLastKnownGoodHtml();
+        await waitUntil(() => importCalls.length === 2);
+        assert.dom('[data-test-last-known-good]').exists();
+        assert.deepEqual(
+          importCalls,
+          [sharedHref(testRealmURL), sharedHref(testRealmURL)],
+          "the card error imports the copy that loaded, not its own realm's",
+        );
+      });
+    });
+
+    test("a search reuses the stylesheet a card error's last-known-good HTML loaded from another realm", async function (assert) {
+      await withStubbedStylesheets([], async (importCalls) => {
+        await renderCardErrorWithLastKnownGoodHtml();
+        await waitUntil(() => importCalls.length === 1);
+        assert.deepEqual(importCalls, [sharedHref(testRealm2URL)]);
+
+        await searchRealms().loaded;
+        assert.deepEqual(
+          importCalls,
+          [sharedHref(testRealm2URL), sharedHref(testRealm2URL)],
+          "the search imports the card error's copy, not the first realm's",
+        );
+      });
+    });
+
+    test("a card error's last-known-good HTML renders unstyled, naming each copy's error, when no copy of its stylesheet loads", async function (assert) {
+      let failing: string[] = [];
+      let warnings: string[] = [];
+      let originalWarn = console.warn;
+      console.warn = (...args: unknown[]) => {
+        warnings.push(String(args[0]));
+        originalWarn.apply(console, args);
+      };
+      try {
+        await withStubbedStylesheets(failing, async (importCalls) => {
+          await searchRealms([testRealmURL]).loaded;
+          failing.push(sharedHref(testRealmURL), sharedHref(testRealm2URL));
+
+          await renderCardErrorWithLastKnownGoodHtml();
+          await waitUntil(() =>
+            warnings.some((w) => w.includes('glimmer-scoped.css')),
+          );
+          assert.dom('[data-test-last-known-good]').exists();
+          assert.deepEqual(importCalls, [
+            sharedHref(testRealmURL),
+            sharedHref(testRealmURL),
+            sharedHref(testRealm2URL),
+          ]);
+          let cssWarnings = warnings.filter((w) =>
+            w.includes('glimmer-scoped.css'),
+          );
+          assert.strictEqual(cssWarnings.length, 1, 'one warning');
+          let [warning] = cssWarnings;
+          assert.true(
+            warning.startsWith(
+              `could not load scoped stylesheet ${sharedHref(testRealm2URL)}; ` +
+                `last known good HTML renders unstyled: `,
+            ),
+            "the warning names the card error's stylesheet and its consequence",
+          );
+          for (let href of [
+            sharedHref(testRealmURL),
+            sharedHref(testRealm2URL),
+          ]) {
+            assert.true(
+              warning.includes(`${href}: Error: stylesheet fetch failed`),
+              `the warning labels ${href}'s error`,
+            );
+          }
+        });
+      } finally {
+        console.warn = originalWarn;
       }
     });
   });

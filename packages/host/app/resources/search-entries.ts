@@ -18,6 +18,8 @@ import {
   subscribeToRealm,
   Deferred,
   htmlQueryRenderingSelection,
+  importScopedCSS,
+  scopedCSSLoadWarnings,
   isCardResource,
   isCssResource,
   isFileMetaResource,
@@ -1032,21 +1034,23 @@ export class SearchEntriesResource extends Resource<Args> {
   // document, so entries are paint-ready when exposed. An inline-form href
   // resolves locally, but a hashed-form href is a network fetch that can fail
   // (a post-sweep orphan, an unreachable realm) — a missing stylesheet
-  // degrades that entry's styling, never the result list.
+  // degrades that entry's styling, never the result list. A hashed stylesheet
+  // that several searched realms share arrives once per realm, each copy under
+  // its realm's path with the same content hash, and loads once.
   private async loadStylesheets(doc: EntryCollectionDocument) {
-    let hrefs = (doc.included ?? [])
+    let { loader } = this.loaderService;
+    let cssHrefs = (doc.included ?? [])
       .filter(isCssResource)
       .map((resource) => resource.attributes.href);
-    let results = await Promise.allSettled(
-      hrefs.map((href) => this.loaderService.loader.import(href)),
+    let results = await importScopedCSS(cssHrefs, (href) =>
+      loader.import(href),
     );
-    for (let [i, result] of results.entries()) {
-      if (result.status === 'rejected') {
-        this.#log.warn(
-          `could not load scoped stylesheet ${hrefs[i]}; results render ` +
-            `unstyled: ${stringifyErrorForLog(result.reason)}`,
-        );
-      }
+    for (let warning of scopedCSSLoadWarnings(
+      results,
+      'results render unstyled',
+      stringifyErrorForLog,
+    )) {
+      this.#log.warn(warning);
     }
   }
 

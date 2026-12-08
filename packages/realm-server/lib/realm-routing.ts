@@ -28,6 +28,7 @@ import {
   indexURLCandidates,
 } from './index-url-utils.ts';
 import type { RealmRegistryReconciler } from './realm-registry-reconciler.ts';
+import { startHostRouteResolution } from './host-route-telemetry.ts';
 
 const federatedLog = logger('realm-server:federated');
 
@@ -166,6 +167,9 @@ export type MatchedHostRoutingRule = {
   realm: Realm;
   rule: HostRoutingRule;
   canonicalPathname: string;
+  // The request's own path within the realm, before `local` decodes it and
+  // drops a trailing slash.
+  requestPath: string;
 };
 
 // Resolve a request URL against the routed realm's host routing rules.
@@ -190,15 +194,15 @@ export async function matchHostRoutingRule(
   let realmURL = new URL(realm.url);
   realmURL.protocol = requestURL.protocol;
   let realmPaths = new RealmPaths(realmURL);
-  let pathInRealm: string;
+  let localPath: string;
   try {
-    pathInRealm = '/' + realmPaths.local(requestURL);
+    localPath = '/' + realmPaths.local(requestURL);
   } catch {
     // local() throws when the request is not within the realm; treat as
     // no match rather than surfacing the error on the hot HTML path.
     return undefined;
   }
-  let rule = hostRoutingRuleFor(routingMap, pathInRealm);
+  let rule = hostRoutingRuleFor(routingMap, localPath);
   if (!rule) {
     return undefined;
   }
@@ -206,6 +210,7 @@ export async function matchHostRoutingRule(
     realm,
     rule,
     canonicalPathname: realmURL.pathname + rule.path.replace(/^\//, ''),
+    requestPath: pathInRealm(requestURL, realm) ?? localPath,
   };
 }
 
@@ -277,13 +282,16 @@ export async function resolveDynamicHostRoute(
     return undefined;
   }
   let mountPathname = new URL(realm.url).pathname;
+  let timing = startHostRouteResolution(realm.url, path, routes);
+  let { load, search } = timing?.time(lookups) ?? lookups;
   let resolution = await resolveHostRoute({
     path,
     routes,
     realmURL: new URL(realm.url),
-    load: lookups.load,
-    search: lookups.search,
+    load,
+    search,
   });
+  timing?.finish(resolution);
   let stripped =
     path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path;
   return {

@@ -19,6 +19,10 @@ import {
   type PrerenderQueue,
   type RenderVisitResponse,
   type PrerenderVisitArgs,
+  type UnresolvedHostRouteLinkRecord,
+  type UnresolvedHostRouteLinkRecords,
+  MAX_UNRESOLVED_HOST_ROUTE_LINK_RECORDS,
+  UNRESOLVED_HOST_ROUTE_LINKS_GLOBAL,
   VISIT_PASS_ORDER,
   serializeRenderRouteOptions,
   logger,
@@ -52,6 +56,7 @@ import {
   renderHTML,
   renderIcon,
   renderMeta,
+  type MetaStepRecord,
   renderTypes,
   type RenderCapture,
   type CaptureOptions,
@@ -62,6 +67,7 @@ import {
   waitForFunctionUntil,
   withTimeout,
   transitionTo,
+  transitionToStartingStep,
   buildCommandRunnerURL,
   buildInvalidModuleResponseError,
   buildInvalidFileExtractResponseError,
@@ -421,8 +427,9 @@ export class RenderRunner {
   }
 
   // Drops the auth kept for every affinity not in `liveAffinityKeys`. A key
-  // can lose its last tab without being disposed (a steal moves it away), and
-  // its auth would otherwise stay for the life of the process.
+  // can lose its last tab without being disposed through here (an eviction
+  // or a retired wedged tab), and its auth would otherwise stay for the life
+  // of the process.
   pruneAuthCache(liveAffinityKeys: Set<string>) {
     for (let affinityKey of [...this.#lastAuthByAffinity.keys()]) {
       if (!liveAffinityKeys.has(affinityKey)) {
@@ -1654,6 +1661,27 @@ export class RenderRunner {
       > = (diagnostics.indexRoutesMs ??= {});
       (indexRoutesMs[rendering] ??= {})[route] = ms;
     };
+    // The `render.meta` step's sub-step breakdown, recorded beside its
+    // `indexRoutesMs.card.meta` bucket. The record is filled as each sub-step
+    // completes and written out once the step ends, so a step that failed
+    // part-way reports the sub-steps it finished.
+    let newMetaStepRecord = (): MetaStepRecord => ({ stepMs: {} });
+    let recordMetaStep = (record: MetaStepRecord) => {
+      if (Object.keys(record.stepMs).length === 0) {
+        return;
+      }
+      let meta = (response.meta ??= {});
+      let diagnostics = (meta.diagnostics ??= {});
+      // Copied: a step abandoned at its timeout keeps running in the page
+      // and would otherwise keep writing into the response.
+      diagnostics.metaStepMs = { ...record.stepMs };
+      if (record.payloadBytes !== undefined) {
+        diagnostics.metaPayloadBytes = record.payloadBytes;
+      }
+      if (record.settle) {
+        diagnostics.metaSettle = record.settle;
+      }
+    };
 
     let threw = false;
     try {
@@ -2005,7 +2033,7 @@ export class RenderRunner {
         };
         if (runHtmlSteps) {
           reproduceLog.debug(
-            `manually visit prerendered url ${url} at: ${this.#boxelHostURL}/render/${encodeURIComponent(url)}/${nonce}/${optionsSegment}/html/isolated/0 with boxel-session = ${auth}`,
+            `manually visit prerendered url ${url} at: ${this.#boxelHostURL}/render/${encodeURIComponent(url)}/${nonce}/${optionsSegment}/html/isolated/0 (with sessions from \`boxel realm-server render-token\`)`,
           );
         }
 
@@ -2123,21 +2151,30 @@ export class RenderRunner {
           // captured markup, skipping the icon route. On a fused index pass
           // this one transition also returns the file row's extract inside
           // the payload.
+          let metaStep = newMetaStepRecord();
           let metaResult = await runTimedStep<FusedIndexMeta>(
             'visit card render.meta',
             async () => {
-              await transitionTo(
+              let transitionStart = performance.now();
+              await transitionToStartingStep(
                 page,
                 'render.meta',
                 url,
                 nonce,
                 serializedOptions,
               );
-              return await renderMeta(page, captureOptions);
+              metaStep.stepMs.transition = Math.round(
+                performance.now() - transitionStart,
+              );
+              return await renderMeta(page, captureOptions, {
+                startsStep: false,
+                record: metaStep,
+              });
             },
             undefined,
             'meta',
           );
+          recordMetaStep(metaStep);
           if (metaResult !== undefined) {
             // Split the extract off before `meta` is spread into
             // `cardResponse` below — the card row's payload must never
@@ -2328,6 +2365,23 @@ export class RenderRunner {
           }
         }
 
+        // The `hrefTo` links that didn't resolve in the format renders
+        // above, which the prerender-html visit stores on the card's row.
+        // Read before the captures, whose renders store no HTML. Also read
+        // after a format render failed, since the error row needs them
+        // most, unless the tab was evicted or timed out and may not answer.
+        let unresolvedHostRouteLinks: UnresolvedHostRouteLinkRecords | null =
+          null;
+        if (
+          visitType === 'prerender-html' &&
+          !poolInfo.evicted &&
+          !poolInfo.timedOut
+        ) {
+          unresolvedHostRouteLinks = await abortable(signal, () =>
+            this.#readUnresolvedHostRouteLinks(page),
+          );
+        }
+
         // Declared captures capture on the same warm tab, after the
         // format renders (the hydrated card and its images are already
         // settled and cached). Only the prerender-html half captures — the
@@ -2352,22 +2406,25 @@ export class RenderRunner {
           if (escalation) {
             applyStepError(escalation.error, escalation.evicted);
           }
-          if (!cardShortCircuit) {
-            // The settle-time deps snapshot read after the isolated render
-            // predates the captures above — a capture-only component's loads
-            // (linked cards, their images) land in the tracker only during
-            // its render.capture render. Re-snapshot now so those loads
-            // fan into the row's deps and edits to that data invalidate the
-            // capture. Best-effort like the initial read: a null refresh
-            // (stale host build, dead page) keeps the settle-time deps.
-            let refreshedDeps = await abortable(signal, () =>
-              this.#refreshCapturedDeps(page),
-            );
-            if (refreshedDeps) {
-              capturedDeps = [
-                ...new Set([...(capturedDeps ?? []), ...refreshedDeps]),
-              ].sort();
-            }
+        }
+
+        if (visitType === 'prerender-html' && !cardShortCircuit) {
+          // The settle-time deps snapshot read after the isolated render
+          // predates the renders above. What only another format reads (a
+          // linked card that only the fitted template shows), and a
+          // capture-only component's loads (linked cards, their images),
+          // land in the tracker during those renders. Re-snapshot now so
+          // those loads fan into the row's deps and edits to that data
+          // render the row again. Best-effort like the initial read: a null
+          // refresh (stale host build, dead page) keeps the settle-time
+          // deps.
+          let refreshedDeps = await abortable(signal, () =>
+            this.#refreshCapturedDeps(page),
+          );
+          if (refreshedDeps) {
+            capturedDeps = [
+              ...new Set([...(capturedDeps ?? []), ...refreshedDeps]),
+            ].sort();
           }
         }
 
@@ -2375,12 +2432,14 @@ export class RenderRunner {
         // marked the linksTo / linksToMany fields they read as "used"; the
         // index visit ran meta as its entry instead.
         if (!cardShortCircuit && runIndexSteps && runHtmlSteps) {
+          let metaStep = newMetaStepRecord();
           let finalMetaResult = await runTimedStep<PrerenderMeta>(
             'visit card render.meta',
-            () => renderMeta(page, captureOptions),
+            () => renderMeta(page, captureOptions, { record: metaStep }),
             undefined,
             'meta',
           );
+          recordMetaStep(metaStep);
           if (finalMetaResult !== undefined) {
             meta = finalMetaResult;
           }
@@ -2391,6 +2450,15 @@ export class RenderRunner {
           ...(capturedDeps ? { deps: capturedDeps } : {}),
           ...(cardError ? { error: cardError } : {}),
           ...(cardCaptures ? { captures: cardCaptures } : {}),
+          ...(unresolvedHostRouteLinks?.links.length
+            ? { unresolvedHostRouteLinks: unresolvedHostRouteLinks.links }
+            : {}),
+          ...(unresolvedHostRouteLinks?.dropped
+            ? {
+                unresolvedHostRouteLinksDropped:
+                  unresolvedHostRouteLinks.dropped,
+              }
+            : {}),
           iconHTML,
           isolatedHTML,
           headHTML,
@@ -3061,10 +3129,53 @@ export class RenderRunner {
     }
   }
 
+  // The links that didn't resolve, which the host's link service records on
+  // a page global while the card renders. Best-effort like
+  // #readCapturedDeps: a page that died mid-read, or a host build that
+  // predates the record, reports null. Only well-formed entries are kept,
+  // and no more than the host keeps.
+  async #readUnresolvedHostRouteLinks(
+    page: Page,
+  ): Promise<UnresolvedHostRouteLinkRecords | null> {
+    try {
+      let record = (await page.evaluate((name: string) => {
+        let value = (globalThis as Record<string, unknown>)[name] as
+          | { links?: unknown; dropped?: unknown }
+          | undefined;
+        return value ? { links: value.links, dropped: value.dropped } : null;
+      }, UNRESOLVED_HOST_ROUTE_LINKS_GLOBAL)) as {
+        links?: unknown;
+        dropped?: unknown;
+      } | null;
+      if (!record || !Array.isArray(record.links)) {
+        return null;
+      }
+      let links = record.links
+        .filter(
+          (entry): entry is UnresolvedHostRouteLinkRecord =>
+            entry !== null &&
+            typeof entry === 'object' &&
+            typeof entry.form === 'string' &&
+            typeof entry.target === 'string' &&
+            typeof entry.reason === 'string' &&
+            typeof entry.realmURL === 'string' &&
+            Array.isArray(entry.formats),
+        )
+        .slice(0, MAX_UNRESOLVED_HOST_ROUTE_LINK_RECORDS);
+      let dropped =
+        typeof record.dropped === 'number' && record.dropped > 0
+          ? record.dropped
+          : 0;
+      return { links, dropped };
+    } catch (_e) {
+      return null;
+    }
+  }
+
   // Post-settle re-snapshot via the render route's refresh hook: the card's
-  // tracking session accumulates through child-route renders (capture-only
-  // capture components), so a late snapshot is a superset of the
-  // settle-time one. Best-effort like #readCapturedDeps; null when the hook
+  // tracking session accumulates through child-route renders (the other
+  // formats, capture-only capture components), so a late snapshot is a
+  // superset of the settle-time one. Best-effort like #readCapturedDeps; null when the hook
   // is absent (stale host build) or the page died mid-call.
   async #refreshCapturedDeps(page: Page): Promise<string[] | null> {
     try {

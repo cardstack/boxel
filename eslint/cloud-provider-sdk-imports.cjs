@@ -28,6 +28,7 @@ const RUNTIME_PACKAGE_FILES = [
   'packages/bot-runner/**/*',
   'packages/base/**/*',
   'packages/bxl/**/*',
+  'packages/mcp-server/**/*',
 ];
 
 const CLOUD_PROVIDER_ADAPTER_MODULES = [
