@@ -138,6 +138,13 @@ export interface BatchCore {
   // terms. Absent, the batch refuses it as a reserved path (422
   // `invalid-params`). `reason` says which reservation the path falls under.
   reservedWriteRefusal?(localPath: LocalPath, reason: string): OperationFailure;
+  // The refusal of a staged write beneath `holder`, a file this core already
+  // holds, in this core's own terms. Absent, the batch refuses it as
+  // conflicting entries (400 `invalid-params`).
+  fileBeneathAFileRefusal?(
+    localPath: LocalPath,
+    holder: LocalPath,
+  ): Promise<OperationFailure>;
   // Waits for the indexing already in flight that can move what this batch
   // resolves. A card's serialization resolves the definitions its type is
   // built from, and a module written moments earlier may still be indexing,
@@ -2386,6 +2393,10 @@ async function assertNoFileBeneathAFile(
       }
       if (!(await isFile)) {
         continue;
+      }
+      let refusal = await core.fileBeneathAFileRefusal?.(path, holder);
+      if (refusal) {
+        throw refusal;
       }
       throw new OperationFailure({
         status: 400,

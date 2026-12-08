@@ -15961,6 +15961,19 @@ export class Realm {
           title: 'Forbidden',
           detail: reservedWriteDestination(path) ?? reason,
         }),
+      // And a write beneath a file as the run's staging or its commit refuses
+      // it (see `#stageRunFiles` and `#realmPathClash`), by which of the two
+      // holds the file.
+      fileBeneathAFileRefusal: async (path, holder) =>
+        new OperationFailure({
+          status: 409,
+          code: 'path-clash',
+          title: 'Conflict',
+          detail:
+            (await staged(holder)) !== undefined
+              ? `This run has staged ${holder}, so ${path} can't be both a file and a directory`
+              : `The workspace holds a file at ${holder}, so ${path} would make one of them both a file and a directory`,
+        }),
       fileExists: async (path) =>
         (await staged(path)) !== undefined || (await core.fileExists(path)),
       readSourceFile: async (path) => {
