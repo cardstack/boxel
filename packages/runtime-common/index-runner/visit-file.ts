@@ -29,15 +29,42 @@ import { CardError, mergeErrorsByGeneration } from '../error.ts';
 import { resolveFileDefCodeRef } from '../file-def-code-ref.ts';
 import {
   readServedFile,
+  type VisitedFileRead,
   type WrittenFileRereads,
 } from './written-file-rereads.ts';
+import type { TextFileRef } from '../stream.ts';
 
-interface RenderFileForIndexingOptions {
+interface ReadFileForIndexingOptions {
   url: URL;
   realmURL: URL;
   ignoreMap: Map<string, Ignore>;
   realmPaths: RealmPaths;
   reader: Reader;
+  batch: Batch;
+  jobInfo: JobInfo;
+  // Present in an incremental pass: a read that finds no file is then retried
+  // through the pass's re-read budget, for as long as the realm's record says
+  // it just created the file, before the visit reports the file gone.
+  writtenFileRereads?: WrittenFileRereads;
+  // Stop at a first read that finds no file, instead of spending the re-read
+  // budget now (see IndexVisitDeferredRereads).
+  deferRereads?: boolean;
+  logDebug(message: string): void;
+  logInfo(message: string): void;
+  logWarn(message: string): void;
+}
+
+interface RenderFileForIndexingOptions {
+  url: URL;
+  realmURL: URL;
+  // The visit's pre-render inputs, from `readFileForIndexing`. The index loop
+  // reads a few visits ahead, so this read may have run while earlier visits
+  // rendered.
+  fileRead: IndexVisitFileRead;
+  // When the loop was ready to render this file and asked for its read.
+  // Everything from here to the render request is on the pass's critical
+  // path; the part of the read before it ran in the shadow of earlier visits.
+  claimedAt: number;
   batch: Batch;
   jobInfo: JobInfo;
   // Worker-job priority threaded from `IndexRunner`. Forwarded into
@@ -57,14 +84,9 @@ interface RenderFileForIndexingOptions {
   // re-reads after peer commits moved the realm (see `renderScopeFor`).
   renderScopeRound: number;
   prerenderer: Prerenderer;
-  // Present in an incremental pass: a read that finds no file is then retried
-  // through the pass's re-read budget, for as long as the realm's record says
-  // it just created the file, before the visit reports the file gone.
-  writtenFileRereads?: WrittenFileRereads;
   consumeClearCacheForRender(): boolean;
   consumeResetStoreForRender(): boolean;
   logDebug(message: string): void;
-  logInfo(message: string): void;
   logWarn(message: string): void;
 }
 
@@ -123,6 +145,213 @@ interface RouteIndexVisitCallbacks {
   }): Promise<void>;
 }
 
+// A visit's pre-render inputs: the file's bytes and the index lookups its
+// render options carry. Reading them touches only the realm (over HTTP) and
+// the realm's file-meta rows, never a prerender tab or this pass's staged
+// rows, so the index loop reads several visits ahead of the one rendering.
+export interface IndexVisitFileRead {
+  localPath: LocalPath;
+  content: string;
+  lastModified: number | undefined;
+  resourceCreatedAt: number;
+  isModule: boolean;
+  parsedCardResource: LooseCardResource | undefined;
+  // The content hash and size the realm recorded at write time. Both or
+  // neither: `extractAttributes` re-reads the stream unless it has both.
+  fileContentHash: string | undefined;
+  fileContentSize: number | undefined;
+  // The read's own spans. The render stage adds `prep` and the fields that
+  // say how the read lined up with the visit.
+  readSteps: IndexVisitReadTimings;
+  startedAt: number;
+  endedAt: number;
+}
+
+// A read made ahead of its visit that found no file, in a pass with a re-read
+// budget. The budget's waits run on the visit that needs them, one visit at a
+// time, so the read stops at the miss and the visit resumes it. The visit
+// reads the file afresh before any wait, so what it decides rests on a read
+// made at the visit, as it would without read-ahead: a file that appeared
+// since is read at once, and once the budget is spent a file is taken as
+// removed only on a miss at the visit.
+export interface IndexVisitDeferredRereads {
+  resumeRereads(): Promise<IndexVisitFileRead>;
+}
+
+// Reads a file's pre-render inputs for its index visit: the bytes (through
+// the pass's re-read budget in an incremental pass), the created-at time, the
+// card-resource parse and the recorded content hash and size. Returns
+// `undefined` when the file is ignored or belongs to a different realm, and
+// throws a 404 `CardError` when the file is gone, which the visit records as
+// a removal. With `deferRereads`, a first read that finds no file returns an
+// `IndexVisitDeferredRereads` instead of re-reading.
+export async function readFileForIndexing({
+  url,
+  realmURL,
+  ignoreMap,
+  realmPaths,
+  reader,
+  batch,
+  jobInfo,
+  writtenFileRereads,
+  deferRereads,
+  logDebug,
+  logInfo,
+  logWarn,
+}: ReadFileForIndexingOptions): Promise<
+  IndexVisitFileRead | IndexVisitDeferredRereads | undefined
+> {
+  if (isIgnored(realmURL, ignoreMap, url)) {
+    return undefined;
+  }
+  let localPath: string;
+  try {
+    localPath = realmPaths.local(url);
+  } catch (_e) {
+    logDebug(
+      `${jobIdentity(jobInfo)} Visit of ${url.href} skipped (different realm than ${realmURL.href})`,
+    );
+    return undefined;
+  }
+  let start = Date.now();
+  // The spans of the pre-render read, each measured around its own work (see
+  // IndexVisitReadTimings).
+  let readSteps: IndexVisitReadTimings = {};
+  // A zero-delay timer set as the read begins fires once the event loop is
+  // free; how late it fires is the lag the read started under.
+  let loopLagTimer = setTimeout(() => {
+    readSteps.loopLag = Date.now() - start;
+  }, 0);
+
+  let fetchTimings: ReadFileTimings = {
+    requests: 0,
+    headersMs: 0,
+    bodyMs: 0,
+    metadataMs: 0,
+  };
+  let readFile = readServedFile(
+    reader,
+    [url, new URL(encodeURI(localPath), url)],
+    fetchTimings,
+  );
+  let first: VisitedFileRead<TextFileRef>;
+  try {
+    let readStart = Date.now();
+    first = await readFile();
+    readSteps.fileRead = Date.now() - readStart;
+    readSteps.fetchHeaders = fetchTimings.headersMs;
+    readSteps.fetchBody = fetchTimings.bodyMs;
+    readSteps.fetchMetadata = fetchTimings.metadataMs;
+    readSteps.fetches = fetchTimings.requests;
+  } catch (err) {
+    clearTimeout(loopLagTimer);
+    throw err;
+  }
+
+  // Everything after the first read: the re-reads of a file that read as
+  // missing, then the index lookups. `resumed` is a visit resuming a read
+  // made ahead, whose first read is stale by the time the visit runs.
+  let finish = async (resumed: boolean): Promise<IndexVisitFileRead> => {
+    try {
+      let fileRef = first.file;
+      if (!fileRef && writtenFileRereads) {
+        // Any read after the first is a re-read through a stale view of a
+        // just-written file. A resumed visit's own first read is fresh; a
+        // visit that read for itself starts from the read just made.
+        let reads = 0;
+        let rereadStart = Date.now();
+        fileRef = await writtenFileRereads.readVisitedFile(
+          async () => (reads++ === 0 && !resumed ? first : await readFile()),
+          {
+            recordedCreatedAt: () => batch.recordedCreatedAt(localPath),
+            label: `${jobIdentity(jobInfo)} ${url.href}`,
+            ifMissing: 'indexing it as removed',
+            log: { info: logInfo, warn: logWarn },
+          },
+        );
+        readSteps.reread = Date.now() - rereadStart;
+      }
+      if (!fileRef) {
+        let error = new CardError(`missing file ${url.href}`, { status: 404 });
+        error.deps = [url.href];
+        throw error;
+      }
+
+      let { content, lastModified } = fileRef;
+      let createdAtStart = Date.now();
+      let resourceCreatedAt = await batch.ensureFileCreatedAt(localPath);
+      readSteps.createdAt = Date.now() - createdAtStart;
+
+      let resource: unknown;
+      let parsedCardResource: LooseCardResource | undefined;
+      let parseStart = Date.now();
+      if (url.href.endsWith('.json')) {
+        try {
+          let { data } = JSON.parse(content);
+          resource = data;
+        } catch (_e) {
+          logWarn(
+            `${jobIdentity(jobInfo)} unable to parse ${url.href} as card JSON`,
+          );
+        }
+        if (resource && isCardResource(resource)) {
+          parsedCardResource = resource as LooseCardResource;
+        }
+      }
+      readSteps.parse = Date.now() - parseStart;
+
+      // The file-extract pass runs `FileDef.extractAttributes` in the
+      // prerenderer, which otherwise buffers the entire file just to MD5 it
+      // and measure its size. The realm already persisted both values at
+      // write time (computed over the exact bytes it wrote, which is what the
+      // prerenderer would re-fetch), so hand them through and let
+      // `extractAttributes` skip the buffer entirely. Only forwarded when BOTH
+      // are present — `extractAttributes` re-reads the stream unless it has
+      // the hash and the size — so a partial lookup buys nothing. Absent
+      // values (pre-hashing files, no-op rewrites) fall back to the
+      // prerenderer's own buffered read. Every file gets a file extract, so
+      // every read looks them up.
+      let fileContentHash: string | undefined;
+      let fileContentSize: number | undefined;
+      let contentMetaStart = Date.now();
+      let { contentHash, contentSize } = await batch.getContentMeta(localPath);
+      if (contentHash !== undefined && contentSize !== undefined) {
+        fileContentHash = contentHash;
+        fileContentSize = contentSize;
+      }
+      let endedAt = Date.now();
+      readSteps.contentMeta = endedAt - contentMetaStart;
+
+      return {
+        localPath,
+        content,
+        lastModified,
+        resourceCreatedAt,
+        isModule: hasExecutableExtension(url.href),
+        parsedCardResource,
+        fileContentHash,
+        fileContentSize,
+        readSteps,
+        startedAt: start,
+        endedAt,
+      };
+    } finally {
+      clearTimeout(loopLagTimer);
+    }
+  };
+
+  if (
+    deferRereads &&
+    writtenFileRereads &&
+    !first.file &&
+    first.missingStatus === 404
+  ) {
+    clearTimeout(loopLagTimer);
+    return { resumeRereads: () => finish(true) };
+  }
+  return await finish(false);
+}
+
 // Renders a file for indexing as two consolidated prerender visits along the
 // search-doc/HTML seam, returning the merged sub-results for
 // `routeIndexVisitResult` to write:
@@ -137,16 +366,15 @@ interface RouteIndexVisitCallbacks {
 //
 // The merged writes are identical to what a single fused visit produces;
 // the seam separates HTML production from search-doc production so each can
-// run on its own channel. This function touches only the reader + prerender
-// tab (never the index tables), so the caller can start the next file's
-// render before this one's row writes land. Returns `undefined` when the
-// file is ignored or belongs to a different realm.
+// run on its own channel. This function touches only the prerender tab
+// (never the index tables), so the caller can start the next file's render
+// before this one's row writes land. Its inputs come from
+// `readFileForIndexing`, which the caller runs ahead of the render.
 export async function renderFileForIndexing({
   url,
   realmURL,
-  ignoreMap,
-  realmPaths,
-  reader,
+  fileRead,
+  claimedAt,
   batch,
   jobInfo,
   jobPriority,
@@ -154,109 +382,33 @@ export async function renderFileForIndexing({
   batchId,
   renderScopeRound,
   prerenderer,
-  writtenFileRereads,
   consumeClearCacheForRender,
   consumeResetStoreForRender,
   logDebug,
-  logInfo,
   logWarn,
-}: RenderFileForIndexingOptions): Promise<IndexVisitRenderResult | undefined> {
-  if (isIgnored(realmURL, ignoreMap, url)) {
-    return undefined;
-  }
+}: RenderFileForIndexingOptions): Promise<IndexVisitRenderResult> {
   let start = Date.now();
   logDebug(`${jobIdentity(jobInfo)} begin visit of file ${url.href}`);
-  // The spans of the pre-render read, each measured around its own work so
-  // their sum against `readMs` tests the split (see IndexVisitReadTimings).
-  let readSteps: IndexVisitReadTimings = {};
-  // A zero-delay timer set as the read begins fires once the event loop is
-  // free; how late it fires is the lag the read started under.
-  let loopLagTimer = setTimeout(() => {
-    readSteps.loopLag = Date.now() - start;
-  }, 0);
-
-  let localPath: string;
-  try {
-    localPath = realmPaths.local(url);
-  } catch (_e) {
-    logDebug(
-      `${jobIdentity(jobInfo)} Visit of ${url.href} skipped (different realm than ${realmURL.href})`,
-    );
-    return undefined;
-  }
-
-  let fetchTimings: ReadFileTimings = {
-    requests: 0,
-    headersMs: 0,
-    bodyMs: 0,
-    metadataMs: 0,
+  let {
+    localPath,
+    content,
+    resourceCreatedAt,
+    isModule,
+    parsedCardResource,
+    fileContentHash,
+    fileContentSize,
+  } = fileRead;
+  let lastModified = fileRead.lastModified;
+  // The read's own spans, plus how the read lined up with the visit: its wall,
+  // how far ahead of the visit it started, and how long the visit then waited
+  // on it.
+  let readSteps: IndexVisitReadTimings = {
+    ...fileRead.readSteps,
+    readStage: fileRead.endedAt - fileRead.startedAt,
+    readAhead: Math.max(0, claimedAt - fileRead.startedAt),
+    readWait: Math.max(0, fileRead.endedAt - claimedAt),
   };
-  let readFile = readServedFile(
-    reader,
-    [url, new URL(encodeURI(localPath), url)],
-    fetchTimings,
-  );
-  // The first read is timed on its own; anything after it is the re-reads
-  // through a stale view of a just-written file.
-  let firstReadEnd: number | undefined;
-  let firstReadFound = false;
-  let timedRead = async () => {
-    if (firstReadEnd !== undefined) {
-      return await readFile();
-    }
-    let readStart = Date.now();
-    let read = await readFile();
-    firstReadEnd = Date.now();
-    firstReadFound = read.file !== undefined;
-    readSteps.fileRead = firstReadEnd - readStart;
-    readSteps.fetchHeaders = fetchTimings.headersMs;
-    readSteps.fetchBody = fetchTimings.bodyMs;
-    readSteps.fetchMetadata = fetchTimings.metadataMs;
-    readSteps.fetches = fetchTimings.requests;
-    return read;
-  };
-  let fileRef = writtenFileRereads
-    ? await writtenFileRereads.readVisitedFile(timedRead, {
-        recordedCreatedAt: () => batch.recordedCreatedAt(localPath),
-        label: `${jobIdentity(jobInfo)} ${url.href}`,
-        ifMissing: 'indexing it as removed',
-        log: { info: logInfo, warn: logWarn },
-      })
-    : (await timedRead()).file;
-  if (firstReadEnd !== undefined && !firstReadFound) {
-    readSteps.reread = Date.now() - firstReadEnd;
-  }
-  if (!fileRef) {
-    clearTimeout(loopLagTimer);
-    let error = new CardError(`missing file ${url.href}`, { status: 404 });
-    error.deps = [url.href];
-    throw error;
-  }
-
-  let { content, lastModified } = fileRef;
-  let createdAtStart = Date.now();
-  let resourceCreatedAt = await batch.ensureFileCreatedAt(localPath);
-  readSteps.createdAt = Date.now() - createdAtStart;
-  let isModule = hasExecutableExtension(url.href);
-
-  // Determine which passes are needed based on the file kind.
-  let resource: unknown;
-  let parsedCardResource: LooseCardResource | undefined;
-  let parseStart = Date.now();
-  if (url.href.endsWith('.json')) {
-    try {
-      let { data } = JSON.parse(content);
-      resource = data;
-    } catch (_e) {
-      logWarn(
-        `${jobIdentity(jobInfo)} unable to parse ${url.href} as card JSON`,
-      );
-    }
-    if (resource && isCardResource(resource)) {
-      parsedCardResource = resource as LooseCardResource;
-    }
-  }
-  readSteps.parse = Date.now() - parseStart;
+  let prepStart = Date.now();
 
   let needCardRender = Boolean(parsedCardResource);
   let needFileExtract = true; // every file gets a file entry
@@ -283,29 +435,6 @@ export async function renderFileForIndexing({
 
   let clearCache = consumeClearCacheForRender();
   let resetStore = consumeResetStoreForRender();
-
-  // The file-extract pass runs `FileDef.extractAttributes` in the prerenderer,
-  // which otherwise buffers the entire file just to MD5 it and measure its
-  // size. The realm already persisted both values at write time (computed over
-  // the exact bytes it wrote, which is what the prerenderer would re-fetch), so
-  // hand them through and let `extractAttributes` skip the buffer entirely.
-  // Only forwarded when BOTH are present — `extractAttributes` re-reads the
-  // stream unless it has the hash and the size — so a partial lookup buys
-  // nothing. Absent values (pre-hashing files, no-op rewrites) fall back to the
-  // prerenderer's own buffered read.
-  let fileContentHash: string | undefined;
-  let fileContentSize: number | undefined;
-  let contentMetaStart = Date.now();
-  if (needFileExtract) {
-    let { contentHash, contentSize } = await batch.getContentMeta(localPath);
-    if (contentHash !== undefined && contentSize !== undefined) {
-      fileContentHash = contentHash;
-      fileContentSize = contentSize;
-    }
-  }
-
-  let prepStart = Date.now();
-  readSteps.contentMeta = prepStart - contentMetaStart;
 
   // The bytes read above, carried into the visit so the render's card branch
   // builds its model from them instead of fetching the instance's source for
@@ -364,15 +493,15 @@ export async function renderFileForIndexing({
     fileCreatedAt: resourceCreatedAt,
   };
 
-  // Everything up to here — the file read, parse, and file-metadata lookups —
-  // is the visit's pre-render client overhead. The render round-trip and the
-  // post-render bookkeeping are measured separately and persisted on the row's
-  // diagnostics so the index job's between-render wall is attributable per row
-  // (see IndexVisitClientTimings).
+  // Everything from the claim to here — waiting on the read, when it had not
+  // finished ahead of the visit, and building the render options — is the
+  // visit's pre-render client overhead on the pass's critical path. The
+  // render round-trip and the post-render bookkeeping are measured separately
+  // and persisted on the row's diagnostics so the index job's between-render
+  // wall is attributable per row (see IndexVisitClientTimings).
   let readEnd = Date.now();
   readSteps.prep = readEnd - prepStart;
-  clearTimeout(loopLagTimer);
-  let readMs = readEnd - start;
+  let readMs = readEnd - claimedAt;
   let renderStart = Date.now();
   let indexResponse: RenderVisitResponse;
   try {
