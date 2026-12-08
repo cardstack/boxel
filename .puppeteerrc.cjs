@@ -15,7 +15,7 @@
 // installed an older pin is missing the new build, and its launch fails with
 // "Tried to find the browser at the configured path". The dev prerender task
 // (`mise-tasks/services/prerender`) fetches the build itself; anywhere else,
-// run `pnpm exec puppeteer browsers install` in `packages/realm-server`.
+// run `pnpm exec puppeteer browsers install chrome` in `packages/realm-server`.
 const CHROME_FOR_TESTING_VERSION = '158.0.8127.107';
 
 /** @type {import('puppeteer').Configuration} */
