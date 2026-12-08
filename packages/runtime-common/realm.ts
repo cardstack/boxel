@@ -10263,9 +10263,17 @@ export class Realm {
         },
         targetRealm: (href) => this.#targetRealm(href),
         // Compiled as this realm's own policy cache compiles the card its
-        // pointer names, and kept by neither.
-        compilePolicyCard: (card) =>
-          compilePolicyCard(card.href, this.#policyCompileEnvironment()),
+        // pointer names, and kept by neither. Only that card is judged
+        // against this realm's settings: any other card here governs another
+        // realm, or none, whose settings this realm doesn't hold.
+        compilePolicyCard: async (card) => {
+          let { realmSettings, ...env } = this.#policyCompileEnvironment();
+          let governs = (await this.getRealmPolicy())?.card === card.href;
+          return compilePolicyCard(
+            card.href,
+            governs ? { ...env, realmSettings } : env,
+          );
+        },
         readsRealmOf: (href, caller) => this.#readsRealmOf(href, caller),
         ...(this.#callApi ? { callApi: this.#callApi } : {}),
       };

@@ -872,18 +872,18 @@ interface Refresh {
 }
 
 // Where a declared create stores a card for a caller who can't read the
-// realm, described for an issue, when `specifiers` don't all cover it; or
-// undefined where they do, or where the realm's settings name no directory a
-// create can use, which refuses every such create anyway. The card lands
-// where the create itself places it, `<directory>/<type directory>/`, worked
-// out with the same path math.
+// realm, described for an issue, with which of the rule's and the grant's
+// paths don't cover it; or undefined where both do, or where the realm's
+// settings name no directory a create can use, which refuses every such
+// create anyway. The card lands where the create itself places it,
+// `<directory>/<type directory>/`, worked out with the same path math.
 async function missedDeclaredDirectory(
   declared: DeclaredDirectory,
   mints: CodeRef,
-  specifiers: (PathSpecifier | undefined)[],
+  specifiers: { rule?: PathSpecifier; grant?: PathSpecifier },
   settings: Record<string, unknown> | undefined,
   env: PolicyCompileEnvironment,
-): Promise<string | undefined> {
+): Promise<{ where: string; rule: boolean; grant: boolean } | undefined> {
   if (!settings) {
     return undefined;
   }
@@ -898,20 +898,25 @@ async function missedDeclaredDirectory(
     new RealmPaths(new URL(env.realmURL)),
     { mintIds: true },
   );
-  if (
-    !landing ||
-    specifiers.every(
-      (specifier) =>
-        !specifier ||
-        pathSpecifierMatches(specifier, landing.directory, 'directory'),
-    )
-  ) {
+  if (!landing) {
     return undefined;
   }
-  let where = `\`${landing.directory}\``;
-  return resolved.fromSetting
-    ? `${where}, from the realm setting \`${declared.setting}\``
-    : `${where}, from its default directory, since the realm doesn't set \`${declared.setting}\``;
+  let directory = landing.directory;
+  let misses = (specifier: PathSpecifier | undefined) =>
+    !!specifier && !pathSpecifierMatches(specifier, directory, 'directory');
+  let rule = misses(specifiers.rule);
+  let grant = misses(specifiers.grant);
+  if (!rule && !grant) {
+    return undefined;
+  }
+  let where = `\`${directory}\``;
+  return {
+    where: resolved.fromSetting
+      ? `${where}, from the realm setting \`${declared.setting}\``
+      : `${where}, from its default directory, since the realm doesn't set \`${declared.setting}\``,
+    rule,
+    grant,
+  };
 }
 
 // A realm setting's value as a compilation records it.
@@ -1664,17 +1669,35 @@ async function compileDocument(
         let missed = await missedDeclaredDirectory(
           declaredDirectory,
           declaredCreate?.of ?? resolved,
-          [policyRulePaths, paths],
+          { rule: policyRulePaths, grant: paths },
           await readSetting(declaredDirectory.setting),
           env,
         );
         if (missed) {
+          // The paths to change are the ones that miss: a grant's paths can't
+          // widen past its rule's, so where only the rule's miss, the fix is
+          // on the rule.
+          let [path, whose, fix] = !missed.grant
+            ? [
+                `${policyRulePath}.paths`,
+                `This grant's rule's paths don't`,
+                `Change the rule's paths`,
+              ]
+            : missed.rule
+              ? [
+                  `${grantPath}.paths`,
+                  `Neither this grant's paths nor its rule's`,
+                  `Change the paths here and on the rule`,
+                ]
+              : [
+                  `${grantPath}.paths`,
+                  `This grant's paths don't`,
+                  `Change the paths here`,
+                ];
           issue(
             'grant-misses-declared-directory',
-            `${grantPath}.paths`,
-            `\`${operation}\` stores the cards of callers who can't read the realm in ${missed}. This grant's paths${
-              policyRulePaths ? `, with its rule's,` : ''
-            } don't cover it, so such a caller can never create through this grant.\n\nChange the paths here, or the realm setting \`${declaredDirectory.setting}\` on the realm's config card, so they agree`,
+            path,
+            `\`${operation}\` stores the cards of callers who can't read the realm in ${missed.where}. ${whose} cover it, so such a caller can never create through this grant.\n\n${fix}, or the realm setting \`${declaredDirectory.setting}\` on the realm's config card, so they agree`,
           );
         }
       }

@@ -920,6 +920,40 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('a realm.json change has the policy drop a grant that misses the declared directory, and record it again, while a validate of the policy card in Org judges it by no realm’s settings', async function (assert) {
+      await usePolicy([
+        {
+          targetType: SUBMISSION,
+          grants: [{ operation: 'submit', paths: ['inbox/'] }],
+        },
+      ]);
+      let missing = async () =>
+        (await compiled()).issues
+          .filter(({ code }) => code === 'grant-misses-declared-directory')
+          .map(({ path }) => path);
+      assert.deepEqual(
+        await missing(),
+        ['rules[0].grants[0].paths'],
+        'the default directory is outside the grant’s paths',
+      );
+
+      await useSettings({ submissionDirectory: 'inbox/' });
+      assert.deepEqual(await missing(), [], 'the setting moved it inside');
+      assert.false(
+        (await validation()).issues.some(
+          ({ code }) => code === 'grant-misses-declared-directory',
+        ),
+        'Org, which holds the card and doesn’t set the directory, is not the realm it governs',
+      );
+
+      await useSettings({ submissionDirectory: 'submissions/' });
+      assert.deepEqual(
+        await missing(),
+        ['rules[0].grants[0].paths'],
+        'moving it back records the issue again',
+      );
+    });
+
     test('the declared directory follows the realm setting, and a setting that isn’t a directory refuses the create', async function (assert) {
       await usePolicy([
         { targetType: SUBMISSION, grants: [{ operation: 'submit' }] },

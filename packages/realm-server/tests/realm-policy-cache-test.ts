@@ -410,7 +410,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   // A `Submission` declares a create, `submit`, whose cards a caller who can't
   // read the realm stores in the directory the realm setting
-  // `submissionDirectory` names, `submissions/` by default (spec D16).
+  // `submissionDirectory` names, `submissions/` by default (ADR 038 §1.4).
   function declaredDirectorySetup(options: {
     rulePaths?: string[];
     grantPaths?: string[];
@@ -418,7 +418,7 @@ module(basename(import.meta.filename), function (hooks) {
   }) {
     let card = `${ORG}policies/submissions`;
     let submission: ResolvedCodeRef = {
-      module: rri(`${EDUCATION}submission`),
+      module: rri(`${ELSEWHERE}submission`),
       name: 'Submission',
     };
     let definition = {
@@ -579,7 +579,7 @@ module(basename(import.meta.filename), function (hooks) {
           ),
           [
             {
-              path: 'rules[0].grants[0].paths',
+              path: 'rules[0].paths',
               names: 'submissions/Submission/',
             },
           ],
