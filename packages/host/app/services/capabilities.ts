@@ -11,12 +11,15 @@ import { TrackedMap } from 'tracked-built-ins';
 import {
   CAPABILITY_CHECK_CAP,
   identifyCard,
+  isCardInstance,
   isResolvedCodeRef,
   rri,
   SupportedMimeType,
   type CapabilityAnswer,
   type CapabilityCheck,
+  type GrantedPathsAnswer,
   type KeyReadiness,
+  type ResolvedCodeRef,
 } from '@cardstack/runtime-common';
 
 import type MessageService from './message-service';
@@ -101,8 +104,16 @@ const ANSWER_MAX_AGE_MS = 5_000;
 type Held = boolean | undefined;
 
 // What a pair names: a stored card, by the card or its URL, or a type a card
-// would be created from, by its class.
-type Target = CardDef | string | typeof CardDef;
+// would be created from, by its class or its code ref.
+type Target = CardDef | string | typeof CardDef | ResolvedCodeRef;
+
+// Where a pair is asked. A pair about a type may also name the realm-relative
+// directory the card it would create is aimed at, so a grant whose paths
+// reach only part of the realm is judged where the card would land.
+interface PairOptions {
+  realm?: string;
+  directory?: string;
+}
 
 interface Asked {
   realmURL: string;
@@ -169,11 +180,8 @@ export default class CapabilitiesService
   // class asks whether a card of that type may be created, or a query that
   // type declares run, in `opts.realm`, or where the call names no realm, in
   // the realm a class-scoped create lands in when it names none.
-  canInvoke = (
-    operation: string,
-    target: Target,
-    opts?: { realm?: string },
-  ): Held => this.#read(operation, target, opts, false) as Held;
+  canInvoke = (operation: string, target: Target, opts?: PairOptions): Held =>
+    this.#read(operation, target, opts, false) as Held;
 
   // Would the `callApi` named by `operation` on `target` have the credentials
   // it sends, if this session invoked it from a card, and if not, what would
@@ -185,14 +193,14 @@ export default class CapabilitiesService
   keyReadiness = (
     operation: string,
     target: Target,
-    opts?: { realm?: string },
+    opts?: PairOptions,
   ): KeyReadiness | undefined =>
     this.#read(operation, target, opts, true) as KeyReadiness | undefined;
 
   #read(
     operation: string,
     target: Target,
-    opts: { realm?: string } | undefined,
+    opts: PairOptions | undefined,
     readiness: boolean,
   ): boolean | KeyReadiness | undefined {
     if (!operation) {
@@ -247,17 +255,26 @@ export default class CapabilitiesService
   #pairFor(
     operation: string,
     target: Target,
-    opts: { realm?: string } | undefined,
+    opts: PairOptions | undefined,
   ): Asked | undefined {
-    if (typeof target === 'function') {
-      let ref = identifyCard(target);
+    if (typeof target === 'function' || isTypeRef(target)) {
+      let ref = typeof target === 'function' ? identifyCard(target) : target;
       let realmURL =
         opts?.realm ?? this.realm.defaultWritableRealm?.path ?? undefined;
+      // The realm root is naming no directory, as it is for a create.
+      let directory = opts?.directory ? { directory: opts.directory } : {};
       return ref && isResolvedCodeRef(ref) && realmURL
-        ? { realmURL, check: { target: ref, operation } }
+        ? {
+            realmURL,
+            check: {
+              target: { module: ref.module, name: ref.name },
+              operation,
+              ...directory,
+            },
+          }
         : undefined;
     }
-    let id = typeof target === 'string' ? target : target.id;
+    let id = typeof target === 'string' ? target : (target as CardDef).id;
     if (!id) {
       return undefined;
     }
@@ -409,6 +426,44 @@ export default class CapabilitiesService
     return answers;
   }
 
+  // Under which paths this session may invoke `operation` on cards of `type`
+  // in `realmURL`, asked now: for a create, the paths its cards may land
+  // under. Undefined where the realm tells this session nothing about its
+  // paths — to a caller who may not read it — or doesn't answer. As advisory
+  // as `canInvoke`.
+  async grantedPaths(
+    realmURL: string,
+    type: ResolvedCodeRef,
+    operation: string,
+  ): Promise<GrantedPathsAnswer['paths'] | undefined> {
+    try {
+      let response = await this.network.authedFetch(
+        `${realmURL}_capabilities`,
+        {
+          method: 'POST',
+          headers: {
+            Accept: SupportedMimeType.JSON,
+            'Content-Type': SupportedMimeType.JSON,
+          },
+          body: JSON.stringify({
+            grantedPaths: [
+              { type: { module: type.module, name: type.name }, operation },
+            ],
+          }),
+        },
+      );
+      if (!response.ok) {
+        return undefined;
+      }
+      let body = (await response.json()) as {
+        grantedPaths?: GrantedPathsAnswer[];
+      };
+      return body.grantedPaths?.[0]?.paths;
+    } catch {
+      return undefined;
+    }
+  }
+
   async #post(
     realmURL: string,
     checks: CapabilityCheck[],
@@ -526,12 +581,22 @@ export default class CapabilitiesService
   }
 }
 
+// A code ref passed as a pair's target, rather than a card or its URL.
+function isTypeRef(target: Target): target is ResolvedCodeRef {
+  return (
+    typeof target === 'object' &&
+    !isCardInstance(target) &&
+    typeof (target as ResolvedCodeRef).module === 'string' &&
+    typeof (target as ResolvedCodeRef).name === 'string'
+  );
+}
+
 function keyFor({ realmURL, check }: Asked): string {
-  let { target, operation, readiness } = check;
+  let { target, operation, readiness, directory } = check;
   let named =
     typeof target === 'string'
       ? target
-      : `type:${target.module}#${target.name}`;
+      : `type:${target.module}#${target.name}${directory ? `@${directory}` : ''}`;
   // Readiness is its own answer about the same pair.
   return `${realmURL}|${operation}|${named}${readiness ? '|readiness' : ''}`;
 }

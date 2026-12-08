@@ -2115,6 +2115,8 @@ export { CAPABILITY_CHECK_CAP } from './card-operations/capability-wire.ts';
 export type {
   CapabilityAnswer,
   CapabilityCheck,
+  GrantedPathsAnswer,
+  GrantedPathsCheck,
   KeyReadiness,
 } from './card-operations/capability-wire.ts';
 // Only the lowered *shapes*, not the pass that produces them: lowering reaches
@@ -2231,6 +2233,7 @@ export {
   getFieldIcon,
 } from './helpers/card-type-display-name.ts';
 export * from './helpers/ensure-extension.ts';
+export { getCardDirectoryName } from './helpers/card-directory-name.ts';
 export {
   sanitizeHeadHTML,
   sanitizeHeadHTMLToString,

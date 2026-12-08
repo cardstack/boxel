@@ -1,4 +1,4 @@
-import { click, waitFor, waitUntil } from '@ember/test-helpers';
+import { click, fillIn, waitFor, waitUntil } from '@ember/test-helpers';
 
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
@@ -688,4 +688,130 @@ module('Acceptance | interact submode | create-file tests', function (hooks) {
       .dom(`[data-test-stack-card="${testRealmURL}index"]`)
       .exists('stack still shows the original card');
   });
+
+  module(
+    'a realm whose policy grants creates in some directories',
+    function (hooks) {
+      // The test realms judge no request by permissions, so the realm's answers
+      // about creating a card are given here as a policy granting a create of
+      // any type under `grantedUnder` would give them to a caller who may read
+      // the realm. Undefined grants creates nowhere.
+      let grantedUnder: string | undefined;
+
+      hooks.beforeEach(function () {
+        grantedUnder = 'blog/';
+        setRealmPermissions({
+          [baseRealm.url]: ['read'],
+          [testRealmURL]: ['read'],
+          [userRealm]: ['read', 'write'],
+        });
+        getService('network').mount(
+          async (req: Request) => {
+            if (
+              req.method !== 'POST' ||
+              req.url !== `${testRealmURL}_capabilities`
+            ) {
+              return null;
+            }
+            let body = (await req.json()) as {
+              checks?: { operation: string; directory?: string }[];
+              grantedPaths?: { operation: string }[];
+            };
+            return new Response(
+              JSON.stringify({
+                checks: (body.checks ?? []).map((check) => ({
+                  ...check,
+                  allowed:
+                    check.operation === 'create' &&
+                    grantedUnder !== undefined &&
+                    (check.directory ?? '').startsWith(grantedUnder),
+                })),
+                grantedPaths: (body.grantedPaths ?? []).map((question) => ({
+                  ...question,
+                  paths: grantedUnder ? [grantedUnder] : 'none',
+                })),
+              }),
+              { headers: { 'content-type': 'application/json' } },
+            );
+          },
+          { prepend: true },
+        );
+      });
+
+      test('the New menu creates a card in a granted directory, and nowhere the grant does not reach', async function (assert) {
+        await visitOperatorMode({
+          submode: 'interact',
+          stacks: [[{ id: `${testRealmURL}index`, format: 'isolated' }]],
+        });
+        await click('[data-test-new-file-button]');
+        await click('[data-test-boxel-menu-item-text="Choose a card type..."]');
+        await click(`[data-test-item-button="${testRealmURL}spec/person"]`);
+        await click('[data-test-card-chooser-go-button]');
+
+        await waitFor('[data-test-create-file-modal][data-test-ready]');
+        assert
+          .dom(
+            '[data-test-create-file-modal] [data-test-realm-dropdown-trigger]',
+          )
+          .containsText(
+            'Test Workspace',
+            'it creates in the realm being viewed',
+          );
+        assert
+          .dom('[data-test-directory-input]')
+          .hasValue('blog/', 'it opens in the directory the grant names');
+        assert.dom('[data-test-granted-directory="blog/"]').exists();
+        await waitUntil(
+          () =>
+            !document
+              .querySelector('[data-test-create-card-instance]')
+              ?.hasAttribute('disabled'),
+        );
+
+        await fillIn('[data-test-directory-input]', 'drafts');
+        await waitFor(
+          '[data-test-directory-field] [data-test-boxel-input-error-message]',
+        );
+        assert
+          .dom('[data-test-directory-field]')
+          .containsText("You can't create this card in this directory.");
+        assert.dom('[data-test-create-card-instance]').isDisabled();
+
+        await click('[data-test-granted-directory="blog/"]');
+        await waitUntil(
+          () =>
+            !document
+              .querySelector('[data-test-create-card-instance]')
+              ?.hasAttribute('disabled'),
+        );
+        await click('[data-test-create-card-instance]');
+
+        await waitFor('[data-test-stack-card-index="1"]');
+        let id = document
+          .querySelector('[data-test-stack-card-index="1"]')
+          ?.getAttribute('data-test-stack-card');
+        assert.true(
+          id?.startsWith(`${testRealmURL}blog/Person/`),
+          `the card is stored under blog/: ${id}`,
+        );
+      });
+
+      test('where no grant lets the user create, the New menu creates in a realm they may write, as before', async function (assert) {
+        grantedUnder = undefined;
+        await visitOperatorMode({
+          submode: 'interact',
+          stacks: [[{ id: `${testRealmURL}index`, format: 'isolated' }]],
+        });
+        await click('[data-test-new-file-button]');
+        await click('[data-test-boxel-menu-item-text="Choose a card type..."]');
+        await click(`[data-test-item-button="${testRealmURL}spec/person"]`);
+        await click('[data-test-card-chooser-go-button]');
+
+        assert
+          .dom('[data-test-create-file-modal][data-test-ready]')
+          .doesNotExist();
+        await assertCardCreated(assert, 'Person', userRealm, 0, 1);
+      });
+    },
+  );
 });

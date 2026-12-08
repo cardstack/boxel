@@ -1,4 +1,4 @@
-import { hash } from '@ember/helper';
+import { fn, hash } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import type Owner from '@ember/owner';
@@ -14,6 +14,7 @@ import perform from 'ember-concurrency/helpers/perform';
 import focusTrap from 'ember-focus-trap/modifiers/focus-trap';
 import onKeyMod from 'ember-keyboard/modifiers/on-key';
 import { consume } from 'ember-provide-consume-context';
+import { trackedFunction } from 'reactiveweb/function';
 
 import {
   FieldContainer,
@@ -37,6 +38,8 @@ import {
   baseRRI,
   chooseCard,
   Deferred,
+  ensureTrailingSlash,
+  getCardDirectoryName,
   GetCardContextName,
   isCardInstance,
   portableReference,
@@ -71,6 +74,7 @@ import WithKnownRealmsLoaded from '../with-known-realms-loaded';
 
 import CardErrorDetail from './card-error-detail';
 
+import type CapabilitiesService from '../../services/capabilities';
 import type CardService from '../../services/card-service';
 import type NetworkService from '../../services/network';
 import type StoreService from '../../services/store';
@@ -193,8 +197,46 @@ export default class CreateFileModal extends Component<Signature> {
                     class='realm-dropdown'
                     @selectedRealmURL={{this.selectedRealmURL}}
                     @onSelect={{this.onSelectRealm}}
+                    @includeRealm={{this.includeRealm}}
                   />
                 </FieldContainer>
+                {{#if (eq this.fileType.id 'card-instance')}}
+                  <FieldContainer
+                    @label='Directory'
+                    @tag='label'
+                    class='field'
+                    data-test-directory-field
+                  >
+                    <BoxelInput
+                      data-test-directory-input
+                      placeholder='Realm root'
+                      @value={{this.directory}}
+                      @state={{this.directoryInputState}}
+                      @errorMessage={{this.directoryError}}
+                      @onInput={{this.setDirectory}}
+                      {{ignoredByPasswordManagers}}
+                    />
+                  </FieldContainer>
+                  {{#if this.grantedDirectories.length}}
+                    <div
+                      class='granted-directories'
+                      data-test-granted-directories
+                    >
+                      <span>You can create this card in</span>
+                      {{#each this.grantedDirectories as |granted|}}
+                        <Button
+                          @kind='text-only'
+                          @size='extra-small'
+                          @disabled={{this.isCreateRunning}}
+                          {{on 'click' (fn this.setDirectory granted)}}
+                          data-test-granted-directory={{granted}}
+                        >
+                          {{if granted granted 'the realm root'}}
+                        </Button>
+                      {{/each}}
+                    </div>
+                  {{/if}}
+                {{/if}}
                 {{#if
                   (and
                     (not (eq this.fileType.id 'duplicate-instance'))
@@ -506,6 +548,15 @@ export default class CreateFileModal extends Component<Signature> {
       .create-file-error-detail {
         margin-top: var(--boxel-sp);
       }
+      .granted-directories {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--boxel-sp-5xs) var(--boxel-sp-xxs);
+        margin: var(--boxel-sp-xs) 0 0 calc(8rem + var(--horizontal-gap));
+        color: var(--muted-foreground);
+        font: var(--boxel-font-sm);
+      }
       .skill-file-path {
         margin: var(--boxel-sp-xs) 0 0;
         color: var(--boxel-450);
@@ -519,7 +570,9 @@ export default class CreateFileModal extends Component<Signature> {
 
   @consume(GetCardContextName) declare private getCard: getCard<Spec>;
 
+  @service declare private capabilities: CapabilitiesService;
   @service declare private cardService: CardService;
+  @service declare private realm: RealmService;
   @service declare private toolService: ToolService;
   @service declare private network: NetworkService;
   @service declare private store: StoreService;
@@ -531,12 +584,22 @@ export default class CreateFileModal extends Component<Signature> {
   @tracked private hasUserEditedFileName = false;
   @tracked private fileNameError: string | undefined;
   @tracked private selectedTextFileExtension = '.txt';
+  // The directory a card instance is created in, once the user has chosen
+  // one; until then it is `defaultDirectory`.
+  @tracked private chosenDirectory: string | undefined;
   @tracked private saveError: CardErrorJSONAPI | undefined;
   @tracked private currentRequest:
     | {
         fileType: FileType;
         newFileDeferred: Deferred<URL | undefined>; // user may close the modal without creating a new file
         realmURL?: URL;
+        // The realm the request opened in, which the realm list offers even
+        // where this session may not write it: one whose policy lets it
+        // create the card in some of its directories.
+        openedInRealmURL?: URL;
+        // Where a card instance is created until the user chooses, such as
+        // the directory being browsed.
+        directory?: string;
         definitionClass?: {
           displayName: string;
           ref: ResolvedCodeRef;
@@ -569,12 +632,14 @@ export default class CreateFileModal extends Component<Signature> {
       specType?: SpecType;
     },
     sourceInstance?: CardDef,
+    opts?: { directory?: string },
   ) {
     return await this.makeCreateFileRequest.perform(
       fileType,
       realmURL,
       definitionClass,
       sourceInstance,
+      opts,
     );
   }
 
@@ -618,11 +683,15 @@ export default class CreateFileModal extends Component<Signature> {
         specType?: SpecType;
       },
       sourceInstance?: CardDef,
+      opts?: { directory?: string },
     ) => {
       this.currentRequest = {
         fileType,
         newFileDeferred: new Deferred(),
         realmURL,
+        openedInRealmURL: realmURL,
+        // As the realm names a directory: no leading or trailing slash.
+        directory: opts?.directory?.replace(/^\/+|\/+$/g, ''),
         definitionClass,
         sourceInstance,
       };
@@ -647,6 +716,7 @@ export default class CreateFileModal extends Component<Signature> {
     this.fileName = '';
     this.hasUserEditedFileName = false;
     this.selectedTextFileExtension = '.txt';
+    this.chosenDirectory = undefined;
     this.clearSaveError();
   }
 
@@ -682,7 +752,18 @@ export default class CreateFileModal extends Component<Signature> {
     }
     this.clearSaveError();
     this.currentRequest = { ...this.currentRequest, realmURL: new URL(path) };
+    this.chosenDirectory = undefined;
   }
+
+  @action private setDirectory(directory: string) {
+    this.clearSaveError();
+    this.chosenDirectory = directory;
+  }
+
+  private includeRealm = (url: string) => {
+    let opened = this.currentRequest?.openedInRealmURL;
+    return Boolean(opened) && ensureTrailingSlash(opened!.href) === url;
+  };
 
   @action private setDisplayName(name: string) {
     this.clearSaveError();
@@ -773,8 +854,134 @@ export default class CreateFileModal extends Component<Signature> {
     return (
       (!this.selectedSpecResource && !this.definitionClass) ||
       !this.selectedRealmURL ||
+      (this.createsThroughPolicy && this.createAllowed !== true) ||
       this.createCardInstance.isRunning
     );
+  }
+
+  // The type a card instance would adopt, with an absolute module, so the
+  // realm can be asked about it.
+  private get instanceTypeRef(): ResolvedCodeRef | undefined {
+    let spec = this.selectedSpecResource?.card;
+    let ref = this.definitionClass?.ref ?? spec?.ref;
+    if (!ref) {
+      return undefined;
+    }
+    let absolute = codeRefWithAbsoluteIdentifier(
+      ref,
+      spec?.id,
+      undefined,
+      this.network.virtualNetwork,
+    );
+    return 'name' in absolute && 'module' in absolute
+      ? (absolute as ResolvedCodeRef)
+      : undefined;
+  }
+
+  // Whether the card would be created in a realm this session may not write,
+  // where only the realm's policy can let it, and only in the directories its
+  // grants name.
+  private get createsThroughPolicy() {
+    let realmURL = this.selectedRealmURL;
+    return (
+      this.fileType.id === 'card-instance' &&
+      Boolean(realmURL) &&
+      !this.realm.canWrite(realmURL!)
+    );
+  }
+
+  // The directory the user typed or picked, as the realm names a directory:
+  // relative to the realm, with no leading or trailing slash, and the realm
+  // root as ''.
+  private get localDirectory(): string {
+    return this.directory.trim().replace(/^\/+/, '').replace(/\/+$/, '');
+  }
+
+  // Whether the realm says this session may create the card in the chosen
+  // directory: undefined while it is being asked. Asked only where the
+  // policy decides, since a writer may create anywhere.
+  private get createAllowed(): boolean | undefined {
+    let ref = this.instanceTypeRef;
+    if (!this.createsThroughPolicy || !ref) {
+      return undefined;
+    }
+    let directory = this.localDirectory;
+    return this.capabilities.canInvoke('create', ref, {
+      realm: ensureTrailingSlash(this.selectedRealmURL!),
+      ...(directory ? { directory: `${directory}/` } : {}),
+    });
+  }
+
+  // The directories this session's grants let it create the card in, as
+  // directories a create is aimed at, for a caller who may read the realm.
+  // A grant names where a card lands, which is beneath its type's directory
+  // in the directory the create is aimed at, so a grant on that type
+  // directory is offered as the directory above it.
+  private grantedDirectoriesResource = trackedFunction(this, async () => {
+    let ref = this.instanceTypeRef;
+    let realmURL = this.selectedRealmURL;
+    if (
+      !this.createsThroughPolicy ||
+      !ref ||
+      !realmURL ||
+      !this.realm.canRead(realmURL)
+    ) {
+      return undefined;
+    }
+    let paths = await this.capabilities.grantedPaths(
+      ensureTrailingSlash(realmURL),
+      ref,
+      'create',
+    );
+    if (!Array.isArray(paths)) {
+      return undefined;
+    }
+    let typeDirectory = `${getCardDirectoryName(ref)}/`;
+    let aimedAt = paths
+      .filter((path) => path.endsWith('/'))
+      .map((path) =>
+        path === typeDirectory
+          ? ''
+          : path.endsWith(`/${typeDirectory}`)
+            ? path.slice(0, -typeDirectory.length)
+            : path,
+      );
+    return [...new Set(aimedAt)];
+  });
+
+  private get grantedDirectories(): string[] | undefined {
+    return this.grantedDirectoriesResource.value ?? undefined;
+  }
+
+  // Where the card is created: the user's choice, or else the directory the
+  // request opened with. Where the policy refuses that directory and grants
+  // others, the first granted one, so the dialog opens somewhere the card
+  // can be created.
+  private get directory(): string {
+    if (this.chosenDirectory !== undefined) {
+      return this.chosenDirectory;
+    }
+    let initial = this.createsThroughPolicy
+      ? (this.currentRequest?.directory ?? '')
+      : '';
+    let granted = this.grantedDirectories;
+    let covered = granted?.some((dir) =>
+      dir === '' ? initial === '' : `${initial}/`.startsWith(dir),
+    );
+    if (granted?.length && !covered) {
+      return granted[0];
+    }
+    return initial;
+  }
+
+  private get directoryError() {
+    return this.createsThroughPolicy && this.createAllowed === false
+      ? "You can't create this card in this directory."
+      : undefined;
+  }
+
+  private get directoryInputState() {
+    return this.directoryError ? 'invalid' : 'initial';
   }
 
   private get isDuplicateCardInstanceButtonDisabled() {
@@ -1062,9 +1269,11 @@ export class ${className} extends ${exportName} {
     };
 
     try {
+      let localDir = this.localDirectory;
       let maybeId = await this.store.create(doc, {
         relativeTo,
         realm: this.selectedRealmURL,
+        ...(localDir ? { localDir } : {}),
       });
       if (typeof maybeId !== 'string') {
         let error = maybeId;
