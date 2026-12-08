@@ -210,6 +210,7 @@ import {
   diagnosticSessionSecret,
   presentsAsDiagnosticSession,
   type DiagnosticSessionClaim,
+  type DiagnosticSessionScope,
 } from './diagnostic-session.ts';
 import {
   acceptedRenderSessionClaim,
@@ -344,11 +345,13 @@ import {
   CardError,
   isCardError,
   responseWithError,
+  serializableError,
   formattedError,
   stringifyErrorForLog,
   unsupportedMediaType,
   TRANSIENT_RENDER_FAILURE_RETRY_CAP,
   transientRenderRetriesExhausted,
+  type ErrorEntry,
   type RenderErrorSummary,
   type SerializedError,
 } from './error.ts';
@@ -602,6 +605,7 @@ import type {
   AnonymousRouteOptions,
   CoarseRefusal,
   Method,
+  RefusedIdentity,
   Route,
   RouteDescription,
 } from './router.ts';
@@ -613,10 +617,18 @@ import {
   CoarseAuthenticationRequired,
   CoarsePermissionInsufficient,
   Router,
+  RunActsAsNoDirectWriter,
   SupportedMimeType,
   isCoarseRefusal,
   routedPath,
 } from './router.ts';
+import {
+  oauthRequester,
+  refusalOf,
+  runRequester,
+} from './realm-procedures/clearance.ts';
+import type { Refusal, RefusalReason } from './realm-procedures/refusal.ts';
+import { httpResponseFor } from './realm-procedures/http.ts';
 import { parseQuery } from './query.ts';
 import type { Readable } from 'stream';
 import {
@@ -755,9 +767,16 @@ import type {
 import { filterAtomicOperations } from './atomic-document.ts';
 import {
   isFilterRefersToNonexistentTypeError,
+  isTransientDefinitionLookupError,
   type DefinitionLookup,
+  type FilterRefersToNonexistentTypeError,
   type PopulateCoordinator,
 } from './definition-lookup.ts';
+import {
+  DEFINITION_NOT_READY_CODE,
+  DEFINITION_NOT_READY_TITLE,
+  DEFINITION_RETRY_AFTER_SECONDS,
+} from './definition-not-ready.ts';
 import {
   fetchSessionRoom,
   upsertSessionRoom,
@@ -1201,6 +1220,23 @@ function isDuringPrerenderRequest(request: Request): boolean {
 // because the realm's own logger (auth-failure and capture-token warnings)
 // bypasses that middleware. A no-op when no such param is present.
 const LOGGED_URL_TOKEN_PARAMS = [CAPTURE_URL_TOKEN_PARAM, 'access_token'];
+// Whom a run-token refusal refused: the run the token names, acting as its
+// person, and the automation card once the run's row is read.
+function runRefusedIdentity(
+  context: RunTokenContext,
+  run?: { automationId: RealmResourceIdentifier },
+): RefusedIdentity {
+  return {
+    requester: runRequester({
+      runId: context.runId,
+      attempt: context.attempt,
+      actsAs: context.actsAs,
+      ...(run ? { automationId: run.automationId } : {}),
+    }),
+    effectiveUser: context.actsAs,
+  };
+}
+
 function maskLoggedURL(urlString: string): string {
   try {
     let url = new URL(urlString);
@@ -1650,12 +1686,6 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
 function namesGrantableBytes(localPath: LocalPath): boolean {
   return localPath.slice(localPath.lastIndexOf('/') + 1) !== '';
 }
-// A run-token call refused because the person the run acts as is not a direct
-// writer of the run's realm. It answers 403 with the `not-a-direct-writer`
-// code the commit's own check answers. The refusal also ends the run with that
-// reason (`endAutomationRunNotADirectWriter`), so the run's row says why it
-// ended whether the refused call was the commit or one the script made.
-class RunActsAsNoDirectWriter extends AuthorizationError {}
 // Whether the realm ACL's `refusal` was of a verified user's permission,
 // rather than of a request that authenticated nobody.
 function refusesVerifiedUser(
@@ -2750,6 +2780,100 @@ function policyShareAuditRefusal(audit: PolicyShareAudit): CardError {
   return error;
 }
 
+// The card documents among a write's files, by path: each file whose content
+// is JSON holding a card resource as its `data`.
+function cardResourcesIn(
+  files: [LocalPath, WriteContent][],
+): Map<LocalPath, LooseCardResource> {
+  let cards = new Map<LocalPath, LooseCardResource>();
+  for (let [path, content] of files) {
+    if (typeof content !== 'string') {
+      continue;
+    }
+    let doc: { data?: unknown } | null;
+    try {
+      doc = JSON.parse(content);
+    } catch {
+      continue;
+    }
+    if (isCardResource(doc?.data)) {
+      cards.set(path, doc.data);
+    }
+  }
+  return cards;
+}
+
+// The refusal an atomic write answers with when the card it would store at
+// `url` uses a type the realm can't load, or undefined when serializing the
+// card failed for any other reason, which each caller handles in its own way
+// (see `#serializeBatchCards`). A lookup that failed for a
+// reason saying nothing about whether the type exists (its module's render
+// timed out, or its server was unavailable) is refused as retryable, the way
+// every other request refuses one. Both name the card the way the atomic
+// write's other refusals name a file, so a client can tell which one it was.
+//
+// `modulesWritten` is set when the batch's modules were written ahead of its
+// cards (see `#commitBatchUnlockedInner`), so the refusal says what it left.
+function cardSerializationRefusal(
+  url: URL,
+  err: unknown,
+  modulesWritten: boolean,
+): CardError | undefined {
+  let left = modulesWritten
+    ? ` The batch's modules were written; none of its cards were.`
+    : '';
+  if (isTransientDefinitionLookupError(err)) {
+    let error = new CardError(
+      `Resource ${url.href} uses ${err.codeRef.name} from "${err.codeRef.module}", whose definition could not be read just now; retry shortly.${left}`,
+      { status: 503, title: DEFINITION_NOT_READY_TITLE },
+    );
+    error.meta = {
+      code: DEFINITION_NOT_READY_CODE,
+      retryAfterSeconds: DEFINITION_RETRY_AFTER_SECONDS,
+    };
+    return error;
+  }
+  if (isFilterRefersToNonexistentTypeError(err)) {
+    let reason = definitionLookupFailure(err);
+    return new CardError(
+      `Resource ${url.href} uses ${err.codeRef.name} from "${err.codeRef.module}", which this realm can't load${reason ? `: ${reason}` : ''}.${left}`,
+      { status: 422, title: 'Invalid card document' },
+    );
+  }
+  return undefined;
+}
+
+// What a failed definition lookup says went wrong, read off the cause it
+// carries: a sentence of its own, or the error its module's render recorded.
+function definitionLookupFailure(
+  err: FilterRefersToNonexistentTypeError,
+): string | undefined {
+  let cause: unknown = (err as { cause?: unknown }).cause;
+  let text =
+    typeof cause === 'string'
+      ? cause
+      : cause instanceof Error
+        ? cause.message
+        : (cause as Partial<ErrorEntry> | undefined)?.error?.message;
+  return typeof text === 'string'
+    ? text.trim().replace(/\.$/, '') || undefined
+    : undefined;
+}
+
+// A `CardError` the atomic write raised, answered with its message as the
+// JSON:API `detail` as well: `detail` is where a client reads what went wrong,
+// and where `boxel` finds the file a refusal names.
+function atomicWriteErrorResponse(
+  error: CardError,
+  requestContext: RequestContext,
+): Response {
+  return responseWithError(
+    { ...serializableError(error), detail: error.message },
+    error,
+    requestContext,
+  );
+}
+
 // Which ceiling a write is held to. A card's `.json` and a description of one
 // are both cards; everything else is a file. Read once here so what a batch is
 // held to before it commits is what the commit applies.
@@ -3377,6 +3501,17 @@ export interface AutomationRunCall {
   writesCap: number;
 }
 
+// What a caller in this process asks of a request it hands to `Realm.handle`,
+// beyond what the request itself says. Nothing in a request sets any of it,
+// so a request from the network never has it. It changes how the realm does
+// the work, never who may ask for it or what the answer holds.
+export interface InProcessRequestOptions {
+  // For a search: the read scope its definition lookups share with the
+  // caller's other searches, and whether to count the matches only when the
+  // page comes back full.
+  search?: Pick<SearchOpts, 'definitionReadScope' | 'totalFromShortPage'>;
+}
+
 export type RequestContext = {
   realm: Realm;
   permissions: RealmPermissions;
@@ -3418,12 +3553,18 @@ export type RequestContext = {
   // there as someone that realm would itself accept.
   principal?: string;
   // Set when the request's session is a diagnostic session
-  // (`TokenClaims.diagnostic`). Its `authenticatedUser` is the realm owner it
-  // reads as, which the session is good for only within its own requests,
-  // its scope and its fifteen minutes. So anything that would carry that
-  // identity past the request — a capture drawn as its reader, a signed
-  // capture URL — treats the caller as no one.
-  diagnosticSession?: true;
+  // (`TokenClaims.diagnostic`): its scope, and the realm of the card it was
+  // minted for, which bounds a `realm`-scoped session. Its
+  // `authenticatedUser` is the realm owner it reads as, which the session is
+  // good for only within its own requests, its scope and its fifteen
+  // minutes. So anything that would carry that identity past the request — a
+  // capture drawn as its reader, a signed capture URL — treats the caller as
+  // no one.
+  diagnosticSession?: { scope: DiagnosticSessionScope; realm: string };
+  // What the caller that handed this request to `Realm.handle` in this
+  // process asked of a search (see `InProcessRequestOptions`). Unset for
+  // every request that came from the network.
+  inProcessSearch?: InProcessRequestOptions['search'];
   // Set by `Realm.handleAutomation` for a call carrying a run token that the
   // run's row admitted: the run, the attempt that owns it, and the person it
   // acts as. Every permission check of the call is that person's, and a
@@ -6445,6 +6586,36 @@ export class Realm {
     }
   }
 
+  // Each card document a write re-serializes (see `cardResourcesIn`),
+  // serialized against its type before the first of them is written. A card
+  // whose type the realm can't load refuses the write (see
+  // `cardSerializationRefusal`). A card that fails to serialize for any other
+  // reason is left out of the result, and is stored as it was sent.
+  async #serializeBatchCards(
+    cards: Map<LocalPath, LooseCardResource>,
+    modulesWritten: boolean,
+  ): Promise<Map<LocalPath, LooseSingleCardDocument>> {
+    let serialized = new Map<LocalPath, LooseSingleCardDocument>();
+    for (let [path, resource] of cards) {
+      let url = this.paths.fileURL(path);
+      try {
+        serialized.set(
+          path,
+          await this.fileSerialization(
+            { data: merge(resource, { meta: { realmURL: this.url } }) },
+            url,
+          ),
+        );
+      } catch (err: unknown) {
+        let refusal = cardSerializationRefusal(url, err, modulesWritten);
+        if (refusal) {
+          throw refusal;
+        }
+      }
+    }
+    return serialized;
+  }
+
   // The audit of a write that may change a policy in force, refusing it when
   // the policy it puts in force opens shares to people who aren't signed in
   // and the write doesn't carry the confirmation of that list. Undefined where
@@ -7011,6 +7182,18 @@ export class Realm {
       return aIsModule ? -1 : 1;
     });
 
+    // The card documents this write re-serializes against their types before
+    // storing them, and, once `#serializeBatchCards` has run, what each one
+    // serializes to. They are serialized together when the loop below reaches
+    // the first file that isn't a module, so a card the realm can't store
+    // refuses the write before any of its cards is written, and before
+    // anything at all is written when it writes no module. A write's modules
+    // go first because a card's type can be one of them.
+    let cardsToSerialize = options?.serializeFile
+      ? cardResourcesIn(orderedFiles)
+      : new Map<LocalPath, LooseCardResource>();
+    let serializedCards: Map<LocalPath, LooseSingleCardDocument> | undefined;
+
     let deleteURLs: URL[] = [];
     // The paths the append leg changed, whose recorded size is the file's
     // length after the append rather than the length of the bytes added.
@@ -7023,6 +7206,50 @@ export class Realm {
     try {
       for (let [path, content] of orderedFiles) {
         let url = this.paths.fileURL(path);
+        let currentWriteType: 'module' | 'instance' | undefined =
+          hasExecutableExtension(path)
+            ? 'module'
+            : typeof content === 'string' &&
+                path.endsWith('.json') &&
+                isCardDocumentString(content)
+              ? 'instance'
+              : undefined;
+        let serializesCards =
+          serializedCards === undefined &&
+          cardsToSerialize.size > 0 &&
+          currentWriteType !== 'module';
+
+        // Flush any modules written so far in this batch to the index
+        // before the batch's cards are serialized or its first instance is
+        // written. fileSerialization calls lookupDefinition, which needs the
+        // modules a card's type comes from to be indexed; without this, a card
+        // whose type is one of the batch's own modules throws
+        // FilterRefersToNonexistentTypeError.
+        // TODO: we could be more precise here and keep track of what
+        // modules the instances depend on and only flush when an instance
+        // depends on a module that is part of this operation.
+        if (
+          lastWriteType === 'module' &&
+          (currentWriteType === 'instance' || serializesCards)
+        ) {
+          // The bytes written so far belong to this batch's durable write, not
+          // to the index pass about to run. Closed here so each pass's files
+          // are reported ahead of the queue insert that follows them, the same
+          // order the single-pass case reports them in.
+          stageCursor?.mark('persist');
+          await performIndex(asUpdates(urls), { deferPrerenderHtml: true });
+          urls = [];
+          // The modules written so far are indexed now, so nothing written
+          // before the next module owes another flush.
+          lastWriteType = undefined;
+        }
+        if (serializesCards) {
+          serializedCards = await this.#serializeBatchCards(
+            cardsToSerialize,
+            addedFiles.length + updatedFiles.length > 0,
+          );
+        }
+
         if (isSplicedSource(content)) {
           // A splice edits a stored card, so it neither needs a module flushed
           // to the index ahead of it — nothing about it is serialized — nor
@@ -7036,56 +7263,13 @@ export class Realm {
           urls.push(url);
           continue;
         }
-        let currentWriteType: 'module' | 'instance' | undefined =
-          hasExecutableExtension(path)
-            ? 'module'
-            : typeof content === 'string' &&
-                path.endsWith('.json') &&
-                isCardDocumentString(content)
-              ? 'instance'
-              : undefined;
-
-        // Flush any modules written so far in this batch to the index
-        // BEFORE we serialize the next instance. fileSerialization calls
-        // lookupDefinition, which needs dependent modules to be indexed;
-        // without this, the first instance after a module in the batch
-        // throws FilterRefersToNonexistentTypeError and the whole atomic
-        // batch rolls back.
-        // TODO: we could be more precise here and keep track of what
-        // modules the instances depend on and only flush when an instance
-        // depends on a module that is part of this operation.
-        if (lastWriteType === 'module' && currentWriteType === 'instance') {
-          // The bytes written so far belong to this batch's durable write, not
-          // to the index pass about to run. Closed here so each pass's files
-          // are reported ahead of the queue insert that follows them, the same
-          // order the single-pass case reports them in.
-          stageCursor?.mark('persist');
-          await performIndex(asUpdates(urls), { deferPrerenderHtml: true });
-          urls = [];
-        }
 
         // The document this write stores, when the write re-serializes a card.
         // The unchanged-file check below compares a stored card with it by
         // JSON value rather than by bytes.
-        let serializedCard: LooseSingleCardDocument | undefined;
-        if (typeof content === 'string') {
-          try {
-            let doc = JSON.parse(content);
-            if (isCardResource(doc.data) && options?.serializeFile) {
-              serializedCard = await this.fileSerialization(
-                { data: merge(doc.data, { meta: { realmURL: this.url } }) },
-                url,
-              );
-              content = JSON.stringify(serializedCard, null, 2);
-            }
-          } catch (e: any) {
-            if (
-              e.message?.includes?.('not found') ||
-              isFilterRefersToNonexistentTypeError(e)
-            ) {
-              throw e;
-            }
-          }
+        let serializedCard = serializedCards?.get(path);
+        if (serializedCard) {
+          content = JSON.stringify(serializedCard, null, 2);
         }
         let sizeType: 'card' | 'file' =
           typeof content === 'string' ? writeSizeTypeOf(path, content) : 'file';
@@ -8411,11 +8595,13 @@ export class Realm {
             // one-shot CLI / agent flows where Matrix subscription is
             // impractical and a search poll-loop would race indexing
             // latency. Mixed module+instance batches are still
-            // serialized correctly: the in-loop intermediate flush in
-            // _batchWriteUnlocked at the `lastWriteType === 'module' &&
-            // currentWriteType === 'instance'` gate is always awaited,
-            // so an instance's fileSerialization sees its module already
-            // indexed.
+            // serialized correctly: the batch's modules are written and
+            // flushed to the index before any of its cards is serialized,
+            // and that flush is always awaited, so a card's
+            // fileSerialization sees its module already indexed.
+            //
+            // A card whose type can't be loaded refuses the batch with a
+            // `CardError` that names it, raised before any card is written.
             writeResults = await this._batchWriteUnlocked(files, {
               clientRequestId: request.headers.get('X-Boxel-Client-Request-Id'),
               serializeFile: true,
@@ -8431,7 +8617,7 @@ export class Realm {
             });
           } catch (e: any) {
             if (e instanceof CardError) {
-              return responseWithError(e, requestContext);
+              return atomicWriteErrorResponse(e, requestContext);
             }
             // Log the underlying exception before returning 500 —
             // otherwise callers only see "Write Error" and the original
@@ -8560,14 +8746,19 @@ export class Realm {
         let content = isModuleResource(resource)
           ? (resource.attributes?.content ?? '')
           : JSON.stringify({ data: resource }, null, 2);
+        let fileURL = this.paths.fileURL(path);
+        let serialized: string | undefined;
+        try {
+          serialized = await this.#serializedCardDocument(content, fileURL);
+        } catch (err: unknown) {
+          // Nothing is staged yet, so a card whose type can't be loaded
+          // refuses the batch with nothing written.
+          throw cardSerializationRefusal(fileURL, err, false) ?? err;
+        }
         entries.push({
           op: 'update',
-          href: this.paths.fileURL(path).href,
-          content:
-            (await this.#serializedCardDocument(
-              content,
-              this.paths.fileURL(path),
-            )) ?? content,
+          href: fileURL.href,
+          content: serialized ?? content,
           rawSource: true,
         });
       }
@@ -8614,7 +8805,7 @@ export class Realm {
       }
     } catch (e: any) {
       if (e instanceof CardError) {
-        return responseWithError(e, requestContext);
+        return atomicWriteErrorResponse(e, requestContext);
       }
       throw e;
     }
@@ -10615,14 +10806,19 @@ export class Realm {
     return await this.internalHandle(request, true);
   };
 
-  handle = async (request: Request): Promise<ResponseWithNodeStream | null> => {
+  handle = async (
+    request: Request,
+    opts?: InProcessRequestOptions,
+  ): Promise<ResponseWithNodeStream | null> => {
     if (!this.paths.inRealm(rri(request.url))) {
       return null;
     }
     if (carriesRunToken(request.headers.get('Authorization'))) {
       return await this.handleAutomation(request);
     }
-    return await this.internalHandle(request, false);
+    return await this.internalHandle(request, false, {
+      ...(opts?.search ? { search: opts.search } : {}),
+    });
   };
 
   // Handles a call an automation run makes: a request carrying the run's
@@ -10645,11 +10841,27 @@ export class Realm {
   };
 
   async getRealmOwnerUserId(): Promise<string> {
+    return this.#ownerUserId(
+      await fetchRealmPermissions(this.#dbAdapter, new URL(this.url)),
+    );
+  }
+
+  // The realm's owner and its visibility, from one read of its permissions.
+  async ownerAndVisibility(): Promise<{
+    ownerUserId: string;
+    visibility: RealmVisibility;
+  }> {
     let permissions = await fetchRealmPermissions(
       this.#dbAdapter,
       new URL(this.url),
     );
+    return {
+      ownerUserId: this.#ownerUserId(permissions),
+      visibility: visibilityOf(permissions),
+    };
+  }
 
+  #ownerUserId(permissions: RealmPermissions): string {
     let userIds = Object.entries(permissions)
       .filter(([_, realmActions]) => realmActions.includes('realm-owner'))
       .map(([userId]) => userId);
@@ -10746,7 +10958,10 @@ export class Realm {
   private async internalHandle(
     request: Request,
     isLocal: boolean,
-    { automation = false }: { automation?: boolean } = {},
+    {
+      automation = false,
+      search,
+    }: { automation?: boolean } & InProcessRequestOptions = {},
   ): Promise<ResponseWithNodeStream> {
     let redirectResponse = this.rootRealmRedirect(request);
     if (redirectResponse) {
@@ -10785,6 +11000,9 @@ export class Realm {
     let requestContext = await this.createRequestContext();
     if (isLocal) {
       requestContext.realmInternal = true;
+    }
+    if (search) {
+      requestContext.inProcessSearch = search;
     }
 
     try {
@@ -10960,74 +11178,15 @@ export class Realm {
         await dispatch.handle(),
       );
     } catch (e) {
-      if (e instanceof AuthenticationError) {
-        return createResponse({
-          body: e.message,
-          init: {
-            status: 401,
-            headers: {
-              'X-Boxel-Realm-Url': requestContext.realm.url,
-            },
-          },
-          requestContext,
-        });
+      // A refusal the pipeline or a handler threw as one of the refusal
+      // classes is answered as the value it is, through the one mapper, so
+      // its bytes are the same whether it was thrown here or returned by a
+      // procedure (ADR 055 §1.4). Anything else is no refusal and goes on up.
+      let refusal = refusalOf(requestContext, requiredPermission, e);
+      if (!refusal) {
+        throw e;
       }
-
-      if (e instanceof ArchivedRealmError) {
-        // 403 (not 404) carrying an "archived" marker — both a dedicated
-        // header and a JSON:API error with a stable `code` — so the client can
-        // distinguish a sealed realm from a generic forbidden response and
-        // render the right message.
-        return createResponse({
-          body: JSON.stringify({
-            errors: [
-              {
-                status: '403',
-                code: 'archived',
-                title: 'Realm Archived',
-                detail: e.message,
-              },
-            ],
-          }),
-          init: {
-            status: 403,
-            headers: {
-              'content-type': SupportedMimeType.JSONAPI,
-              'X-Boxel-Realm-Archived': 'true',
-              'X-Boxel-Realm-Url': requestContext.realm.url,
-            },
-          },
-          requestContext,
-        });
-      }
-
-      if (e instanceof RunActsAsNoDirectWriter) {
-        return createResponse({
-          body: JSON.stringify({
-            errors: [
-              {
-                status: '403',
-                code: 'not-a-direct-writer',
-                title: 'Forbidden',
-                detail: e.message,
-              },
-            ],
-          }),
-          init: {
-            status: 403,
-            headers: { 'content-type': SupportedMimeType.JSONAPI },
-          },
-          requestContext,
-        });
-      }
-
-      if (e instanceof AuthorizationError) {
-        return new Response(`${e.message}`, {
-          status: 403,
-        });
-      }
-
-      throw e;
+      return httpResponseFor(refusal, { requestContext });
     }
   }
 
@@ -14500,12 +14659,16 @@ export class Realm {
     requiredPermission: RequiredPermission,
   ): Promise<AutomationRunCall> {
     let described = `${request.method} ${maskLoggedURL(request.url)}`;
+    // Whom a refusal refuses: nobody until the token decodes, then the run
+    // it names, and its automation card once the run's row is read. The
+    // context records the run only once it is admitted.
+    let refused: RefusedIdentity | undefined;
     let refuse = (
       why: string,
       message: string = AuthenticationErrorMessages.TokenInvalid,
     ): never => {
       this.#log.warn(`run-token call ${described} refused: ${why}`);
-      throw new AuthenticationError(message);
+      throw new AuthenticationError(message, refused);
     };
     let runToken = runTokenOf(request.headers.get('Authorization'));
     if (!runToken) {
@@ -14530,6 +14693,7 @@ export class Realm {
     if (!context) {
       return refuse('the token does not name a run');
     }
+    refused = runRefusedIdentity(context);
     if (context.applyOnly) {
       if (
         await isSessionRevoked(this.#dbAdapter, context.actsAs, context.iat)
@@ -14539,7 +14703,9 @@ export class Realm {
           AuthenticationErrorMessages.SessionRevoked,
         );
       }
-      return await this.#admitRunCommitApply(request, context, refuse);
+      return await this.#admitRunCommitApply(request, context, refuse, {
+        withRow: (run) => (refused = runRefusedIdentity(context, run)),
+      });
     }
     let realmURL = this.#sameRealmSpelling(this.url);
     let ownRealm =
@@ -14575,6 +14741,7 @@ export class Realm {
       );
       throw new AuthorizationError(
         'An automation run may only read this realm',
+        refused,
       );
     }
     if (context.actsAs === this.#matrixClientUserId) {
@@ -14588,6 +14755,7 @@ export class Realm {
       );
       throw new AuthorizationError(
         'An automation run may not administer a realm',
+        refused,
       );
     }
     // Each is one indexed row read, and none depends on another's answer, so
@@ -14622,6 +14790,9 @@ export class Realm {
         `the sessions of ${context.actsAs}, whom run ${context.runId} acts as, were revoked after the token was minted`,
         AuthenticationErrorMessages.SessionRevoked,
       );
+    }
+    if (call.run) {
+      refused = runRefusedIdentity(context, call.run);
     }
     if (!call.ok) {
       return refuse(
@@ -14658,6 +14829,7 @@ export class Realm {
       }
       throw new RunActsAsNoDirectWriter(
         "The person this run acts as is not a direct writer of the automation's workspace, so the run may not continue",
+        refused,
       );
     }
     // A realm the card names is reached only while the run's identity
@@ -14670,6 +14842,7 @@ export class Realm {
       );
       throw new AuthorizationError(
         'The person this automation run acts as is not a realm administrator of this workspace',
+        refused,
       );
     }
     return {
@@ -14694,6 +14867,13 @@ export class Realm {
     request: Request,
     context: RunTokenContext,
     refuse: (why: string, message?: string) => never,
+    // Told the run's row once it is read, so a refusal after that names the
+    // automation card too.
+    identity: {
+      withRow: (run: {
+        automationId: RealmResourceIdentifier;
+      }) => RefusedIdentity;
+    },
   ): Promise<AutomationRunCall> {
     let described = `${request.method} ${maskLoggedURL(request.url)}`;
     if (
@@ -14718,6 +14898,7 @@ export class Realm {
       );
     }
     let run = await getAutomationRun(this.#dbAdapter, context.runId);
+    let refused = run ? identity.withRow(run) : undefined;
     if (
       !run ||
       this.#sameRealmSpelling(run.realm) !==
@@ -14755,6 +14936,7 @@ export class Realm {
       );
       throw new AuthorizationError(
         'The person this automation run acts as is not a realm administrator of this workspace, so the run’s commit waits',
+        refused,
       );
     }
     return {
@@ -14851,27 +15033,37 @@ export class Realm {
     if (!oauth) {
       return undefined;
     }
+    // The refusal as a value, answered through the one mapper, which words
+    // the challenge with this resource's own. Every OAuth refusal is final:
+    // the token's scopes only narrow what its user may do (ADR 021 §1.5),
+    // and neither the realm's policy nor its anonymous admission is asked
+    // about a token the realm refused, on a public realm as on any other. A
+    // refusal after the lookup keeps the caller it refused. The message is
+    // the value's, for whatever reads the refusal in process: the response
+    // words every OAuth reason from its code alone.
     let refuse = (
-      status: 400 | 401 | 403 | 413,
-      error: 'invalid_request' | 'invalid_token' | 'insufficient_scope',
-      challenge?: string,
-    ) =>
-      createResponse({
-        body: JSON.stringify({ error }),
-        init: {
-          status,
-          headers: {
-            'content-type': SupportedMimeType.JSON,
-            ...(challenge ? { 'WWW-Authenticate': challenge } : {}),
-          },
-        },
+      reason: RefusalReason,
+      message: string,
+      caller?: NonNullable<RequestContext['oauthCaller']>,
+    ): Response => {
+      let refusal: Refusal = {
+        refusal: true,
+        kind: 'final',
+        reason,
+        requester: caller ? oauthRequester(caller) : { kind: 'unidentified' },
+        ...(caller ? { effectiveUser: caller.user } : {}),
+        message,
+      };
+      return httpResponseFor(refusal, {
         requestContext,
+        challenge: (options) => oauth.challenge(options),
       });
+    };
     let notInHeader = () => {
       this.#log.info(
         `OAuth token refused for ${request.method} ${maskLoggedURL(request.url)}: not in the header`,
       );
-      return refuse(400, 'invalid_request', 'Bearer error="invalid_request"');
+      return refuse({ code: 'token-not-in-header' }, 'not in the header');
     };
     if (new URL(request.url).searchParams.has('access_token')) {
       return notInHeader();
@@ -14924,7 +15116,10 @@ export class Realm {
           this.#log.info(
             `request refused for ${request.method} ${maskLoggedURL(request.url)}: form body too large to read`,
           );
-          return refuse(413, 'invalid_request');
+          return refuse(
+            { code: 'form-body-too-large' },
+            'form body too large to read',
+          );
         }
         if (new URLSearchParams(body).has('access_token')) {
           return notInHeader();
@@ -14936,14 +15131,27 @@ export class Realm {
       result = await oauth.resolve(bearer);
     }
     if (!result.ok) {
-      return refuse(
-        401,
-        'invalid_token',
-        oauth.challenge({ error: 'invalid_token' }),
-      );
+      return refuse({ code: 'token-refused' }, result.reason);
     }
     let { caller } = result;
     let described = `${request.method} ${maskLoggedURL(request.url)}, client ${caller.clientId}${tabPurpose ? `, ${tabPurpose} tab token` : ''}`;
+    // The scopes are a ceiling on what the realm requires of the caller,
+    // over and above the route map, so a route the map admits can't be
+    // reached for more than the token allows. Nothing admits administering
+    // the realm. A tab token is held to its work's ceiling too: a capture's
+    // only reads. Read from the scopes alone, so a refusal below names it
+    // whichever check refused.
+    let scopeCeiling = realmPermissionCeiling(oauth.scopes, caller.scopes);
+    let permissionCeiling = tabPurpose
+      ? oauthTabPermissionCeiling(scopeCeiling, tabPurpose)
+      : scopeCeiling;
+    let oauthCaller: NonNullable<RequestContext['oauthCaller']> = {
+      user: caller.user,
+      clientId: caller.clientId,
+      scopes: caller.scopes,
+      permissionCeiling,
+      ...(tabPurpose ? { tabPurpose } : {}),
+    };
     let admitted = dispatch.route
       ? admitsRoute(oauth.scopes, caller, { on: 'realm', ...dispatch.route })
       : { admitted: false as const, scopes: [] as string[] };
@@ -14954,9 +15162,9 @@ export class Realm {
         );
         this.#oauthRefused(oauth, caller, 'route-not-mapped');
         return refuse(
-          401,
-          'invalid_token',
-          oauth.challenge({ error: 'invalid_token' }),
+          { code: 'route-not-mapped' },
+          'route not mapped',
+          oauthCaller,
         );
       }
       this.#log.info(
@@ -14964,31 +15172,21 @@ export class Realm {
       );
       this.#oauthRefused(oauth, caller, 'insufficient-scope');
       return refuse(
-        403,
-        'insufficient_scope',
-        oauth.challenge({
-          error: 'insufficient_scope',
+        {
+          code: 'insufficient-scope',
           scope: stepUpScopes(caller.scopes, admitted.scopes),
-        }),
+        },
+        'insufficient scope',
+        oauthCaller,
       );
     }
-    // The scopes are a ceiling on what the realm requires of the caller,
-    // over and above the route map, so a route the map admits can't be
-    // reached for more than the token allows. Nothing admits administering
-    // the realm. A tab token is held to its work's ceiling too: a capture's
-    // only reads.
-    let scopeCeiling = realmPermissionCeiling(oauth.scopes, caller.scopes);
-    let permissionCeiling = tabPurpose
-      ? oauthTabPermissionCeiling(scopeCeiling, tabPurpose)
-      : scopeCeiling;
     if (
       requiredPermission === 'administer' ||
       !permissionCeiling ||
       (requiredPermission === 'write' && permissionCeiling !== 'write')
     ) {
-      this.#log.info(
-        `OAuth token refused for ${described}: requires ${requiredPermission}, scopes allow ${permissionCeiling ?? 'nothing'}`,
-      );
+      let message = `requires ${requiredPermission}, scopes allow ${permissionCeiling ?? 'nothing'}`;
+      this.#log.info(`OAuth token refused for ${described}: ${message}`);
       this.#oauthRefused(oauth, caller, 'insufficient-scope');
       // The challenge names the scopes to sign in again for (ADR 021 §1.3),
       // unless the scopes already allow this and the tab's purpose is what
@@ -14997,17 +15195,17 @@ export class Realm {
       let scopesAllow =
         scopeCeiling === 'write' || scopeCeiling === requiredPermission;
       return refuse(
-        403,
-        'insufficient_scope',
-        oauth.challenge({
-          error: 'insufficient_scope',
+        {
+          code: 'ceiling-exceeded',
           scope: stepUpScopes(
             caller.scopes,
             scopesAllow
               ? []
               : realmPermissionScopes(oauth.scopes, requiredPermission),
           ),
-        }),
+        },
+        message,
+        oauthCaller,
       );
     }
     // An OAuth caller acts as its own user and no one else.
@@ -15017,18 +15215,12 @@ export class Realm {
       );
       this.#oauthRefused(oauth, caller, 'assume-user');
       return refuse(
-        401,
-        'invalid_token',
-        oauth.challenge({ error: 'invalid_token' }),
+        { code: 'assume-user' },
+        "it can't assume another user",
+        oauthCaller,
       );
     }
-    requestContext.oauthCaller = {
-      user: caller.user,
-      clientId: caller.clientId,
-      scopes: caller.scopes,
-      permissionCeiling,
-      ...(tabPurpose ? { tabPurpose } : {}),
-    };
+    requestContext.oauthCaller = oauthCaller;
     request.headers.delete('Authorization');
     return undefined;
   }
@@ -15199,7 +15391,10 @@ export class Realm {
       throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
     }
     requestContext.authenticatedUser = token.user;
-    requestContext.diagnosticSession = true;
+    requestContext.diagnosticSession = {
+      scope: claim.scope,
+      realm: claim.realm,
+    };
     if (token.realmAuthority) {
       requestContext.realmAuthority = true;
     }
@@ -22498,6 +22693,12 @@ export class Realm {
       ...(opts?.priority !== undefined ? { priority: opts.priority } : {}),
       ...(opts?.timings ? { timings: opts.timings } : {}),
       ...(opts?.signal ? { signal: opts.signal } : {}),
+      ...(opts?.definitionReadScope
+        ? { definitionReadScope: opts.definitionReadScope }
+        : {}),
+      ...(opts?.totalFromShortPage
+        ? { totalFromShortPage: true as const }
+        : {}),
     };
     return await this.#realmIndexQueryEngine.searchEntries(
       searchEntryQuery,
@@ -22794,6 +22995,9 @@ export class Realm {
             ? {}
             : { unshareableFormats }),
           ...(signal ? { signal } : {}),
+          // What a caller in this process asked of the search (see
+          // `InProcessRequestOptions`).
+          ...requestContext.inProcessSearch,
         });
       // Cut an over-budget live search off (408) rather than run it to
       // completion; the signal stops the `loadLinks` fan-out promptly.
@@ -25977,21 +26181,9 @@ export class Realm {
   }
 
   public async visibility(): Promise<RealmVisibility> {
-    let permissions = await fetchRealmPermissions(
-      this.#dbAdapter,
-      new URL(this.url),
+    return visibilityOf(
+      await fetchRealmPermissions(this.#dbAdapter, new URL(this.url)),
     );
-
-    let usernames = Object.keys(permissions).filter(
-      (username) => !username.startsWith('@realm/'),
-    );
-    if (usernames.includes('*')) {
-      return 'public';
-    } else if (usernames.includes('users') || usernames.length > 1) {
-      return 'shared';
-    } else {
-      return 'private';
-    }
   }
 
   #logRequestPerformance(
@@ -26004,6 +26196,19 @@ export class Realm {
         request.url
       } ${request.headers.get('Accept') ?? ''}`,
     );
+  }
+}
+
+function visibilityOf(permissions: RealmPermissions): RealmVisibility {
+  let usernames = Object.keys(permissions).filter(
+    (username) => !username.startsWith('@realm/'),
+  );
+  if (usernames.includes('*')) {
+    return 'public';
+  } else if (usernames.includes('users') || usernames.length > 1) {
+    return 'shared';
+  } else {
+    return 'private';
   }
 }
 

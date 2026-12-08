@@ -1369,7 +1369,7 @@ LIMIT 20;
 
 ### Reading each bucket
 
-- **`read`** — file read + the file-metadata lookups (`ensureFileCreatedAt`, content hash/size). Usually small; a large `read` fleet-wide points at slow EFS / reader, not the render. `indexVisitReadMs` splits it into the HTTP fetch (headers vs body), the re-reads and each lookup — see [Mode R](#mode-r--inside-the-meta-step-and-the-index-read).
+- **`read`** — the visit's wait on its file read + the file-metadata lookups (`ensureFileCreatedAt`, content hash/size), which the loop runs a few visits ahead, plus building the render options. Usually small; a large `read` fleet-wide means the reads aren't keeping ahead of the renders, which points at a slow realm / reader, not the render. `indexVisitReadMs` splits it into the HTTP fetch (headers vs body), the re-reads and each lookup — see [Mode R](#mode-r--inside-the-meta-step-and-the-index-read).
 - **`renderRpc`** — the client-observed prerender round-trip minus the server's own `totalElapsedMs`: serialization + the wire hop to the prerender server + any wait the server doesn't count. Large `renderRpc` with small server render means the transport/queue is the cost, not the render. ~0 on the fused / in-browser path (no wire hop).
 - **`bookkeeping`** — dependency resolution + index-entry construction between the render finishing and the write. The per-row cost that varies with a card's dependency shape; the top of step 3 names the heavy cards.
 - **`writeMs`** (job-level) — the Σ of the pending-table upserts. This is I/O the render tab doesn't need, so it's the leading pipelining candidate (overlap it with the next visit).
@@ -2147,7 +2147,12 @@ The meta route reports its own phases. `metaModelMs` is the hook from entry to r
 
 ### The read, from the worker's side
 
-`indexVisitReadMs` splits `indexVisitClientMs.read` into its serial spans, each measured on its own: `fileRead` (the first read, every URL tried and every retried attempt), `reread` (only when the first read found no file: the re-reads through the realm's stale-view window), `createdAt` (`ensureFileCreatedAt`), `parse` (`JSON.parse` of the file), `contentMeta` (`getContentMeta`) and `prep` (building the render options). Their sum against `read` leaves the visit's un-itemized bookkeeping: the realm-path lookup and timer setup before the first read, the stale-view check returning a served file, and the synchronous work between `parse` and `contentMeta`.
+The visit loop reads files ahead of the visit rendering: a window of `INDEX_VISIT_READ_AHEAD` visits (default 6, `0` turns it off), which stops starting reads while the reads it holds unclaimed, in flight or finished, reach `INDEX_VISIT_READ_AHEAD_CHARS` characters of content (default 33,554,432). A read in flight counts the file's size recorded at write time, and its length once it finishes. So the read mostly runs while earlier visits render, and two walls describe it:
+
+- `indexVisitReadMs.readStage` is the read's own wall, from its first request to its last lookup. `readAhead` is how long before the visit asked for the read it had started, and `readWait` is how long the visit then waited on it.
+- `indexVisitClientMs.read` is the visit's critical-path wall: from asking for its read to sending the render request, which is `readWait` plus `prep` (building the render options). On a pass where read-ahead keeps up, `readWait` is 0 and `read` is roughly `prep`.
+
+Inside `readStage`, `indexVisitReadMs` has the read's serial spans, each measured on its own: `fileRead` (the first read, every URL tried and every retried attempt), `reread` (only when the first read found no file: the re-reads through the realm's stale-view window), `createdAt` (`ensureFileCreatedAt`), `parse` (`JSON.parse` of the file) and `contentMeta` (`getContentMeta`). Their sum against `readStage` leaves the read's un-itemized bookkeeping: the URL setup before the first read, and the synchronous work between `parse` and `contentMeta`. A read made ahead that finds no file stops there and leaves its re-reads to its visit, so the pass's re-read budget is spent one visit at a time. The visit reads the file afresh before any wait, and its `reread` covers that read and any re-reads after it. Such a read's `readStage` also covers the time it sat unclaimed between the miss and the visit.
 
 Inside `fileRead`, `fetchHeaders` and `fetchBody` are summed over the read's `fetches` HTTP requests, and `fetchMetadata` over the requests that served the file. `fetchMetadata` is dating the file from its response: a response with no last-modified header waits there on the realm's modification-time list, which the reader fetches once. `fetchHeaders` runs from the request leaving the worker to the response headers arriving. That covers the hop to the realm (through the load balancer on a deployed environment), any queueing before the realm-server dispatches the request, and the realm's handler up to its first byte. The realm's `realm:requests` `dur=` starts at the request-logging middleware and ends when the response finishes, so it leaves out everything before dispatch. A `fetchHeaders` far larger than the matching `dur=` therefore puts the time on the path to the realm or in the realm-server's event loop, not in the handler.
 
@@ -2211,9 +2216,12 @@ SELECT
     - COALESCE((d->>'serializeMs')::numeric, 0) - COALESCE((d->>'typesMs')::numeric, 0)
     - COALESCE((d->>'brokenLinksMs')::numeric, 0) - COALESCE((d->>'depsUnresolveMs')::numeric, 0)
     - COALESCE((d->>'fileExtractMs')::numeric, 0))) AS hook_unexplained,
-  round(avg((d->'indexVisitClientMs'->>'read')::numeric
+  round(avg((d->'indexVisitReadMs'->>'readStage')::numeric
     - (SELECT sum(v::numeric) FROM jsonb_each_text(d->'indexVisitReadMs') AS t(k, v)
-       WHERE k IN ('fileRead', 'reread', 'createdAt', 'parse', 'contentMeta', 'prep')))) AS read_unexplained
+       WHERE k IN ('fileRead', 'reread', 'createdAt', 'parse', 'contentMeta')))) AS read_unexplained,
+  round(avg((d->'indexVisitClientMs'->>'read')::numeric
+    - (d->'indexVisitReadMs'->>'readWait')::numeric
+    - (d->'indexVisitReadMs'->>'prep')::numeric)) AS critical_read_unexplained
 FROM rows;
 ```
 
@@ -2341,7 +2349,7 @@ Each `*_unexplained` should be a few milliseconds. One that isn't names the span
   "depsCount": 240,
   "typesMs": 1,                  // class-chain walk for types + display names
   "brokenLinksMs": 2,            // getBrokenLinks scan
-  "indexVisitReadMs": {          // indexVisitClientMs.read split into its spans. See Mode R.
+  "indexVisitReadMs": {          // the read, run ahead of the visit, split into its spans. See Mode R.
     "fileRead": 120,             // the first read from the realm
     "fetchHeaders": 112,         //   inside it: request → response headers, summed
     "fetchBody": 6,              //   inside it: headers → last body byte, summed
@@ -2350,7 +2358,10 @@ Each `*_unexplained` should be a few milliseconds. One that isn't names the span
     "createdAt": 3,              // ensureFileCreatedAt
     "parse": 1,                  // JSON.parse of the file to tell a card instance
     "contentMeta": 2,            // getContentMeta (hash + size)
-    "prep": 0,                   // building the render options
+    "prep": 0,                   // building the render options, after the read
+    "readStage": 126,            // the read's wall, fileRead through contentMeta
+    "readAhead": 410,            // how long before the visit asked the read had started
+    "readWait": 0,               // how long the visit waited on it (on the critical path)
     "loopLag": 0                 // how late a zero-delay timer set at read start fired
   },
   "unattributedMs": 38,          // renderElapsedMs minus every step bucket above
@@ -2597,7 +2608,7 @@ All ms values are server-observed walltime.
 - `indexRoutesMs.{card,file}.*` sum to **less** than `renderElapsedMs`: each is one index-visit route step's wall-clock, and the gap between their sum and `renderElapsedMs` is the inter-route plumbing (route transitions, instantiation, settle handoffs) — the part of the per-visit floor that isn't a route step. A route step's own transition + settle is inside its number, so `meta` on a near-zero-search-doc card is mostly route machinery, not the doc build (`searchDocMs` / `searchDocSettleMs` break the doc build out of the `meta` number). An `icon` leg served by the per-type memo contributes nothing this visit and isn't recorded.
 - `Σ buildModelMs` + `cardApiLoadMs` + `readySettleMs` + `searchableLoadMs` + `fileExtractMs` + (`searchDocSettleMs` + `searchDocMs` + `serializeMs`) accounts for nearly all of `indexRoutesMs.card.meta` on an index visit — `fileExtractMs` included, because a card-instance visit's `meta` is the fused transition and does the file row's extract inside it. The remainder is the route transition plus the types / displayNames / deps resolution, which `metaStepMs` and the meta hook's phase fields measure (Mode R). The model build is normally the larger half — a `meta` bucket that dwarfs the doc build is a Mode N question, not a Mode J one. On a fused visit the same identity holds against `renderFormatsMs.card.isolated` instead, because that render triggered the parent transition.
 - Σ `metaStepMs` ≤ `indexRoutesMs.card.meta`; the gap is the runner's per-step wrapping (the timeout race, the step bookkeeping). `routerToModelMs` + `metaModelMs` fall inside `metaStepMs.transition` + `transition2` + `routeWait`, since the route wait ends only once the hook has resolved. The hook's phase fields (`cardApiLoadMs`, `readySettleMs`, `searchableLoadMs`, `searchDocMs`, `searchDocSettleMs`, `depsUnionMs`, `serializeMs`, `typesMs`, `brokenLinksMs`, `depsUnresolveMs`, `fileExtractMs`) sum to ≤ `metaModelMs`. See Mode R.
-- `indexVisitReadMs.fileRead` + `reread` + `createdAt` + `parse` + `contentMeta` + `prep` ≤ `indexVisitClientMs.read`, and `fetchHeaders` + `fetchBody` + `fetchMetadata` ≤ `fileRead`. See Mode R.
+- `indexVisitReadMs.fileRead` + `reread` + `createdAt` + `parse` + `contentMeta` ≤ `indexVisitReadMs.readStage`, `readWait` + `prep` ≤ `indexVisitClientMs.read`, and `fetchHeaders` + `fetchBody` + `fetchMetadata` ≤ `fileRead`. See Mode R.
 - `unattributedMs` = `renderElapsedMs` − Σ(`indexRoutesMs` + `renderFormatsMs`), computed server-side rather than left to the reader. On a row produced by two visits it is the sum of both visits' residuals, matching how `renderElapsedMs` itself merges.
 - `moduleEvaluationsMs` is a subset of `recentModuleEvaluations` scoped to this visit's model build. `recentModuleEvaluations` is the Loader's whole rolling window (every render this tab served, timeout path only); `moduleEvaluationsMs` is the part this row paid for, and rides every successful row. Both are drawn from the same slowest-N history, so both under-report once it saturates — `moduleEvaluationCount` / `moduleEvaluationTotalMs` are the uncapped totals for this row's build and are what a "did it evaluate anything" question must read.
 - `stageAgeMs` is host-observed — it's computed as `Date.now() - stageSetAt` at the moment the post-timeout capture ran, so there can be a small read-delay offset vs. `renderElapsedMs`. For triage, `stageAgeMs` represents "how long the render has been stuck in its current stage".

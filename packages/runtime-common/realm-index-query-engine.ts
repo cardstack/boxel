@@ -32,6 +32,7 @@ import {
   codeRefFromInternalKey,
 } from './index.ts';
 import type { Realm } from './realm.ts';
+import { DefinitionReadScope } from './definition-lookup.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 import { FILE_META_RESERVED_KEYS } from './realm.ts';
 import { RealmPaths } from './paths.ts';
@@ -442,6 +443,14 @@ export class RealmIndexQueryEngine {
       cardUrls,
       scope,
     } = searchEntryQuery;
+    // One read scope for the whole search, the caller's when it brought one:
+    // the lookups that compile the filter and the ones that assemble the
+    // results share their reads.
+    opts = {
+      ...opts,
+      definitionReadScope:
+        opts?.definitionReadScope ?? new DefinitionReadScope(),
+    };
     let engineOpts: Options = {
       ...opts,
       ...(cardUrls && cardUrls.length > 0 ? { cardUrls } : {}),
@@ -1315,6 +1324,9 @@ export class RealmIndexQueryEngine {
     }
     return await this.#definitionLookup.lookupDefinition(codeRef, {
       ...(opts?.priority !== undefined ? { priority: opts.priority } : {}),
+      ...(opts?.definitionReadScope
+        ? { readScope: opts.definitionReadScope }
+        : {}),
     });
   }
 

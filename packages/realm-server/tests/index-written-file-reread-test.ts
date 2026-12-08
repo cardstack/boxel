@@ -162,9 +162,11 @@ module(basename(import.meta.filename), function () {
 
     test('indexes a written file that reads as missing at first', async function (assert) {
       await realmCreatedFile('notes.txt');
-      // The visit reads the file under both of its URL forms before it gives
-      // up, so two misses are one failed attempt.
-      let { reader, readsOf } = realmReader({ 'notes.txt': { missFor: 2 } });
+      // Each attempt reads the file under both of its URL forms, so two
+      // misses are one failed attempt. The pass reads the file ahead of its
+      // visit, and the visit reads it again before it waits on a re-read, so
+      // four misses take the file to its first re-read.
+      let { reader, readsOf } = realmReader({ 'notes.txt': { missFor: 4 } });
 
       await runIncremental(
         reader,
@@ -177,7 +179,7 @@ module(basename(import.meta.filename), function () {
       assert.false(Boolean(row?.is_deleted), 'and the row is live');
       assert.strictEqual(
         readsOf('notes.txt'),
-        3,
+        5,
         'the visit read the file again once it read as missing',
       );
       let read = row?.diagnostics?.indexVisitClientMs?.read;
@@ -191,11 +193,14 @@ module(basename(import.meta.filename), function () {
         readSteps.reread +
         readSteps.createdAt +
         readSteps.parse +
-        (readSteps.contentMeta ?? 0) +
-        readSteps.prep;
+        (readSteps.contentMeta ?? 0);
       assert.ok(
-        serialReadSpans <= read,
-        `the read's serial spans (${serialReadSpans}) fit inside read (${read})`,
+        serialReadSpans <= readSteps.readStage,
+        `the read's serial spans (${serialReadSpans}) fit inside readStage (${readSteps.readStage})`,
+      );
+      assert.ok(
+        readSteps.readWait + readSteps.prep <= read,
+        `the wait on the read and the prep (${JSON.stringify(readSteps)}) fit inside read (${read})`,
       );
     });
 
@@ -214,10 +219,10 @@ module(basename(import.meta.filename), function () {
         undefined,
         'the pass writes no row for a file it never read',
       );
-      // Each attempt reads both URL forms: the first attempt, then one per
-      // delay that still fits in the window.
+      // Each attempt reads both URL forms: the read ahead of the visit, the
+      // visit's own read, then one per delay that still fits in the window.
       let reads = readsOf('notes.txt');
-      let rereadWithinWindow = reads >= 4 && reads <= 6;
+      let rereadWithinWindow = reads >= 6 && reads <= 8;
       assert.true(
         rereadWithinWindow,
         `the file was re-read within the window and then given up on (${reads} reads)`,
@@ -280,8 +285,8 @@ module(basename(import.meta.filename), function () {
       );
       assert.strictEqual(
         readsOf('notes.txt'),
-        2,
-        'one attempt, under both URL forms',
+        4,
+        "the read ahead of the visit and the visit's own read, each under both URL forms, and no re-read",
       );
       assert.strictEqual(await fileRow('notes.txt'), undefined);
     });
@@ -307,8 +312,8 @@ module(basename(import.meta.filename), function () {
       );
       assert.strictEqual(
         readsOf('notes.txt'),
-        2,
-        'one attempt, under both URL forms',
+        4,
+        "the read ahead of the visit and the visit's own read, each under both URL forms, and no re-read",
       );
       assert.strictEqual(await fileRow('notes.txt'), undefined);
     });

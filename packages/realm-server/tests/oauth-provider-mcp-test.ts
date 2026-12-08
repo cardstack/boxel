@@ -11,7 +11,12 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { PgAdapter } from '@cardstack/postgres';
-import type { QueuePublisher, QueueRunner } from '@cardstack/runtime-common';
+import {
+  param,
+  query,
+  type QueuePublisher,
+  type QueueRunner,
+} from '@cardstack/runtime-common';
 import {
   closeServer,
   insertUser,
@@ -43,7 +48,10 @@ import { secureSessionAuth } from './helpers/secure-session.ts';
 import { logLinesDuring, type CapturedLogLine } from './helpers/log-capture.ts';
 import { oauthEvents } from './helpers/oauth-provider-events.ts';
 import { pseudonym } from '../lib/oauth-provider/events.ts';
-import { MCP_CHANNEL } from '../lib/mcp-telemetry.ts';
+import {
+  MCP_CHANNEL,
+  type RealmServerMcpCaller,
+} from '../lib/mcp-telemetry.ts';
 import type { McpTool } from '@cardstack/mcp-server/src/types';
 import { startExampleAIApp } from './support/mock-oauth-client/server.ts';
 import type { RunningExampleAIApp } from './support/mock-oauth-client/server.ts';
@@ -85,6 +93,22 @@ const TEST_ECHO: McpTool = {
   },
 };
 
+// A tool only these tests serve, which answers with the requester the realm
+// server handed the MCP server for the call, so a test can see who the
+// server took the caller to be.
+const TEST_REQUESTER: McpTool = {
+  scope: 'boxel:read',
+  definition: {
+    name: 'test_requester',
+    description: 'A tool the tests serve, echoing the requester.',
+    inputSchema: { type: 'object' },
+  },
+  async call(_args, caller) {
+    let { requester } = caller as RealmServerMcpCaller;
+    return { content: [{ type: 'text', text: JSON.stringify(requester) }] };
+  },
+};
+
 // The `boxel:mcp` event lines among `lines`, parsed.
 function mcpEvents(lines: CapturedLogLine[]): Record<string, unknown>[] {
   return lines
@@ -98,7 +122,7 @@ function start(args: {
   runner: QueueRunner;
 }): Promise<Server> {
   return startOAuthProviderServer(args, 'realm_server_oauth_mcp', {
-    mcpTools: [TEST_WRITE, TEST_ECHO],
+    mcpTools: [TEST_WRITE, TEST_ECHO, TEST_REQUESTER],
   });
 }
 
@@ -161,11 +185,15 @@ module(basename(import.meta.filename), function (hooks) {
       resource: OAUTH_TEST_MCP,
       ...options,
     });
-    return { ...minted, userId };
+    return { ...minted, userId, matrixId };
   }
 
-  function callTool(token: string, name: string) {
-    return rpc(token, 'tools/call', { name, arguments: {} });
+  function callTool(
+    token: string,
+    name: string,
+    headers: Record<string, string> = {},
+  ) {
+    return rpc(token, 'tools/call', { name, arguments: {} }, { headers });
   }
 
   // A whole flow for a new client and user, and its access token for `/mcp`.
@@ -240,14 +268,18 @@ module(basename(import.meta.filename), function (hooks) {
   function post(
     token: string | undefined,
     body: string,
-    { host = OAUTH_TEST_SERVER_URL.host }: { host?: string } = {},
+    {
+      host = OAUTH_TEST_SERVER_URL.host,
+      headers = {},
+    }: { host?: string; headers?: Record<string, string> } = {},
   ) {
     let request = supertest(server!)
       .post('/mcp')
       .set('Host', host)
       .set('Accept', MCP_ACCEPT)
       .set('Content-Type', 'application/json')
-      .set('MCP-Protocol-Version', '2025-06-18');
+      .set('MCP-Protocol-Version', '2025-06-18')
+      .set(headers);
     if (token) {
       request = request.set('Authorization', `Bearer ${token}`);
     }
@@ -259,7 +291,7 @@ module(basename(import.meta.filename), function (hooks) {
     token: string | undefined,
     method: string,
     params: Record<string, unknown> = {},
-    options: { host?: string } = {},
+    options: { host?: string; headers?: Record<string, string> } = {},
   ) {
     return post(
       token,
@@ -314,8 +346,8 @@ module(basename(import.meta.filename), function (hooks) {
     let { tools } = await client.listTools();
     assert.deepEqual(
       tools.map(({ name }) => name),
-      [],
-      'and lists none the read-only connection may call',
+      ['test_requester'],
+      'and lists only what the read-only connection may call',
     );
     assert.deepEqual(await client.ping(), {}, 'ping answers');
   });
@@ -347,7 +379,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   test('a token with either scope reaches /mcp, and is listed only the tools its scopes allow', async function (assert) {
     for (let [scope, listed] of [
-      ['boxel:read', []],
+      ['boxel:read', ['test_requester']],
       ['boxel:write', ['test_write', 'test_echo']],
     ] as const) {
       let { token } = await accessToken({ scope });
@@ -395,6 +427,48 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(response.body.result.content, [
       { type: 'text', text: 'written' },
     ]);
+  });
+
+  test('the requester a tool is handed is the grant’s user, with the ceiling its scopes give: read for boxel:read, write for boxel:write', async function (assert) {
+    let reader = await mintedToken({ scope: 'boxel:read' });
+    let response = await callTool(reader.token, 'test_requester');
+    assert.strictEqual(response.status, 200);
+    let requester = JSON.parse(response.body.result.content[0].text);
+    assert.deepEqual(requester, {
+      kind: 'user',
+      bearer: reader.matrixId,
+      via: 'oauth',
+      issuedAt: requester.issuedAt,
+      oauth: { clientId: 'boxel-cli', scopes: ['boxel:read'] },
+      limits: { ceiling: 'read' },
+    });
+    let [grant] = (await query(dbAdapter, [
+      'SELECT floor(extract(epoch FROM created_at))::int AS created_at FROM oauth_provider_grants WHERE id = ',
+      param(reader.grantId),
+    ])) as { created_at: number }[];
+    assert.strictEqual(
+      requester.issuedAt,
+      Number(grant.created_at),
+      'the grant’s creation',
+    );
+
+    let writer = await mintedToken({ scope: 'boxel:read boxel:write' });
+    response = await callTool(writer.token, 'test_requester');
+    requester = JSON.parse(response.body.result.content[0].text);
+    assert.strictEqual(requester.bearer, writer.matrixId);
+    assert.deepEqual(requester.limits, { ceiling: 'write' });
+  });
+
+  test('the requester never honours a request to act as another user, and never carries a secure session', async function (assert) {
+    let { token, matrixId } = await mintedToken({ scope: 'boxel:read' });
+    let response = await callTool(token, 'test_requester', {
+      'X-Boxel-Assume-User': '@someone-else:localhost',
+    });
+    assert.strictEqual(response.status, 200);
+    let requester = JSON.parse(response.body.result.content[0].text);
+    assert.strictEqual(requester.bearer, matrixId, 'the grant’s user');
+    assert.notOk('secureSession' in requester);
+    assert.notOk('secureSession' in requester.limits);
   });
 
   test("a tool outside the token's scopes is answered 403 insufficient_scope, and the refusal is an event", async function (assert) {
