@@ -459,8 +459,10 @@ export default class CheckCorrectnessTool extends HostBaseTool<
   // The realm validates them when it indexes the card, and drops a rule it
   // can't serve without failing the write, so the card loads cleanly while
   // an address the rule was meant to give does not exist. For that card the
-  // check reads the validation's warnings from the realm's routes endpoint,
-  // which answers with the tree the write's index pass stored. They are
+  // check reads the validation's warnings from the realm's routes endpoint.
+  // It asks with `noCache`, so the realm answers from its index with the
+  // tree the write's index pass stored, never with a tree it kept from
+  // before the write. They are
   // warnings, not errors: a rule can be dropped for a reason the edit didn't
   // cause, such as a type whose definition couldn't be read. A read that
   // fails says nothing about the rules.
@@ -477,7 +479,7 @@ export default class CheckCorrectnessTool extends HostBaseTool<
       if (realmConfigCardURL(realmURL).href !== cardURL.href) {
         return [];
       }
-      url = hostRoutesReadURL(realmURL);
+      url = `${hostRoutesReadURL(realmURL)}?noCache`;
     } catch {
       return [];
     }
@@ -496,12 +498,17 @@ export default class CheckCorrectnessTool extends HostBaseTool<
       let warnings = Array.isArray(body?.warnings)
         ? (body.warnings as HostRouteWarning[])
         : [];
-      return warnings.map(
-        ({ code, path, message, dropped }) =>
-          `${cardId}: routing rule ${JSON.stringify(path)} ${
-            dropped ? 'was dropped, so the realm does not serve it' : 'is kept'
-          } (${code}): ${message}`,
-      );
+      return warnings.map(({ code, path, message, dropped }) => {
+        let rule = `${cardId}: routing rule ${JSON.stringify(path)}`;
+        if (code === 'type-unavailable') {
+          // The rule may be right: the realm reads the type again when it
+          // is next indexed.
+          return `${rule} is not served yet (${code}): ${message}. The definition of its type could not be read when the realm was indexed; check that the module exists and loads`;
+        }
+        return `${rule} ${
+          dropped ? 'was dropped, so the realm does not serve it' : 'is kept'
+        } (${code}): ${message}`;
+      });
     } catch (error) {
       console.warn(
         `CheckCorrectnessTool: reading the route warnings of ${cardId} threw`,

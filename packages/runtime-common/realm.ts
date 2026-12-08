@@ -23628,10 +23628,10 @@ export class Realm {
   // whose type read may pass. In both cases a read starts an index of
   // realm.json that stores the whole tree. The commit that stores a tree
   // with other routes than the one before it has the stored HTML that read
-  // the routes rendered again (`Batch.renderAgainAtCommit`). The answer also holds the validation's
-  // warnings, one for every route dropped or in doubt, so whoever wrote the
-  // routes can be told which of them the realm doesn't serve. A reader that
-  // only resolves paths ignores them.
+  // the routes rendered again (`Batch.renderAgainAtCommit`). The answer also
+  // holds the validation's warnings, one for every route dropped or in
+  // doubt, so whoever wrote the routes can be told which of them the realm
+  // doesn't serve. A reader that only resolves paths ignores them.
   //
   // When the index can't be read, this answers 503 with `Retry-After`, as a
   // page does, never an empty tree: a reader would take that for a realm
@@ -23647,9 +23647,14 @@ export class Realm {
       // kept tree is dropped when this process hears of an index swap, which
       // can be after the swap's HTML job starts to render, so a render reads
       // the index.
-      ({ routes, warnings } = isDuringPrerenderRequest(request)
-        ? await this.#readHostRoutes()
-        : await this.getHostRoutes());
+      // A caller that asks with `noCache` reads the index for the same
+      // reason: it asks about a write whose index event it has just seen,
+      // and that event can reach it before this process hears of the swap.
+      ({ routes, warnings } =
+        isDuringPrerenderRequest(request) ||
+        new URL(request.url).searchParams.has('noCache')
+          ? await this.#readHostRoutes()
+          : await this.getHostRoutes());
     } catch (e) {
       if (!(e instanceof HostRoutesReadError)) {
         throw e;

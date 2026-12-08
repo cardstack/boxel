@@ -220,6 +220,37 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       assert.strictEqual(again.status, 200, 'the next read gets the tree');
     });
 
+    test('answers a caller that asks with noCache from the index, not from the tree the realm kept', async function (assert) {
+      let { routes, warnings } = await testRealm.getHostRoutes();
+      let getHostRoutes = testRealm.getHostRoutes;
+      // The kept tree stands for one from before a write.
+      testRealm.getHostRoutes = async () => ({ routes: [], warnings: [] });
+      try {
+        let kept = await hostRoutes(ownerUserId);
+        assert.deepEqual(
+          kept.body.routes,
+          [],
+          'a plain read gets the kept tree',
+        );
+
+        let response = await request
+          .get('/_host-routes?noCache')
+          .set('Accept', SupportedMimeType.JSON)
+          .set(
+            'Authorization',
+            `Bearer ${createJWT(testRealm, ownerUserId, DEFAULT_PERMISSIONS)}`,
+          );
+        assert.strictEqual(response.status, 200, 'HTTP 200 status');
+        assert.deepEqual(
+          response.body,
+          JSON.parse(JSON.stringify({ routes, warnings })),
+          'the answer is the tree the index stored',
+        );
+      } finally {
+        testRealm.getHostRoutes = getHostRoutes;
+      }
+    });
+
     test('refuses a caller who cannot read the realm', async function (assert) {
       let anonymous = await hostRoutes();
       assert.strictEqual(anonymous.status, 401, 'no token: 401');
