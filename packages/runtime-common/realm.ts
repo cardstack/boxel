@@ -3500,6 +3500,17 @@ export interface AutomationRunCall {
   writesCap: number;
 }
 
+// What a caller in this process asks of a request it hands to `Realm.handle`,
+// beyond what the request itself says. Nothing in a request sets any of it,
+// so a request from the network never has it. It changes how the realm does
+// the work, never who may ask for it or what the answer holds.
+export interface InProcessRequestOptions {
+  // For a search: the read scope its definition lookups share with the
+  // caller's other searches, and whether to count the matches only when the
+  // page comes back full.
+  search?: Pick<SearchOpts, 'definitionReadScope' | 'totalFromShortPage'>;
+}
+
 export type RequestContext = {
   realm: Realm;
   permissions: RealmPermissions;
@@ -3549,6 +3560,10 @@ export type RequestContext = {
   // capture drawn as its reader, a signed capture URL — treats the caller as
   // no one.
   diagnosticSession?: { scope: DiagnosticSessionScope; realm: string };
+  // What the caller that handed this request to `Realm.handle` in this
+  // process asked of a search (see `InProcessRequestOptions`). Unset for
+  // every request that came from the network.
+  inProcessSearch?: InProcessRequestOptions['search'];
   // Set by `Realm.handleAutomation` for a call carrying a run token that the
   // run's row admitted: the run, the attempt that owns it, and the person it
   // acts as. Every permission check of the call is that person's, and a
@@ -10784,14 +10799,19 @@ export class Realm {
     return await this.internalHandle(request, true);
   };
 
-  handle = async (request: Request): Promise<ResponseWithNodeStream | null> => {
+  handle = async (
+    request: Request,
+    opts?: InProcessRequestOptions,
+  ): Promise<ResponseWithNodeStream | null> => {
     if (!this.paths.inRealm(rri(request.url))) {
       return null;
     }
     if (carriesRunToken(request.headers.get('Authorization'))) {
       return await this.handleAutomation(request);
     }
-    return await this.internalHandle(request, false);
+    return await this.internalHandle(request, false, {
+      ...(opts?.search ? { search: opts.search } : {}),
+    });
   };
 
   // Handles a call an automation run makes: a request carrying the run's
@@ -10814,11 +10834,27 @@ export class Realm {
   };
 
   async getRealmOwnerUserId(): Promise<string> {
+    return this.#ownerUserId(
+      await fetchRealmPermissions(this.#dbAdapter, new URL(this.url)),
+    );
+  }
+
+  // The realm's owner and its visibility, from one read of its permissions.
+  async ownerAndVisibility(): Promise<{
+    ownerUserId: string;
+    visibility: RealmVisibility;
+  }> {
     let permissions = await fetchRealmPermissions(
       this.#dbAdapter,
       new URL(this.url),
     );
+    return {
+      ownerUserId: this.#ownerUserId(permissions),
+      visibility: visibilityOf(permissions),
+    };
+  }
 
+  #ownerUserId(permissions: RealmPermissions): string {
     let userIds = Object.entries(permissions)
       .filter(([_, realmActions]) => realmActions.includes('realm-owner'))
       .map(([userId]) => userId);
@@ -10915,7 +10951,10 @@ export class Realm {
   private async internalHandle(
     request: Request,
     isLocal: boolean,
-    { automation = false }: { automation?: boolean } = {},
+    {
+      automation = false,
+      search,
+    }: { automation?: boolean } & InProcessRequestOptions = {},
   ): Promise<ResponseWithNodeStream> {
     let redirectResponse = this.rootRealmRedirect(request);
     if (redirectResponse) {
@@ -10954,6 +10993,9 @@ export class Realm {
     let requestContext = await this.createRequestContext();
     if (isLocal) {
       requestContext.realmInternal = true;
+    }
+    if (search) {
+      requestContext.inProcessSearch = search;
     }
 
     try {
@@ -22732,6 +22774,12 @@ export class Realm {
       ...(opts?.priority !== undefined ? { priority: opts.priority } : {}),
       ...(opts?.timings ? { timings: opts.timings } : {}),
       ...(opts?.signal ? { signal: opts.signal } : {}),
+      ...(opts?.definitionReadScope
+        ? { definitionReadScope: opts.definitionReadScope }
+        : {}),
+      ...(opts?.totalFromShortPage
+        ? { totalFromShortPage: true as const }
+        : {}),
     };
     return await this.#realmIndexQueryEngine.searchEntries(
       searchEntryQuery,
@@ -23028,6 +23076,9 @@ export class Realm {
             ? {}
             : { unshareableFormats }),
           ...(signal ? { signal } : {}),
+          // What a caller in this process asked of the search (see
+          // `InProcessRequestOptions`).
+          ...requestContext.inProcessSearch,
         });
       // Cut an over-budget live search off (408) rather than run it to
       // completion; the signal stops the `loadLinks` fan-out promptly.
@@ -26212,21 +26263,9 @@ export class Realm {
   }
 
   public async visibility(): Promise<RealmVisibility> {
-    let permissions = await fetchRealmPermissions(
-      this.#dbAdapter,
-      new URL(this.url),
+    return visibilityOf(
+      await fetchRealmPermissions(this.#dbAdapter, new URL(this.url)),
     );
-
-    let usernames = Object.keys(permissions).filter(
-      (username) => !username.startsWith('@realm/'),
-    );
-    if (usernames.includes('*')) {
-      return 'public';
-    } else if (usernames.includes('users') || usernames.length > 1) {
-      return 'shared';
-    } else {
-      return 'private';
-    }
   }
 
   #logRequestPerformance(
@@ -26239,6 +26278,19 @@ export class Realm {
         request.url
       } ${request.headers.get('Accept') ?? ''}`,
     );
+  }
+}
+
+function visibilityOf(permissions: RealmPermissions): RealmVisibility {
+  let usernames = Object.keys(permissions).filter(
+    (username) => !username.startsWith('@realm/'),
+  );
+  if (usernames.includes('*')) {
+    return 'public';
+  } else if (usernames.includes('users') || usernames.length > 1) {
+    return 'shared';
+  } else {
+    return 'private';
   }
 }
 

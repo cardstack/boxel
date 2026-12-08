@@ -239,7 +239,10 @@ function parseJsonValue<T>(value: T | string | null): T | null {
 }
 
 export type CacheScope = 'public' | 'realm-auth';
-type LocalRealm = Pick<Realm, 'url' | 'getRealmOwnerUserId' | 'visibility'>;
+type LocalRealm = Pick<Realm, 'url' | 'getRealmOwnerUserId' | 'visibility'> &
+  // A realm that has this answers both questions from one read of its
+  // permissions.
+  Partial<Pick<Realm, 'ownerAndVisibility'>>;
 
 export interface DefinitionCacheEntry {
   definitions: Record<string, ModuleDefinitionResult | ErrorEntry>;
@@ -437,6 +440,49 @@ export interface PopulateCoordinator {
 // downgrade to background priority for its module sub-renders.
 export interface DefinitionLookupOptions {
   priority?: number;
+  // Shares what this lookup reads with the other lookups of the scope (see
+  // `DefinitionReadScope`).
+  readScope?: DefinitionReadScope;
+}
+
+type LoadDefinitionCacheEntryArgs = {
+  moduleURL: string;
+  realmURL: string;
+  resolvedRealmURL: string;
+  cacheScope: CacheScope;
+  cacheUserId: string;
+  prerenderUserId: string;
+  priority?: number;
+  skipErrorPersist?: boolean;
+};
+
+type ResolvedLookupContext = {
+  realmURL: string;
+  resolvedRealmURL: string;
+  cacheScope: CacheScope;
+  cacheUserId: string;
+  prerenderUserId: string;
+};
+
+// What the definition lookups of one piece of work read once and then share:
+// each realm's lookup context, which a lookup reads from the realm's
+// permissions (who owns the realm, and whether it is public), and each
+// module's cached definitions. A search makes one for itself, so the lookups
+// that compile its filter share their reads; a caller that runs several
+// searches for one request can hand them all the same one. A lookup without a
+// scope reads both again, so a change to a realm's permissions or to a module
+// takes effect on its next lookup. A lookup with a scope answers as the
+// scope's first lookup read them, so a scope lives no longer than the request
+// it serves. An invalidation of a module is the exception: a lookup that
+// starts after it reads the module again. A read that fails, finds no module,
+// or finds a module whose render did not finish is not kept, so a later
+// lookup in the scope tries again.
+export class DefinitionReadScope {
+  readonly contexts = new Map<string, Promise<ResolvedLookupContext | null>>();
+  readonly entries = new Map<
+    string,
+    Promise<DefinitionCacheEntry | undefined>
+  >();
 }
 
 // Explicit cache context for a read-through populate. Callers that
@@ -521,6 +567,7 @@ export interface DefinitionLookup {
 
 interface LookupContext {
   requestingRealm?: LocalRealm;
+  readScope?: DefinitionReadScope;
   // Worker-job priority forwarded into sub-`prerenderModule` calls for
   // definition cache misses. Origin is the `x-boxel-job-priority`
   // header on `_federated-search` calls during a prerendered card
@@ -668,6 +715,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     return (
       await this.lookupDefinitionEntryWithContext(codeRef, {
         ...(opts?.priority !== undefined ? { priority: opts.priority } : {}),
+        ...(opts?.readScope ? { readScope: opts.readScope } : {}),
       })
     ).definition;
   }
@@ -678,6 +726,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   ): Promise<ModuleDefinitionResult> {
     return await this.lookupDefinitionEntryWithContext(codeRef, {
       ...(opts?.priority !== undefined ? { priority: opts.priority } : {}),
+      ...(opts?.readScope ? { readScope: opts.readScope } : {}),
     });
   }
 
@@ -789,16 +838,9 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     return await query(this.#dbAdapter, expression, coerceTypes);
   }
 
-  private async loadDefinitionCacheEntry(args: {
-    moduleURL: string;
-    realmURL: string;
-    resolvedRealmURL: string;
-    cacheScope: CacheScope;
-    cacheUserId: string;
-    prerenderUserId: string;
-    priority?: number;
-    skipErrorPersist?: boolean;
-  }): Promise<DefinitionCacheEntry | undefined> {
+  private async loadDefinitionCacheEntry(
+    args: LoadDefinitionCacheEntryArgs,
+  ): Promise<DefinitionCacheEntry | undefined> {
     let key = inFlightKey(args);
     let existing = this.#inFlight.get(key);
     if (existing) {
@@ -1278,15 +1320,19 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         resolvedRealmURL,
         canonicalModuleURL,
       );
-      moduleEntry = await this.loadDefinitionCacheEntry({
-        moduleURL: canonicalModuleURL,
-        realmURL,
-        resolvedRealmURL,
-        cacheScope,
-        cacheUserId,
-        prerenderUserId,
-        priority: contextOpts?.priority,
-      });
+      moduleEntry = await this.loadDefinitionCacheEntryInScope(
+        contextOpts?.readScope,
+        snapshot,
+        {
+          moduleURL: canonicalModuleURL,
+          realmURL,
+          resolvedRealmURL,
+          cacheScope,
+          cacheUserId,
+          prerenderUserId,
+          priority: contextOpts?.priority,
+        },
+      );
       if (
         moduleEntry ||
         !this.moduleGenerationChanged(
@@ -1561,6 +1607,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       await this.lookupDefinitionEntryWithContext(codeRef, {
         requestingRealm: realm,
         ...(opts?.priority !== undefined ? { priority: opts.priority } : {}),
+        ...(opts?.readScope ? { readScope: opts.readScope } : {}),
       })
     ).definition;
   }
@@ -1573,19 +1620,96 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     return await this.lookupDefinitionEntryWithContext(codeRef, {
       requestingRealm: realm,
       ...(opts?.priority !== undefined ? { priority: opts.priority } : {}),
+      ...(opts?.readScope ? { readScope: opts.readScope } : {}),
     });
   }
 
+  // A module's cache entry, read once per `readScope` (see
+  // `DefinitionReadScope`) and per `generation`, the caller's snapshot of the
+  // module's invalidation generations. An invalidation discards the populates
+  // that started before it, and a discarded populate answers the same as a
+  // module with no definition. A lookup that starts after the invalidation
+  // has a later snapshot, so it never joins such a read (the scope's
+  // counterpart of `dropInFlightForRealm`).
+  private async loadDefinitionCacheEntryInScope(
+    readScope: DefinitionReadScope | undefined,
+    generation: { module: number; realm: number; global: number },
+    args: LoadDefinitionCacheEntryArgs,
+  ): Promise<DefinitionCacheEntry | undefined> {
+    if (!readScope) {
+      return await this.loadDefinitionCacheEntry(args);
+    }
+    let key = JSON.stringify([
+      args.moduleURL,
+      args.resolvedRealmURL,
+      args.cacheScope,
+      args.cacheUserId,
+      generation.module,
+      generation.realm,
+      generation.global,
+    ]);
+    let pending = readScope.entries.get(key);
+    if (!pending) {
+      pending = this.loadDefinitionCacheEntry(args);
+      readScope.entries.set(key, pending);
+    }
+    // Only this read's own promise: a later lookup may have started another
+    // under the same key after an earlier waiter dropped this one.
+    let drop = () => {
+      if (readScope.entries.get(key) === pending) {
+        readScope.entries.delete(key);
+      }
+    };
+    try {
+      let entry = await pending;
+      if (!entry || isTransientModuleError(entry.error)) {
+        drop();
+      }
+      return entry;
+    } catch (e) {
+      drop();
+      throw e;
+    }
+  }
+
+  // The lookup context of a module, read once per realm in a `readScope`
+  // (see `DefinitionReadScope`).
   private async buildLookupContext(
     moduleURL: string,
     contextOpts?: LookupContext,
-  ): Promise<{
-    realmURL: string;
-    resolvedRealmURL: string;
-    cacheScope: CacheScope;
-    cacheUserId: string;
-    prerenderUserId: string;
-  } | null> {
+  ): Promise<ResolvedLookupContext | null> {
+    let readScope = contextOpts?.readScope;
+    if (!readScope) {
+      return await this.readLookupContext(moduleURL, contextOpts);
+    }
+    let localRealm = this.localRealmFor(moduleURL);
+    let key = localRealm
+      ? `local ${localRealm.url}`
+      : `remote ${moduleURL} ${contextOpts?.requestingRealm?.url ?? ''}`;
+    let pending = readScope.contexts.get(key);
+    if (!pending) {
+      pending = this.readLookupContext(moduleURL, contextOpts);
+      readScope.contexts.set(key, pending);
+    }
+    let drop = () => {
+      if (readScope.contexts.get(key) === pending) {
+        readScope.contexts.delete(key);
+      }
+    };
+    try {
+      let context = await pending;
+      if (!context) {
+        drop();
+      }
+      return context;
+    } catch (e) {
+      drop();
+      throw e;
+    }
+  }
+
+  // The realm this server serves that holds `moduleURL`, if any.
+  private localRealmFor(moduleURL: string): LocalRealm | undefined {
     // `canonicalURL` of an RRI-prefix input resolves to the realm's
     // RESOLVED real URL via `vn.toURL` (e.g. `@cardstack/base/foo` →
     // `https://localhost:4201/base/foo`), while `#realms` is keyed by
@@ -1603,17 +1727,30 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     // become `@cardstack/base/foo`.
     let vn = this.#virtualNetwork;
     let normalizedModuleURL = vn.unresolveURL(moduleURL);
-    let localRealm = this.#realms.find((realm) => {
+    return this.#realms.find((realm) => {
       if (moduleURL.startsWith(realm.url)) {
         return true;
       }
       let normalizedRealmURL = vn.unresolveURL(realm.url);
       return normalizedModuleURL.startsWith(normalizedRealmURL);
     });
+  }
+
+  private async readLookupContext(
+    moduleURL: string,
+    contextOpts?: LookupContext,
+  ): Promise<ResolvedLookupContext | null> {
+    let localRealm = this.localRealmFor(moduleURL);
 
     if (localRealm) {
-      let prerenderUserId = await localRealm.getRealmOwnerUserId();
-      let isPublic = (await localRealm.visibility()) === 'public';
+      let { ownerUserId: prerenderUserId, visibility } =
+        localRealm.ownerAndVisibility
+          ? await localRealm.ownerAndVisibility()
+          : {
+              ownerUserId: await localRealm.getRealmOwnerUserId(),
+              visibility: await localRealm.visibility(),
+            };
+      let isPublic = visibility === 'public';
       let cacheScope: CacheScope = isPublic ? 'public' : 'realm-auth';
 
       return {
