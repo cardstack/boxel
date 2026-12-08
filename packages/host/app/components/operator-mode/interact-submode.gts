@@ -888,10 +888,14 @@ export default class InteractSubmode extends Component {
     },
   );
 
-  private createFileModal: CreateFileModal | undefined;
+  // The create dialog is rendered only once a create goes through it: it
+  // loads every known realm's info as it renders, which nothing else here
+  // needs.
+  @tracked private createFileModalShown = false;
+  #createFileModal = new Deferred<CreateFileModal>();
 
   private setupCreateFileModal = (createFileModal: CreateFileModal) => {
-    this.createFileModal = createFileModal;
+    this.#createFileModal.fulfill(createFileModal);
   };
 
   // A card created from the New menu in the open realm, where this session
@@ -907,7 +911,6 @@ export default class InteractSubmode extends Component {
     let realmURL = this.operatorModeStateService.openRealmURL;
     if (
       !realmURL ||
-      !this.createFileModal ||
       this.realm.canWrite(realmURL) ||
       !this.realm.canRead(realmURL)
     ) {
@@ -917,7 +920,9 @@ export default class InteractSubmode extends Component {
     if (!paths || paths === 'none') {
       return false;
     }
-    let url = await this.createFileModal.createNewFile(
+    this.createFileModalShown = true;
+    let createFileModal = await this.#createFileModal.promise;
+    let url = await createFileModal.createNewFile(
       { id: 'card-instance', displayName: 'Card Instance' },
       new URL(realmURL),
       { displayName, ref },
@@ -1023,10 +1028,12 @@ export default class InteractSubmode extends Component {
             }}
           />
         {{/if}}
-        <CreateFileModal
-          @owner={{this}}
-          @onCreate={{this.setupCreateFileModal}}
-        />
+        {{#if this.createFileModalShown}}
+          <CreateFileModal
+            @owner={{this}}
+            @onCreate={{this.setupCreateFileModal}}
+          />
+        {{/if}}
         {{#if this.cardToDelete}}
           <DeleteModal
             @itemToDelete={{this.cardToDelete}}
