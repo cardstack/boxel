@@ -74,9 +74,8 @@ module(basename(import.meta.filename), function () {
 
     test('rejects when a caught statement error left the transaction aborted, and runs it once', async function (assert) {
       let runs = 0;
-      let rejection: unknown;
-      try {
-        await dbAdapter.withTransaction(async (q) => {
+      await assert.rejects(
+        dbAdapter.withTransaction(async (q) => {
           runs++;
           await q([`UPDATE tx_test SET v = 1 WHERE k = 'a'`]);
           try {
@@ -85,14 +84,10 @@ module(basename(import.meta.filename), function () {
             // swallowed, so the transaction reaches COMMIT aborted
           }
           return 'done';
-        });
-      } catch (err) {
-        rejection = err;
-      }
-      assert.strictEqual(
-        (rejection as { code?: string } | undefined)?.code,
-        '25P02',
-        'the COMMIT Postgres answered with ROLLBACK rejects',
+        }),
+        (err: { code?: string; cause?: { code?: string } }) =>
+          err.code === '25P02' && err.cause?.code === '23505',
+        'the COMMIT Postgres answered with ROLLBACK rejects, naming the duplicate key that aborted it',
       );
       assert.strictEqual(runs, 1, 'an aborted transaction is not retried');
       assert.deepEqual(
