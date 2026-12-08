@@ -553,6 +553,7 @@ export class PgQueuePublisher implements QueuePublisher {
             incoming,
             candidates: pending,
             inFlightCandidates: [],
+            handOff: true,
           });
           if (
             decision.type !== 'join' ||

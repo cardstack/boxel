@@ -840,6 +840,7 @@ module(basename(import.meta.filename), function (hooks) {
         carriedPrerenderHtmlChanges: [],
         readsOwnWrite: false,
         announcesOwnWrite: false,
+        receivedHandOff: false,
         realmEvents,
         runIndexing: null,
       };

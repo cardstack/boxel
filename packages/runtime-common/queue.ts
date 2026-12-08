@@ -290,6 +290,10 @@ export interface QueueCoalesceContext {
   // in-flight target. Handlers must verify the running job's existing
   // work covers the incoming request before joining.
   inFlightCandidates: QueueCoalesceCandidate[];
+  // Set when `incoming` is a running job handing its work off rather than a
+  // publish (see `QueuePublisher.handOff`), so a handler can mark the job it
+  // merges into as one that received another job's work.
+  handOff?: boolean;
 }
 
 export type QueueCoalesceJoinUpdate = Partial<

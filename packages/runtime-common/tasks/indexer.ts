@@ -143,6 +143,12 @@ export interface IncrementalArgs extends WorkerArgs {
   // hands its work to that pass (see `PassHandoff`). Read only by the coalesce
   // handler. Non-optional for the same reason `deferPrerenderHtml` is.
   announcesOwnWrite: boolean;
+  // Whether a running pass handed its work to this one (see `PassHandoff`).
+  // Such a pass runs to its commit rather than handing its work on again: a
+  // caller moved to it then waits for at most this pass, instead of for a
+  // chain of passes that never commit while saves keep arriving. Set only by
+  // a handoff; non-optional for the same reason `deferPrerenderHtml` is.
+  receivedHandOff: boolean;
   // Whether anything this pass does is announced to the realm's subscribers
   // on behalf of the writes behind it: the `prerender_html` event of the
   // render job it spawns, and its own `incremental` event when no publisher
@@ -353,6 +359,7 @@ function parseIncrementalArgsForCoalesce(
     carriedPrerenderHtmlChanges,
     readsOwnWrite,
     announcesOwnWrite,
+    receivedHandOff,
     realmEvents,
     runIndexing,
   } = args;
@@ -380,6 +387,7 @@ function parseIncrementalArgsForCoalesce(
       : [],
     readsOwnWrite: readsOwnWrite === true,
     announcesOwnWrite: announcesOwnWrite === true,
+    receivedHandOff: receivedHandOff === true,
     realmEvents: realmEvents !== false,
     runIndexing: parseRunIndexing(runIndexing),
   };
@@ -472,6 +480,12 @@ function chooseIncrementalCoalesceDecision(
           // read them first.
           announcesOwnWrite:
             existingArgs.announcesOwnWrite || incomingArgs.announcesOwnWrite,
+          // Kept once set, and set by the handoff that merges a running pass
+          // into this one.
+          receivedHandOff:
+            context.handOff === true ||
+            existingArgs.receivedHandOff ||
+            incomingArgs.receivedHandOff,
           // OR, because one write that announces is enough for the pass to
           // announce what it does.
           realmEvents: existingArgs.realmEvents || incomingArgs.realmEvents,
@@ -715,6 +729,7 @@ function followUpIncrementalArgs(
     carriedPrerenderHtmlChanges: [],
     readsOwnWrite: false,
     announcesOwnWrite: false,
+    receivedHandOff: false,
     realmEvents,
     runIndexing: null,
   });
@@ -1017,9 +1032,12 @@ const incrementalIndex: Task<
     // A pass indexing an automation run's commit is charged for its own work
     // (see `RunIndexing`), so it runs to its end rather than handing that work
     // to another pass.
-    let handoff = runIndexing
-      ? undefined
-      : PassHandoff.for({ dbAdapter, queuePublisher, jobInfo, log });
+    // A pass that received another pass's work runs to its commit too (see
+    // `IncrementalArgs.receivedHandOff`).
+    let handoff =
+      runIndexing || args.receivedHandOff
+        ? undefined
+        : PassHandoff.for({ dbAdapter, queuePublisher, jobInfo, log });
     let currentRun = new IndexRunner({
       realmURL: new URL(realmURL),
       reader,

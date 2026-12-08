@@ -806,6 +806,7 @@ export function makeIncrementalArgsWithCallerMetadata(
     carriedPrerenderHtmlChanges: args.carriedPrerenderHtmlChanges ?? [],
     readsOwnWrite: args.readsOwnWrite === true,
     announcesOwnWrite: args.announcesOwnWrite === true,
+    receivedHandOff: false,
     realmEvents: caller?.realmEvents !== false,
     runIndexing: args.runIndexing ?? null,
   };

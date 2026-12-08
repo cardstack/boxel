@@ -28,6 +28,37 @@ import { jobIdentity } from '../utils.ts';
 // The queued pass re-visits everything the running pass visited, since the
 // running pass's changes are now among its own.
 
+// Whether running passes hand their work off at all. Off unless the worker
+// turns it on (`INDEX_PASS_HANDOFF=true`). A handed-off job resolves with
+// `{ handedOffTo }`, which a realm server only understands once its queue
+// publisher follows such a job to its successor; one that doesn't reads it
+// as a failed pass and fails the write waiting on it. Workers deploy ahead
+// of realm servers, so the switch is turned on once every realm server
+// publishing index jobs follows a handoff.
+let handOffEnabled = false;
+
+export function enableIndexPassHandoff(enabled: boolean): void {
+  handOffEnabled = enabled;
+}
+
+// What a running pass decided about the queued pass it compared itself with.
+export interface HandoffComparison {
+  fromJobId: number;
+  toJobId: number;
+  handedOff: boolean;
+}
+
+// Told of every comparison a running pass completes, so a caller can know a
+// pass looked at the queued pass and kept its work, rather than wait and
+// infer it. A check that fails before deciding reports nothing.
+let comparisonObserver: ((comparison: HandoffComparison) => void) | undefined;
+
+export function observeIndexPassHandoffs(
+  observer: ((comparison: HandoffComparison) => void) | undefined,
+): void {
+  comparisonObserver = observer;
+}
+
 // How often a running pass looks for a queued pass to hand its work to. One
 // indexed read of the lane's next pending job, so it costs little; the
 // fan-out comparison runs only when that job's changes differ from the last
@@ -60,7 +91,9 @@ export interface RunningPass {
 // module it adopts from would leave the save waiting for every card built on
 // that module. So the queued pass may add at most as many visits as the
 // running pass has, which bounds what a caller waits for at about twice what
-// its own pass would have taken.
+// its own pass would have taken. A pass that received a handoff doesn't hand
+// its work on again (see `IncrementalArgs.receivedHandOff`), so the bound
+// holds however fast saves arrive.
 export function shouldHandOff({
   visits,
   remaining,
@@ -123,8 +156,9 @@ export class PassHandoff {
   // so a lane whose queued pass is unchanged is not walked again.
   #compared: { key: string; reach: Set<string> } | undefined;
 
-  // Undefined when the pass can't hand off: outside a queue job, in a job with
-  // no lane, or on a queue that can't move a job's waiters.
+  // Undefined when the pass can't hand off: handoffs are switched off, or the
+  // pass runs outside a queue job, in a job with no lane, or on a queue that
+  // can't move a job's waiters.
   static for({
     dbAdapter,
     queuePublisher,
@@ -140,6 +174,7 @@ export class PassHandoff {
   }): PassHandoff | undefined {
     let handOff = queuePublisher.handOff?.bind(queuePublisher);
     if (
+      !handOffEnabled ||
       dbAdapter.kind !== 'pg' ||
       !handOff ||
       !jobInfo ||
@@ -234,23 +269,26 @@ export class PassHandoff {
     }
     let visits = pass.visits();
     let remaining = pass.remaining();
-    if (
-      this.#stopped ||
-      !shouldHandOff({ visits, remaining, reach: this.#compared.reach })
-    ) {
+    if (this.#stopped) {
       return;
     }
-    if (
-      await this.#handOff({
+    let handedOff =
+      shouldHandOff({ visits, remaining, reach: this.#compared.reach }) &&
+      (await this.#handOff({
         fromJobId: this.#jobInfo.jobId,
         toJobId: queued.id,
-      })
-    ) {
+      }));
+    if (handedOff) {
       this.#handedOffTo = queued.id;
       this.#log.info(
         `${jobIdentity(this.#jobInfo)} handed its work to job ${queued.id} with ${remaining} of ${visits.length} visits left, which that job's pass of ${this.#compared.reach.size} visits re-runs; stopping without committing`,
       );
     }
+    comparisonObserver?.({
+      fromJobId: this.#jobInfo.jobId,
+      toJobId: queued.id,
+      handedOff,
+    });
   }
 
   // The pass the lane runs next: its oldest pending incremental pass. A pass

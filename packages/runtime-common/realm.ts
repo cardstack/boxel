@@ -24815,6 +24815,7 @@ export class Realm {
       carriedPrerenderHtmlChanges: [],
       readsOwnWrite: false,
       announcesOwnWrite: false,
+      receivedHandOff: false,
       realmEvents: true,
       runIndexing: null,
     };

@@ -18,7 +18,12 @@ import {
   type RunCommandResponse,
   type VirtualNetwork,
 } from '@cardstack/runtime-common';
-import { shouldHandOff } from '@cardstack/runtime-common/index-runner/pass-handoff';
+import {
+  enableIndexPassHandoff,
+  observeIndexPassHandoffs,
+  shouldHandOff,
+  type HandoffComparison,
+} from '@cardstack/runtime-common/index-runner/pass-handoff';
 import { PgQueueRunner, type PgAdapter } from '@cardstack/postgres';
 import {
   createJWT,
@@ -346,8 +351,12 @@ module(basename(import.meta.filename), function () {
     // pass don't wait on each other for a worker.
     module('with two workers', function (hooks) {
       let runner: PgQueueRunner | undefined;
+      let comparisons: HandoffComparison[] = [];
 
       hooks.beforeEach(async function () {
+        enableIndexPassHandoff(true);
+        comparisons = [];
+        observeIndexPassHandoffs((comparison) => comparisons.push(comparison));
         runner = new PgQueueRunner({
           adapter: dbAdapter,
           workerId: 'index-pass-handoff-worker-2',
@@ -372,6 +381,8 @@ module(basename(import.meta.filename), function () {
         prerenderer.release();
         await runner?.destroy();
         runner = undefined;
+        observeIndexPassHandoffs(undefined);
+        enableIndexPassHandoff(false);
       });
 
       function write(path: string, source: string) {
@@ -538,8 +549,24 @@ module(basename(import.meta.filename), function () {
         let queuedJobId = queued!.id;
         let ownCallers = queued!.args.coalescedCallers.length;
 
-        // Several handoff checks run while the module pass is held.
-        await new Promise((resolve) => setTimeout(resolve, 7_000));
+        // The held pass compares itself with the queued pass more than once
+        // while it is held, and keeps its work each time.
+        await waitUntil(
+          async () =>
+            comparisons.filter(
+              ({ fromJobId, toJobId }) =>
+                fromJobId === runningJobId && toJobId === queuedJobId,
+            ).length >= 2,
+          {
+            timeout: 30_000,
+            timeoutMessage:
+              'the module pass compared itself with the queued pass',
+          },
+        );
+        assert.false(
+          comparisons.some(({ handedOff }) => handedOff),
+          'the module pass kept its work at every comparison',
+        );
         assert.strictEqual(
           (await jobRow(dbAdapter, queuedJobId)).args.coalescedCallers.length,
           ownCallers,
