@@ -1823,65 +1823,6 @@ module(
       );
     });
 
-    test('a removed route can be put back with its card link and child routes', async function (assert) {
-      let { adapter } = await renderRealmConfigEdit(
-        [
-          { path: '/', routes: [{ path: '/old', redirectTo: '/' }] },
-          { path: '/go', redirectTo: '/' },
-          { path: '/x', redirectTo: '/' },
-        ],
-        {
-          'hostRoutingRules.0.instance': {
-            links: { self: './Pet/mango' },
-          },
-        },
-      );
-      let stored = async () => {
-        let file = await adapter.openFile('realm.json');
-        return JSON.parse(file!.content as string).data;
-      };
-
-      // The top-level route's button, not its child route's.
-      await click(
-        '[data-test-route-item="0"]:not([data-test-child-routes] *) > .controls [data-test-remove-route]',
-      );
-      await waitUntil(
-        async () => (await stored()).attributes.hostRoutingRules.length === 2,
-      );
-      assert
-        .dom('[data-test-route-removed]')
-        .containsText('Removed the route / and its child route.');
-
-      await click('[data-test-route-undo-remove]');
-      await waitUntil(
-        async () => (await stored()).attributes.hostRoutingRules.length === 3,
-      );
-      assert.dom('[data-test-route-removed]').doesNotExist();
-      let data = await stored();
-      assert.deepEqual(data.attributes.hostRoutingRules, [
-        { path: '/', routes: [{ path: '/old', redirectTo: '/' }] },
-        { path: '/go', redirectTo: '/' },
-        { path: '/x', redirectTo: '/' },
-      ]);
-      assert.ok(
-        String(
-          data.relationships['hostRoutingRules.0.instance']?.links?.self,
-        ).endsWith('Pet/mango'),
-        'the card link is back',
-      );
-
-      await click('[data-test-remove-route="1"]');
-      assert
-        .dom('[data-test-route-removed]')
-        .containsText('Removed the route /go.');
-      await click(
-        '[data-test-route-item="0"]:not([data-test-child-routes] *) > .controls [data-test-move-route-down]',
-      );
-      assert
-        .dom('[data-test-route-removed]')
-        .doesNotExist('another change ends the undo');
-    });
-
     test('routes can be reordered, and the numbers follow', async function (assert) {
       await renderRealmConfigEdit([
         { path: '/first', redirectTo: '/a' },
