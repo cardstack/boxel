@@ -5,7 +5,6 @@ import type {
   CgroupMemory,
   ChromeProcessMemory,
 } from '../prerender/chrome-memory.ts';
-import type { MemoryLimit } from '../prerender/chrome-memory.ts';
 import { RendererMemoryGuard } from '../prerender/renderer-memory-guard.ts';
 
 function processMemory(
@@ -30,7 +29,6 @@ module(basename(import.meta.filename), function () {
   function guardOver(readings: {
     cgroup: CgroupMemory | null;
     memory?: ChromeProcessMemory | null;
-    limit?: MemoryLimit;
   }) {
     let killed: number[] = [];
     let processReads = 0;
@@ -40,8 +38,7 @@ module(basename(import.meta.filename), function () {
         processReads++;
         return readings.memory ?? null;
       },
-      readLimit: async () =>
-        readings.limit ?? { limitMB: 16_384, source: 'cgroup' },
+      readLimit: async () => ({ limitMB: 16_384, source: 'cgroup' }),
       kill: (pid) => killed.push(pid),
     });
     return { guard, killed, processReads: () => processReads };
@@ -60,34 +57,6 @@ module(basename(import.meta.filename), function () {
       workingSetMB: 14_000,
       limitMB: 16_384,
     });
-  });
-
-  test("acts against the ECS task's memory, not the larger machine it runs on", async function (assert) {
-    // A 16 GiB Fargate task on a machine reporting 19,740 MB, holding
-    // 14,568 MB with one renderer at 11,332 MB.
-    let reading = {
-      cgroup: { workingSetMB: 14_568, anonMB: 14_568, fileMB: 0 },
-      memory: processMemory(11_332, 4321, 14_568),
-    };
-    let againstMachine = guardOver({
-      ...reading,
-      limit: { limitMB: 19_740, source: 'machine' },
-    });
-    assert.strictEqual(
-      await againstMachine.guard.check(),
-      undefined,
-      "below three quarters of the machine's memory",
-    );
-    let againstTask = guardOver({
-      ...reading,
-      limit: { limitMB: 16_384, source: 'task' },
-    });
-    await againstTask.guard.check();
-    assert.deepEqual(
-      againstTask.killed,
-      [4321],
-      "past three quarters of the task's",
-    );
   });
 
   test('leaves the browser alone while the task is below the threshold', async function (assert) {

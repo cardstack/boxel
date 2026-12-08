@@ -46,7 +46,7 @@ export const RENDERER_MEMORY_GUARD_MIN_RENDERER_MB = 2_048;
 
 const LIMIT_SOURCE_LABELS: Record<MemoryLimit['source'], string> = {
   cgroup: "container's cgroup limit",
-  task: "ECS task's memory",
+  task: "task's memory (--taskMemoryMb)",
   machine: "machine's memory",
 };
 

@@ -3,13 +3,10 @@ const { module, test } = QUnit;
 import { basename, join } from 'path';
 import { mkdtemp, mkdir, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
-import { createServer, type Server } from 'http';
-import type { AddressInfo } from 'net';
 import {
   formatChromeProcessMemory,
   formatTabHeapUsage,
   readChromeProcessMemory,
-  readEcsTaskMemoryMB,
   readMemoryLimitMB,
   toTabHeapUsage,
 } from '../prerender/chrome-memory.ts';
@@ -230,30 +227,20 @@ module(basename(import.meta.filename), function (hooks) {
   });
   test("reads the container's memory limit, falling back to the machine's", async function (assert) {
     let machine = 16 * 1024 * MB;
-    let noTask = async () => null;
     assert.deepEqual(
-      await readMemoryLimitMB(cgroupRoot, {
-        machineMemoryBytes: machine,
-        readTaskLimitMB: noTask,
-      }),
+      await readMemoryLimitMB(cgroupRoot, { machineMemoryBytes: machine }),
       { limitMB: 16 * 1024, source: 'machine' },
       'no limit file: the machine memory',
     );
     await writeFile(join(cgroupRoot, 'memory.max'), 'max\n');
     assert.deepEqual(
-      await readMemoryLimitMB(cgroupRoot, {
-        machineMemoryBytes: machine,
-        readTaskLimitMB: noTask,
-      }),
+      await readMemoryLimitMB(cgroupRoot, { machineMemoryBytes: machine }),
       { limitMB: 16 * 1024, source: 'machine' },
       'an unlimited v2 cgroup: the machine memory',
     );
     await writeFile(join(cgroupRoot, 'memory.max'), `${8 * 1024 * MB}\n`);
     assert.deepEqual(
-      await readMemoryLimitMB(cgroupRoot, {
-        machineMemoryBytes: machine,
-        readTaskLimitMB: noTask,
-      }),
+      await readMemoryLimitMB(cgroupRoot, { machineMemoryBytes: machine }),
       { limitMB: 8 * 1024, source: 'cgroup' },
       'a v2 limit below the machine memory',
     );
@@ -264,10 +251,7 @@ module(basename(import.meta.filename), function (hooks) {
       '9223372036854771712\n',
     );
     assert.deepEqual(
-      await readMemoryLimitMB(cgroupRoot, {
-        machineMemoryBytes: machine,
-        readTaskLimitMB: noTask,
-      }),
+      await readMemoryLimitMB(cgroupRoot, { machineMemoryBytes: machine }),
       { limitMB: 16 * 1024, source: 'machine' },
       'an unlimited v1 cgroup, written as a huge number: the machine memory',
     );
@@ -276,22 +260,19 @@ module(basename(import.meta.filename), function (hooks) {
       `${4 * 1024 * MB}\n`,
     );
     assert.deepEqual(
-      await readMemoryLimitMB(cgroupRoot, {
-        machineMemoryBytes: machine,
-        readTaskLimitMB: noTask,
-      }),
+      await readMemoryLimitMB(cgroupRoot, { machineMemoryBytes: machine }),
       { limitMB: 4 * 1024, source: 'cgroup' },
       'a v1 limit',
     );
   });
-  test("prefers the ECS task's memory to the machine's when the cgroup is unlimited", async function (assert) {
-    // A Fargate task sized at 16 GiB, on a machine that reports more.
+  test("prefers the task's memory to the machine's when the cgroup is unlimited", async function (assert) {
+    // A task sized at 16 GiB, on a machine that reports more.
     let machine = 19_740 * MB;
-    let task = async () => 16_384;
+    let task = 16_384;
     await writeFile(join(cgroupRoot, 'memory.max'), 'max\n');
     let limit = await readMemoryLimitMB(cgroupRoot, {
       machineMemoryBytes: machine,
-      readTaskLimitMB: task,
+      taskMemoryMB: task,
     });
     assert.deepEqual(
       limit,
@@ -308,7 +289,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(
       await readMemoryLimitMB(cgroupRoot, {
         machineMemoryBytes: machine,
-        readTaskLimitMB: task,
+        taskMemoryMB: task,
       }),
       { limitMB: 8 * 1024, source: 'cgroup' },
       'a container limit below the task memory wins',
@@ -318,102 +299,19 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(
       await readMemoryLimitMB(cgroupRoot, {
         machineMemoryBytes: 8 * 1024 * MB,
-        readTaskLimitMB: task,
+        taskMemoryMB: task,
       }),
       { limitMB: 8 * 1024, source: 'machine' },
       'a machine smaller than the task memory bounds it',
     );
-  });
 
-  module('readEcsTaskMemoryMB', function (hooks) {
-    let server: Server;
-    let metadataURI: string;
-    let respond: (url: string) => { status: number; body: string };
-
-    hooks.beforeEach(async function () {
-      server = createServer((req, res) => {
-        let { status, body } = respond(req.url ?? '');
-        res.writeHead(status, { 'content-type': 'application/json' });
-        res.end(body);
-      });
-      await new Promise<void>((resolve) =>
-        server.listen(0, '127.0.0.1', resolve),
-      );
-      let { port } = server.address() as AddressInfo;
-      metadataURI = `http://127.0.0.1:${port}/v4/abc123`;
-    });
-
-    hooks.afterEach(async function () {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    });
-
-    test("reads the task's memory from the task metadata endpoint", async function (assert) {
-      let requested: string[] = [];
-      respond = (url) => {
-        requested.push(url);
-        return url === '/v4/abc123/task'
-          ? {
-              status: 200,
-              body: JSON.stringify({
-                Cluster: 'production',
-                LaunchType: 'FARGATE',
-                Limits: { CPU: 4, Memory: 16384 },
-              }),
-            }
-          : { status: 404, body: '{}' };
-      };
-      assert.strictEqual(await readEcsTaskMemoryMB(metadataURI), 16_384);
-      assert.deepEqual(requested, ['/v4/abc123/task']);
-    });
-
-    test('retries an endpoint that is not answering yet', async function (assert) {
-      let requests = 0;
-      respond = () => {
-        requests++;
-        return requests < 3
-          ? { status: 503, body: '{}' }
-          : {
-              status: 200,
-              body: JSON.stringify({ Limits: { CPU: 4, Memory: 16384 } }),
-            };
-      };
-      assert.strictEqual(
-        await readEcsTaskMemoryMB(metadataURI, { attempts: 3, retryMs: 1 }),
-        16_384,
-      );
-      assert.strictEqual(requests, 3);
-    });
-
-    test('yields null outside ECS, without a task-level limit, or on a failed read', async function (assert) {
-      assert.strictEqual(
-        await readEcsTaskMemoryMB(undefined),
-        null,
-        'no metadata endpoint: not running on ECS',
-      );
-
-      respond = () => ({
-        status: 200,
-        body: JSON.stringify({ Limits: { CPU: 4 } }),
-      });
-      assert.strictEqual(
-        await readEcsTaskMemoryMB(metadataURI),
-        null,
-        'a task with no task-level memory',
-      );
-
-      respond = () => ({ status: 500, body: 'oops' });
-      assert.strictEqual(
-        await readEcsTaskMemoryMB(metadataURI, { attempts: 2, retryMs: 1 }),
-        null,
-        'an error status',
-      );
-
-      respond = () => ({ status: 200, body: 'not json' });
-      assert.strictEqual(
-        await readEcsTaskMemoryMB(metadataURI, { attempts: 2, retryMs: 1 }),
-        null,
-        'an unparseable body',
-      );
-    });
+    assert.deepEqual(
+      await readMemoryLimitMB(cgroupRoot, {
+        machineMemoryBytes: machine,
+        taskMemoryMB: 0,
+      }),
+      { limitMB: 19_740, source: 'machine' },
+      'a task memory of zero is no limit',
+    );
   });
 });

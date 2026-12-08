@@ -1,11 +1,8 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { totalmem } from 'node:os';
-import { logger } from '@cardstack/runtime-common';
 import type { Page } from 'puppeteer';
 import { raceNodeTimeout, TIMED_OUT } from './node-race.ts';
-
-const log = logger('prerenderer');
 
 // Where a prerender task's memory sits, split the way that decides what to
 // do about it. The Node heap is reported separately (`prerender-heap`); the
@@ -157,16 +154,15 @@ export async function readCgroupMemory(
 }
 
 // The memory limit the container's working set is measured against, in MB:
-// the smallest of the limits this process can find.
+// the smallest of the limits this process knows.
 //
 // - `cgroup`: the container's own cgroup limit (`memory.max` on cgroup v2,
 //   `memory.limit_in_bytes` on v1), when it has one.
-// - `task`: the ECS task's memory, from the task metadata endpoint
-//   (`$ECS_CONTAINER_METADATA_URI_V4/task` → `Limits.Memory`, in MiB). A task
-//   that sets its memory only at the task level leaves the container's cgroup
-//   unlimited ("max"), so this is where its limit is found. On Fargate the
-//   machine the task runs on reports more memory than the task is given, so
-//   the machine's figure is not the task's.
+// - `task`: the memory of the task the container runs in, when the deployment
+//   names it (`--taskMemoryMb`). A deployment that sets memory only for a
+//   group of containers leaves each container's cgroup unlimited ("max"), and
+//   the machine underneath can report more memory than the group is given, so
+//   neither of the other figures is the group's limit.
 // - `machine`: the machine's memory, which bounds the others.
 //
 // `source` says which one won, so the guard's startup line shows where its
@@ -180,11 +176,10 @@ export async function readMemoryLimitMB(
   cgroupRoot: string,
   options: {
     machineMemoryBytes?: number;
-    readTaskLimitMB?: () => Promise<number | null>;
+    taskMemoryMB?: number;
   } = {},
 ): Promise<MemoryLimit> {
   let machineMB = mb(options.machineMemoryBytes ?? totalmem());
-  let readTaskLimit = options.readTaskLimitMB ?? (() => readEcsTaskMemoryMB());
   let limit: MemoryLimit = { limitMB: machineMB, source: 'machine' };
 
   let raw =
@@ -197,76 +192,16 @@ export async function readMemoryLimitMB(
     limit = { limitMB: mb(bytes), source: 'cgroup' };
   }
 
-  let taskMB = await readTaskLimit();
-  if (taskMB !== null && taskMB < limit.limitMB) {
-    limit = { limitMB: taskMB, source: 'task' };
+  let taskMB = options.taskMemoryMB;
+  if (
+    taskMB !== undefined &&
+    Number.isFinite(taskMB) &&
+    taskMB > 0 &&
+    taskMB < limit.limitMB
+  ) {
+    limit = { limitMB: Math.round(taskMB), source: 'task' };
   }
   return limit;
-}
-
-// How long the task metadata endpoint gets to answer each request. It is a
-// link-local agent on the task's own host and answers in milliseconds; the
-// budget only keeps a broken endpoint from holding up the guard's first
-// reading.
-const TASK_METADATA_TIMEOUT_MS = 2_000;
-// The guard reads its limit once for the life of the process, so a failed
-// read would leave it measuring against the machine for good. A few spaced
-// attempts ride out an agent that isn't answering yet as the task starts.
-const TASK_METADATA_ATTEMPTS = 3;
-const TASK_METADATA_RETRY_MS = 1_000;
-
-// The ECS task's memory in MiB, or null outside ECS (no
-// `ECS_CONTAINER_METADATA_URI_V4`), when the task sets no task-level memory,
-// or when the endpoint can't be read. Never throws.
-//
-// The task's memory covers every container in it, sidecars included, while
-// the working set the guard compares it with is this container's alone. The
-// sidecar beside the prerender server (a log router) holds little, so the
-// guard's line sits at about the same point of the task either way.
-export async function readEcsTaskMemoryMB(
-  metadataURI: string | undefined = process.env.ECS_CONTAINER_METADATA_URI_V4,
-  options: { attempts?: number; retryMs?: number } = {},
-): Promise<number | null> {
-  if (!metadataURI) {
-    return null;
-  }
-  let attempts = options.attempts ?? TASK_METADATA_ATTEMPTS;
-  let retryMs = options.retryMs ?? TASK_METADATA_RETRY_MS;
-  let url = `${metadataURI.replace(/\/$/, '')}/task`;
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    let failure: string;
-    try {
-      let response = await fetch(url, {
-        signal: AbortSignal.timeout(TASK_METADATA_TIMEOUT_MS),
-      });
-      if (response.ok) {
-        let body = (await response.json()) as {
-          Limits?: { Memory?: unknown };
-        };
-        let memory = body?.Limits?.Memory;
-        // A task with no task-level memory omits it; asking again won't
-        // change that.
-        if (
-          typeof memory !== 'number' ||
-          !Number.isFinite(memory) ||
-          memory <= 0
-        ) {
-          return null;
-        }
-        return Math.round(memory);
-      }
-      failure = `answered ${response.status}`;
-    } catch (e) {
-      failure = `failed: ${e instanceof Error ? e.message : String(e)}`;
-    }
-    log.warn(
-      `ECS task metadata read ${attempt}/${attempts} ${failure}${attempt < attempts ? '; retrying' : "; the task's memory limit is unknown"}`,
-    );
-    if (attempt < attempts) {
-      await new Promise((resolve) => setTimeout(resolve, retryMs));
-    }
-  }
-  return null;
 }
 
 // Reads the browser process and every process descended from it. Never

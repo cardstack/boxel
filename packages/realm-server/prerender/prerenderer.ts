@@ -140,6 +140,9 @@ export class Prerenderer {
     serverURL: string;
     maxPages?: number;
     registerWithManager?: boolean;
+    // The memory of the task this server runs in, in MiB, when the deployment
+    // names it. The renderer memory guard measures against it.
+    taskMemoryMB?: number;
   }) {
     let maxPages = options.maxPages ?? 5;
     this.#semaphore = new AsyncSemaphore(maxPages);
@@ -204,7 +207,10 @@ export class Prerenderer {
         );
         return memory === TIMED_OUT ? null : memory;
       },
-      readLimit: () => readMemoryLimitMB('/sys/fs/cgroup'),
+      readLimit: () =>
+        readMemoryLimitMB('/sys/fs/cgroup', {
+          taskMemoryMB: options.taskMemoryMB,
+        }),
     });
     this.#memoryGuard.start();
     void this.#pagePool.warmStandbys().catch((e) => {
