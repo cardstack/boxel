@@ -33,8 +33,8 @@ import {
   type RealmRequest,
 } from './helpers/index.ts';
 
-// One writer changes a module while the index pass for their change to
-// another module the same cards read is running. The running pass hands its
+// One writer saves a module while the index pass for their earlier save — of
+// that module, or of another module the same cards read — is running. The running pass hands its
 // work to the pass queued behind it and stops, rather than finishing against
 // code that is already out of date for the queued pass to redo.
 
@@ -387,18 +387,24 @@ module(basename(import.meta.filename), function () {
           .then((response) => response);
       }
 
-      test('a pass queued behind a running pass over the same cards takes over its work', async function (assert) {
+      // Holds the pass of a save of person.gts at its second visit, makes the
+      // second save `save` while it is held, and checks that the held pass
+      // handed its work to the pass that save queued: it stopped within one
+      // visit without committing, the queued pass re-indexed every person
+      // against the newest code (`expectedVersion`), both saves' callers
+      // settled with it, and the realm moved by that one commit.
+      async function assertSecondSaveTakesOver(
+        assert: Assert,
+        save: () => ReturnType<typeof write>,
+        expectedVersion: string,
+      ) {
         assert.timeout(240_000);
         let generationBefore = await currentGeneration(dbAdapter, realmURL);
         let holding = prerenderer.arm();
         let firstWrite = write('/person.gts', personGts('v2'));
         let runningJobId = await holding;
 
-        // A save of the module the person cards also read. It names a file the
-        // running pass was not given, so it can't join that pass, and queues
-        // one of its own whose fan-out covers every card the running pass
-        // visits.
-        let secondWrite = write('/label.ts', labelTs('L2'));
+        let secondWrite = save();
         let queued = await waitUntil(
           async () => await queuedBehind(dbAdapter, runningJobId),
           {
@@ -473,8 +479,8 @@ module(basename(import.meta.filename), function () {
         for (let n = 1; n <= PERSON_COUNT; n++) {
           assert.strictEqual(
             versions[`person-${n}.json`],
-            'L2 v2',
-            `person-${n} is indexed against the newest code of both modules`,
+            expectedVersion,
+            `person-${n} is indexed against the newest code`,
           );
         }
 
@@ -487,6 +493,27 @@ module(basename(import.meta.filename), function () {
           await commitsAfter(dbAdapter, realmURL, generationBefore),
           1,
           'the commit ledger records only the queued pass',
+        );
+      }
+
+      test('a second save of the module a running pass indexes stops that pass and re-indexes against the new code', async function (assert) {
+        // The running pass was given person.gts already. The second save
+        // wrote new bytes to it, so it queues a pass of its own rather than
+        // being settled by a pass that read the old ones.
+        await assertSecondSaveTakesOver(
+          assert,
+          () => write('/person.gts', personGts('v3')),
+          'L1 v3',
+        );
+      });
+
+      test("a save of another module the running pass's cards read stops that pass and re-indexes against the new code", async function (assert) {
+        // label.ts is a file the running pass was not given, and its fan-out
+        // covers every card that pass visits.
+        await assertSecondSaveTakesOver(
+          assert,
+          () => write('/label.ts', labelTs('L2')),
+          'L2 v2',
         );
       });
 

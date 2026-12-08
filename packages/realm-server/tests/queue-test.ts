@@ -1912,6 +1912,97 @@ module(basename(import.meta.filename), function () {
       }
     });
 
+    test('incremental dedup: a publish that changed the files it names does not attach to a running pass', async function (assert) {
+      // The running pass may have read these files before the change, so
+      // settling the publish with it would leave the index built from the
+      // bytes the change replaced. The publish queues a pass of its own even
+      // though its caller reads nothing back; an echo of a change already on
+      // disk still attaches.
+      await runner.destroy();
+      let realmURL = 'http://example.com/in-flight-own-write/';
+      let started = new Deferred<void>();
+      let release = new Deferred<void>();
+
+      let worker = new PgQueueRunner({
+        adapter,
+        workerId: 'in-flight-own-write-worker',
+      });
+      worker.register(
+        'incremental-index',
+        async (args: { changes: { url: string }[] }) => {
+          started.fulfill();
+          await release.promise;
+          return {
+            invalidations: args.changes.map((change) => change.url),
+            ignoreData: {},
+            stats: {
+              instancesIndexed: 0,
+              filesIndexed: 0,
+              instanceErrors: 0,
+              fileErrors: 0,
+              totalIndexEntries: 0,
+            },
+          };
+        },
+      );
+
+      try {
+        await worker.start();
+
+        let running = await publishIncrementalIndexJob({
+          clientRequestId: 'request-1',
+          args: {
+            realmURL,
+            realmUsername: 'owner',
+            ignoreData: {},
+            changes: [{ url: `${realmURL}a.gts`, operation: 'update' }],
+          },
+        });
+        await started.promise;
+
+        let echo = await publishIncrementalIndexJob({
+          clientRequestId: 'request-2',
+          args: {
+            realmURL,
+            realmUsername: 'owner',
+            ignoreData: {},
+            changes: [{ url: `${realmURL}a.gts`, operation: 'update' }],
+          },
+        });
+        assert.strictEqual(
+          echo.id,
+          running.id,
+          'an echo of a change already on disk attaches to the running pass',
+        );
+
+        let save = await publishIncrementalIndexJob({
+          clientRequestId: 'request-3',
+          args: {
+            realmURL,
+            realmUsername: 'owner',
+            ignoreData: {},
+            changes: [{ url: `${realmURL}a.gts`, operation: 'update' }],
+            announcesOwnWrite: true,
+          },
+        });
+        assert.notStrictEqual(
+          save.id,
+          running.id,
+          'a save of new bytes queues a pass of its own',
+        );
+        let [row] = (await adapter.execute(
+          `SELECT status, args->'announcesOwnWrite' AS announces
+             FROM jobs WHERE id = $1`,
+          { bind: [save.id] },
+        )) as { status: string; announces: boolean }[];
+        assert.strictEqual(row.status, 'unfulfilled', 'the queued pass waits');
+        assert.true(row.announces, 'the queued pass records the save');
+      } finally {
+        release.fulfill();
+        await worker.destroy();
+      }
+    });
+
     test('incremental dedup: a publish that announces does not attach to a running pass that announces nothing', async function (assert) {
       // A running job's args can no longer change, so a publish attaching to
       // a pass whose writes asked for no realm events would have the render

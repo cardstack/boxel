@@ -5,12 +5,14 @@ import type { JobInfo } from '../worker.ts';
 import { jobIdentity } from '../utils.ts';
 
 // A running incremental pass and the queued pass behind it in the same lane
-// can do much the same work. When one writer changes a module while a pass
-// over a change that reaches the same cards is running — another module those
-// cards import, say — the new change can't join the running pass, which was
-// not given that file and whose args the worker already holds, so it queues a
-// second pass. The running pass then finishes re-indexing cards against code
-// that is already out of date, and the queued pass re-indexes them again.
+// can do much the same work. When one writer saves a module while a pass that
+// reaches the same cards is running — a pass over an earlier save of that
+// module, or over another module those cards import — the save queues a
+// second pass. It can't join the running pass: that pass may have read the
+// module before the save (see `IncrementalArgs.announcesOwnWrite`), and its
+// args, which the worker already holds, can't take a file it wasn't given.
+// Left alone, the running pass finishes re-indexing cards against code that
+// is already out of date, and the queued pass re-indexes them again.
 //
 // A handoff ends the running pass early instead. Its changes are merged into
 // the queued pass, by the same coalesce rule that merges a publish into a

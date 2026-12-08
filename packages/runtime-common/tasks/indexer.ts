@@ -135,6 +135,14 @@ export interface IncrementalArgs extends WorkerArgs {
   // `chooseIncrementalCoalesceDecision`. Non-optional for the same reason
   // `deferPrerenderHtml` is.
   readsOwnWrite: boolean;
+  // Whether the caller that published this changed the files it names — wrote
+  // new bytes to them or removed them — rather than announcing a change that
+  // was already on disk, as the file watcher does. A pass already running may
+  // have read those files before the change, so such a publish is never
+  // settled by joining one; it queues a pass of its own, and the running pass
+  // hands its work to that pass (see `PassHandoff`). Read only by the coalesce
+  // handler. Non-optional for the same reason `deferPrerenderHtml` is.
+  announcesOwnWrite: boolean;
   // Whether anything this pass does is announced to the realm's subscribers
   // on behalf of the writes behind it: the `prerender_html` event of the
   // render job it spawns, and its own `incremental` event when no publisher
@@ -344,6 +352,7 @@ function parseIncrementalArgsForCoalesce(
     deferPrerenderHtml,
     carriedPrerenderHtmlChanges,
     readsOwnWrite,
+    announcesOwnWrite,
     realmEvents,
     runIndexing,
   } = args;
@@ -370,6 +379,7 @@ function parseIncrementalArgsForCoalesce(
       ? (carriedPrerenderHtmlChanges as IncrementalChange[])
       : [],
     readsOwnWrite: readsOwnWrite === true,
+    announcesOwnWrite: announcesOwnWrite === true,
     realmEvents: realmEvents !== false,
     runIndexing: parseRunIndexing(runIndexing),
   };
@@ -457,6 +467,11 @@ function chooseIncrementalCoalesceDecision(
           // enough to make that true of the merged job.
           readsOwnWrite:
             existingArgs.readsOwnWrite || incomingArgs.readsOwnWrite,
+          // OR, for the same reason: one caller that changed the files is
+          // enough to keep the merged job from being settled by a pass that
+          // read them first.
+          announcesOwnWrite:
+            existingArgs.announcesOwnWrite || incomingArgs.announcesOwnWrite,
           // OR, because one write that announces is enough for the pass to
           // announce what it does.
           realmEvents: existingArgs.realmEvents || incomingArgs.realmEvents,
@@ -484,8 +499,19 @@ function chooseIncrementalCoalesceDecision(
   // next one behind it merges into that pending job rather than into the
   // running one — which is what keeps a burst of saves to one card at the two
   // passes read-your-writes actually costs, rather than one per save.
+  //
+  // A publish that changed the files itself is in the same position whether
+  // or not its caller reads the index afterwards: settling it with the
+  // running pass would leave the index built from bytes that pass read before
+  // the change, with no pass behind it to correct that. So it inserts too,
+  // and the running pass stops and hands its work to the inserted one rather
+  // than finishing against code the change has replaced.
   let incomingArgs = parseIncrementalArgsForCoalesce(incoming.args);
-  if (incomingArgs && !incomingArgs.readsOwnWrite) {
+  if (
+    incomingArgs &&
+    !incomingArgs.readsOwnWrite &&
+    !incomingArgs.announcesOwnWrite
+  ) {
     for (let candidate of inFlightCandidates) {
       if (candidate.jobType !== incoming.jobType) {
         continue;
@@ -688,6 +714,7 @@ function followUpIncrementalArgs(
     deferPrerenderHtml: false,
     carriedPrerenderHtmlChanges: [],
     readsOwnWrite: false,
+    announcesOwnWrite: false,
     realmEvents,
     runIndexing: null,
   });
