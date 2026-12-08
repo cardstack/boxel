@@ -18,7 +18,7 @@ Root font-size is the browser default **16px**, so `1rem === 16px`. There is no 
 
 ### 1. Target DOM elements with `data-*` attributes, not class names
 
-Class names are a styling concern; JS that reaches into the DOM (`closest`, `querySelector`, `matches`, `hasAttribute`) should key off a `data-*` attribute so refactoring CSS classes never breaks behavior. Keep the class for the `<style>` selector **and** add a `data-*` marker for the JS hook.
+Use a non-test `data-*` attribute when runtime code needs to find an element. Keep the class for styling so CSS refactors can rename it without breaking the lookup.
 
 ```ts
 // Wrong — JS coupled to a styling class
@@ -32,7 +32,7 @@ let marker = el.closest('[data-adorn-context]');
 <div class='adorn-context' data-adorn-context ...attributes>
 ```
 
-`data-test-*` attributes (used by the test suite) already follow this — extend the same habit to runtime DOM lookups.
+Reserve `data-test-*` attributes for tests. The host production build strips them. Follow the [production-safe selector rules](../../../AGENTS.md#production-safe-selectors) for third-party markup.
 
 ### 2. Use scalable units (`rem`) instead of `px`
 
@@ -46,17 +46,13 @@ font-size: 0.625rem; /* was 10px */
 
 **Leave as-is:** SVG-internal coordinates (`viewBox`, `cx`, `r`, `stroke-width`, path `d`), and JS pixel math against `getBoundingClientRect()` — those aren't CSS layout units. Hairline values stay in px, matching AGENTS.md: border widths (`1px`), focus outline widths and offsets (`2px`), `box-shadow` offsets, blurs and spreads, and `letter-spacing: 0.5px`. They should stay crisp rather than scale with font size.
 
-### 3. Save hardcoded colors as CSS variables
+### 3. Use semantic color tokens
 
-Never ship a raw hex/rgb in a component. If a color recurs across components, promote it to a shared `--boxel-*` token, defined once beside the other shared tokens and named by its role (see below); if it's truly local, define a component-scoped custom property. Falling back to another variable is fine (`var(--token, var(--other))`); a hardcoded literal fallback is not.
+Reuse the token for the UI role so the color follows the active theme. Give new tokens role-based names and use semantic tokens for fallbacks. Define a shared token for a color role used across components, or a component-scoped custom property for a role local to one component. Keep raw color values and palette primitives out of component declarations.
 
-Reuse an existing semantic token before inventing a new one, and **name tokens by role, not by hue**. A color named for its appearance (`--boxel-teal-ink`, `--boxel-dark-teal`) is a palette primitive; a color named for its job (`--boxel-highlight`, `--boxel-highlight-hover`) is what components should reference.
+Pair a surface with its foreground token, such as `--background` with `--foreground` or `--card` with `--card-foreground`. Use `--primary` and `--primary-foreground` for primary UI. Use `--boxel-highlight`, `--boxel-highlight-hover`, and `--boxel-highlight-foreground` for highlight-specific styling.
 
-For "readable text/icons on a colored surface," the codebase uses the pervasive **`<surface>` / `<surface>-foreground` pairing** (shadcn/Tailwind-style): `--foreground`, `--muted-foreground`, `--primary`/`--primary-foreground`, `--accent-foreground`, `--card-foreground`, plus component-local `--boxel-*-foreground`. The idiom is `color: var(--primary-foreground, var(--boxel-dark))`.
-
-**Don't reference numbered palette tokens (`--boxel-100`…`--boxel-500`) directly in component CSS.** They are the primitive layer — fixed values that do not flip between light and dark. The semantic role tokens resolve _through_ them and _are_ themed for both modes. Reach for the role token every time:
-
-| Instead of the numbered palette                 | Use the semantic role token     |
+| Palette primitive                               | Semantic role token             |
 | ----------------------------------------------- | ------------------------------- |
 | `--boxel-200` (muted surface / track)           | `--muted`                       |
 | `--boxel-450` / `--boxel-500` (secondary text)  | `--muted-foreground`            |
@@ -71,22 +67,9 @@ color: var(--muted-foreground);
 background-color: var(--muted);
 ```
 
-For the accent, `--primary` is the top-level role token — it resolves to `--boxel-highlight` (§6) but lines up with the shadcn-style `--primary`/`--primary-foreground` pairing the shared components use, so prefer `--primary` for accent fills in component CSS.
-
-The adorn refactor therefore landed on existing/semantic tokens rather than hue-named ones:
-
-- darker teal for hover/selected → `--boxel-highlight-hover` (resolves through `--boxel-dark-teal: #00da9f`). Don't add a parallel "teal-hover" variable.
-- dark foreground on a highlight surface → `--boxel-highlight-foreground: #0a2e1c` (the companion to `--boxel-highlight` / `--boxel-highlight-hover`, following the `-foreground` convention).
-
-```css
-/* role-named, not hue-named or hardcoded */
-color: var(--boxel-highlight-foreground); /* was #0a2e1c */
-background-color: var(--boxel-highlight-hover); /* was #00da9f */
-```
-
 ### 4. Use the `cn` helper for conditional class names
 
-Don't hand-concatenate classes with inline `{{if}}`/`{{unless}}` inside a class string. Use `cn` from `@cardstack/boxel-ui/helpers` — positional base classes, named boolean classes.
+In Glimmer templates across Boxel packages, use `cn` to assemble conditional class names. Pass base classes as positional arguments and conditional classes as named boolean arguments. Prefer Pret UI's export where available and permitted by the package's import rules (ADR 009 §1.3).
 
 ```hbs
 {{! Wrong }}
@@ -96,7 +79,7 @@ Don't hand-concatenate classes with inline `{{if}}`/`{{unless}}` inside a class 
 <div class={{cn 'adorn-label' compact=@compact no-menu=(unless (has-block 'dropdown') true)}}>
 ```
 
-`cn` emits the same space-separated string, so this is behavior-preserving — existing `data-test`/class selectors keep matching.
+The rewrite preserves the same class names in this example.
 
 ### 5. SVGs: keep them separate, stroke/fill with `currentColor`
 
@@ -110,17 +93,7 @@ Don't hand-concatenate classes with inline `{{if}}`/`{{unless}}` inside a class 
 <circle cx='7' cy='7' r='7' fill='var(--boxel-highlight-foreground)' />
 ```
 
-### 6. Use `--boxel-highlight`, not `--boxel-teal`, for the default highlight
-
-`--boxel-highlight` resolves to `--boxel-teal` today, but it's the app-wide semantic token for the highlight accent. Referencing it keeps highlight color consistent and re-themeable across the app. (Same idea for `--boxel-highlight-hover`.)
-
-```css
-/* prefer the semantic token, not the raw palette color */
---adorn-accent-light: var(--boxel-highlight); /* not var(--boxel-teal) */
-background-color: var(--boxel-highlight); /* not var(--boxel-teal) */
-```
-
-### 7. Don't use the `font` shorthand
+### 6. Don't use the `font` shorthand
 
 The `font` shorthand requires (and therefore resets) `font-family`, so it drops the inherited themed family. Set the axes you actually mean — `font-weight`, `font-size`, `line-height` — and let `font-family` inherit. The bundled `--boxel-font-*` tokens (e.g. `--boxel-font-xs`) are themselves `size/line-height family` shorthands, so feeding them to `font:` is the same trap; use the split `--boxel-font-size-*` + `--boxel-line-height-*` tokens instead. Reserve `font:` for the rare case you deliberately want a non-themed family.
 
@@ -133,7 +106,7 @@ font-size: var(--boxel-font-size-xs);
 line-height: var(--boxel-line-height-xs);
 ```
 
-### 8. Reach for an existing Pret UI component before hand-rolling
+### 7. Reach for an existing Pret UI component before hand-rolling
 
 Before building a common UI primitive — progress bar, pill, button, avatar, tabs, tooltip, badge — check Pret UI for one: `packages/pretui/components/`, imported per file as `@cardstack/pretui/components/<name>`. For a component only host uses, check `packages/host/app/components/`. The shared components are already themed (they consume `--primary`/`--muted`/etc.) and carry their accessibility markup, so reusing one is both less code and correct-by-default. Hand-roll only when nothing fits, and surface the gap. New code doesn't take a component from `@cardstack/boxel-ui/components` when Pret UI has one for the job, and a missing component is added to Pret UI (or to host, when only host uses it), not to boxel-ui (ADR 009 §1.1).
 
@@ -148,7 +121,7 @@ Before building a common UI primitive — progress bar, pill, button, avatar, ta
 import { ProgressBar } from '@cardstack/pretui/components/progress-bar';
 ```
 
-### 9. Benchmark Pret UI components against reference design systems
+### 8. Benchmark Pret UI components against reference design systems
 
 When designing, extending, or reviewing a **Pret UI** component (`packages/pretui/components/**`), don't reason about its API and behavior from scratch — compare it against how the mature design systems solve the same control, and use the differences as a checklist. Each reference is authoritative for something different:
 
@@ -165,41 +138,13 @@ Worked example: the Switch review that produced this section measured the compon
 
 ## Part 2 — content-tag `<template>` hazards
 
-`content-tag` (the preprocessor glint and `ember-eslint-parser` use to parse `.gts`) has JavaScript-lexer bugs that make it lose track of `<template>` tags. When that happens the template is silently dropped or misparsed — and the symptom is **not** where the bad character is. AGENTS.md (§ "`.gts` file gotcha") is the canonical list; the known triggers:
-
-**1. Backticks inside a regex literal** — mistaken for template-literal delimiters.
-
-```ts
-.replace(/`([^`]+)`/g, '$1')                  // BROKEN
-const INLINE_CODE_RE = new RegExp('`([^`]+)`', 'g');  // FIX
-```
-
-**2. `!/regex/` (negation before a regex literal)** — the `/` after `!` is misread.
-
-```ts
-lines.some((line) => !/^\s*#/.test(line)); // BROKEN
-const HEADING_RE = /^\s*#/; // FIX — extract to a const
-lines.some((line) => !HEADING_RE.test(line));
-```
-
-**3. A backtick-wrapped bracket token inside the _template body_** — e.g. a `<style>` CSS comment.
-
-```hbs
-<template>
-  <style scoped>
-    /* BROKEN: backtick-wrapped `[data-adorn-context]` here drops the template */
-    /* FIX: drop the backticks or the brackets in template-region comments */
-  </style>
-</template>
-```
-
-The identical text in a `//` comment _outside_ `<template>…</template>` is harmless — content-tag only runs its template-mode lexer between the tags. So keep backtick-wrapped selectors like `` `[data-foo]` `` out of comments inside the template; describe the marker in a regular JS comment above the component instead.
+Glint and `ember-eslint-parser` use `content-tag` to parse `.gts` files. Its lexer can lose track of `<template>` tags after certain regex literals or comments. The [`.gts` gotchas in AGENTS.md](../../../AGENTS.md#gts-file-gotcha-regex-literals-can-break-content-tag) list the triggers and fixes.
 
 ### Recognizing it
 
-- **Outside-template triggers (1 & 2):** cascading TypeScript errors beginning with `Cannot find name 'template'` at the first `<template>` in the file.
-- **Inside-template trigger (3):** the template body is silently dropped, so **type-check may still pass** while ESLint reports phantom `no-unused-vars` on imports/consts that the template references (e.g. `hash`, a yielded const). **ESLint is the canary** here — if a refactor that only touched a `<template>`/`<style>` block suddenly makes prior imports "unused," suspect a swallowed template before you touch the imports.
+- **Outside the template.** A troublesome regex literal can trigger cascading type errors starting with `Cannot find name 'template'` at the first `<template>` tag. Check regex edits before that tag.
+- **Inside the template.** A troublesome comment can cause the parser to drop the template body. Type checking may still pass while ESLint reports `no-unused-vars` on imports or variables the template uses. Inspect recent template and scoped-style comments before removing those references.
 
 ### Bisecting
 
-Revert to the last-good file and re-apply changes one hunk at a time, running `npx eslint <file>` between each, until the phantom errors reappear. The offending hunk is almost always a comment or string edit inside the `<template>` block, not a code change.
+Compare the file with the last version that parsed and start with the regex and comment changes. If the trigger is unclear, preserve your edits and reapply the changed hunks one at a time to the last working version. From the package directory, run `pnpm exec eslint <file>` after each hunk to find where the errors return.
