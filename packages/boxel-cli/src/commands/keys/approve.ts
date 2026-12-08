@@ -10,6 +10,7 @@ import {
   type ApprovedBinding,
   type BatchOperation,
   type BatchTarget,
+  type BatchUse,
   type BindingPreview,
   type BindingSnapshot,
   type KeyBinding,
@@ -17,7 +18,14 @@ import {
   realmArgument,
 } from '../../lib/key-bindings.ts';
 import { openBrowser } from '../../lib/open-browser.ts';
-import { fetchSecureOriginUrl } from '../../lib/secure-session.ts';
+import { RealmPaths } from '@cardstack/runtime-common/paths';
+import type { RealmIdentifier } from '@cardstack/runtime-common/realm-identifiers';
+import { missingDefinitionHint } from '../../lib/missing-definition.ts';
+import { shellWord } from '../../lib/shell-word.ts';
+import {
+  fetchSecureOriginUrl,
+  SecureSessionRequestError,
+} from '../../lib/secure-session.ts';
 import {
   SsoTimeoutError,
   secureOriginPageUrl,
@@ -28,6 +36,7 @@ import {
   anonymousCapsClause,
   findUserKey,
   listOwnShares,
+  listUserKeys,
   type UserKeyGrant,
 } from '../../lib/user-keys.ts';
 import {
@@ -57,10 +66,10 @@ import {
 // cancelled. Either way, what was approved is read from the realm server. The
 // terminal never creates a grant on its own.
 //
-// An approval is for the card's pipelines unless `--interactive` also allows
+// An approval is for the card's automations unless `--interactive` also allows
 // it from an open card, the AI assistant and the CLI, which counts as
-// interactive: nothing it invokes runs as a pipeline. With `--interactive` the
-// batch also holds operations approved for pipelines only, and the terminal
+// interactive: nothing it invokes runs as an automation. With `--interactive` the
+// batch also holds operations approved for automations only, and the terminal
 // prints what interactive use allows before asking. A share approved for
 // interactive use for the first time needs its daily budget, from
 // `--daily-budget` in the terminal or asked for in the window. `--anonymous`
@@ -75,6 +84,9 @@ const EXECUTABLE_EXTENSION = /\.(gts|gjs|ts|js)$/;
 // exports, and optionally one of its operations. The module is a URL, a
 // prefix-form id (`@cardstack/…`), or a path relative to the realm.
 export interface OperationArgument {
+  // The module as named, resolved against the realm with its extension kept,
+  // for naming its file.
+  source: string;
   module: string;
   name: string;
   operation?: string;
@@ -108,6 +120,7 @@ export function parseOperationArgument(
         ? `${base}${def.replace(/^\.?\//, '')}`
         : new URL(def, base).href;
   return {
+    source: module,
     module: module.replace(EXECUTABLE_EXTENSION, ''),
     name,
     ...(operation ? { operation } : {}),
@@ -168,7 +181,7 @@ function placement(snapshot: BindingSnapshot): string {
 }
 
 // One slot of the approval: which slot, and the key or share that fills it.
-interface Fill {
+export interface Fill {
   slot: string;
   kind: 'userKey' | 'apiKey';
   id: string;
@@ -176,7 +189,7 @@ interface Fill {
   covers: string[];
 }
 
-interface Planned {
+export interface Planned {
   operation: BatchOperation;
   destination: string;
   host: string;
@@ -195,22 +208,68 @@ function chosenOperations(
   );
 }
 
+// The hosts the batch sends a slot token to, for `use`: every operation the
+// realm server weighed in naming the token's fillers that sends it. The batch
+// was asked for `operation` alone when one is named, so its fillers weigh
+// only that operation.
+function slotHosts(
+  batch: ApprovalBatch,
+  token: string,
+  use: BatchUse,
+  operation: string | undefined,
+): string[] {
+  let hosts = new Set<string>();
+  for (let group of batch.groups) {
+    for (let op of group.operations) {
+      if (use === 'automations' && op.status === 'automations-only') {
+        continue;
+      }
+      if (operation !== undefined && op.name !== operation) {
+        continue;
+      }
+      if (op.slots.some((s) => s.slot === token)) {
+        hosts.add(group.destination.host);
+      }
+    }
+  }
+  return [...hosts];
+}
+
 // Fills each slot of the chosen operations that `name` can fill: a
 // `{{userKey}}` slot with the user's key of that name, an `{{apiKey}}` slot
 // with their share in the realm under that label. `--slot` narrows it to one
 // slot.
-function plan(
+//
+// A key or share fills a slot only where the batch's `fillers` offer it for
+// `use`, as the secure window's approve page offers only those. `batch` is
+// asked for `operation` alone when one is named, so its `fillers` weigh only
+// where that operation sends. One that would fill a slot of its type but
+// isn't offered there is refused, naming the slot and why, rather than
+// approved to send where its credential can't be used.
+export function plan(
   batch: ApprovalBatch,
   name: string,
-  { operation, slot }: { operation?: string; slot?: string },
+  {
+    operation,
+    slot,
+    use,
+  }: { operation?: string; slot?: string; use: BatchUse },
 ): Planned[] {
   let key = batch.keys.find((k) => k.name === name);
   let share = batch.shares.find((s) => s.label === name);
+  let offered = (token: string, id: string) =>
+    (batch.fillers[use]?.[token] ?? []).includes(id);
+  let refused = new Set<string>();
   let planned: Planned[] = [];
   for (let { operation: op, group } of chosenOperations(batch, operation)) {
     let fills: Fill[] = [];
     for (let s of op.slots) {
       if (slot !== undefined && s.slot !== slot) {
+        continue;
+      }
+      let filler = s.key === 'userKey' ? key : share;
+      if (filler && !offered(s.slot, filler.id)) {
+        refused.add(s.slot);
         continue;
       }
       if (s.key === 'userKey' && key) {
@@ -240,6 +299,27 @@ function plan(
         fills,
       });
     }
+  }
+  if (refused.size > 0) {
+    let tokens = [...refused];
+    let hosts = [
+      ...new Set(
+        tokens.flatMap((token) => slotHosts(batch, token, use, operation)),
+      ),
+    ];
+    let filled = [
+      ...new Set(planned.flatMap((p) => p.fills.map((f) => f.slot))),
+    ];
+    let it = tokens.length === 1 ? 'it' : 'them';
+    // `--slot` helps only where what it fills needs no new grant: the secure
+    // window approves every slot of an operation.
+    let next =
+      filled.length > 0 && newGrants(planned).length === 0
+        ? `Pass --slot ${filled.join(' or --slot ')} to approve only what it fills, or name another key or share`
+        : 'Name another key or share';
+    throw new Error(
+      `${name} can't fill the ${tokens.length === 1 ? 'slot' : 'slots'} ${tokens.join(', ')} of ${batch.card.name}: it isn't a kind of key ${tokens.length === 1 ? 'that slot takes' : 'those slots take'}, or its credential isn't good at ${hosts.length === 1 ? hosts[0] : `every one of ${hosts.join(', ')}`}, where ${operation !== undefined ? 'the operations approved send' : 'the batch sends'} ${it}. ${next}`,
+    );
   }
   return planned;
 }
@@ -309,7 +389,7 @@ function printBatch(
     for (let p of group) {
       say(
         ctx,
-        `    ${p.operation.label}${p.operation.status === 'changed' ? ` ${FG_YELLOW}(changed since it was approved)${RESET}` : p.operation.status === 'pipelines-only' ? ` ${DIM}(approved for pipelines only)${RESET}` : ''}`,
+        `    ${p.operation.label}${p.operation.status === 'changed' ? ` ${FG_YELLOW}(changed since it was approved)${RESET}` : p.operation.status === 'automations-only' ? ` ${DIM}(approved for automations only)${RESET}` : ''}`,
       );
       say(ctx, `      ${p.operation.method} ${p.operation.path}`);
       if (p.operation.instance) {
@@ -379,7 +459,7 @@ function printBatch(
     }
   }
   let remaining =
-    batch.remaining + (interactive ? (batch.remainingPipelinesOnly ?? 0) : 0);
+    batch.remaining + (interactive ? (batch.remainingAutomationsOnly ?? 0) : 0);
   if (remaining > 0) {
     say(ctx, '');
     say(
@@ -438,7 +518,7 @@ export async function finishInSecureWindow(
     (ctx.deps.openBrowserFn ? true : Boolean(process.stderr.isTTY));
   if (!interactive) {
     throw new Error(
-      `${what} is confirmed in the secure window, which needs you at the browser. Run it in a terminal`,
+      `${what} is confirmed on a Boxel page in your browser, which needs you at the browser. Run it in a terminal`,
     );
   }
   let secureOrigin = await fetchSecureOriginUrl(ctx.realmServerUrl);
@@ -452,7 +532,7 @@ export async function finishInSecureWindow(
     }).toString();
     let open = ctx.deps.openBrowserFn ?? openBrowser;
     if (await open(url.href)) {
-      say(ctx, `Opening the secure window to confirm ${what}...`);
+      say(ctx, `Opening a Boxel page in your browser to confirm ${what}...`);
       say(ctx, `If it didn't open, visit:\n  ${url.href}`);
     } else {
       say(
@@ -462,7 +542,7 @@ export async function finishInSecureWindow(
     }
     say(
       ctx,
-      "Waiting for the secure window... Its Cancel or Close button stops this; closing the browser's own window or tab leaves this waiting, so press Ctrl-C then.",
+      "Waiting for the Boxel page in your browser... The page's Cancel or Close button stops this; closing the browser's own window or tab leaves this waiting, so press Ctrl-C then.",
     );
     let result;
     try {
@@ -470,18 +550,86 @@ export async function finishInSecureWindow(
     } catch (e) {
       if (e instanceof SsoTimeoutError) {
         throw new Error(
-          `The secure window wasn't finished in time, so ${what} wasn't confirmed. Run it again to start over`,
+          `The Boxel page in your browser wasn't finished in time, so ${what} wasn't confirmed. Run it again to start over`,
         );
       }
       throw e;
     }
     if (result.kind !== 'window') {
-      throw new Error('The browser returned something other than the window.');
+      throw new Error(
+        'The browser returned something other than the Boxel page.',
+      );
     }
     return result.outcome;
   } finally {
     listener.close();
   }
+}
+
+// A batch the realm server refuses 404 names a realm, card or operation it
+// doesn't have. Where the realm and module are right, that is a card type
+// with no definition, so the refusal says how to find out why.
+function withMissingDefinitionHint(
+  e: unknown,
+  {
+    module,
+    name,
+    realm,
+    instance,
+  }: { module: string; name: string; realm: string; instance?: string },
+): unknown {
+  if (!(e instanceof SecureSessionRequestError) || e.status !== 404) {
+    return e;
+  }
+  let named = instance
+    ? `the realm, the module, the class ${name} and the card ${instance}`
+    : `the realm, the module and the class ${name}`;
+  let reason = `${e.reason || e.message}. If ${named} are right, ${missingDefinitionHint(module, realm)}`;
+  return new SecureSessionRequestError(e.message, e.status, {
+    errors: e.errors,
+    reason,
+  });
+}
+
+// Whether every slot left to fill among `pending`'s operations, narrowed to
+// `slot` when one is named, is an `{{apiKey}}` slot, which takes a share.
+function shareSlotsOnly(
+  pending: { operation: BatchOperation }[],
+  slot: string | undefined,
+): boolean {
+  let slots = pending
+    .flatMap(({ operation }) => operation.slots)
+    .filter((s) => slot === undefined || s.slot === slot);
+  return slots.length > 0 && slots.every((s) => s.key === 'apiKey');
+}
+
+// An `{{apiKey}}` slot, named or not, is filled by a share in the realm,
+// which `approve` names by the share's label (the `--as` of `boxel keys
+// share`), never by the name of the key it shares. `name` is one of the
+// user's keys, so this says which of its shares in the realm to name, or how
+// to make one.
+export function keyNamedForShareSlot(
+  batch: ApprovalBatch,
+  name: string,
+  { operation, slot }: { operation?: string; slot?: string },
+): string {
+  let tokens = [
+    ...new Set(
+      chosenOperations(batch, operation)
+        .flatMap(({ operation: op }) => op.slots)
+        .filter((s) => s.key === 'apiKey')
+        .filter((s) => slot === undefined || s.slot === slot)
+        .map((s) => s.slot),
+    ),
+  ];
+  let labels = batch.shares
+    .filter((s) => s.keyName === name)
+    .map((s) => `"${s.label}"`);
+  let next =
+    labels.length > 0
+      ? `Your ${labels.length === 1 ? 'share' : 'shares'} of ${name} there ${labels.length === 1 ? 'is' : 'are'} labelled ${labels.join(', ')}: name ${labels.length === 1 ? 'it' : 'one of those'} instead`
+      : `${name} has no share there: \`boxel keys share ${shellWord(name)} --realm ${batch.realm.url} --as <label>\` makes one, and approve then names that label`;
+  return `${name} is one of your keys, but ${tokens.length === 1 ? 'the slot' : 'the slots'} ${tokens.join(', ')} of ${operation ?? batch.card.name} ${tokens.length === 1 ? 'takes' : 'take'} a share in ${batch.realm.url}, which approve names by the share's label (the --as of \`boxel keys share\`), not by the key's name. ${next}`;
 }
 
 export interface ApproveResult {
@@ -516,6 +664,14 @@ export async function keysApprove(
   let batch = await approvalBatch(ctx.realmServerUrl, token, {
     target,
     interactive: Boolean(options.interactive),
+    ...(parsed.operation ? { operations: [parsed.operation] } : {}),
+  }).catch((e) => {
+    throw withMissingDefinitionHint(e, {
+      module: parsed.source,
+      name: parsed.name,
+      realm: options.realm,
+      instance: options.instance,
+    });
   });
   // A card is named by its own URL, so the type --operation names is checked
   // against the one the card adopts from. Both are asked of the realm server,
@@ -528,6 +684,13 @@ export async function keysApprove(
         name: parsed.name,
         realm: options.realm,
       },
+    }).catch((e) => {
+      throw withMissingDefinitionHint(e, {
+        module: parsed.source,
+        name: parsed.name,
+        realm: options.realm,
+        instance: options.instance,
+      });
     });
     if (
       named.card.module !== batch.card.module ||
@@ -541,14 +704,45 @@ export async function keysApprove(
   let planned = plan(batch, name, {
     operation: parsed.operation,
     slot: options.slot,
+    use: options.interactive ? 'interactive' : 'automations',
   });
   if (planned.length === 0) {
     let pending = chosenOperations(batch, parsed.operation);
     if (pending.length === 0) {
+      // The realm server lists an `{{apiKey}}` slot only to someone with an
+      // active share in the realm (and not where another member's share
+      // fills it already), so with none of theirs, a card whose operations
+      // send a share has nothing listed. A batch names the user's shares only
+      // where a slot is listed, so they are asked for here.
+      let realmId = (realm: string) =>
+        new RealmPaths(realm as RealmIdentifier).realmId;
+      let hasShare = (await listOwnShares(ctx.realmServerUrl, token)).some(
+        (s) =>
+          s.state === 'active' && realmId(s.realm) === realmId(batch.realm.url),
+      );
+      let noShare = !hasShare
+        ? `. An operation that sends a share of a key ({{apiKey}}) is listed only once you have a share in ${batch.realm.url}: \`boxel keys share <key> --realm ${batch.realm.url} --as <label>\` makes one, and approve then names that label`
+        : '';
       throw new Error(
         parsed.operation
-          ? `${batch.card.name}'s ${parsed.operation} has nothing to approve in ${batch.realm.url}: it is approved already, sends no key, or isn't one of its operations. \`boxel keys pending\` lists what needs approving again`
-          : `${batch.card.name} has nothing to approve in ${batch.realm.url}`,
+          ? `${batch.card.name}'s ${parsed.operation} has nothing to approve in ${batch.realm.url}: it is approved already, sends no key, or isn't one of its operations. \`boxel keys pending\` lists what needs approving again${noShare}`
+          : `${batch.card.name} has nothing to approve in ${batch.realm.url}${noShare}`,
+      );
+    }
+    // A batch lists the user's keys only where a slot takes one, so a key
+    // with no share in the realm is looked up among all of theirs.
+    let isOwnKey = async () =>
+      batch.keys.some((k) => k.name === name) ||
+      batch.shares.some((s) => s.keyName === name) ||
+      (await listUserKeys(ctx.realmServerUrl, token)).some(
+        (k) => k.name === name,
+      );
+    if (shareSlotsOnly(pending, options.slot) && (await isOwnKey())) {
+      throw new Error(
+        keyNamedForShareSlot(batch, name, {
+          operation: parsed.operation,
+          slot: options.slot,
+        }),
       );
     }
     throw new Error(
@@ -564,11 +758,11 @@ export async function keysApprove(
         .map((g) => `${g.name} to ${g.host}`)
         .join(
           ', ',
-        )} is confirmed in the secure window, which approves every slot of an operation. Approve without --slot, or once the key has been approved for ${[...new Set(newGrants(planned).map((g) => g.host))].join(', ')}`,
+        )} is confirmed on a Boxel page in your browser, which approves every slot of an operation. Approve without --slot, or once the key has been approved for ${[...new Set(newGrants(planned).map((g) => g.host))].join(', ')}`,
     );
   }
   // Approving again sets where a request runs, so an approval made without
-  // --interactive would quietly return a live card's requests to pipelines
+  // --interactive would quietly return a live card's requests to automations
   // only. Asked for in so many words instead.
   let live = planned.filter((p) =>
     p.operation.slots.some(
@@ -577,7 +771,7 @@ export async function keysApprove(
   );
   if (!interactive && live.length > 0) {
     throw new Error(
-      `${live.map((p) => p.operation.label).join(', ')} ${live.length === 1 ? 'is' : 'are'} approved for use in open cards. Pass --interactive to keep that; to run ${live.length === 1 ? 'it' : 'them'} in pipelines only, revoke ${live.length === 1 ? 'it' : 'them'} with \`boxel keys revoke\` and approve again`,
+      `${live.map((p) => p.operation.label).join(', ')} ${live.length === 1 ? 'is' : 'are'} approved for use in open cards. Pass --interactive to keep that; to run ${live.length === 1 ? 'it' : 'them'} in automations only, revoke ${live.length === 1 ? 'it' : 'them'} with \`boxel keys revoke\` and approve again`,
     );
   }
   // The shares this approval allows interactive use of for the first time,
@@ -594,7 +788,7 @@ export async function keysApprove(
   if (dailyBudget !== undefined) {
     if (newGrants(planned).length > 0 && !options.anonymous) {
       throw new Error(
-        '--daily-budget is asked for in the secure window for this approval, since it sends a key somewhere new. Leave it off',
+        '--daily-budget is asked for on the Boxel page in your browser for this approval, since it sends a key somewhere new. Leave it off',
       );
     }
     if (firstInteractive.length === 0) {
@@ -704,16 +898,39 @@ export async function keysApprove(
   if (approved.length === 0) {
     throw new Error(
       outcome === 'cancelled'
-        ? `Not approved: the secure window was closed without approving ${batch.card.name}'s requests`
-        : `The secure window closed without approving ${batch.card.name}'s requests`,
+        ? `Not approved: the Boxel page was closed without approving ${batch.card.name}'s requests`
+        : `The Boxel page closed without approving ${batch.card.name}'s requests`,
     );
   }
+  // The window fills each slot with what the person chose there, from the
+  // keys its own batch offers, which need not include the one named here. A
+  // slot it filled otherwise is named with the key or share that fills it,
+  // rather than reported as approved with `name`.
+  let otherwise = approved.flatMap((b) => {
+    let named = planned
+      .find((p) => p.operation.name === b.operation)
+      ?.fills.find((f) => f.slot === b.slot);
+    let id = b.keyId ?? b.shareId;
+    if (!named || id === named.id) {
+      return [];
+    }
+    let filler =
+      batch.keys.find((k) => k.id === id)?.name ??
+      batch.shares.find((s) => s.id === id)?.label ??
+      'another key';
+    return [`${b.operationLabel ?? b.operation} (${b.slot}) with ${filler}`];
+  });
   let result: ApproveResult = { approved, via: 'window' };
   emit(ctx, result, () => {
     let count = new Set(approved.map((b) => b.operation)).size;
     console.log(
-      `${FG_GREEN}Approved ${count} ${count === 1 ? 'call' : 'calls'} that ${batch.card.name} makes, in the secure window.${RESET}`,
+      `${FG_GREEN}Approved ${count} ${count === 1 ? 'call' : 'calls'} that ${batch.card.name} makes, on the Boxel page.${RESET}`,
     );
+    if (otherwise.length > 0) {
+      console.log(
+        `${FG_YELLOW}The Boxel page approved ${otherwise.join(', ')}, not ${name}.${RESET}`,
+      );
+    }
   });
   return result;
 }

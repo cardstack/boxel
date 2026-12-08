@@ -2,7 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { join, basename } from 'path';
 import supertest from 'supertest';
-import type { Test, SuperTest } from 'supertest';
+import type { Test, SuperTest, Response } from 'supertest';
 import type { RealmHttpServer as Server } from '../../server.ts';
 import { dirSync } from 'tmp';
 import {
@@ -33,6 +33,10 @@ import {
   waitUntil,
 } from '../helpers/index.ts';
 import { createJWT as createRealmServerJWT } from '../../utils/jwt.ts';
+import {
+  setHostRouteTelemetrySink,
+  type HostRouteTelemetryEvent,
+} from '../../lib/host-route-telemetry.ts';
 import fsExtra from 'fs-extra';
 const { copySync, ensureDirSync } = fsExtra;
 import '@cardstack/runtime-common/helpers/code-equality-assertion';
@@ -1070,6 +1074,40 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         assert.notOk(
           scopedCSSResponse.text.includes('data-test-scoped-css'),
           'deleted isolated HTML is not injected for scoped CSS card',
+        );
+      });
+
+      test('the only description meta tag is the one the card head supplies', async function (assert) {
+        let descriptionTags = (html: string) =>
+          html.match(/<meta[^>]*\bname="description"[^>]*>/g) ?? [];
+
+        let withDescription = await request
+          .get('/test/unsafe-head-test')
+          .set('Accept', 'text/html');
+        assert.strictEqual(withDescription.status, 200, 'serves HTML response');
+        let tags = descriptionTags(withDescription.text);
+        assert.strictEqual(
+          tags.length,
+          1,
+          'a card whose head has a description gets exactly one description tag',
+        );
+        assert.ok(
+          tags[0]?.includes('content="safe description"'),
+          "that tag carries the card's description",
+        );
+
+        let withoutDescription = await request
+          .get('/test/isolated-test')
+          .set('Accept', 'text/html');
+        assert.strictEqual(
+          withoutDescription.status,
+          200,
+          'serves HTML response',
+        );
+        assert.deepEqual(
+          descriptionTags(withoutDescription.text),
+          [],
+          'a card whose head has no description gets no description tag',
         );
       });
 
@@ -2339,6 +2377,35 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         );
       });
 
+      test('a realm with only fixed routes gets its route tree in the host config', async function (assert) {
+        let response = await request
+          .get(`${publishedRealmPath}pricing`)
+          .set('Host', publishedRealmHost)
+          .set('Accept', 'text/html');
+
+        assert.strictEqual(response.status, 200);
+        let match = response.text.match(
+          /<meta name="@cardstack\/host\/config\/environment" content="([^"]+)"/,
+        );
+        assert.ok(match, 'the config meta tag is there');
+        let config = JSON.parse(decodeURIComponent(match![1]));
+        assert.deepEqual(
+          config.hostDynamicRoutes?.routes.map(
+            (route: { kind: string; fullPath: string }) => [
+              route.kind,
+              route.fullPath,
+            ],
+          ),
+          [
+            ['fixed-card', '/'],
+            ['fixed-card', '/pricing'],
+            ['redirect', '/tos'],
+            ['redirect', '/external'],
+          ],
+          "the page's links get their routed addresses from the tree",
+        );
+      });
+
       test('a non-public realm does not disclose routes via a canonical redirect', async function (assert) {
         // Drop the published realm's permissions so it is no longer publicly
         // readable. `fetchRealmPermissions` reads this table uncached, so the
@@ -2376,10 +2443,22 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         // The bare-path gate consults the routing map for */* requests; if it
         // did so without checking public read, a real route would answer 200
         // (generic shell) while a non-route 404s — enumerating private routes.
-        let routed = await request
-          .get(`${publishedRealmPath}pricing`) // a real rule
-          .set('Host', publishedRealmHost)
-          .set('Accept', '*/*');
+        let events: HostRouteTelemetryEvent[] = [];
+        setHostRouteTelemetrySink((event) => events.push(event));
+        let routed: Response;
+        try {
+          routed = await request
+            .get(`${publishedRealmPath}pricing`) // a real rule
+            .set('Host', publishedRealmHost)
+            .set('Accept', '*/*');
+        } finally {
+          setHostRouteTelemetrySink(undefined);
+        }
+        assert.deepEqual(
+          events,
+          [],
+          'the gate passed the request on, so no route is recorded as answering it',
+        );
         let bogus = await request
           .get(`${publishedRealmPath}not-a-route`) // no rule
           .set('Host', publishedRealmHost)

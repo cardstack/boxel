@@ -17,13 +17,14 @@ import { resolvePrettierConfig } from '../prettier-config.ts';
 
 // runtime-common lives at <repo>/packages/runtime-common; host is its sibling.
 const HOST_PKG = resolve(import.meta.dirname, '..', '..', 'host');
-const HOST_ESLINTRC = resolve(HOST_PKG, '.eslintrc.js');
+const HOST_ESLINT_CONFIG = resolve(HOST_PKG, 'eslint.config.mjs');
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..', '..');
 export const LINT_ANCHOR = resolve(HOST_PKG, '__realm__');
 
-// pnpm doesn't hoist transitive deps, so parsers/plugins host references by
-// string (e.g. `parser: 'ember-eslint-parser'`) won't resolve from here.
-// Mirror pnpm's own eslint bin shim: add .pnpm/node_modules to NODE_PATH.
+// pnpm doesn't hoist transitive deps, so plugins host's template-lint config
+// names by string won't resolve from here. Mirror pnpm's own bin shim: add
+// .pnpm/node_modules to NODE_PATH. (ESLint's flat config imports its plugins,
+// so it needs none of this.)
 let nodePathReady = false;
 function ensurePnpmNodePath() {
   if (nodePathReady) return;
@@ -43,6 +44,44 @@ function ensurePnpmNodePath() {
 }
 
 // ---------------------------------------------------------------------------
+// Progress
+// ---------------------------------------------------------------------------
+
+// The steps of loading the engines, which a thread does once, when it starts.
+export type EngineStage =
+  | 'eslint-module'
+  | 'call-api-plugin'
+  | 'eslint-config'
+  | 'prettier-module'
+  | 'template-lint-engine';
+
+// The passes of one lint, each reported as it completes.
+export type LintPass =
+  | 'eslint-fix'
+  | 'prettier'
+  | 'eslint-settle'
+  | 'template-lint';
+
+let reportEngineStage: (stage: EngineStage) => void = () => {};
+
+// Loads every engine, reporting each step as it completes. A thread calls this
+// once, when it starts, so that loading is a phase of its own rather than part
+// of whichever lint happens to need an engine first.
+export async function loadEngines(
+  onStage: (stage: EngineStage) => void,
+): Promise<void> {
+  reportEngineStage = onStage;
+  try {
+    await getESLint();
+    await import(/* webpackIgnore: true */ 'prettier');
+    onStage('prettier-module');
+    await getTemplateLinter();
+  } finally {
+    reportEngineStage = () => {};
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Engine caches — config resolution + plugin loading is heavy and never
 // changes at runtime, so we instantiate once per lint thread.
 // ---------------------------------------------------------------------------
@@ -55,11 +94,13 @@ async function getESLint(): Promise<any> {
 }
 
 async function initESLint(): Promise<any> {
-  ensurePnpmNodePath();
-  // Load ESLint from host's own node_modules so plugin/parser resolution
-  // inside ESLint follows host's dependency tree.
+  // Load the ESLint that host lints with.
   const hostRequire = Module.createRequire(resolve(HOST_PKG, 'package.json'));
   const { ESLint } = hostRequire('eslint');
+  // The instance host's config registers: flat config refuses a second
+  // object under the same plugin name.
+  const boxelPlugin = hostRequire('@cardstack/eslint-plugin-boxel');
+  reportEngineStage('eslint-module');
 
   const importMappingConfig = await import(
     // @ts-ignore no types for the import-mapping config
@@ -76,19 +117,26 @@ async function initESLint(): Promise<any> {
     /* webpackIgnore: true */ new URL('./lint-call-api.ts', import.meta.url)
       .href
   )) as { callApiLintPlugin: { rules: Record<string, unknown> } };
+  reportEngineStage('call-api-plugin');
 
-  return new ESLint({
+  const eslint = new ESLint({
     cwd: HOST_PKG,
-    overrideConfigFile: HOST_ESLINTRC,
+    overrideConfigFile: HOST_ESLINT_CONFIG,
     fix: true,
-    // Submission/realm files are in-memory; don't apply host's .eslintignore
-    // to them.
+    // Submission/realm files are in-memory; don't apply host's ignores to
+    // them.
     ignore: false,
-    // Rules that run lowering's own code, so they live beside it rather than
-    // in the published ESLint plugin.
-    plugins: { '@cardstack/boxel-operations': callApiLintPlugin },
     overrideConfig: {
-      plugins: ['@cardstack/boxel', '@cardstack/boxel-operations'],
+      // Card source often has eslint-disable comments for rules host turns
+      // off. With fix: true, reporting them as unused would delete them from
+      // the returned source.
+      linterOptions: { reportUnusedDisableDirectives: 'off' },
+      plugins: {
+        '@cardstack/boxel': boxelPlugin,
+        // Rules that run lowering's own code, so they live beside it rather
+        // than in the published ESLint plugin.
+        '@cardstack/boxel-operations': callApiLintPlugin,
+      },
       rules: {
         // Prettier runs as a separate pass after ESLint (see lintOne); folding
         // it in lets the prettier plugin see a mid-fix file (e.g. a not-yet-
@@ -98,7 +146,14 @@ async function initESLint(): Promise<any> {
         // misreads a realm test file (foo.test.gts, no tests/ dir) as
         // production code and rejects its legitimate test-support imports.
         'ember/no-test-support-import': 'off',
-        // Realm-submission autofixes host/.eslintrc.js omits (host source
+        // Rules host gets from eslint:recommended that existing card code
+        // trips. An error fails a submission, so they stay off for realm
+        // content until card code is fixed.
+        'no-constant-binary-expression': 'off',
+        'no-empty-static-block': 'off',
+        'no-new-native-nonconstructor': 'off',
+        'no-unused-private-class-members': 'off',
+        // Realm-submission autofixes host's ESLint config omits (host source
         // authors its own imports; realm content gets them injected).
         '@cardstack/boxel/missing-card-api-import': [
           'error',
@@ -135,6 +190,12 @@ async function initESLint(): Promise<any> {
       },
     },
   });
+  // ESLint loads the plugins and parser a config names on first use. Resolve
+  // the config for a realm file here, so that load is a stage of its own
+  // rather than part of the first lint pass.
+  await eslint.calculateConfigForFile(resolve(LINT_ANCHOR, 'input.gts'));
+  reportEngineStage('eslint-config');
+  return eslint;
 }
 
 let templateLinterPromise: Promise<any> | undefined;
@@ -162,6 +223,7 @@ async function initTemplateLinter(): Promise<any> {
   // whether the file went through the formatter, so gating it by extension
   // would lint identical text differently.
   const hostTemplateLintConfig = hostRequire('./.template-lintrc.js');
+  reportEngineStage('template-lint-engine');
   return new TemplateLinter({
     workingDir: HOST_PKG,
     config: {
@@ -191,6 +253,7 @@ export function isLintableFilename(filename: string): boolean {
 export async function lintOne(
   source: string,
   filename: string,
+  onPass: (pass: LintPass) => void = () => {},
 ): Promise<LintResult> {
   const ext = extname(filename).toLowerCase();
   const messages: LintMessage[] = [];
@@ -201,12 +264,14 @@ export async function lintOne(
     // 1. ESLint autofix — dedup imports, inject missing card-api imports,
     //    resolve template invokables, etc.
     const fixed = await runESLint(working, filename);
+    onPass('eslint-fix');
     if (typeof fixed.output === 'string' && fixed.output !== working) {
       working = fixed.output;
       modified = true;
     }
     // 2. Prettier as a separate pass over the now-fixed source.
     const formatted = await runPrettier(working, filename);
+    onPass('prettier');
     if (formatted !== working) {
       working = formatted;
       modified = true;
@@ -214,6 +279,7 @@ export async function lintOne(
     // 3. Settle any fixes Prettier's reflow re-triggered, and collect the
     //    residual messages against the final formatted output.
     const settled = await runESLint(working, filename);
+    onPass('eslint-settle');
     if (typeof settled.output === 'string' && settled.output !== working) {
       working = settled.output;
       modified = true;
@@ -237,6 +303,7 @@ export async function lintOne(
       working,
       filename,
     );
+    onPass('template-lint');
     if (typeof output === 'string' && output !== working) {
       working = output;
       modified = true;

@@ -8,8 +8,9 @@ import { isTesting } from '@embroider/macros';
 import Component from '@glimmer/component';
 import { cached, tracked } from '@glimmer/tracking';
 
+import { and, bool } from '@cardstack/pretui/helpers';
+
 import { ContextButton } from '@cardstack/boxel-ui/components';
-import { and, bool } from '@cardstack/boxel-ui/helpers';
 
 import { getCard } from '@cardstack/host/resources/card-resource';
 
@@ -222,6 +223,10 @@ export default class HostModeStackItem extends Component<Signature> {
         padding-top: var(--boxel-sp-2xl);
         z-index: 0;
         pointer-events: none;
+        /* The one radius of the frame and the card inside it, so a stacked
+           card keeps its corners even above a primary card that sets its own
+           radius to 0. */
+        --host-mode-card-border-radius: var(--boxel-border-radius-2xl);
       }
 
       .host-mode-stack-item:not(.buried) {
@@ -241,6 +246,7 @@ export default class HostModeStackItem extends Component<Signature> {
          100%, so they don't reflow every time the stack changes. */
       .host-mode-stack-item.buried {
         --host-mode-card-width: 50rem;
+        --host-mode-card-border-radius: var(--boxel-border-radius-lg);
       }
 
       .host-mode-stack-item.full-width {
@@ -323,7 +329,7 @@ export default class HostModeStackItem extends Component<Signature> {
 
       .stack-item-card {
         height: 100%;
-        border-radius: var(--boxel-border-radius-2xl);
+        border-radius: var(--host-mode-card-border-radius);
         box-shadow: var(--boxel-deep-box-shadow);
         pointer-events: auto;
         overflow: hidden;
@@ -334,7 +340,6 @@ export default class HostModeStackItem extends Component<Signature> {
       }
 
       .host-mode-stack-item.buried > .stack-item-card {
-        border-radius: var(--boxel-border-radius-lg);
         background-color: var(--boxel-200);
       }
 

@@ -169,10 +169,14 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
           /* --pretui-seg-h: opt-in knob for the whole control; a segment is
              that less the inset on both sides */
           height: calc(
-            var(--pretui-seg-h, calc(1.5rem + 2 * var(--pretui-seg-inset))) -
+            var(
+              --pretui-row-h,
+              var(--pretui-seg-h, calc(1.5rem + 2 * var(--pretui-seg-inset)))
+            ) -
               2 * var(--pretui-seg-inset)
           );
-          padding: 0 var(--boxel-sp-sm);
+          /* --pretui-seg-px: opt-in knob for a segment's side padding */
+          padding: 0 var(--pretui-seg-px, var(--boxel-sp-sm));
           border-radius: var(--pretui-seg-radius);
           font-size: var(--boxel-ui-label-font-size);
           font-weight: var(--boxel-ui-label-font-weight);
@@ -237,11 +241,20 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
           visibility: hidden;
           font-weight: var(--pretui-seg-active-weight);
         }
-        /* coarse pointers get a real hit target without moving the fine one */
+        /* coarse pointers get a real hit target without moving the fine one;
+           a control sized by its knobs or a LayoutControl row keeps that size */
         @media (any-pointer: coarse) {
           .pretui-seg-item {
-            min-height: 2.125rem;
-            padding: 0 var(--boxel-sp);
+            height: calc(
+              var(
+                  --pretui-row-h,
+                  var(
+                    --pretui-seg-h,
+                    calc(2.125rem + 2 * var(--pretui-seg-inset))
+                  )
+                ) - 2 * var(--pretui-seg-inset)
+            );
+            padding: 0 var(--pretui-seg-px, var(--boxel-sp));
           }
         }
         @media (prefers-reduced-motion: reduce) {

@@ -19,7 +19,9 @@ import type {
   OnDemandCaptureFormat,
   CaptureManifest,
 } from './capture-spec.ts';
-import type { ErrorEntry } from './error.ts';
+import type { ErrorEntry, RenderErrorSummary } from './error.ts';
+import type { UnresolvedHostRouteLinkRecord } from './host-route-link.ts';
+export { describeError } from './describe-error.ts';
 import {
   isPrefixForm,
   rri,
@@ -300,8 +302,23 @@ export interface BuildModelDiagnostics {
   // earlier card in the same job rather than not happening.
   moduleEvaluationCount?: number;
   moduleEvaluationTotalMs?: number;
-  // Present only when this visit cleared the tab's loader before building
-  // the model, naming what cleared it. Each makes a nonzero
+  // How many of those evaluations were of a module the tab's page had
+  // already evaluated, whether in a loader since replaced or in the same
+  // loader after it dropped the module: the evaluations a lost graph cost.
+  // The rest are each module's first evaluation on the page, which a
+  // newly opened page — a pool spawn, or a replacement for an evicted tab —
+  // pays for whatever it renders, so a nonzero `moduleEvaluationCount` with
+  // no `loaderResetReason` and no re-evaluations is a cold page rather than a
+  // dropped graph.
+  moduleReEvaluationCount?: number;
+  // Every module the build evaluated, in the order it evaluated them, when
+  // there were few enough to name them all (ten or fewer). Unlike
+  // `moduleEvaluationsMs` this keeps evaluations under the timing floor, so a
+  // small nonzero count on a warm tab always says which modules it was.
+  evaluatedModules?: string[];
+  // Present only when the tab's loader was cleared since its previous render
+  // visit, by this visit or by something else on the tab, naming what
+  // cleared it. Each makes a nonzero
   // `moduleEvaluationCount` expected rather than surprising, and each says
   // something different about who is answerable for it:
   //
@@ -316,12 +333,31 @@ export interface BuildModelDiagnostics {
   //     the host app before serving anything, so a reset always discards
   //     something; what varies is whether the pass caused the reset.
   //
+  //   - `betweenVisits` names a replacement the render route did not make:
+  //     something else holding the loader service replaced the loader after
+  //     the tab's previous render visit. `loaderReplacedBy` carries the
+  //     reason the replacement gave, which says who is answerable, for
+  //     example the module route synchronizing its own epoch series, the
+  //     store rebuilding for a code change, or an in-browser indexing pass
+  //     clearing the loader before it renders.
+  //
   // So a count attributable to the pass is `clearCache` or `loaderEpoch`, and
   // a fleet showing mostly `firstEpoch` is a pool-routing finding rather than
-  // an indexing one. Absence alongside a large count is none of the three,
-  // and is worth a look: a warm tab that nothing cleared has no accounted
-  // reason to evaluate a graph.
-  loaderResetReason?: 'clearCache' | 'loaderEpoch' | 'firstEpoch';
+  // an indexing one. Absence alongside a count whose
+  // `moduleReEvaluationCount` is zero is each module's first evaluation on
+  // this page: a newly opened page, or a card reaching modules no earlier
+  // visit on it had. Absence alongside re-evaluations is none of these, and
+  // is worth a look: a graph lost without a replacement being recorded.
+  loaderResetReason?:
+    | 'clearCache'
+    | 'loaderEpoch'
+    | 'firstEpoch'
+    | 'betweenVisits';
+  // Present only with `loaderResetReason: 'betweenVisits'`: the reason the
+  // replacing caller gave the loader service, such as the module route's
+  // epoch synchronization. When several replacements landed between two
+  // visits, the last one's.
+  loaderReplacedBy?: string;
   // Where the card branch got the instance's stored bytes: 'stash' when the
   // visit carried them (`PrerenderVisitArgs.cardSource`) and the model was
   // built without a `card+source` GET, 'fetch' when the render read them
@@ -363,6 +399,18 @@ export interface BuildModelDiagnostics {
   // Separates "hydration fired a slow link load" from "hydration itself was
   // expensive" (a hot `hydrateFieldsMs` path with no matching wait).
   storeSettleWaits?: StoreSettleWait[];
+}
+
+// What the host's render load-stability loop reports when it settles: the
+// passes it ran, and the time those passes spent waiting on the store's
+// in-flight loads and on the next render frame. `totalMs` is the loop's
+// wall-clock on the page's clock; the remainder after the two waits is the
+// loop's own bookkeeping.
+export interface RenderSettleReport {
+  passes: number;
+  storeLoadMs: number;
+  frameWaitMs: number;
+  totalMs: number;
 }
 
 // Per-render computed-field counters captured by the host's render.meta
@@ -438,6 +486,37 @@ export interface PrerenderMetaDiagnostics extends BuildModelDiagnostics {
   // expensive to compute" (a hot `searchDocFieldsMs` path with no matching
   // load). Omitted when empty.
   searchDocLinkLoads?: SearchDocLinkLoad[];
+  // The render.meta route's own wall-clock, split into its serial phases.
+  // Every number below is measured around its own span, so their sum
+  // against `metaModelMs` tests the breakdown rather than restating it; what
+  // they leave over is the hook's un-itemized bookkeeping (pruning the
+  // timing lists, the relationship strip after serialization).
+  //
+  // `metaModelMs` is the model hook from entry to return: every phase above
+  // (`cardApiLoadMs`, `readySettleMs`, `searchableLoadMs`, the search-doc
+  // walk, `serializeMs`, `fileExtractMs`) plus the ones below. It runs inside
+  // the runner's `metaStepMs.routeWait`, which waits for the route the hook
+  // resolves.
+  metaModelMs?: number;
+  // From the prerender server's request for the meta step's transition to
+  // the meta model hook starting, read off the page's own clock. On an index
+  // visit the parent `render` route builds the model in this span, so it
+  // contains `buildModelMs`; the rest is the router resolving the
+  // transition. Absent when the step's transition carried no start stamp.
+  routerToModelMs?: number;
+  // Building the row's dependency list: snapshotting the runtime tracker and
+  // unioning it with the render's captured deps and the searchable walk's.
+  depsUnionMs?: number;
+  // Converting that list to its registered-prefix form for the payload.
+  depsUnresolveMs?: number;
+  // Entries in the row's dependency list, the size both deps spans above
+  // scale with.
+  depsCount?: number;
+  // Walking the card's class chain for its type refs and display names,
+  // and converting the refs to their internal keys.
+  typesMs?: number;
+  // Scanning the instance for broken `linksTo` / `linksToMany` targets.
+  brokenLinksMs?: number;
   // Broken `linksTo` / `linksToMany` targets found on the rendered
   // instance after the store settled. Captured by the render.meta scan
   // and persisted to `boxel_index.diagnostics.brokenLinks` so
@@ -470,6 +549,18 @@ export interface PrerenderMetaDiagnostics extends BuildModelDiagnostics {
   // reconcile sweep re-drives these — and this bounds that, for a gateway
   // failure that keeps recurring rather than clearing on the next render.
   gatewayFailureRenders?: number;
+  // The transient-render-failure twin: the renders (or index visits) of this
+  // row in its current run of transient failures, the failure plus each of the
+  // reconcile sweep's retries that failed. The sweep retries the row with
+  // backoff while this is at most `TRANSIENT_RENDER_FAILURE_RETRY_CAP`; past it
+  // the row keeps its stale content and `_indexing-errors` lists it. A success
+  // ends the run, and a visit made for another reason starts a new one
+  // (`continuesTransientRenderRun`).
+  transientRenderFailureRenders?: number;
+  // The queue job whose attempt wrote that failure. A retry job enqueued
+  // after it, which finished without rewriting the row, died; the reconcile
+  // sweep counts such a job as a failed attempt.
+  transientRenderFailureJobId?: number;
   // Per-slot wall-clock of the declared captures this visit
   // performed, keyed by slot name — the per-name decomposition of the
   // `renderFormatsMs.card.captures` aggregate, so a slow capture is
@@ -570,6 +661,14 @@ export interface RenderResponse extends PrerenderMeta {
   // then. Carried on the pass sub-response because each rendering owns its
   // captures: the file rendering's land on FileRenderResponse the same way.
   captures?: DeclaredCaptureVisitResult;
+  // The `hrefTo` links that didn't resolve in the card's format renders,
+  // which a prerender-html visit stores on the card's `prerendered_html` row,
+  // also when a format render failed. Absent when every link resolved, and
+  // from a prerenderer that doesn't read them (the in-browser twin).
+  unresolvedHostRouteLinks?: UnresolvedHostRouteLinkRecord[];
+  // How many distinct links that didn't resolve were left out of
+  // `unresolvedHostRouteLinks` because it was full. Absent when none were.
+  unresolvedHostRouteLinksDropped?: number;
 }
 
 // `ErrorEntry` lives in `./error.ts` alongside the `SerializedError` it wraps;
@@ -629,11 +728,28 @@ export interface RenderTimeoutDiagnostics extends BuildModelDiagnostics {
     // isn't read as warm-tab serialization.
     tabProbeMs?: number;
   };
+  // The whole tab's heap as an automation run's command ended in it, read
+  // over CDP (`readTabHeapUsage`): the host app's and anything earlier runs
+  // on the tab left uncollected, beside the run's own. Only a run's command
+  // reports it; absent when the tab didn't answer the read in time.
+  tabMemory?: {
+    jsUsedMB: number;
+    jsTotalMB: number;
+    domMB: number;
+    buffersMB: number;
+  };
   // Elapsed between render start and the timeout. If ~= timeoutMs the
   // render itself stalled; if << timeoutMs the launch dominated.
   renderElapsedMs?: number;
   // Sum of launch + render elapsed (server-observed).
   totalElapsedMs?: number;
+  // How long the visit, after its render, waited for its tab to go back to
+  // the host's standby route before answering. Kept out of
+  // `renderElapsedMs`; `totalElapsedMs` includes it. Near the budget
+  // (`PRERENDER_POST_RENDER_RESET_MS`) means the reset didn't land and the
+  // tab was retired: the card was still holding the tab's main thread after
+  // its render. Absent when no reset ran.
+  postRenderResetMs?: number;
   // Capture renders only: the components of `renderElapsedMs`, measured
   // inside `runCapture`. Navigation (route transition +
   // path settle), the prerender settle wait, the image/font paint wait, and
@@ -689,6 +805,47 @@ export interface RenderTimeoutDiagnostics extends BuildModelDiagnostics {
   // capture-capture visit, whose components are the `capture*`
   // fields).
   unattributedMs?: number;
+  // The index visit's `render.meta` step (`indexRoutesMs.card.meta`) split
+  // into the runner's own sub-steps, each timed around its span:
+  //
+  //   - `transition` — the CDP call asking the page to enter the step's
+  //     route (`render.meta` with the card's id, nonce and options). Absent
+  //     on a fused visit, which enters the card through the isolated render
+  //     and starts the meta step at `transition2`.
+  //   - `transition2` — `renderMeta`'s own transition request.
+  //   - `routeWait` — waiting until the page's URL names this render's meta
+  //     route. The parent model build and the meta model hook
+  //     (`metaModelMs`, `routerToModelMs`) run inside this wait, so the host
+  //     fields decompose it.
+  //   - `settle` — the page's load-stability wait after the route resolved
+  //     (`metaSettle` itemizes it).
+  //   - `captureWait` — waiting for the `[data-prerender]` element to report
+  //     a terminal status.
+  //   - `captureRead` — the CDP call that reads the payload text out of the
+  //     page (its size is `metaPayloadBytes`).
+  //   - `parse` — `JSON.parse` of that text on the prerender server.
+  //
+  // Their sum against `indexRoutesMs.card.meta` leaves the runner's own
+  // per-step wrapping (the timeout race and the step bookkeeping).
+  metaStepMs?: {
+    transition?: number;
+    transition2?: number;
+    routeWait?: number;
+    settle?: number;
+    captureWait?: number;
+    captureRead?: number;
+    parse?: number;
+  };
+  // Length of the meta payload text the capture read, which carries the
+  // whole dependency list.
+  metaPayloadBytes?: number;
+  // The page's own account of the meta step's `settle`: how many
+  // load-stability passes it ran, and the time those passes spent waiting on
+  // the store's in-flight loads and on the next render frame. `totalMs` is
+  // the loop's wall-clock as the page measured it. Absent when the page
+  // reported no settle (a host build whose settle hook resolves without a
+  // report, or a terminal state before the settle hook ran).
+  metaSettle?: RenderSettleReport;
   // Render-phase breadcrumb set by the host app as it progresses. If
   // missing, we never reached the host route (stalled in launch/fetch).
   renderStage?: string;
@@ -953,6 +1110,64 @@ export interface PrerenderResponseMeta {
   requestId?: string;
 }
 
+// The spans of an index visit's `indexVisitClientMs.read`, in the order they
+// run. `fileRead`, `reread`, `createdAt`, `parse`, `contentMeta` and `prep`
+// are serial and each measured around its own span, so their sum against
+// `read` tests the split. The remainder is the visit's un-itemized
+// bookkeeping: the realm-path lookup and timer setup before the first read,
+// the stale-view check returning a served file, and the synchronous work
+// between `parse` and `contentMeta`. `fetchHeaders`, `fetchBody` and
+// `fetchMetadata` sit inside `fileRead`, and `loopLag` overlaps the whole
+// read.
+export interface IndexVisitReadTimings {
+  // The first read of the file from the realm: every URL tried, every
+  // attempt, and dating the file from the response.
+  fileRead?: number;
+  // Summed over that read's HTTP requests: request sent until the response
+  // headers arrived, which covers the hop to the realm, any queueing on the
+  // way and in the realm-server before it dispatched the request, and the
+  // realm's handler up to its first byte.
+  fetchHeaders?: number;
+  // Summed over the same requests: response headers until the last body
+  // byte.
+  fetchBody?: number;
+  // Summed over the requests that served the file: dating it from the
+  // response. A response with no last-modified header waits here on the
+  // realm's modification-time list, which the reader fetches once.
+  fetchMetadata?: number;
+  // HTTP requests the read made: one per URL tried plus one per retried
+  // attempt.
+  fetches?: number;
+  // After a first read that found no file, the re-reads through the
+  // realm's stale-view window (their waits included). Absent when the first
+  // read served the file.
+  reread?: number;
+  // Looking up, or recording, the file's created-at time in the index.
+  createdAt?: number;
+  // Parsing the file's JSON to tell a card instance from a plain file.
+  parse?: number;
+  // Looking up the content hash and size the realm recorded for the file.
+  contentMeta?: number;
+  // Building the visit's render options and card-source argument.
+  prep?: number;
+  // The index loop reads a few visits ahead of the one rendering, so the read
+  // above (`fileRead` through `contentMeta`) mostly runs while earlier visits
+  // render. `readStage` is that read's wall, from its first step to its last.
+  readStage?: number;
+  // How long before the visit asked for its read the read had started: the
+  // part of `readStage` hidden behind earlier visits. 0 for a read the visit
+  // started itself.
+  readAhead?: number;
+  // How long the visit waited on its read after asking for it: the part of
+  // `readStage` still on the pass's critical path. 0 when the read had
+  // already finished.
+  readWait?: number;
+  // How late a zero-delay timer set as the read began fired: the time the
+  // worker's event loop was busy with other work when the read started.
+  // Absent when the read finished before the timer fired.
+  loopLag?: number;
+}
+
 // Per-visit client-side overhead the indexer spent producing a row, measured
 // outside the server-observed render timings (`totalElapsedMs` /
 // `renderElapsedMs`). The index job runs its file visits serially, so this
@@ -963,8 +1178,11 @@ export interface PrerenderResponseMeta {
 // are not attributable to a single row and live on the job result's
 // `phaseTimings` (`jobs.result.phaseTimings`) instead.
 export interface IndexVisitClientTimings {
-  // Wall before the render request: reading the file bytes and the
-  // file-metadata lookups (created-at, content hash/size).
+  // Wall on the pass's critical path before the render request: from the loop
+  // asking for the visit's read (the file bytes and the file-metadata
+  // lookups, read ahead of the visit) to the render request, so waiting on a
+  // read still in flight plus building the render options.
+  // `indexVisitReadMs` says how much of the read itself ran ahead.
   read?: number;
   // Render round-trip transport: the client-observed wall of the prerender
   // visit(s) minus the server-observed `totalElapsedMs` — the request/response
@@ -1029,6 +1247,17 @@ export interface IndexVisitClientTimings {
 // `PrerenderMetaDiagnostics` (computed-field counters plus `brokenLinks`).
 export interface Diagnostics
   extends RenderTimeoutDiagnostics, PrerenderMetaDiagnostics {
+  // On a `prerendered_html` instance row, an error row included: the
+  // `hrefTo` links in the card's format renders that got no routed address,
+  // one entry for each distinct link, with the reason from the reverse lookup
+  // (`HostRouteNoAddressReason`) and the formats that had it. A link still
+  // waiting for a load, a link into another realm, a card with no id and a
+  // card link in a realm with no routes are not recorded. At most
+  // `MAX_UNRESOLVED_HOST_ROUTE_LINK_RECORDS` entries; the distinct links past
+  // them are counted in `unresolvedHostRouteLinksDropped`. Both are absent
+  // when every link resolved.
+  unresolvedHostRouteLinks?: UnresolvedHostRouteLinkRecord[];
+  unresolvedHostRouteLinksDropped?: number;
   invalidationId?: string;
   passId?: string;
   indexedAt?: number;
@@ -1172,6 +1401,14 @@ export interface Diagnostics
   // own reasons), an empty array is never written, and absence means no
   // verdict — a reader must find its own row type listed before withholding.
   gatewayFailure?: ('instance' | 'file')[];
+  // The row types whose render failed transiently (`isTransientRenderError`:
+  // a render timeout, an aborted prerender request, a gateway failure).
+  // Unlike the two verdicts above it is stamped by the index and
+  // prerendered-html writers from the error itself, not by the prerender
+  // server, and it is withheld the same way. `transientRenderError` keeps what failed for an
+  // operator, since a withheld row carries no `error_doc`.
+  transientRenderFailure?: ('instance' | 'file')[];
+  transientRenderError?: RenderErrorSummary;
   // A row is produced by two prerender visits (index + prerender-html),
   // each its own HTTP request. `requestId` always carries the index visit's
   // id and this always carries the prerender-html visit's, whichever table
@@ -1200,6 +1437,9 @@ export interface Diagnostics
   // Omitted when nothing was measured (e.g. a resumed row promoted without a
   // fresh visit).
   indexVisitClientMs?: IndexVisitClientTimings;
+  // `indexVisitClientMs.read` split into its spans. See
+  // `IndexVisitReadTimings`. Omitted when the visit made no read.
+  indexVisitReadMs?: IndexVisitReadTimings;
 }
 
 // Flatten a prerender `response.meta` block into the shape persisted to
@@ -1556,6 +1796,16 @@ export type RunCommandArgs = {
   // Worker-job priority threaded through from the producer side. See
   // ModulePrerenderArgs for the contract.
   priority?: number;
+  // Set for an automation run: the URL of the automation's realm. `auth` is
+  // then the run's token alone, and the command runs on the realm's run
+  // affinity (`realm:<url>#run:<userId>`) rather than the user's, in a tab
+  // that serves runs of that realm and identity only (ADR 025 §1.2).
+  runRealm?: string;
+  // How long the command may run, in ms, in place of the render timeout.
+  // Every layer between the caller and the tab widens its own timeout to
+  // cover it, up to an automation run's longest time limit
+  // (`MAX_RUN_SECONDS`).
+  timeoutMs?: number;
 };
 
 export type RunCommandResponse = {
@@ -1739,6 +1989,9 @@ export {
   type SerializedError,
   type RenderErrorSummary,
   renderErrorSummary,
+  isTransientRenderError,
+  markVisitRequestFailure,
+  isVisitRequestFailure,
   type CardErrorJSONAPI,
   type CardErrorsJSONAPI,
   isCardErrorJSONAPI,
@@ -1755,6 +2008,7 @@ export {
   fileSizeLimitFor,
   validateByteLength,
   validateWriteSize,
+  writeSizeTypeOf,
 } from './write-size-validation.ts';
 export {
   computeContentHash,
@@ -1818,7 +2072,8 @@ export interface RealmCards {
 // TODO should we use the secure form once we start letting lid's drive the id
 // on the server? address in CS-8343
 export { v4 as uuidv4 } from '@lukeed/uuid'; // isomorphic UUID's using Math.random
-import type { LocalPath } from './paths.ts';
+import { realmConfigHrefFor, type LocalPath } from './paths.ts';
+import { realmConfigCardURL } from './host-routes.ts';
 import type { CardTypeFilter, Query, EveryFilter } from './query.ts';
 import { Loader } from './loader.ts';
 export * from './frontmatter-parse.ts';
@@ -1908,6 +2163,8 @@ export * from './capture-spec.ts';
 export * from './capture-disposition.ts';
 export * from './capture-url-token.ts';
 export * from './diagnostic-session.ts';
+export * from './render-session.ts';
+export * from './run-token.ts';
 export * from './expression.ts';
 export * from './searchable-parity.ts';
 export * from './infer-content-type.ts';
@@ -1947,6 +2204,8 @@ export * from './card-document-cache.ts';
 export * from './request-timings.ts';
 export * from './write-timing.ts';
 export * from './prerendered-html-format.ts';
+export * from './call-api-key-kind.ts';
+export * from './call-api-body-kinds.ts';
 export * from './query-field-utils.ts';
 export * from './relationship-utils.ts';
 export * from './formats.ts';
@@ -2000,6 +2259,8 @@ export * from './db-queries/realm-metadata-queries.ts';
 export * from './db-queries/realm-permission-queries.ts';
 export * from './db-queries/session-room-queries.ts';
 export * from './db-queries/realm-event-room-queries.ts';
+export * from './db-queries/realm-event-watcher-queries.ts';
+export * from './realm-event-watcher-copy.ts';
 export * from './db-queries/user-queries.ts';
 export * from './send-event.ts';
 
@@ -2035,6 +2296,14 @@ export * from './code-ref.ts';
 export * from './command-parsing-utils.ts';
 export * from './serializers/index.ts';
 export * from './host-routing-validation.ts';
+export * from './host-routes.ts';
+export * from './host-route-resolver.ts';
+export * from './host-route-address.ts';
+export * from './host-route-link.ts';
+export * from './host-route-lookups.ts';
+export * from './host-route-canonical-address.ts';
+export * from './route-pattern.ts';
+export * from './path-specifier.ts';
 
 export type {
   CardDocument,
@@ -2472,6 +2741,29 @@ export function hasExecutableExtension(path: string): boolean {
   return false;
 }
 
+// Whether an incremental index that invalidated `invalidations` may change
+// the routes a realm serves. The stored route tree changes only when the
+// index changes realm.json, under its file URL or its card URL, or a module,
+// since a module change may change a route type's fields (ADR 036 §1.5).
+// The index validates the routes again on this answer, and the app reads
+// them again on it, so the two agree on which indexes leave the tree as it
+// was.
+export function invalidationsMayChangeHostRoutes(
+  realmURL: URL,
+  invalidations: Iterable<string>,
+): boolean {
+  let realmConfigHrefs = new Set([
+    realmConfigHrefFor(realmURL),
+    realmConfigCardURL(realmURL).href,
+  ]);
+  for (let href of invalidations) {
+    if (realmConfigHrefs.has(href) || hasExecutableExtension(href)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function hasCardExtension(path: string): boolean {
   for (let extension of cardExtensions) {
     if (path.endsWith(extension)) {
@@ -2580,3 +2872,12 @@ export {
 } from './bot-command.ts';
 export * from './policy-share-audit.ts';
 export * from './realm-history.ts';
+export * from './automation-runs.ts';
+export * from './automation-change-events.ts';
+export * from './automation-run-events.ts';
+export * from './automation-run-charge.ts';
+export * from './automation-run-command.ts';
+export * from './automation-run-telemetry.ts';
+export * from './ai-batches.ts';
+export * from './automation-files.ts';
+export * from './automation-storage-charge.ts';

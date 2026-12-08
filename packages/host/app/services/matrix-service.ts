@@ -9,6 +9,7 @@ import { isTesting } from '@embroider/macros';
 import { cached, tracked } from '@glimmer/tracking';
 
 import {
+  didCancel,
   dropTask,
   rawTimeout,
   restartableTask,
@@ -46,6 +47,8 @@ import {
 } from '@cardstack/runtime-common';
 
 import { getPromptParts } from '@cardstack/runtime-common/ai';
+import { restoreExternalFields } from '@cardstack/runtime-common/ai/external-fields';
+import { fetchMatrixMedia } from '@cardstack/runtime-common/ai/matrix-utils';
 import {
   type AppBoxelDashboardContent,
   type DashboardAgent,
@@ -128,6 +131,7 @@ import { importResource } from '../resources/import';
 
 import { getRoom } from '../resources/room';
 
+import type { RoomResource } from '../resources/room';
 import type CardService from './card-service';
 import type LoaderService from './loader-service';
 import type LocalPersistenceService from './local-persistence-service';
@@ -146,7 +150,6 @@ import type RealmServerService from './realm-server';
 import type SessionService from './session';
 import type StoreService from './store';
 import type ToolService from './tool-service';
-import type { RoomResource } from '../resources/room';
 import type * as CardAPI from '@cardstack/base/card-api';
 import type { BaseDef, CardDef } from '@cardstack/base/card-api';
 import type {
@@ -194,6 +197,12 @@ const MAX_UNREACHABLE_RETRY_ATTEMPTS = 6;
 // How long logout waits for pending card saves before signing out anyway.
 const LOGOUT_SAVE_FLUSH_TIMEOUT_MS = 5_000;
 
+// Whether Get started's steps are open, and if so minimized.
+type GetStartedSteps = Pick<
+  AppBoxelDashboardContent,
+  'onboardingOpen' | 'onboardingMinimized'
+>;
+
 const realmEventsLogger = logger('realm:events');
 
 // A sign-in is the stretch of app work `settled()` is most likely to resolve in
@@ -211,6 +220,10 @@ const signInWaiter = buildWaiter('matrix-service:sign-in');
 // across that body, so a test that delivers an event and settles sees the
 // room with it. It ends in a `finally`, whether the drain succeeds or throws.
 const timelineDrainWaiter = buildWaiter('matrix-service:timeline-drain');
+// The boot doesn't wait for the AI system card. Code that acts on the card
+// waits through `systemCardReady`, and this waiter holds `settled()` until each
+// load of the card ends, so a test that settles sees the card too.
+const systemCardWaiter = buildWaiter('matrix-service:system-card');
 
 // Bound on the test-only `postLoginCompleted` transition record below. A boot
 // records one →true and a teardown one →false, so a handful of entries covers
@@ -287,6 +300,7 @@ export default class MatrixService extends Service {
   @tracked private pendingDashboardAgentPick:
     | { agent: DashboardAgent }
     | undefined;
+  private pendingGetStartedSteps: GetStartedSteps | undefined;
 
   profile = getMatrixProfile(this, () => this.userId);
 
@@ -336,8 +350,6 @@ export default class MatrixService extends Service {
   private roomsWaitingForSync: Map<string, Deferred<void>> = new Map();
   @tracked private _systemCard: SystemCard | undefined;
   @tracked private _systemCardLoadFailed = false;
-  // The latest system card load, for checks that must wait for it.
-  #systemCardLoading: Promise<void> | undefined;
   private _userChoiceId: string | undefined;
   private _systemCardInvalidationUnsub: (() => void) | undefined;
   // Sticky "the active SystemCard was deleted in-session" signal. Bridges the
@@ -839,10 +851,13 @@ export default class MatrixService extends Service {
       : this._client;
     let didResetState = false;
     try {
-      // Signing out of the app signs the user out of key management too.
-      // Started first, while the realm-server session is still the outgoing
+      // Signing out of the app signs the user out of key management too: the
+      // secure windows bound to the outgoing session's Matrix device. Started
+      // first, while the realm-server session is still the outgoing
       // account's; it is never awaited, so it can't delay sign-out.
-      this.realmServer.endSecureWindowSessions();
+      this.realmServer.endSecureWindowSessions(
+        client?.getDeviceId() ?? undefined,
+      );
       // Logout should synchronously move the app into a logged-out state.
       // Waiting on background Matrix flush promises first can leave the
       // authenticated shell visible for an arbitrarily long time.
@@ -1135,19 +1150,31 @@ export default class MatrixService extends Service {
     }
   }
 
+  // The realm server edits the list when it keeps one for this user, holding
+  // the same lock as its own edits of it, so the two never overlap. Matrix
+  // account data has no compare-and-set, so the list written here directly,
+  // when the server can't, may still overlap another writer's edit.
   public async appendRealmToAccountData(realmURLString: string) {
-    let { realms = [] } =
-      ((await this.client.getAccountDataFromServer(
-        APP_BOXEL_REALMS_EVENT_TYPE,
-      )) as { realms: string[] }) ?? {};
+    if (
+      !(await this.realmServer.editWorkspaceList({ add: [realmURLString] }))
+    ) {
+      let { realms = [] } =
+        ((await this.client.getAccountDataFromServer(
+          APP_BOXEL_REALMS_EVENT_TYPE,
+        )) as { realms: string[] }) ?? {};
 
-    // Clone the account data instead of using it directly,
-    // since mutating the original object would modify the Matrix client’s store
-    // and prevent updates from being sent back to the server.
-    let newRealms = [...realms, realmURLString];
-    await this.client.setAccountData(APP_BOXEL_REALMS_EVENT_TYPE, {
-      realms: newRealms,
-    });
+      // A request to the realm server that failed may have added the realm
+      // already, so it is added only when it's missing.
+      if (!realms.includes(realmURLString)) {
+        // Clone the account data instead of using it directly,
+        // since mutating the original object would modify the Matrix client’s store
+        // and prevent updates from being sent back to the server.
+        let newRealms = [...realms, realmURLString];
+        await this.client.setAccountData(APP_BOXEL_REALMS_EVENT_TYPE, {
+          realms: newRealms,
+        });
+      }
+    }
     // The legacy `app.boxel.realms` write above is persistence only. On a
     // trusted-realm-servers session the in-memory list also holds realms
     // granted via `_realm-auth` that the legacy list never contained, so
@@ -1162,16 +1189,21 @@ export default class MatrixService extends Service {
     ]);
   }
 
+  // See appendRealmToAccountData for who writes the list.
   public async removeRealmFromAccountData(realmURLString: string) {
-    let { realms = [] } =
-      ((await this.client.getAccountDataFromServer(
-        APP_BOXEL_REALMS_EVENT_TYPE,
-      )) as { realms: string[] }) ?? {};
+    if (
+      !(await this.realmServer.editWorkspaceList({ remove: [realmURLString] }))
+    ) {
+      let { realms = [] } =
+        ((await this.client.getAccountDataFromServer(
+          APP_BOXEL_REALMS_EVENT_TYPE,
+        )) as { realms: string[] }) ?? {};
 
-    let newRealms = realms.filter((realmURL) => realmURL !== realmURLString);
-    await this.client.setAccountData(APP_BOXEL_REALMS_EVENT_TYPE, {
-      realms: newRealms,
-    });
+      let newRealms = realms.filter((realmURL) => realmURL !== realmURLString);
+      await this.client.setAccountData(APP_BOXEL_REALMS_EVENT_TYPE, {
+        realms: newRealms,
+      });
+    }
     // Drop only the removed realm from the current in-memory list; see
     // appendRealmToAccountData for why the legacy list can't be used here.
     await this.realmServer.setAvailableRealmIdentifiers(
@@ -1268,16 +1300,15 @@ export default class MatrixService extends Service {
   private dashboardSession = 0;
   // The content of each write of this tab whose sync echo hasn't arrived, in
   // write order, so the account-data listener can tell a stale echo of an
-  // earlier write from another tab's write.
+  // earlier write from another tab's write. An entry is added when its write
+  // returns, so a write whose echo arrived first, or never comes because
+  // another tab's write superseded it, keeps its entry until the listener
+  // matches a later write's echo, or the session ends.
   private dashboardEchoesPending: string[] = [];
 
-  // Nothing renders the state while the flag is off, so no request is made.
   // A failed read must not keep the user from logging in: the state starts
   // empty and the next sync echo or write fills it.
   private async fetchDashboardStateAtBoot(): Promise<unknown> {
-    if (!ENV.featureFlags?.DASHBOARD_V2) {
-      return null;
-    }
     try {
       return await this.client.getAccountDataFromServer(
         APP_BOXEL_DASHBOARD_EVENT_TYPE,
@@ -1330,7 +1361,14 @@ export default class MatrixService extends Service {
           typeof change === 'function'
             ? change(parseDashboardContent(stored))
             : change;
-        let next = mergeDashboardContent(stored, changes);
+        // The ID makes this write's content unique, so its echo can't be
+        // mistaken for another tab's write of the same fields, nor the reverse.
+        // A tab on a build from before the ID copies it when it writes, so its
+        // write that changes nothing can still look like this one's echo.
+        let next = {
+          ...mergeDashboardContent(stored, changes),
+          writeId: uuidv4(),
+        };
         await client.setAccountDataRaw(APP_BOXEL_DASHBOARD_EVENT_TYPE, next);
         // Shown right away; the account-data listener then applies whatever
         // syncs after it, including a newer write from another tab.
@@ -1354,6 +1392,43 @@ export default class MatrixService extends Service {
   // every picker shows it at once rather than snapping back meanwhile.
   get dashboardAgent(): DashboardAgent | undefined {
     return this.pendingDashboardAgentPick?.agent ?? this.dashboardState.agent;
+  }
+
+  // Get started's steps as the dashboard should restore them: this tab's
+  // latest choice until its save lands, so a dashboard rendered meanwhile
+  // doesn't show the stored state from before the click.
+  get getStartedSteps(): GetStartedSteps {
+    return (
+      this.pendingGetStartedSteps ?? {
+        onboardingOpen: this.dashboardState.onboardingOpen,
+        onboardingMinimized: this.dashboardState.onboardingMinimized,
+      }
+    );
+  }
+
+  // A dismissal already stored when this write reads the stored state wins,
+  // so a choice saved behind it doesn't bring the steps back open after an
+  // undo. Account data has no compare-and-set, so another tab's dismissal
+  // landing between that read and this write can still be overwritten.
+  public async saveGetStartedSteps(steps: GetStartedSteps): Promise<void> {
+    let pick = { ...steps };
+    this.pendingGetStartedSteps = pick;
+    try {
+      await this.updateDashboardState((stored) =>
+        stored.onboardingDismissed
+          ? { onboardingOpen: undefined, onboardingMinimized: undefined }
+          : pick,
+      );
+    } finally {
+      if (this.pendingGetStartedSteps === pick) {
+        this.pendingGetStartedSteps = undefined;
+      }
+    }
+  }
+
+  // Dismissing closes the steps, whatever choice is still saving.
+  public dropPendingGetStartedSteps() {
+    this.pendingGetStartedSteps = undefined;
   }
 
   // Only the latest pick clears the pending one, so an earlier pick's save
@@ -1676,13 +1751,12 @@ export default class MatrixService extends Service {
         await this.initSlidingSync({ realms: userRealmURLs });
         if (isTesting()) console.warn('[start-phase] startClient');
         await this.client.startClient({ slidingSync: this.slidingSync });
+        // Only the AI assistant needs the system card, and its load is a
+        // chain of requests, so the boot doesn't wait for it. The assistant's
+        // model picker stays disabled until it arrives.
         if (isTesting())
-          console.warn('[start-phase] getAccountData(systemCard)');
-        let systemCardAccountData = (await this.client.getAccountDataFromServer(
-          APP_BOXEL_SYSTEM_CARD_EVENT_TYPE,
-        )) as { id?: string } | null;
-        if (isTesting()) console.warn('[start-phase] setSystemCard');
-        await this.setSystemCard(systemCardAccountData?.id);
+          console.warn('[start-phase] loadSystemCardInBackground');
+        this.loadSystemCardInBackground();
         if (noRealmsLoggedIn) {
           // In this case we want to authenticate to all accessible realms in a single request,
           // for performance reasons (otherwise we would make 2 auth requests for
@@ -1917,7 +1991,7 @@ export default class MatrixService extends Service {
   // lifetime. The realm server emits it to the owner's session room whenever
   // their set of accessible realms changes server-side (create/delete/archive/
   // unarchive) — including from another tab, the CLI, or an AI agent — so a
-  // session viewing the workspace chooser updates live. Wired from the
+  // session viewing the dashboard updates live. Wired from the
   // post-login path rather than the constructor so merely constructing this
   // service never forces the lazy RealmServerService to instantiate (and fire
   // its boot fetches). The subscription lives on RealmServerService and
@@ -1934,7 +2008,7 @@ export default class MatrixService extends Service {
   }
 
   // React to a realm-server `realms-list-updated` push: re-derive the
-  // available-realms list so a session viewing the workspace chooser reflects a
+  // available-realms list so a session viewing the dashboard reflects a
   // realm created/deleted/archived/unarchived out of band (another tab, the
   // CLI, an AI agent) without a reload. Only trusted-server sessions need this —
   // their list is assembled authoritatively from `_realm-auth`, so an
@@ -2393,13 +2467,13 @@ export default class MatrixService extends Service {
     return await this.client.prefetchLocalFileContent(file, bytes, contentType);
   }
 
+  // Downloads a Matrix media item with the user's Matrix access token. The URL
+  // comes from room content, so it is never fetched as given: only the
+  // homeserver's media endpoint for the item it names is requested, and a URL
+  // that names no item is refused (see `fetchMatrixMedia`). Throws when the
+  // download fails.
   async fetchMatrixHostedFile(matrixFileUrl: string) {
-    let response = await fetch(matrixFileUrl, {
-      headers: {
-        Authorization: `Bearer ${this.client.getAccessToken()}`,
-      },
-    });
-    return response;
+    return await fetchMatrixMedia(this.client, matrixFileUrl);
   }
 
   // Synthesize a user-message event at click-time and push it into the room's
@@ -2569,8 +2643,7 @@ export default class MatrixService extends Service {
           // conversation at full input price. Skills route card edits
           // through patch-fields and run-realm-code; the executor
           // still honors patchCardInstance calls (old rooms carry them in
-          // history), and the programmatic SendAiAssistantMessage tool
-          // still injects it for callers that require a forced patch call.
+          // history).
           tools: [],
           debug: context?.debug,
           functions: [],
@@ -2679,9 +2752,9 @@ export default class MatrixService extends Service {
   // the meantime. The used models come from the room's events, which exist
   // whether or not the room is rendered.
   async pickableModelIds(roomId: string | undefined): Promise<string[]> {
-    await this.#systemCardLoading?.catch(() => undefined);
+    let systemCard = await this.systemCardReady();
     let events = roomId ? (this.getRoomData(roomId)?.events ?? []) : [];
-    return pickableModelIds(this.systemCard, usedLLMsFromEvents(events));
+    return pickableModelIds(systemCard, usedLLMsFromEvents(events));
   }
 
   private setRoomData(roomId: string, roomData: Room) {
@@ -2718,9 +2791,10 @@ export default class MatrixService extends Service {
   // a `.md` skill file or a legacy `Skill` card; callers resolve them
   // kind-agnostically via `loadSkillSource`.
   async loadDefaultSkills(): Promise<string[]> {
+    let systemCard = await this.systemCardReady();
     let configuredIds = [
-      ...(this.systemCard?.defaultSkillCards ?? []),
-      ...(this.systemCard?.defaultSkillFiles ?? []),
+      ...(systemCard?.defaultSkillCards ?? []),
+      ...(systemCard?.defaultSkillFiles ?? []),
     ]
       .map((skill) => skill?.id)
       .filter((id): id is NonNullable<typeof id> => Boolean(id));
@@ -2763,6 +2837,7 @@ export default class MatrixService extends Service {
     this._client = this.#matrixSDK?.createClient({ baseUrl: matrixURL });
     this.dashboardState = {};
     this.pendingDashboardAgentPick = undefined;
+    this.pendingGetStartedSteps = undefined;
     this.dashboardSession++;
     this.dashboardWrites = Promise.resolve();
     this.dashboardEchoesPending = [];
@@ -2789,6 +2864,7 @@ export default class MatrixService extends Service {
     this.roomsWaitingForSync.clear();
     this._systemCardInvalidationUnsub?.();
     this._systemCardInvalidationUnsub = undefined;
+    this.loadSystemCardTask.cancelAll();
     this._userChoiceId = undefined;
     this._systemCardWasLost = false;
     this._systemCard = undefined;
@@ -3084,7 +3160,8 @@ export default class MatrixService extends Service {
   // the curated fallback or the conservative floor.
   //
   //   1. caller overrides (preserves explicit false / explicit values)
-  //   2. SystemCard.modelConfigurations match by modelId
+  //   2. SystemCard.modelConfigurations match by modelId, in the card the
+  //      caller names or else the active card
   //   3. DEFAULT_FALLBACK_MODELS match by modelId
   //   4. most-recent valid prior app.boxel.active-llm event in this room
   //      for the same model (skips CS-11249-era broken events)
@@ -3100,6 +3177,7 @@ export default class MatrixService extends Service {
       inputModalities?: string[];
       reasoningEffort?: string;
     },
+    from?: { systemCard: SystemCard | undefined },
   ): {
     toolsSupported: boolean;
     inputModalities: string[];
@@ -3110,7 +3188,8 @@ export default class MatrixService extends Service {
       callerOverrides?.inputModalities;
     let reasoningEffort: string | undefined = callerOverrides?.reasoningEffort;
 
-    let scMatch = this.systemCard?.modelConfigurations?.find(
+    let systemCard = from ? from.systemCard : this.systemCard;
+    let scMatch = systemCard?.modelConfigurations?.find(
       (c) => c.modelId === model,
     );
     if (scMatch) {
@@ -3202,8 +3281,15 @@ export default class MatrixService extends Service {
       inputModalities?: string[];
       reasoningEffort?: string;
     },
+    // The card the model was picked from, or no card when it was picked with
+    // none active. Without `from`, the model's configuration comes from the
+    // active card, once it has loaded.
+    from?: { systemCard: SystemCard | undefined },
   ) {
-    let caps = this.resolveActiveLLMConfig(roomId, model, callerOverrides);
+    let systemCard = from ? from.systemCard : await this.systemCardReady();
+    let caps = this.resolveActiveLLMConfig(roomId, model, callerOverrides, {
+      systemCard,
+    });
     await this.client.sendStateEvent(roomId, APP_BOXEL_ACTIVE_LLM, {
       model,
       toolsSupported: caps.toolsSupported,
@@ -3515,6 +3601,9 @@ export default class MatrixService extends Service {
       }
     }
 
+    // An event too large for Matrix carries some fields in Matrix media; they
+    // are put back before anything reads the event.
+    await this.restoreExternalFields(event);
     await this.addRoomEvent(event, oldEventId);
 
     // Drop the persisted pending entry only once matrix-js-sdk has finalized
@@ -3540,6 +3629,16 @@ export default class MatrixService extends Service {
       event.content?.isStreamingFinished
     ) {
       this.toolService.queueEventForToolProcessing(event);
+    }
+  }
+
+  private async restoreExternalFields(event: TempEvent) {
+    let errors = await restoreExternalFields(event.content, async (mxcUrl) => {
+      let response = await this.fetchMatrixHostedFile(mxcUrl);
+      return await response.text();
+    });
+    for (let error of errors) {
+      console.error(`event ${event.event_id}: ${error}`);
     }
   }
 
@@ -3680,81 +3779,153 @@ export default class MatrixService extends Service {
   }
 
   private async setSystemCard(userChoiceId: string | undefined) {
-    let loading = this.loadSystemCard(userChoiceId);
-    this.#systemCardLoading = loading;
-    await loading;
-  }
-
-  private async loadSystemCard(userChoiceId: string | undefined) {
-    this._userChoiceId = userChoiceId;
-    let envDefaultId = ENV.defaultSystemCardId;
-
-    if (userChoiceId && userChoiceId === this._systemCard?.id) {
-      this._systemCardLoadFailed = false;
-      return;
-    }
-
-    let loadedCard: SystemCard | undefined;
-    let userChoiceFailed = false;
-    if (userChoiceId) {
-      let result = await this.store.get(userChoiceId);
-      if (isCardErrorJSONAPI(result)) {
-        console.error(
-          `Error loading user-chosen system card: ${stringifyErrorForLog(result)}`,
-        );
-        userChoiceFailed = true;
-      } else {
-        loadedCard = result as SystemCard;
+    try {
+      await this.loadSystemCardTask.perform({ userChoiceId });
+    } catch (err) {
+      // A newer load, or a sign-out, canceled this one.
+      if (!didCancel(err)) {
+        throw err;
       }
     }
+  }
 
-    let envDefaultFailed = false;
-    if (!loadedCard && envDefaultId) {
-      if (
-        this._systemCard &&
-        this.isSameCardId(envDefaultId, this._systemCard.id)
-      ) {
-        loadedCard = this._systemCard;
-      } else {
-        let result = await this.store.get(envDefaultId);
-        if (isCardErrorJSONAPI(result)) {
-          console.error(
-            `Error loading env default system card: ${stringifyErrorForLog(result)}`,
-          );
-          envDefaultFailed = true;
-        } else {
-          loadedCard = result as SystemCard;
+  // Reads the user's choice of system card from account data and loads it,
+  // without making the caller wait.
+  private loadSystemCardInBackground() {
+    this.loadSystemCardTask
+      .perform('from-account-data')
+      .catch((err: unknown) => {
+        if (!didCancel(err)) {
+          console.error('Failed to load the system card', err);
         }
-      }
-    }
-
-    // Clear the post-loss signal before deriving the banner state so a
-    // successful resolution in this call does not re-trip the third clause.
-    if (loadedCard) {
-      this._systemCardWasLost = false;
-    }
-    this._systemCardLoadFailed =
-      envDefaultFailed ||
-      (userChoiceFailed && !envDefaultId) ||
-      (this._systemCardWasLost && !loadedCard);
-
-    if (loadedCard?.id !== this._systemCard?.id) {
-      this._systemCardInvalidationUnsub?.();
-      this._systemCardInvalidationUnsub = undefined;
-      this.store.dropReference(this._systemCard?.id);
-      if (loadedCard) {
-        this.store.addReference(loadedCard.id);
-        // Capture the id in the closure — by the time the callback fires, the
-        // store has evicted the card, so we cannot read it off `_systemCard`.
-        let subscribedId = loadedCard.id;
-        this._systemCardInvalidationUnsub =
-          this.store.subscribeToCardInvalidation(subscribedId, () =>
-            this.onSystemCardInvalidated(subscribedId),
-          );
-      }
-      this._systemCard = loadedCard;
-    }
+      });
   }
+
+  // The active system card, once the latest load has finished. The boot
+  // doesn't wait for the card, so code that acts on it, rather than only
+  // showing it, reads it here.
+  async systemCardReady(): Promise<SystemCard | undefined> {
+    let load = this.loadSystemCardTask.last;
+    while (load && !load.isFinished) {
+      try {
+        await load;
+      } catch {
+        // Canceled by a newer load or a sign-out, or failed and logged where
+        // it was performed.
+      }
+      load = this.loadSystemCardTask.last;
+    }
+    return this._systemCard;
+  }
+
+  // Whether a system card load is in flight. The model picker's choices come
+  // from the card, so it waits for this to clear.
+  get isSystemCardLoading(): boolean {
+    return this.loadSystemCardTask.isRunning;
+  }
+
+  // Loads the user's choice of system card, reading it from account data first
+  // when asked to. Each load restarts the one before, and a sign-out or the
+  // service's teardown cancels it, so a superseded load stops at its next
+  // await, without waiting for its request, and sets no card.
+  private loadSystemCardTask = restartableTask(
+    async (
+      choice: { userChoiceId: string | undefined } | 'from-account-data',
+    ) => {
+      let waiterToken = systemCardWaiter.beginAsync();
+      try {
+        let userChoiceId: string | undefined;
+        if (choice === 'from-account-data') {
+          try {
+            let accountData = (await this.client.getAccountDataFromServer(
+              APP_BOXEL_SYSTEM_CARD_EVENT_TYPE,
+            )) as { id?: string } | null;
+            userChoiceId = accountData?.id;
+          } catch (err) {
+            // A choice that synced in before the read is the latest known.
+            userChoiceId = this._userChoiceId;
+            console.error(
+              `Failed to read the user's system card choice, so the last known choice or the default is used`,
+              err,
+            );
+          }
+        } else {
+          userChoiceId = choice.userChoiceId;
+        }
+        this._userChoiceId = userChoiceId;
+        let envDefaultId = ENV.defaultSystemCardId;
+
+        if (userChoiceId && userChoiceId === this._systemCard?.id) {
+          this._systemCardLoadFailed = false;
+          return;
+        }
+
+        let loadedCard: SystemCard | undefined;
+        let userChoiceFailed = false;
+        if (userChoiceId) {
+          let result = await this.store.get(userChoiceId);
+          if (isCardErrorJSONAPI(result)) {
+            console.error(
+              `Error loading user-chosen system card: ${stringifyErrorForLog(result)}`,
+            );
+            userChoiceFailed = true;
+          } else {
+            loadedCard = result as SystemCard;
+          }
+        }
+
+        let envDefaultFailed = false;
+        if (!loadedCard && envDefaultId) {
+          if (
+            this._systemCard &&
+            this.isSameCardId(envDefaultId, this._systemCard.id)
+          ) {
+            loadedCard = this._systemCard;
+          } else {
+            let result = await this.store.get(envDefaultId);
+            if (isCardErrorJSONAPI(result)) {
+              console.error(
+                `Error loading env default system card: ${stringifyErrorForLog(result)}`,
+              );
+              envDefaultFailed = true;
+            } else {
+              loadedCard = result as SystemCard;
+            }
+          }
+        }
+
+        // Clear the post-loss signal before deriving the banner state so a
+        // successful resolution in this call does not re-trip the third clause.
+        if (loadedCard) {
+          this._systemCardWasLost = false;
+        }
+        this._systemCardLoadFailed =
+          envDefaultFailed ||
+          (userChoiceFailed && !envDefaultId) ||
+          (this._systemCardWasLost && !loadedCard);
+
+        if (loadedCard?.id !== this._systemCard?.id) {
+          this._systemCardInvalidationUnsub?.();
+          this._systemCardInvalidationUnsub = undefined;
+          this.store.dropReference(this._systemCard?.id);
+          if (loadedCard) {
+            this.store.addReference(loadedCard.id);
+            // Capture the id in the closure — by the time the callback fires,
+            // the store has evicted the card, so we cannot read it off
+            // `_systemCard`.
+            let subscribedId = loadedCard.id;
+            this._systemCardInvalidationUnsub =
+              this.store.subscribeToCardInvalidation(subscribedId, () =>
+                this.onSystemCardInvalidated(subscribedId),
+              );
+          }
+          this._systemCard = loadedCard;
+        }
+      } finally {
+        systemCardWaiter.endAsync(waiterToken);
+      }
+    },
+  );
 
   // Fires when the active SystemCard is deleted in the same session (either
   // via the in-tab UI or via a matrix-auth-room invalidation originating

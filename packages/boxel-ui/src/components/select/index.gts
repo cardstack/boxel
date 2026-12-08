@@ -20,8 +20,10 @@ import type {
   PowerSelectSelectedItemSignature,
   Select,
 } from 'ember-power-select/types';
+import { indexOfOption } from 'ember-power-select/utils/group-utils';
 
 import cn from '../../helpers/cn.ts';
+import { SELECT_WORMHOLE_KNOBS } from '../dropdown/wormhole-knobs.ts';
 import { BoxelSelectDefaultTrigger } from './trigger.gts';
 
 // glint cannot match curried/generic components against power-select's
@@ -133,22 +135,6 @@ export default class BoxelSelect<ItemT = any> extends Component<
       '--muted-foreground',
       '--destructive',
       '--destructive-foreground',
-      'font-family',
-    ];
-
-    const dropdownVars = [
-      '--boxel-dropdown-background-color',
-      '--boxel-dropdown-border-color',
-      '--boxel-dropdown-text-color',
-      '--boxel-dropdown-selected-text-color',
-      '--boxel-dropdown-focus-border-color',
-      '--boxel-dropdown-highlight-color',
-      '--boxel-dropdown-highlight-hover-color',
-      '--boxel-dropdown-selected-highlighted-color',
-      '--boxel-dropdown-selected-hover-color',
-      '--boxel-dropdown-hover-color',
-      '--boxel-dropdown-hover-text-color',
-      '--boxel-form-control-border-radius',
     ];
 
     themeVars.forEach((varName) => {
@@ -157,7 +143,7 @@ export default class BoxelSelect<ItemT = any> extends Component<
       this.dropdownContainer?.style.setProperty(varName, value);
     });
 
-    dropdownVars.forEach((varName) => {
+    SELECT_WORMHOLE_KNOBS.forEach((varName) => {
       const value = cs.getPropertyValue(varName);
       this.dropdownContainer?.style.setProperty(varName, value);
     });
@@ -202,6 +188,54 @@ export default class BoxelSelect<ItemT = any> extends Component<
     // dropdown's sync overwrote the shared wormhole vars.
     this.syncTheme();
     this.args.onFocus?.(select, event);
+  }
+
+  // Brings an option into the list's visible area, on open (the selected
+  // option) and on each keyboard highlight. The option's box is measured
+  // against the list's own box, so content above the list in the dropdown,
+  // such as the search box, doesn't shift the result: power-select's own
+  // scroll subtracts the list's offsetTop from an offsetTop that is already
+  // relative to the list, which leaves the highlighted option below view
+  // whenever something sits above the list.
+  @action
+  private scrollTo(
+    option: Option<ItemT> | undefined,
+    select: Select<ItemT, false>,
+  ) {
+    if (this.args.scrollTo) {
+      return this.args.scrollTo(option, select);
+    }
+    if (option === undefined) {
+      return;
+    }
+    let rootNode = select.actions.getTriggerElement()?.getRootNode();
+    let root: Document | ShadowRoot =
+      rootNode instanceof ShadowRoot ? rootNode : document;
+    let list = root.querySelector<HTMLElement>(
+      `#ember-power-select-options-${select.uniqueId}`,
+    );
+    let index = indexOfOption(select.results, option);
+    let optionEl =
+      index === -1
+        ? null
+        : list?.querySelector<HTMLElement>(`[data-option-index='${index}']`);
+    if (!list || !optionEl) {
+      return;
+    }
+    let listBox = list.getBoundingClientRect();
+    let optionBox = optionEl.getBoundingClientRect();
+    // client boxes carry any transform on an ancestor; scrollTop and
+    // clientHeight don't, so the boxes are scaled back to the list's units
+    let scale = list.offsetHeight ? listBox.height / list.offsetHeight : 1;
+    let top =
+      (optionBox.top - listBox.top) / scale - list.clientTop + list.scrollTop;
+    let bottom = top + optionBox.height / scale;
+    // rounded away from the option, since scrollTop may snap to whole pixels
+    if (bottom > list.scrollTop + list.clientHeight) {
+      list.scrollTop = Math.ceil(bottom - list.clientHeight);
+    } else if (top < list.scrollTop) {
+      list.scrollTop = Math.floor(top);
+    }
   }
 
   // null↔undefined translation for the no-selection value (see
@@ -280,6 +314,7 @@ export default class BoxelSelect<ItemT = any> extends Component<
       @loadingMessage={{@loadingMessage}}
       @onOpen={{this.onOpen}}
       @onFocus={{this.onFocus}}
+      @scrollTo={{this.scrollTo}}
       @ariaLabel={{@ariaLabel}}
       @ariaLabelledBy={{@ariaLabelledBy}}
       @ariaDescribedBy={{@ariaDescribedBy}}
@@ -384,12 +419,14 @@ export default class BoxelSelect<ItemT = any> extends Component<
         }
       }
     </style>
-    {{! template-lint-disable require-scoped-style }}
-    <style>
-      /* Unscoped because the dropdown renders in a wormhole outside this
-         component. See "CSS layers" in ../../../README.md. */
+    <style scoped>
+      /* The dropdown renders in a wormhole outside this component, so these
+         rules name it by its class through :global(). They stay in a scoped
+         block, so the component adds no unscoped <style> to the page, which a
+         Content Security Policy that refuses inline style blocks. See "CSS
+         layers" in ../../../README.md. */
       @layer boxelComponentL1 {
-        .boxel-select__dropdown.ember-power-select-dropdown {
+        :global(.boxel-select__dropdown.ember-power-select-dropdown) {
           --dropdown-background-color: var(
             --boxel-dropdown-background-color,
             var(--background)
@@ -461,14 +498,31 @@ export default class BoxelSelect<ItemT = any> extends Component<
           max-height: var(--boxel-select-max-height, 12.5rem);
           overflow: hidden;
           font-family: inherit;
+          /* A column, so the options list gets the height left under a
+             search box (or any before-options content) and scrolls within
+             it. In block flow the list keeps its own max-height, runs past
+             the dropdown's, and the overflow clip hides its last rows where
+             no scrolling reaches them. */
+          display: flex;
+          flex-direction: column;
         }
 
-        .boxel-select__dropdown:not(.ember-basic-dropdown-content--above) {
+        /* power-select wraps the list in this div; it passes the column's
+           remaining height down to the list. */
+        :global(.boxel-select__dropdown .ember-power-select-options-wrapper) {
+          display: flex;
+          flex-direction: column;
+          min-height: 0;
+        }
+
+        :global(
+          .boxel-select__dropdown:not(.ember-basic-dropdown-content--above)
+        ) {
           margin-top: 4px;
           margin-bottom: 0;
         }
 
-        .boxel-select__dropdown ul {
+        :global(.boxel-select__dropdown ul) {
           list-style: none;
           padding: var(--boxel-sp-xxxs);
           margin: 0;
@@ -477,7 +531,7 @@ export default class BoxelSelect<ItemT = any> extends Component<
           font-family: inherit;
         }
 
-        .boxel-select__dropdown .ember-power-select-option {
+        :global(.boxel-select__dropdown .ember-power-select-option) {
           padding: var(--boxel-sp-xxs);
           background-color: var(--dropdown-background-color);
           color: var(--dropdown-text-color);
@@ -493,35 +547,39 @@ export default class BoxelSelect<ItemT = any> extends Component<
           margin-bottom: 2px;
         }
 
-        .boxel-select__dropdown
-          .ember-power-select-option[aria-selected='true'] {
+        :global(
+          .boxel-select__dropdown
+            .ember-power-select-option[aria-selected='true']
+        ) {
           background-color: var(--dropdown-highlight-color);
           color: var(--dropdown-selected-text-color);
         }
 
-        .boxel-select__dropdown
-          .ember-power-select-option[aria-selected='true']:hover {
+        :global(
+          .boxel-select__dropdown
+            .ember-power-select-option[aria-selected='true']:hover
+        ) {
           background-color: var(--dropdown-highlight-hover-color);
           color: var(--dropdown-selected-text-color);
         }
 
-        .boxel-select__dropdown .ember-power-select-option:hover {
+        :global(.boxel-select__dropdown .ember-power-select-option:hover) {
           background-color: var(--dropdown-hover-color);
           color: var(--dropdown-hover-text-color);
         }
 
-        .boxel-select__dropdown .ember-power-select-option:focus {
+        :global(.boxel-select__dropdown .ember-power-select-option:focus) {
           outline: none;
           background-color: var(--dropdown-highlight-color);
           color: var(--dropdown-selected-text-color);
         }
 
-        .boxel-select__dropdown .ember-power-select-search {
+        :global(.boxel-select__dropdown .ember-power-select-search) {
           padding: var(--boxel-sp-xs);
           border-bottom: 1px solid var(--dropdown-border-color);
         }
 
-        .boxel-select__dropdown .ember-power-select-search-input {
+        :global(.boxel-select__dropdown .ember-power-select-search-input) {
           background-color: var(--dropdown-background-color);
           color: var(--dropdown-text-color);
           border: 1px solid var(--dropdown-border-color);
@@ -534,20 +592,26 @@ export default class BoxelSelect<ItemT = any> extends Component<
           box-sizing: border-box;
         }
 
-        .boxel-select__dropdown .ember-power-select-search-input:focus {
+        :global(
+          .boxel-select__dropdown .ember-power-select-search-input:focus
+        ) {
           border: 1px solid var(--dropdown-focus-border-color);
           box-shadow: 0 0 0 1px var(--dropdown-focus-border-color);
           outline: none;
         }
 
-        .boxel-select__dropdown .ember-power-select-option--no-matches-message {
+        :global(
+          .boxel-select__dropdown .ember-power-select-option--no-matches-message
+        ) {
           padding: var(--boxel-sp-sm);
           color: var(--dropdown-text-color);
           font-style: italic;
           text-align: center;
         }
 
-        .boxel-select__dropdown .ember-power-select-option--loading-message {
+        :global(
+          .boxel-select__dropdown .ember-power-select-option--loading-message
+        ) {
           padding: var(--boxel-sp-sm);
           color: var(--dropdown-text-color);
           text-align: center;
@@ -565,7 +629,7 @@ export default class BoxelSelect<ItemT = any> extends Component<
       }
 
       /* Accessibility: Status announcement region */
-      .ember-power-select-visually-hidden {
+      :global(.ember-power-select-visually-hidden) {
         position: absolute !important;
         width: 1px !important;
         height: 1px !important;
@@ -620,6 +684,7 @@ export class BoxelSelectOptions extends PowerSelectOptions {
       role='listbox'
       aria-label='Select options'
       id='ember-power-select-options-{{@select.uniqueId}}'
+      data-test-boxel-select-options
     >
       {{#each @options as |option index|}}
         <li
@@ -673,6 +738,8 @@ export class BoxelSelectOptions extends PowerSelectOptions {
           flex-direction: column;
           gap: 1px;
           overflow-y: auto;
+          /* a scroll past the list's end doesn't scroll the page behind it */
+          overscroll-behavior: contain;
           max-width: 100%;
           max-height: var(--boxel-select-options-list-max-height, 12.25rem);
           position: relative;

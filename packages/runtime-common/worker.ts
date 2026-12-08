@@ -27,8 +27,13 @@ import {
 } from './index.ts';
 import { MatrixClient } from './matrix-client.ts';
 import type { MediaCacheAdapter } from './media-cache.ts';
+import type { MeteredCharges } from './metered-charges.ts';
+import type { OAuthProviderCleanup } from './tasks/oauth-provider-cleanup.ts';
+import type { AIBatchSettlement } from './ai-batches.ts';
 import * as Tasks from './tasks/index.ts';
-import type { WorkerArgs, TaskArgs } from './tasks/index.ts';
+import type { WorkerArgs, TaskArgs, MintRunToken } from './tasks/index.ts';
+import type { CreateOAuthTabAuth } from './oauth-tab-token.ts';
+import type { AutomationAdmissionChecks } from './automation-admission.ts';
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
 import { heartbeatJob } from './queue.ts';
 
@@ -129,6 +134,21 @@ export interface ReadFileOptions {
   // status when it answers otherwise, such as an archived realm's 403 or a
   // redirect to another path.
   onNoFile?: (status: number) => void;
+  // Accumulates the read's HTTP timings: one count per request (each URL
+  // and each retried attempt), and, summed over those requests, the time
+  // spent waiting for response headers, then for the body, then dating the
+  // file from the response's metadata.
+  timings?: ReadFileTimings;
+}
+
+export interface ReadFileTimings {
+  requests: number;
+  headersMs: number;
+  bodyMs: number;
+  // Dating a served file from its response. A response with no
+  // last-modified header waits here on the realm's modification-time list,
+  // which the reader fetches at most once.
+  metadataMs: number;
 }
 
 export interface Reader {
@@ -229,6 +249,12 @@ export class Worker {
   #skipPrerenderHtmlRealms: string[];
   #mediaCacheAdapter: MediaCacheAdapter | undefined;
   #createPrerenderAuth: CreatePrerenderAuth;
+  #createOAuthTabAuth: CreateOAuthTabAuth | undefined;
+  #mintRunToken: MintRunToken | undefined;
+  #automationAdmissionChecks: AutomationAdmissionChecks | undefined;
+  #meteredCharges: MeteredCharges | undefined;
+  #oauthProviderCleanup: OAuthProviderCleanup | undefined;
+  #aiBatchSettlement: AIBatchSettlement | undefined;
 
   constructor({
     indexWriter,
@@ -245,9 +271,15 @@ export class Worker {
     reportRealmEvent,
     prerenderer,
     createPrerenderAuth,
+    createOAuthTabAuth,
+    mintRunToken,
+    automationAdmissionChecks,
     indexJobsOnly,
     skipPrerenderHtmlRealms,
     mediaCacheAdapter,
+    meteredCharges,
+    oauthProviderCleanup,
+    aiBatchSettlement,
   }: {
     indexWriter: IndexWriter;
     queue: QueueRunner;
@@ -272,6 +304,18 @@ export class Worker {
     // configured (media-cache tasks then no-op).
     mediaCacheAdapter?: MediaCacheAdapter;
     createPrerenderAuth: CreatePrerenderAuth;
+    // See `TaskArgs.createOAuthTabAuth`.
+    createOAuthTabAuth?: CreateOAuthTabAuth;
+    // See `TaskArgs.mintRunToken`.
+    mintRunToken?: MintRunToken;
+    // See `TaskArgs.automationAdmissionChecks`.
+    automationAdmissionChecks?: AutomationAdmissionChecks;
+    // See `TaskArgs.meteredCharges`.
+    meteredCharges?: MeteredCharges;
+    // See `TaskArgs.oauthProviderCleanup`.
+    oauthProviderCleanup?: OAuthProviderCleanup;
+    // See `TaskArgs.aiBatchSettlement`.
+    aiBatchSettlement?: AIBatchSettlement;
   }) {
     this.#queue = queue;
     this.#indexWriter = indexWriter;
@@ -287,9 +331,15 @@ export class Worker {
     this.#queuePublisher = queuePublisher;
     this.#prerenderer = prerenderer;
     this.#createPrerenderAuth = createPrerenderAuth;
+    this.#createOAuthTabAuth = createOAuthTabAuth;
+    this.#mintRunToken = mintRunToken;
+    this.#automationAdmissionChecks = automationAdmissionChecks;
     this.#indexJobsOnly = indexJobsOnly ?? false;
     this.#skipPrerenderHtmlRealms = skipPrerenderHtmlRealms ?? [];
     this.#mediaCacheAdapter = mediaCacheAdapter;
+    this.#meteredCharges = meteredCharges;
+    this.#oauthProviderCleanup = oauthProviderCleanup;
+    this.#aiBatchSettlement = aiBatchSettlement;
   }
 
   async run() {
@@ -315,8 +365,14 @@ export class Worker {
       reportProgress: this.reportProgress.bind(this),
       reportRealmEvent: this.reportRealmEvent.bind(this),
       createPrerenderAuth: this.#createPrerenderAuth,
+      createOAuthTabAuth: this.#createOAuthTabAuth,
+      mintRunToken: this.#mintRunToken,
+      automationAdmissionChecks: this.#automationAdmissionChecks,
       mediaCacheAdapter: this.#mediaCacheAdapter,
       skipPrerenderHtmlRealms: this.#skipPrerenderHtmlRealms,
+      meteredCharges: this.#meteredCharges,
+      oauthProviderCleanup: this.#oauthProviderCleanup,
+      aiBatchSettlement: this.#aiBatchSettlement,
     };
 
     let registrations: Record<string, () => Promise<unknown> | unknown> = {
@@ -344,6 +400,11 @@ export class Worker {
         this.#queue.register(`media-cache-gc`, Tasks['mediaCacheGc'](taskArgs)),
       'scoped-css-gc': () =>
         this.#queue.register(`scoped-css-gc`, Tasks['scopedCssGc'](taskArgs)),
+      'oauth-provider-cleanup': () =>
+        this.#queue.register(
+          `oauth-provider-cleanup`,
+          Tasks['oauthProviderCleanup'](taskArgs),
+        ),
       'lint-source': () =>
         this.#queue.register(`lint-source`, Tasks['lintSource'](taskArgs)),
       'full-reindex': () =>
@@ -353,10 +414,33 @@ export class Worker {
           `daily-credit-grant`,
           Tasks['dailyCreditGrant'](taskArgs),
         ),
+      'automation-storage-charge': () =>
+        this.#queue.register(
+          `automation-storage-charge`,
+          Tasks['automationStorageCharge'](taskArgs),
+        ),
+      'automation-tick': () =>
+        this.#queue.register(
+          `automation-tick`,
+          Tasks['automationTick'](taskArgs),
+        ),
+      'automation-reconcile': () =>
+        this.#queue.register(
+          `automation-reconcile`,
+          Tasks['automationReconcile'](taskArgs),
+        ),
+      'ai-batch-settle': () =>
+        this.#queue.register(
+          `ai-batch-settle`,
+          Tasks['aiBatchSettle'](taskArgs),
+        ),
       'run-command': () =>
         this.#queue.register(`run-command`, Tasks['runCommand'](taskArgs)),
       capture: () =>
         this.#queue.register(`capture`, Tasks['capture'](taskArgs)),
+      // An OAuth app's capture, which the same task renders with tab tokens.
+      'capture-oauth': () =>
+        this.#queue.register(`capture-oauth`, Tasks['capture'](taskArgs)),
       // The job type's former names. Workers roll before realm servers, and a
       // realm server still on a previous revision publishes captures under
       // them; the args are wire-identical, so the same task claims them.
@@ -732,61 +816,109 @@ export function getReader(
     await response.body?.cancel().catch(() => undefined);
   };
 
+  // The body half of a read: a response that serves the file at `url` is
+  // read to text; any other response reads as no file.
+  let readServedContent = async (
+    url: URL,
+    response: ResponseWithNodeStream,
+    watchdog: StallWatchdog,
+    progress: AttemptProgress,
+    opts: ReadFileOptions | undefined,
+  ): Promise<string | undefined> => {
+    if (!servesFileAt(url, response)) {
+      opts?.onNoFile?.(response.status);
+      await releaseBody(response);
+      return undefined;
+    }
+    let content: string;
+    try {
+      if ('nodeStream' in response && response.nodeStream) {
+        // An in-process realm's body is a local file stream with no
+        // network beneath it to stall.
+        watchdog.stop();
+        content = await fileContentToText({
+          content: response.nodeStream,
+        });
+      } else if (response.body) {
+        progress.phase = 'body';
+        let bytes: Uint8Array;
+        try {
+          bytes = await readBodyBytes(
+            response.body,
+            watchdog,
+            (count) => (progress.received += count),
+          );
+        } catch (error) {
+          progress.failedInTransfer = true;
+          throw error;
+        }
+        content = new TextDecoder().decode(bytes);
+      } else {
+        content = '';
+      }
+    } catch (err: any) {
+      // An in-process realm serves file bodies as lazy node streams: the
+      // realm checks existence when it builds the response, but the
+      // underlying open() happens only when we consume the body here. A
+      // file deleted in that window surfaces as an ENOENT on the body
+      // read even though the response itself was ok. That is a
+      // not-found, same as the !response.ok branch above — callers
+      // already treat undefined as "file no longer exists".
+      if (err?.code === 'ENOENT') {
+        readerLog.info(
+          `file ${url.href} disappeared while reading its body (ENOENT); treating as not found`,
+        );
+        return undefined;
+      }
+      throw err;
+    }
+    return content;
+  };
+
   let reader: Reader = {
     readFile: (url: URL, opts?: ReadFileOptions) =>
       withRetries('readFile', url, async (watchdog, progress) => {
-        let response = await fetchSource(url, watchdog, progress);
-        if (!servesFileAt(url, response)) {
-          opts?.onNoFile?.(response.status);
-          await releaseBody(response);
+        let timings = opts?.timings;
+        let requestStart = Date.now();
+        if (timings) {
+          timings.requests++;
+        }
+        let response: ResponseWithNodeStream;
+        try {
+          response = await fetchSource(url, watchdog, progress);
+        } finally {
+          if (timings) {
+            timings.headersMs += Date.now() - requestStart;
+          }
+        }
+        let bodyStart = Date.now();
+        let content: string | undefined;
+        try {
+          content = await readServedContent(
+            url,
+            response,
+            watchdog,
+            progress,
+            opts,
+          );
+        } finally {
+          if (timings) {
+            timings.bodyMs += Date.now() - bodyStart;
+          }
+        }
+        if (content === undefined) {
           return undefined;
         }
-        let content: string;
+        let metadataStart = Date.now();
+        let metadata: Awaited<ReturnType<typeof parseResponseMetadata>>;
         try {
-          if ('nodeStream' in response && response.nodeStream) {
-            // An in-process realm's body is a local file stream with no
-            // network beneath it to stall.
-            watchdog.stop();
-            content = await fileContentToText({
-              content: response.nodeStream,
-            });
-          } else if (response.body) {
-            progress.phase = 'body';
-            let bytes: Uint8Array;
-            try {
-              bytes = await readBodyBytes(
-                response.body,
-                watchdog,
-                (count) => (progress.received += count),
-              );
-            } catch (error) {
-              progress.failedInTransfer = true;
-              throw error;
-            }
-            content = new TextDecoder().decode(bytes);
-          } else {
-            content = '';
+          metadata = await parseResponseMetadata(response, url);
+        } finally {
+          if (timings) {
+            timings.metadataMs += Date.now() - metadataStart;
           }
-        } catch (err: any) {
-          // An in-process realm serves file bodies as lazy node streams: the
-          // realm checks existence when it builds the response, but the
-          // underlying open() happens only when we consume the body here. A
-          // file deleted in that window surfaces as an ENOENT on the body
-          // read even though the response itself was ok. That is a
-          // not-found, same as the !response.ok branch above — callers
-          // already treat undefined as "file no longer exists".
-          if (err?.code === 'ENOENT') {
-            readerLog.info(
-              `file ${url.href} disappeared while reading its body (ENOENT); treating as not found`,
-            );
-            return undefined;
-          }
-          throw err;
         }
-        let { lastModified, created, path } = await parseResponseMetadata(
-          response,
-          url,
-        );
+        let { lastModified, created, path } = metadata;
         return {
           content,
           lastModified,
@@ -794,7 +926,7 @@ export function getReader(
           path,
           ...(Symbol.for('shimmed-module') in response ||
           response.headers.get('X-Boxel-Shimmed-Module')
-            ? { isShimmed: true }
+            ? { isShimmed: true as const }
             : {}),
         };
       }),

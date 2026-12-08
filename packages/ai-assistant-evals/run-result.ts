@@ -1,4 +1,7 @@
+import type { RealmResourceIdentifier } from '@cardstack/runtime-common/realm-identifiers';
+
 import type { RoomAnalysis } from './room-analysis.ts';
+import type { ReadBeforeWriteResult, RoutingResult } from './routing.ts';
 
 // The shape of one run's JSON in the results directory, and the grade read
 // off it. Shared by the spec that writes it and run-eval.ts that turns it
@@ -21,7 +24,7 @@ export interface RunResult {
   realmUrl: string | undefined;
   verdict: Verdict;
   reasons: string[];
-  cardRendered: string | undefined;
+  cardRendered: RealmResourceIdentifier | undefined;
   renderedIn: 'stack' | 'preview' | undefined;
   // The whole run, login and workspace setup included.
   durationSeconds: number;
@@ -32,15 +35,15 @@ export interface RunResult {
   prompts: string[];
   // How many of the prompts were sent before the run ended.
   promptsSent: number;
-  evalCardUrl: string | undefined;
+  evalCardUrl: RealmResourceIdentifier | undefined;
   sessionId: string | undefined;
   // Cards and files copied into the workspace before the first prompt.
-  initialCards: string[];
-  initialFiles: string[];
+  initialCards: RealmResourceIdentifier[];
+  initialFiles: RealmResourceIdentifier[];
   // The cards the evaluation expects the assistant to change, and those of
   // them whose file differs from the seed when the run ends.
-  expectedChangedCards: string[];
-  changedCards: string[];
+  expectedChangedCards: RealmResourceIdentifier[];
+  changedCards: RealmResourceIdentifier[];
   // Source URLs of the skill files the room had enabled.
   skillsUsed: string[];
   // Skill features enabled in the room before the first prompt
@@ -48,6 +51,15 @@ export interface RunResult {
   skillFeatures: string[];
   // The evaluation's own time budget per prompt, when it sets one.
   secondsPerPrompt?: number;
+  // How many popups on Boxel's secure origin the browser blocked, when the
+  // evaluation sets `blockSecurePopups`.
+  securePopupsBlocked?: number;
+  // Whether each question's covering skill was opened, when the evaluation
+  // sets `expectedReads`.
+  routing?: RoutingResult;
+  // Whether each group of skill files was read before the first write, when
+  // the evaluation sets `readBeforeFirstWrite`.
+  readBeforeWrite?: ReadBeforeWriteResult;
   username: string;
   stoppedBy:
     | 'idle'
@@ -62,6 +74,9 @@ export interface RunResult {
   // How often a tool (listing-remix, for one) moved the assistant panel to a
   // room of its own and the runner reopened the evaluation's room.
   roomReturns: number;
+  // Automation gates the runner confirmed for the person, in an evaluation
+  // with `confirmAutomations` (a Preview, a Run now or a switch-on).
+  automationConfirmations?: number;
   // File name, next to this result, of what the workspace held when the run
   // ended: every source file and every indexed card document.
   workspaceSnapshot?: string;

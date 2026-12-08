@@ -1,10 +1,12 @@
 import {
+  type AffinityArgs,
   type AffinityType,
   type RenderRouteOptions,
   type ModuleRenderResponse,
   type PrerenderVisitArgs,
   type ReleaseBatchArgs,
   type RenderVisitResponse,
+  emitAutomationRunEvent,
   logger,
   type RunCommandResponse,
   type CaptureRequestSpec,
@@ -23,22 +25,39 @@ import {
   isAffinityOfRealm,
   isRealmAuthorityAffinityKey,
   realmAffinityKeyOf,
+  renderSessionOf,
   toAffinityKey,
 } from './affinity.ts';
 import { PrerenderCancelledError, throwIfAborted } from './prerender-cancel.ts';
 import { AffinityActivityTracker } from './affinity-activity.ts';
 import { AsyncSemaphore } from './async-semaphore.ts';
+import { runCapacityOf } from './run-capacity.ts';
 import {
   UnresponsiveTabTracker,
   type UnresponsiveTabReport,
 } from './unresponsive-tab-tracker.ts';
 import { formatHeapTelemetry, heapTelemetry } from './heap-telemetry.ts';
+import {
+  CHROME_MEMORY_READ_BUDGET_MS,
+  formatChromeProcessMemory,
+  readCgroupMemory,
+  readChromeProcessMemory,
+  readMemoryLimitMB,
+  type VisitMemory,
+} from './chrome-memory.ts';
+import { RendererMemoryGuard } from './renderer-memory-guard.ts';
+import { PageCreationRecovery } from './page-creation-recovery.ts';
+import { RendererCrashedTabError } from './renderer-crash.ts';
+import { raceNodeTimeout, TIMED_OUT } from './node-race.ts';
 import { maybeAutoCaptureHeapSnapshot } from './heap-snapshot.ts';
 import {
   type BatchOwner,
   computeBatchClearCacheGate,
 } from './batch-ownership-gate.ts';
-import { batchStaleAfterMs } from './prerender-constants.ts';
+import {
+  batchStaleAfterMs,
+  BROWSER_RESTART_PROBE_TIMEOUT_MS,
+} from './prerender-constants.ts';
 import { cardRenderTimeout } from './utils.ts';
 import {
   AffinitySnapshotSampler,
@@ -76,6 +95,14 @@ export class Prerenderer {
   #affinityIdleEvictMs: number;
   #semaphore: AsyncSemaphore;
   #restartInFlight: Promise<void> | null = null;
+  #pageCreationRecovery = new PageCreationRecovery({
+    failingSince: () => this.#pagePool.pageCreationFailingSince,
+    isBlocked: () => this.#stopped || this.#restartInFlight !== null,
+    browserAnswers: () =>
+      this.#browserManager.answersWithin(BROWSER_RESTART_PROBE_TIMEOUT_MS),
+    refill: () => this.#pagePool.retryFailedPageCreation(),
+    restart: () => this.#restartBrowser(),
+  });
   // Count of actual browser restarts performed (coalesced callers share
   // one). Read by tests to assert a flow did NOT pay a restart — e.g. a
   // visit following a cancelled render must acquire a fresh page rather
@@ -84,6 +111,9 @@ export class Prerenderer {
   // Decides when timeouts on unresponsive tabs call for a browser recycle
   // rather than just the tab retirements their evictions already do.
   #unresponsiveTabs = new UnresponsiveTabTracker();
+  // Kills a runaway renderer before it takes the task to its memory limit.
+  // See renderer-memory-guard.ts.
+  #memoryGuard: RendererMemoryGuard;
   // `clearCache` batch ownership. Maps affinityKey to the batches holding the
   // affinity's warm loader, batch id → when each last started a visit there.
   // Several at once is normal: index passes of one realm run one per writer
@@ -165,6 +195,18 @@ export class Prerenderer {
     this.#affinityIdleEvictMs = this.#resolveAffinityIdleEvictMs();
     this.#startCleanupLoop();
     this.#startQueueSnapshotLoop();
+    this.#memoryGuard = new RendererMemoryGuard({
+      readCgroup: () => readCgroupMemory('/sys/fs/cgroup'),
+      readMemory: async () => {
+        let memory = await raceNodeTimeout(
+          readChromeProcessMemory(this.#browserManager.browserPid()),
+          CHROME_MEMORY_READ_BUDGET_MS,
+        );
+        return memory === TIMED_OUT ? null : memory;
+      },
+      readLimit: () => readMemoryLimitMB('/sys/fs/cgroup'),
+    });
+    this.#memoryGuard.start();
     void this.#pagePool.warmStandbys().catch((e) => {
       if (e instanceof StandbyTargetNotReadyError) {
         log.debug(
@@ -242,6 +284,17 @@ export class Prerenderer {
     return this.#pagePool.currentMaxPages;
   }
 
+  // Whether the browser is failing to make pages, reported on every manager
+  // heartbeat. See `PagePool.pageCreationFailing`.
+  get pageCreationFailing(): boolean {
+    return this.#pagePool.pageCreationFailing;
+  }
+
+  // Called on every manager heartbeat. See `PageCreationRecovery`.
+  async retryFailedPageCreation(): Promise<void> {
+    await this.#pageCreationRecovery.run();
+  }
+
   // Test-only seam — see PagePool.__test_seedRevokedException.
   __test_seedRevokedException(
     pageId: string,
@@ -266,6 +319,7 @@ export class Prerenderer {
       clearInterval(this.#queueSnapshotInterval);
       this.#queueSnapshotInterval = undefined;
     }
+    this.#memoryGuard.stop();
     this.#affinitySnapshotSampler.shutdown();
     await this.#pagePool.closeAll();
     await this.#browserManager.stop();
@@ -553,6 +607,14 @@ export class Prerenderer {
             );
             throw e;
           }
+          // The pool had only a crashed tab to give. The browser is fine, so
+          // a restart would only cost every other affinity its warm tabs.
+          if (e instanceof RendererCrashedTabError) {
+            log.warn(
+              `module prerender of ${url} (realm ${realm}): ${e.message}`,
+            );
+            throw e;
+          }
           log.error(
             `module prerender attempt for ${url} (realm ${realm}) failed with error, restarting browser`,
             e,
@@ -673,6 +735,7 @@ export class Prerenderer {
 
   async runCommand({
     userId,
+    runRealm,
     auth,
     command,
     commandInput,
@@ -680,7 +743,11 @@ export class Prerenderer {
     priority,
     signal,
   }: {
-    userId: string;
+    // The user a command runs for, on their own affinity. An automation run
+    // names its realm instead, and runs on that realm's run affinity, keyed
+    // by the identity its run token acts as (ADR 025 §1.2).
+    userId?: string;
+    runRealm?: string;
     auth: string;
     command: string;
     commandInput?: Record<string, unknown> | null;
@@ -696,16 +763,24 @@ export class Prerenderer {
     if (this.#stopped) {
       throw new Error('Prerenderer has been stopped and cannot be used');
     }
+    let affinity: AffinityArgs;
+    if (runRealm) {
+      if (renderSessionOf(auth).kind !== 'run') {
+        throw new Error(
+          `a command runs on a realm's affinity only for an automation run, whose auth is its run token`,
+        );
+      }
+      affinity = { affinityType: 'realm', affinityValue: runRealm };
+    } else if (userId) {
+      affinity = { affinityType: 'user', affinityValue: userId };
+    } else {
+      throw new Error('a command needs the user it runs for, or its run realm');
+    }
     let commandStart = Date.now();
-    let affinityKey = toAffinityKey({
-      affinityType: 'user',
-      affinityValue: userId,
-      auth,
-    });
+    let affinityKey = toAffinityKey({ ...affinity, auth });
     try {
       let result = await this.#renderRunner.runCommandAttempt({
-        affinityType: 'user',
-        affinityValue: userId,
+        ...affinity,
         auth,
         command,
         commandInput,
@@ -730,7 +805,7 @@ export class Prerenderer {
         );
         throw e;
       }
-      log.error(`command run attempt failed (user ${userId})`, e);
+      log.error(`command run attempt failed (${affinityKey})`, e);
       throw e;
     }
   }
@@ -857,6 +932,7 @@ export class Prerenderer {
     response: RenderVisitResponse;
     timings: Timings;
     pool: PoolMeta;
+    memory?: VisitMemory;
   }> {
     if (this.#stopped) {
       throw new Error('Prerenderer has been stopped and cannot be used');
@@ -917,6 +993,7 @@ export class Prerenderer {
             response: RenderVisitResponse;
             timings: Timings;
             pool: PoolMeta;
+            memory?: VisitMemory;
           }
         | undefined;
       // CS-10872: see prerenderModule for why totalElapsedMs is
@@ -930,6 +1007,7 @@ export class Prerenderer {
           response: RenderVisitResponse;
           timings: Timings;
           pool: PoolMeta;
+          memory?: VisitMemory;
         };
         try {
           result = await this.#renderRunner.prerenderVisitAttempt({
@@ -962,6 +1040,14 @@ export class Prerenderer {
               affinityKey,
               overallStart,
               url,
+            );
+            throw e;
+          }
+          // The pool had only a crashed tab to give. The browser is fine, so
+          // a restart would only cost every other affinity its warm tabs.
+          if (e instanceof RendererCrashedTabError) {
+            log.warn(
+              `visit prerender of ${url} (realm ${realm}): ${e.message}`,
             );
             throw e;
           }
@@ -1165,6 +1251,22 @@ export class Prerenderer {
   async #runRestart(): Promise<void> {
     log.warn('Restarting prerender browser');
     this.#browserRestartCount++;
+    // The teardown below closes every tab and context over CDP, and against a
+    // browser that is connected but hung each call waits out the protocol
+    // timeout in turn, holding the restart (and every request routed to this
+    // server meanwhile) for many minutes. So a browser that does not answer
+    // the probe is killed first, as the unresponsive-tab recycle does; the
+    // pending calls then reject at once and the teardown runs through.
+    if (
+      !(await this.#browserManager.answersWithin(
+        BROWSER_RESTART_PROBE_TIMEOUT_MS,
+      ))
+    ) {
+      log.warn(
+        `Prerender browser did not answer within ${BROWSER_RESTART_PROBE_TIMEOUT_MS}ms; killing it before the restart tears the pool down`,
+      );
+      this.#browserManager.killBrowserProcess();
+    }
     await this.#pagePool.closeAll();
     if (this.#stopped) {
       // `stop()` arrived while this restart was in flight. Bringing a browser
@@ -1226,6 +1328,22 @@ export class Prerenderer {
     this.#cleanupInterval.unref?.();
   }
 
+  // This server's automation run capacity (`runCapacityOf`), on the
+  // `boxel:automation-runs` channel, while it holds any run tab.
+  #emitRunCapacity(snap: ReturnType<PagePool['getQueueDepthSnapshot']>): void {
+    let capacity = runCapacityOf(snap);
+    if (capacity.runTabs === 0) {
+      return;
+    }
+    emitAutomationRunEvent({
+      kind: 'capacity',
+      at: new Date().toISOString(),
+      ...capacity,
+      totalTabs: snap.totalTabs,
+      maxTabs: this.#pagePool.currentMaxPages,
+    });
+  }
+
   #startQueueSnapshotLoop(): void {
     // Default to 30 s — slow enough not to spam logs during idle, fast
     // enough that a saturation-triggered 150 s abort (CS-10820) lands at
@@ -1262,6 +1380,29 @@ export class Prerenderer {
       } catch (e) {
         log.warn('heap telemetry log failed:', e);
       }
+      // Chrome's side of the task's memory, on its own line for the same
+      // reason as `prerender-heap`: a renderer can climb by gigabytes between
+      // two visit lines, and this tick is what traces the climb while it
+      // happens. Read from `/proc`, so a renderer that has stopped answering
+      // CDP still shows up.
+      void raceNodeTimeout(
+        readChromeProcessMemory(this.#browserManager.browserPid()),
+        CHROME_MEMORY_READ_BUDGET_MS,
+      )
+        .then((memory) => {
+          if (memory && memory !== TIMED_OUT) {
+            log.info(
+              'prerender-chrome-memory %s',
+              formatChromeProcessMemory(memory),
+            );
+          }
+        })
+        .catch((e) => log.warn('chrome memory telemetry log failed:', e));
+      try {
+        this.#emitRunCapacity(snap);
+      } catch (e) {
+        log.warn('automation run capacity telemetry failed:', e);
+      }
       try {
         if (snap.affinities.length === 0 && snap.totalPending === 0) {
           // Quiet path: no active affinities and no pending work. Skip the
@@ -1269,6 +1410,8 @@ export class Prerenderer {
           return;
         }
         let swaps = this.#pagePool.getUnresponsiveTabSwaps();
+        let retirements = this.#pagePool.getUnresettableTabRetirements();
+        let retiredAfterThrow = this.#pagePool.getTabsRetiredAfterThrow();
         let perAffinity = snap.affinities
           .map((a) => {
             let q = a.byQueue;
@@ -1313,7 +1456,19 @@ export class Prerenderer {
             let swapCount = swaps[a.affinityKey] ?? 0;
             let swapDetail =
               swapCount > 0 ? `, unresponsiveSwaps=${swapCount}` : '';
-            return `${a.affinityKey}(tabs=${a.tabCount}, pending=${a.pendingTotal}, max=${a.maxPending}${queueDetail}${admissionDetail}${priorityDetail}${swapDetail})`;
+            // Cumulative count of tabs this affinity has had retired because
+            // a render could not reset them to the standby route afterwards
+            // (see `tab-reset.ts`). Printed once non-zero, like the swaps.
+            let retiredCount = retirements[a.affinityKey] ?? 0;
+            let retiredDetail =
+              retiredCount > 0 ? `, unresettableRetired=${retiredCount}` : '';
+            // Tabs retired, unreset, because a capture or command on them
+            // threw. Separate from the above: a throw says nothing about
+            // whether the content pins its tab.
+            let thrownCount = retiredAfterThrow[a.affinityKey] ?? 0;
+            let thrownDetail =
+              thrownCount > 0 ? `, retiredAfterThrow=${thrownCount}` : '';
+            return `${a.affinityKey}(tabs=${a.tabCount}, pending=${a.pendingTotal}, max=${a.maxPending}${queueDetail}${admissionDetail}${priorityDetail}${swapDetail}${retiredDetail}${thrownDetail})`;
           })
           .join(' ');
         log.info(

@@ -10,7 +10,14 @@ import {
   SupportedMimeType,
 } from '@cardstack/runtime-common';
 import type { LooseSingleCardDocument, Realm } from '@cardstack/runtime-common';
-import { createJWT, setupPermissionedRealmCached } from './helpers/index.ts';
+import {
+  createAutomationRunToken,
+  createJWT,
+  setupPermissionedRealmCached,
+  automationFixture,
+  TEST_AUTOMATION_PATH,
+} from './helpers/index.ts';
+import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 import { secureSessionAuth } from './helpers/secure-session.ts';
 import { startStubVendor, type StubVendor } from './helpers/stub-vendor.ts';
 import { configureOutbound, resetOutbound } from '../lib/outbound/client.ts';
@@ -32,6 +39,8 @@ import {
   type KeyWriteAction,
 } from '../lib/user-keys.ts';
 import { shareKey } from '../lib/key-shares.ts';
+import { configureCredentialRetryDelays } from '@cardstack/runtime-common/automation-run-limits';
+import { automationAdmission } from '../lib/key-bindings.ts';
 import {
   markKeyRejected,
   setKeyGrantSink,
@@ -119,6 +128,8 @@ const budgetCard: LooseSingleCardDocument = {
 };
 
 module(basename(import.meta.filename), function (hooks) {
+  setupCatalogTestSubset(hooks);
+
   let realm: Realm;
   let request: SuperTest<Test>;
   let dbAdapter: PgAdapter;
@@ -142,6 +153,9 @@ module(basename(import.meta.filename), function (hooks) {
       tokenEndpoint: TOKEN_ENDPOINT,
       retryDelaysMs: [1, 1],
     });
+    // What one call does with a failing token endpoint; a run asking again
+    // after a pause is the `oauth-connections` tests'.
+    configureCredentialRetryDelays([]);
     vendor.googleTokenAnswers.length = 0;
     vendor.googleTokensMinted.length = 0;
     vendor.googleTokenLifetime = 3600;
@@ -149,6 +163,7 @@ module(basename(import.meta.filename), function (hooks) {
     setKeyGrantSink((event) => events.push(event));
   });
   hooks.afterEach(function () {
+    configureCredentialRetryDelays();
     setKeyGrantSink(undefined);
     resetGoogleTokens();
     resetOutbound();
@@ -166,6 +181,9 @@ module(basename(import.meta.filename), function (hooks) {
     },
     fileSystem: {
       'sheet.gts': sheetModule,
+      ...automationFixture({
+        operations: [{ type: SHEET, names: ['values', 'files', 'shared'] }],
+      }),
       'budget.json': budgetCard,
     },
     onRealmSetup(args) {
@@ -263,13 +281,20 @@ module(basename(import.meta.filename), function (hooks) {
   }
 
   async function invoke(operation: string, user = OWNER) {
-    let response = (await realm.handlePipeline(
+    let response = (await realm.handleAutomation(
       new Request(`${realmURL.href}_operations`, {
         method: 'POST',
         headers: {
           Accept: OPERATIONS,
           'Content-Type': OPERATIONS,
-          Authorization: `Bearer ${createJWT(realm, user, ['read', 'write'])}`,
+          Authorization: `Bearer ${
+            (
+              await createAutomationRunToken(dbAdapter, realm, user, {
+                automation: TEST_AUTOMATION_PATH,
+                approveBindings: true,
+              })
+            ).token
+          }`,
         },
         body: JSON.stringify({
           'boxel:operations': [
@@ -386,6 +411,45 @@ module(basename(import.meta.filename), function (hooks) {
         },
       ],
       'the refused mint is recorded against its vendor',
+    );
+  });
+
+  test('an automation is admitted while Google accepts the key, refused at admission once it is rejected, and admitted again when its probe is due', async function (assert) {
+    let key = await addServiceAccount();
+    await approve('values', { keyId: key.id });
+    let admission = async () => {
+      let refused = await automationAdmission(dbAdapter, {
+        core: realm.operationCore,
+        realmURL,
+        codeRef: SHEET,
+        operation: 'values',
+        payer: OWNER,
+      });
+      return refused
+        ? { code: refused.error.code, reason: refused.error.meta?.reason }
+        : undefined;
+    };
+    assert.strictEqual(await admission(), undefined, 'a key Google accepts');
+
+    vendor.googleTokenAnswers.push(REFUSED);
+    await invoke('values');
+    assert.strictEqual((await keyRow(key.id)).state, 'rejected');
+    let asked = tokenRequests().length;
+    assert.deepEqual(await admission(), {
+      code: 'credential-rejected',
+      reason: 'rejected',
+    });
+    assert.strictEqual(
+      tokenRequests().length,
+      asked,
+      'admission asks Google nothing',
+    );
+
+    await probeIsDue(key.id);
+    assert.strictEqual(
+      await admission(),
+      undefined,
+      'a run may be the probe, as a call would be',
     );
   });
 
@@ -552,7 +616,10 @@ module(basename(import.meta.filename), function (hooks) {
       share_id: n.share_id,
     }));
     let expected = [
-      ...new Set([OWNER, ...(await fetchDirectWriters(dbAdapter, realmURL))]),
+      ...new Set([
+        OWNER,
+        ...(await fetchDirectWriters(dbAdapter, realmURL, 'localhost')),
+      ]),
     ]
       .sort()
       .map((recipient) => ({

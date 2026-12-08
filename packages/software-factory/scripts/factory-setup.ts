@@ -22,7 +22,8 @@ import {
   hostTestHarnessExists,
   isNodeVersionOk,
   packageRoot,
-  playwrightHeadlessShellPresent,
+  playwrightHeadlessShellDirName,
+  boxelTestBrowserPresent,
   repoRoot,
 } from '../src/preflight.ts';
 
@@ -91,8 +92,9 @@ function main(): void {
     log.info('✓ host dist/tests/index.html present — skipping');
   }
 
-  if (force || !playwrightHeadlessShellPresent()) {
-    // Run from this package (its node_modules has @playwright/test).
+  if (force || !boxelTestBrowserPresent(playwrightHeadlessShellDirName())) {
+    // Only a machine with no installed Chrome needs the shell. Run from this
+    // package (its node_modules has @playwright/test).
     run(
       'Install Playwright Chromium (headless shell)',
       'pnpm',
@@ -100,7 +102,9 @@ function main(): void {
       packageRoot(),
     );
   } else {
-    log.info('✓ Playwright chromium-headless-shell present — skipping');
+    log.info(
+      '✓ Google Chrome or Playwright chromium-headless-shell present — skipping',
+    );
   }
 
   log.info('✓ factory:setup complete.');

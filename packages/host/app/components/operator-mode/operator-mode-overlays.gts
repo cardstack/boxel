@@ -3,6 +3,9 @@ import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import { service } from '@ember/service';
 
+import Pin from '@cardstack/boxel-icons/pin';
+import PinOff from '@cardstack/boxel-icons/pin-off';
+import { or } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
 import { consume } from 'ember-provide-consume-context';
 import { velcro } from 'ember-velcro';
@@ -15,7 +18,7 @@ import {
   Menu,
 } from '@cardstack/boxel-ui/components';
 
-import { cn, or, toMenuItems } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/boxel-ui/helpers';
 import type { MenuItemOptions } from '@cardstack/boxel-ui/helpers';
 
 import {
@@ -28,13 +31,14 @@ import {
 import {
   cardTypeDisplayName,
   cardTypeIcon,
+  isCardInstance,
+  rri,
   type ToolContext,
 } from '@cardstack/runtime-common';
 
 import {
   CardCrudFunctionsContextName,
   CommandContextName,
-  getMenuItems,
 } from '@cardstack/runtime-common';
 
 import AdornContext from '@cardstack/host/components/adorn/adorn-context';
@@ -44,6 +48,7 @@ import {
   AdornCheckmarkSelected,
 } from '@cardstack/host/components/adorn/adorn-select-checkmark';
 
+import SetWorkspacePinTool from '@cardstack/host/tools/set-workspace-pin';
 import { copyOpenableURLToClipboard } from '@cardstack/host/utils/clipboard';
 import { removeCardJsonExtension } from '@cardstack/host/utils/search/types';
 
@@ -53,15 +58,18 @@ import { detectStackItemTypeForTarget } from '../../lib/stack-item';
 
 import Overlays from './overlays';
 
-import type { StackItemRenderedCardForOverlayActions } from './stack-item';
-
-import type { CardDefOrId } from './stack-item';
-import type NetworkService from '../../services/network';
+import type ActionFailuresService from '../../services/action-failures';
+import type OperatorModeStateService from '../../services/operator-mode-state-service';
+import type RealmExtensionsService from '../../services/realm-extensions';
 import type StoreService from '../../services/store';
+import type WorkspacePinsService from '../../services/workspace-pins';
+import type { CardDefOrId } from './stack-item';
+import type { StackItemRenderedCardForOverlayActions } from './stack-item';
 import type {
   BaseDef,
   CardCrudFunctions,
   CardDef,
+  FileDef,
   Format,
 } from '@cardstack/base/card-api';
 
@@ -75,8 +83,11 @@ function shouldRenderCompact(width: number, height: number): boolean {
 
 export default class OperatorModeOverlays extends Overlays {
   overlayClassName = 'actions-overlay';
-  @service declare private network: NetworkService;
+  @service declare private actionFailures: ActionFailuresService;
+  @service declare private operatorModeStateService: OperatorModeStateService;
+  @service declare private realmExtensions: RealmExtensionsService;
   @service declare private store: StoreService;
+  @service declare private workspacePins: WorkspacePinsService;
 
   @consume(CardCrudFunctionsContextName)
   declare private cardCrudFunctions: CardCrudFunctions;
@@ -591,6 +602,18 @@ export default class OperatorModeOverlays extends Overlays {
         }
       : undefined;
 
+    // A prerendered card is only an id; its title is known once it is loaded.
+    // A file is named by its file name.
+    const instance = this.peekInstance(cardDefOrId, renderedCard);
+    const fileName = isFile
+      ? (instance as { name?: unknown } | undefined)?.name
+      : undefined;
+    const subject = isCardInstance(instance)
+      ? instance.cardTitle
+      : typeof fileName === 'string'
+        ? fileName
+        : undefined;
+
     const copyUrlItem: MenuItemOptions = {
       label: isFile ? 'Copy File URL' : 'Copy Card URL',
       action: () =>
@@ -607,7 +630,25 @@ export default class OperatorModeOverlays extends Overlays {
         menuItems.push(editItem);
       }
       menuItems.push(copyUrlItem);
-      if (!isField && this.realm.canWrite(cardId)) {
+      // A workspace pins cards only, never files.
+      let workspacePin =
+        isField || isFile
+          ? undefined
+          : this.workspacePins.pinStateFor(rri(cardId));
+      if (workspacePin) {
+        menuItems.push({
+          label: workspacePin.pinned
+            ? 'Unpin from Workspace'
+            : 'Pin to Workspace',
+          action: () =>
+            new SetWorkspacePinTool(this.toolContext).execute({
+              cardId,
+              pinned: !workspacePin.pinned,
+            }),
+          icon: workspacePin.pinned ? PinOff : Pin,
+        });
+      }
+      if (!isField && this.operatorModeStateService.canDeleteCard(cardId)) {
         menuItems.push({
           label: 'Delete',
           action: () => this.cardCrudFunctions.deleteCard?.(cardDefOrId),
@@ -615,16 +656,25 @@ export default class OperatorModeOverlays extends Overlays {
           dangerous: true,
         });
       }
-      return toMenuItems(menuItems);
+      return this.actionFailures.menuItems(menuItems, { subject });
     }
 
-    const cardMenuItems =
-      (cardDefOrId as CardDef)[getMenuItems]?.({
+    const cardMenuItems = this.realmExtensions.menuItems(
+      cardDefOrId as CardDef | FileDef,
+      {
         canEdit: this.realm.canWrite(cardId),
+        // A field overlay offers no Delete, so it asks the realm nothing.
+        canDelete:
+          !isField && this.operatorModeStateService.canDeleteCard(cardId),
         cardCrudFunctions: this.cardCrudFunctions,
         menuContext: 'interact',
         toolContext: this.toolContext,
-      }) ?? [];
+        workspacePin:
+          isField || isFile
+            ? undefined
+            : this.workspacePins.pinStateFor(rri(cardId)),
+      },
+    );
 
     // Delete and New Card of This Type don't make sense from an embedded field
     // overlay — suppress them by context, not by misreporting canEdit
@@ -641,6 +691,8 @@ export default class OperatorModeOverlays extends Overlays {
     }
     leadingItems.push(viewItem);
 
-    return toMenuItems([...leadingItems, ...visibleItems]);
+    return this.actionFailures.menuItems([...leadingItems, ...visibleItems], {
+      subject,
+    });
   }
 }

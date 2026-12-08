@@ -1,17 +1,28 @@
-import type { DBAdapter, Expression, Querier } from '@cardstack/runtime-common';
+import type {
+  DBAdapter,
+  Expression,
+  Querier,
+  RealmResourceIdentifier,
+} from '@cardstack/runtime-common';
 import {
   addExplicitParens,
   cancelRunningJobsInLaneFamily,
   dbAdapterQuerier,
+  logger,
   param,
+  ri,
   separatedByCommas,
 } from '@cardstack/runtime-common';
+import { forgetDeletedReadRealm } from '@cardstack/runtime-common/automations';
+import { forgetDeletedRealmCommits } from '@cardstack/runtime-common/run-overlay';
 import { indexingConcurrencyGroup } from '@cardstack/runtime-common/jobs/indexing';
 import { prerenderHtmlConcurrencyGroup } from '@cardstack/runtime-common/jobs/prerender-html';
 import { laneFamilyPredicate } from '@cardstack/runtime-common/jobs/lane-family';
 import fsExtra from 'fs-extra';
 const { pathExistsSync, readdirSync, removeSync } = fsExtra;
 import { join, relative } from 'path';
+
+const log = logger('realm-destruction');
 
 // Walk a realm's on-disk directory and return every file's path relative
 // to the realm root. Used by the unpublish handler to drive tombstone
@@ -69,11 +80,14 @@ export function removeRealmFiles(realmPath: string): void {
   }
 }
 
+// Returns the automations in other realms whose runs read this realm, which
+// it takes the realm from (`forgetDeletedReadRealm`), for the caller to pause
+// once the delete commits.
 export async function removeRealmDatabaseArtifacts(args: {
   dbAdapter: DBAdapter;
   realmURL: string;
   querier?: Querier;
-}) {
+}): Promise<RealmResourceIdentifier[]> {
   let { dbAdapter, realmURL, querier } = args;
   let q = querier ?? dbAdapterQuerier(dbAdapter);
   // Both of the realm's job lane families must be drained, every lane of
@@ -85,7 +99,19 @@ export async function removeRealmDatabaseArtifacts(args: {
     indexingConcurrencyGroup(realmURL),
     prerenderHtmlConcurrencyGroup(realmURL),
   ]) {
-    await cancelRunningJobsInLaneFamily(dbAdapter, laneFamily, q);
+    let cancelled = await cancelRunningJobsInLaneFamily(
+      dbAdapter,
+      laneFamily,
+      q,
+    );
+    // A cancelled job's handler is not stopped: its worker lets go of it at
+    // its next status check (see the queue's RUNNING_JOB_STATUS_CHECK_MS).
+    // Naming the jobs here pairs each with that worker's log line.
+    if (cancelled.length > 0) {
+      log.info(
+        `cancelling running job(s) ${cancelled.join(', ')} in ${laneFamily}, since ${realmURL} is being removed`,
+      );
+    }
 
     let pendingJobs = (await q([
       `SELECT id FROM jobs WHERE`,
@@ -143,4 +169,44 @@ export async function removeRealmDatabaseArtifacts(args: {
   // Its bindings too, for the same reason: a realm later made at the same URL
   // starts with no operation approved. A share's bindings went with the share.
   await q([`DELETE FROM key_bindings WHERE realm_url =`, param(realmURL)]);
+  // Its automation runs too: a run is found by its automation, trigger and
+  // slot, so a realm later made at the same URL would otherwise find the
+  // deleted realm's finished run where it means to start a new one.
+  await q([`DELETE FROM automation_runs WHERE realm =`, param(realmURL)]);
+  // And its switched-on automations, so a realm later made at the same URL
+  // starts with none on, paid for by no one.
+  let removedAutomations = (await q([
+    `DELETE FROM automations WHERE realm =`,
+    param(realmURL),
+    `RETURNING automation_id`,
+  ])) as { automation_id: string }[];
+  // And their history of changes, which outlives an automation switched off
+  // (see the `automation_changes` migration), so a realm later made at the
+  // same URL doesn't chart the deleted realm's pauses and payers.
+  if (removedAutomations.length > 0) {
+    await q([
+      `DELETE FROM automation_changes WHERE automation_id IN`,
+      ...(addExplicitParens(
+        separatedByCommas(
+          removedAutomations.map(({ automation_id }) => [param(automation_id)]),
+        ),
+      ) as Expression),
+    ]);
+  }
+  // And the record of the files its automations created, whose files went
+  // with the realm.
+  await q([`DELETE FROM automation_files WHERE realm_url =`, param(realmURL)]);
+  await q([
+    `DELETE FROM automation_storage_days WHERE realm =`,
+    param(realmURL),
+  ]);
+  // And the realm from every decided commit of a run in another realm that
+  // hasn't written it yet, with the files those runs staged for it, so the
+  // commit's other realms can land. A run that hasn't decided keeps its
+  // files, and its commit check, which finds the realm gone, saves nothing.
+  await forgetDeletedRealmCommits(q, realmURL);
+  // And the realm from the snapshots of the automations in other realms whose
+  // runs read it, so a realm later made at the same URL isn't read by an
+  // automation whose payer agreed to reading this one.
+  return await forgetDeletedReadRealm(q, ri(realmURL));
 }

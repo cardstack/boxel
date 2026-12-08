@@ -1,9 +1,14 @@
 ---
 name: oauth-connections
-description: Operate and diagnose OAuth clients and connections — the `oauth-client` and `oauth-connection` key kinds, the `oauth_clients`, `platform_oauth_clients` (and its `platform_oauth_client_history`), `oauth_connections` and `oauth_connect_requests` tables, connecting through a client from the secure window (`/_oauth/connections`, the vendor's redirect back to `/_oauth/callback`), how access tokens are minted and refreshed in memory, and what each refresh error means — `credential-rejected` with `meta.reason` `rejected` (`invalid_grant`), `needs-admin` (`invalid_client`, or a client deleted, unshared or suspended) and `unavailable` (5xx, timeouts, `temporarily_unavailable` after retries). Also the platform's own clients (`boxel realm-server keys --kind oauth-client`, `/_platform-oauth-clients`), the Boxel (read-only) GitHub App among them — its GitHub settings, who administers it, rotating its secret and installing it in an organization — and why a token endpoint is never a grant's destination. Use when a user reports a connection that stopped working, a Reconnect they're asked for, a client every teammate's connection broke on, a sign-in that comes back with an error, when adding or rotating a platform client, or when changing `lib/oauth.ts`, `handlers/handle-oauth.ts` or `lib/outbound/token-endpoints.ts`.
+description: Operate and diagnose Boxel signing in to outside vendors (GitHub, Google and others) as their OAuth client — outside apps signing in to Boxel is the other direction, in the `oauth-provider` skill. Covers OAuth clients and connections — the `oauth-client` and `oauth-connection` key kinds, the `oauth_clients`, `platform_oauth_clients` (and its `platform_oauth_client_history`), `oauth_connections` and `oauth_connect_requests` tables, connecting through a client from the secure window (`/_oauth/connections`, the vendor's redirect back to `/_oauth/callback`), how access tokens are minted and refreshed in memory, and what each refresh error means — `credential-rejected` with `meta.reason` `rejected` (`invalid_grant`), `needs-admin` (`invalid_client`, or a client deleted, unshared or suspended) and `unavailable` (5xx, timeouts, `temporarily_unavailable` after retries). Also how an automation run with nobody online refreshes and retries (`unavailable` asked again after pauses, `rejected` and `needs-admin` ending the run and recording the credential on it, a vendor's 401 to a minted token asked once more) and who is told (`automationCredentialNotices`). Also the platform's own clients (`boxel realm-server keys --kind oauth-client`, `/_platform-oauth-clients`), the Boxel (read-only) GitHub App among them — its GitHub settings, who administers it, rotating its secret and installing it in an organization — and why a token endpoint is never a grant's destination. Use when a user reports a connection that stopped working, a Reconnect they're asked for, a client every teammate's connection broke on, a sign-in that comes back with an error, when adding or rotating a platform client, or when changing `lib/oauth.ts`, `handlers/handle-oauth.ts` or `lib/outbound/token-endpoints.ts`.
 ---
 
 # OAuth clients and connections (operators)
+
+This skill is Boxel as an OAuth **client**: Boxel signs in to an outside
+vendor for a user. Boxel as an OAuth **provider**, where an outside app signs
+in to Boxel, is the `oauth-provider` skill; the two share no tables, routes
+or tokens.
 
 Many APIs authenticate a person by OAuth. Two kinds of key carry it:
 
@@ -121,9 +126,24 @@ records that client's id and token endpoint when the person signs in, and
 mints only through a client that still has both. A share a writer swaps
 another app into keeps serving connections only when the new key is the
 same app (a rotated secret, or the same app stored by another writer); for
-another app, the connections need an administrator and their refresh tokens
-are never sent, so a client swapped into a share can't collect the refresh
-tokens another app was issued.
+another app, the connections stop minting and their refresh tokens are never
+sent, so a client swapped into a share can't collect the refresh tokens
+another app was issued. When the new app is for the same service (its token
+endpoint on the same origin as the one the connection records), each
+connection's owner reconnects through the share, which signs in through the
+app the share holds and pins the connection to it: the reconnect lists that
+app (`GET /_oauth/clients?reconnect=`) to an owner who still reads the
+share's realm, and the key listing gives the connection the status
+`app-replaced`, which the key page draws with Reconnect. A reconnect keeps the
+connection's grants, which were approved for its service's destinations, and
+sending holds a key only to its kind, never to its client's API hosts. So a
+share holding another service's app, an app whose API hosts don't cover every
+destination the connection has a grant for (two Google apps share a token
+endpoint but not their APIs), or a key that isn't a sign-in app offers no
+reconnect, and starting one is refused 409: the owner connects a new account
+instead. A payer who no longer reads the share's realm can't reconnect
+through it either, so a run's notice goes to the realm's direct writers
+(`fix-share`) instead of the payer.
 
 **Grants of a minting key hold a marker, not a secret.** A refresh token
 rotates on every refresh and only ever goes to a token endpoint, so a grant of
@@ -148,15 +168,40 @@ A refresh (or a code exchange) the token endpoint refuses is classified once,
 and every call through the key is refused **`credential-rejected`, 424**, with
 `meta.reason`, `meta.slot` and `meta.destination`. Nothing is sent to the API.
 
-| `meta.reason` | Token endpoint said                                                                                    | What changed                                                                                                  | Who fixes it                                                                                                           |
-| ------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `rejected`    | `invalid_grant` (revoked, expired, or a refresh token spent elsewhere)                                 | `user_keys.state = 'rejected'`, `oauth_connections.rejected_at`; later calls are refused without asking       | The connection's owner: Reconnect in the secure window (signs in through the client again; same key, grants, bindings) |
-| `needs-admin` | `invalid_client` / `unauthorized_client`, or a bare 401                                                | `oauth_clients.state` (or `platform_oauth_clients.state`) = `broken`; every connection through it is affected | The client's owner replaces its secret (`PATCH /_user-keys/:id`), or an operator replaces a platform client's          |
-| `needs-admin` | — (not asked: the client is gone, its share is suspended or unshared, or its share's key was deleted)  | nothing; the connection's client reference is null, or its share isn't active                                 | A direct writer resumes the share, or swaps in a key for the same app (the same client id and token endpoint)          |
-| `unavailable` | 5xx, a timeout, a dropped connection or `temporarily_unavailable`, after the retries (0.5 s, then 2 s) | nothing                                                                                                       | Nobody: the next call tries again                                                                                      |
+| `meta.reason` | Token endpoint said                                                                                    | What changed                                                                                                  | Who fixes it                                                                                                                                                            |
+| ------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rejected`    | `invalid_grant` (revoked, expired, or a refresh token spent elsewhere)                                 | `user_keys.state = 'rejected'`, `oauth_connections.rejected_at`; later calls are refused without asking       | The connection's owner: Reconnect in the secure window (signs in through the client again; same key, grants, bindings)                                                  |
+| `needs-admin` | `invalid_client` / `unauthorized_client`, or a bare 401                                                | `oauth_clients.state` (or `platform_oauth_clients.state`) = `broken`; every connection through it is affected | The client's owner replaces its secret (`PATCH /_user-keys/:id`), or an operator replaces a platform client's                                                           |
+| `needs-admin` | — (not asked: the client is gone, its share is suspended or unshared, or its share's key was deleted)  | nothing; the connection's client reference is null, or its share isn't active                                 | A direct writer resumes the share, or swaps in a key for the same app (the same client id and token endpoint)                                                           |
+| `needs-admin` | — (not asked: the share holds another app than the one the connection's tokens were issued to)         | nothing; the share's key is another client, or a key nobody signs in through                                  | The connection's owner reconnects through the share's app for the same service, or connects through another client when the share holds no sign-in app for that service |
+| `unavailable` | 5xx, a timeout, a dropped connection or `temporarily_unavailable`, after the retries (0.5 s, then 2 s) | nothing                                                                                                       | Nobody: the next call tries again                                                                                                                                       |
 
 GitHub answers a refused grant with **200** and an `error` in the body; that is
 classified the same way.
+
+### Before a call: admission and readiness
+
+Every call, an automation's admission (`automationAdmission`) and readiness
+(`_capabilities`) check a slot's binding the same way (`checkSlots` in
+`lib/key-bindings.ts`). For an OAuth connection or a `client_credentials`
+client, that check asks the database what the key can mint
+(`mintingRefusal` in `lib/oauth.ts`), without opening the key or asking the
+vendor. It refuses the slot `credential-rejected` when:
+
+- **`reason: 'rejected'`**: the connection's vendor refused it
+  (`user_keys.state = 'rejected'`), or an access-only token is past
+  `access_expires_at`;
+- **`reason: 'needs-admin'`**: its client is broken, deleted, unshared or
+  suspended, or a `client_credentials` client isn't `active`.
+
+So an unattended run whose connection or client can't mint ends at admission
+and never starts its script. Readiness answers `credential-rejected` to the
+card for `rejected`, and `needs-admin` for `needs-admin`, since the connection
+itself is fine and reconnecting goes through the same client. A call refused
+here logs `mint-failed` with its reason, as a refusal at the token endpoint
+does; admission and readiness log nothing. A token endpoint that is failing at the moment (`unavailable`) can't
+be known in advance, so only the call that asks it finds out. A call refused
+here is refused before it counts against the key's limits.
 
 The realm server logs on `realm:oauth`: `OAuth connection <id> was refused as
 invalid_grant`, `an OAuth client (key <id> | platform <id>) was refused by its
@@ -183,6 +228,63 @@ WHERE n.client_key_id = '<client key id>' OR s.key_id = '<client key id>';
 
 The tables are withheld from `readonly_role`, like `user_keys`; query them as
 the application role, and select metadata columns only.
+
+## Unattended runs
+
+An automation run that comes due with nobody online mints and refreshes
+exactly as above: under the connection's refresh lease, through the same
+in-memory cache. What differs is what a refused credential does to the run.
+Only a run's calls (`callApiMode: 'automation'`) take these paths; an
+interactive call is refused as the tables above say, and is never retried.
+The executor is `callApiOperation` in `runtime-common/card-operations/call-api.ts`,
+and the run's side is its `CallApiRunMeter` (`automation-run-limits.ts`).
+
+| A run's call is refused, or answered               | What happens                                                                                                                                                                                                                                                                                                                                                                                           |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `credential-rejected`, `unavailable`               | Its slots are filled again after a pause (`DEFAULT_CREDENTIAL_RETRY_DELAYS_MS`: 5 s, 15 s, 45 s), each fill retrying the token request itself as usual, while the run is still running, checked before and after each pause. Each pause logs a `call-api` line ending `asking again in N s`. Once the pauses run out, only the call is refused; the run goes on                                        |
+| `credential-rejected`, `rejected` or `needs-admin` | The call is refused and **the run ends** as an error, `error_reason = 'credential-rejected'`, its message the refusal's detail, discarding its overlay, as a cap does. A script can't catch its way past it                                                                                                                                                                                            |
+| A vendor's 401 to a stored key                     | Rejects the grant (see the `user-keys` skill's rejected grants) and is refused `credential-rejected` with no reason, which ends the run like `rejected`                                                                                                                                                                                                                                                |
+| A vendor's 401 to a minted access token            | Asked once more with the token the key mints then: another process may have just refreshed the connection, which revokes the previous access token at a vendor such as GitHub. The retry is a request like any other: admitted only while the run runs, it counts against `callApiCalls` and `responseBytes` and gets its own `key_uses` row. A second 401 is the vendor's answer, given to the script |
+
+Admission refuses a run whose connection or client can't mint before it
+starts (see above). The realm records the credential on the run as it
+answers the worker, and the worker ends the run with the same code.
+
+**What the run records.** A run that ended on a credential a person must fix
+records `automation_runs.credential_reason` (`rejected` or `needs-admin`)
+and the share its refused slot is filled from (`credential_share_id`, for an
+`{{apiKey}}` slot) or the personal key that fills it (`credential_key_id`,
+for a `{{userKey}}` slot: the payer's connection).
+
+**Who is told.** `automationCredentialNotices` in
+`realm-server/lib/automation-credential-notices.ts` reads, for such a run,
+the notices that stand, against the key, its client and its share as they
+are now (`mintingFix` in `lib/oauth.ts` names the part that is broken):
+
+| Notice          | Stands while                                                                                                                                                                              | Who is told                             | What fixes it                                                                                                                 |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `reconnect`     | The payer's connection is rejected, or its access-only token expired; with `cause: 'app-replaced'`, the share it signed in through holds another working sign-in app for the same service | The payer                               | Reconnect in the secure window, opened with `#reconnect=<key id>` (`reconnectFragment`), through the app the share holds      |
+| `connect-again` | The client the payer's connection signed in through was deleted, or (`cause: 'share-holds-no-app'`) its share holds no sign-in app for the same service, so a reconnect can't help        | The payer                               | Connect through a client that exists, from the secure window's connect page, and approve the operation for the new connection |
+| `fix-client`    | The client it mints through is broken: the connection's own client, the sign-in app its share holds, or an `{{apiKey}}` share's `client_credentials` client                               | The client key's owner                  | The owner replaces the client's secret                                                                                        |
+| `fix-share`     | The share is suspended, unshared or holds no key, or holds a key the vendor refused                                                                                                       | The direct writers of the share's realm | A direct writer resumes the share or swaps a working key in                                                                   |
+
+So a notice ends once what it reports is fixed, with nothing to clear. A
+broken platform client tells no one here: an operator replaces it (see
+[Platform clients](#platform-clients)). A personal key that isn't a
+connection, refused at its destination, already leaves its owner the key's
+own notice (`user_key_grant_notices`).
+
+```sql
+-- Runs that ended on a credential, and what they record.
+SELECT id, automation_id, acts_as, finished_at, credential_reason,
+       credential_share_id, credential_key_id, error_message
+  FROM automation_runs
+ WHERE error_reason = 'credential-rejected'
+ ORDER BY finished_at DESC LIMIT 20;
+-- A run's retries and its refused call, from its log.
+SELECT at, message FROM automation_run_log
+ WHERE run_id = '<run id>' AND kind = 'call-api' ORDER BY seq;
+```
 
 ## Platform clients
 
@@ -382,7 +484,19 @@ answers as if they didn't exist. Both are installed at
   only for the person who started it, GitHub's error codes, another person's
   client fencing off nothing, a cached token stopping with its client, minting
   again after another process's refresh, access-only expiry, reconnecting
-  through the same client, and fresh grant markers on reconnect.
+  through the same client, and fresh grant markers on reconnect. Also an
+  automation's admission for each kind of minting key: admitted while it can
+  mint, refused `credential-rejected` for a rejected connection, an expired
+  access-only token, a broken client or suspended client share
+  (`needs-admin`), and a broken `client_credentials` client. And unattended
+  runs: a rejected connection and a broken client each end the run and tell
+  the payer or the client's owner until fixed, a suspended client share is
+  recorded at admission and tells the realm's direct writers, a share swapped
+  to another app tells the payer to reconnect through it (or that app's owner
+  while it is broken), a share swapped to a key nobody signs in through tells
+  the payer to connect again, `unavailable`
+  is asked again and then refuses only the call, and a 401 to a minted token
+  is asked once more, and only once, and only for a run.
 - `packages/realm-server/tests/system-keys-test.ts` — the platform client
   operator routes: each add, secret replace and delete recorded with its note,
   the caller's address and the token's signing time, never the secret; a

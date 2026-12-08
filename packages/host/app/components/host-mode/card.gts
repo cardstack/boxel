@@ -3,10 +3,11 @@ import { cancel, next, scheduleOnce } from '@ember/runloop';
 import Component from '@glimmer/component';
 import { cached } from '@glimmer/tracking';
 
+import { bool } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
 
 import { BoxelButton, CardContainer } from '@cardstack/boxel-ui/components';
-import { bool, cn } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/boxel-ui/helpers';
 
 import CardRenderer from '@cardstack/host/components/card-renderer';
 import CardError from '@cardstack/host/components/operator-mode/card-error';
@@ -176,6 +177,12 @@ export default class HostModeCard extends Component<Signature> {
            document and bounces the UA canvas into view behind the card. */
         overscroll-behavior: none;
         position: relative;
+      }
+
+      /* The page takes focus after a navigation inside the app, as the place
+         to continue from. It is not a control, so it shows no focus ring. */
+      .host-mode-card.is-primary:focus {
+        outline: none;
       }
 
       .message {

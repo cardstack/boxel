@@ -27,6 +27,8 @@ export interface RoomAnalysis {
   // the call. A search the host refused still counts: it is the route the
   // model chose.
   realmSearches: Record<string, number>;
+  // Requests the host ran and answered as applied, by tool name.
+  appliedToolCalls: Record<string, number>;
   failedToolCalls: { name: string; reason: string }[];
   // Requests the host never answered: the signature of a stuck host.
   unansweredToolCalls: number;
@@ -45,19 +47,40 @@ export interface RoomAnalysis {
   // The turn whose call made the first applied write, by run-realm-code or by
   // another writing tool.
   firstWriteTurn: number | undefined;
+  // The turn whose call first asked for a write, whatever its result. A
+  // run-realm-code script that writes and then throws reports failed, yet the
+  // files it wrote before throwing are saved, so `firstWriteTurn` can miss the
+  // real first write. A rejected write counts here too, which errs on the
+  // strict side for a check that asks for a read before it.
+  firstWriteRequestTurn: number | undefined;
   // Prompt tokens on the turn after the first skill read (turn one without a
   // read): the first prompt that carries the full tool list and no
   // conversation beyond the skills, so it tracks the size of the tool list.
   coldPromptTokens: number | undefined;
-  // URLs the model read with readRealmFile. A skill file under test that is
-  // missing here was never in the model's context.
+  // URLs the model read with readRealmFile, counting only reads whose result
+  // was applied. A skill file under test that is missing here was never in
+  // the model's context.
   filesRead: string[];
+  // The same reads split by the user prompt they followed: entry n holds
+  // what was read after the nth prompt and before the next. The runner's
+  // `boxel-debug:` commands and edits of earlier messages are not prompts.
+  readsByPrompt: string[][];
+  // The same reads, and the `realmCodeReads` below, kept only when they came
+  // on a turn before
+  // `firstWriteRequestTurn`, so the model had the file in front of it when it
+  // wrote. A read asked for in the same reply as the write doesn't count: the
+  // model sent both at once, without the file. With no write at all, every
+  // read counts.
+  readsBeforeFirstWrite: string[];
+  // Literal paths read with realm.fs.readText in applied run-realm-code
+  // calls. Kept apart from `filesRead`, which the routing check scores.
+  realmCodeReads: string[];
   filesWritten: string[];
   showCardIds: string[];
   lastBotBody: string;
 }
 
-const BOT_MESSAGE_MSGTYPE = 'app.boxel.message';
+const BOXEL_MESSAGE_MSGTYPE = 'app.boxel.message';
 const TOOL_REQUESTS_KEY = 'app.boxel.toolRequests';
 // Tools, other than run-realm-code, whose applied call writes into a realm.
 // Tool names carry a hash suffix (`copy-card_eefc`), so match the prefix. The
@@ -72,8 +95,22 @@ const WRITE_TOOL =
 const REALM_CODE_WRITE =
   /realm\.(?:fs\.(?:(?:writeText|replace|writeBytes|(delete))\(\s*|(?:copy|download)\(\s*(?:(['"`])[^'"`]*\2|[^,()]+)\s*,\s*)|cards\.update\(\s*)(?:(['"`])([^'"`]+)\3)?/g;
 const REALM_SEARCH = /realm\.(cards|entries)\.search\(/g;
+// A realm.fs.readText call with a literal path.
+const REALM_CODE_READ = /realm\.fs\.readText\(\s*(['"`])([^'"`]+)\1/g;
 // A realm.* call such as `realm.fs.readText(` or `realm.cards.update(`.
 const REALM_ACTION = /\brealm((?:\.[A-Za-z_$][\w$]*)+)\s*\(/g;
+
+// switch-submode with `createFile`, called from interact mode, writes a new
+// empty file at the code path (or beside it, under a name that doesn't
+// clash) before it opens code mode. Counted only when its result was
+// applied.
+function createsFile(name: string, rawArguments: unknown): boolean {
+  if (!name.startsWith('switch-submode')) {
+    return false;
+  }
+  let args = parseArguments(rawArguments);
+  return (args.attributes?.createFile ?? args.createFile) === true;
+}
 
 function searchRealmLabel(realm: unknown): string {
   if (typeof realm !== 'string' || realm === '') {
@@ -124,6 +161,7 @@ export function analyzeRoom(
     cacheWindowTurns: 0,
     toolCalls: {},
     realmSearches: {},
+    appliedToolCalls: {},
     failedToolCalls: [],
     unansweredToolCalls: 0,
     emptyBotReplies: 0,
@@ -131,13 +169,20 @@ export function analyzeRoom(
     toolWrites: 0,
     realmActions: {},
     firstWriteTurn: undefined,
+    firstWriteRequestTurn: undefined,
     coldPromptTokens: undefined,
     filesRead: [],
+    readsByPrompt: [],
+    readsBeforeFirstWrite: [],
+    realmCodeReads: [],
     filesWritten: [],
     showCardIds: [],
     lastBotBody: '',
   };
 
+  // Each applied read with the turn that asked for it, to compare with
+  // `firstWriteRequestTurn` once every turn is counted.
+  let appliedReads: { url: string; turn: number }[] = [];
   // Tool results are keyed by the request id they answer.
   let firstSkillReadTurn: number | undefined;
   // Turns that read files: a read can add a skill's tools, and tools lead the
@@ -180,7 +225,7 @@ export function analyzeRoom(
       continue;
     }
     if (
-      content.msgtype !== BOT_MESSAGE_MSGTYPE ||
+      content.msgtype !== BOXEL_MESSAGE_MSGTYPE ||
       content.isStreamingFinished !== true
     ) {
       continue;
@@ -196,12 +241,25 @@ export function analyzeRoom(
   }
 
   for (let event of sorted) {
-    if (event.type !== 'm.room.message' || event.sender !== botUserId) {
+    if (event.type !== 'm.room.message') {
       continue;
     }
     let content = event.content;
+    if (event.sender !== botUserId) {
+      // Reads are credited per prompt, so only a prompt starts a new entry:
+      // not a debug command, an edit of an earlier message, or any other
+      // message the host sends from the user's account.
+      if (
+        content.msgtype === BOXEL_MESSAGE_MSGTYPE &&
+        content['m.relates_to']?.rel_type !== 'm.replace' &&
+        !String(content.body ?? '').startsWith('boxel-debug:')
+      ) {
+        result.readsByPrompt.push([]);
+      }
+      continue;
+    }
     if (
-      content.msgtype !== BOT_MESSAGE_MSGTYPE ||
+      content.msgtype !== BOXEL_MESSAGE_MSGTYPE ||
       content.isStreamingFinished !== true
     ) {
       continue;
@@ -246,17 +304,32 @@ export function analyzeRoom(
       let outcome = toolResults.get(request.id);
       if (!outcome) {
         result.unansweredToolCalls++;
-      } else if (outcome.key !== 'applied') {
+      } else if (outcome.key === 'applied') {
+        result.appliedToolCalls[name] =
+          (result.appliedToolCalls[name] ?? 0) + 1;
+      } else {
         result.failedToolCalls.push({ name, reason: outcome.reason });
       }
-      if (name === 'readRealmFile') {
+      // A read whose result wasn't applied never reached the model.
+      if (name === 'readRealmFile' && outcome?.key === 'applied') {
         let args = parseArguments(request.arguments);
         let urls = args.attributes?.urls ?? args.urls;
         if (Array.isArray(urls)) {
-          result.filesRead.push(
-            ...urls.filter((u: unknown): u is string => typeof u === 'string'),
+          let read = urls.filter(
+            (u: unknown): u is string => typeof u === 'string',
           );
+          result.filesRead.push(...read);
+          appliedReads.push(
+            ...read.map((url: string) => ({ url, turn: result.turns })),
+          );
+          result.readsByPrompt[result.readsByPrompt.length - 1]?.push(...read);
         }
+      }
+      if (WRITE_TOOL.test(name)) {
+        result.firstWriteRequestTurn ??= result.turns;
+      }
+      if (outcome?.key === 'applied' && createsFile(name, request.arguments)) {
+        result.firstWriteRequestTurn ??= result.turns;
       }
       if (WRITE_TOOL.test(name) && outcome?.key === 'applied') {
         result.toolWrites++;
@@ -272,6 +345,9 @@ export function analyzeRoom(
               (result.realmActions[action] ?? 0) + 1;
           }
         }
+        if (typeof code === 'string' && code.search(REALM_CODE_WRITE) !== -1) {
+          result.firstWriteRequestTurn ??= result.turns;
+        }
         let realmLabel = searchRealmLabel(args.attributes?.realm ?? args.realm);
         for (let match of typeof code === 'string'
           ? code.matchAll(REALM_SEARCH)
@@ -281,6 +357,19 @@ export function analyzeRoom(
               ? `cards.search ${realmLabel}`
               : 'entries.search';
           result.realmSearches[key] = (result.realmSearches[key] ?? 0) + 1;
+        }
+      }
+      if (name.startsWith('run-realm-code') && outcome?.key === 'applied') {
+        // A literal path read with realm.fs.readText reached the model as
+        // much as a readRealmFile did. Paths outside the skills realm are
+        // dropped when the reads are scored.
+        let readArgs = parseArguments(request.arguments);
+        let readCode = readArgs.attributes?.code ?? readArgs.code;
+        if (typeof readCode === 'string') {
+          for (let match of readCode.matchAll(REALM_CODE_READ)) {
+            result.realmCodeReads.push(match[2]!);
+            appliedReads.push({ url: match[2]!, turn: result.turns });
+          }
         }
       }
       if (name.startsWith('run-realm-code') && outcome?.key === 'applied') {
@@ -334,7 +423,16 @@ export function analyzeRoom(
     }
   }
 
+  let firstWrite = result.firstWriteRequestTurn;
+  result.readsBeforeFirstWrite = [
+    ...new Set(
+      appliedReads
+        .filter(({ turn }) => firstWrite === undefined || turn < firstWrite)
+        .map(({ url }) => url),
+    ),
+  ];
   result.filesWritten = [...new Set(result.filesWritten)];
   result.filesRead = [...new Set(result.filesRead)];
+  result.realmCodeReads = [...new Set(result.realmCodeReads)];
   return result;
 }

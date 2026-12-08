@@ -27,12 +27,16 @@ import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 import { logger } from '@cardstack/runtime-common';
 import {
   addToCreditsLedger,
+  getLedgerEntries,
   getUserByMatrixUserId,
   sumUpCreditsLedger,
 } from '@cardstack/billing/billing-queries';
 import { AllowedProxyDestinations } from '../lib/allowed-proxy-destinations.ts';
 import { setSystemKeyResponseCap } from '../lib/system-keys.ts';
-import { MAX_IN_FLIGHT_CALLS_PER_USER } from '../lib/billable-call.ts';
+import {
+  billableCallLine,
+  MAX_IN_FLIGHT_CALLS_PER_USER,
+} from '../lib/billable-call.ts';
 import {
   configureOutbound,
   OutboundRefusedError,
@@ -305,9 +309,155 @@ module(basename(import.meta.filename), function () {
           },
           { timeoutMessage: 'Credits should be deducted (50 - 3 = 47)' },
         );
+        assert.deepEqual(
+          (await getLedgerEntries(dbAdapter, { userId: user!.id }))
+            .filter((entry) => entry.creditAmount < 0)
+            .map(({ chargeKind, realm, runId, creditAmount }) => ({
+              chargeKind,
+              realm,
+              runId,
+              creditAmount,
+            })),
+          [{ chargeKind: 'ai', realm: null, runId: null, creditAmount: -3 }],
+          "the session's user is billed one AI charge that names no run",
+        );
       } finally {
         mockFetch.restore();
         global.fetch = originalFetch;
+      }
+    });
+
+    test("the billable call's timing line carries the request's correlation id and splits its time", async function (assert) {
+      const upstreamDelayMs = 50;
+      let stubWaitedMs: number | undefined;
+      const mockFetch = sinon.stub(global, 'fetch');
+      mockFetch.callsFake(async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/chat/completions')) {
+          // Long enough that the upstream stage is measurably the largest.
+          // The server times the stage with Date.now(), so wait on that
+          // clock: a setTimeout of 50 ms can fire after about 49.2 ms,
+          // because libuv counts whole milliseconds, and Date.now() can then
+          // read 49. The stub is entered after the server notes the stage's
+          // start, so 50 ms on Date.now() here means at least 50 there.
+          let enteredAt = Date.now();
+          let until = enteredAt + upstreamDelayMs;
+          while (Date.now() < until) {
+            await new Promise((resolve) =>
+              setTimeout(resolve, until - Date.now()),
+            );
+          }
+          stubWaitedMs = Date.now() - enteredAt;
+          return new Response(
+            JSON.stringify({
+              id: 'gen-timing',
+              choices: [{ text: 'ok' }],
+              usage: { total_tokens: 1, cost: 0.001 },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response('{}', { status: 404 });
+      });
+
+      try {
+        const jwt = createRealmServerJWT(
+          { user: '@testuser:localhost', sessionRoom: 'test-session-room' },
+          realmSecretSeed,
+        );
+        let correlationId = 'corr-request-forward-0123456789';
+        let status: number | undefined;
+        let lines = await logLinesDuring(['billable-call'], async () => {
+          let response = await request
+            .post('/_request-forward')
+            .set('Accept', 'application/json')
+            .set('Content-Type', 'application/json')
+            .set('Authorization', `Bearer ${jwt}`)
+            .set('X-Boxel-Logging-Correlation-Id', correlationId)
+            .send({
+              url: 'https://openrouter.ai/api/v1/chat/completions',
+              method: 'POST',
+              requestBody: JSON.stringify({
+                model: 'openai/gpt-3.5-turbo',
+                messages: [{ role: 'user', content: 'Hi' }],
+              }),
+            });
+          status = response.status;
+        });
+        assert.strictEqual(status, 200, 'the call was forwarded');
+
+        let timingLines = lines.filter((line) =>
+          line.message.startsWith('billable call '),
+        );
+        assert.strictEqual(timingLines.length, 1, 'one timing line');
+        let line = timingLines[0].message;
+        let fields = Object.fromEntries(
+          line
+            .slice('billable call '.length)
+            .split(' ')
+            .map((pair) => pair.split('=')),
+        );
+        assert.strictEqual(fields.corr, correlationId, line);
+        assert.strictEqual(fields.user, '@testuser:localhost', line);
+        assert.strictEqual(fields.route, '_request-forward', line);
+        assert.strictEqual(fields.outcome, 'charged', line);
+        let ms = (name: string) => {
+          let value = Number(fields[name]);
+          assert.true(
+            /^\d+$/.test(fields[name] ?? ''),
+            `${name} is a whole number of ms: ${line}`,
+          );
+          return value;
+        };
+        let requestMs = ms('requestMs');
+        assert.true(
+          ms('upstreamMs') >= upstreamDelayMs,
+          `the upstream stage (the stub waited ${stubWaitedMs} ms on Date.now()): ${line}`,
+        );
+        assert.true(
+          requestMs >= ms('totalMs'),
+          `the request's time includes the call's: ${line}`,
+        );
+        assert.strictEqual(
+          ms('lockWaitMs') +
+            ms('capacityWaitMs') +
+            ms('upstreamMs') +
+            ms('costMs') +
+            ms('localMs'),
+          requestMs,
+          `the stages add up to the request's time: ${line}`,
+        );
+      } finally {
+        mockFetch.restore();
+      }
+    });
+
+    test('a timing line for a request with no correlation id names none', async function (assert) {
+      const mockFetch = sinon.stub(global, 'fetch');
+      mockFetch.callsFake(
+        async () =>
+          new Response(
+            JSON.stringify({
+              id: 'gen-no-corr',
+              choices: [{ text: 'ok' }],
+              usage: { total_tokens: 1, cost: 0.001 },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
+      );
+      try {
+        const jwt = createRealmServerJWT(
+          { user: '@testuser:localhost', sessionRoom: 'test-session-room' },
+          realmSecretSeed,
+        );
+        let lines = await logLinesDuring(['billable-call'], async () => {
+          await sendChatForward(jwt);
+        });
+        let line = lines.find((l) => l.message.startsWith('billable call '));
+        assert.ok(line, 'the call has a timing line');
+        assert.false(line!.message.includes('corr='), line!.message);
+      } finally {
+        mockFetch.restore();
       }
     });
 
@@ -3355,6 +3505,55 @@ module(basename(import.meta.filename), function () {
           assert.false('data' in (recorded ?? {}), 'it recorded no body');
         });
       });
+    });
+  });
+
+  module('billableCallLine', function () {
+    let opts = {
+      matrixUserId: '@example-user:localhost',
+      destination: 'https://openrouter.ai/api/v1/chat/completions',
+      route: '_request-forward',
+    };
+    let timing = {
+      lockWaitMs: 7,
+      capacityWaitMs: 300,
+      upstreamMs: 4000,
+      costMs: 20,
+    };
+
+    test('requestMs runs from the handler start, and localMs is what the stages leave of it', function (assert) {
+      let line = billableCallLine(
+        { ...opts, requestStartedAt: 1_000, correlationId: 'corr-abc' },
+        'charged',
+        2,
+        1_050,
+        timing,
+        5_500,
+      );
+      assert.strictEqual(
+        line,
+        'billable call user=@example-user:localhost route=_request-forward destination=https://openrouter.ai/api/v1/chat/completions outcome=charged inFlight=2 totalMs=4450 requestMs=4500 lockWaitMs=7 capacityWaitMs=300 upstreamMs=4000 costMs=20 localMs=173 corr=corr-abc',
+      );
+    });
+
+    test("with no handler start, requestMs is the call's own time; with no correlation id, the line names none", function (assert) {
+      let line = billableCallLine(
+        opts,
+        'denied',
+        undefined,
+        1_000,
+        {
+          lockWaitMs: 3,
+          capacityWaitMs: 0,
+          upstreamMs: 0,
+          costMs: 0,
+        },
+        1_010,
+      );
+      assert.strictEqual(
+        line,
+        'billable call user=@example-user:localhost route=_request-forward destination=https://openrouter.ai/api/v1/chat/completions outcome=denied inFlight=- totalMs=10 requestMs=10 lockWaitMs=3 capacityWaitMs=0 upstreamMs=0 costMs=0 localMs=7',
+      );
     });
   });
 });

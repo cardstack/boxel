@@ -6,7 +6,13 @@ import type { SuperTest, Test } from 'supertest';
 import type { PgAdapter } from '@cardstack/postgres';
 import { rri, SupportedMimeType } from '@cardstack/runtime-common';
 import type { LooseSingleCardDocument, Realm } from '@cardstack/runtime-common';
-import { createJWT, setupPermissionedRealmCached } from './helpers/index.ts';
+import {
+  createAutomationRunToken,
+  setupPermissionedRealmCached,
+  automationFixture,
+  TEST_AUTOMATION_PATH,
+} from './helpers/index.ts';
+import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 import { secureSessionAuth } from './helpers/secure-session.ts';
 import { startStubVendor, type StubVendor } from './helpers/stub-vendor.ts';
 import { configureOutbound, resetOutbound } from '../lib/outbound/client.ts';
@@ -25,7 +31,7 @@ import { addUserKey, mintKeyWriteTicket } from '../lib/user-keys.ts';
 // ============================================================================
 // Google service-account keys end to end: an owner adds a service account's
 // key file, approves a card's `callApi` operations for it in a realm, and a
-// pipeline the realm server runs invokes them. The realm server mints an
+// automation the realm server runs invokes them. The realm server mints an
 // access token at a stub token endpoint and sends that, never the key.
 //
 // The vendor's URL is written into the card module before anything starts,
@@ -111,6 +117,8 @@ const sheetCard: LooseSingleCardDocument = {
 };
 
 module(basename(import.meta.filename), function (hooks) {
+  setupCatalogTestSubset(hooks);
+
   let realm: Realm;
   let request: SuperTest<Test>;
   let dbAdapter: PgAdapter;
@@ -152,6 +160,14 @@ module(basename(import.meta.filename), function (hooks) {
     },
     fileSystem: {
       'sheet.gts': sheetModule,
+      ...automationFixture({
+        operations: [
+          {
+            type: SHEET,
+            names: ['values', 'files', 'denied', 'ping', 'mintOwn'],
+          },
+        ],
+      }),
       'budget.json': sheetCard,
     },
     onRealmSetup(args) {
@@ -220,13 +236,20 @@ module(basename(import.meta.filename), function (hooks) {
   }
 
   async function invoke(operation: string) {
-    let response = (await realm.handlePipeline(
+    let response = (await realm.handleAutomation(
       new Request(`${realmURL.href}_operations`, {
         method: 'POST',
         headers: {
           Accept: OPERATIONS,
           'Content-Type': OPERATIONS,
-          Authorization: `Bearer ${createJWT(realm, OWNER, ['read', 'write'])}`,
+          Authorization: `Bearer ${
+            (
+              await createAutomationRunToken(dbAdapter, realm, OWNER, {
+                automation: TEST_AUTOMATION_PATH,
+                approveBindings: true,
+              })
+            ).token
+          }`,
         },
         body: JSON.stringify({
           'boxel:operations': [
@@ -400,9 +423,11 @@ module(basename(import.meta.filename), function (hooks) {
         `call ${attempt}: the card reads the API's 401`,
       );
     }
+    // A run's call asks once more with the token minted then, so each call
+    // reaches the API twice.
     assert.strictEqual(
       sentTo('/status/401').length,
-      2,
+      4,
       "a 401 doesn't reject the grant, so the next call reaches the API too",
     );
   });

@@ -1,10 +1,12 @@
 import type Koa from 'koa';
 import {
   fetchRealmPermissions,
+  reportAutomationChanges,
   rri,
   trimExecutableExtension,
   type VirtualNetwork,
 } from '@cardstack/runtime-common';
+import { realmServerAutomationChangeReporter } from '../lib/run-change-reporter.ts';
 import RealmPermissionChecker from '@cardstack/runtime-common/realm-permission-checker';
 import { setContextResponse } from '../middleware/index.ts';
 import type { CreateRoutesArgs } from '../routes.ts';
@@ -31,9 +33,19 @@ import { codeRefOf, secureClientOf } from './handle-user-key-grants.ts';
 import {
   approvalBatch,
   bindingNames,
+  type ApprovalBatchRequest,
   type BindingNames,
 } from '../lib/key-binding-batch.ts';
 import { findRealm } from '../lib/realm-routing.ts';
+import {
+  automationsWaitingForKeyApproval,
+  followAutomationKeyApprovals,
+  followEndedKeyApprovals,
+  reportKeyApprovalChanges,
+} from '../lib/automation-key-approvals.ts';
+import { getAutomation } from '@cardstack/runtime-common/automations';
+import { readRunDeclaration } from '@cardstack/runtime-common/automation-run-limits';
+import type { AutomationVersion } from '@cardstack/runtime-common/automation-key-approval';
 import { isSecureSession } from '../lib/secure-session.ts';
 import { validateContextRequest } from '../lib/secure-window.ts';
 import type { RealmServerTokenClaim } from '../utils/jwt.ts';
@@ -56,6 +68,7 @@ const APPROVE_ATTRIBUTES = new Set([
   'interactive',
   'anonymous',
   'dailyBudgets',
+  'automation',
 ]);
 const OPERATION_MEMBERS = new Set([
   'codeRef',
@@ -120,7 +133,8 @@ async function readableRealm(
     !target ||
     !(await new RealmPermissionChecker(
       await fetchRealmPermissions(args.dbAdapter, realmURL),
-      args.matrixClient,
+      args.dbAdapter,
+      args.matrixClient.serverName,
     ).can(caller, 'read'))
   ) {
     throw new UserKeyError(404, 'no such realm');
@@ -173,10 +187,18 @@ function operationOf(
 
 // Approves a batch of operations in one realm: `attributes.{realm,
 // operations: [{codeRef, operation, instance?, expectedDestination, slots:
-// {<slot>: {keyId} | {shareId}}}]}`. Answers 201 with a binding per slot, each
-// with the request it recorded and the grant it sends under, and the batch's
-// id. The caller must be able to read the realm; one they can't is answered
-// as one that doesn't exist.
+// {<slot>: {keyId} | {shareId}}}], automation?: {id, version}}`. Answers 201
+// with a binding per slot, each with the request it recorded and the grant it
+// sends under, and the batch's id. The caller must be able to read the realm;
+// one they can't is answered as one that doesn't exist.
+//
+// `automation` names a switched-on automation of the realm, by its card, and
+// the version of it the approver was shown (the `version` switch-on answers
+// in `keyApprovals`): the confirmation also approves that automation to use
+// each binding it writes (ADR 039 §1.2), and is refused (409) when the
+// automation has changed since. Once the confirmation commits, every
+// automation of the realm waiting for key approval is checked again, and
+// each whose approvals all match now runs.
 export function handleApproveKeyBindings(args: CreateRoutesArgs): Handler {
   return keysHandler(async (ctxt) => {
     let approver = ownerOf(ctxt);
@@ -206,6 +228,7 @@ export function handleApproveKeyBindings(args: CreateRoutesArgs): Handler {
     }
     let { realm, operations, interactive, anonymous, dailyBudgets } =
       attributes;
+    let named = automationNamed(attributes.automation);
     if (!Array.isArray(operations)) {
       throw new UserKeyError(400, 'an approval lists its operations');
     }
@@ -224,7 +247,10 @@ export function handleApproveKeyBindings(args: CreateRoutesArgs): Handler {
       operationOf(args.virtualNetwork, operation),
     );
     let { realmURL, target } = await readableRealm(args, approver, realm);
-    let { batchId, approved } = await approveBindings(
+    let automation = named
+      ? await approvedAutomation(args, target, realmURL, named)
+      : undefined;
+    let { batchId, approved, affected } = await approveBindings(
       args.dbAdapter,
       secretsKeyring(),
       {
@@ -236,13 +262,107 @@ export function handleApproveKeyBindings(args: CreateRoutesArgs): Handler {
         interactive: interactive === true,
         anonymous: anonymous === true,
         dailyBudgets: (dailyBudgets ?? {}) as Record<string, number>,
+        ...(automation ? { automation } : {}),
       },
+    );
+    // A slot approved again with another key or share ended the automation
+    // approvals of its binding; their automations' realm's direct writers are
+    // told, and each waiting automation of the realm is checked again.
+    await reportAutomationChanges(
+      realmServerAutomationChangeReporter(args),
+      affected,
+    );
+    let followed = await followAutomationKeyApprovals(
+      args,
+      realmURL,
+      await automationsWaitingForKeyApproval(args.dbAdapter, realmURL, args),
+    );
+    // A confirmation changes the key approvals the realm's automations show
+    // whether or not an automation's state moved (one approval of several
+    // landing, a binding approved again after a change), so the realm's
+    // direct writers are told of each automation not reported above.
+    await reportKeyApprovalChanges(
+      args,
+      [realmURL.href],
+      new Set([
+        ...affected.map((a) => a.automationId),
+        ...[...followed]
+          .filter(([, { kind }]) => kind !== 'unchanged')
+          .map(([id]) => id),
+      ]),
     );
     await sendJSON(ctxt, 201, {
       data: approved.map((a) => serializeApproved(args.virtualNetwork, a)),
       meta: { batchId },
     });
   });
+}
+
+// The automation an approval names, as `{id, version}`: its card, and the
+// version of it the approver was shown.
+function automationNamed(
+  value: unknown,
+): { id: string; version: string } | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  let named = value as Record<string, unknown> | null;
+  if (
+    !named ||
+    typeof named !== 'object' ||
+    Array.isArray(named) ||
+    typeof named.id !== 'string' ||
+    typeof named.version !== 'string' ||
+    Object.keys(named).some((key) => key !== 'id' && key !== 'version')
+  ) {
+    throw new UserKeyError(
+      400,
+      'automation names the automation card as id and the version its approver was shown as version',
+    );
+  }
+  return { id: named.id, version: named.version };
+}
+
+// The automation an approval names, switched on in the realm, with its
+// version as it is now.
+async function approvedAutomation(
+  args: CreateRoutesArgs,
+  target: CreateRoutesArgs['realms'][number],
+  realmURL: URL,
+  named: { id: string; version: string },
+): Promise<{
+  automationId: string;
+  expectedVersion: string;
+  current: AutomationVersion;
+}> {
+  let cardURL = resolved(args.virtualNetwork, named.id).replace(/\.json$/, '');
+  let automationId = rri(args.virtualNetwork.unresolveURL(cardURL));
+  let row = await getAutomation(args.dbAdapter, automationId);
+  if (!row || args.virtualNetwork.toURLHref(row.realm) !== realmURL.href) {
+    throw new UserKeyError(
+      404,
+      'the automation the approval names is not switched on in this realm',
+    );
+  }
+  let read = await readRunDeclaration({
+    dbAdapter: args.dbAdapter,
+    definitionLookup: args.definitionLookup,
+    virtualNetwork: args.virtualNetwork,
+    automationId,
+  });
+  let current = read.ok
+    ? await target.automationVersionOf({
+        declaration: read.declaration,
+        payer: row.payer,
+      })
+    : undefined;
+  if (!current) {
+    throw new UserKeyError(
+      409,
+      "the automation's card or script can't be read, so its approval can't be given now",
+    );
+  }
+  return { automationId, expectedVersion: named.version, current };
 }
 
 // Which of the user's bindings `?realm=&module=&name=&operation=&instance=`
@@ -367,14 +487,26 @@ export function handlePreviewKeyBindings(args: CreateRoutesArgs): Handler {
   });
 }
 
-const BATCH_ATTRIBUTES = new Set(['target', 'review', 'interactive']);
+const BATCH_ATTRIBUTES = new Set([
+  'target',
+  'automation',
+  'review',
+  'interactive',
+  'operations',
+]);
 
 // The batch the secure window approves in one confirmation
-// (`lib/key-binding-batch.ts`): `attributes.{target, review?, interactive?}`,
-// where `target` names a card or a card type in its realm as the window's
-// context does. Answers every operation on the card's definition that needs
+// (`lib/key-binding-batch.ts`): `attributes.{target, review?, interactive?,
+// operations?}`, where `target` names a card or a card type in its realm as
+// the window's context does, and `operations` names the operations an
+// approval covers when it covers only some, which the keys offered for each
+// slot then weigh alone. Answers every operation on the card's definition that needs
 // the caller's approval, grouped by destination, with the caller's keys and
-// shares a slot can take. Asked with a session signed in on the secure
+// shares a slot can take. In place of `target`, `automation` names a
+// switched-on automation by its card, and the batch is every operation the
+// automation declares whose key approval is the caller's to give, with the
+// automation's version, which the confirmation names back
+// (`AutomationBatchRequest`). Asked with a session signed in on the secure
 // origin: the window's own, or the CLI's (`boxel keys approve`).
 export function handleKeyBindingBatch(args: CreateRoutesArgs): Handler {
   let { dbAdapter, definitionLookup, virtualNetwork, realms, reconciler } =
@@ -412,16 +544,58 @@ export function handleKeyBindingBatch(args: CreateRoutesArgs): Handler {
         throw new UserKeyError(400, `'${name}' can't be asked about here`);
       }
     }
-    let { review, interactive } = attributes;
+    let { review, interactive, operations } = attributes;
     if (review !== undefined && typeof review !== 'boolean') {
       throw new UserKeyError(400, 'review is true or false');
     }
     if (interactive !== undefined && typeof interactive !== 'boolean') {
       throw new UserKeyError(400, 'interactive is true or false');
     }
-    let { target } = validateContextRequest({ target: attributes.target });
-    if (!target) {
-      throw new UserKeyError(400, 'a batch is asked for on a card or type');
+    if (
+      operations !== undefined &&
+      !(
+        Array.isArray(operations) &&
+        operations.length > 0 &&
+        operations.every((o) => typeof o === 'string' && o !== '')
+      )
+    ) {
+      throw new UserKeyError(400, 'operations is a list of operation names');
+    }
+    let { automation } = attributes;
+    let request: ApprovalBatchRequest;
+    if (automation !== undefined) {
+      if (
+        attributes.target !== undefined ||
+        review !== undefined ||
+        interactive !== undefined
+      ) {
+        throw new UserKeyError(
+          400,
+          "an automation's batch names the automation card as automation, with no target, review or interactive",
+        );
+      }
+      let card = validateContextRequest({
+        target: { kind: 'instance', url: automation },
+      }).target as { url: string };
+      request = {
+        automation: card.url,
+        ...(operations !== undefined
+          ? { operations: operations as string[] }
+          : {}),
+      };
+    } else {
+      let { target } = validateContextRequest({ target: attributes.target });
+      if (!target) {
+        throw new UserKeyError(400, 'a batch is asked for on a card or type');
+      }
+      request = {
+        target,
+        review: review === true,
+        interactive: interactive === true,
+        ...(operations !== undefined
+          ? { operations: operations as string[] }
+          : {}),
+      };
     }
     let batch = await approvalBatch(
       {
@@ -432,11 +606,7 @@ export function handleKeyBindingBatch(args: CreateRoutesArgs): Handler {
         virtualNetwork,
       },
       user,
-      {
-        target,
-        review: review === true,
-        interactive: interactive === true,
-      },
+      request,
     );
     await sendJSON(ctxt, 200, {
       data: {
@@ -453,16 +623,19 @@ export function handleKeyBindingBatch(args: CreateRoutesArgs): Handler {
   });
 }
 
-// Revokes one of the user's bindings. Its grant stays.
+// Revokes one of the user's bindings. Its grant stays. Each automation the
+// binding served waits for key approval from then on
+// (`revokeBindingsIn`), and the direct writers of its realm are told.
 export function handleRevokeKeyBinding(args: CreateRoutesArgs): Handler {
   return keysHandler(async (ctxt) => {
     let owner = ownerOf(ctxt);
     let via = await secureClientOf(ctxt, args, 'approvals are revoked');
-    await revokeBinding(args.dbAdapter, {
+    let affected = await revokeBinding(args.dbAdapter, {
       owner,
       bindingId: ctxt.params.bindingId,
       via,
     });
+    await followEndedKeyApprovals(args, affected);
     await setContextResponse(ctxt, new Response(null, { status: 204 }));
   });
 }

@@ -9,6 +9,7 @@ import {
   getRelationshipMembershipState,
   instanceRealmId,
   linksTo,
+  queryableValue,
   realmURL,
   type CardContext,
   type CardCrudFunctions,
@@ -18,6 +19,7 @@ import BooleanField from './boolean';
 import NumberField from './number';
 import StringField from './string';
 import { JsonField } from './json-field';
+import CodeRefField from './code-ref';
 import {
   operation,
   operations,
@@ -36,8 +38,10 @@ import {
   findRedirectCycles,
   getField,
   getFieldIcon,
+  isAbsoluteIdentifier,
   isCardInstance,
   isLocalId,
+  isPrefixForm,
   RealmPaths,
   REDIRECT_STATUS_CODES,
   realmPolicyRef,
@@ -68,6 +72,7 @@ import {
   IconPlus,
   IconTrash,
 } from '@cardstack/boxel-ui/icons';
+import { ignoredByPasswordManagers } from './components/password-managers';
 import AlertTriangleIcon from '@cardstack/boxel-icons/alert-triangle';
 import CircleCheckIcon from '@cardstack/boxel-icons/circle-check';
 import FileSettingsIcon from '@cardstack/boxel-icons/file-settings';
@@ -88,6 +93,11 @@ import { startCase } from 'lodash-es';
 import type { FieldsTypeFor } from './card-api';
 import { isLiveRender } from './render-context';
 import RealmApiKeys from './realm-api-keys';
+import RealmAutomations, {
+  RealmAutomationNotices,
+  type Automation,
+  type RevealRequest,
+} from './realm-automations';
 
 class RoutingRuleAtom extends Component<typeof RoutingRuleField> {
   <template>
@@ -272,6 +282,7 @@ class RoutingRuleEdit extends Component<typeof RoutingRuleField> {
           <BoxelInputGroup
             @value={{this.pathInputValue}}
             @onInput={{this.setPathFromInput}}
+            {{ignoredByPasswordManagers}}
             data-test-path-input
           >
             <:before as |Accessories|>
@@ -286,6 +297,7 @@ class RoutingRuleEdit extends Component<typeof RoutingRuleField> {
               @value={{this.redirectToValue}}
               @onInput={{this.setRedirectTo}}
               @placeholder='/path or https://example.com/page'
+              {{ignoredByPasswordManagers}}
               data-test-redirect-input
             />
             <div class='status-code-cell'>
@@ -386,6 +398,17 @@ class RoutingRuleEdit extends Component<typeof RoutingRuleField> {
   </template>
 }
 
+// A JSON object kept as written: a route's `where` filter and `match` map.
+// Unlike its `JsonField` parent, its value goes into the search document
+// whole, because the server reads routing rules from the indexed realm.json
+// and nowhere else. Extending `JsonField` gives it the same generated schema.
+export class RouteJsonField extends JsonField {
+  static displayName = 'Route JSON';
+  static [queryableValue](value: any): any {
+    return value;
+  }
+}
+
 export class RoutingRuleField extends FieldDef {
   static displayName = 'Routing Rule';
   static icon = LinkIcon;
@@ -408,6 +431,46 @@ export class RoutingRuleField extends FieldDef {
     description:
       'HTTP status for a redirect rule: 301 (permanent) or 302 (temporary, the default)',
   });
+
+  @field name = contains(StringField, {
+    description:
+      'Optional name of the route, unique in the realm. Card templates use it to link to the route by name',
+  });
+
+  @field card = contains(StringField, {
+    description:
+      'Card id pattern the path resolves to, e.g. `./Person/:person_id`; each `:name` takes the value of the path parameter with that name',
+  });
+
+  @field type = contains(CodeRefField, {
+    description:
+      'Card type the route serves (module and name). A field-match route searches cards of this type',
+  });
+
+  @field where = contains(RouteJsonField, {
+    description:
+      'Boxel query filter that narrows the cards a field-match route searches',
+  });
+
+  @field match = contains(RouteJsonField, {
+    description:
+      'Field-match map: card field name to a path parameter, e.g. { "slug": ":slug" }',
+  });
+
+  @field parent = contains(StringField, {
+    description:
+      "Name of the link field that connects a child route's card type and its parent route's card type: a linksTo on the child or a linksToMany on the parent. Optional when exactly one such link exists",
+  });
+
+  // A thunk, because the field contains itself. `containsMany` resolves a
+  // thunk at runtime but its type accepts only the class, hence the cast.
+  @field routes: RoutingRuleField[] = containsMany(
+    (() => RoutingRuleField) as unknown as typeof RoutingRuleField,
+    {
+      description:
+        "Child routes. Each child's path is relative to this route's path",
+    },
+  );
 
   static atom = RoutingRuleAtom;
   static edit = RoutingRuleEdit;
@@ -650,6 +713,7 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
                     @onChange={{this.commitKeys}}
                     @disabled={{not @canEdit}}
                     @placeholder='approver'
+                    {{ignoredByPasswordManagers}}
                     data-test-setting-key={{row.index}}
                   />
                 </td>
@@ -659,6 +723,7 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
                     @onInput={{fn this.setText row.index}}
                     @disabled={{not @canEdit}}
                     @placeholder={{this.valuePlaceholder}}
+                    {{ignoredByPasswordManagers}}
                     data-test-setting-value={{row.index}}
                   />
                   {{#if row.typeNote}}
@@ -907,16 +972,18 @@ export class RealmSettingsField extends JsonField {
   static edit = RealmSettingsEdit;
 }
 
-// A pointer written as an absolute http(s) URL, as the realm resolves one.
-function httpURL(pointer: string): string | undefined {
-  try {
-    let url = new URL(pointer);
-    return url.protocol === 'http:' || url.protocol === 'https:'
-      ? url.href
-      : undefined;
-  } catch {
-    return undefined;
-  }
+// A pointer written as a URL-form id, returned as written. The realm answers
+// with the URL it resolves the pointer to, in the spelling a URL parser
+// prints, so the two are equal when the pointer is spelled that way, as the
+// policy chooser writes it. A pointer edited by hand into another spelling of
+// the same URL (an uppercase host, an explicit default port) matches no
+// answer. A link can navigate to it either way. A prefix-form pointer is
+// absolute too, but which URL it stands for is known only to the realm's
+// mappings, so it is neither matched against an answer nor linked.
+function urlFormPointer(pointer: string): string | undefined {
+  return isAbsoluteIdentifier(pointer) && !isPrefixForm(pointer)
+    ? pointer
+    : undefined;
 }
 
 // The realm a config card configures: its own realm, when the card is that
@@ -993,8 +1060,8 @@ class PolicyStanding extends GlimmerComponent<PolicyStandingSignature> {
   // hold an edit the save has not reached, so an answer about another
   // pointer is kept back until one about this pointer arrives.
   //
-  // An answer that names a card by its URL is about a field that resolves to
-  // that URL, whenever the field came to hold it. Every other answer is about
+  // An answer that names a card by its URL is about a field spelled as that
+  // URL, whenever the field came to hold it. Every other answer is about
   // the field as it stood when the answer landed: a pointer written as a
   // realm-prefixed id cannot be resolved here, and a refusal names no card.
   // An answer that the realm names no policy is also about an empty field.
@@ -1005,7 +1072,7 @@ class PolicyStanding extends GlimmerComponent<PolicyStandingSignature> {
     }
     let shown = this.pointer;
     let card = answer.validation?.card;
-    let shownURL = httpURL(shown);
+    let shownURL = urlFormPointer(shown);
     let about: boolean;
     if (answer.validation && !card && !shown) {
       about = true;
@@ -1358,7 +1425,7 @@ class PolicyCard extends GlimmerComponent<PolicyCardSignature> {
   }
 
   private get href(): string | undefined {
-    return httpURL(this.pointer);
+    return urlFormPointer(this.pointer);
   }
 
   <template>
@@ -1812,11 +1879,35 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
   // its row carries the policy card's icon rather than a string's.
   policyIcon = ShieldCheckIcon;
 
+  // The automations with a notice for the viewer, from the Automations
+  // section's read of the list, which the notices leading this view list.
+  @tracked private noticed: Automation[] = [];
+
+  // The automation a notice's Show last asked the Automations section of this
+  // view to reveal.
+  @tracked private revealRequest: RevealRequest | undefined;
+
+  private takeNotices = (noticed: Automation[]) => {
+    this.noticed = noticed;
+  };
+
+  // A notice's Show reveals the automation in this view's own Automations
+  // section rather than opening another view of the realm config.
+  private revealAutomation = (automation: string) => {
+    this.revealRequest = { automation };
+  };
+
   <template>
     <div class='realm-config-edit' data-test-realm-config-edit>
       <Header @hasBottomBorder={{true}} class='card-info-header'>
         <CardInfoTemplates.edit @fields={{@fields}} @model={{this.baseModel}} />
       </Header>
+      <RealmAutomationNotices
+        @noticed={{this.noticed}}
+        @onShow={{this.revealAutomation}}
+        @leadsView={{true}}
+        data-test-realm-config-automation-notices
+      />
       {{#if this.displayFields}}
         <section class='own-display-fields'>
           {{#each-in this.displayFields as |key Field|}}
@@ -1882,6 +1973,14 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
             @realm={{this.realm}}
             @context={{@context}}
             @format='edit'
+          />
+          <RealmAutomations
+            @realm={{this.realm}}
+            @context={{@context}}
+            @createCard={{@createCard}}
+            @format='edit'
+            @onNotices={{this.takeNotices}}
+            @revealRequest={{this.revealRequest}}
           />
         </section>
       {{/if}}
@@ -2004,6 +2103,12 @@ class RealmConfigIsolated extends Component<typeof RealmConfig> {
         @context={{@context}}
         @format='isolated'
       />
+
+      <RealmAutomations
+        @realm={{this.realm}}
+        @context={{@context}}
+        @createCard={{@createCard}}
+      />
     </article>
     <style scoped>
       .realm-config-isolated {
@@ -2124,6 +2229,12 @@ export class RealmConfig extends CardDef {
     base: 'validate',
     nonGrantable: true,
   } satisfies OperationDeclaration;
+
+  // Read by the host, never run by the realm server (ADR 050).
+  @field realmExtensionModules = containsMany(CodeRefField, {
+    description:
+      "Modules that extend this realm's cards in the app, each a code ref to an export with the RealmExtension shape, such as a static provideMenuItems. A relative module resolves against this card",
+  });
 
   @field cardTitle = contains(StringField, {
     computeVia: function (this: RealmConfig) {

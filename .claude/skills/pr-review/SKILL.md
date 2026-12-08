@@ -1,6 +1,22 @@
 ---
 name: pr-review
-description: Review a GitHub pull request thoroughly and post the findings as one inline-first pending review. Builds subsystem context before judging, verifies every claim empirically against the checked-out branch, and classifies each finding (regression / pre-existing / follow-up). The output is critique only: every comment asks the author for a change, a decision, or an answer, and carries just the mechanism that ask rests on — no verification logs, no narrating the diff back to the person who wrote it, no subsystem tours. A PR that changes UI (templates, components, scoped styles) also gets the UI lens: the boxel-ui-guidelines review procedure and better-interface's accessibility, layout, writing, typography, color and polish checks. Use whenever asked to review a PR, give feedback on a pull request, do a UI or design review of one, or re-review after the author pushes changes. For the local working diff use the built-in code-review skill (a Claude Code built-in, not a repo skill), or ui-code-review when it changes UI; for a local guided tour without posting anything, use review-branch.
+description: >-
+  Review a GitHub pull request thoroughly and post the findings as one
+  inline-first pending review. Builds subsystem context before judging,
+  verifies every claim empirically against the checked-out branch, and
+  classifies each finding (regression / pre-existing / follow-up). The output
+  is critique only: every comment asks the author for a change, a decision, or
+  an answer, and carries just the mechanism that ask rests on — no
+  verification logs, no narrating the diff back to the person who wrote it, no
+  subsystem tours. A PR that changes UI (templates, components, scoped styles)
+  also gets the UI lens: the boxel-ui-guidelines review procedure and
+  better-interface's accessibility, layout, writing, typography, color and
+  polish checks. Use whenever asked to review a PR, give feedback on a pull
+  request, do a UI or design review of one, or re-review after the author
+  pushes changes. For the local working diff use the built-in code-review
+  skill (a Claude Code built-in, not a repo skill), or ui-code-review when it
+  changes UI; for a local guided tour without posting anything, use
+  review-branch.
 allowed-tools: Read, Grep, Glob, Bash(gh pr view *, gh pr diff *, gh api *, git fetch *, git log *, git diff *, git worktree *), mcp__github__pull_request_review_write, mcp__github__add_comment_to_pending_review, mcp__github__add_reply_to_pull_request_comment
 ---
 
@@ -16,7 +32,7 @@ Expect most of the work to stay invisible. A review that traced six paths and fo
 
 Load these companion skills before writing a single comment; each applies in **both directions** — to the diff under review and to the review's own output:
 
-- **pr-comment-attribution** — every comment the review posts — inline comments, thread replies, and the review body — begins with the `[Claude Code 🤖]` prefix.
+- **pr-comment-attribution** — put the reviewing agent's prefix at the start of each inline comment, thread reply, and review body.
 - **pr-privacy** — scan the diff for user data the author is about to publish (fixtures, code comments, captures, PR text), and scan the review's own comments before posting: quoting a log line or DB row into a review comment publishes it.
 - **evergreen-comments** — the review's own prose is evergreen (no ticket IDs, no PR numbers, no journey narration), and the diff's new or edited comments, docs, and skill files are checked for temporal wording, tracker references, and journey narration as a standing review dimension.
 
@@ -148,7 +164,7 @@ Post as **one pending review** so it lands atomically:
 
 Pre-submit self-check over every comment and the body:
 
-- Starts with `[Claude Code 🤖]`.
+- Starts with the reviewing agent's prefix from `pr-comment-attribution`.
 - No user data (pr-privacy pass over your own text, including pasted command output).
 - Evergreen: no ticket IDs, no PR numbers, no journey narration in your prose.
 - Every claim either carries its evidence or states that it was verified and how.

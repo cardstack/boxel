@@ -46,7 +46,8 @@ what `callApi` exists to prevent.
 ```
 
 `method` (absent: GET without a body, POST with one), `url`, `path`,
-`headers`, `query`, and one body: `json`, or `graphql: { document, variables }`.
+`headers`, `query`, and one body: `json`, `graphql: { document, variables }`,
+or `form: { name: value }`.
 `output` is the optional response mapping; it runs over `{status, headers,
 body}` and has to produce an object, since the answer stands alone in the
 batch's results, where a list reads as a group's answers and `null` as a
@@ -56,6 +57,23 @@ refused (`unrunnable-program`): there is no document to run it over.
 `perInstance: true` makes a key's owner approve the operation for each card
 on its own (one webhook per channel card): it lowers to
 `OperationCallApi.perInstance`, and a binding for it names the instance.
+
+`keyKind` says what kind of key fills a slot: `static`, `google-service-account`
+or `oauth` (an OAuth connection, or a `client_credentials` client), one kind for
+every slot or one per slot by name (an unnamed slot's name is `userKey` or
+`apiKey`). Lowering (`lowerKeyKind`) refuses an unknown kind, a name the
+request has no slot for, and any kind but `static` on a `|basic` slot
+(`invalid-request`), and keeps the kind on the slot as `CallApiSlot.keyKind`. The kinds live in `runtime-common/call-api-key-kind.ts`,
+which base re-exports; runtime-common takes only types from base, since a value
+import closes a cycle through `card-api`. A declared kind is binding: approval
+refuses a key of another kind (`assertKeyFitsSlot` in `lib/key-bindings.ts`),
+and a binding whose key no longer fits reads as `binding-needs-reapproval` at
+the call and `changed` in the batch. Undeclared, any key fills the slot, and
+`slotKeyKinds` says which kinds the secure window offers for it: every kind,
+less those that can't work there. A `|basic` slot sends a user and password,
+which a minted token isn't; a service account's tokens are only for
+`googleapis.com` and `firebaseio.com`. A minted token goes wherever its slot
+stands, so placement rules out nothing else.
 
 `callApi` is declaration-only (nothing implies it) and is carried only by a
 card def. It is invocable on an instance and on the type: the client puts it
@@ -73,6 +91,29 @@ A credential is written inside a string as a slot:
 doesn't parse is `invalid-slot`; any other `{{…}}` is the author's own text
 (a template the vendor fills) and is sent as written.
 
+### Form bodies
+
+`form` is for an API that takes only `application/x-www-form-urlencoded`
+(Twilio, Stripe). Each field lowers as a JSON body's values do: a slot may
+stand in a value (placement `body`, `at: 'form.<name>'`), never in a name, and
+`actor()` in a value makes the operation `readsActor`, so an anonymous caller
+is refused as for a JSON body. At build, `encodeFormBody` turns the filled
+fields into text: a scalar is one pair; an object's members are
+`name[member]` (a member named `x[]` becomes `name[x][]`); a field whose
+value is a list repeats the field's name for each scalar item and numbers each
+object or list item (`line_items[0][price]`); a list nested in an object or a
+list is numbered item by item (`line_items[0][tax_rates][1]`), because a
+parser that keeps the last of a repeated name (Rack, PHP, Stripe) would read a
+repeated nested name as one value, and a member named `x[]` is the one
+exception; null, an empty list and an empty object are left out. Fields and
+members go out sorted by name at every depth: the lowered entry comes back
+from the definition cache's `jsonb` column with its keys in `jsonb`'s own
+order, so declaration order would hold only for the call that filled the
+cache. The built request carries
+`bodyEncoding: 'form'`, and the outbound client fills a slot's token in a form
+body form-encoded rather than JSON-escaped, so a value holding `&` or `=` stays
+one field.
+
 ## Lowering checks
 
 All in `lowerCallApi`. Each records an issue, so the entry is stored
@@ -81,15 +122,15 @@ All in `lowerCallApi`. Each records an issue, so the entry is stored
 known, one body, no body on GET); everything below is lowering's, so it holds
 for a stored entry whatever produced it.
 
-| Code                       | Raised for                                                                                                                                                                                                                                                                                                                                   |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `slot-placed-twice`        | the same slot name, same key, in two places                                                                                                                                                                                                                                                                                                  |
-| `slot-name-reused`         | one name used for a `userKey` slot and an `apiKey` slot                                                                                                                                                                                                                                                                                      |
-| `slot-out-of-place`        | a slot in the URL as written, a header or query _name_, or a GraphQL document                                                                                                                                                                                                                                                                |
-| `unencoded-path-parameter` | a `{name}` that isn't a whole path segment (in the host, part of a segment, `{+name}`), a `{name}` that `path` doesn't fill, or a typed reference spliced into URL or path text (`[object Object]`)                                                                                                                                          |
-| `string-built-graphql`     | a document that is a marker or program, or has a reference spliced into it                                                                                                                                                                                                                                                                   |
-| `invalid-slot`             | a malformed slot or an unknown transform                                                                                                                                                                                                                                                                                                     |
-| `invalid-request`          | not an absolute http(s) URL, userinfo in the URL, a `*` in the host (written or as `%2A`), a trailing dot on the host, a `path` key no segment takes, a `path` value written as text that is `''`, `.` or `..` or holds `/` or `\`, an `X-Boxel-*` or non-token header name, an object or list where text is sent, two bodies, a body on GET |
+| Code                       | Raised for                                                                                                                                                                                                                                                                                                                                                                                              |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `slot-placed-twice`        | the same slot name, same key, in two places                                                                                                                                                                                                                                                                                                                                                             |
+| `slot-name-reused`         | one name used for a `userKey` slot and an `apiKey` slot                                                                                                                                                                                                                                                                                                                                                 |
+| `slot-out-of-place`        | a slot in the URL as written, a header, query or form field _name_, or a GraphQL document                                                                                                                                                                                                                                                                                                               |
+| `unencoded-path-parameter` | a `{name}` that isn't a whole path segment (in the host, part of a segment, `{+name}`), a `{name}` that `path` doesn't fill, or a typed reference spliced into URL or path text (`[object Object]`)                                                                                                                                                                                                     |
+| `string-built-graphql`     | a document that is a marker or program, or has a reference spliced into it                                                                                                                                                                                                                                                                                                                              |
+| `invalid-slot`             | a malformed slot or an unknown transform                                                                                                                                                                                                                                                                                                                                                                |
+| `invalid-request`          | not an absolute http(s) URL, userinfo in the URL, a `*` in the host (written or as `%2A`), a trailing dot on the host, a `path` key no segment takes, a `path` value written as text that is `''`, `.` or `..` or holds `/` or `\`, an `X-Boxel-*` or non-token header name, an object or list where text is sent, a `form` that isn't an object or has a field with no name, two bodies, a body on GET |
 
 **Before indexing, `boxel lint` reports the same issues.** The realm's `_lint`
 engine (`tasks/lint-engines.ts`) runs two rules from `tasks/lint-call-api.ts`,
@@ -108,7 +149,7 @@ both pick it up.
 
 The lowered entry keeps every value as a marker and every slot as the text the
 author wrote, plus `slots: CallApiSlot[]` — `{name, key, transform?,
-placement, at}` — so dispatch knows what a request needs without walking it.
+placement, at, keyKind?}` — so dispatch knows what a request needs without walking it.
 
 ## The destination
 
@@ -178,8 +219,8 @@ refusal also writes a key-use line.
    and no probe is due; see the `user-keys` skill, _Rejected grants_ and
    _Rejected keys_).
    Every invocation off the network is interactive, and is served only by a
-   binding its owner approved for interactive use; a pipeline
-   (`Realm.handlePipeline`) is served by any active binding. An interactive
+   binding its owner approved for interactive use; an automation
+   (`Realm.handleAutomation`) is served by any active binding. An interactive
    call also counts against the key's limits (see the `key-limits` skill). The `binding-not-approved` detail names
    each slot with whose key fills it (`the credential slot "weather" for the
 invoking user's own key`, `… for the realm's key`, from `describeSlots`),
@@ -204,7 +245,8 @@ invoking user's own key`, `… for the realm's key`, from `describeSlots`),
    rule by the outbound client (`applySubstitutions`), which refuses it
    `guard-refused` with `meta.reason: 'invalid-url'`. Query values are
    appended with `URLSearchParams`. A JSON body gets `content-type:
-application/json` unless the declaration set one.
+application/json`, and a form body `application/x-www-form-urlencoded`,
+   unless the declaration set one.
 5. **`guard-refused`** (502, `meta.reason: 'destination'`) — the built URL
    is not covered by the lowered `destination`, or by the destination stored
    on the grant a filled slot's key is sent under. Every value is encoded
@@ -221,8 +263,13 @@ application/json` unless the declaration set one.
    token URL), key or no key, with `guard-refused` (502,
    `meta.reason: 'platform-only'`). A user's own OAuth client is never
    consulted: any user may store one with any token URL, and one user's must
-   not refuse another's requests. The check is made on the address the
-   operation declares.
+   not refuse another's requests. It refuses a request addressed to
+   OpenRouter's batch API (`isOpenRouterBatchURL` in
+   `lib/openrouter-batches.ts`) the same way, key or no key: a batch sent
+   from here would be paid for by whichever key it carried and recorded
+   nowhere, and the settle job would report it as unbilled. A script batches
+   AI requests through batched AI (`/_ai-batches`) instead. Both checks are
+   made on the address the operation declares.
 
 The same sender answers `readiness`: what a card learns from
 `@context.keyReadiness` before it calls, through a `_capabilities` pair that
@@ -253,7 +300,8 @@ The sender hands the client `substitutions: [{token, value}]`. `outboundFetch`
 then:
 
 - checks the destination on the request _as given_, then fills the tokens:
-  URL-encoded in the URL, as-is in headers, JSON-escaped in a string body;
+  URL-encoded in the URL, as-is in headers, JSON-escaped in a JSON body and
+  form-encoded in a form body (`bodyEncoding`);
 - refuses if filling changed the origin (a slot can only stand in a path or
   query value, so this is a guard against a bug, not a route);
 - registers every value with the scrubber before anything is sent;
@@ -287,7 +335,7 @@ Only these refuse the operation:
 
 | Code                  | Status                           | When                                                                                                                                                                                                                                                                                                     |
 | --------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `guard-refused`       | 502 (400 for a forbidden header) | the guard refused the destination or a redirect hop: not https (and not an allowlisted local host), a non-public address, too many redirects; the built request left its lowered destination; or it is addressed to a token endpoint (`meta.reason: 'platform-only'`)                                    |
+| `guard-refused`       | 502 (400 for a forbidden header) | the guard refused the destination or a redirect hop: not https (and not an allowlisted local host), a non-public address, too many redirects; the built request left its lowered destination; or it is addressed to a token endpoint or OpenRouter's batch API (`meta.reason: 'platform-only'`)          |
 | `upstream-timeout`    | 504                              | no connection within the connect timeout, or not finished within the total                                                                                                                                                                                                                               |
 | `response-too-large`  | 502                              | the response passed the `call-api` size cap: its declared length was over it (nothing was read), or its decompressed body passed it while streaming (`meta.measured`: `declared-length` / `stream-reached-cap`; `meta.cap` in bytes). The card never gets a cut-off body. See the `outbound-guard` skill |
 | `internal-error`      | 502                              | the connection broke before any response arrived                                                                                                                                                                                                                                                         |
@@ -359,8 +407,8 @@ the operation's destination. A key saved through `enter-key` alone has no
 grant, so readiness stays `needs-connect`. The approve page offers first,
 and starts on, letting the operations run on the schedule and when a card is
 opened, which is what a card calling from its template needs; the user can
-narrow it to scheduled pipelines only. It starts on pipelines only when every
-request it asks about was last approved for pipelines only, and when
+narrow it to automations only. It starts on automations only when every
+request it asks about was last approved for automations only, and when
 `boxel keys approve` opened it without `--interactive`.
 A call that a fix makes ready needs no reload: readiness is asked again when
 the user comes back from the window. Swapping a key into a stopped share is

@@ -30,7 +30,7 @@ const realmServerDir = resolve(
   join(import.meta.dirname, '..', '..', 'realm-server'),
 );
 const skillsRealmDir = resolve(
-  join(import.meta.dirname, '..', '..', 'skills-realm', 'contents'),
+  join(import.meta.dirname, '..', '..', 'skills-realm', 'contents', 'skills'),
 );
 const baseRealmDir = resolve(join(import.meta.dirname, '..', '..', 'base'));
 const matrixDir = resolve(join(import.meta.dirname, '..'));
@@ -458,6 +458,8 @@ export async function startServer({
   process.env.REALM_SERVER_SECRET_SEED = "mum's the word";
   process.env.REALM_SECRET_SEED = "shhh! it's a secret";
   process.env.GRAFANA_SECRET = "shhh! it's a secret";
+  // The value the Synapse templates give the invite module.
+  process.env.MATRIX_INVITE_CHECK_SECRET = "shhh! it's a secret";
   let matrixURL = `http://localhost:${synapse.port}`;
   process.env.MATRIX_URL = matrixURL;
   process.env.REALM_SERVER_MATRIX_USERNAME = 'realm_server';
@@ -662,9 +664,6 @@ export async function startServer({
       // speak HTTP, and the realm-server would exit -2 before any test
       // can run. The harness boots vite preview as HTTPS on :4200.
       HOST_URL: 'https://localhost:4200',
-      // Matrix tests don't exercise GitHub PR creation, so disable that route
-      // to avoid pulling Octokit into the realm server startup path.
-      DISABLE_GITHUB_PR_ROUTE: 'true',
       PUBLISHED_REALM_BOXEL_SPACE_DOMAIN: 'localhost:4205',
       PUBLISHED_REALM_BOXEL_SITE_DOMAIN: 'localhost:4205',
       TEST_HARNESS_REALM_SERVER_METADATA_FILE: realmServerMetadataFile,

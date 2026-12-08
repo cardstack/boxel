@@ -4,10 +4,9 @@ import { htmlSafe } from '@ember/template';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import { gt, not } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
 import { provide } from 'ember-provide-consume-context';
-
-import { gt, not } from '@cardstack/boxel-ui/helpers';
 
 import {
   CardCrudFunctionsContextName,
@@ -35,6 +34,11 @@ interface Signature {
     removeCardFromStack: (cardId: string) => void;
     openInteractSubmode?: () => void;
     viewCard: ViewCardFn;
+    // Draws the primary card full width, with no realm background and no
+    // border, whatever its type sets for `prefersWideFormat`. The published
+    // site sets it so the page matches its stored HTML, which is the card
+    // alone. Cards opened on top of it keep their own format.
+    forceWidePrimaryCard?: boolean;
   };
 }
 
@@ -102,6 +106,10 @@ export default class HostModeContent extends Component<Signature> {
   }
 
   get isWideCard() {
+    if (this.args.forceWidePrimaryCard) {
+      return true;
+    }
+
     let primaryCard = this.primaryCard;
     if (!primaryCard || !isCardInstance(primaryCard)) {
       return false;
@@ -161,6 +169,8 @@ export default class HostModeContent extends Component<Signature> {
         @openInteractSubmode={{@openInteractSubmode}}
         class='current-card'
         inert={{this.isPrimaryCovered}}
+        data-host-mode-primary-card
+        data-test-host-mode-primary-card
       />
       {{#if (gt @stackItemCardIds.length 0)}}
         <HostModeStack

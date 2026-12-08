@@ -8,6 +8,7 @@ import {
   type RunCommandResponse,
   type CapturePrerenderResponse,
   logger,
+  markVisitRequestFailure,
 } from '@cardstack/runtime-common';
 import {
   isUndeliveredRequestError,
@@ -19,12 +20,14 @@ import {
   PRERENDER_SERVER_DRAINING_STATUS_CODE,
   PRERENDER_SERVER_STATUS_DRAINING,
   PRERENDER_SERVER_STATUS_HEADER,
+  commandRequestTimeoutMs,
   resolvePrerenderManagerRequestTimeoutMs,
   retryPolicyForPath,
   sanitizePrerenderJobId,
   type PrerenderEndpoint,
 } from './prerender-constants.ts';
 import { randomUUID } from 'crypto';
+import { dispatcherForRequestTimeout } from './command-request-dispatcher.ts';
 
 const log = logger('remote-prerenderer');
 const jsonApiHeaders = {
@@ -120,6 +123,13 @@ export function createRemotePrerenderer(
     let requestId = randomUUID();
     let affinityTag = `${attributes.affinityType}:${attributes.affinityValue}`;
 
+    // A command given its own time limit (an automation run's) is waited on
+    // that long, plus the request overhead.
+    let attemptTimeoutMs = commandRequestTimeoutMs(
+      requestTimeoutMs,
+      attributes.timeoutMs,
+    );
+    let dispatcher = dispatcherForRequestTimeout(attemptTimeoutMs);
     let attempts = 0;
     let lastError: Error | undefined;
     let attemptStart = Date.now();
@@ -128,7 +138,7 @@ export function createRemotePrerenderer(
       attemptStart = Date.now();
       try {
         const ac = new AbortController();
-        const timer = setTimeout(() => ac.abort(), requestTimeoutMs);
+        const timer = setTimeout(() => ac.abort(), attemptTimeoutMs);
         let response = await fetch(endpoint, {
           method: 'POST',
           headers: {
@@ -143,6 +153,7 @@ export function createRemotePrerenderer(
           },
           body: JSON.stringify(body),
           signal: ac.signal,
+          ...(dispatcher ? { dispatcher } : {}),
         }).finally(() => {
           clearTimeout(timer);
         });
@@ -208,11 +219,15 @@ export function createRemotePrerenderer(
             : typeof attributes.command === 'string' && attributes.command
               ? ` command=${attributes.command}`
               : '';
-          throw new Error(
-            `Prerender request to ${endpoint.href} aborted after ${requestTimeoutMs}ms ` +
-              `(requestId=${requestId}, attempt=${attempts}/${maxAttempts}, ` +
-              `affinity=${affinityTag}${subject}, elapsed=${elapsedMs}ms; ` +
-              `grep manager/prerender-server logs for requestId=${requestId} to locate the stall)`,
+          // Marked a transient request failure: the render never answered,
+          // which says nothing about what it was rendering.
+          throw markVisitRequestFailure(
+            new Error(
+              `Prerender request to ${endpoint.href} aborted after ${attemptTimeoutMs}ms ` +
+                `(requestId=${requestId}, attempt=${attempts}/${maxAttempts}, ` +
+                `affinity=${affinityTag}${subject}, elapsed=${elapsedMs}ms; ` +
+                `grep manager/prerender-server logs for requestId=${requestId} to locate the stall)`,
+            ),
           );
         }
         // Node.js fetch() wraps network errors in TypeError with the
@@ -252,7 +267,13 @@ export function createRemotePrerenderer(
                 `effects: ${e.message}`,
             );
           }
-          throw e;
+          // A failure of the prerender path itself (a 5xx, a draining server,
+          // a lost connection) is marked a transient request failure, so the
+          // visit loops keep the row's last good content and retry it. A
+          // request the path refused (a 4xx) or a response it could not read
+          // is a deterministic failure and goes unmarked: recorded as the
+          // row's error, it stays visible.
+          throw retryableUnderAnyFailure ? markVisitRequestFailure(e) : e;
         }
         let delayMs = Math.min(
           baseDelayMs * Math.pow(2, attempts - 1),
@@ -322,17 +343,30 @@ export function createRemotePrerenderer(
         },
       );
     },
-    async runCommand({ userId, auth, command, commandInput, priority }) {
+    async runCommand({
+      userId,
+      auth,
+      command,
+      commandInput,
+      priority,
+      runRealm,
+      timeoutMs,
+    }) {
       return await requestWithRetry<RunCommandResponse>(
         'run-command',
         'run-command-request',
         {
-          affinityType: 'user',
-          affinityValue: userId,
+          // An automation run is routed and pooled by its realm; the
+          // prerender server keys its tab by the realm and the run token's
+          // identity.
+          ...(runRealm
+            ? { affinityType: 'realm' as const, affinityValue: runRealm }
+            : { affinityType: 'user' as const, affinityValue: userId }),
           auth,
           command,
           commandInput,
           ...(priority !== undefined ? { priority } : {}),
+          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
         },
       );
     },
@@ -447,7 +481,13 @@ function validatePrerenderAttributes(
   if (typeof attrs.auth !== 'string' || attrs.auth.trim().length === 0) {
     missing.add('auth');
   }
-  if (requestType === 'run-command-request' && attrs.affinityType !== 'user') {
+  // A command runs on its user's affinity, or an automation run on its
+  // realm's; the prerender server checks a realm one carries a run token.
+  if (
+    requestType === 'run-command-request' &&
+    attrs.affinityType !== 'user' &&
+    attrs.affinityType !== 'realm'
+  ) {
     missing.add('affinityType');
   }
   if (requestType !== 'run-command-request' && attrs.affinityType !== 'realm') {

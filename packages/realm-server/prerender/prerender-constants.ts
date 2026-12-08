@@ -1,5 +1,12 @@
+import { MAX_RUN_SECONDS } from '@cardstack/runtime-common/automation-declaration';
+import { AUTOMATION_TAB_GRACE_MS } from '@cardstack/runtime-common/automation-run-command';
+
 export const PRERENDER_SERVER_STATUS_HEADER = 'X-Boxel-Prerender-Server-Status';
 export const PRERENDER_SERVER_STATUS_DRAINING = 'draining';
+// Set on a 5xx that reports one request's failure on a server that is itself
+// fine (a render whose tab lost its renderer process). The manager passes such
+// a response through instead of pruning the server, as it does any other 5xx.
+export const PRERENDER_SERVER_STATUS_HEALTHY = 'healthy';
 export const PRERENDER_SERVER_DRAINING_STATUS_CODE = 410;
 
 // Opaque token for the current host shell: a truncated hash of the host app's
@@ -169,6 +176,22 @@ function parseTimeoutMs(raw: string | undefined, fallback: number): number {
   return Math.max(MIN_TIMEOUT_MS, parsed);
 }
 
+// How long Puppeteer waits for Chrome to answer any one DevTools protocol call
+// before failing it. This is Puppeteer's own default, passed explicitly
+// because a wait in a tab is bounded by it too: `waitForFunction` holds a
+// single protocol call open until its predicate passes, so one wait can never
+// outlast this, whatever `timeout` it is given. A wait that may run longer
+// goes through `waitForFunctionUntil` (utils.ts).
+export const BROWSER_PROTOCOL_TIMEOUT_MS = 180_000;
+
+// How long a browser restart waits for Chrome to answer `Browser.getVersion`
+// before treating it as hung and killing its process. The restart then closes
+// every tab and context over CDP, and against a connected but hung browser each
+// of those calls waits out `BROWSER_PROTOCOL_TIMEOUT_MS` in turn, so a pool of
+// a dozen entries holds the restart for half an hour. A browser that is only
+// busy answers `getVersion` from its UI thread in milliseconds.
+export const BROWSER_RESTART_PROBE_TIMEOUT_MS = 5_000;
+
 // Primary knob for prerender timeout behavior across layers.
 export const prerenderRenderTimeoutMs = parseTimeoutMs(
   process.env.RENDER_TIMEOUT_MS,
@@ -224,6 +247,35 @@ export function resolvePrerenderServerProxyTimeoutMs(): number {
     process.env.PRERENDER_SERVER_TIMEOUT_MS,
     prerenderRequestTimeoutMs,
   );
+}
+
+// The longest a command may be given to run (`RunCommandArgs.timeoutMs`): an
+// automation run's longest time limit, plus the time its tab is given past
+// it to answer.
+export const MAX_COMMAND_TIMEOUT_MS =
+  MAX_RUN_SECONDS * 1000 + AUTOMATION_TAB_GRACE_MS;
+
+// A command's own time limit, when it was given a valid one, held to
+// `MAX_COMMAND_TIMEOUT_MS`.
+export function commandTimeoutMs(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return undefined;
+  }
+  return Math.min(Math.ceil(raw), MAX_COMMAND_TIMEOUT_MS);
+}
+
+// The timeout a layer that carries a command request uses: its own, or the
+// command's time limit plus the same overhead every request timeout carries
+// past its render timeout, whichever is longer. So the tab's own timer fires
+// first, and the layers around it hand back its answer.
+export function commandRequestTimeoutMs(
+  layerTimeoutMs: number,
+  rawCommandTimeoutMs: unknown,
+): number {
+  let commandMs = commandTimeoutMs(rawCommandTimeoutMs);
+  return commandMs === undefined
+    ? layerTimeoutMs
+    : Math.max(layerTimeoutMs, commandMs + DEFAULT_RENDER_TIMEOUT_OVERHEAD_MS);
 }
 
 // Whether any prerender server received this request before the manager

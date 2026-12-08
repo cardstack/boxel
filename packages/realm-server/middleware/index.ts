@@ -12,13 +12,33 @@ import {
 } from '@cardstack/runtime-common';
 import type Koa from 'koa';
 import mime from 'mime-types';
+import { isWriteLockTimeout } from '@cardstack/runtime-common/card-operations';
 import {
   withConnectionOrdering,
   withConnectionTenant,
 } from '@cardstack/postgres';
-import { nodeStreamToText, nodeStreamToBuffer } from '../stream.ts';
+import { nodeStreamToText } from '../stream.ts';
 import { guardDeclaredLength } from '../lib/declared-length-guard.ts';
 import { retrieveUserSessionClaim } from '../utils/jwt.ts';
+import {
+  admitOAuthCaller,
+  presentedCredential,
+  refuseOAuthToken,
+  refusePresentation,
+  type BoxelApi,
+} from '../lib/oauth-provider/boxel-api.ts';
+import {
+  resolveOAuthAccessToken,
+  resolveOAuthGrant,
+  type OAuthCaller,
+} from '../lib/oauth-provider/lookup.ts';
+import { verifyOAuthTabToken } from '../lib/oauth-tab-token.ts';
+import { oauthTabTokenOf } from '@cardstack/runtime-common/oauth-tab-token';
+import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
+import {
+  requesterFromOAuthCaller,
+  requesterFromSessionClaim,
+} from '../realm-procedures/requester.ts';
 import { getPublicInstanceId, INSTANCE_ID_HEADER } from '../lib/instance-id.ts';
 import {
   verifyOperatorToken,
@@ -26,8 +46,15 @@ import {
 } from '../utils/operator-token.ts';
 import { knownRealmURL, type RealmRoutingDeps } from '../lib/realm-routing.ts';
 import {
+  GRAFANA_ID_HEADER,
+  GRAFANA_PROXY_HEADER,
+  GrafanaIdentityError,
+  type GrafanaIdentityVerifier,
+} from '../lib/grafana-identity.ts';
+import {
   isKeyRoutePath,
   keepsMethodAndPathOnly,
+  withOAuthProviderSecretsLabeled,
   withCredentialHeadersMasked,
 } from '../lib/request-telemetry.ts';
 import {
@@ -69,7 +96,7 @@ const SEARCH_METHODS = new Set(['POST', 'QUERY']);
 // What a shed search tells the client to do. One second is the granularity
 // `Retry-After` allows and is long enough for the burst that filled the gate
 // to drain a slot or two.
-const SEARCH_SHED_RETRY_AFTER_SECONDS = 1;
+export const SEARCH_SHED_RETRY_AFTER_SECONDS = 1;
 
 const REQUEST_BODY_STATE = 'requestBody';
 
@@ -231,12 +258,21 @@ export function healthCheck(ctxt: Koa.Context, next: Koa.Next) {
 // travel in a query string masked, because these lines ship to Loki: a
 // `token` (capture-URL tokens on `_capture/` GETs and full session JWTs on
 // `_download-realm` links) and a `loginToken` (the single-use Matrix login
-// token `boxel browse` hands the app page). (ALB access logs
-// still record the raw request line; each token's single-URL scope or single
-// use and short TTL are the mitigation there.)
-const MASKED_QUERY_PARAMS = ['token', 'loginToken'];
+// token `boxel browse` hands the app page), and an `access_token`, an OAuth
+// access token a client put in the query string, which a resource refuses
+// unread (ADR 021 §1.5). ALB access logs still record the raw request line.
+// For a capture or login token, its single-URL scope or single use and short
+// TTL are the mitigation there. An OAuth access token has neither: it works
+// at its resource for its whole lifetime, up to 60 minutes, so one a client
+// sends in a query string can be replayed from those logs until it expires.
+// Only the client can avoid that, by never sending one there.
+const MASKED_QUERY_PARAMS = ['token', 'loginToken', 'access_token'];
 
 function loggableRequestURL(ctxt: Koa.Context): string {
+  return withOAuthProviderSecretsLabeled(unlabeledRequestURL(ctxt));
+}
+
+function unlabeledRequestURL(ctxt: Koa.Context): string {
   let url = fullRequestURL(ctxt);
   // A key route takes nothing in its query string, so whatever a client put
   // there (a misplaced ticket or value) is left out.
@@ -587,21 +623,100 @@ export function fullRequestURL(ctxt: Koa.Context): URL {
   return computedURL;
 }
 
+// A request's body as text, read once. The text is kept in `ctxt.state`, where
+// `fetchRequestFromContext` reads it instead of the consumed stream. Only for a
+// text body: a binary one must stay a stream.
+export async function readRequestText(ctxt: Koa.Context): Promise<string> {
+  let state = ctxt.state as Record<string, unknown>;
+  if (REQUEST_BODY_STATE in state) {
+    let body = state[REQUEST_BODY_STATE] as string | Buffer;
+    return typeof body === 'string' ? body : body.toString('utf8');
+  }
+  let text = await nodeStreamToText(ctxt.req);
+  state[REQUEST_BODY_STATE] = text;
+  return text;
+}
+
+// A request's body as the bytes sent, read once and kept in `ctxt.state` as
+// `readRequestText` keeps text, or undefined when it is longer than
+// `maxBytes`, which stops the read there. For a route that must check a
+// signature over the exact bytes before it trusts the body.
+export async function readRequestBytes(
+  ctxt: Koa.Context,
+  maxBytes: number,
+): Promise<Buffer | undefined> {
+  let state = ctxt.state as Record<string, unknown>;
+  if (REQUEST_BODY_STATE in state) {
+    let body = state[REQUEST_BODY_STATE] as string | Buffer;
+    let bytes = typeof body === 'string' ? Buffer.from(body, 'utf8') : body;
+    return bytes.length > maxBytes ? undefined : bytes;
+  }
+  let declared = Number(ctxt.req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    return undefined;
+  }
+  let chunks: Buffer[] = [];
+  let length = 0;
+  for await (let chunk of ctxt.req) {
+    let bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    length += bytes.length;
+    if (length > maxBytes) {
+      return undefined;
+    }
+    chunks.push(bytes);
+  }
+  let body = Buffer.concat(chunks);
+  state[REQUEST_BODY_STATE] = body;
+  return body;
+}
+
+// Replaces the body that every later reader of the request gets, and its
+// declared length with it.
+export function setRequestText(ctxt: Koa.Context, text: string): void {
+  (ctxt.state as Record<string, unknown>)[REQUEST_BODY_STATE] = text;
+  if (ctxt.req.headers['content-length'] !== undefined) {
+    ctxt.req.headers['content-length'] = String(Buffer.byteLength(text));
+  }
+}
+
 export async function fetchRequestFromContext(
   ctxt: Koa.Context,
 ): Promise<Request> {
-  let reqBody: string | Buffer | undefined;
+  let reqBody: string | Buffer | ReadableStream<Uint8Array> | undefined;
   if (['POST', 'PATCH', 'PUT', 'QUERY', 'DELETE'].includes(ctxt.method)) {
     let state = ctxt.state as Record<string, unknown>;
     if (REQUEST_BODY_STATE in state) {
       reqBody = state[REQUEST_BODY_STATE] as string | Buffer;
     } else {
       let isBinary =
-        ctxt.req.headers['content-type'] === 'application/octet-stream';
-      reqBody = isBinary
-        ? await nodeStreamToBuffer(ctxt.req)
-        : await nodeStreamToText(ctxt.req);
-      state[REQUEST_BODY_STATE] = reqBody;
+        ctxt.req.headers['content-type']?.split(';')[0].trim() ===
+        'application/octet-stream';
+      if (isBinary) {
+        // One owner consumes this body. Text-only middleware may construct a
+        // second request, but a binary upload must never be cached or tee'd.
+        let iterator = ctxt.req.iterator({ destroyOnReturn: false });
+        reqBody = new ReadableStream<Uint8Array>(
+          {
+            async pull(controller) {
+              try {
+                let result = await iterator.next();
+                if (result.done) controller.close();
+                else controller.enqueue(result.value);
+              } catch (err) {
+                controller.error(err);
+              }
+            },
+            async cancel() {
+              void iterator.return?.().catch(() => {});
+              ctxt.req.pause();
+            },
+          },
+          { highWaterMark: 0 },
+        );
+      } else {
+        reqBody = await nodeStreamToText(ctxt.req);
+        state[REQUEST_BODY_STATE] = reqBody;
+      }
     }
   }
 
@@ -624,20 +739,116 @@ export async function fetchRequestFromContext(
   return new Request(url, {
     method: ctxt.method,
     headers,
-    ...(reqBody !== undefined ? { body: reqBody as BodyInit } : {}),
+    ...(reqBody !== undefined
+      ? { body: reqBody as BodyInit, duplex: 'half' }
+      : {}),
   });
 }
+
+const tabTokenLog = getLogger('boxel:oauth-provider');
 
 // `expiredWithinSeconds` is for a route that a token outlived by design: one
 // whose only effect is to end something, or the secure window's renewal,
 // where the row the token names decides (see `retrieveTokenClaim`). Every
 // other route takes only an unexpired token.
+// The realm-server routes' controller for a user's own token: a realm-server
+// session JWT, or an OAuth access token for the Boxel API (ADR 021 §1.5). A
+// session token is checked as it always was. An OAuth token is looked up here,
+// once, and must be for the Boxel API, on a route a scope it holds maps; the
+// route then sees the verified caller as `ctxt.state.oauthCaller`, never a
+// session token's claims, and no `Authorization` header. Without `boxelApi`
+// (the OAuth provider is off), an OAuth token is refused as an invalid JWT.
+//
+// `admitsCommandTabTokens` is for the routes that spend the user's AI
+// credits, which a command an OAuth app runs may call from its tab (ADR 021
+// §1.5): there a command's tab token is judged as the OAuth caller its grant
+// names, after the grant checks, and must then meet the route map like an
+// access token. A capture's tab token is refused, since a capture only reads.
+// On every other route a tab token fails as a session, on its signature.
 export function jwtMiddleware(
   secretSeed: string,
   dbAdapter: DBAdapter,
-  opts: { expiredWithinSeconds?: number } = {},
+  opts: {
+    expiredWithinSeconds?: number;
+    boxelApi?: BoxelApi;
+    admitsCommandTabTokens?: boolean;
+  } = {},
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
+  let { boxelApi, admitsCommandTabTokens, ...sessionOpts } = opts;
   return async function (ctxt: Koa.Context, next: Koa.Next) {
+    if (boxelApi) {
+      let presented = await presentedCredential(ctxt);
+      if (
+        presented.kind === 'elsewhere' ||
+        presented.kind === 'body-too-large'
+      ) {
+        refusePresentation(ctxt, presented.kind);
+        return;
+      }
+      let tabToken =
+        admitsCommandTabTokens && presented.kind === 'session'
+          ? oauthTabTokenOf(ctxt.get('Authorization'))
+          : undefined;
+      if (tabToken) {
+        let verified = verifyOAuthTabToken(tabToken, secretSeed);
+        if (!verified.ok) {
+          tabTokenLog.info(`tab token refused: ${verified.reason}, Boxel API`);
+          refuseOAuthToken(ctxt, boxelApi);
+          return;
+        }
+        let { grantId, user, scopes, purpose } = verified.context;
+        if (purpose !== 'run-command') {
+          tabTokenLog.info(
+            `tab token refused: a ${purpose} tab token on a route that spends credits, Boxel API`,
+          );
+          refuseOAuthToken(ctxt, boxelApi);
+          return;
+        }
+        let result = await resolveOAuthGrant(
+          boxelApi.dbAdapter,
+          { grantId, user, scopes },
+          boxelApi.resource.id,
+        );
+        if (!result.ok) {
+          refuseOAuthToken(ctxt, boxelApi);
+          return;
+        }
+        if (!admitOAuthCaller(ctxt, boxelApi, result.caller)) {
+          return;
+        }
+        ctxt.state.oauthCaller = result.caller;
+        setRequester(
+          ctxt,
+          requesterFromOAuthCaller(result.caller, boxelApi.resource, {
+            purpose,
+          }),
+        );
+        await next();
+        return;
+      }
+      if (presented.kind === 'oauth') {
+        let result = await resolveOAuthAccessToken(
+          boxelApi.dbAdapter,
+          presented.token,
+          boxelApi.resource.id,
+        );
+        if (!result.ok) {
+          refuseOAuthToken(ctxt, boxelApi);
+          return;
+        }
+        if (!admitOAuthCaller(ctxt, boxelApi, result.caller)) {
+          return;
+        }
+        ctxt.state.oauthCaller = result.caller;
+        setRequester(
+          ctxt,
+          requesterFromOAuthCaller(result.caller, boxelApi.resource),
+        );
+        await next();
+        return;
+      }
+    }
+
     let authorization = ctxt.req.headers['authorization'];
     if (!authorization) {
       await sendResponseForUnauthorizedRequest(
@@ -659,8 +870,9 @@ export function jwtMiddleware(
         authorization,
         secretSeed,
         dbAdapter,
-        opts,
+        sessionOpts,
       );
+      setRequester(ctxt, requesterFromSessionClaim(ctxt.state.token));
     } catch (e) {
       if (e instanceof AuthenticationError) {
         await sendResponseForUnauthorizedRequest(ctxt, e.message);
@@ -673,8 +885,54 @@ export function jwtMiddleware(
   };
 }
 
-export function grafanaAuthorization(
-  grafanaSecret: string,
+// The user a request that passed `jwtMiddleware` acts for: the one its
+// session token names, or the one its OAuth token's grant is for. A route
+// that a Boxel API scope maps reads its user through this, since an OAuth
+// caller carries no session claims. Undefined for a request that passed
+// neither.
+export function requestUser(ctxt: Koa.Context): string | undefined {
+  let caller = ctxt.state.oauthCaller as OAuthCaller | undefined;
+  if (caller) {
+    return caller.user;
+  }
+  let token = ctxt.state.token as { user?: string } | undefined;
+  return token?.user;
+}
+
+// Whether a request that passed `jwtMiddleware` carries an OAuth access
+// token rather than a session token.
+export function isOAuthRequest(ctxt: Koa.Context): boolean {
+  return ctxt.state.oauthCaller !== undefined;
+}
+
+const REQUESTER_STATE = 'requester';
+
+// The requester a request's credential names, as the middleware that
+// verified it built it (`realm-procedures/requester.ts`): on a route behind
+// `jwtMiddleware` or `multiRealmAuthorization`, the one shape that says who
+// is calling. It is distinct from runtime-common's `requesterOf`, which
+// reads a realm's own request context. Throws on a route whose middleware
+// builds none, since a route that reads a requester it was never given has a
+// wiring fault, not an anonymous caller.
+export function requesterOfRequest(ctxt: Koa.Context): Requester {
+  let requester = (ctxt.state as Record<string, unknown>)[REQUESTER_STATE] as
+    | Requester
+    | undefined;
+  if (!requester) {
+    throw new Error('the request was never identified');
+  }
+  return requester;
+}
+
+export function setRequester(ctxt: Koa.Context, requester: Requester): void {
+  (ctxt.state as Record<string, unknown>)[REQUESTER_STATE] = requester;
+}
+
+// Admits a request whose `Authorization: Bearer <token>` carries `secret`,
+// for the endpoints another service calls with a secret both sides are
+// configured with.
+export function sharedSecretAuthorization(
+  secret: string,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function (ctxt: Koa.Context, next: Koa.Next) {
     let authorization = ctxt.req.headers['authorization'];
@@ -690,7 +948,7 @@ export function grafanaAuthorization(
     // secret that itself contains whitespace stays intact in the
     // captured token (a greedy /\s+/ split would false-reject those).
     let bearerMatch = authorization.trim().match(/^bearer\s+(.+)$/i);
-    if (!bearerMatch || bearerMatch[1] !== grafanaSecret) {
+    if (!bearerMatch || bearerMatch[1] !== secret) {
       await sendResponseForUnauthorizedRequest(
         ctxt,
         AuthenticationErrorMessages.TokenInvalid,
@@ -698,6 +956,54 @@ export function grafanaAuthorization(
       return;
     }
     await next();
+  };
+}
+
+// Operator actions (`/_grafana-*`) need the shared secret. A request that came
+// through the Grafana datasource proxy (it carries the proxy header, which the
+// datasource adds) must also carry a Grafana ID token for a signed-in user with
+// the Editor or Admin role. Every Grafana identity can reach the datasource
+// proxy, including the read-only preview service account, so the secret alone
+// would let any of them act. A request sent straight to the realm server with
+// the secret, as an operator holding it does from a shell, needs no token.
+export function grafanaAuthorization(
+  grafanaSecret: string,
+  grafanaIdentity: GrafanaIdentityVerifier | undefined,
+): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
+  let secretAuthorization = sharedSecretAuthorization(grafanaSecret);
+  return async function (ctxt: Koa.Context, next: Koa.Next) {
+    await secretAuthorization(ctxt, async () => {
+      if (ctxt.req.headers[GRAFANA_PROXY_HEADER] !== undefined) {
+        let idToken = ctxt.req.headers[GRAFANA_ID_HEADER];
+        if (!grafanaIdentity) {
+          await sendResponseForForbiddenRequest(
+            ctxt,
+            'Operator actions through Grafana are not available: GRAFANA_URL is not configured on the realm server',
+          );
+          return;
+        }
+        if (typeof idToken !== 'string' || !idToken) {
+          await sendResponseForForbiddenRequest(
+            ctxt,
+            'Operator actions through Grafana need a Grafana ID token',
+          );
+          return;
+        }
+        try {
+          let identity = await grafanaIdentity.verify(idToken);
+          getLogger('realm:grafana-identity').info(
+            `operator action ${ctxt.method} ${ctxt.path} by ${identity.username ?? '(no username)'} (${identity.subject}, ${identity.role})`,
+          );
+        } catch (e) {
+          if (e instanceof GrafanaIdentityError) {
+            await sendResponseForForbiddenRequest(ctxt, e.message);
+            return;
+          }
+          throw e;
+        }
+      }
+      await next();
+    });
   };
 }
 
@@ -772,10 +1078,30 @@ export async function sendResponseForUnauthorizedRequest(
   await sendResponseForError(ctxt, 401, 'Unauthorized Request', message);
 }
 
+// `cause` is the error being answered, when there is one. A write that gave
+// up waiting for its write locks is not a fault of the server's — another
+// write held them for longer than a writer waits — so it is answered as the
+// 503 with `Retry-After` that every other write surface gives it, rather than
+// as a 500.
 export async function sendResponseForSystemError(
   ctxt: Koa.Context,
   message: string,
+  cause?: unknown,
 ) {
+  if (isWriteLockTimeout(cause)) {
+    await setContextResponse(
+      ctxt,
+      new Response(JSON.stringify({ errors: [cause.error.detail] }), {
+        status: 503,
+        statusText: 'Service Unavailable',
+        headers: {
+          'content-type': SupportedMimeType.JSONAPI,
+          'Retry-After': String(cause.error.meta?.retryAfterSeconds),
+        },
+      }),
+    );
+    return;
+  }
   await sendResponseForError(ctxt, 500, 'System Error', message);
 }
 
@@ -800,6 +1126,36 @@ export async function sendResponseForError(
   );
 }
 
+// A file body whose read fails because the file is no longer there: it was
+// deleted, by this host or another, after the response that streams it was
+// built. That is a file that is simply gone rather than a server fault, so the
+// error is marked where the stream becomes the response body, and the
+// server's error listener tells it apart from every other error by the mark.
+const VANISHED_FILE_BODY = Symbol('vanished-file-body');
+
+function markVanishedFileBody(error: unknown) {
+  let code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === 'ENOENT' || code === 'ENOTDIR') {
+    (error as { [VANISHED_FILE_BODY]?: true })[VANISHED_FILE_BODY] = true;
+  }
+}
+
+export function isVanishedFileBody(error: unknown): boolean {
+  return Boolean(
+    (error as { [VANISHED_FILE_BODY]?: true } | undefined)?.[
+      VANISHED_FILE_BODY
+    ],
+  );
+}
+
+const STORED_BYTES_STATE = 'boxelServesStoredBytes';
+
+// Whether the realm answered with a file's stored bytes (see
+// `ResponseWithNodeStream.servesStoredBytes`).
+export function servesStoredBytes(ctxt: Koa.Context): boolean {
+  return (ctxt.state as Record<string, unknown>)[STORED_BYTES_STATE] === true;
+}
+
 export async function setContextResponse(
   ctxt: Koa.Context,
   response: ResponseWithNodeStream,
@@ -807,6 +1163,9 @@ export async function setContextResponse(
   let url = fullRequestURL(ctxt).href;
 
   let { status, statusText, headers, body, nodeStream } = response;
+  if (response.servesStoredBytes) {
+    (ctxt.state as Record<string, unknown>)[STORED_BYTES_STATE] = true;
+  }
   ctxt.status = status;
   ctxt.message = statusText;
   for (let [header, value] of headers.entries()) {
@@ -819,6 +1178,9 @@ export async function setContextResponse(
   }
 
   if (nodeStream) {
+    // Attached before anything else listens, so the mark is on the error by
+    // the time any wrapping stream passes it on to Koa.
+    nodeStream.once('error', markVanishedFileBody);
     let declaredLength = headers.get('content-length');
     ctxt.body =
       declaredLength != null && ctxt.method !== 'HEAD'

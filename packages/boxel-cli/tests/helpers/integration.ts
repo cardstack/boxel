@@ -223,6 +223,13 @@ export interface StartTestRealmServerOptions {
    * Serve a secure origin at this URL, for tests that sign in on it.
    */
   secureOriginURL?: URL;
+  /**
+   * Turn on the realm server's OAuth provider with this configuration (the
+   * realm-server tests' `testOAuthProviderConfig()`). Needs `secureOriginURL`.
+   */
+  oauthProvider?: Parameters<
+    typeof runTestRealmServerWithRealms
+  >[0]['oauthProvider'];
 }
 
 export async function startTestRealmServer(
@@ -353,6 +360,14 @@ async function bootTestRealmServer(
     prerenderer: options.prerenderer ?? noopPrerenderer,
     ...(options.secureOriginURL
       ? { secureOriginURL: options.secureOriginURL }
+      : {}),
+    ...(options.oauthProvider
+      ? {
+          oauthProvider: options.oauthProvider,
+          // The provider limits requests by the caller's address, which a
+          // server takes from the connection when it trusts no proxy.
+          clientAddress: { trustedProxyHops: 0, infraAddresses: [] },
+        }
       : {}),
   };
   let result = await timePhase('boot-realm-server', () =>
@@ -546,15 +561,19 @@ export async function registerCliTestUser(): Promise<void> {
 }
 
 /**
- * Set up a test profile that authenticates via Matrix login (the CLI's
- * production path). Pairs with `registerCliTestUser` / `startTestRealmServer`'s
- * default Matrix-registration step.
+ * Set up a password profile that signs in to Matrix with the test user's
+ * password whenever it needs a sign-in (the CLI's path for unattended jobs).
+ * Pairs with `registerCliTestUser` / `startTestRealmServer`'s default
+ * Matrix-registration step. The password goes in `BOXEL_PASSWORD` for this
+ * process and every `runBoxel` it starts, since a password profile stores
+ * none.
  */
 export async function setupTestProfile(
   pm: ProfileManager,
   realmServerUrl: string = `${TEST_REALM_SERVER_URL}/`,
 ): Promise<string> {
   let matrixId = `@${TEST_USERNAME}:localhost`;
+  process.env.BOXEL_PASSWORD = TEST_PASSWORD;
   // Synapse hashes the password on every login, so this is a real cost in the
   // setup hook rather than a local write — it belongs in the phase list beside
   // the server boot.
@@ -588,19 +607,6 @@ export async function setupJwtTestProfile(
     sessionRoom?: string;
   },
 ): Promise<void> {
-  // Use addProfileWithAuth so we skip the real Matrix login round-trip — the
-  // injected realm-server JWT means we never need a working Matrix token.
-  await pm.addProfileWithAuth(
-    opts.user,
-    {
-      accessToken: 'test-access-token',
-      userId: opts.user,
-      deviceId: 'CLI_TEST_DEVICE',
-      matrixUrl: matrixURL.href,
-    },
-    'CLI Test User',
-    opts.realmServerUrl,
-  );
   let jwt = createRealmServerJWT(
     {
       user: opts.user,
@@ -608,7 +614,12 @@ export async function setupJwtTestProfile(
     },
     realmSecretSeed,
   );
-  pm.setRealmServerToken(jwt);
+  pm.addPasswordProfile(
+    opts.user,
+    { matrixUrl: matrixURL.href, realmServerUrl: opts.realmServerUrl },
+    'CLI Test User',
+    jwt,
+  );
 }
 
 export function uniqueRealmName(): string {

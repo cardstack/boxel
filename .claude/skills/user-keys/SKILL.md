@@ -100,8 +100,8 @@ the rules a change here must keep (§1.1, §1.2).
 ## The API
 
 All routes take the user's realm-server session (`Authorization: Bearer`),
-refuse a delegated session with 401 (the shared session check) and a
-realm-authority session with 403. Bodies are JSON:API with type `user-key`, and
+refuse a delegated session and any session carrying the realm-authority claim
+with 401 (the shared session check). Bodies are JSON:API with type `user-key`, and
 the ticket goes in `meta`. A body is at most
 64 KiB, refused with 413 as soon as its declared length or the bytes received
 exceed that. A query string on these routes is ignored, and left out of the
@@ -158,14 +158,14 @@ bindings and grants (see the `key-bindings` skill, _From the terminal_): an
 approval or a swap that would give a key a destination none of its grants
 covers is confirmed in the secure window, never created from the terminal.
 
-| Status | Means                                                                                                                                                                                  |
-| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 400    | Malformed body, a missing or over-long name or value, an attribute that can't be set, a ticket request with no valid action or with the wrong `keyId`, `realm` or `shareId` for it     |
-| 401    | No session, an invalid one, or a delegated one                                                                                                                                         |
-| 403    | No valid ticket (missing, used, expired, another user's, or minted for a different change); a ticket asked for without a secure session, or by the app page; a realm-authority session |
-| 404    | No such key — also what another user's key answers, including when a ticket is asked for to change it                                                                                  |
-| 409    | The owner already has a key of that name                                                                                                                                               |
-| 413    | The body is larger than 64 KiB                                                                                                                                                         |
+| Status | Means                                                                                                                                                                              |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400    | Malformed body, a missing or over-long name or value, an attribute that can't be set, a ticket request with no valid action or with the wrong `keyId`, `realm` or `shareId` for it |
+| 401    | No session, an invalid one, or a delegated one                                                                                                                                     |
+| 403    | No valid ticket (missing, used, expired, another user's, or minted for a different change); a ticket asked for without a secure session, or by the app page                        |
+| 404    | No such key — also what another user's key answers, including when a ticket is asked for to change it                                                                              |
+| 409    | The owner already has a key of that name                                                                                                                                           |
+| 413    | The body is larger than 64 KiB                                                                                                                                                     |
 
 A failure that isn't one of these is a 500 logged on `realm:user-keys` with
 the error's name and message only, never the request.
@@ -455,8 +455,8 @@ the vendor doesn't say which it refused, so both grants are rejected.
   `lib/key-bindings.ts`), except **one probe per grant per interval**: the
   first call after `last_probe_at` plus the interval claims the probe in one
   `UPDATE` (`claimProbe`), so concurrent calls can't both probe. The interval
-  is `KEY_GRANT_PROBE_INTERVAL_SECONDS` (default 900). A pipeline admission
-  (`pipelineAdmission`) admits a run only while a probe is due, and claims
+  is `KEY_GRANT_PROBE_INTERVAL_SECONDS` (default 900). An automation admission
+  (`automationAdmission`) admits a run only while a probe is due, and claims
   nothing.
 - **A probe the vendor answers below 400 clears the grant**; a 401 leaves it
   rejected, and anything else (403, 429, 5xx, a timeout) leaves it as it was,
@@ -509,7 +509,7 @@ leaves the key `active`; a 408 is retried like a 5xx.
   `credential-rejected` (424, `meta.reason: 'rejected'`) by `checkSlots`
   without contacting Google, except **one probe per key per interval**,
   claimed on `user_keys.last_probe_at` in one `UPDATE` (`claimKeyProbe`), with
-  the same `KEY_GRANT_PROBE_INTERVAL_SECONDS`. A pipeline admission admits a
+  the same `KEY_GRANT_PROBE_INTERVAL_SECONDS`. An automation admission admits a
   run only while the probe is due.
 - **A probe that mints clears the key**; one Google refuses again leaves it
   rejected and starts a new interval; one the endpoint fails to answer leaves

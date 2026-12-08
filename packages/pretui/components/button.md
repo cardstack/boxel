@@ -19,6 +19,8 @@ The kit's action primitive: a native `<button>` with a two-axis treatment system
 
 **`@size` sets host `font-size` only.** Minimum height (`2.24em`, floored at 24px for `xs`), padding (`0.96em`), gap, spinner and radius are all `em`, so the whole control scales from one number and `m` stays pixel-identical to the pre-scale cut (2.24 × 12.5px = 28px). No per-size rule duplication, and a theme can retune the scale by redefining `--pretui-size-*`.
 
+**The label shrinks; truncation is the child's call.** The yield sits in `.pretui-btn-label`, a flex item with `min-inline-size: 0`, so in a width-constrained button the label narrows to the button instead of pushing past both edges. Button sets no ellipsis itself: a child that should truncate (a long name beside an Avatar) sets its own `overflow: hidden; text-overflow: ellipsis; white-space: nowrap`. Give the button a `title` (or a Tooltip) carrying the full text, so the cut-off part stays reachable.
+
 **`@busy` blocks activation but keeps focus.** It sets `aria-disabled` rather than native `disabled`, swallows clicks (and so form submission) in a capture-phase listener, and never changes the button's width: the label fades out but keeps its space, and a busy layer on top shows the spinner with `@busyLabel` when both fit, otherwise the spinner beside the dimmed label when the button has room (a stretched or `min-width` button), otherwise the spinner alone. `@busyLabel` is always in the accessible name while busy, visible or not. One arg, not three.
 
 ## Prior art
@@ -27,14 +29,14 @@ The kit's action primitive: a native `<button>` with a two-axis treatment system
 
 Where Pretui improves:
 
-- **Tone is a token indirection, not a colour.** Because tones only write `--pretui-tone`/`--pretui-tone-on`, an appearance recipe is written once and works for every current _and future_ tone. shadcn's `cva` map has to enumerate each combination.
+- **Tone is a token indirection, not a color.** Because tones only write `--pretui-tone`/`--pretui-tone-on`, an appearance recipe is written once and works for every current _and future_ tone. shadcn's `cva` map has to enumerate each combination.
 - **`color-mix` hover derivation.** Hover is `color-mix(in oklch, --foreground 10%, <bg>)` rather than a second hard-coded color per variant, so a theme that changes `--primary` gets a correct hover for free.
 - **Uniform `em` sizing** (above) — Web Awesome and shadcn both restate padding/height per size.
-- Per-instance escapes (`--pretui-button-h`, `--pretui-button-min-w`, `--pretui-button-px`, `--pretui-button-radius`, `--pretui-button-bg`, `--pretui-button-fg`) are custom properties, so a call site can deviate without `:deep()`.
+- Height: `--pretui-row-h` (the height a LayoutControl's `@controlHeight` sets) is read first, then `--pretui-button-h`, then `2.24em`; at `xs` the 24px floor still holds. Per-instance escapes (`--pretui-button-h`, `--pretui-button-min-w`, `--pretui-button-px`, `--pretui-button-radius`, `--pretui-button-bg`, `--pretui-button-fg`, `--pretui-button-edge`, `--pretui-button-gap` between an icon and the label, and `--pretui-button-busy-label-opacity` for the label beside the spinner while busy, 0.6 by default) are custom properties, so a call site can deviate without `:deep()`. `--pretui-button-fg` sets the label's color on every appearance, and `--pretui-button-edge` the border's color on `outlined` and `filled-outlined`, for a button that must match a color beside it, such as a toast's action in its glyph's ink. On `outlined`, hover strengthens an edge set this way, as it does the default one.
 
-`@display` (`label` default, `short`, `icon`) with `@icon`, `@label` and `@shortLabel` lets a row swap the face in place when it runs short of room: `short` shows `@shortLabel` (and `@label` as the title), `icon` shows `@icon` alone with `@label` as its `aria-label` and title; either falls back to the block when its arguments are missing. Under `icon` the button is a square, `--pretui-button-h` wide (floored at 1.5rem for `xs`), the shape **IconButton** draws; reach for **IconButton** when a button is only ever an icon.
+`@display` (`label` default, `short`, `icon`) with `@icon`, `@label` and `@shortLabel` lets a row swap the face in place when it runs short of room: `short` shows `@shortLabel` (and `@label` as the title), `icon` shows `@icon` alone with `@label` as its `aria-label` and title; either falls back to the block when its arguments are missing. Under `icon` the button is a square as wide as the button is tall, so `--pretui-row-h` then `--pretui-button-h` (floored at 1.5rem for `xs`), the shape **IconButton** draws; reach for **IconButton** when a button is only ever an icon.
 
-Deliberately absent versus the field: no `caret`, no icon slots outside `@display` — icons are just children, and no `as`/`asChild` polymorphism (`@href` is the one alternate element). Links inside running text belong to a separate text-link component, not to `@appearance='link'`, which is for standalone actions.
+Deliberately absent versus the field: no `caret`, no icon slots outside `@display` — icons are just children (an `<svg>` child is centered on the label line with the same gap as `@icon`), and no `as`/`asChild` polymorphism (`@href` is the one alternate element). Links inside running text belong to a separate text-link component, not to `@appearance='link'`, which is for standalone actions.
 
 ## Accessibility
 

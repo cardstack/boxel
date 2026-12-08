@@ -194,11 +194,15 @@ function resolveDeadline(
  * Strip `BOXEL_*` from the inherited env so a developer's shell (e.g.
  * one exporting `BOXEL_ENVIRONMENT` for mise tasks) can't change how the
  * CLI-under-test behaves — CI has no such vars, and the suite must match
- * CI. Tests opt specific vars back in via `options.env`.
+ * CI. Tests opt specific vars back in via `options.env`. `BOXEL_PASSWORD`
+ * is kept: `setupTestProfile` sets it for the password profile it saves,
+ * which signs in with it in every command.
  */
 function sanitizedParentEnv(): NodeJS.ProcessEnv {
   return Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !key.startsWith('BOXEL_')),
+    Object.entries(process.env).filter(
+      ([key]) => !key.startsWith('BOXEL_') || key === 'BOXEL_PASSWORD',
+    ),
   );
 }
 

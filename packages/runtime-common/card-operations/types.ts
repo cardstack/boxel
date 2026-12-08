@@ -12,11 +12,17 @@ import type {
   SearchEntryWireQuery,
 } from '../search-entry.ts';
 import { CAPABILITY_CHECK_CAP } from './capability-wire.ts';
+import {
+  DEFINITION_NOT_READY_CODE,
+  DEFINITION_NOT_READY_TITLE,
+  DEFINITION_RETRY_AFTER_SECONDS,
+} from '../definition-not-ready.ts';
 import type { OperationDiagnostics, PolicyRoute } from './telemetry.ts';
 import {
   PRERENDERED_HTML_FORMATS,
   type PrerenderedHtmlFormat,
 } from '../prerendered-html-format.ts';
+import type { CallApiKeyKind } from '../call-api-key-kind.ts';
 import type {
   BaseOperationName,
   CallApiMethod,
@@ -422,6 +428,10 @@ export type OperationLoweringIssueCode =
   // and no other base serves any: a write answers with the card's data, and a
   // `readSource` serves stored bytes.
   | 'html-without-rendering'
+  // An `output` on a card's `create`, `update` or `delete`. Those are what a
+  // card's write routes carry out, and each route answers as it always does,
+  // so the projection would reshape an `/_operations` call's answer alone.
+  | 'output-on-card-route-write'
   // An `html` declaration that is not an object naming prerendered formats,
   // each `shareable` or `unshareable`.
   | 'invalid-html-declaration'
@@ -472,8 +482,8 @@ export type OperationLoweringIssueCode =
   // it by, so two of them under one name would be filled with the same key.
   | 'slot-name-reused'
   // A slot outside a header value, a query value, a path value and a string in
-  // the JSON body: in the URL as written, in a header or parameter name, or in
-  // a GraphQL document. Those are recorded or routed on as they stand, so a
+  // the body: in the URL as written, in a header, parameter or form field name,
+  // or in a GraphQL document. Those are recorded or routed on as they stand, so a
   // credential there would be logged or would choose the destination.
   | 'slot-out-of-place'
   // A path segment filled other than through `path`: a `{name}` that is not a
@@ -512,8 +522,8 @@ export interface LowerOperationDeclarationsResult {
 // and its `severity` says what became of that part. Most leave it inactive: a
 // problem with the card as a whole leaves the policy with no rules, one with a
 // rule leaves that rule out, and one with a grant leaves that grant out, or,
-// for `policy-not-filterable`, keeps it with nothing it can admit. The rest of
-// the policy applies. The codes in `KEEPS_ITS_PART` leave their part live.
+// for `policy-not-filterable` and `grant-paths-outside-rule`, keeps it with
+// nothing it can admit. The rest of the policy applies. The codes in `KEEPS_ITS_PART` leave their part live.
 export type PolicyIssueCode =
   // The realm's `policy` pointer names a card the index does not hold.
   | 'policy-card-missing'
@@ -535,6 +545,14 @@ export type PolicyIssueCode =
   // A grant with no operation name, or a `where` that is neither BXL source
   // nor the annotated `{ bxl, snapshot }` form.
   | 'invalid-grant'
+  // A rule or grant whose `paths` isn't a list of prefixes, or holds a prefix
+  // the path specifier refuses. Recorded once for each such prefix. The whole
+  // rule or grant is left out: leaving out only the bad prefixes could leave
+  // an empty list, which means no path limit.
+  | 'invalid-paths'
+  // A grant whose `paths` share no path with its rule's. A target has to be
+  // under both, so the grant admits nothing. It is kept.
+  | 'grant-paths-outside-rule'
   // A grant naming an operation its rule's type neither declares nor carries
   // as a built-in behavior. A grant matches the name a caller invokes, so such
   // a grant would match nothing.
@@ -585,6 +603,14 @@ export type PolicyIssueCode =
   // under, so this is recorded independently of
   // `grant-reaches-ungranted-type`. The grant is kept, for the same reason.
   | 'render-reaches-ungranted-type'
+  // A `read` or `query` grant on cards of a type the governed realm defines,
+  // in a policy whose `readSource` grants reach none of the realm's code: no
+  // rule on `TsFileDef` or `GtsFileDef` grants it. A caller who reaches the
+  // realm only through the policy can read or find such a card, and can't load
+  // the module that renders it. Also such a grant that opens to callers who
+  // aren't signed in, where no code grant opens to them. The grant is kept: it
+  // does what it says, and this tells the author what else the callers need.
+  | 'module-not-granted'
   // A grant whose `where` names the caller who isn't signed in
   // (`"anonymous"`) on an operation whose base isn't one of
   // `ANONYMOUS_ELIGIBLE_OPERATIONS`, or on a named query. An operation a type
@@ -662,6 +688,7 @@ export const ANONYMOUS_ELIGIBLE_OPERATIONS: readonly BaseOperationName[] = [
 export const KEEPS_ITS_PART: ReadonlySet<PolicyIssueCode> = new Set([
   'grant-reaches-ungranted-type',
   'render-reaches-ungranted-type',
+  'module-not-granted',
   'anonymous-write-without-acting-user',
   'anonymous-grant-reads-actor',
   'anonymous-grant-user-key',
@@ -977,12 +1004,16 @@ export interface OperationSourceResult {
   // opens.
   // `lastModifiedMs` is the opened content's modification time, which tells a
   // facade whether the validators it built from the handle's stat describe
-  // these bytes.
-  openBody?: () => {
-    body: OperationSourceBody;
-    size?: number;
-    lastModifiedMs?: number;
-  };
+  // these bytes. Undefined when the open finds the file gone: another host's
+  // delete can be invisible to the handle's stat until the file is opened.
+  openBody?: () => Promise<
+    | {
+        body: OperationSourceBody;
+        size?: number;
+        lastModifiedMs?: number;
+      }
+    | undefined
+  >;
 }
 
 export type OperationSourceBody =
@@ -1124,7 +1155,7 @@ export interface PolicyExplanation {
   // name the operation. A rule governing the type with no grant for the
   // operation is here with no grants, since that is what an author looking
   // for the missing grant needs to see.
-  rules: ExplainedRule[];
+  rules: ExplainedPolicyRule[];
   // The grant that admitted the invocation, where one did: its position in
   // `rules`, and in that rule's `grants`.
   admittedBy?: { rule: number; grant: number };
@@ -1219,6 +1250,10 @@ export type PolicyExplanationReason =
   // No rule governing the target's type has a grant for the operation. On the
   // search lane, none has one that compiled to a search filter.
   | 'no-grant'
+  // Grants for the operation match the target's type, but none of them has
+  // both its own paths and its rule's covering the target's path, or where a
+  // create would store its card.
+  | 'outside-paths'
   // Grants for the operation matched, and none of their predicates held.
   | 'predicate-false'
   // A predicate threw. Grants union, so this is the answer only where no
@@ -1263,11 +1298,14 @@ export type PolicyExplanationReason =
   // The realm names a policy it cannot load.
   | 'policy-unloadable';
 
-export interface ExplainedRule {
+export interface ExplainedPolicyRule {
   targetType: { module: string; name: string };
   // Where the rule is in the policy card, as a path into its attributes in
   // the form a policy issue's `path` takes: `rules[2]`.
   path: string;
+  // The prefixes every grant in the rule is limited to, as the author wrote
+  // them. Absent for a rule with no path limit.
+  paths?: string[];
   grants: ExplainedGrant[];
 }
 
@@ -1275,6 +1313,9 @@ export interface ExplainedGrant {
   // Where the grant is in the policy card, as `rules[2].grants[1]`, so an
   // explanation and an issue name the same grant the same way.
   path: string;
+  // The prefixes the grant is limited to, as the author wrote them. Absent for
+  // a grant with no path limit.
+  paths?: string[];
   // The predicate as the author wrote it. Absent for a grant with no
   // condition.
   where?: string;
@@ -1288,8 +1329,10 @@ export interface ExplainedGrant {
   tier?: 'stored' | 'snapshot';
   outcome: ExplainedGrantOutcome;
   // On the search lane, whether the grant compiled to a search filter, which
-  // is what it composes into the search. One whose predicate has none admits
-  // no search (`policy-not-filterable`). Absent on the direct lane.
+  // is what it composes into the search: as it is, or, for a predicate that
+  // reads nothing of the card, only where its `outcome` is `held`. One whose
+  // predicate has none admits no search (`policy-not-filterable`). Absent on
+  // the direct lane.
   filterable?: boolean;
   // Present where the grant's `where` names the caller who isn't signed in:
   // each of its expressions as written, and what it produced.
@@ -1347,10 +1390,16 @@ export type ExplainedGrantOutcome =
   | 'held'
   | 'did-not-hold'
   | 'threw'
+  // The grant's paths, or its rule's, don't cover the target's path, or where
+  // a create would store its card, so the gate set it aside without
+  // evaluating it.
+  | 'outside-paths'
   // The gate decided without evaluating it: an earlier grant admitted the
-  // invocation, or a refusal came first. On the search lane every predicate is
-  // this: a search runs a grant's filter over the index rather than evaluating
-  // its predicate per card. It is also a predicate the realm failed to
+  // invocation, or a refusal came first. On the search lane every predicate
+  // that reads the card is this: a search runs a grant's filter over the index
+  // rather than evaluating its predicate per card. One that reads nothing of
+  // the card is settled once for the actor, and answers `held`,
+  // `did-not-hold` or `threw`. It is also a predicate the realm failed to
   // evaluate, by failing to load the evaluator or to read the settings or
   // index row the predicate reads, where another grant admitted the
   // invocation. Where none did, the explain fails as the gate did.
@@ -1438,7 +1487,7 @@ export interface PolicyValidation {
   // A rule or grant the card holds that is not here is inactive, and an issue
   // says why. A grant here can still admit nothing, and says so with
   // `admitsNothing`.
-  rules: ValidatedRule[];
+  rules: ValidatedPolicyRule[];
 }
 
 export interface ValidatedPolicyIssue extends PolicyIssue {
@@ -1449,7 +1498,7 @@ export interface ValidatedPolicyIssue extends PolicyIssue {
   grant?: number;
 }
 
-export interface ValidatedRule {
+export interface ValidatedPolicyRule {
   // Where the rule is in the policy card, as `rules[2]`.
   path: string;
   grants: ValidatedGrant[];
@@ -1490,10 +1539,16 @@ export interface CallApiSlot {
   // The dotted path to the string that carries it — `headers.authorization`,
   // `json.auth.token`.
   at: string;
+  // The kind of key the declaration says fills it. Absent, the kinds that fit
+  // follow from where it stands (`slotKeyKinds`).
+  keyKind?: CallApiKeyKind;
 }
 
 export type CallApiBodyTemplate =
   | { kind: 'json'; value: OperationTemplate }
+  // Sent as `application/x-www-form-urlencoded`: each member a name and its
+  // value, nested members named with brackets (`encodeFormBody`).
+  | { kind: 'form'; fields: Record<string, OperationTemplate> }
   | {
       kind: 'graphql';
       document: string;
@@ -1548,7 +1603,10 @@ export type ValidatedGrantInertia =
   // authorized only by composing a grant's filter into the search, and the
   // gate refuses every invocation built on one, so the grant has nothing to
   // compose. `policy-not-filterable` says why there is no filter.
-  'unfilterable';
+  | 'unfilterable'
+  // A grant whose paths share none with its rule's. A target has to be under
+  // both, so no target is. `grant-paths-outside-rule` says so.
+  | 'outside-rule-paths';
 
 // A `delete` answers with `null`: there is no state left to describe.
 export type OperationResult =
@@ -1634,8 +1692,20 @@ export type OperationErrorCode =
   | 'target-not-found'
   // The target's source file is on disk but the realm has not indexed it yet.
   // Separate from `target-not-found` because waiting resolves it: the write
-  // landed and the index row is coming.
+  // landed and the index row is coming. It is about the target's index row
+  // alone; a type definition the request is waiting on is
+  // `definition-not-ready`.
   | 'target-not-indexed'
+  // A type definition the request needs can't be read just now. Definitions
+  // come from the realm's definition cache, not from the index: on a miss the
+  // realm renders the module, and a render that has not finished within the
+  // request's deadline turns the request away rather than holding it open, as
+  // does a lookup that failed transiently (its module's render timed out, or
+  // the prerenderer was unavailable). Nothing was done and nothing the caller
+  // sent is wrong, so it carries a 503 with `meta.retryAfterSeconds`, and a
+  // retry gets a fresh lookup: the render keeps going, and a transient
+  // failure's cached error expires within that interval.
+  | 'definition-not-ready'
   // The target exists but its index row is an error row, so there is no clean
   // state to work from. The row's own HTTP status carries through, which is
   // why this is distinct from `internal-error`: a recorded 403 is the caller's
@@ -1691,6 +1761,27 @@ export type OperationErrorCode =
   // it is planned and run on the search engine, so reaching the operation core
   // with one means the caller used the wrong entry point.
   | 'wrong-entry-point'
+  // An automation run's batch removes a file, or writes a realm the run may
+  // only read. A run's writes are staged in its own realm's overlay, which
+  // holds a file's bytes with nothing to mark a removal. Carries a 403.
+  // Nothing was staged.
+  | 'run-write-not-staged'
+  // An automation run's batch whose result its overlay refuses for a reason
+  // the run's commit has no code of its own for: the overlay's byte bound,
+  // or a run that is no longer running (401). Nothing was staged.
+  | 'run-write-refused'
+  // An automation run's batch writes a file the run's commit would refuse
+  // for its path: a reserved path, `realm.json`, a module, the realm's policy
+  // card, a RealmPolicy card or an automation card. Carries a 403, as the
+  // commit does. Nothing was staged.
+  | 'forbidden-path'
+  // An automation run's batch writes a file where the realm, or the run's
+  // own staged files, hold a file or directory that would make one path both.
+  // Carries a 409, as the commit does. Nothing was staged.
+  | 'path-clash'
+  // An automation run's batch stages more files than the run's `writes` cap
+  // allows. Carries a 403, as the commit does. Nothing was staged.
+  | 'writes-cap'
   // Two entries of one parallel group stage a change to the same file. The
   // members of a parallel group are evaluated against the state the group
   // started from, so neither of the two composes over the other and only one
@@ -1712,6 +1803,11 @@ export type OperationErrorCode =
   // caller away rather than let it through uncounted. Nothing was done.
   // Carries a 503 with `Retry-After`, and `meta.retryAfterSeconds`.
   | 'rate-limit-unavailable'
+  // A write that waited longer than the realm server allows for the locks over
+  // the files or realm it writes, because another writer held them. Nothing
+  // was done, and nothing the caller sent is wrong. Carries a 503 with
+  // `Retry-After`, and `meta.retryAfterSeconds`.
+  | 'write-lock-timeout'
   // A `callApi` whose request carries a credential slot that no binding fills:
   // none was approved for the operation in this realm (for the caller, for a
   // `{{userKey}}` slot), or the key or grant it named was removed. Nothing was
@@ -1725,8 +1821,15 @@ export type OperationErrorCode =
   // again.
   | 'binding-needs-reapproval'
   // A `callApi` invoked interactively — from a browser, the AI assistant or
-  // the CLI — whose binding was approved for pipelines only. Nothing was sent.
+  // the CLI — whose binding was approved for automations only, or by a Preview
+  // or a Run now whose starter doesn't own the key and has no automation
+  // approval as payer. Nothing was sent.
   | 'interactive-use-not-approved'
+  // A `callApi` of a run of an automation's triggers whose binding has no
+  // approval for that automation matching it as the run read it: the approval
+  // ended, or the automation changed after its key's owner approved it.
+  // Nothing was sent.
+  | 'key-approval-ended'
   // A `callApi` invoked by a caller who isn't signed in, filled from a share
   // whose key doesn't allow anonymous use. Carries a 401:
   // signing in is what serves the caller. Nothing was sent.
@@ -1758,6 +1861,15 @@ export type OperationErrorCode =
   // The vendor's response was larger than the realm server carries for a
   // `callApi`.
   | 'response-too-large'
+  // An automation run's `callApi` for an operation its automation doesn't
+  // declare, or whose declaration can't be read. Nothing was sent.
+  | 'operation-not-declared'
+  // An automation run's call past one of the run's caps, named in `meta.cap`.
+  // The run has ended as an error, reason `hit-a-cap`.
+  | 'run-cap-reached'
+  // An automation run's call made once the run had stopped running, or after
+  // another attempt took it over.
+  | 'run-not-running'
   // The operation could not be carried out for a reason that is not the
   // caller's — an unreadable definition, an errored index row, a failure
   // inside the executor.
@@ -1802,6 +1914,84 @@ export function isOperationFailure(err: unknown): err is OperationFailure {
   return err instanceof OperationFailure;
 }
 
+// The answer of a definition read, or undefined when the type cannot be
+// resolved: its module is missing or fails to build, or names no such export.
+// A refusal the read itself raised passes through instead. Such a refusal
+// names its own answer — a definition the realm has not produced yet, to be
+// retried — and an `undefined` in its place would be reported as a type that
+// does not exist.
+export async function unresolvableAsUndefined<T>(
+  read: () => Promise<T>,
+): Promise<T | undefined> {
+  try {
+    return await read();
+  } catch (err: unknown) {
+    if (isOperationFailure(err)) {
+      throw err;
+    }
+    return undefined;
+  }
+}
+
+export { DEFINITION_RETRY_AFTER_SECONDS };
+
+// A refusal over a type definition the realm can't read just now. Either a
+// miss in its definition cache is rendering behind other work and did not
+// finish within the request's deadline, or the lookup failed in a way that
+// says nothing about whether the type exists (`transientDefinitionRefusal`).
+// Nothing was done, and nothing the caller sent is wrong, so it is a
+// `definition-not-ready` 503 with `meta.retryAfterSeconds`, which the
+// operations response and the card+json read turn into a `Retry-After`.
+export function definitionNotReady(
+  id: string | undefined,
+  codeRef: unknown,
+  reason = 'is still being rendered',
+): OperationFailure {
+  return new OperationFailure({
+    ...(id ? { id } : {}),
+    status: 503,
+    code: DEFINITION_NOT_READY_CODE,
+    title: DEFINITION_NOT_READY_TITLE,
+    detail: `the definition of ${JSON.stringify(codeRef)} ${reason}; retry shortly`,
+    meta: { retryAfterSeconds: DEFINITION_RETRY_AFTER_SECONDS },
+  });
+}
+
+// The refusal for a definition lookup that failed transiently
+// (`isTransientDefinitionLookupError`): a failure that says nothing about
+// whether the type exists. The request path's lookup and the router both
+// answer such a failure with it.
+export function transientDefinitionRefusal(codeRef: unknown): OperationFailure {
+  return definitionNotReady(undefined, codeRef, 'could not be read just now');
+}
+
+// How long a writer turned away by `WriteLockTimeoutError` is told to wait
+// before it tries again. The writers that wait out the budget are queued
+// behind a holder that is itself slow to finish, so an immediate retry would
+// only join the same queue.
+export const WRITE_LOCK_RETRY_AFTER_SECONDS = 5;
+
+// A writer that could not take its write locks within the realm server's
+// budget, because another writer held them for longer. The database adapter
+// raises it before the write's own work begins, so nothing was written; every
+// HTTP write surface answers it as a 503 with `Retry-After`.
+export class WriteLockTimeoutError extends OperationFailure {
+  constructor(realmUrl: string, waitMs: number) {
+    super({
+      status: 503,
+      code: 'write-lock-timeout',
+      title: 'Write lock unavailable',
+      detail: `another write to ${realmUrl} held the files this write needs for longer than ${waitMs} ms; retry shortly`,
+      meta: { retryAfterSeconds: WRITE_LOCK_RETRY_AFTER_SECONDS },
+    });
+    this.name = 'WriteLockTimeoutError';
+  }
+}
+
+export function isWriteLockTimeout(err: unknown): err is OperationFailure {
+  return isOperationFailure(err) && err.error.code === 'write-lock-timeout';
+}
+
 // A refusal as a caller the realm ACL would not let read the realm is told it.
 //
 // Such a caller is not told which cards exist. A card no grant admits and a
@@ -1820,11 +2010,37 @@ export function isOperationFailure(err: unknown): err is OperationFailure {
 // the predicate throws. A caller who may read the realm is told it as the 500
 // it is.
 //
+// A refusal over a card not indexed yet, or a definition that can't be read
+// just now, keeps its status, its code and its retry hint and loses the rest:
+// the detail of a definition's names its type, which is the realm's module
+// path and export name, and the id names a card. Such a caller may be told to
+// wait, not what they are waiting for.
+//
 // A refusal of any other kind passes through. Such a caller is refused, as
 // the target is resolved, every invocation the gate did not admit outright, a
 // write whose predicate is still to run included. So nothing past that point
 // is about a target they were not admitted to.
 export function refusalForNonReader(error: OperationError): OperationError {
+  if (
+    error.code === 'target-not-indexed' ||
+    error.code === 'definition-not-ready'
+  ) {
+    let { entry, awaitingIndex, retryAfterSeconds } = error.meta ?? {};
+    return {
+      status: error.status,
+      code: error.code,
+      title: error.title,
+      detail:
+        error.code === 'definition-not-ready'
+          ? 'a definition this request needs could not be read just now; retry shortly'
+          : 'what this request needs is not indexed yet; retry shortly',
+      meta: {
+        ...(entry !== undefined ? { entry } : {}),
+        ...(awaitingIndex !== undefined ? { awaitingIndex } : {}),
+        ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+      },
+    };
+  }
   if (
     error.code !== 'target-not-found' &&
     error.code !== 'operation-not-permitted' &&

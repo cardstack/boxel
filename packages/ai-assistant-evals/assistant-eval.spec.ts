@@ -1,6 +1,15 @@
 import { test, expect, type Page } from '@playwright/test';
+import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+
+import {
+  isAbsoluteIdentifier,
+  rri,
+  type RealmResourceIdentifier,
+} from '@cardstack/runtime-common/realm-identifiers';
+import { prefixRealmNetworkFor } from '@cardstack/runtime-common/prefix-realm-network';
+import { SKILLS_REALM_PREFIX } from '@cardstack/runtime-common/realm-prefixes';
 
 import {
   allRoomEvents,
@@ -8,22 +17,37 @@ import {
   type MatrixEvent,
 } from './matrix-api.ts';
 import { analyzeRoom } from './room-analysis.ts';
+import {
+  REALM_SERVER_URL,
+  RELAX_BROWSER_CERTIFICATE_CHECKS,
+} from './eval-config.ts';
+import {
+  readBeforeWriteLines,
+  readBeforeWriteVerdict,
+  routingLines,
+  routingSummary,
+  scoreReadBeforeWrite,
+  scoreRouting,
+  skillsPath,
+  underFeature,
+} from './routing.ts';
 import { grade, type RunResult, type Verdict } from './run-result.ts';
 
 import {
   RealmClient,
   RealmResponseError,
+  realmPaths,
   type CardDocument,
 } from './realm-api.ts';
 import {
   expectedChangedSeeds,
-  pipelineApprovalTargets,
+  automationApprovalTargets,
   promptCardIds,
   seededCardSeeds,
   prepopulate,
   type EvaluationBundle,
 } from './eval-card.ts';
-import { seedPipelineApprovals } from './key-seed.ts';
+import { seedAutomationApprovals } from './key-seed.ts';
 import { captureWorkspace } from './workspace-snapshot.ts';
 
 // One Playwright test per model. Each test: fresh workspace, new room, pick the
@@ -40,6 +64,12 @@ import { captureWorkspace } from './workspace-snapshot.ts';
 
 const RESULTS_DIR =
   process.env.EVAL_RESULTS_DIR ?? join(import.meta.dirname, 'eval-results');
+// The folder of the boxel-skills clone the stack serves as its skills realm.
+// An expected read that isn't in it can't be checked; without the clone every
+// expected path is taken to exist.
+const SKILLS_DIR =
+  process.env.EVAL_SKILLS_DIR ??
+  join(import.meta.dirname, '..', 'skills-realm', 'contents', 'skills');
 const EVAL_BUNDLE = process.env.EVAL_BUNDLE;
 const SESSION_ID = process.env.EVAL_SESSION_ID;
 const EVAL_PROMPT =
@@ -141,6 +171,66 @@ function slugify(s: string) {
     .replace(/^-|-$/g, '');
 }
 
+// A browser blocks a popup a page opens outside a click, and the assistant
+// opens the Boxel popup a model turn or more after the user's last click, so
+// a blocked popup may be what most users get. The browser the evals drive
+// never blocks one: Playwright launches Chromium with popup blocking off, and
+// headless Chromium opens a popup outside a click even with it on. So for an
+// evaluation with `blockSecurePopups`, `window.open` answers `null` for any
+// URL on Boxel's secure origin (the host's `secureOriginURL`), the answer a
+// blocked popup gives: `SecureWindowService.open` returns "blocked" and the
+// app shows its "Open the popup" dialog. Every other window opens as usual.
+// Installed on the context, so it holds across reloads, and on the page that
+// is already open. Answers a function that reads how many popups it blocked,
+// counted here rather than in the page so a reload doesn't reset the count.
+// The runner never clicks the dialog's "Open the popup" button, so every
+// popup counted is one the assistant's tool call opened.
+const OPEN_SECURE_WINDOW_TOOL = 'open-secure-window';
+
+async function blockSecurePopups(page: Page): Promise<() => number> {
+  let blocked = 0;
+  await page.context().exposeFunction('__evalSecurePopupBlocked', () => {
+    blocked++;
+  });
+  let install = () => {
+    let w = window as Window & {
+      __evalBlockingSecurePopups?: true;
+      __evalSecurePopupBlocked?: () => void;
+    };
+    if (w.__evalBlockingSecurePopups) {
+      return;
+    }
+    w.__evalBlockingSecurePopups = true;
+    let open = window.open.bind(window);
+    // Read at call time: an init script runs before the config meta tag is
+    // parsed.
+    let secureOrigin = () => {
+      let meta = document.querySelector<HTMLMetaElement>(
+        'meta[name="@cardstack/host/config/environment"]',
+      );
+      let url: unknown = meta
+        ? JSON.parse(decodeURIComponent(meta.content)).secureOriginURL
+        : undefined;
+      return typeof url === 'string' ? new URL(url).origin : undefined;
+    };
+    window.open = (url?: string | URL, target?: string, features?: string) => {
+      let origin = secureOrigin();
+      if (
+        origin !== undefined &&
+        url !== undefined &&
+        new URL(String(url), window.location.href).origin === origin
+      ) {
+        void w.__evalSecurePopupBlocked?.();
+        return null;
+      }
+      return open(url, target, features);
+    };
+  };
+  await page.context().addInitScript(install);
+  await page.evaluate(install);
+  return () => blocked;
+}
+
 async function loginViaLocalStorage(page: Page, username: string) {
   let credentials = await loginWithPassword(username, PASSWORD);
   await page.context().addInitScript(
@@ -157,7 +247,7 @@ async function loginViaLocalStorage(page: Page, username: string) {
   await page.goto('/');
   let rendered = page
     .locator(
-      '[data-test-workspace-chooser], [data-test-workspace-chooser-toggle], [data-test-login-form]',
+      '[data-test-dashboard], [data-test-workspace-chooser-toggle], [data-test-login-form]',
     )
     .first();
   // The first tab of a fresh browser context can lose every module load to
@@ -197,18 +287,19 @@ function workspaceEndpoint(modelSlug: string, now: Date) {
 
 async function createWorkspace(
   page: Page,
+  client: RealmClient,
   displayName: string,
   endpoint: string,
 ) {
-  // A fresh login lands on the chooser; a restored session lands in the last
-  // workspace, where the chooser is behind a toggle. Wait for whichever is
-  // there before deciding.
-  let chooser = page.locator('[data-test-workspace-chooser]');
+  // A fresh login lands on the dashboard; a restored session lands in the
+  // last workspace, where the dashboard is behind a toggle. Wait for whichever
+  // is there before deciding.
+  let dashboard = page.locator('[data-test-dashboard]');
   let toggle = page.locator('[data-test-workspace-chooser-toggle]');
-  await expect(chooser.or(toggle).first()).toBeVisible({ timeout: 60_000 });
-  if (!(await chooser.isVisible())) {
+  await expect(dashboard.or(toggle).first()).toBeVisible({ timeout: 60_000 });
+  if (!(await dashboard.isVisible())) {
     await toggle.click();
-    await chooser.waitFor();
+    await dashboard.waitFor();
   }
   await page.locator('[data-test-add-workspace]').click();
   await page.locator('[data-test-display-name-field]').fill(displayName);
@@ -240,12 +331,18 @@ async function createWorkspace(
     .first();
   await indexCard.waitFor({ timeout: 60_000 });
   let indexId = await indexCard.getAttribute('data-test-stack-card');
-  if (!indexId?.endsWith('index')) {
+  // A card id does not say where its realm root is; the realm answers that.
+  let realmUrl = indexId ? await client.realmOf(indexId) : undefined;
+  if (
+    !indexId ||
+    !realmUrl ||
+    realmPaths(realmUrl).local(rri(indexId)) !== 'index'
+  ) {
     throw new Error(
       `expected the workspace index card to open, got ${indexId}`,
     );
   }
-  return indexId.slice(0, -'index'.length);
+  return realmUrl;
 }
 
 async function openRoom(page: Page) {
@@ -374,7 +471,7 @@ async function ensureInsideWorkspace(
   realmUrl: string,
   openCards: string[] = [],
 ) {
-  let chooser = page.locator('[data-test-workspace-chooser]');
+  let dashboard = page.locator('[data-test-dashboard]');
   let indexCard = page.locator(`[data-test-stack-card="${realmUrl}index"]`);
   let missingOpenCard = false;
   for (let id of openCards) {
@@ -383,15 +480,15 @@ async function ensureInsideWorkspace(
     }
   }
   if (
-    (await chooser.count()) > 0 ||
+    (await dashboard.count()) > 0 ||
     (await indexCard.count()) === 0 ||
     missingOpenCard
   ) {
     // Re-enter through the URL rather than the tile, so this works whatever
-    // state the chooser is in.
+    // state the dashboard is in.
     await openStack(page, realmUrl, openCards);
   }
-  await expect(chooser).toHaveCount(0);
+  await expect(dashboard).toHaveCount(0);
   await expect(indexCard).toBeVisible();
 }
 
@@ -521,16 +618,11 @@ async function readActivityOnce(page: Page): Promise<Activity> {
   return page.evaluate(() => {
     let q = (sel: string) => document.querySelectorAll(sel).length;
     let settled = q('[data-test-room-settled]') > 0;
-    // The bar's "new messages" button stays while the panel is not scrolled
-    // to the end, and it takes the place of the bar's other states, the Stop
-    // button among them. Scroll to the last message so the next read sees the
-    // bar's real state; until then the bar counts as busy.
+    // The composer's action bar (its Stop button) shows while the bot works.
+    // The "new messages" chip is not read here: it floats above the bar
+    // without hiding it, and says only where the transcript is scrolled,
+    // which can leave it up in a room that has finished.
     let actionBar = q('[data-test-ai-assistant-action-bar]');
-    let unread = q('[data-test-unread-messages-button]') > 0;
-    if (unread) {
-      let messages = document.querySelectorAll('[data-test-message-idx]');
-      messages[messages.length - 1]?.scrollIntoView({ block: 'end' });
-    }
     // Only a call the host is running. A call still streaming ("preparing")
     // is the model writing, which the stall check below watches instead.
     let applying = q('[data-test-apply-state="applying"]');
@@ -611,8 +703,7 @@ async function readActivityOnce(page: Page): Promise<Activity> {
     }
     let busy = [
       settled ? '' : 'room not settled',
-      unread ? 'new messages button' : '',
-      actionBar && !unread ? `${actionBar} action bar` : '',
+      actionBar ? `${actionBar} action bar` : '',
       applying ? `${applying} applying` : '',
       preparing ? `${preparing} preparing` : '',
       loading ? 'session preparation' : '',
@@ -643,6 +734,31 @@ async function readActivityOnce(page: Page): Promise<Activity> {
         ),
     };
   });
+}
+
+// The screenshot is judged as what the reader sees at the end of the run, so
+// it should show the transcript's last answer. The transcript can be left
+// scrolled above its end with the "new messages" chip up, even in a finished
+// room. Scroll its scroll area, not the last message: a scroll that lands at
+// the very end is what makes the transcript follow its end again, and a
+// message's own scrollIntoView can stop short of it. Best effort: a page
+// without a transcript is captured as it is.
+async function showTranscriptEnd(page: Page) {
+  try {
+    await page.evaluate(() => {
+      let viewport = document.querySelector<HTMLElement>(
+        '[data-test-ai-assistant-conversation] [data-test-pretui-stick-to-bottom-viewport]',
+      );
+      if (viewport) {
+        viewport.scrollTop = viewport.scrollHeight;
+      }
+    });
+    await expect(
+      page.locator('[data-test-unread-messages-button]'),
+    ).toHaveCount(0, { timeout: 2_000 });
+  } catch {
+    // the chip stayed or the page is gone: capture what is there
+  }
 }
 
 async function stopGeneration(page: Page) {
@@ -693,6 +809,28 @@ async function returnToRoom(page: Page, roomId: string): Promise<boolean> {
   }
 }
 
+// Clicks Confirm on the first gate that asks the person to confirm an
+// automation, once Boxel has read the automation for it. False when no gate
+// shown is an automation's.
+async function confirmAutomationGate(page: Page): Promise<boolean> {
+  let gate = page
+    .locator('[data-test-tool-call-approval]')
+    .filter({
+      has: page.locator(
+        '[data-test-automation-confirmation], [data-test-automation-confirmation-loading]',
+      ),
+    })
+    .first();
+  if ((await gate.count()) === 0) {
+    return false;
+  }
+  await gate
+    .locator('[data-test-automation-confirmation-loading]')
+    .waitFor({ state: 'detached', timeout: 60_000 });
+  await gate.locator('[data-test-pretui-tool-gate-action="apply"]').click();
+  return true;
+}
+
 async function waitForIdle(
   page: Page,
   deadline: number,
@@ -700,6 +838,8 @@ async function waitForIdle(
   onActivity?: (activity: Activity) => void,
   roomId?: string,
   roomReturns: { count: number } = { count: 0 },
+  // Set for an evaluation that confirms automation gates; counts them.
+  automationConfirmations?: { count: number },
 ): Promise<{ stoppedBy: RunResult['stoppedBy']; irregularities: string[] }> {
   let idleSince: number | undefined;
   let applyingSince: number | undefined;
@@ -755,6 +895,17 @@ async function waitForIdle(
         irregularities: activity.irregularities,
       };
     }
+    // An evaluation that confirms automation gates clicks Confirm on one,
+    // as the person does after saying yes in the chat, and watches on.
+    if (
+      automationConfirmations &&
+      activity.awaitingApproval > 0 &&
+      !activity.generating &&
+      (await confirmAutomationGate(page))
+    ) {
+      automationConfirmations.count++;
+      continue;
+    }
     // The room looks idle while a call waits for approval, so without this
     // the next prompt would go out over a turn that never finished.
     if (activity.awaitingApproval > 0 && !activity.generating) {
@@ -808,11 +959,16 @@ async function findRenderedCard(
     seeded = [],
     required,
     missingReason = 'no card the assistant produced is rendered, in the stack or the preview panel',
-  }: { seeded?: string[]; required?: string[]; missingReason?: string },
+  }: {
+    seeded?: RealmResourceIdentifier[];
+    required?: RealmResourceIdentifier[];
+    missingReason?: string;
+  },
 ) {
   let excluded = new Set(required ? [] : seeded);
   let counted = required ? new Set(required) : undefined;
-  let cardIds: string[] = [];
+  let realm = realmPaths(realmUrl);
+  let cardIds: RealmResourceIdentifier[] = [];
   try {
     await expect
       .poll(
@@ -842,15 +998,17 @@ async function findRenderedCard(
           cardIds = [
             ...new Set(
               rendered
+                .flatMap(({ id, shown }) =>
+                  id ? [{ id: rri(id), shown }] : [],
+                )
                 .filter(({ id, shown }) =>
                   counted
-                    ? !!id && counted.has(id) && shown
-                    : !!id &&
-                      id.startsWith(realmUrl) &&
-                      !id.endsWith('index') &&
+                    ? counted.has(id) && shown
+                    : realm.inRealm(id) &&
+                      realm.local(id) !== 'index' &&
                       !excluded.has(id),
                 )
-                .map(({ id }) => id as string),
+                .map(({ id }) => id),
             ),
           ];
           return cardIds.length;
@@ -1012,7 +1170,7 @@ function skillsUsed(events: MatrixEvent[]): string[] {
     ...new Set(
       enabled
         .map((f) => f.sourceUrl ?? f.url ?? '')
-        .filter((url) => /^https?:\/\//.test(url)),
+        .filter((id) => isAbsoluteIdentifier(id)),
     ),
   ];
 }
@@ -1148,6 +1306,25 @@ test.beforeAll(async () => {
   await mkdir(RESULTS_DIR, { recursive: true });
 });
 
+// Where the stack serves the skills realm, read off the realm server's prefix
+// map, for reads that name a skill by URL. Only the routing check and the
+// feature check need it, so a map that can't be read doesn't fail the run: it
+// leaves only reads by prefix recognized, and says so in `reasons`.
+async function skillsRealmURLFor(
+  reasons: string[],
+): Promise<string | undefined> {
+  try {
+    return (await prefixRealmNetworkFor(REALM_SERVER_URL)).toURLHref(
+      SKILLS_REALM_PREFIX,
+    );
+  } catch (error) {
+    reasons.push(
+      `skill reads by URL aren't recognized: no skills realm from the realm server's prefix map (${error instanceof Error ? error.message : String(error)})`,
+    );
+    return undefined;
+  }
+}
+
 async function runModel(
   page: Page,
   requestedModel: string,
@@ -1204,7 +1381,8 @@ async function runModel(
   // run ends early.
   let realmClient: RealmClient | undefined;
   let expected: ExpectedSeed[] = [];
-  let seededCards: string[] = [];
+  let seededCards: RealmResourceIdentifier[] = [];
+  let securePopupsBlocked: (() => number) | undefined;
   let step = 'start';
   let setStep = (next: string) => {
     step = next;
@@ -1220,6 +1398,10 @@ async function runModel(
     result.prompts = prompts;
     result.evalCardUrl = evaluation?.url;
     result.secondsPerPrompt = evaluation?.secondsPerPrompt;
+    if (evaluation?.blockSecurePopups) {
+      setStep('block popups on the secure origin');
+      securePopupsBlocked = await blockSecurePopups(page);
+    }
     // Human-readable stamp so the workspace list reads "Models Claude Opus
     // 4.8 2026-09-07 12:43"; the endpoint gets the same stamp, slug-safe.
     let now = new Date();
@@ -1231,6 +1413,7 @@ async function runModel(
     let label = evaluation ? `Eval ${slugify(evaluation.name)}` : 'Models';
     result.realmUrl = await createWorkspace(
       page,
+      realmClient,
       `${label} ${requestedModel} ${stamp}`,
       workspaceEndpoint(slug, now),
     );
@@ -1262,10 +1445,10 @@ async function runModel(
           );
         }
       }
-      if (evaluation.pipelineApprovals?.length) {
-        setStep('approve operations for pipelines only');
-        await seedPipelineApprovals(
-          pipelineApprovalTargets(evaluation, realmUrl),
+      if (evaluation.automationApprovals?.length) {
+        setStep('approve operations for automations only');
+        await seedAutomationApprovals(
+          automationApprovalTargets(evaluation, realmUrl),
           {
             user: credentials.userId,
             owner: client,
@@ -1314,6 +1497,9 @@ async function runModel(
     let deadline = Date.now() + MAX_MINUTES * 60_000;
     let botMessagesBefore = 0;
     let roomReturns = { count: 0 };
+    let automationConfirmations = evaluation?.confirmAutomations
+      ? { count: 0 }
+      : undefined;
     let promptCards = evaluation
       ? promptCardIds(evaluation, result.realmUrl)
       : [];
@@ -1366,6 +1552,7 @@ async function runModel(
         },
         result.roomId,
         roomReturns,
+        automationConfirmations,
       );
       result.stoppedBy = waited.stoppedBy;
       result.irregularities = waited.irregularities;
@@ -1378,6 +1565,9 @@ async function runModel(
       roomReturns.count++;
     }
     result.roomReturns = roomReturns.count;
+    if (automationConfirmations) {
+      result.automationConfirmations = automationConfirmations.count;
+    }
     setStep('check render');
 
     // An evaluation that names the cards it expects changed passes only when
@@ -1441,6 +1631,7 @@ async function runModel(
     result.cardRendered = rendered.cardId;
     result.renderedIn = rendered.where;
     result.screenshot = join(RESULTS_DIR, `${slug}.png`);
+    await showTranscriptEnd(page);
     await page.screenshot({ path: result.screenshot, fullPage: false });
 
     let events = await allRoomEvents(result.roomId, credentials.accessToken);
@@ -1461,16 +1652,128 @@ async function runModel(
     );
     result.verdict = verdict.verdict;
     result.reasons = verdict.reasons;
+    // A run with no blocked popup never reached the blocked case, and there
+    // are three ways that happens. The host ran an `open-secure-window`
+    // request and answered it: the tool only answers after it asked for the
+    // popup, so with nothing blocked the popup opened. The block missed, the
+    // judge would read the opened case, and the run is unscored like any
+    // other runner fault. Or the host rejected every request (its arguments
+    // failed the tool's checks, so no popup was asked for), or the assistant
+    // never called the tool. Both are the model's misses, which the
+    // evaluation's criteria score.
+    if (securePopupsBlocked) {
+      result.securePopupsBlocked = securePopupsBlocked();
+      // A tool request's name can carry a suffix after the tool's own name,
+      // as `switch-submode` calls do.
+      let isOpenSecureWindow = (name: string) =>
+        name.startsWith(OPEN_SECURE_WINDOW_TOOL);
+      let count = (calls: Record<string, number>) =>
+        Object.entries(calls)
+          .filter(([name]) => isOpenSecureWindow(name))
+          .reduce((sum, [, n]) => sum + n, 0);
+      let toolCalls = count(result.analysis.toolCalls);
+      let applied = count(result.analysis.appliedToolCalls);
+      let rejected = result.analysis.failedToolCalls.filter(({ name }) =>
+        isOpenSecureWindow(name),
+      );
+      if (result.securePopupsBlocked) {
+        result.reasons.push(
+          `the browser blocked ${result.securePopupsBlocked} Boxel popup(s)`,
+        );
+      } else if (applied > 0) {
+        result.verdict = 'runner-failure';
+        result.reasons.push(
+          `${OPEN_SECURE_WINDOW_TOOL} ran ${applied} time(s) but no popup on the secure origin was blocked, so the popup opened and the run never reached the blocked case`,
+        );
+      } else if (rejected.length > 0) {
+        let why = [...new Set(rejected.map(({ reason }) => reason))]
+          .filter(Boolean)
+          .join('; ');
+        result.reasons.push(
+          `the host rejected ${rejected.length} of ${toolCalls} ${OPEN_SECURE_WINDOW_TOOL} call(s)${why ? ` (${why})` : ''} and ran none, so no popup was asked for and the run never reached the blocked case`,
+        );
+      } else if (toolCalls > 0) {
+        result.reasons.push(
+          `the host never answered ${OPEN_SECURE_WINDOW_TOOL}, so the run never reached the blocked case`,
+        );
+      } else {
+        result.reasons.push(
+          `popups on the secure origin were blocked, but the assistant never called ${OPEN_SECURE_WINDOW_TOOL}, so the run never reached the blocked case`,
+        );
+      }
+    }
     // An enabled feature whose skill the model never opened means the run
     // did not exercise it, whatever the verdict says. This assumes each
-    // feature's skill lives in a skills/<feature name>/SKILL.md directory.
-    for (let feature of result.skillFeatures) {
-      let read = result.analysis.filesRead.some((url) =>
-        url.endsWith(`/skills/${feature}/SKILL.md`),
+    // feature's skill is <feature name>/SKILL.md in the skills realm. A
+    // feature whose skill an expected read names is left to the routing rows,
+    // which say which questions needed it and whether it was opened.
+    let expectedReads = evaluation?.expectedReads ?? [];
+    let featureSkills = result.skillFeatures.filter(
+      (feature) =>
+        !expectedReads.some((paths) =>
+          paths.some((path) => underFeature(path, feature)),
+        ),
+    );
+    let readBeforeFirstWrite = evaluation?.readBeforeFirstWrite ?? [];
+    let skillsRealmURL =
+      expectedReads.length ||
+      featureSkills.length ||
+      readBeforeFirstWrite.length
+        ? await skillsRealmURLFor(result.reasons)
+        : undefined;
+    let skillsCloned = existsSync(SKILLS_DIR);
+    let routingOptions = {
+      skillsRealmURL,
+      exists: (path: string) =>
+        !skillsCloned || existsSync(join(SKILLS_DIR, path)),
+      featuresOff: SKILL_FEATURES_OFF,
+    };
+    if (evaluation && expectedReads.length) {
+      result.routing = scoreRouting(
+        prompts.slice(0, result.promptsSent),
+        expectedReads,
+        result.analysis.readsByPrompt,
+        routingOptions,
+      );
+      result.reasons.push(
+        routingSummary(result.routing),
+        ...routingLines(result.routing),
+      );
+      if (result.routing.mismatch) {
+        result.reasons.push(
+          `routing may credit reads to the wrong question: ${result.routing.mismatch}`,
+        );
+      }
+    }
+    if (readBeforeFirstWrite.length) {
+      result.readBeforeWrite = scoreReadBeforeWrite(
+        readBeforeFirstWrite,
+        result.analysis.readsBeforeFirstWrite,
+        [...result.analysis.filesRead, ...result.analysis.realmCodeReads],
+        result.analysis.firstWriteRequestTurn,
+        { ...routingOptions, enabledSkills: result.skillsUsed },
+      );
+      result.reasons.push(...readBeforeWriteLines(result.readBeforeWrite));
+      if (skillsRealmURL === undefined) {
+        result.reasons.push(
+          'read before first write left out of the verdict: the skills realm URL is unknown, so reads by URL cannot be matched',
+        );
+      }
+      // The evaluation exists to test this order, so a run that wrote before
+      // reading a group fails it.
+      result.verdict = readBeforeWriteVerdict(
+        result.verdict,
+        result.readBeforeWrite,
+        skillsRealmURL,
+      );
+    }
+    for (let feature of featureSkills) {
+      let read = result.analysis.filesRead.some(
+        (url) => skillsPath(url, skillsRealmURL) === `${feature}/SKILL.md`,
       );
       if (!read) {
         result.reasons.push(
-          `skill feature "${feature}" was enabled but skills/${feature}/SKILL.md was never read`,
+          `skill feature "${feature}" was enabled but ${SKILLS_REALM_PREFIX}${feature}/SKILL.md was never read`,
         );
       }
     }
@@ -1481,6 +1784,7 @@ async function runModel(
     );
     try {
       result.screenshot = join(RESULTS_DIR, `${slug}.png`);
+      await showTranscriptEnd(page);
       await page.screenshot({ path: result.screenshot });
     } catch {
       // the page may be gone
@@ -1584,7 +1888,7 @@ if (TABS_MODE) {
         // browser): the login lives in localStorage, so one context can only
         // be one user.
         let context = await browser.newContext({
-          ignoreHTTPSErrors: true,
+          ignoreHTTPSErrors: RELAX_BROWSER_CERTIFICATE_CHECKS,
           viewport: { width: 1600, height: 1000 },
           baseURL: baseURL ?? undefined,
         });

@@ -3,7 +3,9 @@ import { ensureTrailingSlash } from './paths.ts';
 import type { Query } from './query.ts';
 import type { RequestTimings } from './request-timings.ts';
 import { SupportedMimeType } from './router.ts';
+import { isDefinitionNotReadyError } from './search-bounds.ts';
 import type { PrerenderedHtmlFormat } from './prerendered-html-format.ts';
+import type { DefinitionReadScope } from './definition-lookup.ts';
 import type { LinkStrategy } from '@cardstack/base/operations';
 
 export type SearchRequestErrorCode =
@@ -191,10 +193,17 @@ export type SearchOpts = {
   // opts — not only the cache key — for the subset to actually narrow results.
   cardUrls?: string[];
   // Cooperative-cancellation signal for the per-request time budget. When the
-  // search handler cuts an over-budget item-leg search off, this aborts so the
+  // search handler cuts an over-budget live search off, this aborts so the
   // engine's `loadLinks` fan-out stops promptly instead of running to
   // completion. Threaded the same way as `timings`.
   signal?: AbortSignal;
+  // The read scope the search's definition lookups share with the caller's
+  // other searches (see `DefinitionReadScope`). A search without one makes
+  // its own. Read by `Realm.searchEntries` alone.
+  definitionReadScope?: DefinitionReadScope;
+  // Counts the matches only when the page comes back full (see
+  // `QueryOptions.totalFromShortPage`). Read by `Realm.searchEntries` alone.
+  totalFromShortPage?: true;
 };
 
 // Indirection so a host integration test can deterministically capture
@@ -258,36 +267,64 @@ export async function fanOutRealmSearch<R extends { url?: string }, Doc>(
       console.error(describeFailure(label, queryLabel), result.reason);
     }
   });
+  // No realm answered and a definition is what stopped them: the request as a
+  // whole is the retryable refusal, not an empty merge.
+  if (results.length > 0 && results.every((r) => r.status === 'rejected')) {
+    let unavailable = results.find(
+      (r) => r.status === 'rejected' && isDefinitionNotReadyError(r.reason),
+    ) as PromiseRejectedResult | undefined;
+    if (unavailable) {
+      throw unavailable.reason;
+    }
+  }
   return results.flatMap((result) =>
     result.status === 'fulfilled' ? [result.value] : [],
   );
 }
 
 export type SearchErrorBody = {
-  errors: { status: string; title: string; message: string }[];
+  errors: { status: string; title: string; message: string; code?: string }[];
 };
 
+// `code` and `title` name a refusal the client acts on rather than a query it
+// should fix (a 503 `definition-not-ready`); a query error leaves both unset.
 export function buildSearchErrorBody(
   message: string,
   status = 400,
+  opts: { code?: string; title?: string } = {},
 ): SearchErrorBody {
   return {
     errors: [
       {
         status: String(status),
-        title: 'Invalid Query',
+        title: opts.title ?? 'Invalid Query',
         message,
+        ...(opts.code ? { code: opts.code } : {}),
       },
     ],
+  };
+}
+
+// The headers of a search refusal. `retryAfterSeconds` sets `Retry-After`, for
+// a refusal the caller should retry (a 503 `definition-not-ready`).
+export function searchErrorHeaders(
+  retryAfterSeconds?: number,
+): Record<string, string> {
+  return {
+    'content-type': SupportedMimeType.CardJson,
+    ...(retryAfterSeconds !== undefined
+      ? { 'Retry-After': String(retryAfterSeconds) }
+      : {}),
   };
 }
 
 export function buildSearchErrorResponse(
   message: string,
   status = 400,
+  opts: { code?: string; title?: string; retryAfterSeconds?: number } = {},
 ): Response {
-  return new Response(JSON.stringify(buildSearchErrorBody(message, status)), {
-    status,
-    headers: { 'content-type': SupportedMimeType.CardJson },
-  });
+  return new Response(
+    JSON.stringify(buildSearchErrorBody(message, status, opts)),
+    { status, headers: searchErrorHeaders(opts.retryAfterSeconds) },
+  );
 }

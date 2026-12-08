@@ -6,41 +6,33 @@ import type { PgAdapter } from '@cardstack/postgres';
 import {
   query,
   param,
+  REALM_CHANGE_EVENTS_CHANNEL,
   SupportedMimeType,
+  withChangeEvent,
   type ChangeEventChange,
-  type ChangeEventInput,
-  type ChangeJournal,
   type LocalPath,
-  type Querier,
   type Realm,
 } from '@cardstack/runtime-common';
 import { commitBatch } from '@cardstack/runtime-common/card-operations';
-import { PostgresChangeJournal } from '../lib/change-journal.ts';
+import {
+  setChangeJournalSink,
+  type ChangeJournalEvent,
+} from '@cardstack/runtime-common/card-operations/telemetry';
 import {
   setupPermissionedRealmCached,
   createJWT,
+  waitUntil,
   withRealmPath,
   type RealmRequest,
 } from './helpers/index.ts';
+import { FailableChangeJournal } from './helpers/failable-change-journal.ts';
+import { logLinesDuring } from './helpers/log-capture.ts';
 
 // The change journal: every change to a recording realm's files leaves one
 // `realm_change_events` row, committed with the write's `realm_file_meta`
-// update, and a journal failure never fails the write.
-
-// The Postgres journal behind a switch a test can throw, so a test can make
-// one insert fail without reaching into the realm.
-class FailableJournal implements ChangeJournal {
-  #inner = new PostgresChangeJournal();
-  failNext = false;
-
-  async append(querier: Querier, event: ChangeEventInput): Promise<boolean> {
-    if (this.failNext) {
-      this.failNext = false;
-      throw new Error('the change journal is unavailable');
-    }
-    return await this.#inner.append(querier, event);
-  }
-}
+// update, and a journal failure never fails the write. Each append is
+// reported on `boxel:change-journal` once the write's transaction has
+// finished, so `written` means the event committed.
 
 interface JournalRow {
   seq: number;
@@ -55,7 +47,7 @@ module(basename(import.meta.filename), function () {
   const realmURL = new URL('http://127.0.0.1:4444/test/');
   const realmHref = realmURL.href;
   const writer = '@john:localhost';
-  let journal = new FailableJournal();
+  let journal = new FailableChangeJournal();
   let testRealm: Realm;
   let request: RealmRequest;
   let dbAdapter: PgAdapter;
@@ -68,7 +60,21 @@ module(basename(import.meta.filename), function () {
     testRealm = args.testRealm;
     request = withRealmPath(args.request, realmURL);
     dbAdapter = args.dbAdapter;
-    journal.failNext = false;
+    journal.reset();
+  }
+
+  // The `boxel:change-journal` records the test realm's writes reported,
+  // without their timings.
+  let reported: ChangeJournalEvent[] = [];
+  function reports() {
+    return reported
+      .filter((record) => record.realm === realmHref)
+      .map(({ outcome, paths, partial, error }) => ({
+        outcome,
+        paths,
+        partial,
+        ...(error !== undefined ? { error } : {}),
+      }));
   }
 
   // Registers the realm the way the realm server's registry would, and turns
@@ -170,6 +176,12 @@ module(basename(import.meta.filename), function () {
 
     hooks.beforeEach(async function () {
       await setRecording(true);
+      reported = [];
+      setChangeJournalSink((record) => reported.push(record));
+    });
+
+    hooks.afterEach(function () {
+      setChangeJournalSink(undefined);
     });
 
     test('a source write leaves one event that matches the file meta', async function (assert) {
@@ -192,6 +204,9 @@ module(basename(import.meta.filename), function () {
         },
       ]);
       assert.deepEqual(await pathsOf(event.seq), ['hello.txt']);
+      assert.deepEqual(reports(), [
+        { outcome: 'written', paths: 1, partial: false },
+      ]);
     });
 
     test('a write that replaces a file records M, and identical bytes record nothing', async function (assert) {
@@ -338,6 +353,97 @@ module(basename(import.meta.filename), function () {
         1,
         'the next write is journaled as usual',
       );
+      assert.deepEqual(reports(), [
+        {
+          outcome: 'failed',
+          paths: 1,
+          partial: false,
+          error: 'the change journal is unavailable',
+        },
+        { outcome: 'written', paths: 1, partial: false },
+      ]);
+    });
+
+    test('a write whose transaction fails to commit after the append reports no written event', async function (assert) {
+      journal.failCommitNext = true;
+      let response = await postSource('uncommitted.txt', 'never recorded');
+      assert.strictEqual(response.status, 500, 'the write fails');
+      assert.strictEqual(
+        await fileMeta('uncommitted.txt'),
+        undefined,
+        'the file meta rolled back',
+      );
+      assert.strictEqual(
+        (await events()).length,
+        0,
+        'the event rolled back with it',
+      );
+      let [report, ...rest] = reports();
+      assert.strictEqual(rest.length, 0, 'one record for the one append');
+      assert.strictEqual(report?.outcome, 'failed', 'reported failed');
+      assert.true(
+        report?.error?.includes('commit_refused'),
+        `with the commit's error: ${report?.error}`,
+      );
+    });
+
+    test("a write whose append can't be rolled back to its savepoint fails, rather than answering for file meta that never committed", async function (assert) {
+      journal.failRollbackNext = true;
+      let response = await postSource('unsaved.txt', 'lost');
+      assert.strictEqual(response.status, 500, 'the write fails');
+      assert.strictEqual(
+        await fileMeta('unsaved.txt'),
+        undefined,
+        'no file meta committed',
+      );
+      assert.strictEqual((await events()).length, 0, 'no event was written');
+
+      assert.strictEqual(
+        (await postSource('after.txt', 'recorded again')).status,
+        204,
+        'the next write lands',
+      );
+      assert.strictEqual(
+        (await events()).length,
+        1,
+        'the next write is journaled as usual',
+      );
+      assert.deepEqual(reports(), [
+        {
+          outcome: 'failed',
+          paths: 1,
+          partial: false,
+          error: 'the change journal is unavailable',
+        },
+        { outcome: 'written', paths: 1, partial: false },
+      ]);
+    });
+
+    // realm-historian hashes the payload to a shard the same way it hashes a
+    // realm's registry id, so a task wakes only for the realms of the shards
+    // it holds. A payload that named the realm any other way would wake no
+    // task, and every task would fall back to its poll.
+    test("the journal's notification names the realm by its registry id", async function (assert) {
+      let realmId = await setRecording(true);
+      let payloads: string[] = [];
+      let subscription = await dbAdapter.subscribe(
+        REALM_CHANGE_EVENTS_CHANNEL,
+        (notification) => payloads.push(notification.payload ?? ''),
+      );
+      try {
+        assert.strictEqual(
+          (await postSource('notified.txt', 'wake up')).status,
+          204,
+        );
+        await waitUntil(async () => payloads.length > 0, {
+          timeout: 5000,
+          interval: 20,
+          timeoutMessage: 'the journal notification',
+        });
+      } finally {
+        await subscription.unsubscribe();
+      }
+      assert.deepEqual(payloads, [realmId]);
     });
 
     test('a realm whose recording is off writes no event', async function (assert) {
@@ -345,6 +451,33 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual((await postSource('quiet.txt', 'shh')).status, 204);
       assert.ok(await fileMeta('quiet.txt'), 'the file meta row is written');
       assert.strictEqual((await events()).length, 0);
+      assert.deepEqual(reports(), [
+        { outcome: 'skipped', paths: 1, partial: false },
+      ]);
+    });
+
+    test("a realm whose recording is off still gets its deletion's event, and no other", async function (assert) {
+      let realmId = await setRecording(false);
+      let event = (kind: 'scan' | 'delete-realm') => ({
+        realmURL: realmHref,
+        author: '@user:localhost',
+        channel: 'system' as const,
+        intent: { kind },
+        changes: [],
+      });
+      let written = await dbAdapter.withTransaction(async (querier) => ({
+        scan: await journal.append(querier, event('scan')),
+        deletion: await journal.append(querier, event('delete-realm')),
+      }));
+      assert.deepEqual(written, { scan: false, deletion: true });
+      let rows = await query(dbAdapter, [
+        "SELECT realm_id::text AS realm_id, intent->>'kind' AS kind FROM realm_change_events WHERE realm_url =",
+        param(realmHref),
+      ]);
+      assert.deepEqual(
+        rows.map(({ realm_id, kind }) => ({ realm_id, kind })),
+        [{ realm_id: realmId, kind: 'delete-realm' }],
+      );
     });
 
     test('every primitive that changes a file leaves exactly one event', async function (assert) {
@@ -481,6 +614,33 @@ module(basename(import.meta.filename), function () {
     });
   });
 
+  module('a writer that never appends', function () {
+    test('a transaction that commits without appending its event is logged as an error', async function (assert) {
+      let lines = await logLinesDuring(['realm:change-journal'], async () => {
+        let result = await withChangeEvent(
+          journal,
+          {
+            realmURL: realmHref,
+            author: writer,
+            channel: 'api',
+            changes: [{ path: 'lost.txt', status: 'A' }],
+          },
+          async () => 'committed',
+        );
+        assert.strictEqual(result, 'committed', "the writer's result");
+      });
+      assert.deepEqual(
+        lines.map(({ level, message }) => ({ level, message })),
+        [
+          {
+            level: 'error',
+            message: `the change event for 1 path(s) in ${realmHref} was never appended: its writer's transaction committed without calling appendChangeEvent`,
+          },
+        ],
+      );
+    });
+  });
+
   module('a published realm', function (hooks) {
     setupPermissionedRealmCached(hooks, {
       realmURL,
@@ -505,6 +665,31 @@ module(basename(import.meta.filename), function () {
       await testRealm.write('published.txt' as LocalPath, 'content');
       assert.ok(await fileMeta('published.txt'));
       assert.strictEqual((await events()).length, 0);
+    });
+  });
+
+  // The shape of the in-browser realm: no journal and no reader.
+  module('a realm with no history', function (hooks) {
+    setupPermissionedRealmCached(hooks, {
+      realmURL,
+      permissions: { '*': ['read'], [writer]: ['read', 'write'] },
+      fileSystem: { 'card.txt': 'hello\n' },
+      onRealmSetup,
+    });
+
+    test('answers every history read with history-unavailable', async function (assert) {
+      let realmId = await setRecording(true);
+      let reader = testRealm.historyReader;
+      assert.deepEqual(await reader.readHistory(realmId, {}), {
+        kind: 'history-unavailable',
+      });
+      assert.deepEqual(
+        await reader.readAtRevision(realmId, 'abc1234', 'card.txt'),
+        { kind: 'history-unavailable' },
+      );
+      assert.deepEqual(await reader.readTreeAtRevision(realmId, 'abc1234'), {
+        kind: 'history-unavailable',
+      });
     });
   });
 });

@@ -54,6 +54,20 @@ function decodeAtomicResultId(id: string): string {
   }
 }
 
+// A realm refuses an OAuth caller's write whole when it would change what the
+// realm's policy admits: `realm.json`'s policy or config, or a policy card.
+// The CLI says what to do instead, since the same change works from the app
+// or a profile signed in with Matrix.
+const OAUTH_POLICY_REFUSAL =
+  /An app connected with OAuth may not change (?:realm\.json's policy or config|realm\.json|a policy card)/;
+
+export function describeOAuthPolicyRefusal(text: string): string | undefined {
+  let refusal = text.match(OAUTH_POLICY_REFUSAL)?.[0];
+  return refusal
+    ? `${refusal}. This profile is signed in with OAuth, which can't change who a realm admits: make this change in the Boxel app.`
+    : undefined;
+}
+
 // Builds a structured upload error: the message embeds the response
 // status + statusText + a snippet of the response body (the realm
 // returns useful detail there — size limits, missing scopes, etc.),
@@ -64,8 +78,9 @@ async function throwUploadError(
   relativePath: string,
 ): Promise<never> {
   const bodyText = await response.text().catch(() => '');
+  const refusal = describeOAuthPolicyRefusal(bodyText);
   const message = `Failed to upload ${relativePath}: ${response.status} ${response.statusText}${
-    bodyText ? ` — ${bodyText.slice(0, 200)}` : ''
+    refusal ? ` — ${refusal}` : bodyText ? ` — ${bodyText.slice(0, 200)}` : ''
   }`;
   const err = new Error(message) as Error & {
     status?: number;
@@ -78,8 +93,24 @@ async function throwUploadError(
 
 // Shared shape for per-file upload errors that need to bubble back to
 // callers (push.ts / sync.ts) so they can format hints and decide which
-// successes to persist alongside the failures.
-type UploadFailure = { path: string; status: number; title: string };
+// successes to persist alongside the failures. `detail` is the realm's
+// account of what went wrong, when it gave one.
+export type UploadFailure = {
+  path: string;
+  status: number;
+  title: string;
+  detail?: string;
+};
+
+// A failed file as push and sync print it: the file and the realm's title for
+// the failure, then the realm's account of it on the next line when that says
+// more than the title.
+export function formatUploadFailure(failure: UploadFailure): string {
+  let line = failure.path ? `${failure.path}: ${failure.title}` : failure.title;
+  return failure.detail && failure.detail !== failure.title
+    ? `${line}\n    ${failure.detail}`
+    : line;
+}
 
 export const SupportedMimeType = {
   CardSource: 'application/vnd.card+source',
@@ -274,6 +305,31 @@ export abstract class RealmSyncBase {
     return files;
   }
 
+  // Keys a realm `_mtimes` body by relative path. The realm sends URL-encoded
+  // hrefs (spaces → %20) while local listings use decoded paths
+  // (`Knowledge Articles/foo.json`), so a key left encoded reads as a second
+  // file beside the decoded one, and a sync or watch would download a
+  // duplicate. A malformed escape keeps its raw form, so one bad entry doesn't
+  // fail the whole read. Files the remote listing ignores are left out.
+  protected relativeMtimes(
+    mtimesByUrl: Record<string, number>,
+  ): Map<string, number> {
+    const mtimes = new Map<string, number>();
+    for (const [fileUrl, mtime] of Object.entries(mtimesByUrl)) {
+      const rawRelativePath = fileUrl.replace(this.normalizedRealmUrl, '');
+      let relativePath: string;
+      try {
+        relativePath = decodeURIComponent(rawRelativePath);
+      } catch {
+        relativePath = rawRelativePath;
+      }
+      if (!this.shouldIgnoreRemoteFile(relativePath)) {
+        mtimes.set(relativePath, mtime);
+      }
+    }
+    return mtimes;
+  }
+
   protected async getRemoteMtimes(): Promise<Map<string, number>> {
     const mtimes = new Map<string, number>();
 
@@ -289,7 +345,7 @@ export abstract class RealmSyncBase {
       if (!response.ok) {
         if (response.status === 404) {
           console.log(
-            'Note: _mtimes endpoint not available, will upload all files',
+            "Note: the realm has no _mtimes endpoint, so changes made on the realm can't be detected",
           );
           return mtimes;
         }
@@ -318,27 +374,7 @@ export abstract class RealmSyncBase {
             );
           }
         }
-        for (const [fileUrl, mtime] of remoteMtimeEntries) {
-          const rawRelativePath = fileUrl.replace(this.normalizedRealmUrl, '');
-          // Realm `_mtimes` keys are URL-encoded (e.g. spaces → %20).
-          // The local file listing uses decoded paths
-          // (`Knowledge Articles/foo.json`), so leaving the remote
-          // form encoded makes the diff treat the encoded and decoded
-          // variants as two separate files — sync then "downloads"
-          // the remote copy alongside the existing local one and
-          // duplicates the workspace.
-          let relativePath: string;
-          try {
-            relativePath = decodeURIComponent(rawRelativePath);
-          } catch {
-            // Malformed percent escape — fall back to the raw value
-            // so a single bad entry doesn't kill the whole sync.
-            relativePath = rawRelativePath;
-          }
-          if (!this.shouldIgnoreRemoteFile(relativePath)) {
-            mtimes.set(relativePath, mtime);
-          }
-        }
+        return this.relativeMtimes(data.data.attributes.mtimes);
       } else if (process.env.DEBUG) {
         console.log(
           'No mtimes in response:',
@@ -347,7 +383,7 @@ export abstract class RealmSyncBase {
       }
     } catch (error) {
       console.warn(
-        'Could not fetch remote mtimes, will upload all files:',
+        "Could not fetch remote mtimes, so changes made on the realm can't be detected:",
         error,
       );
     }
@@ -820,10 +856,27 @@ export abstract class RealmSyncBase {
     let errorBody: {
       errors?: Array<{ title?: string; detail?: string; status?: number }>;
     } = {};
+    const errorText = await response.text().catch(() => '');
     try {
-      errorBody = (await response.json()) as typeof errorBody;
+      errorBody = JSON.parse(errorText) as typeof errorBody;
     } catch {
       // ignore JSON parse failures — fall through to the generic message
+    }
+
+    // Matched in the body as sent: the realm answers this refusal with a
+    // top-level `message`, not a JSON:API `errors` list.
+    const refusal = describeOAuthPolicyRefusal(errorText);
+    if (refusal) {
+      // The whole batch was refused for this one reason; no file failed on
+      // its own.
+      return {
+        succeeded: [],
+        failed: [],
+        fatal: {
+          status: response.status,
+          message: `Atomic upload failed: ${response.status} ${response.statusText}. ${refusal}`,
+        },
+      };
     }
 
     const failed: UploadFailure[] = (errorBody.errors ?? []).map((e) => {
@@ -834,6 +887,7 @@ export abstract class RealmSyncBase {
         path: hrefToRelative.get(href) ?? href,
         status: e.status ?? response.status,
         title: e.title ?? 'Error',
+        ...(detail ? { detail } : {}),
       };
     });
 
@@ -948,8 +1002,11 @@ export abstract class RealmSyncBase {
     );
 
     if (!response.ok && response.status !== 404) {
+      const refusal = describeOAuthPolicyRefusal(
+        await response.text().catch(() => ''),
+      );
       throw new Error(
-        `Failed to delete: ${response.status} ${response.statusText}`,
+        `Failed to delete: ${response.status} ${response.statusText}${refusal ? ` — ${refusal}` : ''}`,
       );
     }
 

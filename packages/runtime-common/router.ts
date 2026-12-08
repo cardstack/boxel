@@ -1,10 +1,38 @@
 import { withholdsErrorStacks } from './create-response.ts';
+import {
+  transientDefinitionRefusal,
+  isOperationFailure,
+} from './card-operations/types.ts';
 import { CardError, responseWithError } from './error.ts';
 import type { RequestContext } from './index.ts';
 import { RealmPaths, logger } from './index.ts';
+import { isTransientDefinitionLookupError } from './definition-lookup.ts';
+import { isDefinitionNotReadyError } from './search-bounds.ts';
+import type { Requester } from './realm-procedures/requester.ts';
 
-export class AuthenticationError extends Error {}
-export class AuthorizationError extends Error {}
+// Whom a refusal thrown during admission refused, when the request context
+// cannot say. A run is recorded on the context only once it is admitted, so
+// a run-token call refused after its token decoded carries the run the token
+// names here, and `refusalOf` keeps it (`realm-procedures/clearance.ts`).
+export interface RefusedIdentity {
+  requester: Requester;
+  // Whom the call would have acted as.
+  effectiveUser?: string;
+}
+export class AuthenticationError extends Error {
+  refused?: RefusedIdentity;
+  constructor(message?: string, refused?: RefusedIdentity) {
+    super(message);
+    this.refused = refused;
+  }
+}
+export class AuthorizationError extends Error {
+  refused?: RefusedIdentity;
+  constructor(message?: string, refused?: RefusedIdentity) {
+    super(message);
+    this.refused = refused;
+  }
+}
 // The realm's ACL declining a caller, as distinct from a credential that could
 // not be accepted at all. A request with no credentials the ACL would honor
 // and a caller whose permissions fall short are the two decisions a realm's
@@ -27,6 +55,12 @@ export function isCoarseRefusal(error: unknown): error is CoarseRefusal {
 // (sealed) realm. Surfaced as a 403 carrying an "archived" marker so the
 // client can render the sealed state rather than a generic forbidden error.
 export class ArchivedRealmError extends Error {}
+// A run-token call refused because the person the run acts as is not a direct
+// writer of the run's realm. It answers 403 with the `not-a-direct-writer`
+// code the commit's own check answers. The refusal also ends the run with that
+// reason (`endAutomationRunNotADirectWriter`), so the run's row says why it
+// ended whether the refused call was the commit or one the script made.
+export class RunActsAsNoDirectWriter extends AuthorizationError {}
 // A `const` object (rather than a TS `enum`) so the declaration is
 // erasable and runs under Node's native `--experimental-strip-types`.
 export const AuthenticationErrorMessages = {
@@ -323,6 +357,11 @@ export interface RouteOptions {
   // anyway. It records that the route was weighed and left to the ACL, so
   // that a route that says nothing about the policy is one nobody decided.
   aclOnly?: true;
+  // The route answers an automation run's write itself, and writes nothing
+  // of the run's to the realm before the run commits (ADR 027 §1.2): it
+  // stages the write in the run's overlay, or refuses what it can't stage.
+  // A run's write to a route without it is refused before the route runs.
+  takesRunWrites?: true;
   // What the route would run for a caller who isn't signed in, where a grant
   // could admit one: the operations any one of which the realm's policy has to
   // open to such callers (`any` for any at all, `any-write` for any write),
@@ -337,8 +376,17 @@ export interface AnonymousRouteOptions {
   counted: 'once-served' | 'by-handler' | 'never';
 }
 
+// A route as its router registered it, which an OAuth controller matches a
+// scope's route map against (ADR 021 §1.3).
+export interface RegisteredRoute {
+  method: Method;
+  mimeType: SupportedMimeType;
+  path: string;
+}
+
 export interface Route {
   handler: Handler;
+  registered: RegisteredRoute;
   consumesCoarseOutcome: boolean;
   coarseReadOnly: boolean;
   appliesArchivedSeal: boolean;
@@ -346,6 +394,7 @@ export interface Route {
   grantableBytes: boolean;
   operationalEndpoint: boolean;
   aclOnly: boolean;
+  takesRunWrites: boolean;
   anonymous?: AnonymousRouteOptions;
 }
 
@@ -360,6 +409,8 @@ export interface RouteDescription {
   grantableBytes: boolean;
   operationalEndpoint: boolean;
   aclOnly: boolean;
+  takesRunWrites: boolean;
+  anonymous?: AnonymousRouteOptions;
 }
 
 export class Router {
@@ -447,6 +498,7 @@ export class Router {
     }
     routes.set(path, {
       handler,
+      registered: { method, mimeType, path },
       consumesCoarseOutcome: opts.consumesCoarseOutcome === true,
       coarseReadOnly: opts.coarseReadOnly === true,
       appliesArchivedSeal: opts.appliesArchivedSeal === true,
@@ -454,13 +506,15 @@ export class Router {
       grantableBytes: opts.grantableBytes === true,
       operationalEndpoint: opts.operationalEndpoint === true,
       aclOnly: opts.aclOnly === true,
+      takesRunWrites: opts.takesRunWrites === true,
       ...(opts.anonymous ? { anonymous: opts.anonymous } : {}),
     });
   }
 
   // Every registered route, in registration order within each family, so a
-  // caller can check what each route does with the realm ACL's outcome
-  // without having to reach it with a request.
+  // caller can check what each route does with the realm ACL's outcome, with
+  // an automation run's writes and with a caller who isn't signed in, without
+  // having to reach it with a request.
   routes(): RouteDescription[] {
     let descriptions: RouteDescription[] = [];
     for (let [mimeType, family] of this.#routeTable) {
@@ -477,6 +531,8 @@ export class Router {
             grantableBytes: route.grantableBytes,
             operationalEndpoint: route.operationalEndpoint,
             aclOnly: route.aclOnly,
+            takesRunWrites: route.takesRunWrites,
+            ...(route.anonymous ? { anonymous: route.anonymous } : {}),
           });
         }
       }
@@ -514,6 +570,37 @@ export class Router {
             `(status ${err.status}): ${err.message}`,
         );
         return responseWithError(err, requestContext);
+      }
+      // A definition the request needed could not be read just now: its
+      // module's prerender timed out or its server was unavailable. That says
+      // nothing about the card, so it is answered as the card operations
+      // answer a definition still being rendered, by the branch below: a
+      // `definition-not-ready` 503 with `Retry-After`.
+      let refusal =
+        isTransientDefinitionLookupError(err) || isDefinitionNotReadyError(err)
+          ? transientDefinitionRefusal(err.codeRef)
+          : err;
+      // A refusal from the operation core that reaches a route answering in
+      // statuses rather than an operations envelope, saying the realm can't do
+      // this now but can shortly — a write that gave up waiting for its locks,
+      // or a definition the request could not read. It is answered as its
+      // 503, with the `Retry-After` its `meta` names, since retrying is what
+      // the caller should do. Any other refusal is the route's own to shape,
+      // and one that reaches here stays an unexpected exception, logged with
+      // its stack below.
+      if (isOperationFailure(refusal) && refusal.error.status === 503) {
+        this.log.warn(
+          `handler for ${request.method} ${request.url} threw ${refusal.error.code} ` +
+            `(status ${refusal.error.status}): ${refusal.error.detail}`,
+        );
+        let cardError = new CardError(refusal.error.detail, {
+          status: refusal.error.status,
+          title: refusal.error.title,
+        });
+        if (refusal.error.meta) {
+          cardError.meta = refusal.error.meta;
+        }
+        return responseWithError(cardError, requestContext);
       }
 
       this.log.error(err);

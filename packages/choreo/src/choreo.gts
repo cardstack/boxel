@@ -39,11 +39,14 @@ import compile, { continuation, fadeOn, sameScore } from './compile.ts';
 import {
   join as joinPass,
   leave as leavePass,
+  letGo,
   type Pass,
+  passOpen,
   setBeforeMeasure,
   setPassScheduler,
 } from './far.ts';
 import { GESTURE, type GestureRef, trackGestures } from './gesture.ts';
+import { correctMovesForLayout } from './layout-probe.ts';
 import {
   boundsOf as bounds,
   isRendered,
@@ -95,6 +98,18 @@ import type {
 
 /** `{{c.kept 'card'}}` narrows by role; bare `{{c.kept}}` is handed over uncalled, so the function is a Query too */
 type Selector = ((role?: string) => Query) & Query;
+/** the values that carry a sprite through space: what a move writes */
+const MOVED_KEYS = new Set([
+  'height',
+  'scale',
+  'scaleX',
+  'scaleY',
+  'transform',
+  'width',
+  'x',
+  'y',
+]);
+
 const selector = (type?: Query['type']): Selector =>
   Object.assign(
     (role?: string): Query => (role === undefined ? { type } : { role, type }),
@@ -365,6 +380,14 @@ function scrolls(el: Element): boolean {
 /** the nearest ancestor that scrolls vertically: what `@inView` calls the view */
 function scrollerOf(el: Element): HTMLElement | null {
   for (let p = el.parentElement; p; p = p.parentElement) {
+    // while <html> lets its overflow show, <body>'s overflow is the
+    // viewport's: <body> never scrolls, the document does
+    if (
+      p === document.body &&
+      getComputedStyle(document.documentElement).overflowY === 'visible'
+    ) {
+      continue;
+    }
     const overflow = getComputedStyle(p).overflowY;
     if (
       overflow === 'auto' ||
@@ -385,6 +408,36 @@ function scrollerOf(el: Element): HTMLElement | null {
  */
 setPassScheduler((run) => postRender(run));
 setBeforeMeasure(() => flushPendingMounts());
+
+/**
+ * Every mounted region, so that one render takes one "before".
+ *
+ * A region's render hook runs when the render reaches its own template. By
+ * then Glimmer has patched everything it rendered earlier: the region's
+ * ancestors and whatever comes before it in the document. What a modifier
+ * writes lands only after the render. A snapshot taken at that point is of a
+ * page that never stood: an ancestor's new class with its old inline size.
+ * A stack card coming out from under another is that case. Its cover comes
+ * off as a class and its width arrives through a modifier, so a region
+ * inside it would measure its participants in the covered card's layout and
+ * then move every one of them to where the uncovered card puts them.
+ *
+ * So the first region a render reaches snapshots every mounted region, and
+ * each region uses that snapshot when the render reaches it. The earlier in
+ * the document that first region is, the less of the render has landed
+ * before it. Under an outer region (the stack's own, around its cards)
+ * nothing of the cards has.
+ */
+const regions = new Set<Choreo>();
+/** counts the renders that took a snapshot of every region */
+let snapshotRound = 0;
+
+function snapshotEvery() {
+  snapshotRound++;
+  for (const region of regions) {
+    region.snapshotAhead(snapshotRound);
+  }
+}
 
 export class Choreo extends Component<Signature> implements ChoreoHost {
   private element?: HTMLDivElement;
@@ -435,6 +488,25 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
   /** where the run stopped by a cover had its loops: the next run carries them on */
   private coveredLoops?: LoopPhases;
   private rootSnapshot?: DOMRect;
+  /** the `snapshotRound` this region's snapshot was taken ahead in, if any */
+  private snapshotTakenIn = 0;
+  /**
+   * The arguments the snapshot reads, as this region's own render hook last
+   * read them. A snapshot taken ahead runs inside another region's render
+   * hook, and evaluating this region's arguments there would consume them
+   * before Glimmer reaches this region. An argument derived from an `{{#each}}`
+   * index or item is then updated after it was read in the same render: a
+   * message whose index shifts when a message is inserted above it. Glimmer
+   * rejects that update. So the ahead snapshot works from this record, and
+   * only the region's own render hook evaluates its arguments.
+   */
+  private renderedArgs: {
+    idle: boolean;
+    inView: boolean;
+    inViewMargin: number | undefined;
+  } = { idle: true, inView: false, inViewMargin: undefined };
+  /** set while a snapshot is taken ahead, so it reads `renderedArgs` */
+  private aheadOfRender = false;
   private passPending = false;
   private rendered = false;
   run?: ChoreoRun;
@@ -473,7 +545,9 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
       }
       return false;
     });
+    regions.add(this);
     registerDestructor(this, () => {
+      regions.delete(this);
       stopProbe();
       leavePass(this);
       this.run?.cancel();
@@ -557,13 +631,23 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
   /** the `@inViewMargin` the current observer was made with */
   private viewMarginUsed?: number;
 
+  private get inView() {
+    return this.aheadOfRender
+      ? this.renderedArgs.inView
+      : Boolean(this.args.inView);
+  }
+
   private get viewMargin() {
-    return this.args.inViewMargin ?? 1;
+    return (
+      (this.aheadOfRender
+        ? this.renderedArgs.inViewMargin
+        : this.args.inViewMargin) ?? 1
+    );
   }
 
   private watchView(node: ChoreoNode) {
     const el = node.element;
-    if (!this.args.inView || !el) {
+    if (!this.inView || !el) {
       return;
     }
     if (!this.viewObserver) {
@@ -602,7 +686,7 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
    */
   private syncViewWatch() {
     if (
-      this.args.inView &&
+      this.inView &&
       this.viewObserver &&
       this.viewMarginUsed !== this.viewMargin
     ) {
@@ -612,7 +696,7 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
       this.viewObserver = undefined;
       this.nearView.clear();
     }
-    if (this.args.inView && !this.viewObserver) {
+    if (this.inView && !this.viewObserver) {
       for (const node of this.participants) {
         this.watchView(node);
       }
@@ -625,7 +709,7 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
           }
         }
       }
-    } else if (!this.args.inView && this.viewObserver) {
+    } else if (!this.inView && this.viewObserver) {
       this.viewObserver.disconnect();
       this.viewObserver = undefined;
       this.viewRoot = null;
@@ -673,8 +757,16 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
     // (`layout` / `layoutId`) snapshot here too, so `{{motion layout=true}}`
     // works inside a <Choreo> without a <LayoutGroup> wrapped around it.
     snapshotOnRender();
-    if (this.args.idle) {
+    const aheadArgs = this.renderedArgs;
+    this.renderedArgs = {
+      idle: Boolean(this.args.idle),
+      inView: Boolean(this.args.inView),
+      inViewMargin: this.args.inViewMargin,
+    };
+    if (this.renderedArgs.idle) {
       this.slept = true;
+      // a snapshot taken ahead of this render is not this region's to keep
+      this.snapshotTakenIn = 0;
       return undefined;
     }
     if (this.slept) {
@@ -686,8 +778,21 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
     }
     if (!this.passPending) {
       this.passPending = true;
-      this.syncViewWatch();
-      this.snapshot();
+      if (!passOpen()) {
+        // the first region this render reaches: every region's "before" is
+        // taken now, ahead of what the render patches on its way to them
+        snapshotEvery();
+      }
+      if (
+        this.snapshotTakenIn !== snapshotRound ||
+        aheadArgs.inView !== this.renderedArgs.inView ||
+        aheadArgs.inViewMargin !== this.renderedArgs.inViewMargin
+      ) {
+        // mounted after that snapshot, idle at its last render, or its view
+        // arguments changed since the snapshot ahead wired what it measured
+        this.syncViewWatch();
+        this.snapshot();
+      }
       // every region announces here, while Glimmer is still rendering, so the
       // barrier knows the whole cast before anybody measures
       joinPass(this);
@@ -695,6 +800,35 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
     return undefined;
   }
   /* eslint-enable ember/no-side-effects */
+
+  /**
+   * Take this region's "before" as the first region of the render takes its
+   * own (see `regions`). The region still joins the pass from its own render
+   * hook, so the cast and its order are what they were.
+   *
+   * It reads the arguments as the region's last render left them
+   * (`renderedArgs`), never the arguments themselves. A region idle at its
+   * last render is skipped: knowing whether it wakes would mean evaluating its
+   * arguments, and measuring every idle region on every render is the cost
+   * `@idle` exists to avoid. One that wakes takes its own snapshot when the
+   * render reaches it. That moves what the render changes inside the region,
+   * while what the render patched above it (an ancestor's class or size)
+   * lands without a move. A region whose `@inView` or `@inViewMargin`
+   * changes in the render snapshots again at its own hook, with the new ones.
+   */
+  snapshotAhead(round: number) {
+    if (!this.element || this.passPending || this.renderedArgs.idle) {
+      return;
+    }
+    this.aheadOfRender = true;
+    try {
+      this.syncViewWatch();
+      this.snapshot();
+    } finally {
+      this.aheadOfRender = false;
+    }
+    this.snapshotTakenIn = round;
+  }
 
   private snapshot() {
     this.snapshots.clear();
@@ -710,7 +844,7 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
     this.shownAnimations = this.element
       ? readAnimations(this.element)
       : new Map();
-    const wired = this.args.inView ? this.nearView : undefined;
+    const wired = this.inView ? this.nearView : undefined;
     for (const node of this.participants) {
       const el = node.element;
       if (
@@ -804,6 +938,8 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
     // the arriving scene wants it after the swap renders and BEFORE final
     // bounds are measured, so every landing is measured where it will live
     if (this.args.route && this.arrived.size && this.snapshots.size) {
+      // the hold comes off first, so @scroll reads the page as it is
+      letGo(document.scrollingElement);
       const intent = this.args.scroll ?? 'top';
       const y = intent === 'top' ? 0 : intent();
       window.scrollTo(0, y);
@@ -949,6 +1085,21 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
     return { claimed, host: this, inserted, kept, removed, root };
   }
 
+  /**
+   * the scroller whose scroll height the barrier holds while this region
+   * measures: the nearest scrolling ancestor, or the document when there is
+   * none
+   */
+  scroller(): HTMLElement | null {
+    if (!this.element) {
+      return null;
+    }
+    return (
+      scrollerOf(this.element) ??
+      (document.scrollingElement as HTMLElement | null)
+    );
+  }
+
   /** phase 3: identities are settled — compile this region's timeline and play it */
   finishPass(pass: Pass) {
     const { claimed, inserted, kept, root } = pass;
@@ -1050,7 +1201,24 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
     // nor reasserts the world: the release itself was the snap. A sprite
     // that merely REFLOWED is untouched — it was never driven.
     if (this.run && !this.run.isDone()) {
-      const scored = new Set(cues.map((c) => c.sprite.node));
+      // A sprite the new score already MOVES or HOLDS in place needs no
+      // continuation: its move starts from the painted box, and its hold
+      // decides where it stands. One the score names only for something
+      // else (a fade, a hold on opacity) still needs carrying through space,
+      // or a transform the prior run was tweening (an entrance's scale)
+      // would be left where the release put it.
+      const scored = new Set(
+        cues
+          .filter(
+            (c) =>
+              c.flight !== undefined ||
+              [
+                ...Object.keys(c.target ?? {}),
+                ...Object.keys(c.hold?.values ?? {}),
+              ].some((key) => MOVED_KEYS.has(key)),
+          )
+          .map((c) => c.sprite.node),
+      );
       for (const [node, transition] of this.run.midflight()) {
         if (scored.has(node)) {
           continue;
@@ -1089,6 +1257,20 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
         }
       }
     }
+    // a Move that animates sizes translates from where layout puts each
+    // box at the flight's start sizes, not from its final box
+    correctMovesForLayout(cues, measureZoom);
+    // a value a new tween or spring takes over carries on from where it is
+    // painted: stand it back up where the measure rested it
+    this.run?.restoreRested((ve, key) =>
+      cues.some(
+        (c) =>
+          (c.kind === 'tween' || c.kind === 'spring') &&
+          c.sprite.node.visualElement === ve &&
+          c.target !== undefined &&
+          key in c.target,
+      ),
+    );
     if (!cues.length) {
       // nothing to play: let every leaver go now
       for (const node of claimed) {
@@ -1216,6 +1398,10 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
     // rather than sending it back to the top — read before cancel stops them
     const loops = prior?.loopPhases() ?? this.coveredLoops;
     this.coveredLoops = undefined;
+    // a run in flight is motion on screen: its replacement carries that on
+    // through its first frame rather than standing still on it — read
+    // before cancel ends the run
+    const continuing = prior?.inFlight ?? false;
     prior?.cancel(new Set([...named].map((s) => s.node)));
     for (const s of removed) {
       if (!named.has(s)) {
@@ -1280,6 +1466,7 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
       },
       raisedLayer: this.raisedLayer,
       tetherLayer: this.tetherLayer,
+      continuing,
       // ember-animated's continuity, in the terms motion-dom offers: it sums a
       // corrective curve onto the one it interrupted, which transfers velocity
       // implicitly; a spring takes a velocity outright, so the run that is
@@ -1397,11 +1584,23 @@ export class Choreo extends Component<Signature> implements ChoreoHost {
    * participant standing in the same layout box it compiled in (a REFLOW
    * always replays — it is what a Move is FOR). Anything else takes the
    * full pipeline.
+   *
+   * A run that is nothing but ambient loops counts as in flight after its
+   * clock ends, for as long as the loops go round. A loop lends its run no
+   * length, so a loop-only run ends as soon as it starts, and without this
+   * every later app render would replace the run, cancelling each loop's
+   * animation for a new one. The layout check still applies to such a run.
+   * A loop on a layout property (width, height) changes the boxes
+   * `layoutOf` reads on every frame, so no pass matches the layout the run
+   * compiled in, and each one replaces the run, as it does a Move that
+   * animates size. A score with anything besides loops in it has a
+   * timeline to re-fire (§3.1), so once it ends, a pass takes the full
+   * pipeline.
    */
   private fastKeep(root: HTMLElement): boolean {
     if (
       !this.run ||
-      this.run.isDone() ||
+      (this.run.isDone() && !this.run.isLooping()) ||
       this.claimed.size ||
       this.arrived.size
     ) {

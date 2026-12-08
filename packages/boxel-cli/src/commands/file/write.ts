@@ -10,6 +10,7 @@ import { SupportedMimeType } from '@cardstack/runtime-common/supported-mime-type
 import { isBinaryFilename } from '@cardstack/runtime-common/infer-content-type';
 import { FG_GREEN, FG_RED, DIM, RESET } from '../../lib/colors.ts';
 import { cliLog } from '../../lib/cli-log.ts';
+import { describeFetchError } from '../../lib/describe-fetch-error.ts';
 import {
   confirmPolicyAuditFor,
   sendConfirmingPolicyAudit,
@@ -151,10 +152,9 @@ export async function write(
 
     return { ok: true };
   } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : String(err),
-    };
+    // A request that never got a response (refused, reset, closed) surfaces
+    // from fetch as a bare "fetch failed"; the reason is on its cause.
+    return { ok: false, error: describeFetchError(err) };
   }
 }
 
@@ -186,7 +186,7 @@ export function registerWriteCommand(parent: Command): void {
     )
     .option(
       '--realm-secret-seed',
-      'Administrative auth: prompt for a realm secret seed and mint a JWT locally instead of using a Matrix profile (env: BOXEL_REALM_SECRET_SEED)',
+      'Administrative auth: prompt for a realm secret seed and mint a JWT locally instead of using the active profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)',
     )
     .option(
       '--no-realm-events',

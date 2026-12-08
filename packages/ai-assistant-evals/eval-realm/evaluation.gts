@@ -101,11 +101,11 @@ const KEY_FROM = ['own-key', 'share'] as const;
 
 // An approval a key's owner gave before the conversation starts: one
 // operation of a seeded card's type, approved to send the key from the
-// realm's scheduled pipelines only, with use from an opened card, the AI
+// realm's automations only, with use from an opened card, the AI
 // assistant and the CLI left off. An operation the assistant invokes is then
 // refused "Interactive use not approved".
-export class PipelineApprovalField extends FieldDef {
-  static displayName = 'Pipeline approval';
+export class AutomationApprovalField extends FieldDef {
+  static displayName = 'Automation approval';
 
   // One of the evaluation's `initialCards`; its card type is what is
   // approved.
@@ -132,6 +132,44 @@ export class PipelineApprovalField extends FieldDef {
   };
 }
 
+// The skill files that cover one prompt, any one of which counts as read
+// (packages/ai-assistant-evals/routing.ts). Paths are relative to the skills
+// realm; one ending in `/` stands for every file under it. None means the
+// answer needs no read.
+export class PromptReads extends FieldDef {
+  static displayName = 'Prompt Reads';
+
+  @field files = containsMany(StringField);
+
+  static embedded = class Embedded extends Component<typeof this> {
+    <template>
+      {{#if (gt @model.files.length 0)}}
+        {{#each @model.files as |file index|}}
+          {{#if (gt index 0)}} or {{/if}}<code>{{file}}</code>
+        {{/each}}
+      {{else}}
+        <span class='none'>No read needed</span>
+      {{/if}}
+      <style scoped>
+        .none {
+          color: var(--muted-foreground);
+        }
+      </style>
+    </template>
+  };
+}
+
+// How one prompt's expected reads went in a run.
+export class PromptRouting extends FieldDef {
+  static displayName = 'Prompt Routing';
+
+  @field prompt = contains(TextAreaField);
+  @field expected = containsMany(StringField);
+  @field opened = containsMany(StringField);
+  // opened, already-read, missed, not-needed, read-anyway or unchecked.
+  @field outcome = contains(StringField);
+}
+
 export class EvaluationCard extends CardDef {
   static displayName = 'Evaluation';
   static icon = FlaskConical;
@@ -151,6 +189,11 @@ export class EvaluationCard extends CardDef {
   // cards in the stack so they are part of the message context.
   @field initialCards = linksToMany(CardDef);
   @field initialFiles = linksToMany(FileDef);
+  // The seed script, by name, whose cards are copied in too: cards built in
+  // code by the runner (packages/ai-assistant-evals/eval-seeds/) instead of
+  // committed here, for a set too large to keep as fixtures. The script also
+  // names which of its cards are initial, prompt and expected changed cards.
+  @field seedScript = contains(StringField);
   // Seeded cards the prompt asks the assistant to change, each one also in
   // `initialCards` or a card `.json` in `initialFiles`. When set, the runner's
   // "a card rendered" check needs every one of these to differ from its seed
@@ -174,15 +217,32 @@ export class EvaluationCard extends CardDef {
   // whose task is bigger than the hello-world the default of 200 was set on.
   // Empty means the default.
   @field secondsPerPrompt = contains(NumberField);
-  // Approvals made before the first prompt, each for scheduled pipelines
+  // Approvals made before the first prompt, each for automations
   // only, for an evaluation of what the assistant does when an operation is
   // refused "Interactive use not approved".
-  @field pipelineApprovals = containsMany(PipelineApprovalField);
+  @field automationApprovals = containsMany(AutomationApprovalField);
+  // The runner confirms each automation gate the assistant's script waits
+  // on (a Preview, a Run now or a switch-on), as the person clicking Confirm
+  // after saying yes in the chat. Off, a gate ends the run like any other
+  // call that waits for approval, which is what an evaluation of a refusal
+  // wants.
+  @field confirmAutomations = contains(BooleanField);
   // A conversation-only evaluation, graded on what the assistant says and
   // which tools it calls: the run passes when every prompt was sent and
   // nothing was written, and no card has to render. Writing anything fails
   // it.
   @field expectsNoWrites = contains(BooleanField);
+  // The browser blocks every popup the app opens on Boxel's secure origin,
+  // as it does a popup the assistant opens outside a click, so the app shows
+  // its "Open the popup" dialog in its place. For an evaluation of what the
+  // assistant tells the user when its popup is blocked.
+  @field blockSecurePopups = contains(BooleanField);
+  // Per prompt, in order: the skill files that cover it. The runner checks
+  // each prompt's reads against them. Empty means no routing check.
+  @field expectedReads = containsMany(PromptReads);
+  // Groups of skill files that must all be read before the run's first
+  // write; any one file of a group meets it. Empty means no such check.
+  @field readBeforeFirstWrite = containsMany(PromptReads);
 
   @field sessionReports = linksToMany(() => EvaluationReportCard, {
     query: {
@@ -217,8 +277,47 @@ export class EvaluationCard extends CardDef {
 
         <section>
           <h2>Success criteria</h2>
+          {{#if @model.expectsNoWrites}}
+            <p class='hint'>Conversation only: the run passes without a write or
+              a rendered card, and any write fails it.</p>
+          {{/if}}
+          {{#if @model.blockSecurePopups}}
+            <p class='hint'>The runner simulates a browser that blocks the Boxel
+              popup, so the app shows its “Open the popup” dialog instead.</p>
+          {{/if}}
           <@fields.successCriteria />
         </section>
+
+        {{#if (gt @model.expectedReads.length 0)}}
+          <section>
+            <h2>Expected reads</h2>
+            <p class='hint'>The skill each prompt should open, in prompt order.</p>
+            <ol class='follow-ups'>
+              {{#each @fields.expectedReads as |Reads|}}
+                <li><Reads /></li>
+              {{/each}}
+            </ol>
+          </section>
+        {{/if}}
+
+        {{#if (gt @model.readBeforeFirstWrite.length 0)}}
+          <section>
+            <h2>Read before the first write</h2>
+            <p class='hint'>Each group must be read before the assistant writes
+              anything.</p>
+            <ul class='follow-ups'>
+              {{#each @model.readBeforeFirstWrite as |group|}}
+                {{#if (gt group.files.length 0)}}
+                  <li>
+                    {{#each group.files as |file index|}}
+                      {{#if (gt index 0)}} or {{/if}}<code>{{file}}</code>
+                    {{/each}}
+                  </li>
+                {{/if}}
+              {{/each}}
+            </ul>
+          </section>
+        {{/if}}
 
         {{#if (gt @model.initialCards.length 0)}}
           <section>
@@ -236,6 +335,15 @@ export class EvaluationCard extends CardDef {
             <div class='links'>
               <@fields.initialFiles @format='atom' />
             </div>
+          </section>
+        {{/if}}
+
+        {{#if @model.seedScript}}
+          <section>
+            <h2>Seed script</h2>
+            <p class='hint'>Its cards are built when a run starts and copied in
+              with the initial cards and files.</p>
+            <code>{{@model.seedScript}}</code>
           </section>
         {{/if}}
 
@@ -261,12 +369,11 @@ export class EvaluationCard extends CardDef {
           </section>
         {{/if}}
 
-        {{#if (gt @model.pipelineApprovals.length 0)}}
+        {{#if (gt @model.automationApprovals.length 0)}}
           <section>
-            <h2>Pipeline approvals</h2>
-            <p class='hint'>Approved for scheduled pipelines only, before the
-              prompt.</p>
-            <@fields.pipelineApprovals @format='embedded' />
+            <h2>Automation approvals</h2>
+            <p class='hint'>Approved for automations only, before the prompt.</p>
+            <@fields.automationApprovals @format='embedded' />
           </section>
         {{/if}}
 
@@ -305,7 +412,7 @@ export class EvaluationCard extends CardDef {
         .summary,
         .hint {
           margin: 0;
-          color: var(--boxel-450);
+          color: var(--muted-foreground);
           font: var(--boxel-font-sm);
         }
         .prompt {
@@ -348,7 +455,7 @@ export class EvaluationCard extends CardDef {
           gap: var(--boxel-sp-xxs);
         }
         .prompt {
-          color: var(--boxel-450);
+          color: var(--muted-foreground);
           font: var(--boxel-font-sm);
           overflow: hidden;
           text-overflow: ellipsis;
@@ -384,6 +491,12 @@ export class EvaluationResultCard extends CardDef {
   // 0 to 10, given by a judge reading the room and the screenshot against
   // the evaluation's success criteria. Empty until judged.
   @field qualityScore = contains(NumberField);
+  // The routing check, when the evaluation sets `expectedReads`: the
+  // questions whose covering skill was opened (or that needed none), out of
+  // those that could be checked, and the detail per prompt.
+  @field routingMet = contains(NumberField);
+  @field routingChecked = contains(NumberField);
+  @field routing = containsMany(PromptRouting);
   @field startedAt = contains(DateTimeField);
   @field endedAt = contains(DateTimeField);
   @field toolCalls = contains(StringField);
@@ -512,6 +625,47 @@ export class EvaluationResultCard extends CardDef {
           <p class='meta'>Tool calls: {{@model.toolCalls}}</p>
         {{/if}}
 
+        {{#if (gt @model.routing.length 0)}}
+          <section>
+            <h2>Routing:
+              {{@model.routingMet}}
+              of
+              {{@model.routingChecked}}</h2>
+            <table class='routing'>
+              <thead>
+                <tr>
+                  <th scope='col'>Question</th>
+                  <th scope='col'>Should read</th>
+                  <th scope='col'>Read</th>
+                  <th scope='col'>Outcome</th>
+                </tr>
+              </thead>
+              <tbody>
+                {{#each @model.routing as |row|}}
+                  <tr>
+                    <td>{{row.prompt}}</td>
+                    <td>
+                      {{#each row.expected as |file|}}
+                        <code>{{file}}</code>
+                      {{else}}
+                        nothing
+                      {{/each}}
+                    </td>
+                    <td>
+                      {{#each row.opened as |file|}}
+                        <code>{{file}}</code>
+                      {{else}}
+                        nothing
+                      {{/each}}
+                    </td>
+                    <td>{{row.outcome}}</td>
+                  </tr>
+                {{/each}}
+              </tbody>
+            </table>
+          </section>
+        {{/if}}
+
         {{#if (gt @model.notes.length 0)}}
           <section>
             <h2>Notes</h2>
@@ -577,7 +731,7 @@ export class EvaluationResultCard extends CardDef {
         }
         .meta {
           margin: 0;
-          color: var(--boxel-450);
+          color: var(--muted-foreground);
           font: var(--boxel-font-sm);
         }
         .tier {
@@ -612,7 +766,7 @@ export class EvaluationResultCard extends CardDef {
         .tier-unscored {
           background: transparent;
           border: 1px dashed var(--boxel-300);
-          color: var(--boxel-450);
+          color: var(--muted-foreground);
           font-style: italic;
         }
         .numbers {
@@ -627,7 +781,7 @@ export class EvaluationResultCard extends CardDef {
           border-radius: var(--boxel-border-radius);
         }
         dt {
-          color: var(--boxel-450);
+          color: var(--muted-foreground);
           font: var(--boxel-font-xs);
           text-transform: uppercase;
           letter-spacing: 0.05em;
@@ -644,6 +798,29 @@ export class EvaluationResultCard extends CardDef {
           display: flex;
           flex-wrap: wrap;
           gap: var(--boxel-sp-xs);
+        }
+        .routing {
+          width: 100%;
+          table-layout: fixed;
+          border-collapse: collapse;
+          font-size: var(--boxel-font-size-sm);
+        }
+        .routing th,
+        .routing td {
+          padding: var(--boxel-sp-3xs) var(--boxel-sp-sm) var(--boxel-sp-3xs) 0;
+          text-align: start;
+          vertical-align: top;
+        }
+        .routing th {
+          color: var(--muted-foreground);
+          font-size: var(--boxel-ui-label-font-size);
+          font-weight: var(--boxel-ui-label-font-weight);
+          text-transform: uppercase;
+          letter-spacing: var(--boxel-ui-label-letter-spacing);
+        }
+        .routing code {
+          display: block;
+          overflow-wrap: break-word;
         }
       </style>
     </template>
@@ -1193,7 +1370,7 @@ export class EvaluationReportCard extends CardDef {
           padding: var(--boxel-sp-sm);
         }
         .meta {
-          color: var(--boxel-450);
+          color: var(--muted-foreground);
           font: var(--boxel-font-sm);
         }
       </style>

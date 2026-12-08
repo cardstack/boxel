@@ -8,6 +8,8 @@ import Component from '@glimmer/component';
 
 import { tracked } from '@glimmer/tracking';
 
+import { bool } from '@cardstack/pretui/helpers';
+import { ignoredByPasswordManagers } from '@cardstack/pretui/password-managers';
 import { restartableTask } from 'ember-concurrency';
 
 import focusTrap from 'ember-focus-trap/modifiers/focus-trap';
@@ -19,7 +21,7 @@ import {
   FieldContainer,
   RadioInput,
 } from '@cardstack/boxel-ui/components';
-import { bool, cssVar } from '@cardstack/boxel-ui/helpers';
+import { cssVar } from '@cardstack/boxel-ui/helpers';
 
 import {
   chooseCard,
@@ -389,6 +391,7 @@ export default class EditFieldModal extends Component<Signature> {
             @onInput={{this.onFieldNameInput}}
             @errorMessage={{this.fieldNameErrorMessage}}
             @state={{if (bool this.fieldNameErrorMessage) 'invalid' 'none'}}
+            {{ignoredByPasswordManagers}}
             data-test-field-name-input
           />
         </FieldContainer>

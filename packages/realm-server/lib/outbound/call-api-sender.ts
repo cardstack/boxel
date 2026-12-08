@@ -13,11 +13,18 @@ import {
   type CallApiReadinessLookup,
   type CallApiRequest,
   type CallApiSender,
+  type CallApiSendOptions,
   type CallApiSlotLookup,
   type KeyReadiness,
 } from '@cardstack/runtime-common/card-operations';
 import type { PublishedFrom } from '../published-realm.ts';
-import { fillSlots } from '../key-bindings.ts';
+import { automationAdmission, fillSlots } from '../key-bindings.ts';
+import { checkAutomationKeyApprovals } from '../automation-key-approvals.ts';
+import { automationCredentialNotices } from '../automation-credential-notices.ts';
+import {
+  tellKeyApprovalNoticesChanged,
+  writeKeyApprovalNoticesIn,
+} from '../automation-key-approval-notices.ts';
 import {
   clearGrantRejection,
   credentialRejected,
@@ -41,6 +48,7 @@ import {
 } from './client.ts';
 import { CredentialScrubber } from './scrubber.ts';
 import { tokenEndpointAt } from './token-endpoints.ts';
+import { isOpenRouterBatchURL } from '../openrouter-batches.ts';
 import { scrubError } from './scrub-error.ts';
 
 const log = logger('call-api');
@@ -96,7 +104,13 @@ export function safeResponseHeaders(headers: Headers): Record<string, string> {
 // under and is refused `credential-rejected` (see `key-grant-rejection.ts`).
 //
 // A request addressed to one of the platform's token endpoints is refused
-// before anything is sent, key or no key (see `tokenEndpointAt`).
+// before anything is sent, key or no key (see `tokenEndpointAt`). So is one
+// addressed to OpenRouter's batch API: a batch submit answers with no cost
+// and a batch can't be canceled, so a batch sent from here would be paid for
+// by whichever key it carried and recorded nowhere, and the settle job, which
+// lists every batch in the platform's OpenRouter workspace, would report it
+// as unbilled. A script batches its AI requests through batched AI
+// (`/_ai-batches`), which records and bills each batch.
 //
 // Each use of a share or key is recorded against it (`lib/key-uses.ts`): a
 // refusal raised while filling by `fill`, everything after by `recordUse`.
@@ -127,7 +141,36 @@ export function createCallApiSender(
       return source ? fixableOnPublishedRealm(answer) : answer;
     },
     recordUse: (use) => recordKeyUses(dbAdapter, use),
-    send: async (request, credentials) => {
+    // A published realm runs no automation, so only a realm's own sender
+    // admits one.
+    ...(publishedFrom
+      ? {}
+      : {
+          admitAutomation: (args) =>
+            automationAdmission(dbAdapter, { ...args, probeIntervalMs }),
+          checkAutomationKeyApprovals: (args) =>
+            checkAutomationKeyApprovals(dbAdapter, {
+              ...args,
+              probeIntervalMs,
+            }),
+          automationCredentialNotices: (run) =>
+            automationCredentialNotices(dbAdapter, run),
+          writeKeyApprovalNoticesIn,
+          tellKeyApprovalNoticesChanged,
+        }),
+    send: async (request, credentials, options) => {
+      if (isOpenRouterBatchURL(request.url)) {
+        log.warn(
+          `callApi refused: ${recordedURL(request.url)} is OpenRouter's batch API, which only batched AI calls`,
+        );
+        throw new OperationFailure({
+          status: 502,
+          code: 'guard-refused',
+          title: 'Destination refused',
+          detail: `the request is addressed to OpenRouter's batch API, which a script reaches only through batched AI`,
+          meta: { reason: 'platform-only' },
+        });
+      }
       if (await tokenEndpointAt(dbAdapter, request.url)) {
         log.warn(
           `callApi refused: ${recordedURL(request.url)} is one of the platform's token endpoints`,
@@ -143,7 +186,7 @@ export function createCallApiSender(
       let grants = grantsOf(credentials);
       let response: CallApiResponse;
       try {
-        response = await sendCallApiRequest(request, credentials);
+        response = await sendCallApiRequest(request, credentials, options);
       } catch (error) {
         for (let grant of grants.filter(({ probe }) => probe)) {
           emitKeyGrantEvent({
@@ -272,9 +315,12 @@ async function actOnVendorAnswer(
   }
 }
 
+// An automation run's call reads at most `options.responseByteBudget` of
+// the response, and reports what it read to `options.onResponseBytes`.
 export async function sendCallApiRequest(
   request: CallApiRequest,
   credentials: CallApiCredential[],
+  options: CallApiSendOptions = {},
 ): Promise<CallApiResponse> {
   let scrubber = new CredentialScrubber();
   for (let { value, raw } of credentials) {
@@ -289,8 +335,18 @@ export async function sendCallApiRequest(
       url: request.url,
       method: request.method,
       headers: request.headers,
-      ...(request.body !== undefined ? { body: request.body } : {}),
+      ...(request.body !== undefined
+        ? {
+            body: request.body,
+            ...(request.bodyEncoding
+              ? { bodyEncoding: request.bodyEncoding }
+              : {}),
+          }
+        : {}),
       sizePath: 'call-api',
+      ...(options.responseByteBudget !== undefined
+        ? { responseByteBudget: options.responseByteBudget }
+        : {}),
       destinationSetBy: 'user',
       scrubber,
       ...(credentials.length > 0
@@ -302,16 +358,61 @@ export async function sendCallApiRequest(
           }
         : {}),
     });
-    let text = await response.text();
+    let text = await readCounted(response, (bytes, budgetReached) =>
+      options.onResponseBytes?.(bytes, budgetReached),
+    );
     return {
       status: response.status,
       headers: safeResponseHeaders(response.headers),
       body: bodyOf(text, response.headers.get('content-type')),
     };
   } catch (error) {
+    if (
+      error instanceof OutboundResponseTooLargeError &&
+      error.measured === 'declared-length'
+    ) {
+      // Refused on its declared length, before any of the body was read.
+      options.onResponseBytes?.(0, error.byBudget);
+    }
     scrubError(error, scrubber);
     throw refusalFor(error, describeOutboundError(error, context));
   }
+}
+
+// Reads the body as text, telling `report` once how many bytes were read:
+// all of them, or as many as arrived before the stream failed, whether it
+// failed for its size or otherwise. A size refusal says whether it was the
+// call's byte budget that refused it.
+async function readCounted(
+  response: Response,
+  report: (bytes: number, budgetReached: boolean) => void,
+): Promise<string> {
+  let reader = response.body?.getReader();
+  if (!reader) {
+    report(0, false);
+    return '';
+  }
+  let chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      let { done, value } = await reader.read();
+      if (done || !value) {
+        break;
+      }
+      chunks.push(value);
+      bytes += value.byteLength;
+    }
+  } catch (error) {
+    if (error instanceof OutboundResponseTooLargeError) {
+      report(error.bytesRead, error.byBudget);
+    } else {
+      report(bytes, false);
+    }
+    throw error;
+  }
+  report(bytes, false);
+  return new TextDecoder().decode(Buffer.concat(chunks));
 }
 
 function bodyOf(text: string, contentType: string | null) {

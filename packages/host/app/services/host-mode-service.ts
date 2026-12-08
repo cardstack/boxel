@@ -5,13 +5,24 @@ import { tracked } from '@glimmer/tracking';
 import window from 'ember-window-mock';
 
 import {
+  ensureTrailingSlash,
   isExternalRedirectTarget,
+  isRedirectRoutingRule,
+  hostRoutingMapFromRoutes,
+  logger,
   normalizeRoutingPath,
+  resolveHostRoute,
+  resolveRedirectTarget,
+  rri,
   sanitizeHeadHTML,
+  type HostRoute,
   type HostRoutingRule,
 } from '@cardstack/runtime-common';
 
 import config from '@cardstack/host/config/environment';
+import { visitorHostRouteLookups } from '@cardstack/host/lib/host-route-lookups';
+
+const log = logger('host-mode-service');
 
 const DEFAULT_HEAD_HTML = '<title>Boxel</title>';
 
@@ -26,10 +37,53 @@ function ensureSingleTitle(headHTML: string): string {
 }
 
 import type HostModeStateService from '@cardstack/host/services/host-mode-state-service';
+import type HostURLService from '@cardstack/host/services/host-url-service';
+import type NetworkService from '@cardstack/host/services/network';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
 import type RealmServerService from '@cardstack/host/services/realm-server';
 import type SessionService from '@cardstack/host/services/session';
+
+// The routing realm's validated routes, the whole tree, as the realm server
+// injects them next to the fixed routing map, for a realm with any routes.
+// `realmURL` is the URL the realm is served at, ending with `/`.
+export interface HostDynamicRoutes {
+  realmURL: string;
+  routes: readonly HostRoute[];
+}
+
+// What a path no fixed rule matches resolves to through the dynamic routes.
+// `card` serves the card at `cardHref`; `redirect` navigates to
+// `redirectTo`, which is host-scoped like a fixed redirect rule's target;
+// `error` is a lookup that failed or was refused.
+export type DynamicRoutedPath =
+  | { kind: 'card'; cardHref: string }
+  | { kind: 'redirect'; redirectTo: string }
+  | { kind: 'error'; error: unknown };
+
+// A path as a followed link and the index route compare it: canonical, with
+// its percent-escapes decoded. A link's path is the browser's percent-encoded
+// form, and the router may give its own path in either form, so a path with
+// a non-ASCII or escaped character compares the same both ways. An escape
+// that decodes to a reserved character, such as `%2F`, stays as it is.
+function comparablePath(path: string): string {
+  let pathname = path.startsWith('/') ? path : `/${path}`;
+  let decoded = pathname;
+  try {
+    decoded = decodeURI(pathname);
+  } catch {
+    // A malformed escape: compared as it is.
+  }
+  return normalizeRoutingPath(decoded);
+}
+
+function parsesAsURL(value: string): boolean {
+  try {
+    return new URL(value).href.length > 0;
+  } catch {
+    return false;
+  }
+}
 
 interface PublishedRealmMetadata {
   urlString: string;
@@ -37,18 +91,55 @@ interface PublishedRealmMetadata {
   currentCardUrlString: string | undefined;
 }
 
+// A host URL the Open Site button can open: `href` is the host URL with the
+// path of the card on screen.
+export interface OpenSiteHostURL {
+  url: string;
+  href: string;
+  isCanonical: boolean;
+}
+
 export default class HostModeService extends Service {
   @service declare hostModeStateService: HostModeStateService;
+  @service declare private hostUrlService: HostURLService;
   @service declare operatorModeStateService: OperatorModeStateService;
   @service declare realm: RealmService;
   @service declare realmServer: RealmServerService;
   @service declare session: SessionService;
+  @service declare private network: NetworkService;
+
+  // The card the dynamic routes resolved the current page to, by canonical
+  // path, so a change to the stack, which refreshes the route on the same
+  // page, runs no lookup again. Only the current page is kept, and only the
+  // index route writes it, once its transition is known to be the current
+  // one: a visitor who moves to another path, through a dynamic or a fixed
+  // route, or comes back to this one, gets a fresh lookup, so a slug or
+  // route the author changed is never served from memory.
+  private currentDynamicRoutedPath:
+    | { path: string; result: DynamicRoutedPath }
+    | undefined;
+
+  // The card a link the visitor followed is known to open, by canonical
+  // path: the link was made for that card, or the link's path was resolved
+  // before the navigation began. The index route's next decision for that
+  // path uses it and runs no lookup. It is dropped when that decision is
+  // made, and when the navigation ends without one.
+  private followedLink: { path: string; result: DynamicRoutedPath } | undefined;
+
+  // How many routing decisions this app has made. The serve rule the server
+  // adds for a dynamically routed page it served counts only for the first
+  // one: the render of that page.
+  private routingDecisions = 0;
 
   // increasing token to ignore stale async head fetches
   private headUpdateRequestId = 0;
 
   // tracks whether the current head template contains a title tag
   @tracked headTemplateContainsTitle = false;
+
+  // The workspace host mode's publish dialog is open for. Host mode shows it
+  // only for that workspace.
+  @tracked publishDialogRealm: string | undefined;
 
   constructor(owner: Owner) {
     super(owner);
@@ -58,6 +149,10 @@ export default class HostModeService extends Service {
   resetState() {
     this.headUpdateRequestId = 0;
     this.headTemplateContainsTitle = false;
+    this.publishDialogRealm = undefined;
+    this.currentDynamicRoutedPath = undefined;
+    this.followedLink = undefined;
+    this.routingDecisions = 0;
   }
 
   // `index.html`'s boot script makes the same decision before the app loads,
@@ -154,13 +249,293 @@ export default class HostModeService extends Service {
   // trailing slashes, preserves the root `/`) before comparing, so
   // `/realm` ↔ `/realm/` resolve and the client agrees with how the server
   // map builder and the editor normalize.
+  //
+  // A serve rule the server added for a dynamically routed page it served
+  // (`isBootstrapRoutingRule`) is not a fixed route: it is left to
+  // `resolveDynamicRoutedPath`, which uses it for that page's first render
+  // only.
   resolveRoutedPath(path: string): HostRoutingRule | null {
+    this.routingDecisions++;
+    return this.fixedRoutingRule(path);
+  }
+
+  // The fixed rule for `path`, as `resolveRoutedPath` returns it, without
+  // counting as a routing decision: for code that asks where a link leads
+  // before anything navigates.
+  fixedRoutingRule(path: string): HostRoutingRule | null {
+    let rule = this.findRoutingRule(path);
+    return rule && !this.isBootstrapRoutingRule(rule) ? rule : null;
+  }
+
+  // The URL of the site this page belongs to, ending with `/`: every page
+  // of the site has a URL under it. A site is one realm, so this is the URL
+  // the server put in the page's config with the dynamic routes, or else
+  // the URL of the realm the page's card is in. On a page served on a host
+  // URL, both are that host URL: the server translates the realm's URL to
+  // the host URL in every response there (ADR 033 §1.5), so the realm's own
+  // URL never reaches the page. `undefined` outside host mode and while
+  // neither is known.
+  //
+  // This getter and `sitePath` are the only code that says which URLs are
+  // inside the site.
+  get siteURL(): string | undefined {
+    if (!this.isActive) {
+      return undefined;
+    }
+    let fromConfig = this.hostDynamicRoutes?.realmURL;
+    if (fromConfig) {
+      return fromConfig;
+    }
+    let primaryCard = this.hostModeStateService.primaryCard;
+    let realm = primaryCard ? this.realm.realmOf(rri(primaryCard)) : undefined;
+    if (!realm) {
+      return undefined;
+    }
+    try {
+      return ensureTrailingSlash(this.network.virtualNetwork.toURL(realm).href);
+    } catch {
+      return undefined;
+    }
+  }
+
+  // The path the index route takes (`resolveRoutedPath`'s `path`, with no
+  // leading slash) for a URL inside this site, or `undefined` for a URL
+  // outside it. The query string and the fragment are not part of it.
+  // On a page served on a host URL, `siteURL` is that host URL, so a link
+  // to the realm's own URL is outside the site.
+  sitePath(url: URL): string | undefined {
+    let siteURL = this.siteURL;
+    let origin = this.hostModeOrigin;
+    if (!siteURL || !origin || !parsesAsURL(`${origin}/`)) {
+      return undefined;
+    }
+    let site = new URL(siteURL);
+    let base = new URL(`${origin}/`);
+    if (
+      url.origin !== site.origin ||
+      site.origin !== base.origin ||
+      !site.pathname.startsWith(base.pathname)
+    ) {
+      return undefined;
+    }
+    if (
+      !url.pathname.startsWith(site.pathname) &&
+      `${url.pathname}/` !== site.pathname
+    ) {
+      return undefined;
+    }
+    return url.pathname.slice(base.pathname.length);
+  }
+
+  // Tells the index route which card the path of a link the visitor is
+  // about to follow opens, so its decision for that path runs no lookup.
+  // The caller calls the returned function when the navigation ends.
+  followLink(path: string, cardHref: string): () => void {
+    let followed = {
+      path: comparablePath(path),
+      result: { kind: 'card' as const, cardHref },
+    };
+    this.followedLink = followed;
+    return () => {
+      if (this.followedLink === followed) {
+        this.followedLink = undefined;
+      }
+    };
+  }
+
+  private findRoutingRule(path: string): HostRoutingRule | undefined {
     let normalized = path.startsWith('/') ? path : `/${path}`;
     let canonical = normalizeRoutingPath(normalized);
-    let rule = this.hostRoutingMap.find(
+    return this.hostRoutingMap.find(
       (r) => normalizeRoutingPath(r.path) === canonical,
     );
-    return rule ?? null;
+  }
+
+  // Whether a rule in the routing map is the serve rule the server adds for
+  // the dynamically routed page it served, rather than a fixed route the
+  // realm declares. It lets the page's first render keep the card the
+  // server rendered without a lookup; after that the path resolves through
+  // the dynamic routes like any other, so the card is never one the server
+  // resolved at boot.
+  private isBootstrapRoutingRule(rule: HostRoutingRule): boolean {
+    let mount = this.dynamicRoutesMount;
+    if (!mount || isRedirectRoutingRule(rule)) {
+      return false;
+    }
+    let canonical = normalizeRoutingPath(rule.path);
+    return !hostRoutingMapFromRoutes(mount.dynamicRoutes.routes).some(
+      (fixed) =>
+        normalizeRoutingPath(
+          mount.mountPathname + fixed.path.replace(/^\//, ''),
+        ) === canonical,
+    );
+  }
+
+  // The dynamic routes as the realm server injected them on the config meta
+  // tag, unchecked.
+  get hostDynamicRoutesConfig(): unknown {
+    return (config as { hostDynamicRoutes?: unknown }).hostDynamicRoutes;
+  }
+
+  // The routing realm's routes, when it has dynamic routes; see
+  // `HostDynamicRoutes`. A value that is not one, such as a realm URL that
+  // does not parse or lacks its trailing slash, is no dynamic routes, so
+  // navigation falls back to loading the path as a card URL.
+  get hostDynamicRoutes(): HostDynamicRoutes | undefined {
+    let value = this.hostDynamicRoutesConfig;
+    if (
+      !value ||
+      typeof value !== 'object' ||
+      typeof (value as HostDynamicRoutes).realmURL !== 'string' ||
+      !Array.isArray((value as HostDynamicRoutes).routes)
+    ) {
+      return undefined;
+    }
+    let { realmURL } = value as HostDynamicRoutes;
+    if (!realmURL.endsWith('/') || !parsesAsURL(realmURL)) {
+      return undefined;
+    }
+    return value as HostDynamicRoutes;
+  }
+
+  // The dynamic routes with the realm's mount pathname as the app sees it:
+  // the realm URL's pathname taken relative to `hostModeOrigin`, the base
+  // the index route resolves a card URL against. Undefined when there are
+  // no dynamic routes, or the realm is not under that origin. On a page
+  // served on a host URL, the config's realm URL is that host URL, so the
+  // mount pathname is the host URL's: `/` for a site name, the site's path
+  // for a Boxel Space URL.
+  private get dynamicRoutesMount():
+    | {
+        dynamicRoutes: HostDynamicRoutes;
+        realmURL: URL;
+        mountPathname: string;
+      }
+    | undefined {
+    let dynamicRoutes = this.hostDynamicRoutes;
+    let origin = this.hostModeOrigin;
+    if (!dynamicRoutes || !origin || !parsesAsURL(`${origin}/`)) {
+      return undefined;
+    }
+    let realmURL = new URL(dynamicRoutes.realmURL);
+    let originPathname = new URL(`${origin}/`).pathname;
+    if (!realmURL.pathname.startsWith(originPathname)) {
+      return undefined;
+    }
+    return {
+      dynamicRoutes,
+      realmURL,
+      mountPathname: `/${realmURL.pathname.slice(originPathname.length)}`,
+    };
+  }
+
+  // Keeps the card a dynamic route resolved the current page to, or forgets
+  // the page's entry when `result` is not a card. The index route calls it
+  // for every routing decision it acts on, and never for a transition that
+  // was aborted, so the entry is always the page the visitor is on.
+  rememberDynamicRoutedPath(path: string, result?: DynamicRoutedPath) {
+    this.followedLink = undefined;
+    let pathname = path.startsWith('/') ? path : `/${path}`;
+    this.currentDynamicRoutedPath =
+      result?.kind === 'card'
+        ? { path: normalizeRoutingPath(pathname), result }
+        : undefined;
+  }
+
+  // Resolves a path no fixed rule matches through the realm's dynamic
+  // routes, the way the realm server resolves a full page load of it, with
+  // lookups that run as the visitor. `path` is what `resolveRoutedPath`
+  // takes. Resolves to `undefined` when the realm has no dynamic routes,
+  // the path is outside the realm, or no route resolves it: the caller then
+  // loads the path as a card URL, which is also what the server serves for
+  // a card's own path.
+  //
+  // `path` is relative to `hostModeOrigin`, the same base the caller
+  // resolves a card URL against, so the realm's mount pathname is taken
+  // relative to it before it is stripped, and a realm-relative redirect
+  // target is prefixed with it, as the server prefixes a fixed rule's.
+  async resolveDynamicRoutedPath(
+    path: string,
+  ): Promise<DynamicRoutedPath | undefined> {
+    let mount = this.dynamicRoutesMount;
+    if (!mount || mount.dynamicRoutes.routes.length === 0) {
+      return undefined;
+    }
+    let pathname = path.startsWith('/') ? path : `/${path}`;
+    let canonical = normalizeRoutingPath(pathname);
+    if (this.currentDynamicRoutedPath?.path === canonical) {
+      return this.currentDynamicRoutedPath.result;
+    }
+    // A link the visitor followed, whose card is already known.
+    if (this.followedLink?.path === comparablePath(pathname)) {
+      return this.followedLink.result;
+    }
+    // The page the server served: its first render keeps the card the
+    // server resolved, so the prerendered page is not replaced.
+    if (this.routingDecisions <= 1) {
+      let rule = this.findRoutingRule(pathname);
+      if (
+        rule &&
+        !isRedirectRoutingRule(rule) &&
+        this.isBootstrapRoutingRule(rule)
+      ) {
+        return { kind: 'card', cardHref: rule.id };
+      }
+    }
+    return await this.lookUpDynamicRoutedPath(path);
+  }
+
+  // Resolves a path through the realm's dynamic routes with lookups that
+  // run now, whatever the app holds for the path. This is what
+  // `resolveDynamicRoutedPath` runs for a path it holds nothing for. It is
+  // also for code that asks where a link leads before anything navigates.
+  async lookUpDynamicRoutedPath(
+    path: string,
+  ): Promise<DynamicRoutedPath | undefined> {
+    let mount = this.dynamicRoutesMount;
+    if (!mount || mount.dynamicRoutes.routes.length === 0) {
+      return undefined;
+    }
+    let { dynamicRoutes, realmURL, mountPathname } = mount;
+    let pathname = path.startsWith('/') ? path : `/${path}`;
+    let realmRoot = mountPathname.replace(/\/$/, '');
+    if (pathname !== realmRoot && !pathname.startsWith(mountPathname)) {
+      return undefined;
+    }
+    let resolution = await resolveHostRoute({
+      path: `/${pathname.slice(mountPathname.length)}`,
+      routes: dynamicRoutes.routes,
+      realmURL,
+      ...visitorHostRouteLookups({
+        fetch: this.network.authedFetch,
+        virtualNetwork: this.network.virtualNetwork,
+        realmURL: realmURL.href,
+      }),
+    });
+    switch (resolution.kind) {
+      // An alias serves its card for now: redirecting to the card's
+      // canonical address needs the reverse lookup from a card to its
+      // address.
+      case 'card':
+      case 'alias':
+        return { kind: 'card', cardHref: resolution.cardHref };
+      case 'redirect':
+        return {
+          kind: 'redirect',
+          redirectTo: resolveRedirectTarget(resolution.location, mountPathname),
+        };
+      case 'error':
+        log.warn(
+          `host route lookup for ${pathname} failed: ${
+            resolution.error instanceof Error
+              ? resolution.error.message
+              : String(resolution.error)
+          }`,
+        );
+        return { kind: 'error', error: resolution.error };
+      case 'nothing':
+        return undefined;
+    }
   }
 
   // SPA-side counterpart of the server's HTTP redirect for a redirect
@@ -258,6 +633,54 @@ export default class HostModeService extends Service {
     return this.fullURL(defaultURL);
   }
 
+  get isHostModeV2() {
+    return Boolean(config.featureFlags?.hostModeV2);
+  }
+
+  // Host Mode v2: the realm whose host URLs the Open Site button opens. None
+  // when the flag is off, and none when no card is open, since the realm is
+  // then a fallback the user isn't looking at.
+  get openSiteRealmURL(): string | undefined {
+    if (
+      !this.isHostModeV2 ||
+      !this.operatorModeStateService.hostModePrimaryCard
+    ) {
+      return undefined;
+    }
+    return this.realmURL || undefined;
+  }
+
+  // Host Mode v2: the realm's host URLs, canonical first, each with the path
+  // of the card on screen. Empty until the host URL service has read them,
+  // when there is no `openSiteRealmURL`, and when the last read failed, so the
+  // button doesn't open a host URL that may since have been unmounted.
+  get openSiteHostURLs(): OpenSiteHostURL[] {
+    let realmURL = this.openSiteRealmURL;
+    if (!realmURL) {
+      return [];
+    }
+    let state = this.hostUrlService.stateFor(realmURL);
+    if (!state || state.loadError) {
+      return [];
+    }
+    return [...state.hostURLs]
+      .sort((a, b) => Number(b.isCanonical) - Number(a.isCanonical))
+      .map(({ url, isCanonical }) => ({
+        url,
+        href: this.fullURL(ensureTrailingSlash(url)),
+        isCanonical,
+      }));
+  }
+
+  // What the Open Site button opens: the canonical host URL with Host Mode
+  // v2, else the last site published with v1.
+  get defaultSiteURL(): string | undefined {
+    let canonical = this.openSiteHostURLs.find(
+      ({ isCanonical }) => isCanonical,
+    );
+    return canonical?.href ?? this.defaultPublishedSiteURL;
+  }
+
   fullURL(baseURL: string) {
     let cardId = this.currentCardId;
     if (!cardId) {
@@ -335,8 +758,17 @@ export default class HostModeService extends Service {
     cardURL: string,
   ): Promise<string | null | undefined> {
     let card = new URL(cardURL);
+    // While the card's realm is not known yet, a card inside the site is in
+    // the site's realm. The card's folder is the last guess: it is the realm
+    // only for a card at the realm's root, so a site whose realm is not known
+    // either (no dynamic routes, and the page's card not resolved yet) still
+    // searches a subfolder card's folder.
+    let siteRealm = this.siteURL;
     let realmRoot =
       this.realm.realmOf(card) ??
+      (siteRealm && this.sitePath(card) !== undefined
+        ? siteRealm
+        : undefined) ??
       new URL(
         card.pathname.replace(/[^/]+$/, ''),
         `${card.protocol}//${card.host}`,

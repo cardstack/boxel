@@ -265,8 +265,8 @@ module('Integration | telemetry', function (hooks) {
     pageOpened('enter-key');
     await render(EnterKeyPage);
     await waitFor('[data-test-enter-key-form]');
-    await click('[data-test-radio-choice="oauth-client"] input');
-    await click('[data-test-radio-choice="other"] input');
+    await click('[data-test-pretui-radio-option="oauth-client"] input');
+    await click('[data-test-pretui-radio-option="other"] input');
     await fillIn('[data-test-key-name]', SECRETS.clientLabel);
     await fillIn('[data-test-oauth-client-id-input]', SECRETS.clientId);
     await fillIn('[data-test-key-value]', SECRETS.clientSecret);
@@ -420,6 +420,76 @@ module('Integration | telemetry', function (hooks) {
     assert.true(
       beacons.every((b) => !('Authorization' in b.headers)),
       'sent anonymously',
+    );
+  });
+
+  test('a window with no session stored says so', async function (assert) {
+    forgetSession();
+    pageOpened('keys.index');
+    await render(KeyPage);
+    await waitFor('[data-test-keys-signed-out]');
+    let ended = assertNothingSecret(assert).filter(
+      (e: any) => e.event_type === 'session-signed-out',
+    );
+    assert.deepEqual(
+      ended.map(({ page, when, reason, status, expires_in_hours }: any) => ({
+        page,
+        when,
+        reason,
+        status,
+        expires_in_hours,
+      })),
+      [
+        {
+          page: 'keys',
+          when: 'opening',
+          reason: 'no-session',
+          status: null,
+          expires_in_hours: null,
+        },
+      ],
+    );
+  });
+
+  test('a stored session the server has ended says which check refused it, and how far it was from its own end', async function (assert) {
+    let expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
+    storeSession({ ...SESSION, expiresAt });
+    let signedOut = () =>
+      json(401, {
+        errors: [
+          { status: 401, code: 'signed-out', detail: SECRETS.serverMessage },
+        ],
+      });
+    routes['GET _secure-session'] = signedOut;
+    routes['POST _secure-session/renewal'] = signedOut;
+    pageOpened('keys.index');
+    await render(KeyPage);
+    await waitFor('[data-test-keys-signed-out]');
+    let [ended, ...more] = assertNothingSecret(assert).filter(
+      (e: any) => e.event_type === 'session-signed-out',
+    );
+    assert.strictEqual(more.length, 0, 'reported once');
+    assert.deepEqual(
+      [ended.when, ended.reason, ended.status, ended.expires_in_hours],
+      ['opening', 'check-refused', 401, 72],
+    );
+  });
+
+  test('a session that ends while the window is open says how', async function (assert) {
+    pageOpened('keys.index');
+    await render(KeyPage);
+    assert.dom('[data-test-keys-signed-out]').doesNotExist('signed in');
+    forgetSession();
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: 'boxel-secure-session' }),
+    );
+    await waitFor('[data-test-keys-signed-out]');
+    let ended = assertNothingSecret(assert).filter(
+      (e: any) => e.event_type === 'session-signed-out',
+    );
+    assert.deepEqual(
+      ended.map(({ when, reason, status }: any) => [when, reason, status]),
+      [['open', 'changed-elsewhere', null]],
     );
   });
 });

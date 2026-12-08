@@ -19,11 +19,11 @@ import {
 import { addPlatformClient } from '#realm-server/lib/oauth';
 // Signing in on the secure origin drives Synapse's admin API.
 import {
-  createJWT,
   ensureMatrixAdminUser,
   getTestPrerenderer,
   stopTestPrerenderServer,
 } from '#realm-server/tests/helpers/index';
+import { automationAdmission } from '#realm-server/lib/key-bindings';
 import {
   startStubOAuthProvider,
   type StubOAuthProvider,
@@ -46,13 +46,17 @@ import {
   keysShow,
   type KeysCommandDeps,
 } from '../../src/commands/keys/manage.ts';
+import { keysApprove } from '../../src/commands/keys/approve.ts';
+import { listOwnBindings } from '../../src/lib/key-bindings.ts';
 
 // ============================================================================
 // OAuth clients and connections from the terminal, against the stub OAuth
 // vendor: a person adds a client, shares it into a realm, lists the clients
 // they can connect through (the platform's among them), connects through
 // one in the browser, approves an operation for the connection, and the
-// operation calls the vendor's API with a token the realm server minted.
+// operation calls the vendor's API with a token the realm server minted. A
+// connection whose client's API hosts don't reach where an operation sends
+// isn't approved for it.
 // ============================================================================
 
 const realmServerUrl = `${TEST_REALM_SERVER_URL}/`;
@@ -365,7 +369,7 @@ describe('boxel keys: OAuth clients and connections (integration)', () => {
     await approve(connection.id);
 
     // The CLI's own session invokes interactively, and a binding is
-    // approved for pipelines only.
+    // approved for automations only.
     let interactive = await fetch(`${realm}_operations`, {
       method: 'POST',
       headers: {
@@ -378,20 +382,18 @@ describe('boxel keys: OAuth clients and connections (integration)', () => {
     expect(await interactive.text()).toContain('interactive-use-not-approved');
     expect(provider.apiCalls).toEqual([]);
 
-    let piped = (await testRealm.handlePipeline(
-      new Request(`${realm}_operations`, {
-        method: 'POST',
-        headers: {
-          Accept: OPERATIONS,
-          'Content-Type': OPERATIONS,
-          Authorization: `Bearer ${createJWT(testRealm, matrixId, ['read', 'write'])}`,
-        },
-        body: invokeBody,
-      }),
-    ))!;
-    expect(piped.status, await piped.clone().text()).toBe(200);
-    expect(provider.apiCalls).toHaveLength(1);
-    expect(provider.issued).toContain(provider.apiCalls[0].token);
+    // An automation run's call is held to its automation card's declaration,
+    // which this stack can't index (it serves no catalog realm), so the
+    // binding is checked the way a run is admitted: with every check a call
+    // makes, short of sending it.
+    let admission = await automationAdmission(getTestDbAdapter()!, {
+      core: testRealm.operationCore,
+      realmURL: new URL(realm),
+      codeRef: { module: rri(`${realm}service`), name: 'Service' },
+      operation: 'me',
+      payer: matrixId,
+    });
+    expect(admission?.error).toBeUndefined();
   });
 
   it('connects through a client shared into the realm', async () => {
@@ -407,5 +409,31 @@ describe('boxel keys: OAuth clients and connections (integration)', () => {
     });
     let authorized = provider.authorizeRequests.at(-1)!;
     expect(authorized.get('client_id')).toBe(TEAM_CLIENT.clientId);
+  });
+
+  it("refuses to approve a connection for an operation that sends where its client's API hosts don't reach", async () => {
+    // The team client's API hosts are on the vendor's other origin, and the
+    // operation sends to its first one, so the approval batch doesn't offer
+    // the connection for the slot, and neither does the CLI.
+    let host = new URL(provider.url).hostname.replace(/\./g, '\\.');
+    await expect(
+      keysApprove('team account', {
+        ...deps,
+        operation: 'service#Service.me',
+        realm,
+        interactive: true,
+        yes: true,
+      }),
+    ).rejects.toThrow(
+      new RegExp(
+        `^team account can't fill the slot userKey of .+: it isn't a kind of key that slot takes, or its credential isn't good at ${host}\\S*, where the operations approved send it\\. Name another key or share$`,
+      ),
+    );
+    let bindings = await listOwnBindings(
+      realmServerUrl,
+      pm.getSecureSession()!.token,
+      { realm },
+    );
+    expect(bindings.map((b) => b.interactive)).toEqual([false]);
   });
 });

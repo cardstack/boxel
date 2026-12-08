@@ -6,6 +6,8 @@ import {
   IndexWriter,
   VirtualNetwork,
   getQueueJobCoalesceHandler,
+  hostRoutesReadURL,
+  markVisitRequestFailure,
   renderScopeFor,
   systemInitiatedPrerenderHtmlPriority,
   systemInitiatedPriority,
@@ -31,6 +33,11 @@ import { runPrerenderHtmlPass } from '@cardstack/runtime-common/index-runner/pre
 // Registers the `prerender_html` coalesce handler at load time.
 import '@cardstack/runtime-common/tasks/prerender-html';
 import type { PrerenderHtmlArgs } from '@cardstack/runtime-common/tasks/prerender-html';
+import {
+  forgetReleasedJob,
+  JobReleasedError,
+  releaseJob,
+} from '@cardstack/runtime-common/queue';
 import type { SpawningIndexPass } from '@cardstack/runtime-common/jobs/prerender-html';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
@@ -75,6 +82,7 @@ function prerenderHtmlArgs(
     coalescedPublishes: null,
     preWarm: false,
     announce: true,
+    runIndexing: null,
     ...overrides,
   };
 }
@@ -993,6 +1001,184 @@ module(basename(import.meta.filename), function () {
         'nothing is left to a separate HTML job',
       );
     });
+
+    // A realm of cards that nothing links, and its realm.json, whose index
+    // row holds `rules` as the realm's routing rules.
+    async function seedRealmWithRoutes(rules: unknown[]) {
+      await adapter.execute(
+        `INSERT INTO realm_generations (realm_url, current_generation, loader_epoch)
+         VALUES ($1, 1, 'epoch-a')`,
+        { bind: [testRealm] },
+      );
+      for (let name of [
+        'edited-1',
+        'edited-2',
+        'edited-3',
+        'edited-4',
+        'page-a',
+        'page-b',
+      ]) {
+        await indexRow(name, []);
+        await htmlRow(name, []);
+      }
+      await adapter.execute(
+        `INSERT INTO boxel_index (url, file_alias, realm_url, type, generation, deps, search_doc)
+         VALUES ($1, $2, $3, 'instance', 1, '[]', $4)`,
+        {
+          bind: [
+            url('realm'),
+            `${testRealm}realm`,
+            testRealm,
+            JSON.stringify({ hostRoutingRules: rules }),
+          ],
+        },
+      );
+    }
+
+    // Stands in for the HTML job: the stored HTML of `name` catches up with
+    // its index row. `readsRoutes` is whether the render gave a link its
+    // address, and so recorded its read of the realm's routes.
+    async function storeHTMLOf(name: string, readsRoutes = false) {
+      await adapter.execute(
+        `INSERT INTO prerendered_html (url, file_alias, realm_url, type, generation, deps)
+         SELECT url, file_alias, realm_url, type, generation, $3 FROM boxel_index
+          WHERE realm_url = $1 AND url = $2
+         ON CONFLICT (url, realm_url, type)
+         DO UPDATE SET generation = EXCLUDED.generation, deps = EXCLUDED.deps`,
+        {
+          bind: [
+            testRealm,
+            url(name),
+            JSON.stringify(readsRoutes ? [hostRoutesReadURL(testRealm)] : []),
+          ],
+        },
+      );
+    }
+
+    async function setRoutingRules(rules: unknown[]) {
+      await adapter.execute(
+        `UPDATE boxel_index SET search_doc = $1 WHERE realm_url = $2 AND url = $3`,
+        {
+          bind: [
+            JSON.stringify({ hostRoutingRules: rules }),
+            testRealm,
+            url('realm'),
+          ],
+        },
+      );
+    }
+
+    // One pass that edits the card `name`, and commits with the routes of
+    // the realm.json the index holds.
+    async function commitEditOf(
+      name: string,
+      opts: { splitPrerenderHtml: boolean } = { splitPrerenderHtml: true },
+    ) {
+      let batch = await indexWriter.createBatch(
+        new URL(testRealm),
+        new VirtualNetwork(),
+        undefined,
+        opts,
+      );
+      await batch.invalidate([new URL(url(name))]);
+      await batch.done({ readHostRouteTypes: async () => new Map() });
+      return batch;
+    }
+
+    async function indexGenerationOf(name: string) {
+      let [row] = (await adapter.execute(
+        `SELECT generation FROM boxel_index WHERE realm_url = $1 AND url = $2`,
+        { bind: [testRealm, url(name)] },
+      )) as { generation: number }[];
+      return row?.generation;
+    }
+
+    const postsRoute = { path: '/posts/:slug', card: './Post/:slug' };
+    const pagesRoute = { path: '/pages/:slug', card: './Page/:slug' };
+
+    test('a commit that changes the host routes hands the rows that read the routes to the HTML job', async function (assert) {
+      await seedRealmWithRoutes([postsRoute]);
+      // The HTML job has rendered the realm, and only page-a has a link.
+      await storeHTMLOf('realm');
+      await storeHTMLOf('page-a', true);
+
+      let first = await commitEditOf('edited-1');
+      assert.deepEqual(
+        first.renderAgainAtCommit,
+        urls('page-a'),
+        'the first commit that stores routes renders only the row that read the routes again',
+      );
+      assert.strictEqual(
+        await indexGenerationOf('page-a'),
+        first.committedGeneration,
+        "that row carries the commit's generation, so the HTML reconcile sweep can still repair it",
+      );
+      let [commit] = (await adapter.execute(
+        `SELECT render_only_urls FROM realm_index_commits
+          WHERE realm_url = $1 AND generation = $2`,
+        { bind: [testRealm, first.committedGeneration] },
+      )) as { render_only_urls: string[] | null }[];
+      assert.deepEqual(
+        commit.render_only_urls,
+        urls('page-a'),
+        "the commit's ledger row lists the row it restamped",
+      );
+      assert.strictEqual(
+        await indexGenerationOf('page-b'),
+        1,
+        'a row with no link is untouched',
+      );
+
+      await storeHTMLOf('page-a', true);
+      let second = await commitEditOf('edited-2');
+      assert.deepEqual(
+        second.renderAgainAtCommit,
+        [],
+        'a commit that stores the same routes renders nothing again',
+      );
+      assert.strictEqual(
+        await indexGenerationOf('page-a'),
+        first.committedGeneration,
+        'a row outside that commit is untouched',
+      );
+
+      // page-b is edited, and its HTML job has not stored its HTML, so
+      // nothing says yet whether it has a link.
+      await adapter.execute(
+        `UPDATE boxel_index SET generation = generation + 1
+          WHERE realm_url = $1 AND url = $2`,
+        { bind: [testRealm, url('page-b')] },
+      );
+      await setRoutingRules([postsRoute, pagesRoute]);
+      let third = await commitEditOf('edited-3');
+      assert.deepEqual(
+        third.renderAgainAtCommit.sort(),
+        urls('page-a', 'page-b'),
+        'a row whose HTML job has not stored its HTML is rendered again too: the job may have read the routes before the commit',
+      );
+      assert.strictEqual(
+        await indexGenerationOf('edited-4'),
+        1,
+        'a row with stored HTML and no link is still untouched',
+      );
+    });
+
+    test('a fused pass that changes the host routes hands nothing to an HTML job', async function (assert) {
+      await seedRealmWithRoutes([postsRoute]);
+
+      let batch = await commitEditOf('edited-1', { splitPrerenderHtml: false });
+      assert.deepEqual(
+        batch.renderAgainAtCommit,
+        [],
+        'there is no HTML job to render the rows',
+      );
+      assert.deepEqual(batch.renderOnlyInvalidations, []);
+      assert.strictEqual(
+        await indexGenerationOf('page-a'),
+        1,
+        'no row is restamped',
+      );
+    });
   });
 
   module('prerenderHtmlOnly batch', function (hooks) {
@@ -1150,6 +1336,53 @@ module(basename(import.meta.filename), function () {
       };
     }
 
+    test('a render records the URL it was made against, and a failed render keeps the URL of the HTML it keeps', async function (assert) {
+      let url = `${testRealm}rendered-against.json`;
+      let renderedAgainst = async () =>
+        (
+          (await adapter.execute(
+            `SELECT rendered_against_url FROM prerendered_html WHERE url = $1 AND type = 'instance'`,
+            { bind: [url] },
+          )) as { rendered_against_url: string | null }[]
+        )[0]?.rendered_against_url;
+
+      await writeInstance(1, url, '<div>good</div>');
+      assert.strictEqual(
+        await renderedAgainst(),
+        testRealm,
+        "a render records the realm's URL",
+      );
+
+      // The kept render was made against another URL, as it is once renders
+      // are made against a canonical host URL.
+      let hostURL = 'https://site.example.test/';
+      await adapter.execute(
+        `UPDATE prerendered_html SET rendered_against_url = $1 WHERE url = $2`,
+        { bind: [hostURL, url] },
+      );
+      let batch = await makeBatch(2);
+      await batch.seedPrerenderedHtmlInvalidations([
+        { url, operation: 'update' },
+      ]);
+      await batch.updatePrerenderedHtmlEntry(new URL(url), {
+        type: 'instance-error',
+        error: { message: 'boom', status: 500, additionalErrors: null },
+      } as any);
+      await batch.done();
+
+      let row = await productionRow(url);
+      assert.strictEqual(
+        row.isolated_html,
+        '<div>good</div>',
+        'the failed render keeps the earlier HTML',
+      );
+      assert.strictEqual(
+        await renderedAgainst(),
+        hostURL,
+        'and the URL that HTML was rendered against',
+      );
+    });
+
     // Withholding a stale-shell failure has to happen on THIS channel as well
     // as on `boxel_index`, because `effectiveHasError()` is
     // `COALESCE(i.has_error, FALSE) OR (ph.error_doc IS NOT NULL AND
@@ -1255,7 +1488,12 @@ module(basename(import.meta.filename), function () {
       async function writeError(
         generation: number,
         url: string,
-        opts: { diagnostics?: Diagnostics; message?: string } = {},
+        opts: {
+          diagnostics?: Diagnostics;
+          message?: string;
+          // The marker the fetch boundary stamps on the error itself.
+          gatewayFailureMarker?: boolean;
+        } = {},
       ) {
         let batch = await makeBatch(generation);
         await batch.seedPrerenderedHtmlInvalidations([
@@ -1267,11 +1505,56 @@ module(basename(import.meta.filename), function () {
             message: opts.message ?? 'Gateway or network failure',
             status: 502,
             additionalErrors: null,
+            ...(opts.gatewayFailureMarker ? { gatewayFailure: true } : {}),
           },
           ...(opts.diagnostics ? { diagnostics: opts.diagnostics } : {}),
         } as any);
         await batch.done();
       }
+
+      test('a withheld gateway failure takes its own lane alone, not the transient one beside it', async function (assert) {
+        let url = `${testRealm}gateway-one-lane.json`;
+        await writeInstance(1, url, '<div>good</div>');
+
+        await writeError(2, url, {
+          diagnostics: { gatewayFailure: ['instance'] } as Diagnostics,
+          gatewayFailureMarker: true,
+        });
+
+        let row = await productionRow(url);
+        let diagnostics = row.diagnostics as Diagnostics | null;
+        assert.strictEqual(row.error_doc, null, 'withheld');
+        assert.strictEqual(
+          diagnostics?.gatewayFailureRenders,
+          1,
+          'the gateway lane counts it',
+        );
+        assert.notOk(
+          diagnostics?.transientRenderFailure,
+          'the transient verdict is not stamped beside it',
+        );
+      });
+
+      test('a gateway failure with no render to keep is the row’s error, retried by the transient lane', async function (assert) {
+        let url = `${testRealm}gateway-nothing-kept.json`;
+
+        await writeError(1, url, {
+          diagnostics: { gatewayFailure: ['instance'] } as Diagnostics,
+          gatewayFailureMarker: true,
+        });
+
+        let row = await productionRow(url);
+        assert.ok(row.error_doc, 'with nothing to keep, the failure surfaces');
+        assert.true(
+          (row.error_doc as Record<string, unknown> | null)?.noGoodRowToKeep,
+          'and counts as the row’s error',
+        );
+        assert.deepEqual(
+          (row.diagnostics as Diagnostics | null)?.transientRenderFailure,
+          ['instance'],
+          'the transient lane, which retries error rows, takes it',
+        );
+      });
 
       test('a covered verdict keeps the published render and writes no error', async function (assert) {
         let url = `${testRealm}gateway-withheld.json`;
@@ -2451,6 +2734,96 @@ module(basename(import.meta.filename), function () {
         );
         assert.strictEqual(result.generation, 5);
       });
+
+      // The queue lets go of a job that something else finished, or that went
+      // quiet for its whole deadline, and runs its next job beside the handler
+      // it stopped waiting for. These pin how soon that handler stops.
+      module('a pass the queue released', function (hooks) {
+        const releasedReservation = 9101;
+
+        function releasedJobInfo() {
+          return { ...jobInfo(), reservationId: releasedReservation };
+        }
+
+        hooks.afterEach(function () {
+          forgetReleasedJob(releasedReservation);
+        });
+
+        test('stops waiting on its spawning pass and renders nothing', async function (assert) {
+          let spawner = await insertIndexJob();
+          let visited: string[] = [];
+          let pass = runPrerenderHtmlPass({
+            ...passArgs({ spawningIndexPasses: passes(spawner), visited }),
+            jobInfo: releasedJobInfo(),
+          });
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          assert.deepEqual(visited, [], 'the visits are held on the pass');
+
+          releaseJob(releasedReservation);
+          await assert.rejects(
+            pass,
+            (e: unknown) => e instanceof JobReleasedError,
+            'the pass ends as soon as the queue releases it, not when its spawning pass commits',
+          );
+          assert.deepEqual(visited, [], 'nothing was rendered');
+          assert.strictEqual(
+            await productionRow(cardURL),
+            undefined,
+            'and nothing was published',
+          );
+        });
+
+        test('stops after the file it is on', async function (assert) {
+          await commitIndexPass({
+            jobId: await insertIndexJob(),
+            generation: 1,
+            urls: [cardURL],
+          });
+          let urls = [
+            cardURL,
+            `${testRealm}gated-2.json`,
+            `${testRealm}gated-3.json`,
+          ];
+          let visited: string[] = [];
+          let recording = visitRecordingPrerenderer(visited);
+          let prerenderer: Prerenderer = {
+            ...recording,
+            async prerenderVisit(args) {
+              let result = await recording.prerenderVisit(args);
+              // The queue lets go while the first file is rendering.
+              releaseJob(releasedReservation);
+              return result;
+            },
+          };
+          await assert.rejects(
+            runPrerenderHtmlPass({
+              ...passArgs({ spawningIndexPasses: [], visited }),
+              changes: urls.map((url) => ({
+                url,
+                operation: 'update' as const,
+              })),
+              generation: 1,
+              spawningJobId: null,
+              reader: stubReader(new Map(urls.map((url) => [url, cardSource]))),
+              prerenderer,
+              jobInfo: releasedJobInfo(),
+            }),
+            (e: unknown) => e instanceof JobReleasedError,
+          );
+          assert.deepEqual(
+            visited,
+            [cardURL],
+            'the pass finished the file it was on and rendered no other',
+          );
+          for (let url of urls) {
+            assert.strictEqual(
+              await productionRow(url),
+              undefined,
+              `${url} was not published`,
+            );
+          }
+        });
+      });
     });
 
     module('per-URL failure isolation', function () {
@@ -2489,8 +2862,12 @@ module(basename(import.meta.filename), function () {
         return {
           async prerenderVisit(args) {
             if (args.url.includes(failUrlSubstring)) {
-              throw new Error(
-                'Prerender request to http://prerender-manager/prerender-visit aborted after 120000ms (requestId=test-abort)',
+              // As the prerender client throws it: marked a transient
+              // request failure.
+              throw markVisitRequestFailure(
+                new Error(
+                  'Prerender request to http://prerender-manager/prerender-visit aborted after 120000ms (requestId=test-abort)',
+                ),
               );
             }
             return renderedVisitResponse('rendered');
@@ -2549,14 +2926,23 @@ module(basename(import.meta.filename), function () {
           2,
           'the error row carries the batch generation, so the reconcile sweep reads the failure as this generation’s recorded outcome',
         );
+        // A request failure is transient: with a good render to keep, it is
+        // withheld rather than published as the card's render error.
+        assert.strictEqual(
+          instanceRow.error_doc,
+          null,
+          'the request failure is not the card’s current render error',
+        );
         assert.ok(
-          instanceRow.error_doc?.message?.includes('aborted after 120000ms'),
-          'the instance error doc carries the underlying request failure',
+          (
+            instanceRow.diagnostics as Diagnostics | null
+          )?.transientRenderError?.message?.includes('aborted after 120000ms'),
+          'its diagnostics carry the underlying request failure',
         );
         assert.strictEqual(
           instanceRow.isolated_html,
           '<h1>good</h1>',
-          'the last-known-good HTML is preserved beneath the error',
+          'the last-known-good HTML is kept',
         );
         assert.false(Boolean(instanceRow.is_deleted));
 
@@ -2656,8 +3042,15 @@ module(basename(import.meta.filename), function () {
         });
 
         let instanceRow = await productionRow(url);
+        assert.strictEqual(
+          instanceRow.error_doc,
+          null,
+          'the request failure is withheld over the kept render',
+        );
         assert.ok(
-          instanceRow.error_doc?.message?.includes('aborted after'),
+          (
+            instanceRow.diagnostics as Diagnostics | null
+          )?.transientRenderError?.message?.includes('aborted after'),
           'the previously-live instance row records the failure instead of staying tombstoned',
         );
         assert.false(Boolean(instanceRow.is_deleted));

@@ -11,6 +11,7 @@ import {
   ensureTrailingSlash,
   type DBAdapter,
   fetchRealmPermissions,
+  isRealmAdministrator,
   uuidv4,
   userInitiatedPriority,
   deriveRealmName,
@@ -24,6 +25,11 @@ import {
   type VirtualNetwork,
 } from '@cardstack/runtime-common';
 import { getUnlistedSlug } from '../lib/unlisted-realm-path.ts';
+import {
+  domainHostOf,
+  isOnDomain,
+  parseDomainHost,
+} from '../lib/domain-host.ts';
 import { getPublishedRealmDomainOverrides } from '@cardstack/runtime-common/constants';
 import { effectiveRealmPermissions } from '@cardstack/runtime-common/realm-permission-checker';
 
@@ -53,8 +59,10 @@ import {
   sendResponseForSystemError,
   sendResponseForUnprocessableEntity,
   setContextResponse,
+  requestUser,
 } from '../middleware/index.ts';
 import { createJWT } from '../jwt.ts';
+import { fetchSessionRoom } from '@cardstack/runtime-common/db-queries/session-room-queries';
 import type { CreateRoutesArgs } from '../routes.ts';
 import type { RealmServerTokenClaim } from '../utils/jwt.ts';
 import { registerUser } from '../synapse.ts';
@@ -119,27 +127,6 @@ const PUBLISHED_REALM_DOMAIN_OVERRIDES = getPublishedRealmDomainOverrides(
   process.env.PUBLISHED_REALM_DOMAIN_OVERRIDES,
 );
 
-type OverrideHost = {
-  host: string;
-  hostname: string;
-  port: string;
-};
-
-function parseOverrideHost(rawOverride: string): OverrideHost | null {
-  try {
-    let overrideURL = rawOverride.includes('://')
-      ? new URL(rawOverride)
-      : new URL(`https://${rawOverride}`);
-    return {
-      host: overrideURL.host.toLowerCase(),
-      hostname: overrideURL.hostname.toLowerCase(),
-      port: overrideURL.port,
-    };
-  } catch {
-    return null;
-  }
-}
-
 async function maybeApplyPublishedRealmOverride(
   dbAdapter: DBAdapter,
   ownerUserId: string,
@@ -152,7 +139,7 @@ async function maybeApplyPublishedRealmOverride(
     return { applied: false, publishedRealmURL };
   }
 
-  let overrideHost = parseOverrideHost(overrideDomain);
+  let overrideHost = parseDomainHost(overrideDomain);
   if (!overrideHost) {
     return { applied: false, publishedRealmURL };
   }
@@ -164,12 +151,7 @@ async function maybeApplyPublishedRealmOverride(
     return { applied: false, publishedRealmURL };
   }
 
-  let publishedHost = publishedURL.host.toLowerCase();
-  let publishedHostname = publishedURL.hostname.toLowerCase();
-  let matchesOverride = overrideHost.port
-    ? publishedHost === overrideHost.host
-    : publishedHostname === overrideHost.hostname;
-  if (!matchesOverride) {
+  if (!isOnDomain(domainHostOf(publishedURL), overrideHost)) {
     return { applied: false, publishedRealmURL };
   }
 
@@ -476,8 +458,8 @@ export default function handlePublishRealm({
   domainsForPublishedRealms,
 }: CreateRoutesArgs): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
-    let token = ctxt.state.token as RealmServerTokenClaim;
-    if (!token) {
+    let user = requestUser(ctxt);
+    if (!user) {
       await sendResponseForSystemError(
         ctxt,
         'token is required to create realm',
@@ -511,7 +493,13 @@ export default function handlePublishRealm({
     let sourceRealmURL = ensureTrailingSlash(json.sourceRealmURL);
     let publishedRealmURL = ensureTrailingSlash(json.publishedRealmURL);
 
-    let { user: ownerUserId, sessionRoom: tokenSessionRoom } = token;
+    let ownerUserId = user;
+    // An OAuth caller carries no session claims (ADR 021 §1.5), so its
+    // session room is the one the user's account records.
+    let tokenSessionRoom =
+      (ctxt.state.token as RealmServerTokenClaim | undefined)?.sessionRoom ??
+      (await fetchSessionRoom(dbAdapter, user)) ??
+      undefined;
 
     let overrideResult = await maybeApplyPublishedRealmOverride(
       dbAdapter,
@@ -559,11 +547,20 @@ export default function handlePublishRealm({
         return;
       }
 
+      let parsedSourceRealmURL = new URL(sourceRealmURL);
       let permissions = await fetchRealmPermissions(
         dbAdapter,
-        new URL(sourceRealmURL),
+        parsedSourceRealmURL,
       );
-      if (!permissions[ownerUserId]?.includes('realm-owner')) {
+      if (
+        !isRealmAdministrator(
+          permissions,
+          ownerUserId,
+          matrixClient.serverName,
+          parsedSourceRealmURL,
+          new URL(serverURL),
+        )
+      ) {
         await sendResponseForForbiddenRequest(
           ctxt,
           `${ownerUserId} does not have enough permission to publish this realm`,
@@ -1090,7 +1087,7 @@ export default function handlePublishRealm({
         return;
       }
       log.error('Error publishing realm:', error);
-      await sendResponseForSystemError(ctxt, error.message);
+      await sendResponseForSystemError(ctxt, error.message, error);
     }
   };
 }

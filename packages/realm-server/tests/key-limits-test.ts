@@ -12,11 +12,15 @@ import {
 } from '@cardstack/runtime-common';
 import type { Realm } from '@cardstack/runtime-common';
 import {
+  createAutomationRunToken,
   createJWT,
   insertUser,
   realmSecretSeed,
   setupPermissionedRealmCached,
+  automationFixture,
+  TEST_AUTOMATION_PATH,
 } from './helpers/index.ts';
+import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 import {
   APP_BOXEL_REALM_SERVER_EVENT_MSGTYPE,
   KEY_NOTICES_UPDATED_EVENT_TYPE,
@@ -57,7 +61,7 @@ import {
 // interactive call takes from the caller's token bucket and spends the share's
 // or key's daily and monthly budget, a call over either is refused before
 // anything is sent, a counter store that can't be read refuses every call,
-// pipeline calls count against nothing, readiness answers from the same
+// automation calls count against nothing, readiness answers from the same
 // counters, and owners and the realm's direct writers are told once at the
 // high-water mark and once at the budget.
 //
@@ -124,6 +128,8 @@ const inboxModule = `
 `;
 
 module(basename(import.meta.filename), function (hooks) {
+  setupCatalogTestSubset(hooks);
+
   let realm: Realm;
   let request: SuperTest<Test>;
   let dbAdapter: PgAdapter;
@@ -178,6 +184,9 @@ module(basename(import.meta.filename), function (hooks) {
     },
     fileSystem: {
       'inbox.gts': inboxModule,
+      ...automationFixture({
+        operations: [{ type: INBOX, names: ['check', 'shared', 'both'] }],
+      }),
     },
     onRealmSetup(args) {
       realm = args.testRealm;
@@ -335,15 +344,22 @@ module(basename(import.meta.filename), function (hooks) {
     };
   }
 
-  // Invokes `operation` as a pipeline the realm server runs as `user`.
-  async function pipelineCall(operation: string, user = OWNER) {
-    let response = (await realm.handlePipeline(
+  // Invokes `operation` as an automation the realm server runs as `user`.
+  async function automationCall(operation: string, user = OWNER) {
+    let response = (await realm.handleAutomation(
       new Request(`${realmURL.href}_operations`, {
         method: 'POST',
         headers: {
           Accept: OPERATIONS,
           'Content-Type': OPERATIONS,
-          Authorization: `Bearer ${createJWT(realm, user, ['read', 'write'])}`,
+          Authorization: `Bearer ${
+            (
+              await createAutomationRunToken(dbAdapter, realm, user, {
+                automation: TEST_AUTOMATION_PATH,
+                approveBindings: true,
+              })
+            ).token
+          }`,
         },
         body: JSON.stringify(envelope(operation)),
       }),
@@ -567,7 +583,10 @@ module(basename(import.meta.filename), function (hooks) {
       rateBurst: 100,
     });
     let recipients = [
-      ...new Set([OWNER, ...(await fetchDirectWriters(dbAdapter, realmURL))]),
+      ...new Set([
+        OWNER,
+        ...(await fetchDirectWriters(dbAdapter, realmURL, 'localhost')),
+      ]),
     ].sort();
     assert.true(recipients.includes(WRITER));
     assert.false(recipients.includes(READER));
@@ -649,7 +668,10 @@ module(basename(import.meta.filename), function (hooks) {
       rateBurst: 100,
     });
     let recipients = [
-      ...new Set([OWNER, ...(await fetchDirectWriters(dbAdapter, realmURL))]),
+      ...new Set([
+        OWNER,
+        ...(await fetchDirectWriters(dbAdapter, realmURL, 'localhost')),
+      ]),
     ].sort();
 
     for (let i = 0; i < 3; i++) {
@@ -1072,7 +1094,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a pipeline call counts against no limit', async function (assert) {
+  test('an automation call counts against no limit', async function (assert) {
     let key = await addKey();
     await approveInteractive(OWNER, 'check', { userKey: { keyId: key.id } });
     await setLimits(`/_user-keys/${key.id}/limits`, OWNER, {
@@ -1080,7 +1102,7 @@ module(basename(import.meta.filename), function (hooks) {
       dailyBudget: 1,
     });
     for (let i = 0; i < 3; i++) {
-      let response = await pipelineCall('check');
+      let response = await automationCall('check');
       assert.strictEqual(response.status, 200, response.body);
     }
     assert.strictEqual(vendor.requests.length, 3);

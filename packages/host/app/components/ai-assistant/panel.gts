@@ -2,24 +2,24 @@ import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import type Owner from '@ember/owner';
+import { schedule } from '@ember/runloop';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
 import HistoryIcon from '@cardstack/boxel-icons/history';
 import { AgentMark } from '@cardstack/pretui/components/agent-mark';
+import { not } from '@cardstack/pretui/helpers';
 
 import { restartableTask } from 'ember-concurrency';
 import { modifier } from 'ember-modifier';
 import { Velcro } from 'ember-velcro';
 
-import type { ResizeHandle } from '@cardstack/boxel-ui/components';
-
 import {
   ContextButton,
   LoadingIndicator,
 } from '@cardstack/boxel-ui/components';
-import { cssVar, not } from '@cardstack/boxel-ui/helpers';
+import { cssVar } from '@cardstack/boxel-ui/helpers';
 
 import type { ResolvedCodeRef } from '@cardstack/runtime-common';
 import { aiBotUsername } from '@cardstack/runtime-common';
@@ -42,7 +42,6 @@ import NewSessionButton from './new-session-button';
 import type MatrixService from '../../services/matrix-service';
 import type { MonacoSDK } from '../../services/monaco-service';
 import type MonacoService from '../../services/monaco-service';
-import type { WithBoundArgs } from '@glint/template';
 
 const { matrixServerName } = ENV;
 export const aiBotUserId = `@${aiBotUsername}:${matrixServerName}`;
@@ -51,10 +50,6 @@ interface Signature {
   Element: HTMLDivElement;
   Args: {
     onClose: () => void;
-    resizeHandle?: WithBoundArgs<
-      typeof ResizeHandle,
-      'groupId' | 'orientation' | 'registerResizeHandle'
-    >;
     // show this room instead of the current one: the assistant board shows
     // several sessions side by side, each in a panel of its own
     roomId?: string;
@@ -84,9 +79,6 @@ export default class AiAssistantPanel extends Component<Signature> {
         data-assistant-room={{this.roomId}}
         ...attributes
       >
-        {{#if @resizeHandle}}
-          <@resizeHandle class='ai-assistant-panel-resize-handle' />
-        {{/if}}
         <div class='panel-header-container'>
           <header class='panel-header'>
             {{! the assistant's own mark, still: the animated mark belongs to
@@ -131,6 +123,7 @@ export default class AiAssistantPanel extends Component<Signature> {
                 @disabled={{this.aiAssistantPanelService.displayRoomError}}
                 {{on 'click' this.aiAssistantPanelService.displayPastSessions}}
                 data-test-past-sessions-button
+                data-test-rooms-loading={{if pastSessionsLoading 'true'}}
                 data-test-has-active-sessions={{this.hasOtherActiveSessions}}
                 aria-expanded='{{this.aiAssistantPanelService.isShowingPastSessions}}'
               />
@@ -336,7 +329,7 @@ export default class AiAssistantPanel extends Component<Signature> {
         --success: var(--boxel-highlight);
         --success-ink: var(--boxel-highlight);
         --destructive: var(--boxel-danger);
-        --pretui-destructive-ink: color-mix(
+        --destructive-ink: color-mix(
           in oklch,
           var(--boxel-danger) 55%,
           var(--boxel-light)
@@ -409,18 +402,6 @@ export default class AiAssistantPanel extends Component<Signature> {
         timeline-scope: --ai-assistant-chat-scroll-timeline;
       }
       :deep(.arrow) {
-        display: none;
-      }
-      :deep(.separator-horizontal) {
-        min-width: calc(
-          var(--boxel-panel-resize-handle-width) +
-            calc(var(--boxel-sp-xxxs) * 2)
-        );
-        position: absolute;
-        left: 0;
-        height: 100%;
-      }
-      :deep(.separator-horizontal:not(:hover) > button) {
         display: none;
       }
       :deep(.room-actions) {
@@ -565,10 +546,6 @@ export default class AiAssistantPanel extends Component<Signature> {
         margin-top: calc(var(--ai-assistant-panel-header-height) * 0.5);
       }
 
-      .ai-assistant-panel-resize-handle {
-        z-index: calc(var(--host-ai-panel-z-index) + 1);
-      }
-
       @keyframes ai-assistant-chat-gradient-scroll-timeline {
         0% {
           background-image: var(--top-gradient-hidden);
@@ -595,6 +572,11 @@ export default class AiAssistantPanel extends Component<Signature> {
   constructor(owner: Owner, args: Signature['Args']) {
     super(owner, args);
     this.loadMonaco.perform();
+    // A panel left open while host submode hid it has no room yet when it
+    // shows. Loading starts after this render, which reads the load's state.
+    schedule('afterRender', () =>
+      this.aiAssistantPanelService.ensureRoomsLoaded(),
+    );
   }
 
   get velcroOffsetOptions() {

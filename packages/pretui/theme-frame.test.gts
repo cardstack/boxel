@@ -26,16 +26,17 @@ function probeColor(): string {
   return getComputedStyle(probe).backgroundColor;
 }
 
-// The mode control is the dark mode switch: a checkbox with role='switch'.
+// The mode control is the dark mode switch: a button with role='switch'
+// whose aria-checked carries the state.
 async function setDarkMode(on: boolean) {
-  let input = document.querySelector(
-    '[data-test-pretui-theme-mode] input',
-  ) as HTMLInputElement | null;
-  if (!input) {
+  let control = document.querySelector(
+    '[data-test-pretui-theme-mode][role="switch"]',
+  ) as HTMLButtonElement | null;
+  if (!control) {
     throw new Error('no dark mode switch rendered');
   }
-  if (input.checked !== on) {
-    await click(input);
+  if ((control.getAttribute('aria-checked') === 'true') !== on) {
+    await click(control);
   }
 }
 
@@ -60,6 +61,9 @@ module('Pretui | ThemeFrame', function (hooks) {
     assert
       .dom('[data-test-pretui-theme-frame]')
       .hasAttribute('data-theme', 'light', 'the frame stamps light, not an auto scheme');
+    assert
+      .dom('[data-test-pretui-theme-mode]')
+      .hasAttribute('aria-label', 'Dark mode', 'the switch names itself');
 
     await setDarkMode(true);
     assert.strictEqual(
@@ -80,6 +84,27 @@ module('Pretui | ThemeFrame', function (hooks) {
     assert
       .dom('[data-test-pretui-theme-frame]')
       .hasAttribute('data-theme', 'light', 'light mode stamps light');
+  });
+
+  test('the active theme cssImports render as @import inside the frame', async function (assert) {
+    let urls = [
+      'https://fonts.googleapis.com/css2?family=Lora:wght@400;700',
+      'https://fonts.googleapis.com/css2?family=Poppins:wght@400;700',
+    ];
+    let themed = { ...THEME, cssImports: urls };
+    await render(<template><ThemeFrame @theme={{themed}} /></template>);
+
+    let css = Array.from(
+      document.querySelectorAll('[data-test-pretui-theme-frame] style'),
+    )
+      .map((s) => s.textContent)
+      .join('\n');
+    for (let url of urls) {
+      assert.ok(
+        css.includes(`@import url('${url}');`),
+        `${url} is imported inside the frame`,
+      );
+    }
   });
 
   test('frame without a theme still flips boxel-ui ambient tokens', async function (assert) {

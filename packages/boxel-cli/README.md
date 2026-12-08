@@ -77,15 +77,25 @@ boxel --version
 
 ### Signing in with `boxel profile add`
 
-`boxel profile add` opens your browser to sign in: with a password, with Google, or by creating an account. The page is on the realm server's secure origin (`secure.boxel.ai` for production), the origin Boxel keeps passwords on, away from the app's card code. Once you sign in, the page hands the CLI, which is waiting on a port on `127.0.0.1`, a single-use token that the CLI turns into a sign-in of its own. The same sign-in also lets `boxel keys` manage your keys, so a new profile doesn't need a separate `boxel keys sign-in`.
+`boxel profile add` signs in with OAuth. Your browser opens on the realm server's secure origin (`secure.stack.cards` for staging), where you sign in with a password or Google and allow Boxel CLI; the terminal prints a confirmation code the page should show too. The profile keeps a token limited to the Boxel API, which ends within 30 days and shows on the Connected apps page, where you can end it. With `--no-browser`, over SSH, or when no browser opens, it signs in with a code you type on a page on any device instead. Add `--allow-ai-credits` to let it spend your AI credits, as the software factory needs.
 
-The other ways in don't open a browser and work as before:
+The sign-in also asks to let the CLI sign in to Boxel as you (`boxel:sign-in-as-you`), which the consent page says lets it do anything you can. With it, the realm server signs the CLI in as you when a command needs more than the Boxel API, without ever handing it a Matrix token: `boxel browse` opens the app already signed in as the profile's account (so `--profile` switches the browser's account with no password), and `boxel capture --url-only` and `boxel realm list --hidden` / `--all-accessible` work. A profile signed in before the CLI asked for it is told to sign in again for those. A browser signed in this way stays signed in after the connection ends; sign it out in the app. A realm-server session the realm server mints this way (`getServerToken()`, `capture --url-only`, `realm list --hidden`) lasts a day, also past the connection's end.
 
-- `--no-browser` asks for a username and password in the terminal.
-- `-u` with `BOXEL_PASSWORD` (or `-p`) signs in without asking anything, for CI.
-- `boxel profile migrate` builds a profile from `MATRIX_URL`, `MATRIX_USERNAME`, `MATRIX_PASSWORD` and `REALM_SERVER_URL`.
+For unattended jobs such as CI, `-u <Matrix ID>` with the password in `BOXEL_PASSWORD` (or `MATRIX_PASSWORD`) saves a **password profile**. It stores no Matrix token and no password: every command that needs a Matrix sign-in signs in with the password from its environment and signs out again straight after, so keep the variable set for every command the profile runs. `boxel profile migrate` builds one from `MATRIX_URL`, `MATRIX_USERNAME`, `MATRIX_PASSWORD` and `REALM_SERVER_URL`. `-p` and `--host-url` are no longer accepted.
 
-A realm server whose secure origin can't sign the CLI in gets the host app's own `/cli-auth` page instead, and so does `--host-url`, which names the origin whose page to open. Profiles you already have keep working; nothing asks you to sign in again.
+Once you sign in, in the browser or with a code, the profile is saved without further questions, replacing one already saved for that account (`-n` names it; otherwise it keeps its name, or a new one is named `<username> · <domain>`). The exception is a profile signed in with Matrix, which the terminal asks about first. It becomes the active profile only when no profile is active; otherwise the terminal asks whether to switch to it, and without a terminal it prints the `boxel profile switch` command.
+
+A profile signed in with Matrix by an earlier CLI, which kept a Matrix token, is refused until you sign it in again; `boxel profile remove` signs its token out. `--oauth` is accepted and does nothing.
+
+### Acting as another profile with `--profile`
+
+The active profile is one setting for the whole machine: `boxel profile switch` changes who every terminal and agent session acts as. To run one command as another saved profile, pass `--profile` with its exact ID instead. That command acts as the profile and saves any token it refreshes to it, and the active profile stays as it was:
+
+```bash
+boxel realm create my-realm "My Realm" --profile @sarah:stack.cards
+```
+
+`BOXEL_PROFILE=<profile-id>` in the environment does the same for every command that runs with it, and `--profile` wins over it. Every command except `boxel profile` accepts either. An ID that isn't saved stops the command and lists the saved profiles.
 
 ### Managing your keys with `boxel keys`
 
@@ -114,13 +124,13 @@ Adding, replacing, deleting, sharing and swapping need you signed in on the secu
 
 Some services sign you in with OAuth instead of handing you a key. An **OAuth client** is an app registered with the service: `add --kind oauth-client` stores one, with its client secret entered at the masked prompt like any key's value and its client id, sign-in page, token endpoint and scopes as options (`--grant-type client_credentials` for one that mints tokens with no person, which takes no `--authorize-url`). Share a client into a realm and everyone there can connect their own account through it, without seeing its secret. `clients` lists what you can connect through: Boxel's own (`platform:github`, Boxel's read-only GitHub App), yours, and with `--realm` the ones shared into that realm. `connect` opens the service's sign-in in your browser; once you approve there, the service sends the browser back through the realm server to a page on the secure origin, which hands the sign-in back to the CLI when you press **Continue in the terminal**. The CLI finishes it with its own sign-in, so the browser doesn't need to be signed in to Boxel, and keeps the result as one of your keys, an OAuth connection. No token passes through the CLI or is printed. Name a shared client by its label with `--realm`, one of yours by its key name, and one of Boxel's as `platform:<name>`.
 
-`swap` puts one of your keys into a suspended share in a realm you write to; the share resumes with you as its owner. Every command takes `--json`. A refusal prints the server's status and reason, and under `--json` it prints `{ "error": { "status", "reason", "errors" } }` with the server's `errors` unchanged.
+`swap` puts one of your keys into a share in a realm you write to that is suspended, or whose key the service refused; the share serves again with you as its owner. Every command takes `--json`. A refusal prints the server's status and reason, and under `--json` it prints `{ "error": { "status", "reason", "errors" } }` with the server's `errors` unchanged.
 
 ### Choosing an environment for `boxel profile add`
 
 `boxel profile add` targets **production**. Whichever environment it lands on is resolved the same way for the interactive and non-interactive paths, in this order:
 
-1. `--matrix-url` / `--realm-server-url` / `--host-url` — a per-field override on top of whatever the following rules chose.
+1. `--matrix-url` / `--realm-server-url` — a per-field override on top of whatever the following rules chose.
 2. `--staging` or `--local` (`--production` is the default, accepted so a script can say so explicitly). Passing more than one exits with an error.
 3. The domain of the `-u` Matrix ID: `boxel.ai`, `stack.cards`, or `localhost`. Any other domain requires `--matrix-url` and `--realm-server-url`.
 4. `BOXEL_ENVIRONMENT` (see below).
@@ -132,7 +142,7 @@ A recognized `-u` domain deliberately outranks `BOXEL_ENVIRONMENT`: the mise tas
 
 These are read by `boxel profile add`:
 
-- `BOXEL_PASSWORD` — password for non-interactive profile creation. Preferred over `-p/--password`, which exposes the password in shell history and process listings.
+- `BOXEL_PASSWORD` (or `MATRIX_PASSWORD`) — the password a password profile (`-u`) signs in with. Read by `profile add` and by every later command that needs a Matrix sign-in; never stored.
 - `BOXEL_ENVIRONMENT` — env-mode slug (typically a branch name) for per-branch local dev. Interpreted like `scripts/env-slug.sh`: the value is slugified (lowercased, `/` → `-`, other chars stripped) and URLs are derived as `https://matrix.<slug>.localhost` and `https://realm-server.<slug>.localhost/`. Overridden per the precedence above. Values that slugify to empty (e.g. `!!!`) exit with an error — but only when the variable is actually consulted, so a fully-specified invocation is unaffected.
 
 Example — create a profile for a branch running in env mode:

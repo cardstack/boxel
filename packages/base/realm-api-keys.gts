@@ -97,6 +97,13 @@ function statusText(status: string | undefined, outcome?: string): string {
 
 const COUNT = new Intl.NumberFormat('en-US');
 
+// A formatter throws on an invalid date where toLocaleString would print
+// "Invalid Date"; an unparseable timestamp reads as absent instead.
+function formatDate(format: Intl.DateTimeFormat, iso: string | undefined) {
+  let date = iso ? new Date(iso) : undefined;
+  return date && !Number.isNaN(date.getTime()) ? format.format(date) : '';
+}
+
 function count(n: number | undefined): string {
   return COUNT.format(n ?? 0);
 }
@@ -105,13 +112,13 @@ function calls(n: number | undefined): string {
   return `${count(n)} ${n === 1 ? 'call' : 'calls'}`;
 }
 
+const WHEN_FORMAT = new Intl.DateTimeFormat('en-US', {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+});
+
 function when(iso: string | undefined): string {
-  return iso
-    ? new Date(iso).toLocaleString('en-US', {
-        dateStyle: 'medium',
-        timeStyle: 'short',
-      })
-    : '';
+  return formatDate(WHEN_FORMAT, iso);
 }
 
 // Who called, by Matrix id. Someone the user isn't shown, since no
@@ -123,13 +130,13 @@ function capped(used: number | undefined, budget: number | undefined): number {
   return Math.min(used ?? 0, budget ?? 0);
 }
 
+const SHORT_DATE_FORMAT = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+});
+
 function shortDate(iso: string | undefined): string {
-  return iso
-    ? new Date(iso).toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-      })
-    : '';
+  return formatDate(SHORT_DATE_FORMAT, iso);
 }
 
 // A destination as the key pages name it: its host and path, the prefix a
@@ -226,7 +233,7 @@ class ShareChange extends GlimmerComponent<ShareChangeSignature> {
 
   private get consequence(): string {
     return this.args.kind === 'suspend'
-      ? 'Cards in this workspace stop using this key until a direct writer swaps it with one of their own keys.'
+      ? 'Cards in this workspace stop using this key until a realm administrator resumes the shared key, or replaces the shared key with another key.'
       : 'Cards in this workspace stop using your key. The key itself is kept, and stays shared everywhere else.';
   }
 
@@ -667,10 +674,12 @@ interface RealmApiKeysSignature {
 // for cards there to use, and what a direct writer does with them.
 //
 // The entry shows each share's label, its owner and whether it is in use, why
-// a suspended one is suspended, the card operations it is approved for in
+// a suspended one is suspended or that the service refused an active one's
+// key, the card operations it is approved for in
 // this realm, by type and card as the realm server names them, and its usage
 // and limits (`ShareUsage`). It never shows or takes a key's value:
-// sharing a key, and swapping one into a suspended share, open the secure
+// sharing a key, and swapping one into a suspended share or one whose key the
+// service refused, open the secure
 // window, which is the one place a key is chosen, and suspending a share or
 // withdrawing your own needs no key at all. A key is added on the secure
 // window's key page; the share page points there when the user has none.
@@ -779,7 +788,21 @@ export default class RealmApiKeys extends GlimmerComponent<RealmApiKeysSignature
     this.openWindow.perform({
       mode: 'swap-key',
       share: share.shareId,
-      reason: `Swap one of your keys into “${share.label}”`,
+      reason: `Replace “${share.label}” with one of your keys`,
+    });
+  };
+
+  // Resuming takes a key write ticket only the secure window mints, so the
+  // window opens on the share's page, which offers Resume for a share a
+  // realm administrator suspended.
+  private resumeShare = (share: RealmKeyShareField) => {
+    if (!share.shareId) {
+      return;
+    }
+    this.openWindow.perform({
+      mode: 'swap-key',
+      share: share.shareId,
+      reason: `Resume “${share.label}”`,
     });
   };
 
@@ -879,7 +902,14 @@ export default class RealmApiKeys extends GlimmerComponent<RealmApiKeysSignature
                           {{ownerText share}}
                         </span>
                       </div>
-                      {{#if (eq share.state 'active')}}
+                      {{#if share.keyRefused}}
+                        <Chip
+                          @tone='warning'
+                          @label='Key refused'
+                          class='state'
+                          data-test-realm-key-share-pill
+                        />
+                      {{else if (eq share.state 'active')}}
                         <Chip
                           @tone='success'
                           @label='Active'
@@ -901,6 +931,12 @@ export default class RealmApiKeys extends GlimmerComponent<RealmApiKeysSignature
                         data-test-realm-key-share-reason={{share.suspensionReason}}
                       >
                         {{suspensionText share}}
+                      </p>
+                    {{else if share.keyRefused}}
+                      <p class='note' data-test-realm-key-share-key-refused>
+                        The service refused the shared key, so calls that send
+                        the shared key to that service fail. A realm
+                        administrator can replace the shared key.
                       </p>
                     {{/if}}
                     {{#if share.operations.length}}
@@ -971,6 +1007,19 @@ export default class RealmApiKeys extends GlimmerComponent<RealmApiKeysSignature
                     />
                     <div class='actions'>
                       {{#if (eq share.state 'suspended')}}
+                        {{#if
+                          (eq share.suspensionReason 'suspended-by-writer')
+                        }}
+                          <Button
+                            @tone='neutral'
+                            @appearance='outlined'
+                            @size='s'
+                            {{on 'click' (fn this.resumeShare share)}}
+                            data-test-realm-key-share-resume
+                          >
+                            Resume the shared key
+                          </Button>
+                        {{/if}}
                         <Button
                           @tone='primary'
                           @appearance='accent'
@@ -978,9 +1027,20 @@ export default class RealmApiKeys extends GlimmerComponent<RealmApiKeysSignature
                           {{on 'click' (fn this.swapKey share)}}
                           data-test-realm-key-share-swap
                         >
-                          Swap with one of my keys
+                          Replace with one of my keys
                         </Button>
                       {{else}}
+                        {{#if share.keyRefused}}
+                          <Button
+                            @tone='primary'
+                            @appearance='accent'
+                            @size='s'
+                            {{on 'click' (fn this.swapKey share)}}
+                            data-test-realm-key-share-swap
+                          >
+                            Replace with one of my keys
+                          </Button>
+                        {{/if}}
                         <ShareChange
                           @kind='suspend'
                           @share={{share}}

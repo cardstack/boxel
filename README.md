@@ -57,7 +57,7 @@ The **Cardstack Catalog** (served from [cardstack/boxel-catalog](https://github.
 | --------------------- | --------------------------------------------------------------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | **Cardstack Catalog** | `packages/catalog` (clones [boxel-catalog](https://github.com/cardstack/boxel-catalog)) | `/catalog/` | Official catalog. New listings and community submissions land here via `pr-listing-create` PRs to `cardstack/boxel-catalog`. |
 
-The catalog appears in the workspace chooser by default; setting `SKIP_CATALOG=true` skips its setup and startup.
+The catalog appears on the dashboard by default; setting `SKIP_CATALOG=true` skips its setup and startup.
 
 To learn more about Boxel and Cards, see our [documentation](./docs/README.md)
 
@@ -155,13 +155,13 @@ In order to run the realm server hosted app:
 1. `mise run services:host-build` to re-build the host app (this step can be omitted if you do not want host app re-builds)
 2. `mise run dev` to serve the base and experiments realms
 
-The recommended way to view a realm's app is the host vite dev server at `https://localhost:4200` — open it and navigate via the workspace chooser. Both the host (vite) on `:4200` and the realm-server on `:4201` terminate HTTPS+HTTP/2 using the same mkcert leaf (see "Local HTTPS dev access" below for the one-time cert setup), so the in-browser host's realm fetches multiplex per Chrome's HTTP/2 connection rules without any mixed-content concerns. Visiting `https://localhost:4201/<realm>` directly also works.
+The recommended way to view a realm's app is the host vite dev server at `https://localhost:4200` — open it and navigate from the dashboard. Both the host (vite) on `:4200` and the realm-server on `:4201` terminate HTTPS+HTTP/2 using the same mkcert leaf (see "Local HTTPS dev access" below for the one-time cert setup), so the in-browser host's realm fetches multiplex per Chrome's HTTP/2 connection rules without any mixed-content concerns. Visiting `https://localhost:4201/<realm>` directly also works.
 
 Live reloads are not available in this mode, however, if you use start the server with the environment variable `DISABLE_MODULE_CACHING=true` you can just refresh the page to grab the latest code changes if you are running rebuilds (step #1 and #2 above).
 
 #### Using `mise run dev`
 
-Instead of running `mise run services:realm-server-base`, you can alternatively use `mise run dev` which also serves a few other realms on other ports--this is convenient if you wish to switch between the app and the tests without having to restart servers. For faster startup, `mise run dev-minimal` skips experiments, catalog, homepage, and submission realms. `dev-minimal` does not start the host app — run it in a second terminal with `mise exec -- pnpm -C packages/host start` (the `mise exec` prefix loads the HTTPS dev cert env so host comes up on `https://localhost:4200`). Use the environment variable `WORKER_HIGH_PRIORITY_COUNT` to add additional workers that service only user initiated requests and `WORKER_ALL_PRIORITY_COUNT` to add workers that service all jobs regardless of priority. By default there is 1 all priority worker for each realm server.
+Instead of running `mise run services:realm-server-base`, you can alternatively use `mise run dev` which also serves a few other realms on other ports--this is convenient if you wish to switch between the app and the tests without having to restart servers. For faster startup, `mise run dev-minimal` skips experiments, catalog, homepage, and submission realms. `dev-minimal` does not start the host app — run it in a second terminal with `mise exec -- pnpm -C packages/host start` (the `mise exec` prefix loads the HTTPS dev cert env so host comes up on `https://localhost:4200`). Use the environment variable `WORKER_HIGH_PRIORITY_COUNT` to add additional workers that service only user initiated requests, `WORKER_AUTOMATION_PRIORITY_COUNT` to add workers that service automation runs and user initiated requests (default 0), `WORKER_SYSTEM_INDEX_COUNT` to set the workers that service only index jobs (default 1), and `WORKER_ALL_PRIORITY_COUNT` to add workers that service all jobs regardless of priority. By default the development worker manager starts 1 system-index worker and 1 all priority worker.
 
 ##### Turbo mode
 
@@ -179,7 +179,12 @@ This sets the following defaults (all individually overridable):
 | `PRERENDER_PAGE_POOL_MIN`    | 4      | 4     |
 | `PRERENDER_PAGE_POOL_MAX`    | 4      | 4     |
 | `WORKER_HIGH_PRIORITY_COUNT` | 0      | 4     |
+| `WORKER_SYSTEM_INDEX_COUNT`  | 1      | 1     |
 | `WORKER_ALL_PRIORITY_COUNT`  | 1      | 4     |
+
+The system-index worker takes only index jobs, so a realm's readiness and its
+writes never wait behind the HTML rendering of a large realm such as the
+catalog.
 
 To use turbo mode but override a specific value:
 
@@ -219,6 +224,7 @@ Here's what is spun up with `mise run dev`:
 | :4211 | Test Worker Manager (spins up 1 worker by default)                                            | ✅             | 🚫                                    |
 | :4212 | Worker Manager for matrix client tests (playwright controlled - 1 worker)                     | ✅             | 🚫                                    |
 | :4213 | Worker Manager for matrix client tests - base realm server (playwright controlled - 1 worker) | ✅             | 🚫                                    |
+| :4214 | realm-historian health check (see `packages/realm-historian/README.md`)                       | ✅             | 🚫                                    |
 | :4221 | Prerender server                                                                              | ✅             | 🚫                                    |
 | :4222 | Prerender manager                                                                             | ✅             | 🚫                                    |
 | :5001 | Mail user interface for viewing emails sent to local SMTP                                     | ✅             | 🚫                                    |

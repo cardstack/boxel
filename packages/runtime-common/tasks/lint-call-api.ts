@@ -1,5 +1,6 @@
 import type { Rule } from 'eslint';
 import { lowerCallApiRequest } from '../card-operations/lowering.ts';
+import { CALL_API_BODY_KINDS } from '../call-api-body-kinds.ts';
 import { operationLabelProblem } from '../card-operations/label.ts';
 import type { CallApiClauses } from '../card-operations/call-api.ts';
 
@@ -11,9 +12,11 @@ import type { CallApiClauses } from '../card-operations/call-api.ts';
 // handed, and runs it through the same lowering (`lowerCallApiRequest`), so
 // it reports exactly what indexing would, one problem per issue.
 //
-// Two rules share the reading. `call-api` is an error: each lowering issue,
-// and a `label` lowering refuses. A destination whose path doesn't end in `/`
-// is never one to report: lowering ends every destination at a `/`.
+// Two rules share the reading. `call-api` is an error: each lowering issue
+// of a `callApi` declaration, and a `label` the decorator refuses on any
+// `@operation` declaration, which stops the module loading. A destination
+// whose path doesn't end in `/` is never one to report: lowering ends every
+// destination at a `/`.
 // `call-api-advice` is a warning, for what lowering
 // accepts: a destination that isn't `https:`, which the realm server refuses
 // to send unless its host is on a development allowlist (as local stub
@@ -48,13 +51,24 @@ const REQUEST_MEMBERS = [
   'path',
   'headers',
   'query',
-  'json',
-  'graphql',
+  ...CALL_API_BODY_KINDS,
   'perInstance',
+  'keyKind',
 ] as const;
 
 function isUnknown(value: unknown): boolean {
   return value === UNKNOWN;
+}
+
+// A `keyKind` given by slot name holds kinds that are its own members, so a
+// kind source can't settle, such as an imported constant, leaves the whole of
+// it unsettled.
+function keyKindHasUnknown(keyKind: unknown): boolean {
+  return (
+    Boolean(keyKind) &&
+    typeof keyKind === 'object' &&
+    Object.values(keyKind as object).some(isUnknown)
+  );
 }
 
 function keyOf(property: Node): string | undefined {
@@ -231,12 +245,12 @@ function makeRule(check: Check): Rule.RuleModule {
         insecureDestination:
           'This request goes to {{destination}}, which is not https: the realm server refuses to send it unless its host is on a development allowlist',
         missingLabel:
-          'Give this `callApi` operation a `label`: a short phrase for people, which the secure window shows when someone approves it',
+          'Give this `callApi` operation a `label`: a short phrase for people, which the Boxel popup shows when someone approves it',
         invalidLabel: 'invalid-label: {{message}}',
       },
     },
     create(context) {
-      let sourceCode = context.sourceCode ?? context.getSourceCode();
+      let sourceCode = context.sourceCode;
       return {
         PropertyDefinition(node: Node) {
           // `satisfies OperationDeclaration` and `as const` are erased before
@@ -254,15 +268,14 @@ function makeRule(check: Check): Rule.RuleModule {
             return;
           }
           let declaration = value as Record<string, unknown>;
-          if (declaration.base !== 'callApi') {
-            return;
-          }
-
-          if (declaration.label === undefined) {
-            if (!errors) {
-              context.report({ node: node.key, messageId: 'missingLabel' });
-            }
-          } else if (errors && !isUnknown(declaration.label)) {
+          // The `@operation` decorator refuses a label it can't show on any
+          // base, which stops the module loading, so every declaration's label
+          // is checked.
+          if (
+            errors &&
+            declaration.label !== undefined &&
+            !isUnknown(declaration.label)
+          ) {
             let problem = operationLabelProblem(declaration.label);
             if (problem) {
               context.report({
@@ -272,10 +285,18 @@ function makeRule(check: Check): Rule.RuleModule {
               });
             }
           }
+          if (declaration.base !== 'callApi') {
+            return;
+          }
+
+          if (declaration.label === undefined && !errors) {
+            context.report({ node: node.key, messageId: 'missingLabel' });
+          }
 
           if (
             typeof declaration.url !== 'string' ||
-            REQUEST_MEMBERS.some((member) => isUnknown(declaration[member]))
+            REQUEST_MEMBERS.some((member) => isUnknown(declaration[member])) ||
+            keyKindHasUnknown(declaration.keyKind)
           ) {
             return;
           }

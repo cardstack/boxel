@@ -88,7 +88,7 @@ module('Integration | operator-mode | card chooser', function (hooks) {
 
       await waitFor(`[data-test-grid-item-index="0"]`);
       await waitFor(`[data-test-grid-item-index="1"]`);
-      assert.dom(`[data-test-search-result]`).exists({ count: 2 });
+      assert.dom(`[data-test-search-result]`).exists({ count: 3 });
       assert
         .dom(
           `[data-test-grid-item-index="0"] [data-test-search-result="${testRealmURL}Person/burcu"]`,
@@ -99,6 +99,11 @@ module('Integration | operator-mode | card chooser', function (hooks) {
           `[data-test-grid-item-index="1"] [data-test-search-result="${testRealmURL}Person/fadhlan"]`,
         )
         .exists();
+      assert
+        .dom(
+          `[data-test-grid-item-index="2"] [data-test-search-result="${testRealmURL}grid"]`,
+        )
+        .exists('the card the stack opened on is recorded first');
     });
 
     test(`displays recently accessed card, maximum 10 cards`, async function (assert) {
@@ -265,9 +270,9 @@ module('Integration | operator-mode | card chooser', function (hooks) {
       await click(`[data-test-open-search-field]`);
       await waitFor(`[data-test-search-result="${testRealmURL}Pet/mango"]`);
       await waitFor(`[data-test-search-result="${baseRealm.url}cards/skill"]`);
-      assert.dom('[data-test-search-result]').exists({ count: 4 });
+      assert.dom('[data-test-search-result]').exists({ count: 5 });
 
-      await click('[data-test-realm-picker]');
+      await click('[data-test-realm-picker] [data-test-boxel-picker-trigger]');
       await click(`[data-test-boxel-picker-option-row="${baseRealm.url}"]`);
       assert
         .dom('[data-section-sid="recents"] [data-test-search-result]')
@@ -280,7 +285,7 @@ module('Integration | operator-mode | card chooser', function (hooks) {
       await click(`[data-test-boxel-picker-option-row="${testRealmURL}"]`);
       assert
         .dom('[data-section-sid="recents"] [data-test-search-result]')
-        .exists({ count: 4 });
+        .exists({ count: 5 });
 
       // expand search sheet
       await fillIn(`[data-test-search-field]`, ' ');
@@ -291,7 +296,7 @@ module('Integration | operator-mode | card chooser', function (hooks) {
       );
       assert
         .dom('[data-section-sid="recents"] [data-test-search-result]')
-        .exists({ count: 2 });
+        .exists({ count: 3 });
       assert
         .dom(
           `[data-section-sid="recents"] [data-test-search-result="${testRealmURL}Pet/mango"]`,
@@ -300,6 +305,11 @@ module('Integration | operator-mode | card chooser', function (hooks) {
       assert
         .dom(
           `[data-section-sid="recents"] [data-test-search-result="${testRealmURL}Person/fadhlan"]`,
+        )
+        .exists();
+      assert
+        .dom(
+          `[data-section-sid="recents"] [data-test-search-result="${testRealmURL}grid"]`,
         )
         .exists();
     });
@@ -1176,6 +1186,10 @@ module('Integration | operator-mode | card chooser', function (hooks) {
   });
 
   test(`Show only focuses a section and collapses others`, async function (assert) {
+    // The search covers only the test realm, so the snapshot shows the test's
+    // own cards and doesn't move when the base or skills realm changes. A
+    // recent card gives it a second section.
+    getService('recent-cards-service').add(`${testRealmURL}Pet/mango`);
     ctx.setCardInOperatorModeState(`${testRealmURL}grid`);
     await renderComponent(
       class TestDriver extends GlimmerComponent {
@@ -1184,17 +1198,51 @@ module('Integration | operator-mode | card chooser', function (hooks) {
     );
     await waitFor(`[data-test-stack-card="${testRealmURL}grid"]`);
     await click(`[data-test-open-search-field]`);
+    await click('[data-test-realm-picker] [data-test-boxel-picker-trigger]');
+    await click(`[data-test-boxel-picker-option-row="${testRealmURL}"]`);
+    await click('[data-test-realm-picker] [data-test-boxel-picker-trigger]');
+    assert
+      .dom('[data-test-boxel-picker-option-row]')
+      .doesNotExist('the realm list is closed');
     await fillIn(`[data-test-search-field]`, 'ma');
-    await waitFor('[data-test-search-sheet-show-only]');
+    await waitFor(
+      `[data-section-sid="realm:${testRealmURL}"] [data-test-search-result]`,
+    );
+    assert.deepEqual(
+      [...document.querySelectorAll('[data-section-sid]')].map((section) =>
+        section.getAttribute('data-section-sid'),
+      ),
+      ['recents', `realm:${testRealmURL}`],
+      'only the recent card and the test realm have sections',
+    );
     await percySnapshot(assert);
-    await click('[data-test-search-sheet-show-only]');
-    const collapsedBlocks = document.querySelectorAll(
-      '.search-result-block--collapsed',
+    assert
+      .dom(`[data-test-recent-card-result="${testRealmURL}Pet/mango"]`)
+      .isVisible('the recent card shows before Show only is checked');
+    await click(
+      `[data-section-sid="realm:${testRealmURL}"] [data-test-search-sheet-show-only]`,
     );
-    assert.ok(
-      collapsedBlocks.length >= 1,
-      'at least one section is collapsed when Show only is checked',
-    );
+    assert
+      .dom(
+        `[data-section-sid="realm:${testRealmURL}"] [data-test-search-sheet-show-only]`,
+      )
+      .isChecked('the test realm is the focused section');
+    assert
+      .dom(
+        `[data-section-sid="realm:${testRealmURL}"] [data-test-search-result]`,
+      )
+      .isVisible('the test realm section stays open');
+    assert
+      .dom('[data-section-sid="recents"] [data-test-search-sheet-show-only]')
+      .isNotChecked('Recents is not the focused section');
+    assert
+      .dom(
+        '[data-section-sid="recents"] [data-test-search-sheet-section-header]',
+      )
+      .isVisible('Recents keeps its header');
+    assert
+      .dom(`[data-test-recent-card-result="${testRealmURL}Pet/mango"]`)
+      .isNotVisible('Show only on the test realm collapses Recents');
   });
 
   test(`Show only reorders focused section to top and scrolls back on uncheck`, async function (assert) {

@@ -1,6 +1,9 @@
 import {
   assertQuery,
   buildOperations,
+  CALL_API_BODY_KINDS,
+  CALL_API_KEY_KINDS,
+  type CallApiKeyKind,
   codeRefForDef,
   type CallApiResponse,
   getOperationsTransport,
@@ -201,6 +204,18 @@ const BASE_DEF_OPERATIONS = operationsCarriedBy('base');
 // what stops the behavior being reached under some other name. Lowering
 // refuses the name too, so no stored definition can carry one either.
 const NOT_DECLARABLE: readonly BaseOperationName[] = ['readSource'];
+
+// The operations a card's write routes carry out: a card+json `POST`, `PATCH`
+// or `DELETE` runs the one its verb is named for, and an `/_atomic` or
+// card+source write of a card document runs its `create`, `update` or
+// `delete`. Each route answers as it always does, so a card declares no
+// `output` under these names: it would reshape an `/_operations` call's answer
+// and no other route's. Lowering refuses the same projection in a stored entry.
+const CARD_ROUTE_OPERATION_NAMES: readonly string[] = [
+  'create',
+  'update',
+  'delete',
+];
 
 function isNotDeclarable(name: string): boolean {
   return NOT_DECLARABLE.includes(name as BaseOperationName);
@@ -777,6 +792,10 @@ export const CALL_API_METHODS = [
 ] as const;
 export type CallApiMethod = (typeof CALL_API_METHODS)[number];
 
+// The kinds of key a credential slot can be filled with
+// (`call-api-key-kind.ts` in runtime-common).
+export { CALL_API_KEY_KINDS, type CallApiKeyKind };
+
 // A request to a service outside the realm, declared as data and sent by the
 // realm server. Nothing of the card runs when it is invoked: the realm builds
 // the request from this declaration as it was lowered when the card's module
@@ -811,10 +830,22 @@ export type CallApiMethod = (typeof CALL_API_METHODS)[number];
 //     is the base64 of `user:password` that HTTP Basic authentication takes.
 //
 // A slot may appear in a header value, a query value, a path value or a string
-// in the JSON body, and once in the request. It is filled at send time, after
+// in the body, and once in the request. It is filled at send time, after
 // the destination has been checked against the request as declared, and it is
 // never carried across a redirect to another destination. Nothing that
 // records the request — logs, errors, telemetry — ever sees a filled one.
+//
+// `keyKind` says what kind of key fills a slot. Only a key of that kind is
+// approved for it, and the window where the user adds a key asks for that
+// kind without making them choose:
+//
+//   keyKind: 'google-service-account',          // every slot
+//   keyKind: { token: 'oauth', id: 'static' },  // by slot name
+//
+// An unnamed slot's name is its key's, `userKey` or `apiKey`. Left out, any
+// kind of key may fill the slot, and the window offers the kinds that can
+// work there: a `|basic` slot takes only a key sent as it is, and a Google
+// service account only a request to Google's services.
 export interface CallApiOperationDeclaration extends OperationCommon {
   readonly base: 'callApi';
   // Absent, `GET` for a request with no body and `POST` for one with a body.
@@ -832,6 +863,28 @@ export interface CallApiOperationDeclaration extends OperationCommon {
   readonly query?: { readonly [name: string]: OperationValue };
   // A JSON body, sent as `application/json`.
   readonly json?: OperationValue;
+  // A form body, sent as `application/x-www-form-urlencoded`, for an API that
+  // takes only that, such as Twilio's or Stripe's:
+  //
+  //   form: {
+  //     To: params('to'),
+  //     Body: params('message'),
+  //     MediaUrl: params('images'),        // MediaUrl=a&MediaUrl=b
+  //     metadata: { order: params('id') }, // metadata[order]=…
+  //     line_items: params('lines'),       // line_items[0][price]=…
+  //   },
+  //
+  // Text, a number or a boolean is one field. An object's members are named
+  // with brackets, `name[member]`. A field whose value is a list repeats its
+  // name for each item that is text, a number or a boolean (name the field
+  // `expand[]` for an API that wants the brackets), and numbers each item
+  // that is an object or a list, `name[0][member]`. A list nested in an
+  // object or another list is numbered item by item, `name[0][tags][1]`,
+  // unless its member's name ends in `[]`. A value that is null, and an empty
+  // list or object, is left out, since a form has no way to send one. Fields,
+  // and an object's members, are sent in the order of their names rather
+  // than the order they are written in; a list keeps its order.
+  readonly form?: { readonly [name: string]: OperationValue };
   // A GraphQL request, sent as a JSON body. The document is a fixed string,
   // and every value it takes is passed as a variable, never written into it.
   readonly graphql?: {
@@ -843,6 +896,10 @@ export interface CallApiOperationDeclaration extends OperationCommon {
   // invoked only on an instance. Absent, one approval in a realm serves every
   // invocation there.
   readonly perInstance?: boolean;
+  // The kind of key every slot takes, or each slot's by its name.
+  readonly keyKind?:
+    | CallApiKeyKind
+    | { readonly [slot: string]: CallApiKeyKind };
 }
 
 export type OperationDeclaration =
@@ -952,7 +1009,14 @@ const CLAUSE_KEYS: Record<BaseOperationName, readonly string[]> = {
   // Nor a validate: the card it is invoked on is the whole question.
   validate: [],
   // The parts of the request it sends.
-  callApi: ['method', 'url', 'path', 'headers', 'query', 'json', 'graphql'],
+  callApi: [
+    'method',
+    'url',
+    'path',
+    'headers',
+    'query',
+    ...CALL_API_BODY_KINDS,
+  ],
 };
 
 // Keys that shape how a base operation answers rather than describing work for
@@ -964,7 +1028,7 @@ const CLAUSE_KEYS: Record<BaseOperationName, readonly string[]> = {
 const MODIFIER_KEYS: Partial<Record<BaseOperationName, readonly string[]>> = {
   read: ['links', 'html'],
   query: ['links', 'html'],
-  callApi: ['perInstance'],
+  callApi: ['perInstance', 'keyKind'],
 };
 
 // Clauses without which an authored declaration names no work at all: a
@@ -1522,6 +1586,15 @@ function assertValidDeclaration(
       `${label}: a "validate" operation answers with what the policy card compiles to, as compiling reports it, so it carries no \`output\` to reshape it`,
     );
   }
+  if (
+    declaration.output !== undefined &&
+    defFamily(owner) === 'card' &&
+    CARD_ROUTE_OPERATION_NAMES.includes(key)
+  ) {
+    throw new Error(
+      `${label}: "${key}" is the operation a card's write routes carry out, and each of them answers as it always does, so it carries no \`output\` to reshape its answer`,
+    );
+  }
   assertReferencesResolve(label, declaration, paramNames);
   if (base === 'query') {
     assertQueryIsWellFormed(label, declaration.query);
@@ -1769,7 +1842,10 @@ function assertDeclaresARequest(
   label: string,
   declaration: Record<string, unknown>,
 ) {
-  let { method, url, json, graphql } = declaration;
+  let { method, url, graphql, form } = declaration;
+  let bodies = CALL_API_BODY_KINDS.filter(
+    (body) => declaration[body] !== undefined,
+  );
   if (typeof url !== 'string' || url.length === 0) {
     throw new Error(
       `${label}: \`url\` must be the absolute URL the request is sent to, with each path segment the payload fills written \`{name}\``,
@@ -1791,9 +1867,14 @@ function assertDeclaresARequest(
       );
     }
   }
-  if (json !== undefined && graphql !== undefined) {
+  if (bodies.length > 1) {
     throw new Error(
-      `${label}: a request carries one body — \`json\` or \`graphql\`, not both`,
+      `${label}: a request carries one body — \`json\`, \`graphql\` or \`form\` — and this one gives ${bodies.map((body) => `\`${body}\``).join(' and ')}`,
+    );
+  }
+  if (form !== undefined && !isPlainObject(form)) {
+    throw new Error(
+      `${label}: \`form\` must be an object mapping each field name to its value`,
     );
   }
   if (graphql !== undefined) {
@@ -1809,9 +1890,9 @@ function assertDeclaresARequest(
       );
     }
   }
-  if (method === 'GET' && (json !== undefined || graphql !== undefined)) {
+  if (method === 'GET' && bodies.length > 0) {
     throw new Error(
-      `${label}: a GET request carries no body, so it takes no \`${json !== undefined ? 'json' : 'graphql'}\``,
+      `${label}: a GET request carries no body, so it takes no \`${bodies[0]}\``,
     );
   }
 }

@@ -19,26 +19,7 @@ import {
 } from '../helpers';
 import { setupMockMatrix } from '../helpers/mock-matrix';
 import { setupApplicationTest } from '../helpers/setup';
-
-type OpenCall = { url: string; target?: string; features?: string };
-
-// Records each `window.open` and answers it with a stand-in window, or with
-// null, as a browser that blocks the popup does.
-function stubWindowOpen() {
-  let calls: OpenCall[] = [];
-  let popups: { opener: unknown }[] = [];
-  let state = { blocked: false };
-  window.open = ((url?: string | URL, target?: string, features?: string) => {
-    calls.push({ url: String(url), target, features });
-    if (state.blocked) {
-      return null;
-    }
-    let popup = { opener: window as unknown };
-    popups.push(popup);
-    return popup;
-  }) as typeof window.open;
-  return { calls, popups, state };
-}
+import { stubWindowOpen } from '../helpers/window-open';
 
 const OPERATION = 'forecast';
 const REASON = 'Weather Station needs your forecast service key';
@@ -123,7 +104,7 @@ module('Acceptance | open the secure window', function (hooks) {
   }
 
   test('a card opens the window to enter a key for its operation', async function (assert) {
-    let { calls, popups } = stubWindowOpen();
+    let { calls, popups } = stubWindowOpen(window);
     await visitWeatherStation();
     await click('[data-test-enter-key]');
     await waitFor('[data-test-status]:not(:empty)');
@@ -167,7 +148,7 @@ module('Acceptance | open the secure window', function (hooks) {
   });
 
   test('a card opens the window to share a key into a realm', async function (assert) {
-    let { calls } = stubWindowOpen();
+    let { calls } = stubWindowOpen(window);
     await visitWeatherStation();
     await click('[data-test-share-key]');
     await waitFor('[data-test-status]:not(:empty)');
@@ -186,7 +167,7 @@ module('Acceptance | open the secure window', function (hooks) {
   });
 
   test('a card’s Reconnect opens the window to replace the key its operation sends', async function (assert) {
-    let { calls, popups } = stubWindowOpen();
+    let { calls, popups } = stubWindowOpen(window);
     await visitWeatherStation();
     await click('[data-test-reconnect]');
     await waitFor('[data-test-status]:not(:empty)');
@@ -215,13 +196,32 @@ module('Acceptance | open the secure window', function (hooks) {
   });
 
   test('a blocked popup shows a button that opens the window', async function (assert) {
-    let stub = stubWindowOpen();
+    let stub = stubWindowOpen(window);
     stub.state.blocked = true;
     await visitWeatherStation();
     await click('[data-test-enter-key]');
     await waitFor('[data-test-secure-window-fallback]');
 
     assert.dom('[data-test-status]').hasText('blocked');
+    assert
+      .dom('[data-test-secure-window-fallback]')
+      .includesText('The browser blocked the popup')
+      .includesText(
+        'You manage your keys, approvals and connected accounts in a Boxel popup. Click “Open the popup” to continue.',
+      )
+      .includesText(
+        "Before you type a key into the popup, check that the popup's address bar reads",
+      );
+    assert.false(
+      document
+        .querySelector('[data-test-secure-window-fallback]')!
+        .textContent!.toLowerCase()
+        .includes('secure window'),
+      'the fallback calls the window a popup, never by an internal name',
+    );
+    assert
+      .dom('[data-test-secure-window-fallback-open]')
+      .hasText('Open the popup');
     assert
       .dom('[data-test-secure-window-fallback]')
       .doesNotContainText(
@@ -246,7 +246,7 @@ module('Acceptance | open the secure window', function (hooks) {
   });
 
   test('the fallback can be dismissed without opening the window', async function (assert) {
-    let stub = stubWindowOpen();
+    let stub = stubWindowOpen(window);
     stub.state.blocked = true;
     await visitWeatherStation();
     await click('[data-test-enter-key]');
@@ -257,7 +257,7 @@ module('Acceptance | open the secure window', function (hooks) {
   });
 
   test('a key for an operation on a card type names the module, export and realm', async function (assert) {
-    let { calls } = stubWindowOpen();
+    let { calls } = stubWindowOpen(window);
     await visitWeatherStation();
     let { toolContext } = getService('tool-service');
     let result = await new OpenSecureWindowTool(toolContext).execute({
@@ -284,7 +284,7 @@ module('Acceptance | open the secure window', function (hooks) {
   });
 
   test('approving opens the window for the one operation a card is blocked on', async function (assert) {
-    let { calls } = stubWindowOpen();
+    let { calls } = stubWindowOpen(window);
     await visitWeatherStation();
     let { toolContext } = getService('tool-service');
     let tool = new OpenSecureWindowTool(toolContext);
@@ -318,8 +318,76 @@ module('Acceptance | open the secure window', function (hooks) {
     );
   });
 
+  test("approving an automation's keys opens the window for the automation card alone", async function (assert) {
+    let { calls } = stubWindowOpen(window);
+    await visitWeatherStation();
+    let { toolContext } = getService('tool-service');
+    let tool = new OpenSecureWindowTool(toolContext);
+    let automation = `${testRealmURL}Automation/nightly`;
+    await tool.execute({ mode: 'approve', automation });
+    assert.strictEqual(calls.length, 1);
+    let opened = new URL(calls[0].url);
+    assert.strictEqual(opened.pathname.split('/').pop(), 'approve');
+    assert.strictEqual(opened.search, '');
+    assert.deepEqual(
+      Object.fromEntries(new URLSearchParams(opened.hash.slice(1))),
+      { automation },
+      'the automation card, never its operations',
+    );
+    await assert.rejects(
+      tool.execute({
+        mode: 'approve',
+        automation,
+        cardId: `${testRealmURL}WeatherStation/home`,
+        operation: OPERATION,
+      }),
+      /names the automation card \(automation\) alone/,
+      'an automation approval names nothing else',
+    );
+    await assert.rejects(
+      tool.execute({ mode: 'review-changes', automation }),
+      /automation is for the approve mode only/,
+      'another mode takes no automation',
+    );
+    await assert.rejects(
+      tool.execute({ mode: 'approve', automation: 'javascript:alert(1)' }),
+      /automation must be a URL or a prefix-form id/,
+      'an automation that is not a URL',
+    );
+  });
+
+  test('reconnecting a connection opens the connect page for that connection alone', async function (assert) {
+    let { calls } = stubWindowOpen(window);
+    await visitWeatherStation();
+    let { toolContext } = getService('tool-service');
+    let tool = new OpenSecureWindowTool(toolContext);
+    await tool.execute({ mode: 'connect', reconnect: 'key-42' });
+    assert.strictEqual(calls.length, 1);
+    let opened = new URL(calls[0].url);
+    assert.strictEqual(opened.pathname.split('/').pop(), 'connect');
+    assert.deepEqual(
+      Object.fromEntries(new URLSearchParams(opened.hash.slice(1))),
+      { reconnect: 'key-42' },
+      'the connection, never an operation or a realm',
+    );
+    await assert.rejects(
+      tool.execute({
+        mode: 'connect',
+        reconnect: 'key-42',
+        realm: testRealmURL,
+      }),
+      /names the connection \(reconnect, its key id\) alone/,
+      'a reconnect names nothing else',
+    );
+    await assert.rejects(
+      tool.execute({ mode: 'enter-key', reconnect: 'key-42' }),
+      /reconnect is for the connect mode only/,
+      'another mode takes no reconnect',
+    );
+  });
+
   test('what the window is opened for must name things it can read', async function (assert) {
-    let { calls } = stubWindowOpen();
+    let { calls } = stubWindowOpen(window);
     await visitWeatherStation();
     let { toolContext } = getService('tool-service');
     let tool = new OpenSecureWindowTool(toolContext);

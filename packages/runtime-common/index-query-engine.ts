@@ -63,13 +63,18 @@ import {
   renderErrorSummary,
   type RenderErrorSummary,
   type SerializedError,
+  ungatedRenderErrorSQL,
 } from './error.ts';
 import type { CaptureManifest } from './capture-spec.ts';
 import type { DBAdapter } from './db.ts';
+import { parsePathSpecifier } from './path-specifier.ts';
+import { RealmPaths } from './paths.ts';
 import {
   coerceTypes,
   normalizeRealmMetaValue,
+  storedHostRoutes,
   type BoxelIndexTable,
+  type StoredHostRoutes,
   type PrerenderedHtmlTable,
   type RealmMetaValue,
 } from './index-structure.ts';
@@ -84,9 +89,12 @@ import {
   isSyntheticSearchDocKey,
 } from './search-doc-keys.ts';
 import {
+  DefinitionReadScope,
   isFilterRefersToNonexistentTypeError,
+  isTransientDefinitionLookupError,
   type DefinitionLookup,
 } from './definition-lookup.ts';
+import { DefinitionNotReadyError } from './search-bounds.ts';
 import type { FileMetaResource } from './resource-types.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 import type { RequestTimings } from './request-timings.ts';
@@ -315,12 +323,13 @@ export interface IndexedInstanceSource {
   types: string[] | null;
   instance: CardResource | null;
   error: SerializedError | null;
-  // Whether the latest visit failed for a reason the prerender server did not
-  // attribute to the card: a stale host shell, or a gateway failure on a fetch
-  // the visit made. The index keeps such a failure off the row, so the row
-  // reads as healthy, and everything on it, `instance` and `sourceContentHash`
-  // included, is what an earlier visit recorded. The card's source may have
-  // changed since.
+  // Whether the latest visit failed for a reason that is not the card's: a
+  // stale host shell or a gateway failure on a fetch the visit made (the
+  // prerender server's verdicts), or a render that did not finish, timing out
+  // or losing its prerender request (`transientRenderFailure`). The index keeps
+  // such a failure off the row, so the row reads as healthy, and everything on
+  // it, `instance` and `sourceContentHash` included, is what an earlier visit
+  // recorded. The card's source may have changed since.
   failureWithheld: boolean;
 }
 
@@ -353,13 +362,30 @@ export type QueryOptions = WIPOptions & {
   // instance rows by their `.json` file URL, file rows by their canonical URL.
   cardUrls?: string[];
   timings?: RequestTimings;
+  // Run the data query first, and count the matches only when its page comes
+  // back full. A page that comes back short holds the last match, so the
+  // total is the page's offset plus its rows and needs no `COUNT(*)`. The
+  // total is the same either way; a caller that expects few matches, such as
+  // a host route's search, saves a statement, and one that fills its page
+  // waits for the count after the data query rather than beside it.
+  totalFromShortPage?: true;
+  // The read scope the search's definition lookups share (see
+  // `DefinitionReadScope`). A search without one makes its own, so a caller
+  // sets this only to share the reads of several searches.
+  definitionReadScope?: DefinitionReadScope;
 };
 
-// Selects which columns `search()` projects. `dataOnly` projects
-// the live serialization only (pristine_doc / error_doc); `renderSet` projects
-// each row's full rendering set (every per-format HTML column, JSONB maps
-// whole) plus the live serialization on every row — the caller selects
-// renderings from the set (the htmlQuery evaluation).
+// The part of a definition lookup the engine calls.
+type EngineDefinitionLookup = Pick<DefinitionLookup, 'lookupDefinition'>;
+
+// Selects which columns `search()` projects, and which error state keeps an
+// instance row out. `dataOnly` projects the live serialization only
+// (pristine_doc / error_doc) and checks an instance row's index channel alone
+// (a file row always checks the effective state); `renderSet`
+// projects each row's full rendering set (every per-format HTML column, JSONB
+// maps whole) plus the live serialization on every row — the caller selects
+// renderings from the set (the htmlQuery evaluation) — and uses the effective
+// state: it keeps an errored row out or, under `includeErrors`, flags it.
 export type SearchProjection = { kind: 'dataOnly' } | { kind: 'renderSet' };
 
 export interface WIPOptions {
@@ -447,17 +473,38 @@ function flipPolarity(polarity: FilterPolarity): FilterPolarity {
 // queries compile or adding a filter operator / synthetic search-doc key.
 export class IndexQueryEngine {
   #dbAdapter: DBAdapter;
-  #definitionLookup: DefinitionLookup;
+  #definitionLookup: EngineDefinitionLookup;
   #virtualNetwork: VirtualNetwork;
 
   constructor(
     dbAdapter: DBAdapter,
-    definitionLookup: DefinitionLookup,
+    definitionLookup: EngineDefinitionLookup,
     virtualNetwork: VirtualNetwork,
   ) {
     this.#dbAdapter = dbAdapter;
     this.#definitionLookup = definitionLookup;
     this.#virtualNetwork = virtualNetwork;
+  }
+
+  // This engine with every definition lookup reading through one read scope:
+  // the one `opts` names, or a new one. A search compiles its filter for the
+  // data query and again for the count, and each type and field the filter
+  // names is a definition lookup, so without a scope every one of them reads
+  // the realm's permissions and the module's cached definitions again.
+  #inReadScope(opts: QueryOptions): IndexQueryEngine {
+    let readScope = opts.definitionReadScope ?? new DefinitionReadScope();
+    let definitionLookup = this.#definitionLookup;
+    return new IndexQueryEngine(
+      this.#dbAdapter,
+      {
+        lookupDefinition: (codeRef, lookupOpts) =>
+          definitionLookup.lookupDefinition(codeRef, {
+            ...lookupOpts,
+            readScope,
+          }),
+      },
+      this.#virtualNetwork,
+    );
   }
 
   async #query(expression: Expression) {
@@ -679,6 +726,32 @@ export class IndexQueryEngine {
     return rows.length > 0 ? Number(rows[0].generation) : undefined;
   }
 
+  // The dependencies the instance's HTML renders read
+  // (`prerendered_html.deps`). They can name modules its index visit never
+  // loaded, such as a rendered link the search doc doesn't follow, which
+  // `getInstance`'s `deps` (the index visit's) leave out. Empty when the
+  // instance has no HTML row yet.
+  async getInstanceRenderDeps(
+    url: URL,
+    opts?: GetEntryOptions,
+  ): Promise<string[]> {
+    let rows = (await this.#query([
+      'SELECT ph.deps AS deps',
+      `FROM ${tableFromOpts(opts)} AS i ${prerenderedJoin(opts)}`,
+      'WHERE',
+      ...every([
+        any([
+          [`i.url =`, param(url.href)],
+          [`i.file_alias =`, param(url.href)],
+        ]),
+        ['i.type =', param('instance')],
+        any([['i.is_deleted = FALSE'], ['i.is_deleted IS NULL']]),
+      ]),
+      'LIMIT 1',
+    ] as Expression)) as unknown as { deps: string[] | null }[];
+    return rows[0]?.deps ?? [];
+  }
+
   // An instance's row from `boxel_index` alone, with no `prerendered_html`
   // join: what its index visit read and recorded, and whether that visit
   // failed. A render error is not reflected, so a card whose rendering failed
@@ -689,7 +762,7 @@ export class IndexQueryEngine {
     opts?: GetEntryOptions,
   ): Promise<IndexedInstanceSource | undefined> {
     let rows = (await this.#query([
-      'SELECT i.url, i.realm_url, i.generation, i.source_content_hash, i.types, i.pristine_doc, i.has_error, i.error_doc, i.diagnostics',
+      `SELECT ${INSTANCE_SOURCE_COLUMNS}`,
       `FROM ${tableFromOpts(opts)} AS i`,
       'WHERE',
       ...every([
@@ -701,33 +774,35 @@ export class IndexQueryEngine {
         any([['i.is_deleted = FALSE'], ['i.is_deleted IS NULL']]),
       ]),
       'LIMIT 1',
-    ] as Expression)) as unknown as {
-      url: string;
-      realm_url: string;
-      generation: number;
-      source_content_hash: string | null;
-      types: string[] | null;
-      pristine_doc: CardResource | null;
-      has_error: boolean | null;
-      error_doc: SerializedError | null;
-      diagnostics: Diagnostics | null;
-    }[];
+    ] as Expression)) as unknown as InstanceSourceRow[];
     let row = rows[0];
-    if (!row) {
-      return undefined;
-    }
-    return {
-      url: row.url,
-      realmURL: row.realm_url,
-      generation: Number(row.generation),
-      sourceContentHash: row.source_content_hash ?? null,
-      types: row.types,
-      instance: row.has_error ? null : row.pristine_doc,
-      error: row.has_error ? row.error_doc : null,
-      failureWithheld:
-        !row.has_error &&
-        verdictCoversRow(row.diagnostics ?? undefined, 'instance'),
-    };
+    return row ? instanceSourceFromRow(row) : undefined;
+  }
+
+  // Every live instance row in the realm whose adoption chain carries
+  // `typeKey`, read as `getInstanceSource` reads one, in URL order. The key is
+  // matched as given, the way a reader that checks the chain for one key (the
+  // automation declaration reader, say) matches it, so a row listed here is
+  // one that reader accepts by type. A row whose visit failed keeps the chain
+  // its last good visit recorded.
+  async getInstanceSourcesOfType(
+    realmURL: URL,
+    typeKey: string,
+    opts?: GetEntryOptions,
+  ): Promise<IndexedInstanceSource[]> {
+    let rows = (await this.#query([
+      `SELECT ${INSTANCE_SOURCE_COLUMNS}`,
+      `FROM ${tableFromOpts(opts)} AS i`,
+      'WHERE',
+      ...every([
+        ['i.realm_url =', param(realmURL.href)],
+        ['i.type =', param('instance')],
+        any([['i.is_deleted = FALSE'], ['i.is_deleted IS NULL']]),
+        [typesContains(typeKey)],
+      ]),
+      'ORDER BY i.url',
+    ] as Expression)) as unknown as InstanceSourceRow[];
+    return rows.map(instanceSourceFromRow);
   }
 
   // The declared-capture manifest of a live instance — the `?name=`
@@ -1123,6 +1198,11 @@ export class IndexQueryEngine {
     opts: QueryOptions,
     selectClauseExpression: CardExpression,
     entryType: 'instance' | 'file' | 'all' = 'instance',
+    // Which error state keeps an instance row out. A search that reads only
+    // the card's data asks the index channel alone (`'index'`), since a render
+    // failure leaves the data intact. A search that reads the prerendered
+    // output asks the effective state.
+    instanceErrorState: 'index' | 'effective' = 'effective',
     // When set, the grouped projection is wrapped in an outer select so a
     // conditional live `pristine_doc` can reference the computed `html` column
     // once (see `search()`'s render branch). The inner projection must alias
@@ -1141,8 +1221,13 @@ export class IndexQueryEngine {
 
       // "not errored" spans both error channels (index + current render error),
       // matching the single-kind branches below — so a file row with a current
-      // render error is excluded from the mixed scope too.
+      // render error is excluded from the mixed scope too. An instance row in
+      // a data-only search checks the index channel alone.
       let notErrored: CardExpression = [`NOT ${effectiveHasError()}`];
+      let instanceNotErrored: CardExpression =
+        instanceErrorState === 'index'
+          ? [`NOT ${INDEX_HAS_ERROR}`]
+          : notErrored;
       if (entryType === 'all') {
         // Mixed scope. Instance rows follow `includeErrors` (their error
         // markup is rendered through the html branch); file rows are only
@@ -1150,13 +1235,18 @@ export class IndexQueryEngine {
         // `has_error` false regardless of `includeErrors`.
         let instanceBranch: CardExpression = opts.includeErrors
           ? ['i.type =', param('instance')]
-          : every([['i.type =', param('instance')], notErrored]);
+          : every([['i.type =', param('instance')], instanceNotErrored]);
         let fileBranch = every([['i.type =', param('file')], notErrored]);
         conditions.push(any([instanceBranch, fileBranch]));
       } else if (opts.includeErrors) {
         conditions.push(['i.type =', param(entryType)]);
       } else {
-        conditions.push(every([['i.type =', param(entryType)], notErrored]));
+        conditions.push(
+          every([
+            ['i.type =', param(entryType)],
+            entryType === 'instance' ? instanceNotErrored : notErrored,
+          ]),
+        );
       }
 
       // A card-instance `.json` is dual-indexed: an `instance` row and a
@@ -1180,14 +1270,27 @@ export class IndexQueryEngine {
         ]);
       }
 
+      // A search that keeps a card whose render alone failed, for its data,
+      // must not match that card's markdown: the failed render left the last
+      // good one on its row, which no longer describes the card. A data-only
+      // search that includes errors (the archived-realm probe standing in for
+      // a search of renderings) matches as a search of renderings does.
+      let skipRenderErrorsInMatches =
+        instanceErrorState === 'index' && !opts.includeErrors;
       if (filter) {
-        conditions.push(this.filterCondition(filter, baseCardRef, 'positive'));
+        conditions.push(
+          this.filterCondition(
+            filter,
+            baseCardRef,
+            'positive',
+            realmURL,
+            skipRenderErrorsInMatches,
+          ),
+        );
       }
 
       let everyCondition = every(conditions);
-      let limitClause = page
-        ? [`LIMIT ${page.size} OFFSET ${(page.number ?? 0) * page.size}`]
-        : [];
+      let limitClause = page ? [pageLimitClause(page)] : [];
 
       // Full-text relevance is opt-in: computed only when the caller sorts by
       // `_matchRelevance`, so every existing `matches` caller pays nothing. When
@@ -1205,7 +1308,10 @@ export class IndexQueryEngine {
             `sort by "${MATCH_RELEVANCE_SORT_KEY}" requires at least one positive \`matches\` filter`,
           );
         }
-        relevanceColumn = [',', ...this.matchRelevanceExpression(matches)];
+        relevanceColumn = [
+          ',',
+          ...this.matchRelevanceExpression(matches, skipRenderErrorsInMatches),
+        ];
       }
 
       let query: CardExpression;
@@ -1267,6 +1373,14 @@ export class IndexQueryEngine {
         ') AS distinct_entries',
       ];
 
+      if (opts.totalFromShortPage) {
+        let results = await this.#queryCards(query, opts.timings);
+        let total =
+          (page ? totalOfShortPage(page, results.length) : results.length) ??
+          Number((await this.#queryCards(queryCount, opts.timings))[0].total);
+        return { results, meta: { page: { total } } };
+      }
+
       let [results, totalResults] = await Promise.all([
         this.#queryCards(query, opts.timings),
         this.#queryCards(queryCount, opts.timings),
@@ -1279,6 +1393,13 @@ export class IndexQueryEngine {
         },
       };
     } catch (error) {
+      // A lookup that failed for a reason saying nothing about the type (its
+      // module's prerender timed out, its server was unavailable) is not "no
+      // cards": answering `ok, 0` there is a confident empty page for a type
+      // that may have thousands. It is refused as retryable instead.
+      if (isTransientDefinitionLookupError(error)) {
+        throw new DefinitionNotReadyError(error.codeRef, { cause: error });
+      }
       if (isFilterRefersToNonexistentTypeError(error)) {
         return {
           results: [],
@@ -1292,9 +1413,9 @@ export class IndexQueryEngine {
   }
 
   // Projection-parametrized instance search. `_search` builds the shared query
-  // core (WHERE / GROUP BY url / ORDER / LIMIT); this method varies only the
-  // SELECT list by projection. `searchCards` and `searchPrerendered` are thin
-  // wrappers, each fixing one projection.
+  // core (WHERE / GROUP BY url / ORDER / LIMIT); this method varies the SELECT
+  // list and the error state by projection. `searchCards` is a thin wrapper
+  // fixing the data-only projection; `searchEntries` picks one per fieldset.
   async search(
     realmURL: URL,
     { filter, sort, page }: Query,
@@ -1349,13 +1470,17 @@ export class IndexQueryEngine {
       // The live serialization only — no rendered HTML entries (dataOnly).
       // When file rows are in scope, also carry the columns the file-row
       // assembly reads to synthesize each file's `file-meta` resource + type
-      // descriptor. The effective error columns fold in current render errors
-      // from the prerendered_html channel.
-      let dataOnly = `SELECT i.url AS url, ANY_VALUE(i.type) as type, ANY_VALUE(${effectiveHasError()}) as has_error, ANY_VALUE(i.pristine_doc) as pristine_doc, ANY_VALUE(${effectiveErrorDoc()}) as error_doc, ANY_VALUE(i.generation) as generation`;
+      // descriptor. The error columns report the index channel alone, so an
+      // instance row whose render alone failed reads as healthy here; a file
+      // row passed the effective check, so both channels are clear for it.
+      // `deps` is file-gated like the file-only columns: it is a toasted jsonb
+      // of a few hundred dependency URLs per row, and nothing in the item-only
+      // assembly of an instance row reads it.
+      let dataOnly = `SELECT i.url AS url, ANY_VALUE(i.type) as type, ANY_VALUE(${INDEX_HAS_ERROR}) as has_error, ANY_VALUE(i.pristine_doc) as pristine_doc, ANY_VALUE(i.error_doc) as error_doc, ANY_VALUE(i.generation) as generation`;
       selectClauseExpression =
         entryType !== 'instance'
           ? [
-              `${dataOnly}, ANY_VALUE(i.types) as types, ANY_VALUE(i.display_names) as display_names, ANY_VALUE(ph.deps) as deps, ANY_VALUE(i.icon_html) as icon_html${fileColumns}`,
+              `${dataOnly}, ANY_VALUE(i.types) as types, ANY_VALUE(i.display_names) as display_names, ${fileOnly('ph.deps')} as deps, ANY_VALUE(i.icon_html) as icon_html${fileColumns}`,
             ]
           : [dataOnly];
     } else {
@@ -1372,12 +1497,13 @@ export class IndexQueryEngine {
         entryType !== 'instance' ? [`${renderSet}${fileColumns}`] : [renderSet];
     }
 
-    return (await this._search(
+    return (await this.#inReadScope(opts)._search(
       realmURL,
       { filter, sort, page },
       opts,
       selectClauseExpression,
       entryType,
+      projection.kind === 'dataOnly' ? 'index' : 'effective',
     )) as {
       meta: QueryResultsMeta;
       results: (Partial<IndexRowWithHtml> & {
@@ -1413,7 +1539,7 @@ export class IndexQueryEngine {
     { filter, sort, page }: Query,
     opts: QueryOptions = {},
   ): Promise<{ files: IndexedFile[]; meta: QueryResultsMeta }> {
-    let { results, meta } = await this._search(
+    let { results, meta } = await this.#inReadScope(opts)._search(
       realmURL,
       { filter, sort, page },
       opts,
@@ -1553,10 +1679,31 @@ export class IndexQueryEngine {
     return normalizeRealmMetaValue(results[0]?.value);
   }
 
+  // The validated host routes the realm's current index stored, or undefined
+  // for an index written before the index stored them.
+  async fetchHostRoutes(realmURL: URL): Promise<StoredHostRoutes | undefined> {
+    let results = (await this.#query([
+      `SELECT rm.value
+       FROM realm_meta rm
+       JOIN realm_generations rg
+         ON rg.realm_url = rm.realm_url
+        AND rg.current_generation = rm.generation
+       WHERE`,
+      ...every([['rm.realm_url =', param(realmURL.href)]]),
+      `LIMIT 1`,
+    ] as Expression)) as { value: unknown }[];
+    return storedHostRoutes(results[0]?.value);
+  }
+
+  // `realmURL` is the realm the search reads, which a path filter's prefixes
+  // are relative to. `skipRenderErrorsInMatches` keeps a full-text `matches`
+  // off a card with a current render error (see `matchesCondition`).
   private filterCondition(
     filter: Filter,
     onRef: CodeRef,
     polarity: FilterPolarity,
+    realmURL: URL,
+    skipRenderErrorsInMatches: boolean,
   ): CardExpression {
     let typeRef = (filter as { type?: CodeRef }).type;
     let onProp = 'on' in filter ? filter.on : undefined;
@@ -1591,20 +1738,55 @@ export class IndexQueryEngine {
     } else if ('contains' in filter) {
       return this.containsCondition(filter, on, typeConditionRef);
     } else if ('not' in filter) {
-      return this.notCondition(filter, on, typeConditionRef, polarity);
+      return this.notCondition(
+        filter,
+        on,
+        typeConditionRef,
+        polarity,
+        realmURL,
+        skipRenderErrorsInMatches,
+      );
     } else if ('range' in filter) {
       return this.rangeCondition(filter, on, typeConditionRef);
     } else if ('matches' in filter) {
-      return this.matchesCondition(filter, on, typeConditionRef);
+      return this.matchesCondition(
+        filter,
+        on,
+        typeConditionRef,
+        skipRenderErrorsInMatches,
+      );
+    } else if ('paths' in filter) {
+      return every([
+        ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
+        pathsCondition(filter.paths, realmURL),
+      ]);
     } else if ('every' in filter) {
       return every([
         ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
-        ...filter.every.map((i) => this.filterCondition(i, on, polarity)),
+        ...filter.every.map((i) =>
+          this.filterCondition(
+            i,
+            on,
+            polarity,
+            realmURL,
+            skipRenderErrorsInMatches,
+          ),
+        ),
       ]);
     } else if ('any' in filter) {
       return every([
         ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
-        any([...filter.any.map((i) => this.filterCondition(i, on, polarity))]),
+        any([
+          ...filter.any.map((i) =>
+            this.filterCondition(
+              i,
+              on,
+              polarity,
+              realmURL,
+              skipRenderErrorsInMatches,
+            ),
+          ),
+        ]),
       ]);
     } else {
       if (isCardTypeFilter(filter)) {
@@ -1680,7 +1862,10 @@ export class IndexQueryEngine {
         // nonexistent type as an empty result rather than an error. Any other
         // failure is unexpected and propagates rather than silently
         // narrowing the match.
-        if (!isFilterRefersToNonexistentTypeError(error)) {
+        if (
+          !isFilterRefersToNonexistentTypeError(error) ||
+          isTransientDefinitionLookupError(error)
+        ) {
           throw error;
         }
       }
@@ -1791,8 +1976,10 @@ export class IndexQueryEngine {
   private notCondition(
     filter: NotFilter,
     on: CodeRef,
-    typeConditionRef?: CodeRef,
-    polarity: FilterPolarity = 'positive',
+    typeConditionRef: CodeRef | undefined,
+    polarity: FilterPolarity,
+    realmURL: URL,
+    skipRenderErrorsInMatches: boolean,
   ): CardExpression {
     let typeRef = typeConditionRef;
     return every([
@@ -1800,7 +1987,13 @@ export class IndexQueryEngine {
       [
         'NOT',
         ...addExplicitParens(
-          this.filterCondition(filter.not, on, flipPolarity(polarity)),
+          this.filterCondition(
+            filter.not,
+            on,
+            flipPolarity(polarity),
+            realmURL,
+            skipRenderErrorsInMatches,
+          ),
         ),
       ],
     ]);
@@ -1836,7 +2029,10 @@ export class IndexQueryEngine {
   //
   // `MAX(...)` lets the value survive `GROUP BY i.url, i.type` (and any
   // table-valued fan-out, where every fanned row shares the same markdown).
-  private matchRelevanceExpression(matches: string[]): CardExpression {
+  private matchRelevanceExpression(
+    matches: string[],
+    skipRenderErrors: boolean,
+  ): CardExpression {
     let pgTsQuery: Expression = [];
     matches.forEach((m, i) => {
       if (i > 0) {
@@ -1855,16 +2051,29 @@ export class IndexQueryEngine {
         `) ESCAPE '\\'`,
       );
     });
+    let pgRank: Expression = [
+      `ts_rank_cd(to_tsvector('english', markdown_search_text(ph.markdown)), `,
+      ...pgTsQuery,
+      `, 32)`,
+    ];
+    let sqliteRank: Expression = [
+      `CASE WHEN (`,
+      ...sqliteLike,
+      `) THEN 1 ELSE 0 END`,
+    ];
+    if (skipRenderErrors) {
+      // A card `matchesCondition` skips for its render error scores 0.
+      let unlessRenderError = (rank: Expression): Expression => [
+        `CASE WHEN ${RENDER_ERROR_IS_CURRENT} THEN 0 ELSE`,
+        ...rank,
+        `END`,
+      ];
+      pgRank = unlessRenderError(pgRank);
+      sqliteRank = unlessRenderError(sqliteRank);
+    }
     return [
       'MAX(',
-      dbExpression({
-        pg: [
-          `ts_rank_cd(to_tsvector('english', markdown_search_text(ph.markdown)), `,
-          ...pgTsQuery,
-          `, 32)`,
-        ],
-        sqlite: [`CASE WHEN (`, ...sqliteLike, `) THEN 1 ELSE 0 END`],
-      }),
+      dbExpression({ pg: pgRank, sqlite: sqliteRank }),
       `) AS "${MATCH_RELEVANCE_SORT_KEY}"`,
     ];
   }
@@ -1888,7 +2097,8 @@ export class IndexQueryEngine {
   private matchesCondition(
     filter: MatchesFilter,
     _on: CodeRef,
-    typeConditionRef?: CodeRef,
+    typeConditionRef: CodeRef | undefined,
+    skipRenderErrors: boolean,
   ): CardExpression {
     let typeRef = typeConditionRef;
     let predicate: CardExpression =
@@ -1922,6 +2132,14 @@ export class IndexQueryEngine {
     return every([
       ...(typeRef ? [this.typeCondition(typeRef)] : []),
       predicate,
+      // A failed render leaves the last good markdown on its row, which no
+      // longer describes the card. A search that keeps such a card for its
+      // data finds nothing in that markdown, which counts as none: `not`
+      // over this keeps the card. A search of renderings lists the card as an
+      // error.
+      ...(skipRenderErrors
+        ? [[`NOT ${RENDER_ERROR_IS_CURRENT}`] as CardExpression]
+        : []),
     ]);
   }
 
@@ -2168,8 +2386,9 @@ export class IndexQueryEngine {
   //       AND (
   //         ( friends1_tree.text_value = $2 )
   //         AND
-  //         -- This predicate was derived by this handler:
-  //         ( friends1_tree.fullkey LIKE '$.friends[%].bestFriend.name' )
+  //         -- This predicate was derived by this handler; $3 is bound to
+  //         -- '$.friends[%].bestFriend.name':
+  //         ( friends1_tree.fullkey LIKE $3 ESCAPE '\' )
   //       )
   //     )
   //   GROUP BY url
@@ -2195,13 +2414,21 @@ export class IndexQueryEngine {
                   path,
                   'fullkey',
                 ),
-                `LIKE '$.${
-                  usePluralContainer
-                    ? convertBracketsToWildCards(
-                        trimTrailingBrackets(pathTraveled),
-                      )
-                    : convertBracketsToWildCards(pathTraveled)
-                }'`,
+                // The path is made of declared field names, so it is bound
+                // rather than spliced, and a `%` or `_` in a name is escaped so
+                // that only the `[%]` standing for an array index is a
+                // wildcard.
+                'LIKE',
+                param(
+                  `$.${convertBracketsToWildCards(
+                    escapeSqliteLikePattern(
+                      usePluralContainer
+                        ? trimTrailingBrackets(pathTraveled)
+                        : pathTraveled,
+                    ),
+                  )}`,
+                ),
+                `ESCAPE '\\'`,
               ],
             ]),
           ];
@@ -2558,7 +2785,7 @@ function seedSearchableRoutesFromDefinition(
 async function getField(
   definition: Definition,
   pathTraveled: string,
-  definitionLookup: DefinitionLookup,
+  definitionLookup: EngineDefinitionLookup,
 ): Promise<FieldDefinition> {
   let cleansedPath = removeBrackets(pathTraveled);
   let field = await getFieldDef(definition, cleansedPath, async (codeRef) => {
@@ -2692,11 +2919,23 @@ export function prerenderedJoin(opts?: WIPOptions) {
 // the fresh render lands on its own channel and re-runs live searches via
 // the prerender_html event.
 //
-// The effective state is for readers of the prerendered output: searches,
-// the liveness gates of the capture routes, publishing. A reader of the
-// card's data asks the index channel alone (`INDEX_HAS_ERROR`), because a
-// render failure leaves the data the index visit read intact.
-const RENDER_ERROR_IS_CURRENT = `(ph.url IS NOT NULL AND ph.error_doc IS NOT NULL AND ph.generation >= i.generation)`;
+// The effective state is for readers of the prerendered output: searches
+// that read renderings, the liveness gates of the capture routes, publishing.
+// A reader of the card's data, a data-only search among them, asks the index
+// channel alone (`INDEX_HAS_ERROR`), because a render failure leaves the data
+// the index visit read intact. A data-only search's full-text `matches` skips
+// a card with a current render error, whose markdown is left from its last
+// good render, unless the search includes errors (the archived-realm probe
+// standing in for a search of renderings).
+// A transient render failure (a render timeout, a prerender request that
+// failed transiently, a gateway failure: `isTransientRenderError`) says the
+// render did not finish, not that the card is broken. The writer keeps the
+// last good render over one instead of storing it as an error, and one stored
+// on a row with no good render to keep (`noGoodRowToKeep`) counts. A transient
+// error stored without that mark is legacy data, which this ignores
+// (`ungatedRenderErrorSQL`, apart from a visit-request failure) and the
+// reconcile sweep re-renders.
+const RENDER_ERROR_IS_CURRENT = `(ph.url IS NOT NULL AND ph.error_doc IS NOT NULL AND ph.generation >= i.generation AND NOT ${ungatedRenderErrorSQL('ph')})`;
 
 const INDEX_HAS_ERROR = `COALESCE(i.has_error, FALSE)`;
 
@@ -2795,11 +3034,88 @@ const PRERENDERED_HTML_SELECTS = [
   .map((col) => `ph.${col} AS ${col}`)
   .join(', ');
 
+// The match count a page of `rows` rows gives when it came back short of its
+// size, so it holds the last match: its offset plus its rows. `undefined` when
+// the page is full, or empty past the first page, where the rows don't say how
+// many matches there are.
+function totalOfShortPage(
+  page: NonNullable<Query['page']>,
+  rows: number,
+): number | undefined {
+  let size = Number(page.size);
+  let offset = Number(page.number ?? 0) * size;
+  if (rows >= size || (rows === 0 && offset > 0)) {
+    return undefined;
+  }
+  return offset + rows;
+}
+
+// A page's `LIMIT` and `OFFSET`, which are spliced into the statement rather
+// than bound. The callers that reach the engine check that a page is numeric
+// first, but none of those checks is the engine's own, and a query-backed
+// field's page is written in a card definition, so the engine renders only a
+// finite number and refuses anything else.
+function pageLimitClause(page: NonNullable<Query['page']>): string {
+  let size = Number(page.size);
+  let offset = Number(page.number ?? 0) * size;
+  if (!Number.isFinite(size) || !Number.isFinite(offset)) {
+    throw new InvalidQueryError(
+      `page size and number must be numbers, but found ${stringify({
+        size: page.size,
+        number: page.number,
+      })}`,
+    );
+  }
+  return `LIMIT ${size} OFFSET ${offset}`;
+}
+
 // SQLite LIKE treats `%` and `_` as wildcards. With `ESCAPE '\'` we can
 // neutralize user-supplied wildcards by prefixing them (and the escape
 // char itself) with a backslash before binding.
 function escapeSqliteLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+
+// The rows stored under any of a path filter's prefixes in the realm at
+// `realmURL`. A row's `url` is its file's URL, so each prefix is turned into
+// the URL the realm stores a file at that path under, and compared with it: a
+// directory as a prefix of the URL, and a file as the whole URL. The
+// comparison is exact and case-sensitive, as a path specifier's matching is.
+// Postgres tests a prefix with `LIKE`, whose `%`, `_` and `\` are escaped, so
+// an index on `url` serves it. SQLite's `LIKE` ignores case, so it tests where
+// the prefix first appears instead. A filter with no prefixes, or with the
+// realm's root among them, has no path limit.
+function pathsCondition(paths: string[], realmURL: URL): CardExpression {
+  let parsed = parsePathSpecifier(paths);
+  if (!parsed.ok) {
+    throw new InvalidQueryError(parsed.errors[0].message);
+  }
+  let { prefixes } = parsed.specifier;
+  if (
+    prefixes.length === 0 ||
+    prefixes.some((prefix) => prefix.segments.length === 0)
+  ) {
+    return ['true'];
+  }
+  let realm = new RealmPaths(realmURL);
+  return any(
+    prefixes.map((prefix): CardExpression => {
+      let href = realm.fileURL(prefix.path).href;
+      if (!prefix.directory) {
+        return ['i.url =', param(href)];
+      }
+      return [
+        dbExpression({
+          pg: [
+            'i.url LIKE',
+            param(`${escapeSqliteLikePattern(href)}%`),
+            `ESCAPE '\\'`,
+          ],
+          sqlite: ['instr(i.url,', param(href), ') = 1'],
+        }),
+      ];
+    }),
+  );
 }
 
 function assertNever(value: never) {
@@ -2815,4 +3131,35 @@ type FilterFieldHandler<T> = (
 interface FilterFieldHandlerWithEntryAndExit<T> {
   enter?: FilterFieldHandler<T>;
   exit?: FilterFieldHandler<T>;
+}
+
+// The `boxel_index` columns an `IndexedInstanceSource` is read from.
+const INSTANCE_SOURCE_COLUMNS =
+  'i.url, i.realm_url, i.generation, i.source_content_hash, i.types, i.pristine_doc, i.has_error, i.error_doc, i.diagnostics';
+
+interface InstanceSourceRow {
+  url: string;
+  realm_url: string;
+  generation: number;
+  source_content_hash: string | null;
+  types: string[] | null;
+  pristine_doc: CardResource | null;
+  has_error: boolean | null;
+  error_doc: SerializedError | null;
+  diagnostics: Diagnostics | null;
+}
+
+function instanceSourceFromRow(row: InstanceSourceRow): IndexedInstanceSource {
+  return {
+    url: row.url,
+    realmURL: row.realm_url,
+    generation: Number(row.generation),
+    sourceContentHash: row.source_content_hash ?? null,
+    types: row.types,
+    instance: row.has_error ? null : row.pristine_doc,
+    error: row.has_error ? row.error_doc : null,
+    failureWithheld:
+      !row.has_error &&
+      verdictCoversRow(row.diagnostics ?? undefined, 'instance'),
+  };
 }

@@ -169,8 +169,11 @@ export async function readSourceOperation(
     },
     ...(openContent
       ? {
-          openBody: () => {
-            let opened = openContent();
+          openBody: async () => {
+            let opened = await openContent();
+            if (!opened) {
+              return undefined;
+            }
             return {
               body: opened.content,
               ...(opened.size != null ? { size: opened.size } : {}),

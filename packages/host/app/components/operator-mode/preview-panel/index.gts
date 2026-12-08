@@ -6,6 +6,7 @@ import { service } from '@ember/service';
 
 import Component from '@glimmer/component';
 
+import { and, eq, not, or } from '@cardstack/pretui/helpers';
 import Modifier from 'ember-modifier';
 import { consume, provide } from 'ember-provide-consume-context';
 
@@ -14,7 +15,6 @@ import {
   BoxelButton,
   CardContainer,
 } from '@cardstack/boxel-ui/components';
-import { and, eq, not, or, toMenuItems } from '@cardstack/boxel-ui/helpers';
 import { Eye, IconCode } from '@cardstack/boxel-ui/icons';
 
 import {
@@ -44,10 +44,12 @@ import Overlays from '@cardstack/host/components/operator-mode/overlays';
 import ElementTracker, {
   type RenderedCardForOverlayActions,
 } from '@cardstack/host/resources/element-tracker';
+import type ActionFailuresService from '@cardstack/host/services/action-failures';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 
 import type RealmService from '@cardstack/host/services/realm';
 import type ToolService from '@cardstack/host/services/tool-service';
+import type WorkspacePinsService from '@cardstack/host/services/workspace-pins';
 
 import FormatChooser from '../code-submode/format-chooser';
 
@@ -76,9 +78,11 @@ interface Signature {
 
 export default class PreviewPanel extends Component<Signature> {
   @consume(CardContextName) declare private cardContext: CardContext;
+  @service declare private actionFailures: ActionFailuresService;
   @service declare private toolService: ToolService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private realm: RealmService;
+  @service declare private workspacePins: WorkspacePinsService;
 
   private scrollPositions = new Map<string, number>();
   private cardTracker = new ElementTracker();
@@ -159,13 +163,17 @@ export default class PreviewPanel extends Component<Signature> {
     if (!this.args.card || !(getMenuItems in this.args.card)) {
       return [];
     }
-    return toMenuItems(
+    return this.actionFailures.menuItems(
       (this.args.card as CardDef)[getMenuItems]({
         canEdit: this.cardId ? this.realm.canWrite(this.cardId) : false,
         cardCrudFunctions: {},
         menuContext: 'code-mode-preview',
         toolContext: this.toolService.toolContext,
+        workspacePin: this.cardId
+          ? this.workspacePins.pinStateFor(rri(this.cardId))
+          : undefined,
       }),
+      { subject: (this.args.card as CardDef).cardTitle },
     );
   }
 

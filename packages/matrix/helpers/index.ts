@@ -2,8 +2,10 @@ import {
   expect,
   test,
   type Browser,
+  type Frame,
   type FrameLocator,
   type Page,
+  type Request,
 } from '@playwright/test';
 import type { Credentials } from '../support/synapse/index.ts';
 import {
@@ -414,13 +416,53 @@ export async function createRealm(
   }
 }
 
+// The page being left can still start a navigation of its own while the
+// `goto` is pending (a signed-out app sends itself to the secure origin's
+// sign-in after it boots, for example), and Chromium then aborts the `goto`
+// with `net::ERR_ABORTED`. The competing navigation can commit only after the
+// `goto` has failed, so on a failure this waits for the page to settle, then
+// adds to the error the page the `goto` started from, the main-frame
+// navigation requests and commits seen from the start of the `goto` until
+// then, and the page it settled on.
 export async function openRoot(page: Page, url = testHost) {
-  await page.goto(url);
-}
-
-export async function clearLocalStorage(page: Page, appURL = testHost) {
-  await openRoot(page, appURL);
-  await page.evaluate(() => window.localStorage.clear());
+  let startedAt = Date.now();
+  let from = page.url();
+  let events: string[] = [];
+  let onRequest = (request: Request) => {
+    try {
+      if (
+        request.isNavigationRequest() &&
+        request.frame() === page.mainFrame()
+      ) {
+        events.push(`+${Date.now() - startedAt}ms request ${request.url()}`);
+      }
+    } catch {
+      // A service worker's request has no frame.
+    }
+  };
+  let onNavigated = (frame: Frame) => {
+    if (frame === page.mainFrame()) {
+      events.push(`+${Date.now() - startedAt}ms commit ${frame.url()}`);
+    }
+  };
+  page.on('request', onRequest);
+  page.on('framenavigated', onNavigated);
+  try {
+    await page.goto(url);
+  } catch (e) {
+    let failedAfter = Date.now() - startedAt;
+    await page.waitForLoadState('load', { timeout: 5_000 }).catch(() => {});
+    if (e instanceof Error) {
+      e.message +=
+        `\n[openRoot] started from ${from}; failed after ${failedAfter}ms; ` +
+        `settled on ${page.url()}. Main-frame navigations: ` +
+        `${events.join(' → ') || '(none)'}`;
+    }
+    throw e;
+  } finally {
+    page.off('request', onRequest);
+    page.off('framenavigated', onNavigated);
+  }
 }
 
 // The model shown in the editor. An older model can still be in the list
@@ -597,8 +639,16 @@ export async function showAllCards(page: Page) {
     // both rows carry the same extension-stripped `data-test-cards-grid-item`.
     // Selecting "Cards" narrows to instances only, so a locator keyed on a card
     // id resolves to exactly one element, matching CardsGrid's "All Cards".
-    await page.locator(`[data-test-boxel-filter-list-button="Cards"]`).click();
+    await page.locator(`[data-test-library-filter="Cards"]`).click();
   }
+}
+
+// The secure origin's sign-in page, where every sign-out ends up.
+export function isSecureSignInURL(url: URL): boolean {
+  return (
+    url.origin === new URL(secureOriginURL).origin &&
+    url.pathname.endsWith('/sign-in')
+  );
 }
 
 export async function logout(page: Page) {
@@ -610,7 +660,39 @@ export async function logout(page: Page) {
     page.locator('[data-test-ai-assistant-message-pending]'),
   ).toHaveCount(0);
   await page.locator('[data-test-profile-icon-button]').click();
-  await page.locator('[data-test-signout-button]').click();
+
+  // Signing out is not finished when the click returns. The app first ends
+  // its own session, then replaces the page with the secure origin's
+  // sign-out, which goes on to the secure origin's sign-in. A navigation the
+  // test starts before then is interrupted by that late sign-out navigation
+  // ("page.goto: … is interrupted by another navigation", or
+  // net::ERR_ABORTED). So wait here until the round trip has landed.
+  let startedAt = Date.now();
+  let navigations: string[] = [];
+  let onNavigated = (frame: Frame) => {
+    if (frame === page.mainFrame()) {
+      navigations.push(`+${Date.now() - startedAt}ms ${frame.url()}`);
+    }
+  };
+  page.on('framenavigated', onNavigated);
+  try {
+    await page.locator('[data-test-signout-button]').click();
+    await page.waitForURL(isSecureSignInURL, { timeout: 30_000 });
+  } catch (e) {
+    throw new Error(
+      `logout: the sign-out did not reach the secure origin's sign-in page ` +
+        `after ${Date.now() - startedAt}ms. Page is at ${page.url()}. ` +
+        `Main-frame navigations since the click: ` +
+        `${navigations.join(' → ') || '(none)'}. ` +
+        `Cause: ${e instanceof Error ? e.message : String(e)}`,
+    );
+  } finally {
+    page.off('framenavigated', onNavigated);
+  }
+  console.log(
+    `[logout] reached the secure sign-in page in ${Date.now() - startedAt}ms ` +
+      `(${navigations.length} main-frame navigations)`,
+  );
 }
 
 export async function createRoom(page: Page) {
@@ -670,8 +752,45 @@ export async function deleteRoom(page: Page, roomId: string) {
 
 export async function openRoom(page: Page, roomId: string) {
   await page.locator(`[data-test-past-sessions-button]`).click(); // toggle past sessions on
-  await page.locator(`[data-test-enter-room="${roomId}"]`).click();
+  try {
+    // Shorter than the test's own timeout, so the state below is printed
+    // before the test is stopped.
+    await page
+      .locator(`[data-test-enter-room="${roomId}"]`)
+      .click({ timeout: 30_000 });
+  } catch (error) {
+    console.log(
+      `[openRoom] could not enter room ${roomId}: ${JSON.stringify(
+        await pastSessionsState(page),
+      )}`,
+    );
+    throw error;
+  }
   await isInRoom(page, roomId);
+}
+
+// What the AI assistant panel shows, for a failure message: whether the
+// past-sessions list is open, whether the panel is still loading its rooms,
+// which room it shows, and which rooms the list offers.
+async function pastSessionsState(page: Page) {
+  return await page.evaluate(() => {
+    let button = document.querySelector('[data-test-past-sessions-button]');
+    return {
+      pastSessionsExpanded: button?.getAttribute('aria-expanded') ?? null,
+      roomsLoading: button?.hasAttribute('data-test-rooms-loading') ?? null,
+      pastSessionsListShown: Boolean(
+        document.querySelector('[data-test-past-sessions]'),
+      ),
+      currentRoom:
+        document
+          .querySelector('[data-test-room]')
+          ?.getAttribute('data-test-room') ?? null,
+      roomSettled: Boolean(document.querySelector('[data-test-room-settled]')),
+      listedRooms: [...document.querySelectorAll('[data-test-enter-room]')].map(
+        (el) => el.getAttribute('data-test-enter-room'),
+      ),
+    };
+  });
 }
 
 export async function openRenameMenu(page: Page, roomId: string) {
@@ -924,9 +1043,7 @@ export async function signInOnSecureOrigin(
   password: string,
 ) {
   let secureOrigin = new URL(secureOriginURL).origin;
-  await page.waitForURL(
-    (url) => url.origin === secureOrigin && url.pathname.endsWith('/sign-in'),
-  );
+  await page.waitForURL(isSecureSignInURL);
   await page.locator('[data-test-secure-username]').fill(username);
   await page.locator('[data-test-secure-password]').fill(password);
   await page.locator('[data-test-secure-password-submit]').click();
@@ -1104,11 +1221,7 @@ export async function createSubscribedUserAndLogin(
 
 // A signed-out app sends the user to the secure origin's sign-in page.
 export async function assertLoggedOut(page: Page) {
-  await page.waitForURL(
-    (url) =>
-      url.origin === new URL(secureOriginURL).origin &&
-      url.pathname.endsWith('/sign-in'),
-  );
+  await page.waitForURL(isSecureSignInURL);
   await expect(
     page.locator('[data-test-secure-sign-in-form]'),
     'the secure origin’s sign-in form is displayed',
@@ -1147,6 +1260,70 @@ export async function getRoomEvents(
     );
   }
   return await getAllRoomEvents(roomId, accessToken);
+}
+
+// The Boxel message events the server holds in the room the page is showing,
+// once there is one whose body matches each of `bodies`. The transcript
+// renders a sent message as a pending local echo the moment it is queued, and
+// the send itself only goes out after the message's attached cards and files
+// finish uploading, so a passing `assertMessages` does not mean the server has
+// the event yet. Resolves to every Boxel message event in the room, in
+// timeline order. A timeout reports both sides: every event the server holds
+// in that room and the transcript as rendered.
+export async function waitForBoxelMessageEvents(
+  page: Page,
+  username: string,
+  password: string,
+  bodies: string[],
+  timeout = 20_000,
+) {
+  let roomId = await getRoomId(page);
+  let start = Date.now();
+  let deadline = start + timeout;
+  let polls = 0;
+  let events: Awaited<ReturnType<typeof getRoomEvents>> = [];
+  let boxelMessages: typeof events = [];
+  let missing: string[] = [];
+  for (;;) {
+    polls++;
+    events = await getRoomEvents(username, password, roomId);
+    boxelMessages = events.filter(
+      (event) =>
+        event.type === 'm.room.message' &&
+        event.content?.msgtype === APP_BOXEL_MESSAGE_MSGTYPE,
+    );
+    missing = bodies.filter(
+      (body) => !boxelMessages.some((event) => event.content?.body === body),
+    );
+    if (missing.length === 0 || Date.now() >= deadline) {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  if (missing.length === 0) {
+    if (polls > 1) {
+      console.log(
+        `waitForBoxelMessageEvents: the server held all ${bodies.length} expected Boxel message(s) in ${roomId} after ${Date.now() - start}ms and ${polls} polls`,
+      );
+    }
+    return boxelMessages;
+  }
+  let serverEvents = events
+    .map((event) =>
+      JSON.stringify({
+        type: event.type,
+        msgtype: event.content?.msgtype,
+        sender: event.sender,
+        ts: event.origin_server_ts,
+        body: event.content?.body?.slice(0, 80),
+      }),
+    )
+    .join('\n');
+  throw new Error(
+    `Expected the server to hold Boxel messages with these bodies in ${roomId} within ${timeout}ms; missing: ${JSON.stringify(missing)}.\n` +
+      `server events in the room (${events.length}):\n${serverEvents}\n` +
+      (await describeMessages(page)),
+  );
 }
 
 export function getAgentId(

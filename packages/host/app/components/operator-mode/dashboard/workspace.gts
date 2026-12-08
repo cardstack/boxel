@@ -14,6 +14,7 @@ import { Chip } from '@cardstack/pretui/components/chip';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { Menu as PretMenu } from '@cardstack/pretui/components/menu';
 import { Spinner } from '@cardstack/pretui/components/spinner';
+import { eq, gt, or } from '@cardstack/pretui/helpers';
 
 import perform from 'ember-concurrency/helpers/perform';
 import ToElsewhere from 'ember-elsewhere/components/to-elsewhere';
@@ -21,7 +22,7 @@ import { modifier } from 'ember-modifier';
 import pluralize from 'pluralize';
 
 import { BoxelDropdown, Menu, RealmIcon } from '@cardstack/boxel-ui/components';
-import { cn, cssVar, eq, gt, or } from '@cardstack/boxel-ui/helpers';
+import { cn, cssVar } from '@cardstack/boxel-ui/helpers';
 import { Star, StarFilled } from '@cardstack/boxel-ui/icons';
 
 import type { RealmIdentifier } from '@cardstack/runtime-common';
@@ -33,18 +34,19 @@ import {
   formatUpdatedTime,
 } from '@cardstack/host/lib/workspace-actions';
 import focusWhenSelected from '@cardstack/host/modifiers/focus-when-selected';
-import type NetworkService from '@cardstack/host/services/network';
+import type AutomationNoticesService from '@cardstack/host/services/automation-notices';
+import type WorkspacePinsService from '@cardstack/host/services/workspace-pins';
 
 import {
   ArchiveWorkspaceModal,
   DeleteWorkspaceModal,
   DuplicateWorkspaceModal,
-} from '../workspace-chooser/workspace-modals';
+} from '../dashboard-modals/workspace-modals';
 
+import { WorkspaceIconCount } from './automation-notice-count';
 import HostedPill from './hosted-pill';
 import ItemContainer from './item-container';
 import PinnedCards from './pinned-cards';
-import { WorkspacePins } from './workspace-pins';
 
 import type { MenuEntry } from '@cardstack/pretui/internal/menu';
 
@@ -122,6 +124,7 @@ export default class Workspace extends Component<Signature> {
           workspace-background-image-url=this.workspace.backgroundImageURL
         }}
         data-workspace-tile
+        data-nav-frame
         {{this.workspace.captureTile}}
         data-test-workspace={{this.workspace.name}}
         data-test-workspace-variant={{@variant}}
@@ -132,6 +135,14 @@ export default class Workspace extends Component<Signature> {
         }}
         ...attributes
       >
+        {{#if this.automationNoticeCount}}
+          <span
+            id={{this.automationNoticeDescriptionId}}
+            class='boxel-sr-only'
+            data-test-workspace-automation-notices-spoken
+          >{{this.automationNoticeCount}}
+            {{this.automationNoticeLabel}}</span>
+        {{/if}}
         {{#if this.workspace.reindexError}}
           <div class='reindex-error' role='alert' data-test-reindex-error>
             <span
@@ -188,12 +199,22 @@ export default class Workspace extends Component<Signature> {
                   {{focusWhenSelected @isSelected scrollOnOpen='never'}}
                   data-test-workspace-button={{this.workspace.name}}
                 >
-                  {{! The name beside it labels the button. }}
-                  <RealmIcon
-                    class='desk-pill-icon'
-                    @realmInfo={{this.workspace.realmInfo}}
-                    aria-hidden='true'
-                  />
+                  {{! The name beside it labels the button. While an
+                      automation in the workspace needs the user, the icon
+                      carries the count. }}
+                  <WorkspaceIconCount
+                    @count={{this.automationNoticeCount}}
+                    data-test-workspace-automation-notices={{if
+                      this.automationNoticeCount
+                      this.automationNoticeCount
+                    }}
+                  >
+                    <RealmIcon
+                      class='desk-pill-icon'
+                      @realmInfo={{this.workspace.realmInfo}}
+                      aria-hidden='true'
+                    />
+                  </WorkspaceIconCount>
                   <span
                     class='desk-pill-name'
                     data-test-workspace-name
@@ -207,7 +228,7 @@ export default class Workspace extends Component<Signature> {
             {{#if this.hasPins}}
               <PinnedCards
                 class='desk-pins'
-                @cardIds={{this.pins.cardIds}}
+                @cardIds={{this.pinnedCardIds}}
                 @realmIdentifier={{@realmIdentifier}}
                 @workspaceName={{this.workspace.name}}
               />
@@ -299,12 +320,20 @@ export default class Workspace extends Component<Signature> {
               @realmURL={{@realmIdentifier}}
               {{on 'click' this.workspace.openWorkspace}}
             >
-              <span class='realm-icon-wrapper'>
-                <RealmIcon
-                  class='workspace-realm-icon'
-                  @realmInfo={{this.workspace.realmInfo}}
-                />
-              </span>
+              <WorkspaceIconCount
+                @count={{this.automationNoticeCount}}
+                data-test-workspace-automation-notices={{if
+                  this.automationNoticeCount
+                  this.automationNoticeCount
+                }}
+              >
+                <span class='realm-icon-wrapper'>
+                  <RealmIcon
+                    class='workspace-realm-icon'
+                    @realmInfo={{this.workspace.realmInfo}}
+                  />
+                </span>
+              </WorkspaceIconCount>
             </RealmURLTooltip>
           </span>
         {{else}}
@@ -318,13 +347,21 @@ export default class Workspace extends Component<Signature> {
           >
             <span class='wallpaper'>
               <RealmURLTooltip @realmURL={{@realmIdentifier}}>
-                <span class='realm-icon-wrapper'>
-                  <RealmIcon
-                    class='workspace-realm-icon'
-                    @realmInfo={{this.workspace.realmInfo}}
-                    @canAnimate={{true}}
-                  />
-                </span>
+                <WorkspaceIconCount
+                  @count={{this.automationNoticeCount}}
+                  data-test-workspace-automation-notices={{if
+                    this.automationNoticeCount
+                    this.automationNoticeCount
+                  }}
+                >
+                  <span class='realm-icon-wrapper'>
+                    <RealmIcon
+                      class='workspace-realm-icon'
+                      @realmInfo={{this.workspace.realmInfo}}
+                      @canAnimate={{true}}
+                    />
+                  </span>
+                </WorkspaceIconCount>
               </RealmURLTooltip>
             </span>
           </ItemContainer>
@@ -335,8 +372,10 @@ export default class Workspace extends Component<Signature> {
         >
           {{! The star's fill already shows the state, so it takes no
               pressed tint, which would show as a gray square on the chip.
-              Its tip opens to the right, into the tile: centered above the
-              corner, it would run past the tile into a narrow gutter. }}
+              Its tip opens into the workspace, away from the edge the star
+              sits on: right from a tile's top-left corner, left from a row's
+              right end. Centered, or opened the other way, it would run
+              past the workspace. }}
           <IconButton
             @label='Favorite'
             @appearance='plain'
@@ -347,7 +386,7 @@ export default class Workspace extends Component<Signature> {
               'Remove from Favorites'
               'Add to Favorites'
             }}
-            @tooltipSide='right'
+            @tooltipSide={{if (eq @variant 'row') 'left' 'right'}}
             {{on 'click' this.workspace.toggleFavorite}}
             data-test-workspace-favorite-btn={{@realmIdentifier}}
           >
@@ -560,7 +599,13 @@ export default class Workspace extends Component<Signature> {
         --_workspace-control-size: var(--boxel-button-xs);
         --_workspace-control-radius: var(--boxel-border-radius-sm);
         --_workspace-control-inset: 0.5rem;
-        --_workspace-glass: var(--boxel-dark-40);
+        /* Dark enough that the controls' white icons keep 3:1 contrast, and
+           the site chin's address 4.5:1, over a white wallpaper. */
+        --_workspace-glass: color-mix(
+          in oklch,
+          var(--boxel-800) 60%,
+          transparent
+        );
         --_workspace-glass-blur: blur(0.375rem);
         --_workspace-chin-height: 2.25rem;
         --_workspace-chip-height: 1.25rem;
@@ -577,6 +622,8 @@ export default class Workspace extends Component<Signature> {
         display: flex;
         flex-direction: column;
         min-width: 0;
+        /* Keeps a gap around it when the keyboard scrolls it into view. */
+        scroll-margin-block: var(--boxel-sp);
         color: var(--boxel-light);
       }
       .workspace.is-loading {
@@ -644,8 +691,9 @@ export default class Workspace extends Component<Signature> {
       }
 
       /* The star and the menu: glass chips over the wallpaper, shown on
-         hover, on keyboard focus inside the workspace, and under the
-         cursor's ring. A favorited star stays. The button fills its chip. */
+         hover, on keyboard focus inside the workspace, under the cursor's
+         ring, and always on a touch screen, which can't hover. A
+         favorited star stays. The button fills its chip. */
       .favorite-btn,
       .menu-btn {
         --pretui-button-h: var(--_workspace-control-size);
@@ -668,7 +716,6 @@ export default class Workspace extends Component<Signature> {
       .menu-btn {
         right: var(--_workspace-control-inset);
       }
-      .workspace:hover :is(.favorite-btn, .menu-btn),
       .workspace.is-selected :is(.favorite-btn, .menu-btn),
       .workspace:has(:focus-visible:not([data-nav-index]))
         :is(.favorite-btn, .menu-btn),
@@ -678,15 +725,33 @@ export default class Workspace extends Component<Signature> {
         background-color: var(--_workspace-glass);
         backdrop-filter: var(--_workspace-glass-blur);
       }
+      @media (hover: hover) {
+        .workspace:hover :is(.favorite-btn, .menu-btn) {
+          opacity: 1;
+          background-color: var(--_workspace-glass);
+          backdrop-filter: var(--_workspace-glass-blur);
+        }
+      }
+      @media (hover: none) {
+        .workspace :is(.favorite-btn, .menu-btn) {
+          opacity: 1;
+          background-color: var(--_workspace-glass);
+          backdrop-filter: var(--_workspace-glass-blur);
+        }
+      }
       /* The icons are colored here: Pret UI's neutral button sets its own
          ink on the button, so a value inherited from the chip wouldn't
          reach them. A favorited or hovered star takes the primary color. */
       .control-icon {
         color: var(--boxel-light);
       }
-      .favorite-btn.is-favorited .control-icon,
-      .workspace .favorite-btn:hover .control-icon {
+      .favorite-btn.is-favorited .control-icon {
         color: var(--primary);
+      }
+      @media (hover: hover) {
+        .workspace .favorite-btn:hover .control-icon {
+          color: var(--primary);
+        }
       }
 
       /* Who can see the workspace: a neutral chip, so it never outweighs the
@@ -700,11 +765,6 @@ export default class Workspace extends Component<Signature> {
       .workspace.is-desk {
         --_workspace-control-size: 2.125rem;
         --_workspace-control-inset: var(--boxel-sp-sm);
-        --_workspace-glass: color-mix(
-          in oklch,
-          var(--boxel-800) 60%,
-          transparent
-        );
         --_workspace-glass-blur: blur(0.5rem);
         --_workspace-control-radius: var(--boxel-border-radius);
         gap: var(--boxel-sp-xs);
@@ -733,10 +793,12 @@ export default class Workspace extends Component<Signature> {
           inset 0 0 0 1px var(--boxel-light-25);
         transition: box-shadow var(--boxel-transition);
       }
-      .workspace.is-desk:hover .desk-surface {
-        box-shadow:
-          0 0.875rem 2rem var(--boxel-dark-30),
-          inset 0 0 0 1px var(--boxel-light-50);
+      @media (hover: hover) {
+        .workspace.is-desk:hover .desk-surface {
+          box-shadow:
+            0 0.875rem 2rem var(--boxel-dark-30),
+            inset 0 0 0 1px var(--boxel-light-50);
+        }
       }
       /* The ring shows under the keyboard cursor and on any keyboard focus,
          as when a modal hands focus back. */
@@ -768,28 +830,36 @@ export default class Workspace extends Component<Signature> {
       .desk-pill-tooltip {
         min-width: 0;
       }
+      /* The icon sits the same inset from the pill's top, bottom and start. */
       .desk-pill {
+        --_workspace-pill-icon-size: 1.5rem;
+        --_workspace-pill-icon-inset: calc(
+          (var(--_workspace-control-size) - var(--_workspace-pill-icon-size)) /
+            2
+        );
         display: inline-flex;
         align-items: center;
         gap: var(--boxel-sp-xs);
         max-width: 100%;
         height: var(--_workspace-control-size);
         padding: var(--boxel-sp-5xs) var(--boxel-sp-sm) var(--boxel-sp-5xs)
-          var(--boxel-sp-5xs);
+          var(--_workspace-pill-icon-inset);
         border: 0;
-        border-radius: var(--boxel-border-radius-lg);
+        border-radius: var(--boxel-border-radius);
         background-color: var(--_workspace-glass);
         backdrop-filter: var(--_workspace-glass-blur);
         color: var(--boxel-light);
         font: 600 var(--boxel-font);
         pointer-events: auto;
       }
-      .desk-pill:hover {
-        background-color: color-mix(
-          in oklch,
-          var(--boxel-800) 78%,
-          transparent
-        );
+      @media (hover: hover) {
+        .desk-pill:hover {
+          background-color: color-mix(
+            in oklch,
+            var(--boxel-800) 78%,
+            transparent
+          );
+        }
       }
       /* The surface draws the ring; the transparent outline stands in for
          it in forced-colors mode, which drops box-shadows. */
@@ -797,7 +867,7 @@ export default class Workspace extends Component<Signature> {
         outline: 2px solid transparent;
       }
       .desk-pill-icon {
-        --boxel-realm-icon-size: 1.625rem;
+        --boxel-realm-icon-size: var(--_workspace-pill-icon-size);
         --boxel-realm-icon-border-radius: var(--boxel-border-radius-sm);
         --boxel-realm-icon-background-color: var(--boxel-light);
         flex: none;
@@ -815,9 +885,9 @@ export default class Workspace extends Component<Signature> {
       }
       /* Behind pins the wallpaper is dimmed, not blurred: it keeps the
          workspace's colors while the cards carry the content. It follows
-         the drawn collage, not the link count, so a desk whose pins have
-         no rendering yet keeps its wallpaper. A hover brings a little of
-         it back. */
+         the drawn collage, not the link count, so a desk whose pinned cards
+         are all gone keeps its wallpaper. A hover brings a little of it
+         back. */
       .desk-surface:has([data-pinned-collage])::before {
         content: '';
         position: absolute;
@@ -825,9 +895,11 @@ export default class Workspace extends Component<Signature> {
         background-color: var(--boxel-dark-50);
         transition: background-color var(--boxel-transition);
       }
-      .workspace.is-desk:hover
-        .desk-surface:has([data-pinned-collage])::before {
-        background-color: var(--boxel-dark-40);
+      @media (hover: hover) {
+        .workspace.is-desk:hover
+          .desk-surface:has([data-pinned-collage])::before {
+          background-color: var(--boxel-dark-40);
+        }
       }
       .desk-pins {
         flex: 1;
@@ -924,8 +996,10 @@ export default class Workspace extends Component<Signature> {
         border-radius: var(--dashboard-tile-radius);
         pointer-events: none;
       }
-      .workspace.is-tile:hover::after {
-        border-color: var(--boxel-light-50);
+      @media (hover: hover) {
+        .workspace.is-tile:hover::after {
+          border-color: var(--boxel-light-50);
+        }
       }
       .workspace.is-tile.is-selected::after,
       .workspace.is-tile:has(.tile-face:focus-visible)::after {
@@ -940,11 +1014,6 @@ export default class Workspace extends Component<Signature> {
         display: flex;
         width: 100%;
         height: var(--_workspace-chin-height);
-      }
-      /* The open menu's panel is stacked with the chin, so the chin rises
-         above the tile's frame, which would otherwise draw across it. */
-      .workspace.is-open .host-menu {
-        z-index: 5;
       }
       /* Pret UI's Menu has no knob to stretch its trigger's box. */
       .host-menu-wrap,
@@ -964,12 +1033,18 @@ export default class Workspace extends Component<Signature> {
         border: none;
         border-radius: 0 0 var(--dashboard-tile-radius)
           var(--dashboard-tile-radius);
-        background-color: var(--boxel-dark-40);
+        background-color: var(--_workspace-glass);
         backdrop-filter: var(--_workspace-glass-blur);
         color: var(--boxel-light);
       }
-      .host-trigger:hover {
-        background-color: var(--boxel-dark-50);
+      @media (hover: hover) {
+        .host-trigger:hover {
+          background-color: color-mix(
+            in oklch,
+            var(--boxel-800) 78%,
+            transparent
+          );
+        }
       }
       .host-trigger:focus-visible {
         outline: 2px solid var(--ring);
@@ -1041,6 +1116,9 @@ export default class Workspace extends Component<Signature> {
         transition:
           background-color var(--boxel-transition),
           box-shadow var(--boxel-transition);
+        /* Keeps the controls' stacking inside the row, so the list's fade
+           covers them along with the rest of the row. */
+        isolation: isolate;
       }
       .workspace.is-row:has(.host-menu) {
         --_workspace-controls: 3;
@@ -1059,10 +1137,9 @@ export default class Workspace extends Component<Signature> {
         z-index: 3;
         box-shadow: inset 0 0 0 2px var(--boxel-highlight);
       }
-      /* With its site menu open, the workspace sits above its neighbors and
-         the selected row, so the menu isn't drawn under them. */
-      .workspace.is-open {
-        z-index: 5;
+      /* So is a row whose site menu is open: it's the row being acted on. */
+      .workspace.is-row.is-open {
+        z-index: 3;
       }
       /* A long list of wallpapers is noise at scan distance: the row shows
          the realm's mark, and its wallpaper only while hovered. */
@@ -1070,16 +1147,22 @@ export default class Workspace extends Component<Signature> {
         flex: none;
         width: calc(var(--dashboard-row-height) - 2 * var(--boxel-sp-xs));
         height: 100%;
-        border-radius: var(--boxel-border-radius-lg);
+        /* Concentric with the row: its radius less the row's padding. */
+        border-radius: calc(var(--dashboard-tile-radius) - var(--boxel-sp-xs));
         background-color: var(--dashboard-thumb-tint);
       }
       .row-thumb::before {
         opacity: 0;
       }
-      .workspace.is-row:hover .row-thumb::before {
-        opacity: 1;
+      @media (hover: hover) {
+        .workspace.is-row:hover .row-thumb::before {
+          opacity: 1;
+        }
       }
+      /* Flex, so the icon sits on no text line whose descender space would
+         push it off center. */
       .row-icon-tooltip {
+        display: flex;
         position: relative;
         z-index: 2;
         cursor: pointer;
@@ -1151,18 +1234,29 @@ export default class Workspace extends Component<Signature> {
         padding: 0;
         border-radius: 50%;
       }
-      .workspace.is-row:hover .host-menu,
       .workspace.is-row.is-open .host-menu,
       .workspace.is-row.is-selected .host-menu,
       .is-row .host-menu:has(:focus-visible) {
         opacity: 1;
       }
+      @media (hover: hover) {
+        .workspace.is-row:hover .host-menu {
+          opacity: 1;
+        }
+      }
+      /* A touch screen can't hover to reveal the globe, so there it stays. */
+      @media (hover: none) {
+        .is-row .host-menu {
+          opacity: 1;
+        }
+      }
       .is-row :is(.host-trigger-url, .host-trigger-more) {
         display: none;
       }
 
-      /* Above an open site menu's chin, which sits over the face too. The
-         menu's panel opens below the face, out of the alert's way. */
+      /* Above the site menu's chin, which sits over the face too. An open
+         menu's panel draws over the alert, and opens below the face, out of
+         its way, when there's room. */
       .reindex-error {
         position: absolute;
         top: 0;
@@ -1226,7 +1320,20 @@ export default class Workspace extends Component<Signature> {
     </style>
   </template>
 
-  @service declare private network: NetworkService;
+  @service declare private workspacePins: WorkspacePinsService;
+  @service declare private automationNotices: AutomationNoticesService;
+
+  // How many of the user's automation notices are about automations in this
+  // workspace.
+  private get automationNoticeCount() {
+    return this.automationNotices.countFor(this.args.realmIdentifier);
+  }
+
+  private get automationNoticeLabel() {
+    return this.automationNoticeCount === 1
+      ? 'automation needs attention'
+      : 'automations need attention';
+  }
 
   @tracked private isHostDropdownOpen = false;
 
@@ -1236,18 +1343,18 @@ export default class Workspace extends Component<Signature> {
   );
 
   // Only a desk shows pins, so only a desk reads them.
-  private pins = new WorkspacePins(this, () =>
-    this.args.variant === 'desk'
-      ? {
-          realm: this.args.realmIdentifier,
-          realmURL: this.network.virtualNetwork.toURL(this.args.realmIdentifier)
-            .href,
-        }
-      : undefined,
-  );
+  private get pinnedCardIds() {
+    return this.args.variant === 'desk'
+      ? this.workspacePins.cardIdsOf(this.args.realmIdentifier)
+      : [];
+  }
 
   private get visibilityDescriptionId() {
     return `${guidFor(this)}-visibility`;
+  }
+
+  private get automationNoticeDescriptionId() {
+    return `${guidFor(this)}-automation-notices`;
   }
 
   private get updatedDescriptionId() {
@@ -1266,6 +1373,9 @@ export default class Workspace extends Component<Signature> {
       ids.push(this.updatedDescriptionId);
     }
     ids.push(this.workspace.realmURLDescriptionId);
+    if (this.automationNoticeCount) {
+      ids.push(this.automationNoticeDescriptionId);
+    }
     return ids.join(' ');
   }
 
@@ -1339,11 +1449,11 @@ export default class Workspace extends Component<Signature> {
   // A desk counts its pins as well.
   private get tileStats() {
     return this.workspace.tileStatsWith([
-      { label: 'Pinned', count: this.pins.cardIds.length },
+      { label: 'Pinned', count: this.pinnedCardIds.length },
     ]);
   }
 
   private get hasPins() {
-    return this.pins.cardIds.length > 0;
+    return this.pinnedCardIds.length > 0;
   }
 }

@@ -349,7 +349,9 @@ export async function addOAuthClient(
 // What the key listing says about an OAuth key, beside its metadata: for a
 // client, its settings and state; for a connection, the client it was made
 // through, the scopes granted, and whether it needs reconnecting
-// (`rejected`) or an administrator (`needs-admin`).
+// (`rejected`, or `app-replaced`: its share holds another app for the same
+// service, which a reconnect signs in through) or an administrator
+// (`needs-admin`).
 export interface OAuthKeyDescription {
   client?: OAuthClientSettings & { state: OAuthClientState };
   connection?: {
@@ -361,7 +363,7 @@ export interface OAuthKeyDescription {
       ref: ClientRef | null;
     };
     scopes: string;
-    status: 'active' | 'rejected' | 'needs-admin';
+    status: 'active' | 'rejected' | 'app-replaced' | 'needs-admin';
   };
 }
 
@@ -418,7 +420,9 @@ export async function describeOAuthKeys(
               ? 'rejected'
               : client.usable
                 ? 'active'
-                : 'needs-admin',
+                : clientFixOf(row)?.kind === 'connection'
+                  ? 'app-replaced'
+                  : 'needs-admin',
         },
       });
     }
@@ -793,6 +797,7 @@ export async function listConnectableClients(
     realmURL,
     destination,
     reconnect,
+    mayUseShare = async () => false,
   }: {
     owner: string;
     realmURL?: string;
@@ -800,10 +805,17 @@ export async function listConnectableClients(
     // A connection of the owner's: only the client it signs in through,
     // which a reconnect must use, wherever that client is shared.
     reconnect?: string;
+    // Whether the owner may sign in through a share of the realm at
+    // `realmURL`, as starting a sign-in asks: a reconnect through a share
+    // offers its client only then.
+    mayUseShare?: (realmURL: string) => Promise<boolean>;
   },
 ): Promise<ConnectableClient[]> {
+  // A client that names no API hosts isn't held to any, as a key's API hosts
+  // aren't when it is sent (`apiHostsOfKeySql`).
   let serves = (apiHosts: string[]) =>
     destination === undefined ||
+    apiHosts.length === 0 ||
     apiHosts.some((host) => destinationCovers(host, destination));
   let platform: ConnectableClient[] = [];
   let shared: ConnectableClient[] = [];
@@ -840,8 +852,22 @@ export async function listConnectableClients(
       param(owner),
     ]);
     let ref = row ? clientRefOf(row) : null;
-    let resolved = row ? resolvedClientOf(row) : undefined;
-    if (!ref || !resolved?.usable || !resolved.authorizeURL) {
+    if (!row || !ref) {
+      return [];
+    }
+    // A reconnect is what pins the connection to the client its reference
+    // names now, so a share that holds another working sign-in app for the
+    // connection's service offers that app (`clientFixOf` answers
+    // `app-replaced`), to an owner who may still sign in through the share.
+    let fix = clientFixOf(row);
+    let resolved = resolvedClientOfRef(row);
+    if (
+      (fix && fix.kind !== 'connection') ||
+      !resolved.usable ||
+      !resolved.authorizeURL ||
+      (ref.kind === 'share' &&
+        !(await mayUseShare(row.share_realm_url as string)))
+    ) {
       return [];
     }
     return [
@@ -963,12 +989,14 @@ export function validateClientRef(raw: unknown): ClientRef {
 const CLIENT_RESOLUTION_COLUMNS = `
   n.client_key_id, n.client_share_id, n.platform_client_id,
   n.client_id AS pinned_client_id, n.token_url AS pinned_token_url,
-  s.state AS share_state, s.label AS share_label,
+  s.state AS share_state, s.label AS share_label, s.realm_url AS share_realm_url, s.key_id AS share_key_id,
   own.key_id AS own_key_id, own.state AS own_state, own.grant_type AS own_grant_type,
   own.client_id AS own_client_id, own.token_url AS own_token_url, own.token_auth AS own_token_auth, own.authorize_url AS own_authorize_url,
   ok.owner AS own_owner, ok.name AS own_name,
   shared.key_id AS shared_key_id, shared.state AS shared_state, shared.grant_type AS shared_grant_type,
   shared.client_id AS shared_client_id, shared.token_url AS shared_token_url, shared.token_auth AS shared_token_auth, shared.authorize_url AS shared_authorize_url,
+  NULLIF(shared.api_hosts, '{}') AS shared_api_hosts,
+  (SELECT array_agg(g.destination) FROM user_key_grants g WHERE g.key_id = n.key_id) AS grant_destinations,
   sk.owner AS shared_owner,
   p.id AS platform_id, p.label AS platform_label, p.state AS platform_state,
   p.client_id AS platform_client, p.token_url AS platform_token_url, p.token_auth AS platform_token_auth, p.authorize_url AS platform_authorize_url`;
@@ -980,6 +1008,72 @@ const CLIENT_RESOLUTION_JOINS = `
   LEFT JOIN oauth_clients shared ON shared.key_id = s.key_id
   LEFT JOIN user_keys sk ON sk.id = shared.key_id
   LEFT JOIN platform_oauth_clients p ON p.id = n.platform_client_id`;
+
+// A scalar SQL expression for the API hosts the key whose id `keyId` names
+// is good at: an OAuth client's own, or an OAuth connection's client's,
+// however the connection names it. Null where that is unrestricted: any
+// other kind of key, or a client that names no API hosts (they are optional,
+// and nothing holds a request to them). Empty for a connection whose client
+// is gone, which mints nothing. Its aliases are its own, so `keyId` may name
+// a column of any outer query.
+export function apiHostsOfKeySql(keyId: string): string {
+  return `COALESCE(
+    (SELECT NULLIF(ah_c.api_hosts, '{}') FROM oauth_clients ah_c WHERE ah_c.key_id = ${keyId}),
+    (SELECT CASE
+              WHEN ah_own.key_id IS NULL AND ah_shared.key_id IS NULL AND ah_p.id IS NULL THEN '{}'
+              ELSE NULLIF(COALESCE(ah_own.api_hosts, ah_shared.api_hosts, ah_p.api_hosts), '{}')
+            END
+       FROM oauth_connections ah_n
+       LEFT JOIN oauth_clients ah_own ON ah_own.key_id = ah_n.client_key_id
+       LEFT JOIN key_shares ah_s ON ah_s.id = ah_n.client_share_id
+       LEFT JOIN oauth_clients ah_shared ON ah_shared.key_id = ah_s.key_id
+       LEFT JOIN platform_oauth_clients ah_p ON ah_p.id = ah_n.platform_client_id
+      WHERE ah_n.key_id = ${keyId}))`;
+}
+
+// A key's API hosts, as `apiHostsOfKeySql` reads them: null for a key that
+// names none, else the hosts, in either form `arrayColumn` takes.
+export function apiHostList(value: unknown): string[] | null {
+  return value === null || value === undefined ? null : arrayColumn(value);
+}
+
+// Whether a key whose API hosts are `apiHosts` (`apiHostList`) has a
+// credential that is good at `destination`. An OAuth connection's tokens, or
+// an OAuth client's own, are good only at the API hosts its client names, as
+// the connect page offers clients for a destination. Any other key's
+// credential is taken wherever it is sent.
+export function apiHostsServe(
+  apiHosts: string[] | null,
+  destination: string,
+): boolean {
+  return (
+    apiHosts === null ||
+    apiHosts.some((host) => destinationCovers(host, destination))
+  );
+}
+
+// An aggregated array column, as the adapter returns it: an array, or
+// Postgres' text form of one.
+export function arrayColumn(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value as string[];
+  }
+  if (typeof value === 'string') {
+    let inner = value.replace(/^\{|\}$/g, '');
+    return inner === ''
+      ? []
+      : inner.split(',').map((item) => item.replace(/^"|"$/g, ''));
+  }
+  return [];
+}
+
+// A SQL condition that the key whose id `keyId` names is a credential a
+// request can send. An OAuth client people sign in through (`authorization_code`)
+// never is: only the connections made through it are, and a share of one is
+// how a realm's people connect their own accounts.
+export function sendableKeySql(keyId: string): string {
+  return `NOT EXISTS (SELECT 1 FROM oauth_clients sk_c WHERE sk_c.key_id = ${keyId} AND sk_c.grant_type <> 'client_credentials')`;
+}
 
 interface ResolvedClient {
   usable: boolean;
@@ -1009,17 +1103,116 @@ function clientRefOf(row: Record<string, unknown>): ClientRef | null {
 
 function resolvedClientOf(row: Record<string, unknown>): ResolvedClient {
   let resolved = resolvedClientOfRef(row);
+  return clientFixOf(row, resolved) ? { ...resolved, usable: false } : resolved;
+}
+
+// Which part of the client a connection or connect request names keeps it
+// from minting (see `MintingFix`), or nothing when it may. This is the one
+// judgment of whether a client is usable: `resolvedClientOf` reads it, and so
+// does `mintingFix`, which says whose action fixes it.
+function clientFixOf(
+  row: Record<string, unknown>,
+  resolved = resolvedClientOfRef(row),
+): MintingFix | undefined {
   // A connection is pinned to the client its tokens were issued to: one
   // whose share now holds another client (another id, another token
-  // endpoint) can't mint through it, and needs an administrator.
-  if (
+  // endpoint) can't mint through it.
+  let pinnedElsewhere =
     row.pinned_client_id != null &&
     (resolved.clientId !== row.pinned_client_id ||
-      resolved.tokenURL !== row.pinned_token_url)
-  ) {
-    return { ...resolved, usable: false };
+      resolved.tokenURL !== row.pinned_token_url);
+  let usable = resolved.usable && !pinnedElsewhere;
+  if (row.client_key_id) {
+    return usable
+      ? undefined
+      : {
+          kind: 'client',
+          clientKeyId: row.client_key_id as string,
+          owner: row.own_owner as string,
+        };
   }
-  return resolved;
+  if (row.client_share_id) {
+    if (usable) {
+      return undefined;
+    }
+    if (row.share_state !== 'active' || row.share_key_id == null) {
+      return {
+        kind: 'share',
+        shareId: row.client_share_id as string,
+        realmURL: row.share_realm_url as string,
+      };
+    }
+    // An active share that holds no sign-in app for the connection's service
+    // (a `client_credentials` client, a key that isn't a client at all,
+    // another service's app, or an app whose API hosts don't cover every
+    // destination the connection has a grant for) offers no app to sign in
+    // again through: a reconnect keeps the connection's grants, and sending
+    // holds a key only to its kind, not to its client's API hosts. The payer
+    // connects through a client that exists, and approves the operation for
+    // the new connection.
+    if (
+      row.shared_key_id == null ||
+      row.shared_grant_type !== 'authorization_code' ||
+      !sameTokenOrigin(row.pinned_token_url, row.shared_token_url) ||
+      !sharedAppCoversGrants(row)
+    ) {
+      return { kind: 'gone', cause: 'share-holds-no-app' };
+    }
+    // The share holds a sign-in app that is broken, whichever app it is:
+    // that app's owner replaces its secret.
+    if (row.shared_state !== 'active') {
+      return {
+        kind: 'client',
+        clientKeyId: row.shared_key_id as string,
+        owner: row.shared_owner as string,
+      };
+    }
+    // The share holds a working sign-in app for the same service (its token
+    // endpoint on the same origin) other than the one the connection's tokens
+    // were issued to. Signing in again through the share issues tokens from
+    // that app and pins the connection to it.
+    return {
+      kind: 'connection',
+      cause: 'app-replaced',
+      shareId: row.client_share_id as string,
+      realmURL: row.share_realm_url as string,
+    };
+  }
+  if (row.platform_client_id) {
+    return usable ? undefined : { kind: 'platform' };
+  }
+  return { kind: 'gone' };
+}
+
+// Whether the sign-in app a connection's share holds now is good at every
+// destination the connection has a grant for (`apiHostsServe`), so a
+// reconnect through it, which keeps those grants, sends its tokens only
+// where its API hosts allow.
+function sharedAppCoversGrants(row: Record<string, unknown>): boolean {
+  if (row.grant_destinations == null) {
+    return true;
+  }
+  let apiHosts = apiHostList(row.shared_api_hosts);
+  return arrayColumn(row.grant_destinations).every((destination) =>
+    apiHostsServe(apiHosts, destination),
+  );
+}
+
+// Whether a connection pinned to the token endpoint `pinned` belongs to the
+// same service as a client whose token endpoint is `tokenURL`: the two
+// endpoints share an origin. A connection that records no endpoint is
+// judged by its client alone.
+function sameTokenOrigin(pinned: unknown, tokenURL: unknown): boolean {
+  if (pinned == null) {
+    return true;
+  }
+  try {
+    return (
+      new URL(pinned as string).origin === new URL(tokenURL as string).origin
+    );
+  } catch {
+    return false;
+  }
 }
 
 function resolvedClientOfRef(row: Record<string, unknown>): ResolvedClient {
@@ -1101,7 +1294,7 @@ async function openClientIn(
     param((ref.client_id as string | null) ?? null),
     `::varchar AS client_id, `,
     param((ref.token_url as string | null) ?? null),
-    `::varchar AS token_url) n ${CLIENT_RESOLUTION_JOINS}`,
+    `::varchar AS token_url, NULL::uuid AS key_id) n ${CLIENT_RESOLUTION_JOINS}`,
   ]);
   let resolved = row ? resolvedClientOf(row) : { usable: false, label: null };
   if (!resolved.usable || !resolved.secretFrom) {
@@ -1469,13 +1662,14 @@ export async function startConnect(
   },
 ): Promise<{ authorizeURL: string; expiresAt: string }> {
   let reconnects: string | null = null;
+  let reconnectsTokenURL: string | null = null;
   let validName: string;
   if (reconnect !== undefined) {
     if (typeof reconnect !== 'string') {
       throw new UserKeyError(400, 'a reconnect names the connection');
     }
     let [key] = await query(dbAdapter, [
-      `SELECT k.name, k.kind, n.client_key_id, n.client_share_id, n.platform_client_id
+      `SELECT k.name, k.kind, n.client_key_id, n.client_share_id, n.platform_client_id, n.token_url
          FROM user_keys k LEFT JOIN oauth_connections n ON n.key_id = k.id
         WHERE k.id = `,
       param(reconnect),
@@ -1487,7 +1681,9 @@ export async function startConnect(
     }
     // A reconnect signs in through the client the connection was made
     // through, and no other: the connection keeps its grants, which were
-    // approved for that client's service.
+    // approved for that client's service. A share that holds another app
+    // since must hold one for the same service (checked once the client is
+    // opened).
     let current = clientRefOf(key);
     if (!current || JSON.stringify(current) !== JSON.stringify(client)) {
       throw new UserKeyError(
@@ -1497,7 +1693,22 @@ export async function startConnect(
           : 'the client this connection was made through is gone; connect a new account instead',
       );
     }
+    // The share's app must also be good at every destination the connection
+    // has a grant for, since the reconnect keeps them (`clientFixOf`).
+    let [resolution] = await query(dbAdapter, [
+      `SELECT ${CLIENT_RESOLUTION_COLUMNS}
+         FROM oauth_connections n ${CLIENT_RESOLUTION_JOINS}
+        WHERE n.key_id = `,
+      param(reconnect),
+    ]);
+    if (resolution && clientFixOf(resolution)?.kind === 'gone') {
+      throw new UserKeyError(
+        409,
+        "the app this connection's share holds can't keep this connection's approvals; connect a new account instead",
+      );
+    }
     reconnects = reconnect;
+    reconnectsTokenURL = (key.token_url as string | null) ?? null;
     validName = key.name as string;
   } else {
     validName = validateUserKeyName(name);
@@ -1565,6 +1776,12 @@ export async function startConnect(
       throw new UserKeyError(
         400,
         'a client_credentials client has no sign-in to connect through',
+      );
+    }
+    if (reconnects && !sameTokenOrigin(reconnectsTokenURL, opened.tokenURL)) {
+      throw new UserKeyError(
+        409,
+        "the app this connection's share holds signs in to another service; connect a new account instead",
       );
     }
     await txQuery([
@@ -1943,6 +2160,94 @@ async function mintingStatus(
     );
   }
   return { kind: 'oauth-connection', generation: Number(row.generation) };
+}
+
+// Why an OAuth connection or `client_credentials` client can't mint a token
+// now, from what the database records alone: the reason a call would be
+// refused with (`rejected`: a connection its vendor refused, or an
+// access-only token past its expiry; `needs-admin`: a client that is broken,
+// deleted, unshared or suspended), or nothing when it may mint. Opens no key
+// and asks no vendor, so a token endpoint that is failing right now
+// (`unavailable`) shows only when a call asks it.
+export async function mintingRefusal(
+  dbAdapter: DBAdapter,
+  keyId: string,
+): Promise<OAuthTokenFailure | undefined> {
+  try {
+    await mintingStatus(dbAdapter, keyId);
+    return undefined;
+  } catch (error) {
+    if (error instanceof OAuthTokenError) {
+      return error.reason;
+    }
+    throw error;
+  }
+}
+
+// What stops an OAuth connection or `client_credentials` client from minting,
+// and so whose action fixes it, read from the database as `mintingRefusal`
+// reads it:
+// - `connection`: the vendor refused the connection, or its access-only token
+//   expired; its owner signs in again. With `cause: 'app-replaced'`, the
+//   realm's share of the client holds another working sign-in app than the
+//   one the connection's tokens were issued to; its owner signs in again
+//   through the share, which issues tokens from the app the share holds.
+// - `client`: the client it mints through is broken: the connection's own
+//   client, or the sign-in app its share holds; the client key's owner
+//   replaces its secret.
+// - `share`: the realm's share of the client is suspended, unshared or holds
+//   no key; a direct writer of the share's realm resumes it, or swaps a key
+//   in.
+// - `platform`: a platform client is broken; an operator replaces its secret.
+// - `gone`: the client the connection signed in through was deleted, or,
+//   with `cause: 'share-holds-no-app'`, the realm's share of it holds a key
+//   nobody signs in through; its owner connects through a client that exists.
+// Nothing when the key may mint, or no longer exists.
+export type MintingFix =
+  | {
+      kind: 'connection';
+      cause?: 'app-replaced';
+      // With `app-replaced`: the share the payer signs in again through.
+      shareId?: string;
+      realmURL?: string;
+    }
+  | { kind: 'client'; clientKeyId: string; owner: string }
+  | { kind: 'share'; shareId: string; realmURL: string }
+  | { kind: 'platform' }
+  | { kind: 'gone'; cause?: 'share-holds-no-app' };
+
+export async function mintingFix(
+  dbAdapter: DBAdapter,
+  keyId: string,
+): Promise<MintingFix | undefined> {
+  let [row] = await query(dbAdapter, [
+    `SELECT k.kind, k.owner, k.state AS key_state, n.access_expires_at,
+            c.state AS client_state, ${CLIENT_RESOLUTION_COLUMNS}
+       FROM user_keys k
+       LEFT JOIN oauth_connections n ON n.key_id = k.id
+       LEFT JOIN oauth_clients c ON c.key_id = k.id
+       ${CLIENT_RESOLUTION_JOINS}
+      WHERE k.id = `,
+    param(keyId),
+  ]);
+  if (!row) {
+    return undefined;
+  }
+  if (row.kind === 'oauth-client') {
+    return row.client_state === 'active'
+      ? undefined
+      : { kind: 'client', clientKeyId: keyId, owner: row.owner as string };
+  }
+  if (row.kind !== 'oauth-connection') {
+    return undefined;
+  }
+  let accessExpired =
+    row.access_expires_at != null &&
+    new Date(row.access_expires_at as string).getTime() <= oauthSettings.now();
+  if (row.key_state === 'rejected' || accessExpired) {
+    return { kind: 'connection' };
+  }
+  return clientFixOf(row);
 }
 
 class OAuthTokens {

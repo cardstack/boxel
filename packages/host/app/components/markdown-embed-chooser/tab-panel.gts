@@ -5,6 +5,7 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import { eq } from '@cardstack/pretui/helpers';
 import { didCancel, restartableTask } from 'ember-concurrency';
 
 import { BoxelButton, LoadingIndicator } from '@cardstack/boxel-ui/components';
@@ -13,7 +14,6 @@ import type {
   BrokenLinkItemType,
   BrokenLinkState,
 } from '@cardstack/boxel-ui/components';
-import { eq } from '@cardstack/boxel-ui/helpers';
 
 import {
   isCardErrorJSONAPI,

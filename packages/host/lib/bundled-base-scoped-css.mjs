@@ -28,8 +28,10 @@ const REGISTRY = '__boxelBundledBaseScopedCSS';
 const SCOPED_CSS_IMPORT = /["']([^"']*\.glimmer-scoped\.css)["']/g;
 
 // Relative specifiers, which inside packages/base name sibling base modules.
-// Stylesheet specifiers are relative too and are collected separately.
-const RELATIVE_IMPORT = /["'](\.\.?\/[^"']*)["']/g;
+// Stylesheet specifiers are relative too and are collected separately. A
+// string ending in `/` names a directory (`resolveRRIReference('./', id)`),
+// never a module, so it is not taken for one.
+const RELATIVE_IMPORT = /["'](\.\.?\/[^"']*[^"'/])["']/g;
 
 // Both patterns below match a quoted string anywhere in the module, and a
 // module's own comments are full of prose that looks like one — a code ref

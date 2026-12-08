@@ -28,6 +28,7 @@
 // re-run counts as the host's behaviour.
 
 import { writeFileSync } from 'node:fs';
+import { prefixRealmNetworkFor } from '@cardstack/runtime-common/prefix-realm-network';
 
 import { authenticate, realmAuthHeader, type Session } from './lib/auth.ts';
 import {
@@ -310,7 +311,9 @@ let stats = {
 // bytes crossing the network, and that distinction decides whether a slow
 // number is the platform's problem or the observer's. Run from a laptop against
 // a remote region, the body leg dominates and a single end-to-end figure says
-// almost nothing about the server.
+// almost nothing about the server. `bytes` is the decoded document's size:
+// `fetch` asks for a compressed response and decodes it, so the network carries
+// a fraction of it.
 function record(
   label: string,
   headersMs: number,
@@ -893,6 +896,7 @@ if (args.deriveWorkload) {
   });
   let raw = workloadFromCardTypeSummary(entries, {
     realmUrl,
+    network: await prefixRealmNetworkFor(args.realmServerUrl),
     top: args.deriveTop,
     pageSize: args.derivePageSize,
   });

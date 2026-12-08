@@ -15,6 +15,7 @@ import {
   type Expression,
   type JobInfo,
   getQueueJobCoalesceHandler,
+  handedOffTo,
   normalizeQueueJobSpec,
   identityResultMapper,
   makeQueueWaiter,
@@ -29,6 +30,8 @@ import {
   Job,
   registerJobHeartbeat,
   unregisterJobHeartbeat,
+  releaseJob,
+  forgetReleasedJob,
   userInitiatedPriority,
   userInitiatedPrerenderHtmlPriority,
 } from '@cardstack/runtime-common';
@@ -98,6 +101,20 @@ const MAX_JOB_TIMEOUT_SEC = FROM_SCRATCH_JOB_TIMEOUT_SEC;
 // mid-pass holds its job for one deadline plus this window, however long the
 // pass had already been running.
 const LEASE_GRACE_SEC = 30;
+
+// How often a worker checks that the job it is running is still unfulfilled.
+// Something other than the worker can finish a running job — deleting a realm
+// cancels its running index and prerender jobs, and a user can cancel a
+// realm's indexing — and the handler is never told. The worker stops waiting
+// for that handler at the next check rather than at its deadline, which a
+// handler that keeps heartbeating may never reach, so the jobs queued behind
+// it don't wait on work nobody will keep.
+const RUNNING_JOB_STATUS_CHECK_MS = 2000;
+
+// The race outcome for a job something else finished while its handler ran.
+class JobFinishedElsewhere extends Error {
+  name = 'JobFinishedElsewhere';
+}
 
 interface CoalesceCandidateRow extends Pick<
   JobsTable,
@@ -174,13 +191,30 @@ export class PgQueuePublisher implements QueuePublisher {
         return;
       }
       for (let row of result) {
+        let waiters = this.#notifiers.get(row.id) ?? new Set();
+        this.#notifiers.delete(row.id);
+        let successor =
+          row.status === 'resolved' ? handedOffTo(row.result) : undefined;
+        if (successor !== undefined) {
+          // The job handed its work to another one, so its waiters wait on
+          // that job instead and settle with its result. The loop reads the
+          // successor's row on its next round, so one that has already
+          // finished settles them at once.
+          log.debug(
+            `job %s handed its work to job %s; moving its waiters`,
+            row.id,
+            successor,
+          );
+          for (let waiter of waiters) {
+            this.addWaiter(successor, waiter);
+          }
+          continue;
+        }
         log.debug(
           `notifying caller that job %s finished with %s`,
           row.id,
           row.status,
         );
-        let waiters = this.#notifiers.get(row.id) ?? new Set();
-        this.#notifiers.delete(row.id);
         for (let waiter of waiters) {
           if (row.status === 'resolved') {
             waiter.fulfillFromResult(row.result);
@@ -456,6 +490,99 @@ export class PgQueuePublisher implements QueuePublisher {
     });
   }
 
+  // See `QueuePublisher.handOff`. Runs the coalesce rule of the running job's
+  // type with the running job as the incoming publish and the lane's pending
+  // jobs as candidates, under the same lane locks and isolation a publish
+  // takes, so it serializes with every publish into the lane. The merge is
+  // taken only when the rule picks `toJobId`, the job the caller judged would
+  // redo the running job's work. The running job holds its lane until it
+  // finishes, so no worker can claim the merged job before then.
+  async handOff({
+    fromJobId,
+    toJobId,
+  }: {
+    fromJobId: number;
+    toJobId: number;
+  }): Promise<boolean> {
+    return await this.#pgClient.withConnection(async (queryFn) => {
+      for (;;) {
+        try {
+          await queryFn(['BEGIN']);
+          await queryFn(['SET TRANSACTION ISOLATION LEVEL SERIALIZABLE']);
+          let [from] = (await queryFn([
+            `SELECT j.job_type, j.concurrency_group, j.lane_family, j.timeout,
+                    j.priority, j.args, j.initiated_by
+             FROM jobs j
+             WHERE j.id =`,
+            param(fromJobId),
+            `AND j.status = 'unfulfilled'
+             AND EXISTS (
+               SELECT 1 FROM job_reservations r
+               WHERE r.job_id = j.id
+                 AND r.locked_until > NOW()
+                 AND r.completed_at IS NULL
+             )`,
+          ])) as Omit<CoalesceCandidateRow, 'id'>[];
+          let coalesce = from
+            ? getQueueJobCoalesceHandler(from.job_type)
+            : undefined;
+          if (!from || !coalesce) {
+            await queryFn(['ROLLBACK']);
+            return false;
+          }
+          let incoming: QueueJobSpec = {
+            jobType: from.job_type,
+            concurrencyGroup: from.concurrency_group,
+            laneFamily: from.lane_family,
+            timeout: from.timeout,
+            priority: from.priority,
+            args: from.args,
+            ...(Array.isArray(from.initiated_by)
+              ? { initiatedBy: from.initiated_by as string[] }
+              : {}),
+          };
+          await acquireLaneLocks(queryFn, {
+            concurrencyGroup: incoming.concurrencyGroup,
+            laneFamily: incoming.laneFamily ?? null,
+          });
+          let { pending } = await this.findCoalesceCandidates(
+            queryFn,
+            incoming,
+          );
+          let decision = coalesce({
+            incoming,
+            candidates: pending,
+            inFlightCandidates: [],
+            handOff: true,
+          });
+          if (
+            decision.type !== 'join' ||
+            decision.jobId !== toJobId ||
+            !(await this.jobIsPendingAndUnreserved(queryFn, toJobId)) ||
+            (decision.update &&
+              !(await this.updateJobForCoalesce(
+                queryFn,
+                toJobId,
+                decision.update,
+              )))
+          ) {
+            await queryFn(['ROLLBACK']);
+            return false;
+          }
+          await queryFn(['COMMIT']);
+          log.debug(`job %s handed its work to job %s`, fromJobId, toJobId);
+          return true;
+        } catch (e: any) {
+          await queryFn(['ROLLBACK']);
+          if (e.code === '40001') {
+            continue;
+          }
+          throw e;
+        }
+      }
+    });
+  }
+
   async publish<TResult = PgPrimitive>({
     mapResult,
     ...request
@@ -496,6 +623,16 @@ export class PgQueuePublisher implements QueuePublisher {
 // 7200s leases.
 const MAX_RESERVATION_COUNT_PER_JOB = 2;
 
+// Cap on attempts that ran the child's V8 heap out after staging rows no
+// earlier attempt had. Counted apart from the cap above: an index job stages
+// its rows as it goes and a retry of the same job resumes from them, skipping
+// every file an earlier attempt finished, so such an attempt is progress, not
+// a repeat. An attempt that ran its heap out without staging anything new
+// (`'heap-exhausted-without-progress'`) counts toward the cap above instead,
+// since its retry would resume from the same place. This cap stops a job
+// whose attempts each get a little further but never finish.
+const MAX_HEAP_EXHAUSTED_COUNT_PER_JOB = 8;
+
 // How many of one family's writer lanes may hold a worker at once. Writer lanes
 // exist so one person's cheap save is not queued behind another person's long
 // pass, and two lanes are the fewest that give that: the long pass keeps one
@@ -532,7 +669,8 @@ function familyKey(alias: 'j'): string {
 // Whether a row's priority is in the user-initiated tier rather than the
 // system tier (see the tier table in runtime-common's queue.ts). The
 // high-priority worker pool floors at the bottom of the user-initiated tier, so
-// only the all-priority pool can claim a system-tier job.
+// a system-tier job is claimed only by the all-priority pool or, for an index
+// job, by a system-index worker where one runs.
 function isUserInitiatedTier(alias: JobsAlias): string {
   return `(${alias}.priority >= ${userInitiatedPrerenderHtmlPriority})`;
 }
@@ -600,6 +738,7 @@ export class PgQueueRunner implements QueueRunner {
   #workerId: string;
   #maxTimeoutSec: number;
   #maxReservationCount: number;
+  #maxHeapExhaustedCount: number;
   #maxWriterLanesPerFamily: number;
   #pollInterval = 10000;
   #handlers: Map<string, Function> = new Map();
@@ -612,6 +751,7 @@ export class PgQueueRunner implements QueueRunner {
     workerId,
     maxTimeoutSec = MAX_JOB_TIMEOUT_SEC,
     maxReservationCount = MAX_RESERVATION_COUNT_PER_JOB,
+    maxHeapExhaustedCount = MAX_HEAP_EXHAUSTED_COUNT_PER_JOB,
     maxWriterLanesPerFamily = MAX_CONCURRENT_WRITER_LANES_PER_FAMILY,
     priority = 0,
     observeJob,
@@ -621,6 +761,7 @@ export class PgQueueRunner implements QueueRunner {
     priority?: number;
     maxTimeoutSec?: number;
     maxReservationCount?: number;
+    maxHeapExhaustedCount?: number;
     maxWriterLanesPerFamily?: number;
     observeJob?: JobObserver;
   }) {
@@ -628,6 +769,7 @@ export class PgQueueRunner implements QueueRunner {
     this.#workerId = workerId;
     this.#maxTimeoutSec = maxTimeoutSec;
     this.#maxReservationCount = maxReservationCount;
+    this.#maxHeapExhaustedCount = maxHeapExhaustedCount;
     this.#maxWriterLanesPerFamily = maxWriterLanesPerFamily;
     this.#priority = priority;
     this.#observeJob = observeJob;
@@ -753,7 +895,11 @@ export class PgQueueRunner implements QueueRunner {
             //   workers (`wakeRunnersForPendingExclusive`), so an idle
             //   all-priority worker races it for the family, but a busy one
             //   scans only when it frees up. An operator reindex published at
-            //   the user tier is the way to run one on demand.
+            //   the user tier is the way to run one on demand. This describes
+            //   the deployed pools. Where a system-index worker runs (only the
+            //   local development worker manager starts one), it can claim the
+            //   pass too, but it also takes the family's user-tier writes, so
+            //   the pass still needs an idle moment in the family.
             //
             // Jobs published without a family are all exclusive, each in a
             // family of its own group, so for them these reduce to the first
@@ -911,20 +1057,45 @@ export class PgQueueRunner implements QueueRunner {
           // so re-trying isn't a failed attempt. A kill does count: a job
           // that exhausts its container's memory does so again on every
           // retry, and each time the kernel kills workers running other jobs
-          // on that task too.
+          // on that task too. An attempt that ran the child's own V8 heap out
+          // after staging new rows (`'heap-exhausted'`) is counted on its own
+          // against #maxHeapExhaustedCount instead: the next attempt resumes
+          // from them, so it is progress, not a repeat. One that ran its heap
+          // out before staging anything new
+          // (`'heap-exhausted-without-progress'`) would repeat, so it counts
+          // here.
           let [priorReservations] = (await query([
-            `SELECT COUNT(*)::int as count,
-                    COUNT(*) FILTER (WHERE completion_reason = 'killed')::int as killed
+            `SELECT COUNT(*) FILTER (WHERE completion_reason IS NULL OR completion_reason IN ('completed', 'killed', 'heap-exhausted-without-progress'))::int as count,
+                    COUNT(*) FILTER (WHERE completion_reason = 'killed')::int as killed,
+                    COUNT(*) FILTER (WHERE completion_reason = 'heap-exhausted')::int as "heapExhausted",
+                    COUNT(*) FILTER (WHERE completion_reason = 'heap-exhausted-without-progress')::int as "heapExhaustedWithoutProgress"
              FROM job_reservations
              WHERE job_id =`,
             param(jobToRun.id),
-            `AND (completion_reason IS NULL OR completion_reason IN ('completed', 'killed'))`,
-          ])) as unknown as { count: number; killed: number }[];
-          if (priorReservations.count >= this.#maxReservationCount) {
+          ])) as unknown as {
+            count: number;
+            killed: number;
+            heapExhausted: number;
+            heapExhaustedWithoutProgress: number;
+          }[];
+          let heapCapHit =
+            priorReservations.heapExhausted >= this.#maxHeapExhaustedCount;
+          if (
+            priorReservations.count >= this.#maxReservationCount ||
+            heapCapHit
+          ) {
             let killedNote =
               priorReservations.killed > 0
                 ? `; the worker running it was killed ${priorReservations.killed} time(s), which usually means the job ran its container out of memory`
                 : '';
+            let noProgressNote =
+              priorReservations.heapExhaustedWithoutProgress > 0
+                ? `; ${priorReservations.heapExhaustedWithoutProgress} attempt(s) ran the worker's heap out before staging anything new`
+                : '';
+            // Lead with whichever cap tripped.
+            let message = heapCapHit
+              ? `Job abandoned after ${priorReservations.heapExhausted} attempts ran the worker's heap out (max=${this.#maxHeapExhaustedCount})`
+              : `Job abandoned after ${priorReservations.count} failed attempts (max=${this.#maxReservationCount})${killedNote}${noProgressNote}`;
             await query([
               `UPDATE jobs SET `,
               ...separatedByCommas([
@@ -932,7 +1103,7 @@ export class PgQueueRunner implements QueueRunner {
                   `result =`,
                   param({
                     status: 500,
-                    message: `Job abandoned after ${priorReservations.count} failed attempts (max=${this.#maxReservationCount})${killedNote}`,
+                    message,
                   }),
                 ],
                 [`status = 'rejected'`],
@@ -1066,15 +1237,62 @@ export class PgQueueRunner implements QueueRunner {
             });
             armDeadline();
 
+            // Watches the job row for a verdict this worker didn't write (see
+            // RUNNING_JOB_STATUS_CHECK_MS). Reads on the pool, like the lease
+            // extension, and skips a tick while the previous read is out.
+            let onFinishedElsewhere: ((status: string) => void) | undefined;
+            let statusCheckPending = false;
+            let statusCheck = setInterval(() => {
+              // A closed pool fails every read, so the check stops with it.
+              if (this.#isDestroyed || this.#pgClient.isClosed) {
+                clearInterval(statusCheck);
+                return;
+              }
+              if (statusCheckPending) {
+                return;
+              }
+              statusCheckPending = true;
+              void this.#pgClient
+                .execute(`SELECT status FROM jobs WHERE id = $1`, {
+                  bind: [jobToRun.id],
+                })
+                .then((rows) => {
+                  let status = rows[0]?.status;
+                  if (status !== 'unfulfilled') {
+                    onFinishedElsewhere?.(
+                      typeof status === 'string' ? status : 'deleted',
+                    );
+                  }
+                })
+                .catch((e: unknown) => {
+                  log.warn(
+                    `%s: could not check the status of running job %s: %s`,
+                    this.#workerId,
+                    jobToRun.id,
+                    (e as Error)?.message ?? e,
+                  );
+                })
+                .finally(() => {
+                  statusCheckPending = false;
+                });
+            }, RUNNING_JOB_STATUS_CHECK_MS);
+            statusCheck.unref();
+
+            let handler = this.runJob(jobToRun.job_type, jobToRun.args, {
+              jobId: jobToRun.id,
+              reservationId: jobReservationId,
+              priority: jobToRun.priority,
+              queueWaitMs: Number.isFinite(queueWaitMs) ? queueWaitMs : null,
+              concurrencyGroup: jobToRun.concurrency_group,
+              laneFamily: jobToRun.lane_family ?? null,
+            });
+            let handlerSettled = false;
+            let markSettled = () => {
+              handlerSettled = true;
+            };
+            handler.then(markSettled, markSettled);
             result = await Promise.race([
-              this.runJob(jobToRun.job_type, jobToRun.args, {
-                jobId: jobToRun.id,
-                reservationId: jobReservationId,
-                priority: jobToRun.priority,
-                queueWaitMs: Number.isFinite(queueWaitMs) ? queueWaitMs : null,
-                concurrencyGroup: jobToRun.concurrency_group,
-                laneFamily: jobToRun.lane_family ?? null,
-              }),
+              handler,
               // We race the job so a promise that never resolves cannot hold
               // this worker hostage. What counts as "never resolves" is now
               // "made no progress for a whole deadline" — a job that keeps
@@ -1086,7 +1304,28 @@ export class PgQueueRunner implements QueueRunner {
               new Promise<'timeout'>((r) => {
                 onDeadline = () => r('timeout');
               }),
+              // A job finished elsewhere has nobody waiting for its result,
+              // so the worker moves on, as it does at a deadline. The handler
+              // is released rather than interrupted (see `releaseJob`): an
+              // index or prerender pass stops at its next file and can't
+              // commit (`Batch` refuses the commit of an attempt that no
+              // longer holds its job), while any other handler runs on until
+              // it settles, and what it does still lands.
+              new Promise<never>((_, reject) => {
+                onFinishedElsewhere = (status) =>
+                  reject(
+                    new JobFinishedElsewhere(
+                      `job ${jobToRun.id} (type=${jobToRun.job_type} group=${jobToRun.concurrency_group}) became ${status} while its handler was running; the worker stops waiting for the handler after ${Math.round((Date.now() - jobStartedAt) / 1000)}s`,
+                    ),
+                  );
+              }),
             ]).finally(() => {
+              clearInterval(statusCheck);
+              if (!handlerSettled) {
+                releaseJob(jobReservationId);
+                let forget = () => forgetReleasedJob(jobReservationId);
+                handler.then(forget, forget);
+              }
               // On the race, not on the handler. The timeout exists precisely
               // for a handler promise that never settles, so cleanup hung off
               // the handler would never run in the one case it matters — the
@@ -1110,35 +1349,43 @@ export class PgQueueRunner implements QueueRunner {
             }
             newStatus = 'resolved';
           } catch (err: any) {
-            Sentry.captureException(err);
-            // ECONNREFUSED typically means the upstream's port wasn't bound
-            // when the job tried to reach it — common during boot, where
-            // workers can come up before their upstream service. Log a
-            // single line so a transient startup race doesn't bury genuine
-            // job failures in stack-trace noise; Sentry still captures the
-            // full error for deployed-environment visibility.
-            let cause = err?.cause;
-            if (
-              err?.code === 'ECONNREFUSED' ||
-              cause?.code === 'ECONNREFUSED'
-            ) {
-              let target =
-                cause?.address && cause?.port
-                  ? `${cause.address}:${cause.port}`
-                  : 'upstream';
-              console.warn(
-                `job ${jobToRun.id} (${jobToRun.job_type}) failed: ECONNREFUSED to ${target}`,
-              );
+            if (err instanceof JobFinishedElsewhere) {
+              // Not a failure of the job. Whatever finished it recorded its
+              // verdict, so the one below is superseded and writes nothing.
+              log.warn(`%s: %s`, this.#workerId, err.message);
+              result = flattenErrorForJsonb(err);
+              newStatus = 'rejected';
             } else {
-              console.error(
-                `Error running job ${jobToRun.id}: jobType=${
-                  jobToRun.job_type
-                } args=${JSON.stringify(jobToRun.args)}`,
-                err,
-              );
+              Sentry.captureException(err);
+              // ECONNREFUSED typically means the upstream's port wasn't bound
+              // when the job tried to reach it — common during boot, where
+              // workers can come up before their upstream service. Log a
+              // single line so a transient startup race doesn't bury genuine
+              // job failures in stack-trace noise; Sentry still captures the
+              // full error for deployed-environment visibility.
+              let cause = err?.cause;
+              if (
+                err?.code === 'ECONNREFUSED' ||
+                cause?.code === 'ECONNREFUSED'
+              ) {
+                let target =
+                  cause?.address && cause?.port
+                    ? `${cause.address}:${cause.port}`
+                    : 'upstream';
+                console.warn(
+                  `job ${jobToRun.id} (${jobToRun.job_type}) failed: ECONNREFUSED to ${target}`,
+                );
+              } else {
+                console.error(
+                  `Error running job ${jobToRun.id}: jobType=${
+                    jobToRun.job_type
+                  } args=${JSON.stringify(jobToRun.args)}`,
+                  err,
+                );
+              }
+              result = flattenErrorForJsonb(err);
+              newStatus = 'rejected';
             }
-            result = flattenErrorForJsonb(err);
-            newStatus = 'rejected';
           }
           log.debug(
             `%s: finished %s as %s`,

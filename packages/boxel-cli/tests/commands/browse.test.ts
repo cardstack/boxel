@@ -1,4 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
 import {
   hostAppUrlForProfile,
@@ -10,7 +13,7 @@ import {
   MatrixAuthError,
   MatrixRateLimitError,
 } from '../../src/lib/auth.js';
-import type { ProfileManager } from '../../src/lib/profile-manager.js';
+import { ProfileManager } from '../../src/lib/profile-manager.js';
 
 const MATRIX_URL = 'https://matrix.example.com';
 const MATRIX_AUTH = {
@@ -262,9 +265,8 @@ describe('browse', () => {
     displayName: 'Alice',
     matrixUrl: 'http://localhost:8008',
     realmServerUrl: 'https://localhost:4201/',
-    matrixAccessToken: 'access-token',
     matrixUserId: '@alice:localhost',
-    matrixDeviceId: 'DEVICE',
+    passwordFromEnv: true,
   };
 
   // A ProfileManager stub whose relevant methods can be overridden per test.
@@ -276,32 +278,19 @@ describe('browse', () => {
         id: '@alice:localhost',
         profile: ALICE_PROFILE,
       }),
-      getProfile: () => undefined,
-      getStoredMatrixAuth: () => ({
-        accessToken: 'access-token',
-        userId: '@alice:localhost',
-        deviceId: 'DEVICE',
-        matrixUrl: 'http://localhost:8008',
-      }),
-      reAuthenticate: async () => ({
-        accessToken: 'fresh-token',
-        userId: '@alice:localhost',
-        deviceId: 'DEVICE',
-        matrixUrl: 'http://localhost:8008',
-      }),
       ...overrides,
     } as unknown as ProfileManager;
   }
 
   it('opens the derived host URL with a login token', async () => {
     let openBrowserFn = vi.fn().mockResolvedValue(true);
-    let requestLoginTokenFn = vi
+    let mintLoginTokenFn = vi
       .fn()
       .mockResolvedValue({ loginToken: 'lt_abc', expiresInMs: 120000 });
 
     await browse(undefined, {
       profileManager: fakeProfileManager(),
-      requestLoginToken: requestLoginTokenFn,
+      mintLoginToken: mintLoginTokenFn,
       openBrowserFn,
       log: () => {},
     });
@@ -313,13 +302,13 @@ describe('browse', () => {
 
   it('deep-links to a card path when the positional arg is given', async () => {
     let openBrowserFn = vi.fn().mockResolvedValue(true);
-    let requestLoginTokenFn = vi
+    let mintLoginTokenFn = vi
       .fn()
       .mockResolvedValue({ loginToken: 'lt_abc', expiresInMs: 120000 });
 
     await browse('cards/1.json', {
       profileManager: fakeProfileManager(),
-      requestLoginToken: requestLoginTokenFn,
+      mintLoginToken: mintLoginTokenFn,
       openBrowserFn,
       log: () => {},
     });
@@ -331,7 +320,7 @@ describe('browse', () => {
 
   it('prints the URL and does not open a browser under --print-url', async () => {
     let openBrowserFn = vi.fn().mockResolvedValue(true);
-    let requestLoginTokenFn = vi
+    let mintLoginTokenFn = vi
       .fn()
       .mockResolvedValue({ loginToken: 'lt_abc', expiresInMs: 120000 });
     let stdout = vi
@@ -341,7 +330,7 @@ describe('browse', () => {
     await browse(undefined, {
       printUrl: true,
       profileManager: fakeProfileManager(),
-      requestLoginToken: requestLoginTokenFn,
+      mintLoginToken: mintLoginTokenFn,
       openBrowserFn,
       log: () => {},
     });
@@ -353,66 +342,16 @@ describe('browse', () => {
     stdout.mockRestore();
   });
 
-  it('re-authenticates once and retries when the access token is rejected', async () => {
-    let openBrowserFn = vi.fn().mockResolvedValue(true);
-    let requestLoginTokenFn = vi
-      .fn()
-      .mockRejectedValueOnce(new MatrixAuthError(401, 'rejected'))
-      .mockResolvedValueOnce({ loginToken: 'lt_fresh', expiresInMs: 120000 });
-
-    await browse(undefined, {
-      profileManager: fakeProfileManager(),
-      requestLoginToken: requestLoginTokenFn,
-      openBrowserFn,
-      log: () => {},
-    });
-
-    expect(requestLoginTokenFn).toHaveBeenCalledTimes(2);
-    // The retry used the freshly re-authenticated session.
-    expect(requestLoginTokenFn.mock.calls[1][0]).toMatchObject({
-      accessToken: 'fresh-token',
-    });
-    expect(openBrowserFn).toHaveBeenCalledWith(
-      'https://localhost:4200/?loginToken=lt_fresh',
-    );
-  });
-
-  it('propagates a second auth rejection instead of re-authenticating again', async () => {
-    let openBrowserFn = vi.fn().mockResolvedValue(true);
-    let reAuthenticate = vi.fn().mockResolvedValue({
-      accessToken: 'fresh-token',
-      userId: '@alice:localhost',
-      deviceId: 'DEVICE',
-      matrixUrl: 'http://localhost:8008',
-    });
-    let requestLoginTokenFn = vi
-      .fn()
-      .mockRejectedValue(new MatrixAuthError(401, 'still rejected'));
-
-    await expect(
-      browse(undefined, {
-        profileManager: fakeProfileManager({ reAuthenticate }),
-        requestLoginToken: requestLoginTokenFn,
-        openBrowserFn,
-        log: () => {},
-      }),
-    ).rejects.toBeInstanceOf(MatrixAuthError);
-
-    expect(reAuthenticate).toHaveBeenCalledTimes(1);
-    expect(requestLoginTokenFn).toHaveBeenCalledTimes(2);
-    expect(openBrowserFn).not.toHaveBeenCalled();
-  });
-
   it('surfaces a clear rate-limit error and does not open a browser for a long wait', async () => {
     let openBrowserFn = vi.fn().mockResolvedValue(true);
     let sleep = vi.fn().mockResolvedValue(undefined);
-    let requestLoginTokenFn = vi
+    let mintLoginTokenFn = vi
       .fn()
       .mockRejectedValue(new MatrixRateLimitError('rate limited', 45000));
 
     let err: Error = await browse(undefined, {
       profileManager: fakeProfileManager(),
-      requestLoginToken: requestLoginTokenFn,
+      mintLoginToken: mintLoginTokenFn,
       openBrowserFn,
       sleep,
       log: () => {},
@@ -423,18 +362,18 @@ describe('browse', () => {
     expect(err.message).toMatch(/--wait/);
     // No wait, no retry, no browser opened.
     expect(sleep).not.toHaveBeenCalled();
-    expect(requestLoginTokenFn).toHaveBeenCalledTimes(1);
+    expect(mintLoginTokenFn).toHaveBeenCalledTimes(1);
     expect(openBrowserFn).not.toHaveBeenCalled();
   });
 
   it('says "shortly" and suggests --wait when the rate limit reports no wait', async () => {
-    let requestLoginTokenFn = vi
+    let mintLoginTokenFn = vi
       .fn()
       .mockRejectedValue(new MatrixRateLimitError('rate limited'));
 
     let err: Error = await browse(undefined, {
       profileManager: fakeProfileManager(),
-      requestLoginToken: requestLoginTokenFn,
+      mintLoginToken: mintLoginTokenFn,
       openBrowserFn: vi.fn(),
       sleep: vi.fn(),
       log: () => {},
@@ -444,50 +383,24 @@ describe('browse', () => {
     expect(err.message).toMatch(/--wait/);
   });
 
-  it('handles a rate limit surfaced by the post-re-auth mint', async () => {
-    // The first mint fails auth, re-auth succeeds, and the second mint hits the
-    // rate limit — the wait/retry layer applies just the same.
-    let openBrowserFn = vi.fn().mockResolvedValue(true);
-    let sleep = vi.fn().mockResolvedValue(undefined);
-    let requestLoginTokenFn = vi
-      .fn()
-      .mockRejectedValueOnce(new MatrixAuthError(401, 'rejected'))
-      .mockRejectedValueOnce(new MatrixRateLimitError('rate limited', 2000))
-      .mockResolvedValueOnce({ loginToken: 'lt_fresh', expiresInMs: 120000 });
-
-    await browse(undefined, {
-      profileManager: fakeProfileManager(),
-      requestLoginToken: requestLoginTokenFn,
-      openBrowserFn,
-      sleep,
-      log: () => {},
-    });
-
-    expect(sleep).toHaveBeenCalledWith(2000);
-    expect(requestLoginTokenFn).toHaveBeenCalledTimes(3);
-    expect(openBrowserFn).toHaveBeenCalledWith(
-      'https://localhost:4200/?loginToken=lt_fresh',
-    );
-  });
-
   it('auto-waits and retries once when the rate-limit wait is short', async () => {
     let openBrowserFn = vi.fn().mockResolvedValue(true);
     let sleep = vi.fn().mockResolvedValue(undefined);
-    let requestLoginTokenFn = vi
+    let mintLoginTokenFn = vi
       .fn()
       .mockRejectedValueOnce(new MatrixRateLimitError('rate limited', 2000))
       .mockResolvedValueOnce({ loginToken: 'lt_fresh', expiresInMs: 120000 });
 
     await browse(undefined, {
       profileManager: fakeProfileManager(),
-      requestLoginToken: requestLoginTokenFn,
+      mintLoginToken: mintLoginTokenFn,
       openBrowserFn,
       sleep,
       log: () => {},
     });
 
     expect(sleep).toHaveBeenCalledWith(2000);
-    expect(requestLoginTokenFn).toHaveBeenCalledTimes(2);
+    expect(mintLoginTokenFn).toHaveBeenCalledTimes(2);
     expect(openBrowserFn).toHaveBeenCalledWith(
       'https://localhost:4200/?loginToken=lt_fresh',
     );
@@ -496,7 +409,7 @@ describe('browse', () => {
   it('waits out the reported delay and retries when --wait is set for a long window', async () => {
     let openBrowserFn = vi.fn().mockResolvedValue(true);
     let sleep = vi.fn().mockResolvedValue(undefined);
-    let requestLoginTokenFn = vi
+    let mintLoginTokenFn = vi
       .fn()
       .mockRejectedValueOnce(new MatrixRateLimitError('rate limited', 45000))
       .mockResolvedValueOnce({ loginToken: 'lt_fresh', expiresInMs: 120000 });
@@ -504,7 +417,7 @@ describe('browse', () => {
     await browse(undefined, {
       wait: true,
       profileManager: fakeProfileManager(),
-      requestLoginToken: requestLoginTokenFn,
+      mintLoginToken: mintLoginTokenFn,
       openBrowserFn,
       sleep,
       log: () => {},
@@ -519,7 +432,7 @@ describe('browse', () => {
   it('blocks a full rate-limit window under --wait when no wait is reported', async () => {
     let openBrowserFn = vi.fn().mockResolvedValue(true);
     let sleep = vi.fn().mockResolvedValue(undefined);
-    let requestLoginTokenFn = vi
+    let mintLoginTokenFn = vi
       .fn()
       .mockRejectedValueOnce(new MatrixRateLimitError('rate limited'))
       .mockResolvedValueOnce({ loginToken: 'lt_fresh', expiresInMs: 120000 });
@@ -527,7 +440,7 @@ describe('browse', () => {
     await browse(undefined, {
       wait: true,
       profileManager: fakeProfileManager(),
-      requestLoginToken: requestLoginTokenFn,
+      mintLoginToken: mintLoginTokenFn,
       openBrowserFn,
       sleep,
       log: () => {},
@@ -544,14 +457,14 @@ describe('browse', () => {
   it('errors immediately under --wait when the reported wait exceeds the ceiling', async () => {
     let openBrowserFn = vi.fn().mockResolvedValue(true);
     let sleep = vi.fn().mockResolvedValue(undefined);
-    let requestLoginTokenFn = vi
+    let mintLoginTokenFn = vi
       .fn()
       .mockRejectedValue(new MatrixRateLimitError('rate limited', 120000));
 
     let err: Error = await browse(undefined, {
       wait: true,
       profileManager: fakeProfileManager(),
-      requestLoginToken: requestLoginTokenFn,
+      mintLoginToken: mintLoginTokenFn,
       openBrowserFn,
       sleep,
       log: () => {},
@@ -562,21 +475,21 @@ describe('browse', () => {
     expect(err.message).toMatch(/once per minute per account/);
     expect(err.message).not.toMatch(/--wait/);
     expect(sleep).not.toHaveBeenCalled();
-    expect(requestLoginTokenFn).toHaveBeenCalledTimes(1);
+    expect(mintLoginTokenFn).toHaveBeenCalledTimes(1);
     expect(openBrowserFn).not.toHaveBeenCalled();
   });
 
   it('gives up with a friendly error when the rate limit persists after the retry', async () => {
     let openBrowserFn = vi.fn().mockResolvedValue(true);
     let sleep = vi.fn().mockResolvedValue(undefined);
-    let requestLoginTokenFn = vi
+    let mintLoginTokenFn = vi
       .fn()
       .mockRejectedValue(new MatrixRateLimitError('rate limited', 2000));
 
     let err: Error = await browse(undefined, {
       wait: true,
       profileManager: fakeProfileManager(),
-      requestLoginToken: requestLoginTokenFn,
+      mintLoginToken: mintLoginTokenFn,
       openBrowserFn,
       sleep,
       log: () => {},
@@ -586,14 +499,14 @@ describe('browse', () => {
     // `--wait` was already in effect, so the message doesn't suggest it.
     expect(err.message).not.toMatch(/--wait/);
     expect(sleep).toHaveBeenCalledTimes(1);
-    expect(requestLoginTokenFn).toHaveBeenCalledTimes(2);
+    expect(mintLoginTokenFn).toHaveBeenCalledTimes(2);
     expect(openBrowserFn).not.toHaveBeenCalled();
   });
 
   it('under --print-url, a rate limit throws and prints no URL to stdout', async () => {
     let openBrowserFn = vi.fn().mockResolvedValue(true);
     let sleep = vi.fn().mockResolvedValue(undefined);
-    let requestLoginTokenFn = vi
+    let mintLoginTokenFn = vi
       .fn()
       .mockRejectedValue(new MatrixRateLimitError('rate limited', 45000));
     let stdout = vi
@@ -604,7 +517,7 @@ describe('browse', () => {
       browse(undefined, {
         printUrl: true,
         profileManager: fakeProfileManager(),
-        requestLoginToken: requestLoginTokenFn,
+        mintLoginToken: mintLoginTokenFn,
         openBrowserFn,
         sleep,
         log: () => {},
@@ -616,57 +529,43 @@ describe('browse', () => {
     stdout.mockRestore();
   });
 
-  it('uses a named --profile via getProfile', async () => {
-    let openBrowserFn = vi.fn().mockResolvedValue(true);
-    let getStoredMatrixAuth = vi.fn().mockReturnValue({
-      accessToken: 'access-token',
-      userId: '@bob:boxel.ai',
-      deviceId: 'DEVICE',
-      matrixUrl: 'https://matrix.boxel.ai',
-    });
-    let pm = fakeProfileManager({
-      // A named profile shouldn't fall back to the active one.
-      getActiveProfile: () => null,
-      getProfile: (id: string) =>
-        id === '@bob:boxel.ai'
-          ? { ...ALICE_PROFILE, realmServerUrl: 'https://app.boxel.ai/' }
-          : undefined,
-      getStoredMatrixAuth,
-    });
-
-    await browse(undefined, {
-      profile: '@bob:boxel.ai',
-      profileManager: pm,
-      requestLoginToken: vi
+  it('signs in as the profile selected for this invocation, not the active one', async () => {
+    let configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-browse-'));
+    try {
+      let pm = new ProfileManager(configDir);
+      for (let [id, realmServerUrl] of [
+        ['@alice:localhost', 'https://localhost:4201/'],
+        ['@bob:boxel.ai', 'https://app.boxel.ai/'],
+      ]) {
+        pm.addPasswordProfile(id, { matrixUrl: MATRIX_URL, realmServerUrl });
+      }
+      pm.selectProfile('@bob:boxel.ai');
+      let mintLoginTokenFn = vi
         .fn()
-        .mockResolvedValue({ loginToken: 'lt_abc', expiresInMs: 120000 }),
-      openBrowserFn,
-      log: () => {},
-    });
+        .mockResolvedValue({ loginToken: 'lt_abc', expiresInMs: 120000 });
+      let openBrowserFn = vi.fn().mockResolvedValue(true);
 
-    expect(getStoredMatrixAuth).toHaveBeenCalledWith('@bob:boxel.ai');
-    expect(openBrowserFn).toHaveBeenCalledWith(
-      'https://app.boxel.ai/?loginToken=lt_abc',
-    );
-  });
-
-  it('errors when the named --profile does not exist', async () => {
-    await expect(
-      browse(undefined, {
-        profile: '@nobody:boxel.ai',
-        profileManager: fakeProfileManager({ getProfile: () => undefined }),
-        requestLoginToken: vi.fn(),
-        openBrowserFn: vi.fn(),
+      await browse(undefined, {
+        profileManager: pm,
+        mintLoginToken: mintLoginTokenFn,
+        openBrowserFn,
         log: () => {},
-      }),
-    ).rejects.toThrow(/No profile named "@nobody:boxel.ai"/);
+      });
+
+      expect(mintLoginTokenFn).toHaveBeenCalledWith('@bob:boxel.ai');
+      expect(openBrowserFn).toHaveBeenCalledWith(
+        'https://app.boxel.ai/?loginToken=lt_abc',
+      );
+    } finally {
+      fs.rmSync(configDir, { recursive: true, force: true });
+    }
   });
 
   it('errors when there is no active profile', async () => {
     await expect(
       browse(undefined, {
         profileManager: fakeProfileManager({ getActiveProfile: () => null }),
-        requestLoginToken: vi.fn(),
+        mintLoginToken: vi.fn(),
         openBrowserFn: vi.fn(),
         log: () => {},
       }),
@@ -679,7 +578,7 @@ describe('browse', () => {
     await browse(undefined, {
       hostUrl: 'https://cs-123.localhost:4200',
       profileManager: fakeProfileManager(),
-      requestLoginToken: vi
+      mintLoginToken: vi
         .fn()
         .mockResolvedValue({ loginToken: 'lt_abc', expiresInMs: 120000 }),
       openBrowserFn,
@@ -693,14 +592,14 @@ describe('browse', () => {
 
   it('opens a published-realm URL as-is, with no token', async () => {
     let openBrowserFn = vi.fn().mockResolvedValue(true);
-    let requestLoginTokenFn = vi.fn();
+    let mintLoginTokenFn = vi.fn();
     let resolveAnonymousBrowseUrl = vi
       .fn()
       .mockResolvedValue('https://alice.boxel.space/Post/1');
 
     await browse('https://alice.boxel.space/Post/1', {
       profileManager: fakeProfileManager(),
-      requestLoginToken: requestLoginTokenFn,
+      mintLoginToken: mintLoginTokenFn,
       resolveAnonymousBrowseUrl,
       openBrowserFn,
       log: () => {},
@@ -711,7 +610,7 @@ describe('browse', () => {
       'https://alice.boxel.space/Post/1',
     );
     // No token minted, and the opened URL carries no loginToken.
-    expect(requestLoginTokenFn).not.toHaveBeenCalled();
+    expect(mintLoginTokenFn).not.toHaveBeenCalled();
     expect(openBrowserFn).toHaveBeenCalledWith(
       'https://alice.boxel.space/Post/1',
     );
@@ -721,14 +620,14 @@ describe('browse', () => {
     // A fresh install (no profile) can still open a published URL: the
     // anonymous path runs before the token flow insists on a profile.
     let openBrowserFn = vi.fn().mockResolvedValue(true);
-    let requestLoginTokenFn = vi.fn();
+    let mintLoginTokenFn = vi.fn();
     let resolveAnonymousBrowseUrl = vi
       .fn()
       .mockResolvedValue('https://alice.boxel.space/Post/1');
 
     await browse('https://alice.boxel.space/Post/1', {
       profileManager: fakeProfileManager({ getActiveProfile: () => null }),
-      requestLoginToken: requestLoginTokenFn,
+      mintLoginToken: mintLoginTokenFn,
       resolveAnonymousBrowseUrl,
       openBrowserFn,
       log: () => {},
@@ -739,7 +638,7 @@ describe('browse', () => {
       undefined,
       'https://alice.boxel.space/Post/1',
     );
-    expect(requestLoginTokenFn).not.toHaveBeenCalled();
+    expect(mintLoginTokenFn).not.toHaveBeenCalled();
     expect(openBrowserFn).toHaveBeenCalledWith(
       'https://alice.boxel.space/Post/1',
     );
@@ -751,7 +650,7 @@ describe('browse', () => {
     await expect(
       browse('alice/blog/Post/1', {
         profileManager: fakeProfileManager({ getActiveProfile: () => null }),
-        requestLoginToken: vi.fn(),
+        mintLoginToken: vi.fn(),
         resolveAnonymousBrowseUrl: vi.fn().mockResolvedValue(undefined),
         openBrowserFn: vi.fn(),
         log: () => {},
@@ -761,7 +660,7 @@ describe('browse', () => {
 
   it('prints the published URL under --print-url without minting a token', async () => {
     let openBrowserFn = vi.fn().mockResolvedValue(true);
-    let requestLoginTokenFn = vi.fn();
+    let mintLoginTokenFn = vi.fn();
     let stdout = vi
       .spyOn(process.stdout, 'write')
       .mockImplementation(() => true);
@@ -769,7 +668,7 @@ describe('browse', () => {
     await browse('https://alice.boxel.space/Post/1', {
       printUrl: true,
       profileManager: fakeProfileManager(),
-      requestLoginToken: requestLoginTokenFn,
+      mintLoginToken: mintLoginTokenFn,
       resolveAnonymousBrowseUrl: vi
         .fn()
         .mockResolvedValue('https://alice.boxel.space/Post/1'),
@@ -778,26 +677,26 @@ describe('browse', () => {
     });
 
     expect(openBrowserFn).not.toHaveBeenCalled();
-    expect(requestLoginTokenFn).not.toHaveBeenCalled();
+    expect(mintLoginTokenFn).not.toHaveBeenCalled();
     expect(stdout).toHaveBeenCalledWith('https://alice.boxel.space/Post/1\n');
     stdout.mockRestore();
   });
 
   it('falls back to the login-token flow when the card path is not a published-realm URL', async () => {
     let openBrowserFn = vi.fn().mockResolvedValue(true);
-    let requestLoginTokenFn = vi
+    let mintLoginTokenFn = vi
       .fn()
       .mockResolvedValue({ loginToken: 'lt_abc', expiresInMs: 120000 });
 
     await browse('alice/blog/Post/1', {
       profileManager: fakeProfileManager(),
-      requestLoginToken: requestLoginTokenFn,
+      mintLoginToken: mintLoginTokenFn,
       resolveAnonymousBrowseUrl: vi.fn().mockResolvedValue(undefined),
       openBrowserFn,
       log: () => {},
     });
 
-    expect(requestLoginTokenFn).toHaveBeenCalledTimes(1);
+    expect(mintLoginTokenFn).toHaveBeenCalledTimes(1);
     expect(openBrowserFn).toHaveBeenCalledWith(
       'https://localhost:4200/?loginToken=lt_abc&cardPath=alice%2Fblog%2FPost%2F1',
     );
@@ -808,7 +707,7 @@ describe('browse', () => {
 
     await browse(undefined, {
       profileManager: fakeProfileManager(),
-      requestLoginToken: vi
+      mintLoginToken: vi
         .fn()
         .mockResolvedValue({ loginToken: 'lt_abc', expiresInMs: 120000 }),
       resolveAnonymousBrowseUrl,
@@ -825,7 +724,7 @@ describe('browse', () => {
     await browse('alice/blog/Post/1', {
       hostUrl: 'https://cs-123.localhost:4200',
       profileManager: fakeProfileManager(),
-      requestLoginToken: vi
+      mintLoginToken: vi
         .fn()
         .mockResolvedValue({ loginToken: 'lt_abc', expiresInMs: 120000 }),
       resolveAnonymousBrowseUrl,
@@ -846,7 +745,7 @@ describe('browse', () => {
 
     await browse(undefined, {
       profileManager: fakeProfileManager(),
-      requestLoginToken: vi
+      mintLoginToken: vi
         .fn()
         .mockResolvedValue({ loginToken: 'lt_abc', expiresInMs: 120000 }),
       openBrowserFn,
@@ -871,7 +770,7 @@ describe('browse', () => {
     await expect(
       browse(undefined, {
         profileManager: fakeProfileManager(),
-        requestLoginToken: vi
+        mintLoginToken: vi
           .fn()
           .mockResolvedValue({ loginToken: 'lt_abc', expiresInMs: 120000 }),
         openBrowserFn,
@@ -886,5 +785,172 @@ describe('browse', () => {
     expect(written).not.toContain('lt_abc');
     stderr.mockRestore();
     stdout.mockRestore();
+  });
+
+  describe('on a profile signed in with OAuth', () => {
+    const REALM_SERVER = 'https://localhost:4201/';
+
+    // A fetch stand-in for the realm server's `/_oauth-sign-in-token`: it
+    // answers each OAuth access token with a login token for that token's
+    // account, or with `refuse` when that is set.
+    function signInTokenServer(refuse?: () => Response) {
+      let calls: string[] = [];
+      let fetchFn = vi.fn(
+        async (input: string | URL | Request, init?: RequestInit) => {
+          let url = input instanceof Request ? input.url : String(input);
+          if (url !== `${REALM_SERVER}_oauth-sign-in-token`) {
+            return new Response('unexpected request', { status: 500 });
+          }
+          let bearer = new Headers(init?.headers).get('Authorization') ?? '';
+          calls.push(bearer);
+          if (refuse) {
+            return refuse();
+          }
+          return new Response(
+            JSON.stringify({
+              data: {
+                type: 'login-token',
+                attributes: {
+                  loginToken: `lt-for-${bearer.replace('Bearer ', '')}`,
+                  expiresInMs: 120000,
+                },
+              },
+            }),
+            {
+              status: 201,
+              headers: { 'Content-Type': 'application/vnd.api+json' },
+            },
+          );
+        },
+      );
+      vi.stubGlobal('fetch', fetchFn);
+      return { calls };
+    }
+
+    function addOAuthProfile(pm: ProfileManager, id: string, token: string) {
+      pm.addOAuthProfile(
+        id,
+        {
+          issuer: REALM_SERVER.replace(/\/$/, ''),
+          tokenEndpoint: `${REALM_SERVER}_oauth-provider/token`,
+          accessToken: token,
+          refreshToken: `refresh-${token}`,
+          accessExpiresAt: new Date(Date.now() + 600_000).toISOString(),
+          connectionEndsAt: new Date(Date.now() + 86_400_000).toISOString(),
+          scope: 'boxel:read boxel:write boxel:sign-in-as-you',
+        },
+        { matrixUrl: 'http://localhost:8008/', realmServerUrl: REALM_SERVER },
+      );
+    }
+
+    async function withProfiles(
+      fn: (pm: ProfileManager, configDir: string) => Promise<void>,
+    ): Promise<void> {
+      let configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-browse-'));
+      try {
+        let pm = new ProfileManager(configDir);
+        addOAuthProfile(pm, '@alice:localhost', 'alice-oauth');
+        addOAuthProfile(pm, '@bob:localhost', 'bob-oauth');
+        await fn(pm, configDir);
+      } finally {
+        vi.unstubAllGlobals();
+        fs.rmSync(configDir, { recursive: true, force: true });
+      }
+    }
+
+    it('opens the app signed in, with a login token the realm server hands out', async () => {
+      await withProfiles(async (pm) => {
+        let server = signInTokenServer();
+        let openBrowserFn = vi.fn().mockResolvedValue(true);
+
+        await browse('cards/1.json', {
+          profileManager: pm,
+          openBrowserFn,
+          log: () => {},
+        });
+
+        expect(server.calls).toEqual(['Bearer alice-oauth']);
+        expect(openBrowserFn).toHaveBeenCalledWith(
+          'https://localhost:4200/?loginToken=lt-for-alice-oauth&cardPath=cards%2F1.json',
+        );
+      });
+    });
+
+    it('switches the browser between accounts with no password', async () => {
+      await withProfiles(async (_pm, configDir) => {
+        let server = signInTokenServer();
+        let opened: string[] = [];
+        let openBrowserFn = vi.fn(async (url: string) => {
+          opened.push(new URL(url).searchParams.get('loginToken')!);
+          return true;
+        });
+
+        for (let id of [
+          '@alice:localhost',
+          '@bob:localhost',
+          '@alice:localhost',
+        ]) {
+          let profiles = new ProfileManager(configDir);
+          profiles.selectProfile(id);
+          await browse(undefined, {
+            profileManager: profiles,
+            openBrowserFn,
+            log: () => {},
+          });
+        }
+
+        expect(server.calls).toEqual([
+          'Bearer alice-oauth',
+          'Bearer bob-oauth',
+          'Bearer alice-oauth',
+        ]);
+        expect(opened).toEqual([
+          'lt-for-alice-oauth',
+          'lt-for-bob-oauth',
+          'lt-for-alice-oauth',
+        ]);
+      });
+    });
+
+    it('honours --host-url', async () => {
+      await withProfiles(async (pm) => {
+        signInTokenServer();
+        let openBrowserFn = vi.fn().mockResolvedValue(true);
+
+        await browse(undefined, {
+          hostUrl: 'https://host.my-env.localhost',
+          profileManager: pm,
+          openBrowserFn,
+          log: () => {},
+        });
+
+        expect(openBrowserFn).toHaveBeenCalledWith(
+          'https://host.my-env.localhost/?loginToken=lt-for-alice-oauth',
+        );
+      });
+    });
+
+    it('says to sign in again when the connection may not sign in as its user, and opens nothing', async () => {
+      await withProfiles(async (pm) => {
+        signInTokenServer(
+          () =>
+            new Response(JSON.stringify({ error: 'insufficient_scope' }), {
+              status: 403,
+            }),
+        );
+        let openBrowserFn = vi.fn().mockResolvedValue(true);
+
+        await expect(
+          browse(undefined, {
+            profileManager: pm,
+            openBrowserFn,
+            log: () => {},
+          }),
+        ).rejects.toThrow(
+          "This profile's sign-in doesn't let the CLI sign in to Boxel as you. Sign in again with `boxel profile add --local`.",
+        );
+        expect(openBrowserFn).not.toHaveBeenCalled();
+      });
+    });
   });
 });

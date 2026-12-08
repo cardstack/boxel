@@ -273,6 +273,7 @@ export class MyCard extends CardDef {
     let source = `import { CardDef } from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
 import { operation, params } from '@cardstack/base/operations';
+import { TOKEN_KIND } from './kinds';
 
 export class Vendor extends CardDef {
   @operation static listItems = {
@@ -328,6 +329,22 @@ export class Vendor extends CardDef {
     base: 'callApi',
     url: 'https://api.example.com/v1/x',
   };
+
+  @operation static unknownKeyKind = {
+    base: 'callApi',
+    label: 'Unknown key kind',
+    url: 'https://api.example.com/v1/x',
+    headers: { authorization: 'Bearer {{userKey}}' },
+    keyKind: 'password',
+  };
+
+  @operation static importedKeyKind = {
+    base: 'callApi',
+    label: 'Imported key kind',
+    url: 'https://api.example.com/v1/x',
+    headers: { authorization: 'Bearer {{userKey}}' },
+    keyKind: { userKey: TOKEN_KIND },
+  };
 }
 `;
     let result = await lintSource(source, 'vendor.gts');
@@ -340,6 +357,7 @@ export class Vendor extends CardDef {
       .map((m) => m.message.split(':')[0]);
     expect(errors.sort()).toEqual(
       [
+        'invalid-request',
         'invalid-request',
         'invalid-slot',
         'slot-out-of-place',
@@ -361,9 +379,71 @@ export class Vendor extends CardDef {
       true,
     );
     expect(advice.some((m) => m.includes('`label`'))).toBe(true);
-    // The well-formed declaration is reported for nothing.
-    let listItemsLine =
-      source.split('\n').indexOf('  @operation static listItems = {') + 1;
-    expect(messages.some((m) => m.line === listItemsLine)).toBe(false);
+    // The well-formed declaration is reported for nothing, and nor is one
+    // whose key kind is a constant the source alone can't settle.
+    for (let name of ['listItems', 'importedKeyKind']) {
+      let line =
+        source.split('\n').indexOf(`  @operation static ${name} = {`) + 1;
+      expect(messages.some((m) => m.line === line)).toBe(false);
+    }
+  });
+
+  it('reports a label the decorator refuses on any operation, not only a callApi', async () => {
+    let longLabel = 'Read the forecast for every resort in the region, '
+      .repeat(2)
+      .trim();
+    let source = `import { CardDef } from '@cardstack/base/card-api';
+import { operation } from '@cardstack/base/operations';
+
+export class Forecast extends CardDef {
+  @operation static refresh = {
+    base: 'transform',
+    label: '${longLabel}',
+    deterministic: true,
+  };
+
+  @operation static fetchForecast = {
+    base: 'callApi',
+    label: '${longLabel}',
+    url: 'https://api.example.com/v1/forecast',
+  };
+
+  @operation static tidy = {
+    base: 'transform',
+    label: 'Tidy the forecast',
+    deterministic: true,
+  };
+
+  @operation static sort = {
+    base: 'transform',
+    deterministic: true,
+  };
+}
+`;
+    let result = await lintSource(source, 'forecast.gts');
+    expect(result.ok).toBe(true);
+    let invalidLabels = result
+      .messages!.filter(
+        (m) =>
+          m.ruleId === '@cardstack/boxel-operations/call-api' &&
+          m.message.startsWith('invalid-label:'),
+      )
+      .map((m) => m.line);
+    let lineOf = (name: string) =>
+      source.split('\n').indexOf(`  @operation static ${name} = {`) + 1;
+    // One finding inside each long-labelled declaration, and none in `tidy`.
+    let within = (from: string, to: string) =>
+      invalidLabels.filter((line) => line > lineOf(from) && line < lineOf(to));
+    expect(invalidLabels).toHaveLength(2);
+    expect(within('refresh', 'fetchForecast')).toHaveLength(1);
+    expect(within('fetchForecast', 'tidy')).toHaveLength(1);
+    // A missing label is advice only for a callApi, which `sort` isn't.
+    expect(
+      result.messages!.some(
+        (m) =>
+          m.ruleId === '@cardstack/boxel-operations/call-api-advice' &&
+          m.line === lineOf('sort'),
+      ),
+    ).toBe(false);
   });
 });

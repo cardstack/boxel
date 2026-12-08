@@ -29,6 +29,7 @@ import type {
 import type {
   LLMMode,
   RealmResourceIdentifier,
+  ResolvedCodeRef,
 } from '@cardstack/runtime-common';
 import type { SerializedFile } from './file-api';
 
@@ -191,6 +192,26 @@ export interface BoxelErrorForContext {
   diagnostics?: Record<string, unknown>;
 }
 
+// A realm's policy as the user can read it: the card the realm's config names,
+// and the rules that card holds. Each rule grants operations on cards of its
+// `targetType` and of the types that extend it; a grant with a `where` admits
+// only when that BXL condition holds for the caller and the card. The realm
+// decides each invocation itself, so this says what the policy offers, not
+// what any one call will be allowed.
+export interface RealmPolicyForContext {
+  // Absent when the user can't read the realm's config card, which names it.
+  card?: RealmResourceIdentifier;
+  // Absent when the policy card can't be read, and when `tooLarge` is set.
+  rules?: {
+    targetType: ResolvedCodeRef;
+    grants: { operation: string; where?: string }[];
+  }[];
+  // Set in place of `rules` when they would take the context past what it may
+  // carry: the context rides inline in every message and tool-result event
+  // sent from the realm.
+  tooLarge?: true;
+}
+
 export interface BoxelContext {
   agentId?: string;
   openCardIds?: RealmResourceIdentifier[];
@@ -203,6 +224,15 @@ export interface BoxelContext {
     canRead: boolean;
     canWrite: boolean;
   };
+  // The policy of the realm at `realmUrl`, sent when the user can't write that
+  // realm and the host knows it names one: its grants are what let the user
+  // run operations there anyway. Absent when the realm names no policy, and
+  // when the host can't tell whether it names one. A user whose
+  // `realmPermissions` don't let them read the realm is refused its config
+  // card, so for them it is sent without a `card`, and only where the realm
+  // answered them its info, which it does for such a user only when a policy
+  // judges them.
+  realmPolicy?: RealmPolicyForContext;
   errorsDisplayed?: BoxelErrorForContext[];
   tools?: Tool[];
   toolChoice?: ToolChoice;
@@ -454,10 +484,13 @@ export interface RealmEvent extends BaseMatrixEvent {
 export type RealmEventContent =
   | IndexRealmEventContent
   | PrerenderHtmlEventContent
-  | UpdateRealmEventContent;
+  | UpdateRealmEventContent
+  | JobEventContent
+  | AutomationEventContent;
 
 export type IndexRealmEventContent =
   | IncrementalIndexEventContent
+  | RealmWideIncrementalIndexEventContent
   | FullIndexEventContent
   | IncrementalIndexInitiationContent;
 
@@ -560,6 +593,45 @@ export interface IncrementalIndexEventContent {
   realmURL: string;
 }
 
+// The completion of an index pass whose `IncrementalIndexEventContent` would
+// not fit in a Matrix event. The specification caps an event at 65536 bytes
+// and the homeserver rejects a larger one outright, so a pass that invalidated
+// several hundred URLs cannot announce them by name; this form says only that
+// the pass landed, and that any card or search of the realm may have moved.
+//
+// A subscriber answers it the way it answers a full index: the realm reads as
+// done indexing, every card it holds from the realm is re-read, and every
+// live search over the realm re-runs. One event in place of the list, rather
+// than the list split across several, because every event a realm sends costs
+// a send to each subscriber's room.
+//
+// Authorship rides along where it fits, with the meanings it has on the listed
+// form, so a writer still recognizes its own write: a tab waiting on its
+// request id hears its pass land, and a tab that sent a card's content keeps
+// what it holds of that card. Each member degrades toward re-reading, never
+// away from it: `clientAuthored` is emptied when the writer's list will not
+// fit, which keeps the request id and re-reads every card, and every
+// `coalescedWrites` entry carries `changed: null`. Only when even the ids will
+// not fit does authorship go, and every subscriber re-reads as a stranger.
+export interface RealmWideIncrementalIndexEventContent {
+  eventName: 'index';
+  indexType: 'incremental';
+  realmWide: true;
+  // The executable modules among what the pass invalidated, spelled as
+  // `invalidations` spells them. A bulk write of instances invalidates few or
+  // none, so the list nearly always fits where the whole one did not, and it
+  // lets a subscriber that has loaded code from the realm tell whether that
+  // code changed — a tab holding none of these modules re-reads its cards
+  // rather than rebuilding everything it loaded. Absent when it would not fit
+  // either, which means any module of the realm may have changed.
+  invalidatedModules?: string[];
+  clientRequestId?: string | null;
+  clientAuthored?: string[];
+  coalescedWrites?: CoalescedIndexWrite[];
+  generation?: number;
+  realmURL: string;
+}
+
 interface FullIndexEventContent {
   eventName: 'index';
   indexType: 'full';
@@ -590,6 +662,48 @@ export interface UpdateRealmEventContent {
   added?: string[];
   updated?: string[];
   removed?: string[];
+  realmURL: string;
+}
+
+// An automation run moved: its state, its step or its run milestone changed,
+// or its script reported a task inside a milestone. It goes only to the
+// session rooms of the realm's direct writers, never into the realm's own
+// room, and it names no person: who the run acts as, who
+// canceled it and why it ended are read from the realm's routes, which check
+// who is asking. A subscriber treats it as a cue to read the run again, since
+// a later change can overtake an earlier event.
+export interface JobEventContent {
+  eventName: 'job';
+  // The run's `automation_runs` id.
+  runId: string;
+  // The automation card the run belongs to, as its identifier in RRI form
+  // (ADR 002): the spelling the card's own id has.
+  automation: string;
+  // `waiting`: a pass ended on a batch of AI requests, and the run waits
+  // for its next pass.
+  state: 'pending' | 'running' | 'waiting' | 'complete' | 'error' | 'canceled';
+  // Where the run is, or for an ended run where it got to: `admission`
+  // checks the run may go ahead, `script` runs it, `commit` lands its writes.
+  // Null for a run no attempt has started.
+  step: 'admission' | 'script' | 'commit' | null;
+  // The name of the run milestone the script reported last, or null before
+  // its first.
+  milestone: string | null;
+  realmURL: string;
+}
+
+// An automation's own row changed: it was switched on, paused, resumed or
+// removed, or its state moved between active, waiting for credits and done.
+// A change that moves one of its runs sends a `job` event instead. Like
+// `job`, it goes only to the session rooms of the realm's direct writers and
+// names no person: who pays, who paused it and why are read from the realm's
+// `_automation-status` route, which checks who is asking. It carries no state
+// of its own, so a subscriber reads the automation again on it.
+export interface AutomationEventContent {
+  eventName: 'automation';
+  // The automation card, as its identifier in RRI form (ADR 002): the
+  // spelling the card's own id has.
+  automation: string;
   realmURL: string;
 }
 

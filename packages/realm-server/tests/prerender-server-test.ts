@@ -18,6 +18,7 @@ import {
   createPrerenderHttpServer,
 } from '../prerender/prerender-app.ts';
 import type { Prerenderer } from '../prerender/index.ts';
+import { Prerenderer as PrerendererClass } from '../prerender/prerenderer.ts';
 import {
   baseCardRef,
   MAX_STASHED_CARD_SOURCE_LENGTH,
@@ -683,6 +684,67 @@ module(basename(import.meta.filename), function () {
         assert.ok(res.body.meta?.pool?.pageId, 'has pool.pageId');
       });
 
+      test("a command takes a realm's affinity only with a run token as its whole auth", async function (assert) {
+        let auth = testCreatePrerenderAuth(testUserId, {
+          [realmURL.href]: ['read', 'write'],
+        });
+        let res = await request
+          .post('/run-command')
+          .set('Accept', 'application/vnd.api+json')
+          .set('Content-Type', 'application/json')
+          .send({
+            data: {
+              type: 'command-request',
+              attributes: {
+                auth,
+                command: '@cardstack/boxel-host/tools/run-automation/default',
+                affinityType: 'realm',
+                affinityValue: realmURL.href,
+              },
+            },
+          });
+        assert.strictEqual(
+          res.status,
+          400,
+          "a person's sessions never reach a run's affinity",
+        );
+      });
+
+      test('a command that fails on the server answers with what failed', async function (assert) {
+        let original = prerenderer.runCommand;
+        prerenderer.runCommand = (async () => {
+          throw new Error('No standby page available for prerender');
+        }) as any;
+        try {
+          let auth = testCreatePrerenderAuth(testUserId, {
+            [realmURL.href]: ['read', 'write', 'realm-owner'],
+          });
+          let res = await request
+            .post('/run-command')
+            .set('Accept', 'application/vnd.api+json')
+            .set('Content-Type', 'application/json')
+            .send({
+              data: {
+                type: 'command-request',
+                attributes: {
+                  realm: realmURL.href,
+                  auth,
+                  command: `${realmURL.href}command-runner-test/SayHelloCommand`,
+                  affinityType: 'user',
+                  affinityValue: testUserId,
+                },
+              },
+            });
+          assert.strictEqual(res.status, 500, 'HTTP 500');
+          assert.strictEqual(
+            res.body?.errors?.[0]?.message,
+            'Error running command: No standby page available for prerender',
+          );
+        } finally {
+          prerenderer.runCommand = original;
+        }
+      });
+
       test('it captures run-command error state', async function (assert) {
         let permissions = {
           [realmURL.href]: ['read', 'write', 'realm-owner'] as (
@@ -921,6 +983,83 @@ module(basename(import.meta.filename), function () {
         prerenderer.getWarmAffinities().length >= beforeWarm.length,
         'warm affinity list does not shrink',
       );
+    });
+
+    test('a heartbeat reports page creation failing and starts recovery', async function (assert) {
+      let previousManagerURL = process.env.PRERENDER_MANAGER_URL;
+      let previousInterval = process.env.PRERENDER_HEARTBEAT_INTERVAL_MS;
+      let originalFetch = global.fetch;
+      process.env.PRERENDER_MANAGER_URL = 'http://127.0.0.1:4999';
+      process.env.PRERENDER_HEARTBEAT_INTERVAL_MS = '60000';
+      let failing = false;
+      let failingStub = sinon
+        .stub(PrerendererClass.prototype, 'pageCreationFailing')
+        .get(() => failing);
+      let retryStub = sinon
+        .stub(PrerendererClass.prototype, 'retryFailedPageCreation')
+        .resolves();
+
+      async function firstHeartbeat() {
+        let fetchStub = sinon
+          .stub(global, 'fetch')
+          .resolves(new Response(null, { status: 204 }));
+        let server = createPrerenderHttpServer({
+          maxPages: 1,
+          fatalExitOnUncaught: false,
+        });
+        try {
+          await new Promise<void>((resolve, reject) => {
+            server.once('error', reject);
+            server.listen(0, '127.0.0.1', () => resolve());
+          });
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          let call = fetchStub.getCalls().find((c) => {
+            let raw = c.args[0];
+            let url = typeof raw === 'string' ? raw : raw.toString();
+            return url.endsWith('/prerender-servers');
+          });
+          assert.ok(call, 'heartbeat posted to the prerender manager');
+          return JSON.parse(String(call!.args[1]?.body)).data.attributes;
+        } finally {
+          await closeServer(server);
+          fetchStub.restore();
+          global.fetch = originalFetch;
+        }
+      }
+
+      try {
+        let attributes = await firstHeartbeat();
+        assert.false(
+          attributes.pageCreationFailing,
+          'a server making pages says so',
+        );
+        assert.strictEqual(retryStub.callCount, 0, 'and starts no recovery');
+
+        failing = true;
+        attributes = await firstHeartbeat();
+        assert.true(
+          attributes.pageCreationFailing,
+          'a server that cannot make pages says so',
+        );
+        assert.strictEqual(
+          retryStub.callCount,
+          1,
+          'and its heartbeat starts a recovery',
+        );
+      } finally {
+        failingStub.restore();
+        retryStub.restore();
+        if (previousManagerURL === undefined) {
+          delete process.env.PRERENDER_MANAGER_URL;
+        } else {
+          process.env.PRERENDER_MANAGER_URL = previousManagerURL;
+        }
+        if (previousInterval === undefined) {
+          delete process.env.PRERENDER_HEARTBEAT_INTERVAL_MS;
+        } else {
+          process.env.PRERENDER_HEARTBEAT_INTERVAL_MS = previousInterval;
+        }
+      }
     });
 
     test('heartbeat capacity tracks the live pool capacity', async function (assert) {

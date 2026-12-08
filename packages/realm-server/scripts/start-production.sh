@@ -18,11 +18,21 @@ pnpm setup:software-factory-in-deployment
 pnpm setup:boxel-homepage-in-deployment
 pnpm setup:openrouter-in-deployment
 pnpm setup:choreo-gallery-in-deployment
+# The setup steps above write realm content straight onto the realms' disks,
+# outside the realm server, so each rsynced realm gets a scan event that
+# attributes what changed to this deploy in its history. scan-deployed-realms.sh
+# lists those realms with the --path and --username each is mounted with below.
+# A realm added to or dropped from the rsync, or whose --username changes,
+# changes there too: tests/deploy-scan-realms-test.ts fails until it does.
+sh "$SCRIPTS_DIR/scan-deployed-realms.sh" boxel.ai
 # The secure origin's pages are served from their build, which the realm
 # server reads once, at startup, and refuses to start without. The image
-# builds them as well; building here keeps the start from depending on how
-# the image was made.
-pnpm build:secure-origin || exit 1
+# holds a build of its own sources, so this normally only checks it, in well
+# under a second. It builds them here when the image's build is missing or
+# was made from different sources, so the start doesn't depend on how the
+# image was made, at the cost of a build inside the health check's grace
+# period.
+pnpm build:secure-origin:if-stale || exit 1
 
 SUBMISSION_REALM_PATH='/persistent/submissions'
 SUBMISSION_REALM_URL="${RESOLVED_SUBMISSION_REALM_URL:-https://app.boxel.ai/submissions/}"

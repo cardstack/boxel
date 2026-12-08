@@ -2,9 +2,10 @@ import { on } from '@ember/modifier';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 
-import { BoxelInput, RealmIcon } from '@cardstack/boxel-ui/components';
+import { and, bool, not } from '@cardstack/pretui/helpers';
+import { ignoredByPasswordManagers } from '@cardstack/pretui/password-managers';
 
-import { and, bool, not } from '@cardstack/boxel-ui/helpers';
+import { BoxelInput, RealmIcon } from '@cardstack/boxel-ui/components';
 
 import { IconGlobe, Warning as IconWarning } from '@cardstack/boxel-ui/icons';
 
@@ -63,6 +64,8 @@ export default class CardURLBar extends Component<Signature> {
           @onKeyPress={{this.urlBar.onKeyPress}}
           @onBlur={{this.urlBar.onBlur}}
           @onFocus={{this.urlBar.onFocus}}
+          @autocomplete='off'
+          {{ignoredByPasswordManagers}}
           data-test-card-url-bar-input
         />
       </div>

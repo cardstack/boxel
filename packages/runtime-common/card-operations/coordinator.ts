@@ -1,9 +1,12 @@
+import { isStagedFile } from '../staged-file.ts';
 import {
   computeContentHash,
   computeContentHashFromRanges,
 } from '../content-hash.ts';
 import { isCardError } from '../error.ts';
 import type { PolicyAuditOptions } from '../policy-share-audit.ts';
+import type { WriteContext } from '../realm-history.ts';
+import type { AutomationRunWrite } from '../automation-files.ts';
 import { isCardResource } from '../resource-types.ts';
 import {
   CAPTURE_SERVING_PREFIX,
@@ -40,6 +43,7 @@ import {
 } from './executors.ts';
 import { isSplicedSource, type SplicedSource } from '../spliced-content.ts';
 import { emitOperationPerf } from './telemetry.ts';
+import { withLocksAfterDrain } from '../drain-before-locks.ts';
 import {
   OperationFailure,
   isOperationFailure,
@@ -129,6 +133,10 @@ export interface BatchCore {
   // coordinator carries through to the caller. Described content is held to
   // the same ceiling by its byte length, which it reports without being read.
   assertWriteSize(localPath: LocalPath, content: StagedContent): void;
+  // The refusal of a staged write to a reserved path, in this core's own
+  // terms. Absent, the batch refuses it as a reserved path (422
+  // `invalid-params`). `reason` says which reservation the path falls under.
+  reservedWriteRefusal?(localPath: LocalPath, reason: string): OperationFailure;
   // Waits for the indexing already in flight that can move what this batch
   // resolves. A card's serialization resolves the definitions its type is
   // built from, and a module written moments earlier may still be indexing,
@@ -140,7 +148,11 @@ export interface BatchCore {
   // card's fan-out for nothing. A batch that opts out of waiting for its own
   // indexing skips this too — see `CommitBatchOptions.waitForIndex`, which
   // owns that trade.
-  drainIndexing(): Promise<void>;
+  //
+  // Undefined when nothing it covers is in flight, the realm gate's own
+  // contract, so the coordinator can re-check synchronously once it holds its
+  // locks (see `withLocksAfterDrain`).
+  drainIndexing(): Promise<void> | undefined;
   // Whether the realm's ignore rules exclude this URL. An ignored file is
   // never visited by indexing, so it never gets an index row.
   isIgnored(url: URL): Promise<boolean>;
@@ -167,7 +179,7 @@ export interface BatchCore {
   // is held, which it is.
   commitUnlocked(
     batch: {
-      writes?: Map<LocalPath, string | Uint8Array | SplicedSource>;
+      writes?: Map<LocalPath, StagedContent>;
       appends?: Map<LocalPath, string | Uint8Array>;
       deletes?: LocalPath[];
     },
@@ -180,6 +192,12 @@ export interface BatchCore {
       // See `CommitBatchOptions.broadcastRealmEvents`.
       broadcastRealmEvents?: boolean;
       initiatingUser?: string | null;
+      // See `WriteOptions.requestActor`.
+      requestActor?: string | null;
+      // See `CommitBatchOptions.history`.
+      history?: WriteContext;
+      // See `CommitBatchOptions.automationRun`.
+      automationRun?: AutomationRunWrite;
       // See `CommitBatchOptions.policyAudit`.
       policyAudit?: PolicyAuditOptions;
       // Where the commit stamps the stages it owns. The durable write, the
@@ -256,6 +274,21 @@ export interface CommitBatchOptions {
   // The invoking actor, as the identity `actor()` resolves to. It comes from
   // the authenticated realm user the request's permission check verified.
   actor?: string;
+  // How the batch was made, recorded on its one change event: the channel
+  // the request's headers name, the AI agent, room and tool call, the push it
+  // belongs to. A caller that commits a batch of its own names the batch's
+  // intent here: a revert passes its `revert` intent, so realm-historian
+  // records the batch as its own revision. Such a caller makes its own
+  // `commitBatch` call. An entry in an `/_operations` envelope cannot name an
+  // intent: the envelope's one batch carries only what its request's headers
+  // say. It never decides the author, which is the actor (see
+  // `WriteOptions.history`).
+  history?: WriteContext;
+  // The automation run this batch commits for, set only by the commit of a
+  // run's batch: the files the batch creates are recorded as the run's
+  // automation's, and the indexing it causes is charged to the run's identity
+  // (see `WriteOptions.automationRun`).
+  automationRun?: AutomationRunWrite;
   // Who a batch by a caller who isn't signed in is made as, once its entries
   // are admitted: the acting user the first admitted write's grant names
   // (see `AnonymousRequest`). It is who the batch's index job is initiated
@@ -341,9 +374,9 @@ export interface CommitBatchOptions {
   // would describe a payload it did not send, and the remedy — name the card
   // by URL, or stop claiming a realm for it — is one only the caller can
   // apply. The card endpoints ask for `leave`, because a `POST` or `PATCH`
-  // carrying such a payload has always stored the card with the edge empty
-  // and answered success: serialization records a link it cannot resolve as
-  // an explicit null.
+  // carrying such a payload has always answered success: serialization
+  // records a link it cannot resolve as an explicit null, and a `PATCH` keeps
+  // a `linksTo` the card already stores there.
   foreignSideLoadLink?: 'refuse' | 'leave';
   // Whether the realm names the cards this batch mints. By default a card the
   // caller names with a `lid` is stored under that id, which is what lets a
@@ -419,10 +452,6 @@ export async function commitBatch(
     // tell every subscriber that something changed.
     return [];
   }
-  // Stamped from outside the lock so the wait for it is its own stage: a batch
-  // queued behind another writer of the files it needs spends its time here,
-  // and from the handler that is indistinguishable from slow indexing.
-  let lockRequestedAt = Date.now();
   let timings = opts.timings;
   let timed = <T>(stage: string, fn: () => Promise<T>): Promise<T> =>
     timings ? timings.time(stage, fn) : fn();
@@ -453,56 +482,72 @@ export async function commitBatch(
   // the only reader in the system that did not.
   let settings: Promise<Record<string, JsonValue>> | undefined;
   let realmConfig = () => (settings ??= core.realmConfig());
-  return await core.withWriteLocks(
-    lockPaths(entries, paths, lids),
-    async (releaseLocks) => {
-      timings?.add('lock', Date.now() - lockRequestedAt);
-      // Drained inside the lock, before anything is staged. Staging serializes
-      // each card against its type's definition, and a module written moments
-      // earlier may still be indexing; without this a batch that follows a
-      // module upload fails to resolve a type the realm already has on disk.
-      //
-      // A batch that does not wait for its own indexing does not wait for
-      // anyone else's either — the same trade the realm's own commit makes at
-      // the same gate, and for the same reason: draining would make each such
-      // write queue behind whatever indexing is still in flight, so a caller
-      // writing a run of files, like a realm push or an editor saving
-      // repeatedly, would pay the previous write's indexing on every one of
-      // them.
-      //
-      // Skipping it does not cost an entry its definitions. Serialization's one
-      // cross-file dependency resolves a definition off disk rather than out of
-      // the index, and a module written in the same commit has its cached
-      // definition dropped as the bytes land — so no indexing-dependent step
-      // stands between a module write and a serialization that follows it. What
-      // the drain guards is narrower than the whole of definition freshness; the
-      // realm states the case at its own card-write gate, which is the place to
-      // read before widening or removing either copy.
-      //
-      // The set it waits on is narrower too: only passes that touched an
-      // executable module or the realm's config document — the two things a
-      // batch resolves out of the index rather than off disk. An instance-only
-      // fan-out moves neither, so no batch has a reason to wait for one, which
-      // is what keeps a hub card's fan-out from gating every other writer in
-      // the realm.
-      //
-      // So this is not reserved for entries that serialize nothing. A caller
-      // whose response does not read indexed state can take it, and a
-      // prerender-originated write *must*: the job it would wait on needs the
-      // render slot that caller is holding, so waiting deadlocks.
-      //
-      // All of that is about the opt-out. The drain is skipped on its own terms
-      // as well, for a batch that stages nothing: a removal names a file and
-      // reads the bytes already there, resolving no definition, so a batch of
-      // removals would wait for indexing it has no use for. That matters
-      // because this wait happens with the batch's file locks held — a removal
-      // issued while a bulk import drains would park here holding them, with
-      // every other writer of those files queued behind. What is left to park
-      // for is another writer's module or config landing, and those are
-      // realm-wide by nature: neither a definition nor a realm setting is any
-      // one file's to hold.
-      if (opts.waitForIndex !== false && entries.some(stagesContent)) {
-        await timed('drain', () => core.drainIndexing());
+  // Drained before anything is staged. Staging serializes each card against
+  // its type's definition, and a module written moments earlier may still be
+  // indexing; without this a batch that follows a module upload fails to
+  // resolve a type the realm already has on disk.
+  //
+  // The wait happens before the write locks are taken, not while holding them
+  // (see `withLocksAfterDrain`): what it waits on is other writers' indexing,
+  // which needs no exclusivity over this batch's files, and a long pass — a
+  // module's fan-out across every card built from it — would otherwise park
+  // every other writer of those files behind this one for as long as it runs.
+  // Inside the locks only a synchronous re-check remains, except on the last
+  // turn `withLocksAfterDrain` allows, where what is still pending is waited
+  // for under them, so the state staging reads is still the state the drain
+  // left.
+  //
+  // A batch that does not wait for its own indexing does not wait for
+  // anyone else's either — the same trade the realm's own commit makes at
+  // the same gate, and for the same reason: draining would make each such
+  // write queue behind whatever indexing is still in flight, so a caller
+  // writing a run of files, like a realm push or an editor saving
+  // repeatedly, would pay the previous write's indexing on every one of
+  // them.
+  //
+  // Skipping it does not cost an entry its definitions. Serialization's one
+  // cross-file dependency resolves a definition off disk rather than out of
+  // the index, and a module written in the same commit has its cached
+  // definition dropped as the bytes land — so no indexing-dependent step
+  // stands between a module write and a serialization that follows it. What
+  // the drain guards is narrower than the whole of definition freshness; the
+  // realm states the case at its own card-write gate, which is the place to
+  // read before widening or removing either copy.
+  //
+  // The set it waits on is narrower too: only passes that touched an
+  // executable module or the realm's config document — the two things a
+  // batch resolves out of the index rather than off disk. An instance-only
+  // fan-out moves neither, so no batch has a reason to wait for one, which
+  // is what keeps a hub card's fan-out from gating every other writer in
+  // the realm.
+  //
+  // So this is not reserved for entries that serialize nothing. A caller
+  // whose response does not read indexed state can take it, and a
+  // prerender-originated write *must*: the job it would wait on needs the
+  // render slot that caller is holding, so waiting deadlocks.
+  //
+  // All of that is about the opt-out. The drain is skipped on its own terms
+  // as well, for a batch that stages nothing: a removal names a file and
+  // reads the bytes already there, resolving no definition, so a batch of
+  // removals would wait for indexing it has no use for. The realm's commit
+  // gate applies the same rule to a commit that only removes files, so such
+  // a batch waits for no indexing at all, inside its locks or out.
+  let drains = opts.waitForIndex !== false && entries.some(stagesContent);
+  let drain = () => (drains ? core.drainIndexing() : undefined);
+  return await withLocksAfterDrain({
+    drain,
+    lock: (fn) => core.withWriteLocks(lockPaths(entries, paths, lids), fn),
+    // Its own stage, so a batch queued behind another writer of the files it
+    // needs is told apart from one waiting on indexing — from the handler the
+    // two are otherwise indistinguishable.
+    onLocked: (waitedMs) => timings?.add('lock', waitedMs),
+    onDrain: (pending) => timed('drain', () => pending),
+    run: async (releaseLocks) => {
+      // What the re-check left: nothing, unless a pass kept registering
+      // between the drain and the locks for every turn the writer was given.
+      let pending = drain();
+      if (pending) {
+        await timed('drain', () => pending);
       }
       // After the drain, so the state a precondition reads is the realm as this
       // batch is about to change it, and before staging, so a refusal costs
@@ -525,7 +570,7 @@ export async function commitBatch(
         // takes its write out of the batch, and the checks after it have to
         // see the batch that will commit.
         await settleDestinations(core, paths, staged, positions);
-        assertWritesAllowed(staged, positions);
+        assertWritesAllowed(core, staged, positions);
         assertLinkedCardsSurvive(staged, paths, positions);
         assertWritesFit(core, staged, positions);
         await assertRemovalsAllowed(core, paths, staged, positions);
@@ -557,7 +602,7 @@ export async function commitBatch(
         cursor?.mark('commit');
       }
     },
-  );
+  });
 }
 
 // Stage a batch the way `commitBatch` does, without taking its write locks or
@@ -795,7 +840,9 @@ function compose(
     // batch started from — which is what a `baseVersion` on it is compared
     // against.
     storedMeta.set(write.path, {
-      contentHash: computeContentHash(write.content),
+      contentHash: isStagedFile(write.content)
+        ? write.content.contentHash
+        : computeContentHash(write.content),
     });
     if (typeof write.content !== 'string') {
       // Bytes rather than text: the content a file was replaced with, which
@@ -1812,8 +1859,10 @@ function cardSourcePathOf(
 // — read from `isCaptureServingPath` and `isPartialWritePath`, which state
 // them once for all three. Removals are not covered, deliberately: they are
 // the recovery path for anything already stored under either name, which is
-// why the other two admit them as well.
+// why the other two admit them as well. A core that answers reserved writes
+// in its own terms (`BatchCore.reservedWriteRefusal`) gives the refusal.
 function assertWritesAllowed(
+  core: BatchCore,
   staged: StagedChange[],
   positions: readonly EntryPosition[],
 ): void {
@@ -1827,12 +1876,13 @@ function assertWritesAllowed(
           : undefined;
       if (reserved) {
         throw atEntry(
-          new OperationFailure({
-            status: 422,
-            code: 'invalid-params',
-            title: 'Reserved path',
-            detail: `cannot write "${write.path}": ${reserved}`,
-          }),
+          core.reservedWriteRefusal?.(write.path, reserved) ??
+            new OperationFailure({
+              status: 422,
+              code: 'invalid-params',
+              title: 'Reserved path',
+              detail: `cannot write "${write.path}": ${reserved}`,
+            }),
           positions[index],
         );
       }
@@ -2278,7 +2328,7 @@ async function commitStaged(
   // bytes the first staged — so the file is written once holding the last of
   // them rather than twice, and a removal that follows drops the write
   // entirely instead of writing bytes the same commit then unlinks.
-  let writes = new Map<LocalPath, string | Uint8Array | SplicedSource>();
+  let writes = new Map<LocalPath, StagedContent>();
   // Everything bound for the end of a file, joined in batch order so two
   // entries adding a line to one log both land, in the order they were sent,
   // and the file is reached once.
@@ -2444,6 +2494,11 @@ async function commitStaged(
       // it, the same as every other write path, so a reader draining its own
       // writes waits for this job rather than returning ahead of it.
       initiatingUser: opts.actor ?? opts.actingUser?.() ?? null,
+      // Only a signed-in caller's own request, so the acting user is never
+      // told an anonymous caller's request ids.
+      requestActor: opts.actor ?? null,
+      ...(opts.history ? { history: opts.history } : {}),
+      ...(opts.automationRun ? { automationRun: opts.automationRun } : {}),
       ...(opts.policyAudit ? { policyAudit: opts.policyAudit } : {}),
       ...(stageCursor ? { stageCursor } : {}),
       onDurable: releaseLocks,

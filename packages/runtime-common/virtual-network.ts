@@ -23,6 +23,10 @@ import { createEnvironmentAwareFetch } from '#fetch';
 
 export interface ResponseWithNodeStream extends Response {
   nodeStream?: Readable;
+  // True when the response serves a file's stored bytes, or tells the caller
+  // that their copy of them is current. A layer between the realm and the
+  // caller must pass such a body on as it is.
+  servesStoredBytes?: true;
 }
 
 export type Handler = (req: Request) => Promise<Response | null>;
@@ -503,7 +507,6 @@ export class VirtualNetwork {
     try {
       // Prefix forms return above, so this parses a URL or something that is
       // neither, which the catch keeps as written.
-      // eslint-disable-next-line @cardstack/boxel/no-url-from-realm-identifier
       path = new URL(identifier).pathname;
     } catch {
       return identifier.replace(/^\//, '');
@@ -1014,7 +1017,11 @@ export class VirtualNetwork {
     let remappedUrl = this.resolveURLMapping(request.url, direction);
 
     if (remappedUrl) {
-      return await buildRequest(remappedUrl, request);
+      return await buildRequest(
+        remappedUrl,
+        request,
+        direction === 'real-to-virtual',
+      );
     } else {
       return request;
     }
@@ -1325,7 +1332,11 @@ async function withRetries(
   }
 }
 
-export async function buildRequest(url: string, originalRequest: Request) {
+export async function buildRequest(
+  url: string,
+  originalRequest: Request,
+  streamBody = false,
+) {
   if (url === originalRequest.url) {
     return originalRequest;
   }
@@ -1342,6 +1353,17 @@ export async function buildRequest(url: string, originalRequest: Request) {
   // reading the body of the original request and creating a new Request with
   // the new url and the body as a Uint8Array.
 
+  // Server-side routing transfers the sole body stream; buffering or cloning
+  // here would undo streaming uploads before the realm can enforce its cap.
+  if (streamBody) {
+    return new Request(url, {
+      method: originalRequest.method,
+      headers: originalRequest.headers,
+      body: originalRequest.body,
+      signal: originalRequest.signal,
+      ...(originalRequest.body ? { duplex: 'half' } : {}),
+    });
+  }
   let body = null;
   if (['POST', 'PUT', 'PATCH', 'QUERY'].includes(originalRequest.method)) {
     body = await originalRequest.clone().text();

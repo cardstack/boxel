@@ -2,6 +2,15 @@ import './instrument.ts';
 import './setup-logger.ts'; // This should be first
 import './lib/wtfnode-on-signal.ts';
 import { DEFAULT_GOOGLE_ISSUER } from './lib/google-sign-in.ts';
+import {
+  readAuthorizationLimit,
+  readDeviceCodeLimit,
+  readLoopbackNetworkCheck,
+  readTokenLimit,
+  readNewClientLimit,
+  readOAuthProviderConfig,
+  readUnconnectedClientCap,
+} from './lib/oauth-provider/config.ts';
 import { writeSync } from 'node:fs';
 import {
   CardDocumentCache,
@@ -25,14 +34,19 @@ import { NodeAdapter } from './node-realm.ts';
 import yargs from 'yargs';
 import { RealmServer } from './server.ts';
 import * as Sentry from '@sentry/node';
-import { PgAdapter, PgQueuePublisher } from '@cardstack/postgres';
+import {
+  PgAdapter,
+  PgQueuePublisher,
+  PostgresChangeJournal,
+  SessionProbe,
+  startSessionSampling,
+} from '@cardstack/postgres';
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 
 import 'decorator-transforms/globals';
 import { createRemotePrerenderer } from './prerender/remote-prerenderer.ts';
 import { buildCreatePrerenderAuth } from './prerender/auth.ts';
 import { createMediaCacheAdapterFromEnv } from './media-cache/index.ts';
-import { PostgresChangeJournal } from './lib/change-journal.ts';
 import {
   isEnvironmentMode,
   getEnvironmentSlug,
@@ -46,7 +60,7 @@ import {
   RealmRegistryReconciler,
   type RealmRegistryRow,
 } from './lib/realm-registry-reconciler.ts';
-import { realmDiskPath } from './lib/realm-disk-path.ts';
+import { mountableRealmDiskPath } from './lib/realm-disk-path.ts';
 import { findRealm } from './lib/realm-routing.ts';
 import { RealmFileChangesListener } from './lib/realm-file-changes-listener.ts';
 import { RealmIndexUpdatedListener } from './lib/realm-index-updated-listener.ts';
@@ -66,6 +80,7 @@ import { createCallApiSender } from './lib/outbound/call-api-sender.ts';
 import { publishedMountOf } from './lib/published-realm.ts';
 import { createPolicyWriteAuditor } from './lib/policy-share-audit.ts';
 import { setKeyLimitNoticeSender } from './lib/key-limits.ts';
+import { setKeyApprovalNoticeSender } from './lib/automation-key-approval-notices.ts';
 import { createSendEvent } from '@cardstack/runtime-common/send-event';
 import { realmPolicyPointer } from './lib/realm-policy-pointer.ts';
 import { probeIntervalFromEnv } from './lib/key-grant-rejection.ts';
@@ -88,6 +103,11 @@ import {
   matrixServerNameFromEnv,
 } from './utils/matrix-server-name.ts';
 import { systemInitiatedIndexPriority } from '@cardstack/runtime-common/jobs/indexing';
+import { checkPricingAtStartup } from './lib/pricing.ts';
+import { recordCurrentPricing } from './lib/metered-charge.ts';
+import { transpilerIdentity } from './lib/transpiler-identity.ts';
+import { boxelApi, boxelApiForRealms } from './lib/oauth-provider/boxel-api.ts';
+import { buildRegistry, oauthIssuer } from './lib/oauth-provider/registry.ts';
 
 // FD-level synchronous stderr write — `writeSync(2, ...)` calls the
 // write(2) syscall directly, bypassing Node's stream layer.
@@ -102,6 +122,7 @@ writeSync(
 );
 
 let log = logger('main');
+checkPricingAtStartup('realm-server');
 const runtimeMetadataFile = process.env.TEST_HARNESS_REALM_SERVER_METADATA_FILE;
 
 function writeRuntimeMetadata(payload: unknown): void {
@@ -136,6 +157,16 @@ if (!GRAFANA_SECRET) {
   process.exit(-1);
 }
 
+// The Grafana whose signing keys verify operator actions proxied through it.
+// Local and test runs work without it, so its absence is a warning, not a
+// startup failure.
+const GRAFANA_URL = process.env.GRAFANA_URL || undefined;
+if (!GRAFANA_URL) {
+  console.warn(
+    `GRAFANA_URL is not set: operator actions proxied through Grafana will be refused`,
+  );
+}
+
 const MATRIX_URL = process.env.MATRIX_URL;
 if (!MATRIX_URL) {
   console.error(
@@ -160,6 +191,12 @@ const MATRIX_REGISTRATION_SHARED_SECRET =
 // nothing, so the pull-model feature stays inert until the secret is
 // provisioned (and rotated, CS-11567) alongside ai-bot.
 const AI_BOT_DELEGATION_SECRET = process.env.AI_BOT_DELEGATION_SECRET;
+
+// Shared secret the homeserver's invite module presents when it asks
+// `/_invite-check` whether one user may invite another (ADR 011 §1.6). The
+// module reads the same value from its config in homeserver.yaml. Optional:
+// when unset the endpoint responds 503, which the module treats as a denial.
+const MATRIX_INVITE_CHECK_SECRET = process.env.MATRIX_INVITE_CHECK_SECRET;
 
 // Synapse admin credentials. Optional: only consumed by operator-action
 // endpoints that need to admin-impersonate a target user to read or write
@@ -463,6 +500,30 @@ const secureOriginURL =
       ? `${serviceURL(secureServiceName)}/secure`
       : `https://localhost:${secureListenerPort}/secure`);
 
+// Boxel's OAuth provider, on only where BOXEL_OAUTH_PROVIDER_ENABLED is `true`
+// or `pre-registered`.
+// Read before anything starts, so a missing or malformed configuration stops
+// the server at boot instead of at the first OAuth request.
+const oauthProvider = readOAuthProviderConfig(process.env, {
+  secureOriginURL,
+});
+const oauthNewClientLimit = oauthProvider
+  ? readNewClientLimit(process.env)
+  : undefined;
+const oauthUnconnectedClientCap = oauthProvider
+  ? readUnconnectedClientCap(process.env)
+  : undefined;
+const oauthAuthorizationLimit = oauthProvider
+  ? readAuthorizationLimit(process.env)
+  : undefined;
+const oauthTokenLimit = oauthProvider ? readTokenLimit(process.env) : undefined;
+const oauthDeviceCodeLimit = oauthProvider
+  ? readDeviceCodeLimit(process.env)
+  : undefined;
+const oauthLoopbackNetworkCheck = oauthProvider
+  ? readLoopbackNetworkCheck(process.env)
+  : undefined;
+
 let hrefs = urlMappings.map(([from, to]) => [from.href, to.href]);
 let publishableRealms = publishableRealmURLs.map((url) => new URL(String(url)));
 for (let realmURL of publishableRealms) {
@@ -657,6 +718,11 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   let queue = new PgQueuePublisher(dbAdapter);
   await reportPlaintextCensus(dbAdapter);
   await reportSealedCensus(dbAdapter, secretsKeyring());
+  // The AI charges this process writes record its pricing version, so it
+  // records what the version stands for, as every worker does. Not awaited, so
+  // a slow or failing insert never holds up the start; `recordCurrentPricing`
+  // logs any failure.
+  void recordCurrentPricing(dbAdapter, 'realm-server');
   // DB-backed job-scoped search cache, shared across replicas via Postgres.
   // One instance per process, shared between the request handlers (via
   // RealmServer → createRoutes) and the JobsFinishedListener so a
@@ -668,8 +734,12 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   // against whether the process's event loop was starved at the time, and heap
   // growth toward the OOM limit is visible (and alertable) on a calm process
   // before a search storm — not only inside saturation windows.
+  // The session table is read on a connection of its own, outside the pool,
+  // so a starved pool cannot silence the reading that explains it.
+  let sessionSampling = startSessionSampling(new SessionProbe());
   let stopHealthSampler = startHealthSampler({
     connectionStats: () => dbAdapter.connectionStats,
+    sessionStats: sessionSampling.latest,
   });
   let reconciler: RealmRegistryReconciler | undefined;
   let fileChangesListener: RealmFileChangesListener | undefined;
@@ -723,8 +793,9 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   let mediaCacheAdapter = createMediaCacheAdapterFromEnv();
   // One journal shared by every realm this server mounts. Each write appends
   // its change event through it, on the write's own transaction, for the
-  // realms whose recording is on. `REALM_HISTORY_JOURNAL=off` is the kill
-  // switch: no realm gets a journal, so no write touches it.
+  // realms whose recording is on, and create-realm appends a new realm's
+  // `scan` event through it. `REALM_HISTORY_JOURNAL=off` is the kill switch:
+  // no realm and no create-realm gets a journal, so nothing touches it.
   let changeJournal =
     process.env.REALM_HISTORY_JOURNAL === 'off'
       ? undefined
@@ -735,6 +806,21 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   // cap is meant to bound this process's heap rather than each realm's share
   // of it.
   let cardDocumentCache = new CardDocumentCache();
+
+  // Names the installed packages that compile modules, so a module compiled
+  // under other ones isn't served from a cache. The same installation gives
+  // the same value in every process, so peers serving the same realm share
+  // their compiles. Without it the server still serves, with only
+  // `TRANSPILE_VERSION` to tell one transpiler from another.
+  let transpilerId: string | undefined;
+  try {
+    transpilerId = transpilerIdentity();
+    log.info(`Transpiler identity: ${transpilerId}`);
+  } catch (e) {
+    log.error(
+      `Could not compute the transpiler identity; cached module compiles are checked against TRANSPILE_VERSION alone: ${String(e)}`,
+    );
+  }
 
   if (SKIP_MODULES_CACHE_CLEAR_ON_STARTUP) {
     log.info('Skipping modules cache clear on startup (opted out via env)');
@@ -811,6 +897,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   // they have open shows that one is waiting.
   let sendKeyNoticeEvent = createSendEvent({ matrixClient, dbAdapter });
   setKeyLimitNoticeSender(sendKeyNoticeEvent);
+  setKeyApprovalNoticeSender(sendKeyNoticeEvent);
 
   // One for every realm this process serves: a policy card in one realm can
   // govern another, so the audit of a write looks across all of them.
@@ -832,23 +919,32 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     sendEvent: sendKeyNoticeEvent,
   });
 
+  // Each realm is one of the Boxel API's controllers while the OAuth provider
+  // is on (ADR 021 §1.5): it gets the realm routes the API's scopes map, and
+  // the shared lookup.
+  let realmOAuth = oauthProvider
+    ? boxelApiForRealms(
+        boxelApi(dbAdapter, {
+          issuer: oauthIssuer(serverURL),
+          registry: buildRegistry(oauthIssuer(serverURL), [], {
+            mode: oauthProvider.mode,
+          }),
+        }),
+      )
+    : undefined;
+
   // Construct the reconciler before the server so the server can hold a
   // reference to it. The reconciler doesn't begin its background poll
   // loop until reconciler.start() is called below, after server.start()
   // has finished its first reconcile pass.
   reconciler = new RealmRegistryReconciler({
     dbAdapter,
-    bootstrapOrder: hrefs.map(([url]) => url),
+    bootstrapRealms: hrefs.map(([url]) => url),
     prepareRealmFromRow: (row: RealmRegistryRow) => {
       // The directory `mayNameRealmPolicy` reads a realm's `realm.json` from
       // to decide whether to mount it, so the file it reads is the one the
       // mounted realm reads its policy pointer from.
-      let diskPath = realmDiskPath(row, realmsRootPath);
-      if (!diskPath) {
-        throw new Error(
-          `the disk_id of ${row.url} does not resolve to a directory under the realms root`,
-        );
-      }
+      let diskPath = mountableRealmDiskPath(row, realmsRootPath);
       const reconciledAdapter = new NodeAdapter(diskPath, ENABLE_FILE_WATCHER);
       let publishedMount = publishedMountOf(row);
       let fullIndexOnStartup = resolveFullIndexOnStartup(
@@ -877,6 +973,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
           // crosstalk between the two flows is a benign hash miss in
           // each direction.
           transpileCoordinator: moduleCacheCoordinator,
+          transpilerIdentity: transpilerId,
           cardSizeLimitBytes: Number(
             process.env.CARD_SIZE_LIMIT_BYTES ?? DEFAULT_CARD_SIZE_LIMIT_BYTES,
           ),
@@ -904,6 +1001,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
               : {}),
           }),
           policyWriteAuditor,
+          ...(realmOAuth ? { oauth: realmOAuth } : {}),
           ...(changeJournal ? { history: { journal: changeJournal } } : {}),
         },
         {
@@ -948,13 +1046,16 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     realms,
     reconciler,
     mediaCacheAdapter,
+    ...(changeJournal ? { changeJournal } : {}),
     virtualNetwork,
     matrixClient,
     realmsRootPath,
     realmServerSecretSeed: REALM_SERVER_SECRET_SEED,
     realmSecretSeed: REALM_SECRET_SEED,
     grafanaSecret: GRAFANA_SECRET,
+    grafanaURL: GRAFANA_URL,
     aiBotDelegationSecret: AI_BOT_DELEGATION_SECRET,
+    matrixInviteCheckSecret: MATRIX_INVITE_CHECK_SECRET,
     dbAdapter,
     queue,
     searchCache,
@@ -979,6 +1080,17 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     ...(secureOriginURL ? { secureOriginURL: new URL(secureOriginURL) } : {}),
     secureOriginAppOrigins: (secureOriginAppOrigin ?? []).map(String),
     ...(googleSignIn ? { googleSignIn } : {}),
+    ...(oauthProvider
+      ? {
+          oauthProvider,
+          oauthNewClientLimit,
+          oauthUnconnectedClientCap,
+          oauthAuthorizationLimit,
+          oauthTokenLimit,
+          oauthDeviceCodeLimit,
+          oauthLoopbackNetworkCheck,
+        }
+      : {}),
   });
 
   const secureHttpServer =
@@ -1054,6 +1166,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
           moduleCacheInvalidationListener?.shutDown(),
           moduleCacheCoordinator?.shutDown(),
           livenessResponder?.stop(),
+          sessionSampling.stop(),
         ]);
         // Stopped only once the responder is gone, never before: the loop is
         // still turning while the shutdown above runs, and a check arriving in

@@ -1,3 +1,4 @@
+import type { StagedFile } from '../staged-file.ts';
 import { cloneDeep, isEqual, merge, mergeWith } from 'lodash-es';
 import { v4 as uuidV4 } from 'uuid';
 
@@ -52,6 +53,7 @@ import {
   type EntryPosition,
   type OperationErrorCode,
   type OperationProgram,
+  unresolvableAsUndefined,
 } from './types.ts';
 import {
   OperationReadTally,
@@ -63,6 +65,7 @@ import {
 import type { LooseSingleCardDocument } from '../index.ts';
 import { rri, type RealmResourceIdentifier } from '../realm-identifiers.ts';
 import type { OperationTemplate } from './types.ts';
+import type { CreateLanding } from './gate.ts';
 
 // ============================================================================
 // The `create`, `update` and `delete` executors.
@@ -246,7 +249,7 @@ export interface UpdateEntry extends EntryCommon {
   // The file's new content. Text through the operations envelope; raw bytes
   // when the facade dispatches an upload, which is why the two spellings are
   // one member rather than a text one and a binary one.
-  content?: string | Uint8Array;
+  content?: string | Uint8Array | StagedFile;
   // Replace the bytes stored at the target verbatim, whatever they are — the
   // one way an update reaches a module's source, a card's stored `.json`, or a
   // path that holds nothing yet.
@@ -336,7 +339,7 @@ export interface StagedWrite {
   content: StagedContent;
 }
 
-export type StagedContent = string | Uint8Array | SplicedSource;
+export type StagedContent = string | Uint8Array | SplicedSource | StagedFile;
 
 // Content one entry adds to the end of a file. Distinct from a write because
 // what it names is not the file's next content but an addition to it: the
@@ -810,10 +813,17 @@ export async function stageUpdate(
   // win cleanly.
   let merged = cloneDeep(original);
   clearReplacedArrayFieldMeta(merged.meta, patch.attributes);
-  let primary = mergeWith(merged, patch, (_target, source: unknown) =>
-    // A patched array replaces the original rather than merging into it —
-    // merging would make removing an item impossible.
-    Array.isArray(source) ? source : undefined,
+  // Relationships are merged on their own below, so the result doesn't depend
+  // on whether a patch's `<field>` key lands before or after the stored
+  // `<field>.0`, `<field>.1`, ….
+  let { relationships: _relationships, ...patchWithoutRelationships } = patch;
+  let primary = mergeWith(
+    merged,
+    patchWithoutRelationships,
+    (_target, source: unknown) =>
+      // A patched array replaces the original rather than merging into it —
+      // merging would make removing an item impossible.
+      Array.isArray(source) ? source : undefined,
   );
   if (patch.attributes && primary.attributes) {
     await replacePrimitiveValues(
@@ -921,12 +931,9 @@ async function replacePrimitiveValues(
   if (!adoptsFrom || !Object.values(patch).some(isPlainRecord)) {
     return;
   }
-  let definition: Definition | undefined;
-  try {
-    definition = await ctx.lookupDefinition(adoptsFrom, url);
-  } catch {
-    definition = undefined;
-  }
+  let definition = await unresolvableAsUndefined(() =>
+    ctx.lookupDefinition(adoptsFrom, url),
+  );
   if (!definition) {
     throw new OperationFailure({
       id: url.href,
@@ -990,7 +997,7 @@ async function replacePrimitiveValues(
 // once they dispatch through here.
 async function stageFileUpdate(
   entry: UpdateEntry,
-  content: string | Uint8Array,
+  content: string | Uint8Array | StagedFile,
   url: URL,
   ctx: StagingContext,
 ): Promise<StagedChange> {
@@ -1039,6 +1046,27 @@ async function stageFileUpdate(
       refuse(
         `${url.href} holds a card's stored source; an update on a card is ` +
           `the merge its document describes, not a replacement of its bytes`,
+      );
+    }
+    if (
+      path.endsWith('.json') &&
+      (typeof content === 'string' || content instanceof Uint8Array) &&
+      cardResourceIn(
+        typeof content === 'string'
+          ? content
+          : new TextDecoder().decode(content),
+      ) !== undefined
+    ) {
+      // The bytes would turn a data file into a card's stored source. A file's
+      // update leaves it the kind of file it is: a grant on a data file's type
+      // admits it, and a card a grant admits is made by a create of its own
+      // type, which is the one place its grants are matched. Classified the
+      // way the indexer classifies a `.json` — by its `data` alone — so a
+      // document that is a card to the indexer is one here too, whatever else
+      // it carries beside its `data`.
+      refuse(
+        `${url.href} would hold a card's stored source; a card is made by a ` +
+          `create, not by an update on a file`,
       );
     }
     if (!meta && (await ctx.fileExists(`${path}.json` as LocalPath))) {
@@ -1373,7 +1401,6 @@ let bxlMutation: Promise<BxlMutationModule> | undefined;
 
 function loadBxlMutation(): Promise<BxlMutationModule> {
   // The cast is what keeps the specifier opaque to TypeScript; see above.
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
   bxlMutation ??= import('@cardstack/bxl/mutation' as string).then(
     (module) => module as BxlMutationModule,
   );
@@ -2192,6 +2219,42 @@ export function createIdentity(
     : stagedIdentity(type, lid ?? uuidV4(), entry.directory, paths);
 }
 
+// Where a create's card will be stored, for the gate to match a grant's paths
+// against before anything is written. It is the path `createIdentity` stages:
+// the same type, id and directory go into the same path math. The file is
+// named only where the id is fixed before the batch runs, which is where the
+// create names a `lid` and the batch doesn't mint ids. Otherwise the realm
+// picks the id, so only the directory the card lands in is known.
+//
+// A `lid` or directory the path math refuses places the card nowhere, and
+// undefined comes back: only a grant with no path limit, in a rule with none,
+// can admit such a create, and staging it refuses it as it refuses any such
+// create.
+export function createLanding(
+  adoptsFrom: CodeRef | undefined,
+  lid: string | undefined,
+  directory: string | undefined,
+  paths: RealmPaths,
+  { mintIds = false }: { mintIds?: boolean } = {},
+): CreateLanding | undefined {
+  let fixedId = mintIds ? undefined : lid;
+  let path: LocalPath;
+  try {
+    ({ path } = stagedIdentity(
+      adoptsFrom,
+      fixedId ?? uuidV4(),
+      directory,
+      paths,
+    ));
+  } catch {
+    return undefined;
+  }
+  let landsIn = path.slice(0, path.lastIndexOf('/') + 1);
+  return fixedId !== undefined
+    ? { directory: landsIn, file: path }
+    : { directory: landsIn };
+}
+
 // The identity a card takes in a batch that mints its ids (see
 // `CommitBatchOptions.mintIds`). The local id the caller sent is still held to
 // the rule any id is, so what a batch accepts of a request doesn't depend on
@@ -2268,7 +2331,8 @@ function promoteStagedLinks(resource: CardResource, ctx: StagingContext): void {
       // realm, so the batch does not write it — and serialization records a
       // link it cannot resolve as an explicit null. The card is stored saying
       // the edge is empty, rather than saying it points at a URL nothing is
-      // stored under.
+      // stored under, unless a patch leaves a stored `linksTo` there (see
+      // `mergeRelationships`).
       return;
     }
     relationship.links = { self: stagedLid(lid, ctx).id };

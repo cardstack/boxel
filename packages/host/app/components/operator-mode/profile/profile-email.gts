@@ -7,6 +7,8 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import { eq, not } from '@cardstack/pretui/helpers';
+import { ignoredByPasswordManagers } from '@cardstack/pretui/password-managers';
 import { restartableTask, timeout } from 'ember-concurrency';
 
 import { v4 as uuidv4 } from 'uuid';
@@ -16,8 +18,6 @@ import {
   BoxelInput,
   FieldContainer,
 } from '@cardstack/boxel-ui/components';
-
-import { not, eq } from '@cardstack/boxel-ui/helpers';
 
 import {
   CheckMark,
@@ -267,6 +267,7 @@ export default class ProfileEmail extends Component<Signature> {
             @onInput={{this.setEmail}}
             @errorMessage={{this.emailError}}
             @state={{this.emailValidationState}}
+            {{ignoredByPasswordManagers}}
           />
           <div class='warning-box' data-test-email-validation-msg>
             <div class='warning-title'>

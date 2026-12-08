@@ -37,6 +37,13 @@ export default class LoaderService extends Service {
   @service declare private network: NetworkService;
   @service declare private session: SessionService;
 
+  // Every module any of this page's loaders has evaluated. Each loader the
+  // service creates shares it, so a loader's evaluations can say which of
+  // them are a module evaluated again, as opposed to a module evaluated for
+  // the first time on this page. Declared ahead of `loader`, whose
+  // initializer reads it.
+  #evaluatedOnPage = new Set<string>();
+
   @tracked public loader = this.makeInstance();
   private resetTime: number | undefined;
 
@@ -54,6 +61,22 @@ export default class LoaderService extends Service {
   // index event never arrived (a logout, a failed indexing pass) cannot leave
   // a record for the next session, which has its own idea of what it loaded.
   private flushedForCodeChange = new Set<string>();
+
+  // How many times `loader` has been replaced, and what asked for the most
+  // recent replacement. A replacement discards every evaluated module, so a
+  // reader that remembers the count it last saw can tell that the next build
+  // starts from an empty graph, and why, even when the replacement came from
+  // somewhere that reader never hears from.
+  #replacementCount = 0;
+  #lastReplacementReason: string | undefined;
+
+  public get replacementCount(): number {
+    return this.#replacementCount;
+  }
+
+  public get lastReplacementReason(): string | undefined {
+    return this.#lastReplacementReason;
+  }
 
   constructor(owner: Owner) {
     super(owner);
@@ -86,10 +109,24 @@ export default class LoaderService extends Service {
     log.debug(`resetting loader for session boundary (${reason ?? ''})`);
     this.clearSessionCaches();
     let previous = this.loader;
-    this.loader = this.publish(
-      previous ? Loader.cloneLoader(previous) : this.makeInstance(),
+    this.replaceLoader(
+      previous,
+      this.publish(
+        previous ? Loader.cloneLoader(previous) : this.makeInstance(),
+      ),
+      `session boundary (${reason ?? ''})`,
     );
+  }
+
+  private replaceLoader(
+    previous: Loader | undefined,
+    next: Loader,
+    reason: string | undefined,
+  ) {
+    this.loader = next;
     previous?.dispose();
+    this.#replacementCount++;
+    this.#lastReplacementReason = reason;
   }
 
   // Whether this module was among those a code change flushed out of the
@@ -100,6 +137,19 @@ export default class LoaderService extends Service {
   public wasModuleFlushedForCodeChange(moduleIdentifier: string): boolean {
     let key = this.loader?.moduleKey(moduleIdentifier);
     return key ? this.flushedForCodeChange.has(key) : false;
+  }
+
+  // Every module that counts as loaded in the sense above — loaded by the
+  // current loader, or by one a code change discarded — keyed the way the
+  // loader keys module identity. For a caller that has to ask the question of
+  // a whole realm rather than of one module it can name.
+  public get loadedOrFlushedModuleKeys(): string[] {
+    return [
+      ...new Set([
+        ...(this.loader?.loadedModuleKeys ?? []),
+        ...this.flushedForCodeChange,
+      ]),
+    ];
   }
 
   // Called whenever the loader is actually replaced. A code-change flush makes
@@ -138,9 +188,9 @@ export default class LoaderService extends Service {
       this.resetTime = Date.now();
       log.debug(`resetting loader (clearFetchCache, ${options.reason ?? ''})`);
       clearFetchCache();
-      this.recordLoaderReplacement(this.loader, options.codeChange);
-      this.loader?.dispose();
-      this.loader = this.makeInstance();
+      let previous = this.loader;
+      this.recordLoaderReplacement(previous, options.codeChange);
+      this.replaceLoader(previous, this.makeInstance(), options.reason);
       return;
     }
 
@@ -156,12 +206,13 @@ export default class LoaderService extends Service {
       // caching when rebuilding the loader state
       let previous = this.loader;
       this.recordLoaderReplacement(previous, options?.codeChange);
-      if (previous) {
-        this.loader = this.publish(Loader.cloneLoader(previous));
-        previous.dispose();
-      } else {
-        this.loader = this.makeInstance();
-      }
+      this.replaceLoader(
+        previous,
+        previous
+          ? this.publish(Loader.cloneLoader(previous))
+          : this.makeInstance(),
+        options?.reason,
+      );
     }
     // A debounced call returns without replacing the loader, so nothing was
     // flushed: no records are written, and none are dropped — the live loader
@@ -222,6 +273,7 @@ export default class LoaderService extends Service {
   // taking the global over would redirect every bundled module in the
   // application for as long as it lived.
   private publish(loader: Loader): Loader {
+    loader.sharedEvaluatedModules = this.#evaluatedOnPage;
     (globalThis as Record<string, unknown>)[bundledModuleLoaderGlobal] = loader;
     return loader;
   }

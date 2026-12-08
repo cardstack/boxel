@@ -21,6 +21,11 @@ import { spawn } from 'node:child_process';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import {
+  isAbsoluteIdentifier,
+  resolveRRIReference,
+} from '@cardstack/runtime-common/realm-identifiers';
+
 import { loginWithPassword } from './matrix-api.ts';
 import { RealmClient, type CardDocument } from './realm-api.ts';
 import { loadEvaluationBundle, type Evaluation } from './eval-card.ts';
@@ -54,6 +59,8 @@ interface SessionRow {
   verdict: string;
   turns: number | undefined;
   cost: string;
+  // `met / checked` when the evaluation sets `expectedReads`.
+  routing?: string;
   roomId: string | undefined;
   resultCardUrl: string | undefined;
   screenshot?: string | undefined;
@@ -126,7 +133,7 @@ function parseArgs(argv: string[]): Args {
 // eval-realm/Evaluation/ (with or without `.json`), which `pnpm eval:setup`
 // pushes to the writer's evaluations workspace.
 function evaluationUrl(nameOrUrl: string): string {
-  if (/^https?:\/\//.test(nameOrUrl)) {
+  if (isAbsoluteIdentifier(nameOrUrl)) {
     return nameOrUrl;
   }
   let name = nameOrUrl.replace(/\.json$/, '');
@@ -149,7 +156,7 @@ function newSessionId(evaluationName: string) {
 }
 
 function cardModule(evaluation: Evaluation) {
-  return new URL(evaluation.adoptsFrom.module, evaluation.url).href;
+  return resolveRRIReference(evaluation.adoptsFrom.module, evaluation.url);
 }
 
 function fileLink(url: string) {
@@ -260,6 +267,14 @@ async function createResultCard(
         turnsCount: a?.turns ?? null,
         cachingRate: cachingRate(result),
         qualityScore: null,
+        routingMet: result.routing?.met ?? null,
+        routingChecked: result.routing?.checked ?? null,
+        routing: (result.routing?.prompts ?? []).map((row) => ({
+          prompt: row.prompt,
+          expected: row.expected,
+          opened: row.opened,
+          outcome: row.outcome,
+        })),
         startedAt: result.startedAt,
         endedAt: result.endedAt ?? new Date().toISOString(),
         toolCalls: toolCallsText(result),
@@ -379,7 +394,7 @@ async function main() {
   let client = new RealmClient(credentials.accessToken, credentials.userId);
   let evaluation = await loadEvaluationBundle(client, args.evalCardUrl);
   if (
-    evaluation.pipelineApprovals.some(({ keyFrom }) => keyFrom === 'share') &&
+    evaluation.automationApprovals.some(({ keyFrom }) => keyFrom === 'share') &&
     !(await canLogIn(SHARE_OWNER, evalPassword))
   ) {
     throw new Error(
@@ -497,6 +512,9 @@ async function main() {
       verdict: result.verdict,
       turns: result.analysis?.turns,
       cost: result.analysis ? `$${result.analysis.costUsd.toFixed(3)}` : '–',
+      routing: result.routing
+        ? `${result.routing.met} / ${result.routing.checked}`
+        : undefined,
       roomId: result.roomId,
       resultCardUrl,
     });
@@ -535,6 +553,7 @@ async function main() {
   for (let row of rows) {
     console.log(
       `[eval] ${row.grade} ${row.model}: ${row.verdict}, ${row.turns ?? '–'} turns, ${row.cost}` +
+        (row.routing ? `, routing ${row.routing}` : '') +
         (row.roomId ? `, room ${row.roomId}` : '') +
         (row.resultCardUrl ? `\n       result card ${row.resultCardUrl}` : ''),
     );

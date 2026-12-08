@@ -13,11 +13,7 @@ import { Descriptions } from './descriptions';
 import type { DataColumn, FilterState } from './data-table';
 import type { DescriptionsItem } from './descriptions';
 import type { ListingSizeArg } from '../internal/reading-listing';
-import type {
-  RowKey,
-  SelectionMode,
-  SortState,
-} from '../data-component';
+import type { RowKey, SelectionMode, SortState } from '../data-component';
 import { GRADES, LOTS, MODES, SIZES, lotLabel } from '../examples-listing';
 import type { Lot } from '../examples-listing';
 
@@ -48,15 +44,15 @@ const PINNED_COLUMNS: DataColumn<Lot>[] = COLUMNS.map((col) =>
   col.key === 'id' ? { ...col, pin: 'start' as const } : col,
 );
 
-
 class DataTableUsage extends Component {
   modes = MODES;
-  sizes = SIZES;
+  // 'default' is no step: the table reads --pretui-data-table-font-size.
+  sizes = ['default', ...SIZES];
   lots = LOTS;
   columns = COLUMNS;
 
   @tracked selectionMode: SelectionMode = 'multi';
-  @tracked size: ListingSizeArg = 'm';
+  @tracked size: ListingSizeArg = 'default';
   @tracked pinFirst = false;
   @tracked striped = true;
   @tracked flush = false;
@@ -64,7 +60,27 @@ class DataTableUsage extends Component {
   @tracked showDetail = true;
   @tracked lastSort = '—';
   @tracked lastSelection = '—';
+  @tracked lastActivated = '—';
   @tracked lastFilters = '—';
+
+  get usage() {
+    let bits = [
+      '@columns={{this.columns}}',
+      '@rows={{this.rows}}',
+      '@key={{this.rowKey}}',
+      '@caption="Lots booked this season"',
+    ];
+    if (this.size !== 'default') bits.push(`@size="${this.size}"`);
+    if (this.selectionMode !== 'none')
+      bits.push(`@selectionMode="${this.selectionMode}"`);
+    if (!this.striped) bits.push('@striped={{false}}');
+    if (this.flush) bits.push('@flush={{true}}');
+    if (this.pageSize) bits.push(`@pageSize={{${this.pageSize}}}`);
+    bits.push('@onSortChange={{this.onSortChange}}');
+    return this.showDetail
+      ? `<DataTable ${bits.join(' ')}>\n  <:expanded as |row|>…</:expanded>\n</DataTable>`
+      : `<DataTable ${bits.join(' ')} />`;
+  }
 
   setSelectionMode = (v: string) => (this.selectionMode = v as SelectionMode);
   setSize = (v: string) => (this.size = v as ListingSizeArg);
@@ -81,6 +97,9 @@ class DataTableUsage extends Component {
   rowKey = (row: Lot): RowKey => row.id;
   rowLabel = (row: Lot): string => lotLabel(row);
 
+  onActivate = (row: Lot) => {
+    this.lastActivated = row.id;
+  };
   onSortChange = (sort: SortState | null) => {
     this.lastSort = sort ? sort.key + ' ' + sort.dir : 'unsorted';
   };
@@ -123,6 +142,7 @@ class DataTableUsage extends Component {
   <template>
     <FreestyleUsage
       @name='DataTable'
+      @source={{this.usage}}
       @slug='data-table'
       @description='The record listing: sortable headers with real aria-sort, per-column filters in the toolbar, a column switcher, row selection, expandable detail rows, pinned columns and density. It is NOT the spreadsheet — that is Sheet — and it is not the markup primitive Table.'
     >
@@ -133,6 +153,8 @@ class DataTableUsage extends Component {
               <strong>{{this.lastSort}}</strong></span>
             <span>selected
               <strong>{{this.lastSelection}}</strong></span>
+            <span>activated
+              <strong>{{this.lastActivated}}</strong></span>
             <span>filters
               <strong>{{this.lastFilters}}</strong></span>
           </div>
@@ -152,6 +174,7 @@ class DataTableUsage extends Component {
               @itemNoun='lot'
               @minWidth='46rem'
               @onSortChange={{this.onSortChange}}
+              @onActivate={{this.onActivate}}
               @onSelectionChange={{this.onSelectionChange}}
               @onFiltersChange={{this.onFiltersChange}}
             >
@@ -226,8 +249,8 @@ class DataTableUsage extends Component {
           @name='size'
           @value={{this.size}}
           @options={{this.sizes}}
-          @defaultValue='m'
-          @description='Density. The house scale is xs|s|m|l|xl and it sets the host font-size only, so every internal dimension scales together. sm/md/lg/default/small/medium/large/middle are accepted spellings.'
+          @defaultValue='default'
+          @description='Density. The house scale xs|s|m|l|xl sets the host font-size only, so every internal dimension scales together. Each size reads its --pretui-size-* knob, falling back to --boxel-font-size-2xs (xs and s), -xs (m), -sm (l) and --boxel-font-size (xl). Omitted, the size is --boxel-font-size-xs, or --pretui-data-table-font-size when that is set. sm/md/lg/default/small/medium/large/middle are accepted spellings.'
           @onInput={{this.setSize}}
         />
         <Args.String
@@ -237,6 +260,10 @@ class DataTableUsage extends Component {
           @defaultValue='none'
           @description="'none', 'single' or 'multi'. multi adds a header select-all whose mixed state is a real indeterminate checkbox, so it announces aria-checked mixed. Every selected tr carries aria-selected as well as data-selected."
           @onInput={{this.setSelectionMode}}
+        />
+        <Args.Action
+          @name='onActivate'
+          @description='(row, index). A click on the row (not on a control or widget inside it, and not the end of a text selection) or Enter on the focused row. With selectionMode on, a row click still activates; selection stays on the checkbox or radio. Omitted, rows are not focusable and have no pointer cursor.'
         />
         <Args.Bool
           @name='pinFirst (demo knob)'
@@ -307,19 +334,27 @@ class DataTableUsage extends Component {
           @hideControls={{true}}
         />
       </:api>
+      <:cssVars as |Css|>
+        <Css.Basic
+          @name='pretui-data-table-font-size'
+          @type='dimension'
+          @description='Exact font-size for a table with no @size, such as var(--boxel-font-size-sm). Set on the table or any ancestor; @size wins over it, and each size is retuned by its own --pretui-size-* knob.'
+          @defaultValue='var(--boxel-font-size-xs)'
+        />
+      </:cssVars>
     </FreestyleUsage>
     <style scoped>
       .dt-demo {
         display: grid;
-        gap: var(--space-4, 11px);
+        gap: var(--boxel-sp-sm);
         min-width: 0;
       }
       .dt-readout {
         display: flex;
         flex-wrap: wrap;
-        gap: var(--space-4, 11px);
+        gap: var(--boxel-sp-sm);
         font-family: var(--font-mono);
-        font-size: var(--text-ui-sm, 11.5px);
+        font-size: var(--boxel-font-size-xs);
         color: var(--muted-foreground);
       }
       .dt-readout strong {

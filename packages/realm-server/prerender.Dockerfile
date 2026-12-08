@@ -12,11 +12,16 @@ WORKDIR /realm-server
 # install layer below from the registry build cache until something it depends
 # on changes; this value is one of those inputs. When a Chrome security release
 # lands, raise it to the fixed version: the layer then reinstalls from the
-# current stable package instead of keeping the cached browser.
-ARG CHROME_MIN_VERSION=156.0.8078.79
+# current stable package instead of keeping the cached browser. Raise the
+# Chrome for Testing pin in the repo-root `.puppeteerrc.cjs` along with it:
+# that pin is the browser Puppeteer launches on machines with no installed
+# Chrome, and it must not fall below this value.
+ARG CHROME_MIN_VERSION=157.0.8103.50
 
 # Install Chrome dependencies required by Puppeteer; the google-chrome package
-# drags in the shared libraries that Chromium needs at runtime.
+# drags in the shared libraries that Chromium needs at runtime. Google's apt
+# repository has amd64 and arm64 builds of the same release, so the source
+# names the architecture this image is built for.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -51,7 +56,7 @@ RUN apt-get update \
     fonts-kacst \
     fonts-freefont-ttf \
     && wget -q -O - https://dl-ssl.google.com/linux/linux_signing_key.pub | apt-key add - \
-    && sh -c 'echo "deb [arch=amd64] http://dl.google.com/linux/chrome/deb/ stable main" >> /etc/apt/sources.list.d/google.list' \
+    && sh -c 'echo "deb [arch=$(dpkg --print-architecture)] http://dl.google.com/linux/chrome/deb/ stable main" >> /etc/apt/sources.list.d/google.list' \
     && apt-get update \
     && apt-get install -y --no-install-recommends google-chrome-stable \
     && chrome_version="$(dpkg-query -W -f='${Version}' google-chrome-stable)" \
@@ -70,7 +75,6 @@ RUN groupadd -r pptruser \
 ENV PUPPETEER_CACHE_DIR=/home/pptruser/.cache/puppeteer
 ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/google-chrome-stable
 ENV PUPPETEER_SKIP_DOWNLOAD=true
-ENV PUPPETEER_DISABLE_SANDBOX=true
 ENV PUPPETEER_CHROME_ARGS="--disable-dev-shm-usage"
 
 RUN mkdir -p /home/pptruser/Downloads "${PUPPETEER_CACHE_DIR}"

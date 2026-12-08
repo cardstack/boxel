@@ -33,12 +33,17 @@ import type Owner from '@ember/owner';
 import Component from '@glimmer/component';
 import { trackedObject } from '@ember/reactive/collections';
 
+import { Alert } from '@cardstack/pretui/components/alert';
+import { EmptyState } from '@cardstack/pretui/components/empty-state';
+
 import {
   deleteKey,
   listBindings,
   declinePolicyNotice,
+  approvalNotices,
   limitNotices,
   listKeys,
+  markApprovalNoticesRead,
   markLimitNoticesRead,
   markPolicyNoticesRead,
   policyNotices,
@@ -49,19 +54,21 @@ import {
   unshare,
   type KeyBinding,
   type KeyGrant,
+  type KeyApprovalNotice,
   type KeyLimitNotice,
   type KeyPolicyNotice,
 } from '../../security/keys.ts';
 import BusyMessage from '../../components/busy-message.gts';
-import Button from '../../components/button.gts';
-import RefreshCw from '../../components/icons/refresh-cw.gts';
-import ShareIcon from '../../components/icons/share-2.gts';
-import Trash from '../../components/icons/trash-2.gts';
+import { Button } from '@cardstack/pretui/components/button';
+import RefreshCw from '@cardstack/boxel-icons/refresh-cw';
+import ShareIcon from '@cardstack/boxel-icons/share-2';
+import Trash from '@cardstack/boxel-icons/trash-2';
 import IconPlus from '../../components/icons/icon-plus.gts';
-import { eq } from '../../helpers/truth-helpers.ts';
+import { eq } from '@cardstack/pretui/helpers';
 import { navigation } from '../navigation.js';
 import { keySharePath, keyUsePath } from '../pages.js';
 import { pageURL } from '../urls.js';
+import { pageTitle, withWayBack } from './trail.ts';
 
 import AnonymousUseFields, {
   anonymousCapOf,
@@ -83,6 +90,7 @@ import type {
 import EditPage from './edit-page.gts';
 import KeyFields from './key-fields.gts';
 import KeyGrants from './key-grants.gts';
+import KeyApprovalNotices from './key-approval-notices.gts';
 import KeyLimitNotices from './key-limit-notices.gts';
 import KeyPolicyNotices from './key-policy-notices.gts';
 import KeyTile from './key-tile.gts';
@@ -109,23 +117,28 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
   <template>
     {{#if this.state.loadFailed}}
       <LoadFailed
-        @heading='Your keys'
+        @heading={{this.title}}
         @failure={{this.state.loadFailed}}
         @onRetry={{this.retry}}
       />
     {{else}}
-      <EditPage @heading='Your keys' data-test-key-page>
+      <EditPage @heading={{this.title}} data-test-key-page>
         <:intro>Keys you add here are encrypted, and nothing can read them back.
           Cards can send a key only to the places you approve for it.</:intro>
         <:default>
           {{#if this.state.error}}
-            <div class='keys-error' role='alert' data-test-keys-error>
-              {{this.state.error}}
-            </div>
+            <Alert @tone='danger' role='alert'>
+              <span data-test-keys-error>{{this.state.error}}</span>
+            </Alert>
           {{/if}}
           {{#if this.state.loading}}
             <BusyMessage @title='Loading…' />
           {{else}}
+            <KeyApprovalNotices
+              @notices={{this.state.approvalNotices}}
+              @onApprove={{this.openApproval}}
+              @onShareKey={{this.openShareKey}}
+            />
             <KeyLimitNotices
               @notices={{this.state.limitNotices}}
               @showsKeyUsage={{this.showsKeyUsage}}
@@ -176,8 +189,8 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
                           {{#unless (eq key.kind 'oauth-connection')}}
                             <Button
                               class='action'
-                              @kind='secondary'
-                              @size='extra-small'
+                              @variant='secondary'
+                              @size='xs'
                               aria-describedby='key-name-{{key.id}}'
                               data-test-key-share
                               {{on 'click' (fn this.share key)}}
@@ -187,8 +200,8 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
                               />Share with Workspace</Button>
                             <Button
                               class='action'
-                              @kind='secondary'
-                              @size='extra-small'
+                              @variant='secondary'
+                              @size='xs'
                               aria-describedby='key-name-{{key.id}}'
                               data-test-key-replace
                               {{on 'click' (fn this.startReplace key)}}
@@ -200,8 +213,8 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
                           {{#if (this.usableWithCard key)}}
                             <Button
                               class='action'
-                              @kind='secondary'
-                              @size='extra-small'
+                              @variant='secondary'
+                              @size='xs'
                               aria-describedby='key-name-{{key.id}}'
                               data-test-key-use
                               {{on 'click' (fn this.useWithCard key)}}
@@ -213,6 +226,7 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
                         <form
                           class='panel'
                           novalidate
+                          data-form-type='other'
                           {{on 'submit' this.replace}}
                           data-test-key-replace-form
                         >
@@ -249,14 +263,14 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
                           <div class='panel-actions'>
                             <Button
                               type='button'
-                              @kind='secondary'
-                              @size='small'
+                              @variant='secondary'
+                              @size='s'
                               {{on 'click' this.cancel}}
                             >Cancel</Button>
                             <Button
                               type='submit'
-                              @kind='primary'
-                              @size='small'
+                              @variant='primary'
+                              @size='s'
                               @disabled={{this.replaceDisabled}}
                               @loading={{this.form.saving}}
                               data-test-key-replace-save
@@ -267,6 +281,7 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
                         <form
                           class='panel'
                           novalidate
+                          data-form-type='other'
                           {{on 'submit' this.saveAnonymousUse}}
                           data-anonymous-use-panel
                           data-test-key-anonymous-use-form
@@ -284,14 +299,14 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
                           <div class='panel-actions'>
                             <Button
                               type='button'
-                              @kind='secondary'
-                              @size='small'
+                              @variant='secondary'
+                              @size='s'
                               {{on 'click' this.cancel}}
                             >Cancel</Button>
                             <Button
                               type='submit'
-                              @kind='primary'
-                              @size='small'
+                              @variant='primary'
+                              @size='s'
                               @disabled={{this.anonymousUseDisabled}}
                               @loading={{this.form.saving}}
                               data-test-key-anonymous-use-save
@@ -330,14 +345,14 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
                           <div class='panel-actions'>
                             <Button
                               type='button'
-                              @kind='secondary'
-                              @size='small'
+                              @variant='secondary'
+                              @size='s'
                               {{on 'click' this.cancel}}
                             >Cancel</Button>
                             <Button
                               type='button'
-                              @kind='destructive'
-                              @size='small'
+                              @variant='destructive'
+                              @size='s'
                               @disabled={{this.loadingShares}}
                               @loading={{this.form.saving}}
                               data-test-key-delete-confirm-button
@@ -347,30 +362,30 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
                         </div>
                       {{/if}}
                     </div>
-                    <button
-                      type='button'
+                    <Button
                       class='remove'
-                      aria-label='Delete {{key.name}}'
+                      @variant='ghost'
+                      @display='icon'
+                      @icon={{Trash}}
+                      @label='Delete {{key.name}}'
                       data-test-key-delete
                       {{on 'click' (fn this.startDelete key)}}
-                    ><Trash
-                        width='18'
-                        height='18'
-                        aria-hidden='true'
-                      /></button>
+                    >Delete {{key.name}}</Button>
                   </li>
                 {{/each}}
               </ul>
             {{else}}
-              <p class='empty' data-test-key-list-empty>You haven’t added any
-                keys.</p>
+              <EmptyState
+                @size='s'
+                @title='You haven’t added any keys.'
+                data-test-key-list-empty
+              />
             {{/if}}
             <div class='add-actions'>
               <Button
                 class='add-new'
-                @kind='secondary'
-                @size='tall'
-                @rectangular={{true}}
+                @variant='secondary'
+                @size='l'
                 data-test-key-page-add
                 {{on 'click' this.add}}
               ><IconPlus
@@ -381,9 +396,8 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
                 />Add a key</Button>
               <Button
                 class='add-new'
-                @kind='secondary'
-                @size='tall'
-                @rectangular={{true}}
+                @variant='secondary'
+                @size='l'
                 data-test-key-page-connect
                 {{on 'click' this.connect}}
               ><IconPlus
@@ -399,12 +413,6 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
     {{/if}}
 
     <style scoped>
-      .keys-error {
-        color: var(--destructive-ink, var(--boxel-danger));
-        font-size: var(--boxel-font-size-xs);
-        line-height: var(--boxel-line-height-xs);
-        font-weight: 500;
-      }
       .list {
         list-style: none;
         margin: 0;
@@ -418,28 +426,19 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
         gap: var(--boxel-sp-xs);
         align-items: start;
       }
+      /* Icon-only, as tall as the tile's header, with an 18px icon. */
       .remove {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
+        --pretui-button-h: 4rem;
         width: var(--boxel-icon-lg);
-        height: 4rem;
-        padding: 0;
-        border: 0;
-        border-radius: var(--boxel-border-radius);
-        background: none;
+        font-size: 0.9rem;
         color: var(--muted-foreground);
-        cursor: pointer;
       }
       .remove:focus-visible,
       .remove:hover {
         color: var(--destructive, var(--boxel-danger));
       }
-      .remove:focus-visible {
-        outline: 2px solid var(--ring, var(--boxel-highlight));
-      }
       .action {
-        gap: var(--boxel-sp-5xs, 0.25rem);
+        --pretui-button-gap: var(--boxel-sp-5xs, 0.25rem);
       }
       .action-icon {
         width: 0.75rem;
@@ -484,19 +483,13 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
         color: var(--muted-foreground);
         font-size: var(--boxel-font-size-xs);
       }
-      .empty {
-        margin: 0;
-        font-size: var(--boxel-font-size-sm);
-        line-height: var(--boxel-line-height-sm);
-        color: var(--muted-foreground);
-      }
       .add-actions {
         display: flex;
         flex-wrap: wrap;
         gap: var(--boxel-sp-xs);
       }
       .add-new {
-        gap: var(--boxel-sp-3xs);
+        --pretui-button-gap: var(--boxel-sp-3xs);
         width: fit-content;
       }
       .plus {
@@ -504,6 +497,8 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
       }
     </style>
   </template>
+
+  private title = pageTitle('keys');
 
   private state = trackedObject({
     loading: true,
@@ -516,6 +511,9 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
     // Where the user's shares and keys reached a limit this day or month.
     // Empty when there are none, or when they can't be read.
     limitNotices: [] as KeyLimitNotice[],
+    // Automations that wait for key approval on the user. Empty when there
+    // are none, or when they can't be read.
+    approvalNotices: [] as KeyApprovalNotice[],
     // The request being declined, while it is.
     declining: undefined as string | undefined,
     error: undefined as string | undefined,
@@ -561,9 +559,11 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
       this.state.bindings = await this.readBindings();
       this.state.notices = await this.readNotices();
       this.state.limitNotices = await this.readLimitNotices();
+      this.state.approvalNotices = await this.readApprovalNotices();
       this.args.api.visit.loaded();
       this.markNoticesRead();
       this.markLimitNoticesRead();
+      this.markApprovalNoticesRead();
       this.openAnonymousUseFromFragment();
     } catch (e) {
       if (isSignedOut(e)) {
@@ -640,7 +640,9 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
   // it in its fragment.
   private reconnect = (key: UserKey) =>
     navigation.assign(
-      `${pageURL('connect')}#${new URLSearchParams({ reconnect: key.id })}`,
+      withWayBack(
+        `${pageURL('connect')}#${new URLSearchParams({ reconnect: key.id })}`,
+      ),
     );
 
   // Sharing a key into a realm is a change of its own, made on the share
@@ -674,10 +676,12 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
     share: { id: string },
   ) =>
     navigation.assign(
-      `${pageURL(keyUsePath(key.id))}#${new URLSearchParams({
-        realm: workspace.url,
-        share: share.id,
-      })}`,
+      withWayBack(
+        `${pageURL(keyUsePath(key.id))}#${new URLSearchParams({
+          realm: workspace.url,
+          share: share.id,
+        })}`,
+      ),
     );
 
   // Removing a grant revokes the approvals that send under it, so both lists
@@ -755,6 +759,48 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
     });
   }
 
+  // The keys are the page; key approval notices that can't be read are left
+  // out.
+  private readApprovalNotices = async (): Promise<KeyApprovalNotice[]> => {
+    try {
+      return await approvalNotices(this.args.api.config);
+    } catch (e) {
+      if (isSignedOut(e)) {
+        throw e;
+      }
+      return [];
+    }
+  };
+
+  // As for policy notices: what this page lists has been seen.
+  private markApprovalNoticesRead() {
+    let unread = this.state.approvalNotices
+      .filter((notice) => !notice.readAt)
+      .map((notice) => notice.id);
+    if (unread.length === 0) {
+      return;
+    }
+    markApprovalNoticesRead(this.args.api.config, unread).catch((e) => {
+      console.warn(`Could not mark the key approval notices read: ${e}`);
+    });
+  }
+
+  // The approve page for the automation, which gathers every operation the
+  // user's approval is missing for, and comes back here once done.
+  private openApproval = (notice: KeyApprovalNotice) => {
+    let fragment = new URLSearchParams({
+      automation: notice.automation,
+      then: 'keys',
+    });
+    navigation.assign(withWayBack(`${pageURL('approve')}#${fragment}`));
+  };
+
+  // The share-key page for the automation's workspace.
+  private openShareKey = (notice: KeyApprovalNotice) => {
+    let fragment = new URLSearchParams({ realm: notice.realm });
+    navigation.assign(withWayBack(`${pageURL('share-key')}#${fragment}`));
+  };
+
   // Each key's usage panel, by key id, so a limit notice about the key can
   // open it.
   private usagePanels = new Map<string, () => void>();
@@ -789,11 +835,13 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
       return;
     }
     navigation.assign(
-      `${pageURL('share-limits')}#${new URLSearchParams({
-        realm: notice.realm,
-        share: notice.share,
-        then: 'keys',
-      })}`,
+      withWayBack(
+        `${pageURL('share-limits')}#${new URLSearchParams({
+          realm: notice.realm,
+          share: notice.share,
+          then: 'keys',
+        })}`,
+      ),
     );
   };
 

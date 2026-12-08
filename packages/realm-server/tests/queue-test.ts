@@ -20,7 +20,10 @@ import type {
   QueueRunner,
 } from '@cardstack/runtime-common';
 import {
+  automationInitiatedPriority,
   Deferred,
+  forceCancelJobById,
+  INDEX_JOB_TYPES,
   registerQueueJobDefinition,
   systemInitiatedPrerenderHtmlPriority,
   systemInitiatedPriority,
@@ -30,8 +33,10 @@ import {
 import { JobClaimHold } from '@cardstack/runtime-common/jobs/claim-hold';
 import { runSharedTest } from '@cardstack/runtime-common/helpers';
 import {
+  handedOffResult,
   heartbeatJob,
   jobHeartbeatRegistered,
+  jobReleased,
 } from '@cardstack/runtime-common/queue';
 import {
   INCREMENTAL_INDEX_JOB_TIMEOUT_SEC,
@@ -303,6 +308,104 @@ module(basename(import.meta.filename), function () {
         'a job reporting nothing is cut off at its deadline',
       );
       releaseHandler();
+    });
+
+    test('a job cancelled while it runs gives up its worker', async function (assert) {
+      // Deleting a realm cancels its running jobs in the database without
+      // stopping their handlers. A handler that keeps reporting progress never
+      // reaches its deadline, so without a status check the one worker would
+      // stay on the cancelled job, and the job behind it would never start.
+      let releaseHandler!: () => void;
+      let reservationSeen!: number;
+      let heartbeats: ReturnType<typeof setInterval> | undefined;
+      let handlerStarted = new Promise<void>((resolveStarted) => {
+        runner.register(
+          'cancelled-job',
+          async (args: { jobInfo?: { reservationId: number } }) => {
+            reservationSeen = args.jobInfo!.reservationId;
+            heartbeats = setInterval(() => heartbeatJob(reservationSeen), 200);
+            resolveStarted();
+            await new Promise<void>((res) => (releaseHandler = res));
+            return { late: true };
+          },
+        );
+      });
+      runner.register('next-job', async () => ({ ran: true }));
+
+      try {
+        let cancelled = await publisher.publish<{ late: boolean }>({
+          jobType: 'cancelled-job',
+          concurrencyGroup: 'cancelled-group',
+          timeout: 600, // clamped to 2s, which the heartbeats keep re-arming
+          args: { n: 1 },
+        });
+        await handlerStarted;
+        let next = await publisher.publish<{ ran: boolean }>({
+          jobType: 'next-job',
+          concurrencyGroup: 'next-group',
+          timeout: 600,
+          args: { n: 2 },
+        });
+
+        // Past its 2 s deadline: the heartbeats are what keep it running.
+        await new Promise((res) => setTimeout(res, 3000));
+        let [running] = (await adapter.execute(
+          `SELECT status FROM jobs WHERE id = $1`,
+          { bind: [cancelled.id] },
+        )) as { status: string }[];
+        assert.strictEqual(
+          running.status,
+          'unfulfilled',
+          'a handler that reports progress keeps its job past the deadline',
+        );
+
+        await forceCancelJobById(adapter, String(cancelled.id));
+        await assert.rejects(
+          cancelled.done,
+          (e: { message?: string }) =>
+            e?.message === 'User initiated job cancellation',
+          'the cancelled job answers its waiter',
+        );
+
+        let started = Date.now();
+        assert.deepEqual(
+          await next.done,
+          { ran: true },
+          'the job queued behind the cancelled one runs',
+        );
+        assert.ok(
+          Date.now() - started < 10_000,
+          `the worker let go of the cancelled job within a few status checks (took ${Date.now() - started}ms)`,
+        );
+        assert.false(
+          jobHeartbeatRegistered(reservationSeen),
+          'the cancelled job stops being tracked',
+        );
+        assert.true(
+          jobReleased(reservationSeen),
+          'the still-running handler is told it was released',
+        );
+        // The next job runs on the same worker, so the cancelled job's own
+        // verdict was already written when the next one finished.
+        let [row] = (await adapter.execute(
+          `SELECT status, result FROM jobs WHERE id = $1`,
+          { bind: [cancelled.id] },
+        )) as { status: string; result: { message?: string } }[];
+        assert.deepEqual(
+          { status: row.status, message: row.result?.message },
+          { status: 'rejected', message: 'User initiated job cancellation' },
+          "the cancel's verdict stays on the row after the worker lets go",
+        );
+      } finally {
+        clearInterval(heartbeats);
+        releaseHandler?.();
+      }
+      // Once the released handler settles, nothing remembers it.
+      await new Promise((res) => setTimeout(res, 0));
+      assert.false(
+        jobReleased(reservationSeen),
+        'a released handler is forgotten once it settles',
+      );
     });
 
     test('a job cut off at its deadline stops being tracked', async function (assert) {
@@ -958,6 +1061,68 @@ module(basename(import.meta.filename), function () {
           first.id,
           second.id,
           'realm publish does not attach to the in-flight job',
+        );
+
+        release.fulfill();
+        await Promise.all([first.done, second.done]);
+      } finally {
+        release.fulfill();
+        await worker.destroy();
+      }
+    });
+
+    test('from-scratch dedup: a pass that asks for a fresh pass does NOT attach to an in-flight from-scratch', async function (assert) {
+      // The caller changed something a pass reads only when it starts (a
+      // row's modified time, whether the realm has a host URL). The running
+      // pass read it before the change.
+      await runner.destroy();
+      let realmURL = 'http://example.com/from-scratch-fresh-pass/';
+      let started = new Deferred<void>();
+      let release = new Deferred<void>();
+
+      let worker = new PgQueueRunner({
+        adapter,
+        workerId: 'from-scratch-fresh-pass-worker',
+      });
+      worker.register('from-scratch-index', async () => {
+        started.fulfill();
+        await release.promise;
+        return {
+          invalidations: [],
+          ignoreData: {},
+          stats: {
+            instancesIndexed: 0,
+            filesIndexed: 0,
+            instanceErrors: 0,
+            fileErrors: 0,
+            totalIndexEntries: 0,
+          },
+        };
+      });
+
+      try {
+        await worker.start();
+
+        let first = await publishFromScratchIndexJob({
+          priority: 0,
+          args: { realmURL, realmUsername: 'owner', realmEvents: false },
+        });
+        await started.promise;
+
+        let second = await publishFromScratchIndexJob({
+          priority: userInitiatedPriority,
+          args: {
+            realmURL,
+            realmUsername: 'owner',
+            realmEvents: false,
+            freshPass: true,
+          },
+        });
+
+        assert.notStrictEqual(
+          first.id,
+          second.id,
+          'a pass that asks for a fresh pass does not attach to the in-flight job',
         );
 
         release.fulfill();
@@ -1748,6 +1913,303 @@ module(basename(import.meta.filename), function () {
       }
     });
 
+    // A worker whose incremental pass for any URL named in `holds` runs until
+    // the test fulfils that URL's deferred, and returns what the deferred
+    // carries — a pass's result, or a handoff to another job. Every other
+    // pass ends at once, reporting its changes as its invalidations.
+    async function startIncrementalWorker(
+      workerId: string,
+      holds: Map<string, Deferred<unknown>> = new Map(),
+      started: Map<string, Deferred<void>> = new Map(),
+    ) {
+      await runner.destroy();
+      let worker = new PgQueueRunner({ adapter, workerId });
+      worker.register(
+        'incremental-index',
+        async (args: { changes: { url: string }[] }) => {
+          let url = args.changes[0]?.url;
+          let hold = url ? holds.get(url) : undefined;
+          if (url) {
+            started.get(url)?.fulfill();
+          }
+          if (hold) {
+            return await hold.promise;
+          }
+          return passResult(args.changes.map((change) => change.url));
+        },
+      );
+      await worker.start();
+      return worker;
+    }
+
+    function passResult(invalidations: string[]) {
+      return {
+        invalidations,
+        ignoreData: {},
+        stats: {
+          instancesIndexed: 0,
+          filesIndexed: 0,
+          instanceErrors: 0,
+          fileErrors: 0,
+          totalIndexEntries: 0,
+        },
+      };
+    }
+
+    function saveOf(realmURL: string, file: string, clientRequestId: string) {
+      return publishIncrementalIndexJob({
+        clientRequestId,
+        args: {
+          realmURL,
+          realmUsername: 'owner',
+          ignoreData: {},
+          changes: [{ url: `${realmURL}${file}`, operation: 'update' }],
+          announcesOwnWrite: true,
+        },
+      });
+    }
+
+    test('handOff merges a running job only into the pending job the coalesce rule picks', async function (assert) {
+      let realmURL = 'http://example.com/hand-off-target/';
+      let otherRealmURL = 'http://example.com/hand-off-other-lane/';
+      let release = new Deferred<unknown>();
+      let started = new Deferred<void>();
+      let worker = await startIncrementalWorker(
+        'hand-off-target-worker',
+        new Map([[`${realmURL}a.gts`, release]]),
+        new Map([[`${realmURL}a.gts`, started]]),
+      );
+      try {
+        let running = await saveOf(realmURL, 'a.gts', 'request-1');
+        await started.promise;
+        assert.false(
+          await publisher.handOff!({ fromJobId: running.id, toJobId: 0 }),
+          'nothing to merge into',
+        );
+
+        let queued = await saveOf(realmURL, 'a.gts', 'request-2');
+        let otherLane = await publishIncrementalIndexJob({
+          clientRequestId: 'request-3',
+          args: {
+            realmURL: otherRealmURL,
+            realmUsername: 'owner',
+            ignoreData: {},
+            changes: [{ url: `${otherRealmURL}a.gts`, operation: 'update' }],
+          },
+        });
+        assert.false(
+          await publisher.handOff!({
+            fromJobId: running.id,
+            toJobId: otherLane.id,
+          }),
+          "a job outside the running job's lane is not one the rule picks",
+        );
+
+        await adapter.execute(
+          `INSERT INTO job_reservations (job_id, locked_until, worker_id)
+             VALUES ($1, now() + interval '60 seconds', 'another-worker')`,
+          { bind: [queued.id] },
+        );
+        assert.false(
+          await publisher.handOff!({
+            fromJobId: running.id,
+            toJobId: queued.id,
+          }),
+          'a queued job a worker has claimed takes no more work',
+        );
+        await adapter.execute(
+          `DELETE FROM job_reservations WHERE job_id = $1`,
+          { bind: [queued.id] },
+        );
+
+        assert.true(
+          await publisher.handOff!({
+            fromJobId: running.id,
+            toJobId: queued.id,
+          }),
+          'the pending job behind the running one takes its work',
+        );
+        let [row] = (await adapter.execute(
+          `SELECT args FROM jobs WHERE id = $1`,
+          { bind: [queued.id] },
+        )) as { args: Record<string, any> }[];
+        assert.strictEqual(
+          row.args.coalescedCallers.length,
+          2,
+          "the queued job carries the running job's caller",
+        );
+        assert.true(
+          row.args.receivedHandOff,
+          'the queued job is marked as having received a handoff',
+        );
+      } finally {
+        release.fulfill(passResult([]));
+        await worker.destroy();
+      }
+    });
+
+    test('handOff refuses a job that is not running', async function (assert) {
+      await runner.destroy();
+      let realmURL = 'http://example.com/hand-off-not-running/';
+      let otherRealmURL = 'http://example.com/hand-off-not-running-other/';
+      let pending = await saveOf(realmURL, 'a.gts', 'request-1');
+      let other = await saveOf(otherRealmURL, 'a.gts', 'request-2');
+      assert.false(
+        await publisher.handOff!({ fromJobId: pending.id, toJobId: other.id }),
+        'a job no worker holds has no work in progress to hand off',
+      );
+    });
+
+    test('the waiters of a handed-off job settle with the job it handed its work to', async function (assert) {
+      let realmURL = 'http://example.com/hand-off-waiters/';
+      let release = new Deferred<unknown>();
+      let started = new Deferred<void>();
+      let worker = await startIncrementalWorker(
+        'hand-off-waiters-worker',
+        new Map([[`${realmURL}a.gts`, release]]),
+        new Map([[`${realmURL}a.gts`, started]]),
+      );
+      try {
+        let running = await saveOf(realmURL, 'a.gts', 'request-1');
+        await started.promise;
+        // Behind the running job in its lane, so it runs after the running
+        // job's handoff resolves it.
+        let queued = await saveOf(realmURL, 'b.gts', 'request-2');
+        release.fulfill(handedOffResult(queued.id));
+        let result = await running.done;
+        assert.deepEqual(
+          result.invalidations,
+          [`${realmURL}b.gts`],
+          "the running job's caller settles with the queued job's pass",
+        );
+      } finally {
+        await worker.destroy();
+      }
+    });
+
+    test('a handed-off waiter settles with a successor that had already finished, across two handoffs', async function (assert) {
+      let laneA = 'http://example.com/hand-off-chain-a/';
+      let laneB = 'http://example.com/hand-off-chain-b/';
+      let laneC = 'http://example.com/hand-off-chain-c/';
+      let holdA = new Deferred<unknown>();
+      let holdB = new Deferred<unknown>();
+      let worker = await startIncrementalWorker(
+        'hand-off-chain-worker',
+        new Map([
+          [`${laneA}a.gts`, holdA],
+          [`${laneB}b.gts`, holdB],
+        ]),
+      );
+      try {
+        let last = await saveOf(laneC, 'c.gts', 'request-c');
+        await last.done;
+        let middle = await saveOf(laneB, 'b.gts', 'request-b');
+        holdB.fulfill(handedOffResult(last.id));
+        await middle.done;
+        let first = await saveOf(laneA, 'a.gts', 'request-a');
+        holdA.fulfill(handedOffResult(middle.id));
+        let result = await first.done;
+        assert.deepEqual(
+          result.invalidations,
+          [`${laneC}c.gts`],
+          'the caller follows both handoffs to the pass that ran',
+        );
+      } finally {
+        await worker.destroy();
+      }
+    });
+
+    test('incremental dedup: a publish that changed the files it names does not attach to a running pass', async function (assert) {
+      // The running pass may have read these files before the change, so
+      // settling the publish with it would leave the index built from the
+      // bytes the change replaced. The publish queues a pass of its own even
+      // though its caller reads nothing back; an echo of a change already on
+      // disk still attaches.
+      await runner.destroy();
+      let realmURL = 'http://example.com/in-flight-own-write/';
+      let started = new Deferred<void>();
+      let release = new Deferred<void>();
+
+      let worker = new PgQueueRunner({
+        adapter,
+        workerId: 'in-flight-own-write-worker',
+      });
+      worker.register(
+        'incremental-index',
+        async (args: { changes: { url: string }[] }) => {
+          started.fulfill();
+          await release.promise;
+          return {
+            invalidations: args.changes.map((change) => change.url),
+            ignoreData: {},
+            stats: {
+              instancesIndexed: 0,
+              filesIndexed: 0,
+              instanceErrors: 0,
+              fileErrors: 0,
+              totalIndexEntries: 0,
+            },
+          };
+        },
+      );
+
+      try {
+        await worker.start();
+
+        let running = await publishIncrementalIndexJob({
+          clientRequestId: 'request-1',
+          args: {
+            realmURL,
+            realmUsername: 'owner',
+            ignoreData: {},
+            changes: [{ url: `${realmURL}a.gts`, operation: 'update' }],
+          },
+        });
+        await started.promise;
+
+        let echo = await publishIncrementalIndexJob({
+          clientRequestId: 'request-2',
+          args: {
+            realmURL,
+            realmUsername: 'owner',
+            ignoreData: {},
+            changes: [{ url: `${realmURL}a.gts`, operation: 'update' }],
+          },
+        });
+        assert.strictEqual(
+          echo.id,
+          running.id,
+          'an echo of a change already on disk attaches to the running pass',
+        );
+
+        let save = await publishIncrementalIndexJob({
+          clientRequestId: 'request-3',
+          args: {
+            realmURL,
+            realmUsername: 'owner',
+            ignoreData: {},
+            changes: [{ url: `${realmURL}a.gts`, operation: 'update' }],
+            announcesOwnWrite: true,
+          },
+        });
+        assert.notStrictEqual(
+          save.id,
+          running.id,
+          'a save of new bytes queues a pass of its own',
+        );
+        let [row] = (await adapter.execute(
+          `SELECT status, args->'announcesOwnWrite' AS announces
+             FROM jobs WHERE id = $1`,
+          { bind: [save.id] },
+        )) as { status: string; announces: boolean }[];
+        assert.strictEqual(row.status, 'unfulfilled', 'the queued pass waits');
+        assert.true(row.announces, 'the queued pass records the save');
+      } finally {
+        release.fulfill();
+        await worker.destroy();
+      }
+    });
+
     test('incremental dedup: a publish that announces does not attach to a running pass that announces nothing', async function (assert) {
       // A running job's args can no longer change, so a publish attaching to
       // a pass whose writes asked for no realm events would have the render
@@ -2275,6 +2737,222 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(ranCount, 0, 'handler never ran');
     });
 
+    // One attempt of `jobId` under a fresh reservation for `workerId` that
+    // stages `urls` (an index pass's pending rows, under the attempt's own
+    // staging id) and then runs its child's heap out: what the worker-manager
+    // does when a child reports it.
+    async function heapOutAttempt(
+      jobId: number,
+      workerId: string,
+      urls: string[],
+    ) {
+      let [{ id: reservationId }] = (await adapter.execute(
+        `INSERT INTO job_reservations (job_id, worker_id, locked_until)
+         VALUES ($1, $2, NOW() + INTERVAL '10 seconds') RETURNING id`,
+        { bind: [jobId, workerId] },
+      )) as unknown as { id: number }[];
+      for (let url of urls) {
+        await adapter.execute(
+          `INSERT INTO boxel_index_pending
+             (url, file_alias, type, generation, realm_url, job_id, staging_id)
+           VALUES ($1, $1, 'instance', 1, 'http://test-realm/', $2, $3)`,
+          {
+            bind: [
+              `http://test-realm/${url}`,
+              jobId,
+              `job:${jobId}.${reservationId}`,
+            ],
+          },
+        );
+      }
+      await finalizeOrphanedReservations(adapter, workerId, 'heap-exhausted');
+    }
+
+    async function completionReasons(jobId: number): Promise<string[]> {
+      let rows = (await adapter.execute(
+        `SELECT completion_reason FROM job_reservations WHERE job_id = $1 ORDER BY id`,
+        { bind: [jobId] },
+      )) as unknown as { completion_reason: string }[];
+      return rows.map((r) => r.completion_reason);
+    }
+
+    test('attempts that ran the heap out do not use up the reservation cap', async function (assert) {
+      // An index job stages its rows as it goes and a retry resumes from them,
+      // so an attempt that ran the child's heap out is progress. Two of them
+      // must not abandon the job the way two kills would.
+      await runner.destroy();
+
+      let [{ id: jobId }] = (await adapter.execute(
+        `INSERT INTO jobs (job_type, args, status, timeout)
+         VALUES ('logJob', '{}'::jsonb, 'unfulfilled', 1) RETURNING id`,
+      )) as unknown as { id: number }[];
+
+      let staged: string[] = [];
+      for (let workerId of ['heap-out-worker-A', 'heap-out-worker-B']) {
+        // Each attempt resumes from what the last one staged and visits one
+        // more file before its heap runs out.
+        staged.push(`${workerId}.json`);
+        await heapOutAttempt(jobId, workerId, staged);
+      }
+      assert.deepEqual(
+        await completionReasons(jobId),
+        ['heap-exhausted', 'heap-exhausted'],
+        'each attempt staged a file the last one had not',
+      );
+
+      let ranCount = 0;
+      runner = new PgQueueRunner({
+        adapter,
+        workerId: 'q-heap-out-retried',
+        maxTimeoutSec: 2,
+      });
+      runner.register('logJob', async () => {
+        ranCount++;
+        return null;
+      });
+      await runner.start();
+      await new Promise((r) => setTimeout(r, 250));
+      await adapter.execute(`NOTIFY jobs`);
+
+      let started = Date.now();
+      let status = 'unfulfilled';
+      while (Date.now() - started < 5000) {
+        let rows = (await adapter.execute(`SELECT * FROM jobs WHERE id = $1`, {
+          bind: [jobId],
+        })) as unknown as { status: string }[];
+        status = rows[0].status;
+        if (status !== 'unfulfilled') {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+
+      assert.strictEqual(status, 'resolved', 'the third attempt ran the job');
+      assert.strictEqual(ranCount, 1, 'handler ran once');
+    });
+
+    test('a job that keeps running the heap out is abandoned at its own cap', async function (assert) {
+      await runner.destroy();
+
+      let [{ id: jobId }] = (await adapter.execute(
+        `INSERT INTO jobs (job_type, args, status, timeout)
+         VALUES ('logJob', '{}'::jsonb, 'unfulfilled', 1) RETURNING id`,
+      )) as unknown as { id: number }[];
+
+      let staged: string[] = [];
+      for (let workerId of [
+        'heap-out-worker-C',
+        'heap-out-worker-D',
+        'heap-out-worker-E',
+      ]) {
+        staged.push(`${workerId}.json`);
+        await heapOutAttempt(jobId, workerId, staged);
+      }
+
+      let ranCount = 0;
+      runner = new PgQueueRunner({
+        adapter,
+        workerId: 'q-heap-out-cap',
+        maxTimeoutSec: 2,
+        maxHeapExhaustedCount: 3,
+      });
+      runner.register('logJob', async () => {
+        ranCount++;
+        return null;
+      });
+      await runner.start();
+      await new Promise((r) => setTimeout(r, 250));
+      await adapter.execute(`NOTIFY jobs`);
+
+      let started = Date.now();
+      let result: { message?: string } | null = null;
+      while (Date.now() - started < 5000) {
+        let rows = (await adapter.execute(`SELECT * FROM jobs WHERE id = $1`, {
+          bind: [jobId],
+        })) as unknown as {
+          status: string;
+          result: { message?: string } | null;
+        }[];
+        if (rows[0].status === 'rejected') {
+          result = rows[0].result;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+
+      assert.ok(result, 'job abandoned after three attempts ran the heap out');
+      assert.ok(
+        result?.message?.startsWith(
+          "Job abandoned after 3 attempts ran the worker's heap out (max=3)",
+        ),
+        `job.result.message says the heap ran out, got: ${result?.message}`,
+      );
+      assert.strictEqual(ranCount, 0, 'handler never ran');
+    });
+
+    test('an attempt that ran its heap out without staging anything new counts toward the reservation cap', async function (assert) {
+      // A pass that dies in discovery, before its first visit, stages nothing:
+      // its retry would resume from the same place and die the same way.
+      await runner.destroy();
+
+      let [{ id: jobId }] = (await adapter.execute(
+        `INSERT INTO jobs (job_type, args, status, timeout)
+         VALUES ('logJob', '{}'::jsonb, 'unfulfilled', 1) RETURNING id`,
+      )) as unknown as { id: number }[];
+
+      // The first attempt visits a file; the next only copies it forward; the
+      // third stages nothing at all.
+      await heapOutAttempt(jobId, 'heap-out-worker-F', ['visited.json']);
+      await heapOutAttempt(jobId, 'heap-out-worker-G', ['visited.json']);
+      await heapOutAttempt(jobId, 'heap-out-worker-H', []);
+      assert.deepEqual(
+        await completionReasons(jobId),
+        [
+          'heap-exhausted',
+          'heap-exhausted-without-progress',
+          'heap-exhausted-without-progress',
+        ],
+        'only the attempt that staged a new file made progress',
+      );
+
+      let ranCount = 0;
+      runner = new PgQueueRunner({
+        adapter,
+        workerId: 'q-heap-out-no-progress',
+        maxTimeoutSec: 2,
+      });
+      runner.register('logJob', async () => {
+        ranCount++;
+        return null;
+      });
+      await runner.start();
+      await new Promise((r) => setTimeout(r, 250));
+      await adapter.execute(`NOTIFY jobs`);
+
+      let started = Date.now();
+      let result: { message?: string } | null = null;
+      while (Date.now() - started < 5000) {
+        let rows = (await adapter.execute(`SELECT * FROM jobs WHERE id = $1`, {
+          bind: [jobId],
+        })) as unknown as {
+          status: string;
+          result: { message?: string } | null;
+        }[];
+        if (rows[0].status === 'rejected') {
+          result = rows[0].result;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+
+      assert.ok(result, 'job abandoned at the reservation cap');
+      assert.strictEqual(
+        result?.message,
+        "Job abandoned after 2 failed attempts (max=2); 2 attempt(s) ran the worker's heap out before staging anything new",
+      );
+      assert.strictEqual(ranCount, 0, 'handler never ran');
+    });
+
     test('a kill during the manager shutdown does not count toward the cap', async function (assert) {
       // The shutdown's straggler phase SIGKILLs any child still running its
       // handler; that interruption is the deploy's, not the job's.
@@ -2559,9 +3237,9 @@ module(basename(import.meta.filename), function () {
         // The elapsed figure is real wall clock, so match the shape rather
         // than pinning a number that can drift by a tick.
         assert.true(
-          /^Timed-out after 1s without progress from job 1 \(ran \d+s\)$/.test(
-            error.message,
-          ),
+          new RegExp(
+            `^Timed-out after 1s without progress from job ${job.id} \\(ran \\d+s\\)$`,
+          ).test(error.message),
           `the timeout names the silence window and the elapsed time (got: ${error.message})`,
         );
       }
@@ -2713,9 +3391,9 @@ module(basename(import.meta.filename), function () {
           throw new Error('expected the timed-out job to be rejected');
         } catch (error: any) {
           assert.true(
-            /^Timed-out after 1s without progress from job 1 \(ran \d+s\)$/.test(
-              error.message,
-            ),
+            new RegExp(
+              `^Timed-out after 1s without progress from job ${job.id} \\(ran \\d+s\\)$`,
+            ).test(error.message),
             `the attempt that ran owns the failure (got: ${error.message})`,
           );
         }
@@ -3662,6 +4340,347 @@ module(basename(import.meta.filename), function () {
           writerRanOn: allPriority,
         },
         'the all-priority runner took the exclusive job first and the writer job after it',
+      );
+    });
+  });
+
+  // The automation tier against each lane that could claim it. Each module
+  // pairs two runners, and each test first holds one of them with a job only
+  // it can claim, so which runner takes the next job is decided by the floors
+  // rather than by which runner wakes first.
+  module('queue - automation lane', function (hooks) {
+    const automation = automationInitiatedPriority;
+    const highPriority = userInitiatedPrerenderHtmlPriority;
+
+    let {
+      publishLaneJob,
+      started,
+      hasStarted,
+      finish,
+      afterAControlStarts,
+      floorOf,
+    } = setupLaneFamilies(hooks, [highPriority, automation]);
+
+    test('an automation run is claimed by the automation lane and never by a high-priority worker', async function (assert) {
+      await publishLaneJob('earlier run', {
+        concurrencyGroup: 'automation:earlier',
+        priority: automationInitiatedPriority,
+      });
+      await started('earlier run');
+      await publishLaneJob('run', {
+        concurrencyGroup: 'automation:run',
+        priority: automationInitiatedPriority,
+      });
+      await afterAControlStarts('control', {
+        priority: userInitiatedPrerenderHtmlPriority,
+      });
+      assert.false(
+        hasStarted('run'),
+        'the free high-priority worker passed over the older automation run',
+      );
+
+      await finish('earlier run');
+      await started('run');
+      assert.deepEqual(
+        { earlier: floorOf('earlier run'), run: floorOf('run') },
+        { earlier: automation, run: automation },
+        'both runs went to the automation lane',
+      );
+    });
+
+    test('an automation worker claims user-initiated jobs when no automation run is due', async function (assert) {
+      await publishLaneJob('run', {
+        concurrencyGroup: 'automation:run',
+        priority: automationInitiatedPriority,
+      });
+      await started('run');
+      await publishLaneJob('user render', {
+        concurrencyGroup: 'prerender-html:user',
+        priority: userInitiatedPrerenderHtmlPriority,
+      });
+      await started('user render');
+      await finish('run');
+
+      await publishLaneJob('user index', {
+        concurrencyGroup: 'indexing:http://test-realm/user/',
+        priority: userInitiatedPriority,
+      });
+      await started('user index');
+      assert.deepEqual(
+        {
+          userRender: floorOf('user render'),
+          userIndex: floorOf('user index'),
+        },
+        { userRender: highPriority, userIndex: automation },
+        'with the high-priority worker busy, the automation worker took the user index job',
+      );
+    });
+  });
+
+  module(
+    'queue - automation runs without an automation lane',
+    function (hooks) {
+      const allPriority = systemInitiatedPrerenderHtmlPriority;
+
+      let {
+        publishLaneJob,
+        started,
+        hasStarted,
+        finish,
+        afterAControlStarts,
+        floorOf,
+      } = setupLaneFamilies(hooks, [
+        userInitiatedPrerenderHtmlPriority,
+        allPriority,
+      ]);
+
+      test('an all-priority worker claims an automation run that a high-priority worker passes over', async function (assert) {
+        await publishLaneJob('system work', {
+          concurrencyGroup: 'indexing:http://test-realm/system/',
+          priority: systemInitiatedPriority,
+        });
+        await started('system work');
+        await publishLaneJob('run', {
+          concurrencyGroup: 'automation:run',
+          priority: automationInitiatedPriority,
+        });
+        await afterAControlStarts('control', {
+          priority: userInitiatedPrerenderHtmlPriority,
+        });
+        assert.false(
+          hasStarted('run'),
+          'the free high-priority worker passed over the automation run',
+        );
+
+        await finish('system work');
+        await started('run');
+        assert.strictEqual(
+          floorOf('run'),
+          allPriority,
+          'the all-priority worker ran it',
+        );
+      });
+    },
+  );
+
+  // A system-index worker floors at the system indexing tier and registers
+  // only the indexing job types (the worker-manager's `--systemIndexCount`
+  // lane). The all-priority worker beside it registers everything. A stand-in
+  // job type plays the realm's HTML pass, so the test exercises the claim
+  // query's floor and job-type filter without the prerender-html coalescer.
+  module('queue - system-index lane', function (hooks) {
+    const realmURL = 'http://test-realm/system-index/';
+    const renderJobType = 'stand-in-prerender-html';
+
+    let publisher: QueuePublisher;
+    let adapters: PgAdapter[];
+    let systemIndexRunner: PgQueueRunner;
+    let allPriorityRunner: PgQueueRunner;
+    let startedBy: Map<string, string>;
+    let starts: Map<string, Deferred<void>>;
+    let gates: Map<string, Deferred<void>>;
+    let published: Promise<unknown>[];
+
+    hooks.beforeEach(async function () {
+      prepareTestDB();
+      adapters = [await createTestPgAdapter(), new PgAdapter()];
+      publisher = new PgQueuePublisher(adapters[0]);
+      startedBy = new Map();
+      starts = new Map();
+      gates = new Map();
+      published = [];
+      let handler =
+        (worker: string) =>
+        async ({ name }: { name: string }) => {
+          startedBy.set(name, worker);
+          starts.get(name)?.fulfill();
+          await gates.get(name)?.promise;
+          return { name };
+        };
+      systemIndexRunner = new PgQueueRunner({
+        adapter: adapters[0],
+        workerId: 'system-index',
+        priority: systemInitiatedPriority,
+      });
+      for (let jobType of INDEX_JOB_TYPES) {
+        systemIndexRunner.register(jobType, handler('system-index'));
+      }
+      allPriorityRunner = new PgQueueRunner({
+        adapter: adapters[1],
+        workerId: 'all-priority',
+        priority: systemInitiatedPrerenderHtmlPriority,
+      });
+      for (let jobType of [...INDEX_JOB_TYPES, renderJobType]) {
+        allPriorityRunner.register(jobType, handler('all-priority'));
+      }
+      await systemIndexRunner.start();
+      await allPriorityRunner.start();
+    });
+
+    hooks.afterEach(async function () {
+      for (let gate of gates.values()) {
+        gate.fulfill();
+      }
+      await adapters[0].execute('NOTIFY jobs');
+      await Promise.allSettled(published);
+      await systemIndexRunner.destroy();
+      await allPriorityRunner.destroy();
+      await publisher.destroy();
+      await adapters[1].close();
+      await closeTestPgAdapter(adapters[0]);
+    });
+
+    function track(name: string) {
+      starts.set(name, new Deferred());
+      gates.set(name, new Deferred());
+    }
+
+    async function publishRender(name: string, priority: number) {
+      track(name);
+      let job = await publisher.publish({
+        jobType: renderJobType,
+        concurrencyGroup: `prerender-html:${realmURL}${name}/`,
+        timeout: 60,
+        priority,
+        args: { name },
+      });
+      published.push(job.done);
+    }
+
+    // Published the way the reconcile sweep publishes a transient-render
+    // index retry: system tier, on the realm's own indexing lane.
+    async function publishIndexRetry(name: string, url: string) {
+      track(name);
+      let job = await publisher.publish({
+        jobType: 'incremental-index',
+        concurrencyGroup: `indexing:${realmURL}`,
+        timeout: INCREMENTAL_INDEX_JOB_TIMEOUT_SEC,
+        priority: systemInitiatedPriority,
+        args: {
+          ...makeIncrementalArgsWithCallerMetadata(
+            {
+              realmURL,
+              realmUsername: 'owner',
+              changes: [{ url, operation: 'update' }],
+              ignoreData: {},
+            },
+            null,
+          ),
+          name,
+        },
+      });
+      published.push(job.done);
+    }
+
+    async function started(name: string, timeoutMs = 15_000) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          starts.get(name)!.promise,
+          new Promise((_, reject) => {
+            timer = setTimeout(
+              () =>
+                reject(
+                  new Error(
+                    `${name} did not start within ${timeoutMs}ms; started=${JSON.stringify([...startedBy])}`,
+                  ),
+                ),
+              timeoutMs,
+            );
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    test('an index job queued behind a running HTML pass is claimed by the system-index worker', async function (assert) {
+      await publishRender('html pass', systemInitiatedPrerenderHtmlPriority);
+      await started('html pass');
+      assert.strictEqual(
+        startedBy.get('html pass'),
+        'all-priority',
+        'the all-priority worker runs the HTML pass',
+      );
+
+      await publishIndexRetry('index retry', `${realmURL}card.json`);
+      await started('index retry');
+      assert.strictEqual(
+        startedBy.get('index retry'),
+        'system-index',
+        'the system-index worker runs the index job while the HTML pass is still running',
+      );
+    });
+
+    test('a free system-index worker passes over HTML work at every tier', async function (assert) {
+      // Only the all-priority worker registers the HTML job type, so this
+      // holds it.
+      await publishRender('held', systemInitiatedPrerenderHtmlPriority);
+      await started('held');
+      await publishRender('system html', systemInitiatedPrerenderHtmlPriority);
+      await publishRender('user html', userInitiatedPrerenderHtmlPriority);
+
+      // An index job published after both HTML jobs: the system-index worker
+      // claims oldest-first among what it may run, so its start proves it
+      // passed over the older HTML jobs rather than not having looked yet.
+      await publishIndexRetry('control', `${realmURL}control.json`);
+      await started('control');
+      assert.strictEqual(startedBy.get('control'), 'system-index');
+      assert.false(
+        startedBy.has('system html'),
+        'the free system-index worker left the system-tier HTML job pending',
+      );
+      assert.false(
+        startedBy.has('user html'),
+        'the free system-index worker left the user-tier HTML job pending',
+      );
+
+      for (let name of ['held', 'system html', 'user html']) {
+        gates.get(name)!.fulfill();
+      }
+      await started('system html');
+      await started('user html');
+      assert.strictEqual(startedBy.get('user html'), 'all-priority');
+      assert.strictEqual(startedBy.get('system html'), 'all-priority');
+    });
+  });
+
+  module('queue - automation lane and system-tier work', function (hooks) {
+    const allPriority = systemInitiatedPrerenderHtmlPriority;
+
+    let {
+      publishLaneJob,
+      started,
+      hasStarted,
+      finish,
+      afterAControlStarts,
+      floorOf,
+    } = setupLaneFamilies(hooks, [automationInitiatedPriority, allPriority]);
+
+    test('an automation worker never claims system-tier work', async function (assert) {
+      await publishLaneJob('system work', {
+        concurrencyGroup: 'indexing:http://test-realm/system/',
+        priority: systemInitiatedPriority,
+      });
+      await started('system work');
+      await publishLaneJob('more system work', {
+        concurrencyGroup: 'indexing:http://test-realm/other-system/',
+        priority: systemInitiatedPriority,
+      });
+      await afterAControlStarts('control', {
+        priority: automationInitiatedPriority,
+      });
+      assert.false(
+        hasStarted('more system work'),
+        'the free automation worker passed over the system-tier job',
+      );
+
+      await finish('system work');
+      await started('more system work');
+      assert.strictEqual(
+        floorOf('more system work'),
+        allPriority,
+        'the all-priority worker ran it',
       );
     });
   });

@@ -11,6 +11,7 @@ import GenerateExampleCardsTool from '@cardstack/boxel-host/commands/generate-ex
 import OpenCreateListingModalTool from '@cardstack/boxel-host/commands/open-create-listing-modal';
 import OpenInInteractModeTool from '@cardstack/boxel-host/commands/open-in-interact-mode';
 import PopulateWithSampleDataTool from '@cardstack/boxel-host/commands/populate-with-sample-data';
+import SetWorkspacePinTool from '@cardstack/boxel-host/commands/set-workspace-pin';
 import ShowCardTool from '@cardstack/boxel-host/commands/show-card';
 import type {
   ToolContext,
@@ -31,6 +32,8 @@ import ArrowLeft from '@cardstack/boxel-icons/arrow-left';
 import ClipboardCopy from '@cardstack/boxel-icons/clipboard-copy';
 import Eye from '@cardstack/boxel-icons/eye';
 import LinkIcon from '@cardstack/boxel-icons/link';
+import Pin from '@cardstack/boxel-icons/pin';
+import PinOff from '@cardstack/boxel-icons/pin-off';
 import Trash2Icon from '@cardstack/boxel-icons/trash-2';
 import Wand from '@cardstack/boxel-icons/wand';
 
@@ -56,11 +59,37 @@ type MenuContext =
 
 export type GetMenuItemParams = {
   canEdit: boolean;
+  // Whether to offer Delete. Absent, Delete is offered exactly where editing
+  // is. A host sets it where a delete can be admitted without write access,
+  // such as on a grant in the realm's policy.
+  canDelete?: boolean;
   cardCrudFunctions: Partial<CardCrudFunctions>;
   toolContext: ToolContext;
   format?: Format;
   useBaseTemplate?: boolean;
+  // Set by the host when the user can pin this card to its workspace.
+  workspacePin?: { pinned: boolean };
 } & MenuContext;
+
+function makeWorkspacePinItem(
+  card: CardDef,
+  params: GetMenuItemParams,
+): MenuItemOptions | undefined {
+  let cardId = card.id as unknown as string;
+  if (!params.workspacePin || !cardId || isWorkspaceIndexCard(card)) {
+    return undefined;
+  }
+  let { pinned } = params.workspacePin;
+  return {
+    label: pinned ? 'Unpin from Workspace' : 'Pin to Workspace',
+    action: () =>
+      new SetWorkspacePinTool(params.toolContext).execute({
+        cardId,
+        pinned: !pinned,
+      }),
+    icon: pinned ? PinOff : Pin,
+  };
+}
 
 function makeToggleTemplateItem(
   card: CardDef,
@@ -93,6 +122,10 @@ export function getDefaultCardMenuItems(
       icon: LinkIcon,
       disabled: !cardId,
     });
+    let pinItem = makeWorkspacePinItem(card, params);
+    if (pinItem) {
+      menuItems.push(pinItem);
+    }
   }
   if (params.menuContext === 'interact') {
     menuItems.push({
@@ -135,37 +168,35 @@ export function getDefaultCardMenuItems(
         ),
       );
     }
-    if (
-      !isWorkspaceIndexCard(card) && // workspace index card cannot be deleted
-      cardId &&
-      params.canEdit
-    ) {
-      menuItems.push(
-        {
-          label: 'New Card of This Type',
-          action: () => {
-            if (!card) {
-              return;
-            }
-            let ref = identifyCard(card.constructor);
-            if (!ref) {
-              return;
-            }
-            params.cardCrudFunctions.createCard?.(ref, undefined, {
-              realmURL: card[realmURL],
-            });
-          },
-          icon: cardTypeIcon(card as BaseDef),
-          disabled: !card,
+    // The workspace index card is neither deleted nor used as a template.
+    let isIndexCard = isWorkspaceIndexCard(card);
+    if (!isIndexCard && cardId && params.canEdit) {
+      menuItems.push({
+        label: 'New Card of This Type',
+        action: () => {
+          if (!card) {
+            return;
+          }
+          let ref = identifyCard(card.constructor);
+          if (!ref) {
+            return;
+          }
+          return params.cardCrudFunctions.createCard?.(ref, undefined, {
+            realmURL: card[realmURL],
+          });
         },
-        {
-          label: 'Delete',
-          action: () => params.cardCrudFunctions.deleteCard?.(card),
-          icon: Trash2Icon,
-          dangerous: true,
-          disabled: !card.id,
-        },
-      );
+        icon: cardTypeIcon(card as BaseDef),
+        disabled: !card,
+      });
+    }
+    if (!isIndexCard && cardId && (params.canDelete ?? params.canEdit)) {
+      menuItems.push({
+        label: 'Delete',
+        action: () => params.cardCrudFunctions.deleteCard?.(card),
+        icon: Trash2Icon,
+        dangerous: true,
+        disabled: !card.id,
+      });
     }
   }
   if (
@@ -195,12 +226,11 @@ export function getDefaultCardMenuItems(
   ) {
     menuItems.push({
       label: 'Open in Interact Mode',
-      action: () => {
+      action: () =>
         new OpenInInteractModeTool(params.toolContext).execute({
           cardId,
           format: params.format === 'edit' ? 'edit' : 'isolated',
-        });
-      },
+        }),
       icon: Eye,
       disabled: !card.id,
     });

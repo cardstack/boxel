@@ -35,12 +35,14 @@ import type {
   RealmIdentifier,
   RealmPermissions,
   RealmResourceIdentifier,
+  RefusedRequest,
 } from '@cardstack/runtime-common';
 import {
   Deferred,
   ensureTrailingSlash,
   fetchPublishabilityReport,
   logger,
+  nowDate,
   ReadinessTimeoutError,
   ri,
   rri,
@@ -49,11 +51,18 @@ import {
   type RealmInfo,
   RealmPaths,
 } from '@cardstack/runtime-common';
+import {
+  clearInMemorySessions,
+  inMemorySessions,
+} from '@cardstack/runtime-common/in-memory-sessions';
 import { getMatrixUsername } from '@cardstack/runtime-common/matrix-client';
 
 import ENV from '@cardstack/host/config/environment';
 import { realmURLDisplayText } from '@cardstack/host/lib/realm-utils';
-import { TokenRefreshSchedule } from '@cardstack/host/lib/token-refresh-schedule';
+import {
+  minTokenRefreshIntervalSec,
+  TokenRefreshSchedule,
+} from '@cardstack/host/lib/token-refresh-schedule';
 
 import { assertNever } from '@cardstack/host/utils/assert-never';
 
@@ -63,6 +72,11 @@ import {
   clearServiceWorkerTokens,
 } from '../utils/auth-service-worker-registration';
 import { SessionLocalStorageKey } from '../utils/local-storage-keys';
+import {
+  readRealmSessions,
+  readRealmSessionsString,
+  writeRealmSessions,
+} from '../utils/realm-sessions';
 
 import { realmClaimsFromRawToken } from './realm-server';
 
@@ -97,6 +111,29 @@ const sessionWaiter = buildWaiter('realm:session-login');
 // (e.g. SearchResultSection's render-race diagnostic) can detect the
 // placeholder without duplicating the literal string.
 export const UNKNOWN_REALM_NAME = 'Unknown Workspace';
+
+// How long a realm's refused requests keep their 401, rather than signing in
+// again, after signing in to it failed to help: the same shortest wait the
+// session refresher keeps between two mints of a session.
+export const signInCooldownSec = minTokenRefreshIntervalSec;
+
+// A realm's sign-in while it is in progress. Once it has minted, `minted` is
+// true and `session` is what it minted (undefined when it minted none), while
+// it subscribes to the realm.
+interface Reauthentication {
+  done: Promise<string | undefined>;
+  minted: boolean;
+  session: string | undefined;
+}
+
+// A realm's last sign-in: when it finished, the session it minted (undefined
+// when it minted none), and whether it was the one more sign-in a session the
+// realm refused right after it was minted gets.
+interface LastSignIn {
+  finishedAt: number;
+  session: string | undefined;
+  retry: boolean;
+}
 
 // How long `loadIndexCounts` waits before re-waking consumers to retry realms
 // left stale by a failed/omitted fetch. Long enough that a persistently failing
@@ -285,26 +322,36 @@ class RealmResource {
     return !!this.claims?.permissions?.includes('write');
   }
 
-  get isRealmOwner() {
-    return !!this.claims?.permissions?.includes('realm-owner');
+  // Whether the user administers the realm: they hold direct write on it
+  // (ADR 024 §1.3). The server checks the user's own permission row, which the
+  // claims don't separate from a public `write`, so this is the closest the
+  // host can tell.
+  get canAdminister() {
+    return this.canWrite;
   }
 
   private loggingIn: Promise<void> | undefined;
   private refreshSchedule = new TokenRefreshSchedule();
 
   async login(): Promise<void> {
-    if (this.auth.type === 'logged-in') {
-      await this.subscribe();
-      return;
+    if (this.auth.type !== 'logged-in') {
+      await this.mintSession();
     }
+    await this.subscribe();
+  }
+
+  // Mints a session for this realm, joining a mint already under way. The only
+  // request it sends the realm is the session request, which the
+  // authorization middleware never re-authenticates, so a re-authentication
+  // waiting on this can't be joined by a request it sent itself.
+  async mintSession(): Promise<void> {
     if (!this.loggingIn) {
       this.loggingIn = this.loginTask.perform();
     }
     await this.loggingIn;
-    await this.subscribe();
   }
 
-  private async subscribe() {
+  async subscribe() {
     if (this.subscription) {
       return;
     }
@@ -349,17 +396,19 @@ class RealmResource {
               }
               // Renaming a realm edits its RealmConfig card (realm.json),
               // which surfaces as an incremental re-index that invalidates the
-              // config card. Refresh realm info then, so the workspace chooser
-              // label and index card title update without a reload. Other
+              // config card. Refresh realm info then, so the dashboard's
+              // workspace name and index card title update without a reload. Other
               // re-indexes (full, or incremental of unrelated cards) are
               // deliberately left alone — refetching on those would, among
               // other things, clobber client-managed publish state. Instance
               // invalidations carry the card id without `.json`, so the
               // RealmConfig card at `<realm>/realm.json` appears as
-              // `<realm>/realm`.
+              // `<realm>/realm`. A realm-wide incremental names nothing, so
+              // the config card may be among what it moved.
               if (
                 data.indexType === 'incremental' &&
-                data.invalidations.includes(`${this.realmURL}realm`)
+                ('realmWide' in data ||
+                  data.invalidations.includes(`${this.realmURL}realm`))
               ) {
                 this.refreshInfo();
               }
@@ -373,7 +422,7 @@ class RealmResource {
               // writes, and only source realms actually move (a non-source realm
               // would self-correct on that next load).
               if (data.indexType === 'incremental' && this.info) {
-                this.info.updatedAt = new Date().toISOString();
+                this.info.updatedAt = nowDate().toISOString();
               }
               // Tile counts derive from the index, so any completed index makes
               // them stale — no need to narrow to the config card as above, and
@@ -463,7 +512,7 @@ class RealmResource {
       }
       // A realm that wasn't part of the boot-time batch (e.g. a workspace
       // created mid-session) still needs its lifecycle timestamps: the
-      // workspace chooser's menu footer and its createdAt sort read them, and
+      // dashboard's menu footer and its catalog order read them, and
       // only the federated `/_info` batch carries them — the per-realm
       // `/_info` fallback below is the lean variant without timestamps. Ask
       // the batch for just this realm first; it populates `this.info` via
@@ -545,8 +594,8 @@ class RealmResource {
   }
 
   // Re-fetches realm info after a re-index and mutates the existing tracked
-  // `info` object in place so consumers (workspace chooser label, index card
-  // title) reactively pick up changes such as a renamed realm. Mutating in
+  // `info` object in place so consumers (the dashboard's workspace name, index
+  // card title) reactively pick up changes such as a renamed realm. Mutating in
   // place — rather than replacing the object — keeps the reference stable for
   // `@cached` getters that hold onto it.
   private refreshInfo() {
@@ -592,7 +641,7 @@ class RealmResource {
     );
 
     if (response.status === 403) {
-      // the user is not an owner of this realm which is a legit scenario
+      // the user doesn't administer this realm, which is a legit scenario
       this.realmPermissions = null;
       return;
     } else if (response.status !== 200) {
@@ -604,6 +653,37 @@ class RealmResource {
     this.realmPermissions = json.data.attributes.permissions;
     return this.realmPermissions;
   });
+
+  // Lets every visitor, signed in or not, read the realm. Only a direct writer
+  // of the realm may change its permissions.
+  async grantPublicRead(): Promise<void> {
+    await this.loginTask.perform();
+    let response = await this.network.authedFetch(
+      `${this.realmURL}_permissions`,
+      {
+        method: 'PATCH',
+        headers: {
+          Accept: SupportedMimeType.Permissions,
+          'Content-Type': SupportedMimeType.Permissions,
+          Authorization: `Bearer ${this.token}`,
+        },
+        body: JSON.stringify({
+          data: {
+            id: this.realmURL,
+            type: 'permissions',
+            attributes: { permissions: { '*': ['read'] } },
+          },
+        }),
+      },
+    );
+    if (!response.ok) {
+      throw new Error(
+        `Failed to let every visitor read ${this.realmURL}: ${response.status}`,
+      );
+    }
+    this.realmPermissions = undefined;
+    await this.fetchInfo();
+  }
 
   async fetchPrivateDependencyReport(): Promise<RealmPrivateDependencyReport> {
     // Ensure the realm token is minted before the operation's authedFetch
@@ -796,12 +876,17 @@ export default class RealmService extends Service {
   // tracked reads from `currentKnownRealms` to establish dependencies.
   private _realms: Map<string, RealmResource> = this.restoreSessions();
   private currentKnownRealms = new TrackedSet<string>();
-  private reauthentications = new Map<string, Promise<string | undefined>>();
+  private reauthentications = new Map<string, Reauthentication>();
+  // Each realm's last sign-in, which its sign-in cooldown is measured from.
+  private lastSignIns = new Map<string, LastSignIn>();
   private bulkInfoPromise: Promise<void> | undefined;
+  // The `findRealmURLOf` lookups in flight, by lookup URL, so callers asking
+  // for the same URL at once share one request.
+  private realmLookups = new Map<string, Promise<string | undefined>>();
   // Lazily-loaded tile counts, keyed by trailing-slashed realm URL. A
   // TrackedMap so a tile re-renders when its counts land. `inFlightIndexCounts`
-  // dedupes concurrent requests for the same realm — the workspace chooser can
-  // ask on every render pass.
+  // dedupes concurrent requests for the same realm — the dashboard can ask on
+  // every render pass.
   private indexCountsByRealm = new TrackedMap<string, RealmIndexCounts>();
   private inFlightIndexCounts = new Set<string>();
   // Realms whose displayed counts are known to be behind the index. Values stay
@@ -842,11 +927,19 @@ export default class RealmService extends Service {
     this._realms = new Map();
     this.currentKnownRealms = new TrackedSet();
     this.reauthentications.clear();
+    this.lastSignIns.clear();
     this.bulkInfoPromise = undefined;
+    this.realmLookups.clear();
     this.identifyRealmTracker++;
     this.realmPathsCache.clear();
     this.realmOfCache.clear();
     this.lastRestoredSessionsString = null;
+  }
+
+  // A sign-in that failed before the Matrix session started, as one tried
+  // while the app boots does, says nothing about one tried now.
+  sessionStarted() {
+    this.lastSignIns.clear();
   }
 
   async waitForBulkInfoIfNeeded(): Promise<void> {
@@ -1074,9 +1167,10 @@ export default class RealmService extends Service {
 
   // `startingVisit` is for the routes each pass of a prerender visit enters
   // through. The prerender server writes the visit's sessions into storage
-  // before its first pass, replacing the ones it wrote for the visit before —
-  // and the pool can hand a warm tab from one realm to another, so that visit
-  // may have been another realm's. A realm holding a session storage doesn't
+  // before its first pass, replacing the ones it wrote for the visit before.
+  // That visit was this tab's own affinity's, since a tab never serves another,
+  // but it may have carried sessions for other realms (the read set a render
+  // gets can change between visits). A realm holding a session storage doesn't
   // carry is then dropped rather than kept beside the new ones. A realm left
   // behind keeps answering `knownRealm`, which takes the first realm whose URL
   // prefixes the one asked about: a leftover realm at an origin's root claims
@@ -1097,7 +1191,7 @@ export default class RealmService extends Service {
   restoreSessionsFromStorage({
     startingVisit = false,
   }: { startingVisit?: boolean } = {}): void {
-    let sessionsString = window.localStorage.getItem(SessionLocalStorageKey);
+    let sessionsString = readRealmSessionsString();
     if (!startingVisit && sessionsString === this.lastRestoredSessionsString) {
       return;
     }
@@ -1113,6 +1207,12 @@ export default class RealmService extends Service {
     // poison it and suppress a later retry.
     this.lastRestoredSessionsString = sessionsString;
     if (startingVisit) {
+      // A tab handed its sessions in memory must not let the auth service
+      // worker add sessions it holds from storage to this visit's requests,
+      // so the worker forgets them all.
+      if (inMemorySessions()) {
+        clearServiceWorkerTokens();
+      }
       this.dropSessionsNotCarriedBy(tokens);
     }
     for (let [realmURL, token] of Object.entries(tokens)) {
@@ -1123,6 +1223,24 @@ export default class RealmService extends Service {
         resource.token = token;
       }
     }
+  }
+
+  // Forgets the sessions a tab was handed in memory (an automation run's
+  // token, or an OAuth app's tab tokens), and every realm holding one, so
+  // none outlives the command's answer. Such a tab holds no other session, so
+  // every realm holding a session got it from them. Does nothing in a tab
+  // whose sessions are in storage.
+  dropInMemorySessions(): void {
+    if (!inMemorySessions()) {
+      return;
+    }
+    for (let [realmURL, resource] of [...this._realms]) {
+      if (resource.token) {
+        this.removeRealm(realmURL);
+      }
+    }
+    clearInMemorySessions();
+    this.lastRestoredSessionsString = null;
   }
 
   // Only realms holding a session go: one this tab identified without a
@@ -1239,6 +1357,19 @@ export default class RealmService extends Service {
     return await resource?.fetchRealmPermissions();
   }
 
+  async grantPublicRead(url: string): Promise<void> {
+    url = this.toLookupURL(url);
+    let resource = this.knownRealm(url);
+    if (!resource) {
+      await this.identifyRealm.perform(url);
+      resource = this.knownRealm(url);
+    }
+    if (!resource) {
+      throw new Error(`Unknown realm ${url}`);
+    }
+    await resource.grantPublicRead();
+  }
+
   removeRealm(url: string) {
     let resource = this._realms.get(url);
     if (resource) {
@@ -1263,8 +1394,33 @@ export default class RealmService extends Service {
     return this.knownRealm(url)?.canWrite ?? false;
   };
 
-  isRealmOwner = (url: string): boolean => {
-    return this.knownRealm(url)?.isRealmOwner ?? false;
+  canAdminister = (url: string): boolean => {
+    return this.knownRealm(url)?.canAdminister ?? false;
+  };
+
+  // Whether the realm's info has loaded. Until it has, `info()` answers a
+  // placeholder whose name and flags aren't the realm's.
+  isInfoLoaded = (realm: RealmIdentifier): boolean => {
+    return this.knownRealm(this.toLookupURL(realm))?.info !== undefined;
+  };
+
+  // Whether the realm admits the user only through its policy: they hold a
+  // session with it, its permissions give them neither read nor write, and its
+  // policy judges them. A realm answers its info to a caller its permissions
+  // don't let read only when its policy judges them, so info the host holds
+  // for such a user is the sign. Info outlives the session it was fetched
+  // under, through re-authentication, sign-out and a switch of account, so
+  // without a session this answers false. A session minted after the user's
+  // permissions changed still reads info fetched under the earlier ones. The
+  // realm decides each request such a user makes.
+  admitsOnlyThroughPolicy = (realm: RealmIdentifier): boolean => {
+    let resource = this.knownRealm(this.toLookupURL(realm));
+    return (
+      resource?.claims !== undefined &&
+      !resource.canRead &&
+      !resource.canWrite &&
+      resource.info !== undefined
+    );
   };
 
   url = (url: string): string | undefined => {
@@ -1328,11 +1484,43 @@ export default class RealmService extends Service {
 
   // The realm a card, file or module URL belongs to: the one `info()` answers
   // for, so a realm's URL always matches the name and icon shown beside it.
-  // This doesn't look an unknown realm up itself: the `info()` call for the
-  // same URL does, and the answer updates when that lookup finds it.
+  // This doesn't look an unknown realm up itself: `info()` or
+  // `findRealmURLOf()` for the same URL does, and the answer updates when
+  // that lookup finds it.
   realmURLOf(urlInRealm: string): string | undefined {
     void this.identifyRealmTracker;
     return this.knownRealmKey(this.toLookupURL(urlInRealm));
+  }
+
+  // The realm a URL belongs to, looking it up when it isn't known yet:
+  // undefined when no realm answers for it. A lookup already in flight for
+  // the URL is shared rather than sent again.
+  findRealmURLOf(url: string): Promise<string | undefined> {
+    let lookupURL = this.toLookupURL(url);
+    let known = this.knownRealmKey(lookupURL);
+    if (known !== undefined) {
+      return Promise.resolve(known);
+    }
+    let inFlight = this.realmLookups.get(lookupURL);
+    if (inFlight) {
+      return inFlight;
+    }
+    let lookup = this.lookUpRealmURL(lookupURL).finally(() => {
+      if (this.realmLookups.get(lookupURL) === lookup) {
+        this.realmLookups.delete(lookupURL);
+      }
+    });
+    this.realmLookups.set(lookupURL, lookup);
+    return lookup;
+  }
+
+  private async lookUpRealmURL(lookupURL: string): Promise<string | undefined> {
+    try {
+      await this.identifyRealm.perform(lookupURL);
+    } catch (error) {
+      this.swallowBackgroundInfoError(lookupURL, 'identify', error);
+    }
+    return this.knownRealmKey(lookupURL);
   }
 
   // That realm's URL as shown beside its name.
@@ -1404,7 +1592,8 @@ export default class RealmService extends Service {
   token = (url: string): string | undefined => {
     let resource = this.knownRealm(url, { tracked: false });
     if (!resource && (globalThis as any).__boxelRenderContext && !isTesting()) {
-      // prerender contexts should always reflect localStorage session state
+      // prerender contexts should always reflect the sessions the prerender
+      // server handed the tab
       this.restoreSessionsFromStorage();
       resource = this.knownRealm(url, { tracked: false });
     }
@@ -1732,27 +1921,87 @@ export default class RealmService extends Service {
     return undefined;
   }
 
-  async reauthenticate(realmURL: string): Promise<string | undefined> {
-    let inProgressAuthentication = this.reauthentications.get(realmURL);
-    if (inProgressAuthentication) {
-      return inProgressAuthentication;
+  // `refused` is passed for a request the realm refused, by the authorization
+  // middleware. A caller that signs in on purpose omits it, and always signs
+  // in.
+  async reauthenticate(
+    realmURL: string,
+    refused?: RefusedRequest,
+  ): Promise<string | undefined> {
+    // With no Matrix session, signed in or persisted to sign in from, there
+    // is no realm session to mint: the caller gets its 401 at once.
+    if (!this.matrixService.isLoggedIn && !this.matrixService.persistedUserId) {
+      return undefined;
     }
+    let inProgress = this.reauthentications.get(realmURL);
+    if (inProgress) {
+      // Once the sign-in has minted, it subscribes to the realm, which fetches
+      // realm info with the new session. A request the realm refuses with
+      // that very session, that realm-info request among them, keeps its 401:
+      // waiting for the sign-in would leave it waiting on itself.
+      if (
+        refused &&
+        inProgress.minted &&
+        refused.token === inProgress.session
+      ) {
+        return undefined;
+      }
+      return inProgress.done;
+    }
+    let retry = false;
+    if (refused) {
+      // The realm's session has moved on from the one the request carried,
+      // so the request replays with it rather than signing in again.
+      let current = this.token(realmURL);
+      if (current && current !== refused.token) {
+        return current;
+      }
+      let last = this.lastSignIns.get(realmURL);
+      if (
+        last &&
+        last.session === refused.token &&
+        this.signInCooldownClock() - last.finishedAt < signInCooldownSec * 1000
+      ) {
+        // The realm's last sign-in, moments ago, minted no session, or minted
+        // the very session this request was refused with. A refused session
+        // gets one more sign-in, since the user's permissions may have just
+        // changed. After a sign-in that minted nothing, or a second refusal
+        // that quick, signing in again would go the same way: the 401 stands.
+        if (last.session === undefined || last.retry) {
+          return undefined;
+        }
+        retry = true;
+      }
+    }
+
     let deferred = new Deferred<string | undefined>();
     // Every caller that joins this sign-in awaits the deferred and handles
     // its rejection; this keeps a failure nobody joined from also surfacing
     // as an unhandled rejection.
     deferred.promise.catch(() => {});
-    this.reauthentications.set(realmURL, deferred.promise);
+    let reauthentication: Reauthentication = {
+      done: deferred.promise,
+      minted: false,
+      session: undefined,
+    };
+    this.reauthentications.set(realmURL, reauthentication);
 
     // A sign-in that fails is reported to every caller waiting on it, and
     // clears the in-progress entry as one that succeeds does, so the next
-    // call signs in afresh rather than waiting on this one.
+    // call signs in afresh rather than waiting on this one. A sign-in whose
+    // realm info the realm refuses fails too.
     try {
       let resource = this.getOrCreateRealmResource(realmURL);
       // Only this realm's session is discarded; every other realm's stays.
       resource.clearRealmSession();
-      await resource.login();
+      await resource.mintSession();
       let result = resource.token;
+      reauthentication.minted = true;
+      reauthentication.session = result;
+      // A sign-in that minted no session has nothing to subscribe with.
+      if (result) {
+        await resource.subscribe();
+      }
       deferred.fulfill(result);
       return result;
     } catch (e) {
@@ -1760,7 +2009,19 @@ export default class RealmService extends Service {
       throw e;
     } finally {
       this.reauthentications.delete(realmURL);
+      this.lastSignIns.set(realmURL, {
+        finishedAt: this.signInCooldownClock(),
+        session: reauthentication.session,
+        retry,
+      });
     }
+  }
+
+  // The clock sign-in cooldowns are measured on. It is the real clock, as
+  // timing reads are (ADR 023 §1.3), so the test clock's pin leaves it
+  // running; a test replaces it to move past a cooldown.
+  signInCooldownClock(): number {
+    return Date.now();
   }
 
   private createRealmResource(
@@ -1877,35 +2138,25 @@ export function claimsFromRawToken(rawToken: string): JWTPayload {
 
 let SessionStorage = {
   getAll(): Record<string, string> | undefined {
-    let sessionsString = window.localStorage.getItem(SessionLocalStorageKey);
-    if (sessionsString) {
-      return JSON.parse(sessionsString);
-    }
-    return undefined;
+    return readRealmSessions();
   },
   persist(realmURL: string, token: string | undefined) {
-    let sessionStr =
-      window.localStorage.getItem(SessionLocalStorageKey) ?? '{}';
-    let session = JSON.parse(sessionStr);
+    let session = { ...(readRealmSessions() ?? {}) };
     if (session[realmURL] !== token) {
-      session[realmURL] = token;
-      window.localStorage.setItem(
-        SessionLocalStorageKey,
-        JSON.stringify(session),
-      );
+      if (token === undefined) {
+        delete session[realmURL];
+      } else {
+        session[realmURL] = token;
+      }
+      writeRealmSessions(session);
     }
     syncTokenToServiceWorker(realmURL, token);
   },
   remove(realmURL: string) {
-    let sessionStr =
-      window.localStorage.getItem(SessionLocalStorageKey) ?? '{}';
-    let session = JSON.parse(sessionStr);
+    let session = { ...(readRealmSessions() ?? {}) };
     if (realmURL in session) {
       delete session[realmURL];
-      window.localStorage.setItem(
-        SessionLocalStorageKey,
-        JSON.stringify(session),
-      );
+      writeRealmSessions(session);
     }
   },
 };

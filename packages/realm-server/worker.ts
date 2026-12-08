@@ -38,6 +38,7 @@ import {
 } from '@cardstack/runtime-common';
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
 import { BROADCAST_REALM_EVENT } from '@cardstack/runtime-common/worker-request';
+import { enableIndexPassHandoff } from '@cardstack/runtime-common/index-runner/pass-handoff';
 import { encodeWorkerRequestIpc } from './lib/worker-request-forwarder.ts';
 import yargs from 'yargs';
 import * as Sentry from '@sentry/node';
@@ -58,13 +59,28 @@ import { finalizeChildReservationAsFailure } from './lib/finalize-child-fatal-fa
 import { receiveSecretsKeyring } from './lib/secrets-at-rest/index.ts';
 import { getInstanceId } from './lib/instance-id.ts';
 import { matrixServerNameFromEnv } from './utils/matrix-server-name.ts';
+import { checkPricingAtStartup } from './lib/pricing.ts';
+import {
+  meteredChargesFor,
+  recordCurrentPricing,
+} from './lib/metered-charge.ts';
+import { deleteExpiredOAuthProviderRows } from './lib/oauth-provider/cleanup.ts';
+import { buildMintRunToken } from './lib/run-token.ts';
+import { buildCreateOAuthTabAuth } from './lib/oauth-tab-token.ts';
+import { aiBatchSettlementFor } from './lib/ai-batch-settle.ts';
+import { buildAutomationAdmissionChecks } from './lib/automation-admission-checks.ts';
 
 let log = logger('worker');
+checkPricingAtStartup('worker');
 
 // How often a running job's worker logs its memory. A job that outgrows the
 // worker can be killed without a chance to log anything, so the samples taken
 // while it ran are what show its growth.
 const JOB_HEAP_SAMPLE_INTERVAL_MS = 15_000;
+
+// See `enableIndexPassHandoff`: off until every realm server publishing index
+// jobs follows a handed-off job to the job it handed its work to.
+enableIndexPassHandoff(process.env.INDEX_PASS_HANDOFF === 'true');
 
 const REALM_SECRET_SEED = process.env.REALM_SECRET_SEED;
 if (!REALM_SECRET_SEED) {
@@ -180,6 +196,9 @@ let createPrerenderAuth = buildCreatePrerenderAuth(
   undefined,
   (realm) => virtualNetwork.toURL(realm),
 );
+let createOAuthTabAuth = buildCreateOAuthTabAuth(REALM_SECRET_SEED, {
+  resolveRealmURL: (realm) => virtualNetwork.toURL(realm),
+});
 let autoMigrate = migrateDB || undefined;
 
 (async () => {
@@ -275,9 +294,24 @@ let autoMigrate = migrateDB || undefined;
     queuePublisher: new PgQueuePublisher(dbAdapter),
     prerenderer,
     createPrerenderAuth,
+    createOAuthTabAuth,
+    mintRunToken: buildMintRunToken(REALM_SECRET_SEED),
+    // An automation run's admission asks the Matrix server whether the
+    // account the run acts as can still sign in, with the admin credentials
+    // the realm server also holds, and checks the run's spending at this
+    // process's prices.
+    automationAdmissionChecks: buildAutomationAdmissionChecks({
+      dbAdapter,
+      matrixURL: new URL(matrixURL),
+      matrixAdminUsername: process.env.MATRIX_ADMIN_USERNAME,
+      matrixAdminPassword: process.env.MATRIX_ADMIN_PASSWORD,
+    }),
     indexJobsOnly,
     skipPrerenderHtmlRealms: skipPrerenderHtmlRealms.map(String),
     mediaCacheAdapter: createMediaCacheAdapterFromEnv(),
+    meteredCharges: meteredChargesFor(dbAdapter),
+    oauthProviderCleanup: () => deleteExpiredOAuthProviderRows(dbAdapter),
+    aiBatchSettlement: aiBatchSettlementFor(dbAdapter),
   });
 
   await worker.run();
@@ -285,6 +319,9 @@ let autoMigrate = migrateDB || undefined;
   if (process.send) {
     process.send(`ready:${workerId}`);
   }
+  // Recorded after the worker reports ready, so a slow or failing insert
+  // never holds up its start; `recordCurrentPricing` logs any failure.
+  void recordCurrentPricing(dbAdapter, 'worker');
 
   // Handle graceful shutdown. Registered against four triggers
   // (SIGINT/SIGTERM, parent IPC disconnect, and a `'stop'` message from the

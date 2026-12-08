@@ -8,6 +8,7 @@ import { htmlSafe, type SafeString } from '@ember/template';
 import Component from '@glimmer/component';
 import { tracked, cached } from '@glimmer/tracking';
 
+import { eq, or } from '@cardstack/pretui/helpers';
 import { restartableTask, task } from 'ember-concurrency';
 import ToElsewhere from 'ember-elsewhere/components/to-elsewhere';
 import { consume, provide } from 'ember-provide-consume-context';
@@ -17,7 +18,7 @@ import {
   CardContainer,
   LoadingIndicator,
 } from '@cardstack/boxel-ui/components';
-import { eq, MenuItem, or, toMenuItems } from '@cardstack/boxel-ui/helpers';
+import { MenuItem } from '@cardstack/boxel-ui/helpers';
 import { Folder, IconPlusThin } from '@cardstack/boxel-ui/icons';
 import type { Icon } from '@cardstack/boxel-ui/icons';
 
@@ -65,6 +66,7 @@ import ElementTracker, {
   type RenderedCardForOverlayActions,
 } from '@cardstack/host/resources/element-tracker';
 
+import type ActionFailuresService from '@cardstack/host/services/action-failures';
 import type AiAssistantPanelService from '@cardstack/host/services/ai-assistant-panel-service';
 import type LoaderService from '@cardstack/host/services/loader-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
@@ -78,6 +80,7 @@ import type RecentCardsService from '@cardstack/host/services/recent-cards-servi
 import type RecentFilesService from '@cardstack/host/services/recent-files-service';
 import type StoreService from '@cardstack/host/services/store';
 import type ToolService from '@cardstack/host/services/tool-service';
+import type WorkspacePinsService from '@cardstack/host/services/workspace-pins';
 
 import SearchResults from '../../../search/search-results';
 import CardError from '../../card-error';
@@ -124,6 +127,7 @@ interface Signature {
 export default class PlaygroundPanel extends Component<Signature> {
   @consume(GetCardContextName) declare private getCard: getCard;
   @consume(CardContextName) declare private cardContext: CardContext;
+  @service declare private actionFailures: ActionFailuresService;
   @service declare private aiAssistantPanelService: AiAssistantPanelService;
   @service declare private toolService: ToolService;
   @service declare private loaderService: LoaderService;
@@ -136,6 +140,7 @@ export default class PlaygroundPanel extends Component<Signature> {
   @service declare private recentCardsService: RecentCardsService;
   @service declare private playgroundPanelService: PlaygroundPanelService;
   @service declare private store: StoreService;
+  @service declare private workspacePins: WorkspacePinsService;
 
   @tracked private cardResource: ReturnType<getCard> | undefined;
   @tracked private fileSearchResults: ReturnType<getCards<FileDef>> | undefined;
@@ -216,14 +221,16 @@ export default class PlaygroundPanel extends Component<Signature> {
     if (!cardId) {
       return [];
     }
-    return toMenuItems(
+    return this.actionFailures.menuItems(
       this.card?.[getMenuItems]?.({
         canEdit: this.canEditCard,
         cardCrudFunctions: {},
         menuContext: 'code-mode-playground',
         toolContext: this.toolService.toolContext,
         format: this.format,
+        workspacePin: this.workspacePins.pinStateFor(rri(cardId)),
       }) || [],
+      { subject: this.card?.cardTitle },
     );
   }
 
@@ -738,6 +745,9 @@ export default class PlaygroundPanel extends Component<Signature> {
         return;
       }
     }
+    let wasPreviewingCard =
+      selection?.cardId === trimJsonExtension(selectedCardId) &&
+      selection.fieldIndex === undefined;
 
     this.playgroundPanelService.persistSelections(
       this.moduleId,
@@ -747,6 +757,14 @@ export default class PlaygroundPanel extends Component<Signature> {
       // based on their position on their spec's containedExamples field. otherwise, it means that we are previewing
       // a spec instance on playground instead of the field,
     );
+
+    // a field's example belongs to its spec card, a file isn't a card, and a
+    // format change shows the same card again
+    if (index === undefined && !this.args.isFileDef && !wasPreviewingCard) {
+      this.operatorModeStateService.recordPlaygroundCard(
+        trimJsonExtension(selectedCardId),
+      );
+    }
   };
 
   @action private chooseInstance() {

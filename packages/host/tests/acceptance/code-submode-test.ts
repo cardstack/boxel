@@ -1041,12 +1041,21 @@ module('Acceptance | code submode tests', function (_hooks) {
       assertMessages(assert, [
         {
           from: 'testuser',
-          message: `In the attachment file, I encountered an error that needs fixing: Syntax Error Stack trace: Error: Parse Error at broken.gts:1:6: 1:10`,
+          message: `In the attachment file, I encountered an error that needs fixing: Syntax Error Stack trace:`,
           files: [
             { name: 'broken.gts', sourceUrl: `${testRealmURL}broken.gts` },
           ],
         },
       ]);
+      let messageText = document.querySelector(
+        '[data-test-message-idx="0"] [data-test-user-message-text]',
+      ) as HTMLElement;
+      assert.true(
+        messageText.innerText.includes(
+          'Stack trace:\nError: Parse Error at broken.gts:1:6',
+        ),
+        'the stack trace starts on its own line',
+      );
       let roomId = getService('matrix-service').currentRoomId;
       let lastEvent = mockMatrixUtils.getRoomEvents(roomId!).pop();
       assert.ok(
@@ -1875,14 +1884,14 @@ module('Acceptance | code submode tests', function (_hooks) {
       });
     });
 
-    test('Clicking a search result while the workspace chooser is open closes the chooser and shows the file', async function (assert) {
+    test('Clicking a search result while the dashboard is open closes the dashboard and shows the file', async function (assert) {
       await visitOperatorMode({
         submode: 'code',
         codePath: `${testRealmURL}employee.gts`,
         workspaceChooserOpened: true,
       });
 
-      assert.dom('[data-test-workspace-chooser]').exists();
+      assert.dom('[data-test-dashboard]').exists();
 
       await click('[data-test-open-search-field]');
       await fillIn('[data-test-search-field]', 'Mango');
@@ -1891,7 +1900,7 @@ module('Acceptance | code submode tests', function (_hooks) {
       });
       await click(`[data-test-search-result="${testRealmURL}Pet/mango"]`);
 
-      assert.dom('[data-test-workspace-chooser]').doesNotExist();
+      assert.dom('[data-test-dashboard]').doesNotExist();
       await waitFor('[data-test-card-url-bar-input]');
       assert
         .dom('[data-test-card-url-bar-input]')

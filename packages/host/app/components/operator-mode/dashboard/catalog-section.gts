@@ -2,16 +2,13 @@ import { guidFor } from '@ember/object/internals';
 import Component from '@glimmer/component';
 
 import Store from '@cardstack/boxel-icons/store';
-
-import { add, eq } from '@cardstack/boxel-ui/helpers';
+import { add, eq } from '@cardstack/pretui/helpers';
 
 import type { RealmIdentifier } from '@cardstack/runtime-common';
 
-import { catalogRealmURL } from '@cardstack/host/lib/utils';
+import ManageCatalogs from '../dashboard-modals/manage-catalogs';
 
-import ManageCatalogs from '../workspace-chooser/manage-catalogs';
-
-import CatalogShelf from './catalog-shelf';
+import CatalogShelf, { type CatalogShelfStories } from './catalog-shelf';
 import SectionHead from './section-head';
 import Workspace from './workspace';
 
@@ -21,12 +18,12 @@ interface Signature {
   Element: HTMLElement;
   Args: {
     realmIdentifiers: RealmIdentifier[];
-    emptyMessage: string | null;
-    // The catalogs shown, as the section rail counts them.
-    count: number;
-    showShelf: boolean;
-    // Placed ahead of Workspaces, for someone with few workspaces of their own.
-    leads?: boolean;
+    // Shown in place of the tiles when there are none and no shelf.
+    emptyMessage: string;
+    // Shown above the tiles while it has a catalog.
+    shelf: CatalogShelfStories;
+    // Where the shelf's stories start in the keyboard cursor's walk.
+    shelfNavBase: number;
     // Where the catalog tiles start in the keyboard cursor's walk.
     navBase: number;
     cursor: KeyboardCursor;
@@ -34,20 +31,15 @@ interface Signature {
 }
 
 // The Catalogs section: the catalog's stories, then the catalog workspaces as
-// tiles. The dashboard places it ahead of Workspaces or after them.
+// tiles.
 export default class CatalogSection extends Component<Signature> {
   // Named by the title span in its heading, so the count stays out of the
   // name.
   private headingId = `${guidFor(this)}-catalogs`;
 
-  private get shelfRealmURL() {
-    return this.args.showShelf ? catalogRealmURL : null;
-  }
-
-  // Ahead of Workspaces, the shelf welcomes someone new; without it the
-  // section is only the catalog workspaces.
-  private get welcomes() {
-    return Boolean(this.args.leads && this.shelfRealmURL);
+  // With no tiles, the section is empty only while there's no shelf.
+  private get isEmptyMessageShown() {
+    return !this.args.shelf.isShown;
   }
 
   <template>
@@ -59,38 +51,45 @@ export default class CatalogSection extends Component<Signature> {
     >
       <SectionHead
         @icon={{Store}}
-        @title={{if this.welcomes 'Start from the catalog' 'Catalogs'}}
+        @title='Catalogs'
         @titleId={{this.headingId}}
-        @count={{@count}}
+        @count={{@realmIdentifiers.length}}
       >
         <:actions><ManageCatalogs /></:actions>
-        <:default>
-          {{#if this.welcomes}}
-            New here? Pick something ready-made and make it yours.
-          {{else}}
-            Apps, fields and themes to use in your workspaces.
-          {{/if}}
-        </:default>
+        <:default>Apps, fields and themes to use in your workspaces.</:default>
       </SectionHead>
-      {{#if this.shelfRealmURL}}
-        <CatalogShelf @realmURL={{this.shelfRealmURL}} />
+      {{#if @shelf.realmURL}}
+        <CatalogShelf
+          @stories={{@shelf}}
+          @navBase={{@shelfNavBase}}
+          @cursor={{@cursor}}
+        />
       {{/if}}
-      {{#if @emptyMessage}}
-        <p class='group-empty' data-test-catalog-empty>{{@emptyMessage}}</p>
-      {{else}}
-        <div class='catalog-list' data-test-catalog-list>
+      {{#if @realmIdentifiers.length}}
+        {{! The role keeps the list semantics Safari drops from a list with no
+            markers. }}
+        <ul
+          class='catalog-list'
+          role='list'
+          data-workspace-list
+          data-test-catalog-list
+        >
           {{#each @realmIdentifiers as |realmIdentifier i|}}
             {{#let (add @navBase i) as |navIndex|}}
-              <Workspace
-                @realmIdentifier={{realmIdentifier}}
-                @variant='tile'
-                @navIndex={{navIndex}}
-                @isSelected={{eq @cursor.currentIndex navIndex}}
-                @selectionActive={{@cursor.isRingShown}}
-              />
+              <li class='list-item'>
+                <Workspace
+                  @realmIdentifier={{realmIdentifier}}
+                  @variant='tile'
+                  @navIndex={{navIndex}}
+                  @isSelected={{eq @cursor.currentIndex navIndex}}
+                  @selectionActive={{@cursor.isRingShown}}
+                />
+              </li>
             {{/let}}
           {{/each}}
-        </div>
+        </ul>
+      {{else if this.isEmptyMessageShown}}
+        <p class='group-empty' data-test-catalog-empty>{{@emptyMessage}}</p>
       {{/if}}
     </section>
 
@@ -112,7 +111,15 @@ export default class CatalogSection extends Component<Signature> {
           minmax(min(var(--dashboard-tile-min-width), 100%), 1fr)
         );
         gap: var(--boxel-sp-lg) var(--boxel-sp);
+        margin: 0;
         padding: var(--boxel-sp-xs) 0;
+        list-style: none;
+      }
+      /* A one-cell grid, so the tile fills the list's grid cell. */
+      .list-item {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        min-width: 0;
       }
     </style>
   </template>

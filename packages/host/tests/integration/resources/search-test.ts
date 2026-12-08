@@ -20,6 +20,7 @@ import {
   SearchBoundError,
   type Realm,
   type LooseSingleCardDocument,
+  searchEntryWireQueryFromQuery,
 } from '@cardstack/runtime-common';
 import { buildQuerySearchURL } from '@cardstack/runtime-common/query-field-utils';
 
@@ -47,6 +48,7 @@ import { setupRenderingTest } from '../../helpers/setup';
 
 import type { CardDocFiles } from '../../helpers';
 import type { CardDef } from '@cardstack/base/card-api';
+import type { RealmEventContent } from '@cardstack/base/matrix-event';
 
 class StubRealmService extends RealmService {
   realmOf(_input: URL | string) {
@@ -65,6 +67,32 @@ function getSearchResourceForTest(
     // we expose the private loaded promise just for our tests
     loaded: Promise<void>;
   };
+}
+
+// A live re-run follows the realm's index event over matrix, then searches the
+// server and loads the new rows. On a loaded runner that chain can outlast
+// `waitUntil`'s 1 s default even though it completes, so the wait has a 10 s
+// budget. The wait is bounded, not `settled()`, so a waiter that never drains
+// still reaches the diagnostic: the elapsed time and the ids the resource
+// holds tell "never refreshed" apart from "refreshed late" and "refreshed
+// with the wrong rows".
+async function waitForLiveRefresh(
+  search: Pick<SearchResource, 'instances' | 'isLoading'>,
+  isRefreshed: () => boolean,
+  expectation: string,
+) {
+  let waitStart = performance.now();
+  try {
+    await waitUntil(isRefreshed, { timeout: 10_000 });
+  } catch (e) {
+    throw new Error(
+      `live search did not reach ${expectation} ${Math.round(
+        performance.now() - waitStart,
+      )} ms after the write; it holds ${JSON.stringify(
+        search.instances.map((i) => i.id),
+      )}, isLoading=${search.isLoading}: ${e}`,
+    );
+  }
 }
 
 module(`Integration | search resource`, function (hooks) {
@@ -468,6 +496,110 @@ module(`Integration | search resource`, function (hooks) {
     }
   });
 
+  // What a realm answers a search whose type definition it could not read
+  // just now: a `definition-not-ready` 503, with `Retry-After` unless
+  // `retryAfter` is null.
+  function definitionNotReadyResponse(retryAfter: string | null) {
+    return new Response(
+      JSON.stringify({
+        errors: [
+          {
+            status: '503',
+            title: 'Definition not ready',
+            code: 'definition-not-ready',
+            message: 'the definition could not be read just now',
+          },
+        ],
+      }),
+      {
+        status: 503,
+        headers: {
+          'content-type': 'application/vnd.card+json',
+          ...(retryAfter !== null ? { 'retry-after': retryAfter } : {}),
+        },
+      },
+    );
+  }
+
+  function bookQuery(): Query {
+    return {
+      filter: {
+        on: {
+          module: testRRI('book'),
+          name: 'Book',
+        },
+        eq: {
+          'author.lastName': 'Jones',
+        },
+      },
+    };
+  }
+
+  test(`a search the realm turns away with 503 and Retry-After is retried`, async function (assert) {
+    let realmServer = getService('realm-server') as RealmServerService;
+    let fetchCalls = 0;
+    let originalMaybeAuthedFetchForRealms =
+      realmServer.maybeAuthedFetchForRealms.bind(realmServer);
+    realmServer.maybeAuthedFetchForRealms = (async (...args) => {
+      fetchCalls++;
+      if (fetchCalls === 1) {
+        return definitionNotReadyResponse('0');
+      }
+      return await originalMaybeAuthedFetchForRealms(...args);
+    }) as RealmServerService['maybeAuthedFetchForRealms'];
+
+    try {
+      let search = getSearchResourceForTest(loaderService, () => ({
+        named: {
+          query: bookQuery(),
+          realms: [testRealmURL],
+          isLive: false,
+          isAutoSaved: false,
+          storeService,
+          owner: this.owner,
+        },
+      }));
+      await search.loaded;
+      assert.strictEqual(fetchCalls, 2, 'the search was sent again');
+      assert.strictEqual(
+        search.instances[0].id,
+        `${testRealmURL}card-2`,
+        'and the retry produced the result',
+      );
+    } finally {
+      realmServer.maybeAuthedFetchForRealms = originalMaybeAuthedFetchForRealms;
+    }
+  });
+
+  test(`a search the realm answers with a 503 that names no Retry-After is not retried`, async function (assert) {
+    let realmServer = getService('realm-server') as RealmServerService;
+    let fetchCalls = 0;
+    let originalMaybeAuthedFetchForRealms =
+      realmServer.maybeAuthedFetchForRealms.bind(realmServer);
+    realmServer.maybeAuthedFetchForRealms = (async () => {
+      fetchCalls++;
+      return definitionNotReadyResponse(null);
+    }) as RealmServerService['maybeAuthedFetchForRealms'];
+
+    try {
+      let search = getSearchResourceForTest(loaderService, () => ({
+        named: {
+          query: bookQuery(),
+          realms: [testRealmURL],
+          isLive: false,
+          isAutoSaved: false,
+          storeService,
+          owner: this.owner,
+        },
+      }));
+      await search.loaded;
+      assert.strictEqual(fetchCalls, 1, 'the search was sent once');
+      assert.strictEqual(search.errors?.length, 1, 'the refusal surfaces');
+    } finally {
+      realmServer.maybeAuthedFetchForRealms = originalMaybeAuthedFetchForRealms;
+    }
+  });
+
   test(`a search the realm server answers with 401 is reauthenticated and replayed once`, async function (assert) {
     let realmServer = getService('realm-server') as RealmServerService;
     let network = getService('network') as NetworkService;
@@ -696,25 +828,11 @@ module(`Integration | search resource`, function (hooks) {
       } as LooseSingleCardDocument),
     );
 
-    // The re-run follows the realm's index event over matrix, then searches
-    // the server and loads the new card; on a loaded runner that chain can
-    // outlast `waitUntil`'s 1 s default even though it completes. The wait is
-    // bounded, not `settled()`, so a waiter that never drains still reaches
-    // the diagnostic below.
-    let waitStart = performance.now();
-    try {
-      await waitUntil(() => search.instances.length === 3, {
-        timeout: 10_000,
-      });
-    } catch (e) {
-      throw new Error(
-        `live search did not reach 3 instances ${Math.round(
-          performance.now() - waitStart,
-        )} ms after the write; it holds ${JSON.stringify(
-          search.instances.map((i) => i.id),
-        )}, isLoading=${search.isLoading}: ${e}`,
-      );
-    }
+    await waitForLiveRefresh(
+      search,
+      () => search.instances.length === 3,
+      '3 instances',
+    );
 
     assert.strictEqual(search.instances.length, 3);
     assert.strictEqual(search.instances[0].id, `${testRealmURL}books/1`);
@@ -1186,6 +1304,50 @@ module(`Integration | search resource`, function (hooks) {
       }
     });
 
+    test('a realm-wide index event re-runs the query, and the gate judges the next event afresh', async function (assert) {
+      let fetch = countingFetch();
+      try {
+        let search = liveSearch(this.owner, {
+          filter: { on: { module: testRRI('book'), name: 'Book' }, eq: {} },
+        });
+        await search.loaded;
+        let baseline = fetch.count();
+
+        relayIndexEvent([unrelatedType]);
+        await settled();
+        relayIndexEvent([unrelatedType]);
+        await settled();
+        assert.strictEqual(
+          fetch.count(),
+          baseline + 1,
+          'with the anchors resolved, an unrelated write is skipped',
+        );
+
+        getService('message-service').relayRealmEvent({
+          eventName: 'index',
+          indexType: 'incremental',
+          realmWide: true,
+          realmURL: testRealmURL,
+        });
+        await settled();
+        assert.strictEqual(
+          fetch.count(),
+          baseline + 2,
+          'a pass too large to name what it touched re-runs the query',
+        );
+
+        relayIndexEvent([unrelatedType]);
+        await settled();
+        assert.strictEqual(
+          fetch.count(),
+          baseline + 3,
+          'the next typed event re-runs while the anchors resolve again, since the realm-wide pass may have changed the modules they came from',
+        );
+      } finally {
+        fetch.restore();
+      }
+    });
+
     test('a write to a subtype wakes a query anchored on its ancestor', async function (assert) {
       let fetch = countingFetch();
       try {
@@ -1631,7 +1793,11 @@ module(`Integration | search resource`, function (hooks) {
     // Write a new file to trigger a live update
     await realm.write('files/new-file.txt', 'New content');
 
-    await waitUntil(() => search.instances.length > initialCount);
+    await waitForLiveRefresh(
+      search,
+      () => search.instances.length > initialCount,
+      `more than ${initialCount} instances`,
+    );
 
     let ids = search.instances.map((i) => i.id);
     assert.ok(
@@ -1848,6 +2014,176 @@ module(`Integration | search resource`, function (hooks) {
 
       releaseFetch.fulfill();
       await Promise.all([p1, p2]);
+    });
+
+    module(`live searches outside a prerender`, function () {
+      function indexEventFor(realmURL: string): RealmEventContent {
+        return {
+          eventName: 'index',
+          indexType: 'incremental',
+          invalidations: [],
+          realmURL,
+        } as unknown as RealmEventContent;
+      }
+
+      test(`concurrent identical live searches share a single fetch`, async function (assert) {
+        let p1 = storeService.search(bookQuery, [testRealmURL], { live: true });
+        let p2 = storeService.search(bookQuery, [testRealmURL], { live: true });
+        assert.strictEqual(fetchCalls, 1, 'the second live search joined');
+
+        releaseFetch.fulfill();
+        let [r1, r2] = await Promise.all([p1, p2]);
+        assert.deepEqual(
+          r2.map((i) => i.id),
+          r1.map((i) => i.id),
+          'both callers receive the same instances',
+        );
+        assert.ok(r1.length > 0, 'the shared answer carries the results');
+      });
+
+      test(`a settled live search satisfies a later identical live search`, async function (assert) {
+        releaseFetch.fulfill();
+        await storeService.search(bookQuery, [testRealmURL], { live: true });
+        await storeService.search(bookQuery, [testRealmURL], { live: true });
+        assert.strictEqual(fetchCalls, 1, 'the later search sent nothing');
+      });
+
+      test(`a realm event for a searched realm stops the answer being shared`, async function (assert) {
+        releaseFetch.fulfill();
+        let messageService = getService('message-service');
+        await storeService.search(bookQuery, [testRealmURL], { live: true });
+
+        messageService.relayRealmEvent(
+          indexEventFor('http://localhost:4201/some-other-realm/'),
+        );
+        await storeService.search(bookQuery, [testRealmURL], { live: true });
+        assert.strictEqual(
+          fetchCalls,
+          1,
+          'an event for a realm the search does not cover changes nothing',
+        );
+
+        messageService.relayRealmEvent(indexEventFor(testRealmURL));
+        await storeService.search(bookQuery, [testRealmURL], { live: true });
+        assert.strictEqual(fetchCalls, 2, 'the search after the event is sent');
+      });
+
+      test(`an event arriving while a live search is in flight keeps later searches off it`, async function (assert) {
+        let messageService = getService('message-service');
+        let p1 = storeService.search(bookQuery, [testRealmURL], { live: true });
+        messageService.relayRealmEvent(indexEventFor(testRealmURL));
+        let p2 = storeService.search(bookQuery, [testRealmURL], { live: true });
+        assert.strictEqual(
+          fetchCalls,
+          2,
+          'a search asked after the event does not join one sent before it',
+        );
+        releaseFetch.fulfill();
+        await Promise.all([p1, p2]);
+      });
+
+      test(`a write that settles stops the answer being shared`, async function (assert) {
+        releaseFetch.fulfill();
+        await storeService.search(bookQuery, [testRealmURL], { live: true });
+        await assert.rejects(
+          getService('card-service').deleteSource(
+            new URL(`${testRealmURL}no-such-file.txt`),
+          ),
+          'the write fails, which still counts as a write that settled',
+        );
+        await storeService.search(bookQuery, [testRealmURL], { live: true });
+        assert.strictEqual(fetchCalls, 2, 'the search after the write is sent');
+      });
+
+      test(`a write sent outside the card service stops the answer being shared, and a read does not`, async function (assert) {
+        releaseFetch.fulfill();
+        let network = getService('network');
+        await storeService.search(bookQuery, [testRealmURL], { live: true });
+
+        await network.authedFetch(`${testRealmURL}books/1.json`, {
+          headers: { Accept: 'application/vnd.card+json' },
+        });
+        await storeService.search(bookQuery, [testRealmURL], { live: true });
+        assert.strictEqual(fetchCalls, 1, 'a read leaves the answer shared');
+
+        await network.authedFetch(`${testRealmURL}no-such-file.txt`, {
+          method: 'DELETE',
+          headers: { Accept: 'application/vnd.card+source' },
+        });
+        await storeService.search(bookQuery, [testRealmURL], { live: true });
+        assert.strictEqual(fetchCalls, 2, 'the search after the write is sent');
+      });
+
+      test(`hydrating a search document leaves it unchanged, so every caller sharing it reads the same rows`, async function (assert) {
+        // With a prefix registered for the realm, hydration folds each result
+        // id from the URL form the document carries to the prefix form. The
+        // fold must not land in the document: its entries name their items
+        // by the URL form, and a caller hydrating the document after another
+        // would find nothing to match.
+        releaseFetch.fulfill();
+        let doc = await storeService.searchEntries(
+          searchEntryWireQueryFromQuery(bookQuery, { fields: ['item'] }),
+          [testRealmURL],
+        );
+        assert.ok((doc.included ?? []).length > 0, 'the document has items');
+        let before = JSON.stringify(doc);
+        let { virtualNetwork } = getService('network');
+        virtualNetwork.addRealmMapping('@test/mapped/', testRealmURL);
+        try {
+          let hydrate = (
+            storeService as unknown as {
+              hydrateSearchDoc(
+                d: typeof doc,
+              ): Promise<{ instances: { id: string }[] }>;
+            }
+          ).hydrateSearchDoc.bind(storeService);
+          let first = await hydrate(doc);
+          assert.strictEqual(
+            JSON.stringify(doc),
+            before,
+            'the document is unchanged by hydration',
+          );
+          let second = await hydrate(doc);
+          assert.deepEqual(
+            second.instances.map((i) => i.id),
+            first.instances.map((i) => i.id),
+            'a second caller hydrating the document reads the same rows',
+          );
+        } finally {
+          virtualNetwork.removeRealmMapping('@test/mapped/');
+        }
+      });
+
+      test(`a one-shot search never takes a shared live answer`, async function (assert) {
+        releaseFetch.fulfill();
+        await storeService.search(bookQuery, [testRealmURL], { live: true });
+        await storeService.search(bookQuery, [testRealmURL]);
+        assert.strictEqual(fetchCalls, 2, 'the one-shot search is sent');
+      });
+
+      test(`a newly built live resource asking what another just asked sends nothing`, async function (assert) {
+        releaseFetch.fulfill();
+        let named = {
+          query: bookQuery,
+          realms: [testRealmURL],
+          isLive: true,
+          isAutoSaved: false,
+          storeService,
+          owner: this.owner,
+        } satisfies SearchResourceArgs['named'];
+        let first = getSearchResourceForTest(loaderService, () => ({ named }));
+        await first.loaded;
+        let second = getSearchResourceForTest(loaderService, () => ({
+          named,
+        }));
+        await second.loaded;
+
+        assert.strictEqual(fetchCalls, 1, 'one request served both resources');
+        assert.deepEqual(
+          second.instances.map((i) => i.id),
+          first.instances.map((i) => i.id),
+        );
+      });
     });
   });
 

@@ -50,6 +50,11 @@ Start the server with `pnpm start` or `pnpm start-dev` for live reload.
   - `AI_BOT_STREAM_THROTTLE_MS` (default `600`): min ms between edit sends.
   - `AI_BOT_STREAM_MIN_DELTA` (default `300`): min new characters before sending an edit (final send always occurs).
 
+### Large events
+
+- A correctness event over the content budget (`MAX_MATRIX_EVENT_CONTENT_BYTES`, 56 KB) carries its check request in Matrix media (ADR 016).
+  - `AI_BOT_MAX_EVENT_CONTENT_BYTES` lowers that budget, so a local run can send its requests through media without an edit large enough to need it, e.g. `AI_BOT_MAX_EVENT_CONTENT_BYTES=8192`.
+
 ## Usage
 
 Open the boxel application and go into operator mode. Click the bottom right button to launch the matrix rooms.
@@ -62,7 +67,7 @@ It will be able to see any cards shared in the chat and can respond using GPT4 i
 
 Send `boxel-debug` in a room the bot has joined to list the available debug commands. The bot answers these messages itself; they never reach the model.
 
-`boxel-debug:feature:enable:<name>` enables a skill feature for that room, from the next message, and `boxel-debug:feature:disable:<name>` disables it again. A skill feature is a section of a skill file between `<!-- feature:<name> -->` and `<!-- /feature:<name> -->`; the bot leaves it out of the prompt unless the room enabled it. For example, `boxel-debug:feature:enable:catalog-reuse` turns on the mandatory catalog search in the skills index. `boxel-debug:feature` lists the features enabled in the room. The features a room can enable, with what each does, are listed in `SKILL_FEATURES` in `packages/runtime-common/ai/debug.ts`; a new marker name in a skill file must be added there too.
+`boxel-debug:feature:enable:<name>` enables a skill feature for that room, from the next message, and `boxel-debug:feature:disable:<name>` disables it again. A skill feature is a section of a skill file between `<!-- feature:<name> -->` and `<!-- /feature:<name> -->`; the bot leaves it out of the prompt unless the room enabled it. `boxel-debug:feature` lists the features enabled in the room, and the features any room can enable. The features a room can enable, with what each does, are listed in `SKILL_FEATURES` in `packages/runtime-common/ai/debug.ts`; a new marker name in a skill file must be added there too.
 
 A message that looks like one of the old `debug:` commands gets a reply that points to `boxel-debug`, and does not reach the model.
 

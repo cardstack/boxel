@@ -31,7 +31,7 @@ merely not doing so.
 
 The secure origin's pages MUST beacon to the realm server's
 `/_client-telemetry`, the origin its policy already names in `connect-src`.
-The secure origin MUST NOT gain a telemetry route of its own (ADR 008 §1.7:
+The secure origin MUST NOT gain a telemetry route of its own (ADR 019 §1.7:
 it serves its pages and nothing else). Each batch MUST name
 `client_app: 'secure-origin'`, and the realm server MUST write a batch's
 `client_app` on every line it emits, `host` when the batch names none or one
@@ -65,8 +65,8 @@ origin and path and dropped unless the path is a script file's, its function
 name and the type of what invoked it, never by the invoker itself, which can
 name an element or a URL with its query. Tests MUST drive every page that
 takes a credential, a secret or a private name (the key pages, sign-in, the CLI
-pages, registration and password reset) with known values, and check that no
-beacon carries what was typed, sent or answered.
+pages, registration, password reset and the authorize page) with known values,
+and check that no beacon carries what was typed, sent or answered.
 
 ### 1.4. Telemetry never fails a page
 
@@ -80,7 +80,7 @@ One sink keeps one dashboard and one diagnosis path for both apps. The realm
 server's `/_client-telemetry` already caps body size and event count, already
 stamps the authenticated user over a self-reported one, and is reachable from
 the secure origin without widening its policy. A route on the secure origin
-would add a server endpoint to the origin ADR 008 keeps to its pages alone.
+would add a server endpoint to the origin ADR 019 keeps to its pages alone.
 
 The realm server's route required a session before the secure origin existed,
 because the host only beacons once it has one. The secure origin's blind spot
@@ -103,7 +103,7 @@ does.
 - **Hold beacons until the window signs in.** Sign-in failures, the cases the
   origin most needs to see, would never be sent.
 - **A same-origin route on the secure origin.** It still has to accept
-  unsigned beacons, and it adds an endpoint to the origin ADR 008 keeps to its
+  unsigned beacons, and it adds an endpoint to the origin ADR 019 keeps to its
   pages.
 - **Send only `message_key` for errors.** The key is derived from the message,
   so it would carry the same quoted text unless scrubbed first.
@@ -113,7 +113,7 @@ does.
 
 ## 4. Sources
 
-1. [ADR 008](008-build-the-secure-origins-pages-as-their-own-ember-app.md)
+1. [ADR 019](019-build-the-secure-origins-pages-as-their-own-ember-app-on-pret-ui.md)
    §1.6 and §1.7.
 2. `.claude/skills/client-perf-diagnosis/SKILL.md`, the host's telemetry.
 3. `.claude/skills/rate-limit-store/SKILL.md`, the store the limit uses.

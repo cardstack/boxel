@@ -19,10 +19,11 @@ describe('resolveRealmAuthenticator', () => {
     fs.rmSync(profileDir, { recursive: true, force: true });
   });
 
-  it('returns a SeedAuthenticator when a seed is supplied', () => {
+  it('returns a SeedAuthenticator when a seed and a Matrix server name are supplied', () => {
     const result = resolveRealmAuthenticator({
       realmUrl: 'https://app.boxel.ai/demo/',
       realmSecretSeed: 'my-seed',
+      matrixServerName: 'boxel.ai',
       profileManager: pm,
     });
     expect(result.ok).toBe(true);
@@ -32,19 +33,36 @@ describe('resolveRealmAuthenticator', () => {
     }
   });
 
+  it('reports a seed without a Matrix server name as an error, not a guess', () => {
+    const saved = process.env.MATRIX_SERVER_NAME;
+    delete process.env.MATRIX_SERVER_NAME;
+    try {
+      const result = resolveRealmAuthenticator({
+        realmUrl: 'https://app.boxel.ai/demo/',
+        realmSecretSeed: 'my-seed',
+        profileManager: pm,
+      });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).toContain('MATRIX_SERVER_NAME');
+      }
+    } finally {
+      if (saved !== undefined) {
+        process.env.MATRIX_SERVER_NAME = saved;
+      }
+    }
+  });
+
   it('returns the profile manager when no seed is supplied and a profile is active', async () => {
     // Bypass the Matrix login round-trip — this test only cares that a
     // profile is present, not that it was minted by a real login.
-    await pm.addProfileWithAuth(
+    pm.addPasswordProfile(
       '@ctse:stack.cards',
       {
-        accessToken: 'test-access-token',
-        userId: '@ctse:stack.cards',
-        deviceId: 'TEST_DEVICE',
         matrixUrl: 'https://matrix-staging.stack.cards',
+        realmServerUrl: 'https://realms-staging.stack.cards/',
       },
       'Test',
-      'https://realms-staging.stack.cards/',
     );
     const result = resolveRealmAuthenticator({
       realmUrl: 'https://realms-staging.stack.cards/demo/',
@@ -72,6 +90,7 @@ describe('resolveRealmAuthenticator', () => {
     const result = resolveRealmAuthenticator({
       realmUrl: 'not-a-url',
       realmSecretSeed: 'my-seed',
+      matrixServerName: 'boxel.ai',
       profileManager: pm,
     });
     expect(result.ok).toBe(false);

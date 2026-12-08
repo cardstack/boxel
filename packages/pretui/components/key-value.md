@@ -32,7 +32,7 @@ Element: HTMLDListElement
 
 **The keys' typography has its own properties**, `--pretui-kv-label-*` (see Theming). Set them on the KeyValue, through a class, or on any ancestor; they win over `@labelStyle`. A caller restyles the keys this way rather than reaching into the `<dt>` with `:deep()`.
 
-**`<:value>` is the escape hatch that makes it useful.** `@items` types values as strings, but the block yields the whole item, so a row's value can be a **Token**, a **StatusChip**, an **Avatar** or a link. Note the type still says `string` — the block is how you get past that, and the item's own `value` property is then effectively a key you read yourself.
+**`<:value>` is the escape hatch that makes it useful.** `@items` types values as strings, but the block yields the whole item, so a row's value can be a **Token**, a **StatusChip**, an **Avatar** or a link. An item may carry fields of its own beyond `key` and `value` (a code, an id, a flag), and the block is given the item typed as passed, so it reads them without a cast.
 
 ## Prior art
 
@@ -77,6 +77,8 @@ The keys' own properties, each unset by default:
 - `--pretui-kv-label-line-height` (unset: `--boxel-ui-label-line-height`)
 - `--pretui-kv-label-letter-spacing` (unset: `--boxel-ui-label-letter-spacing`)
 - `--pretui-kv-label-text-transform`
+
+`--pretui-kv-pad-inline` (default `0`, so nothing moves) insets the text from the container's inline edges without insetting the `@divided` hairlines. In the horizontal layout the keys pad their start edge and the values their end edge, so each hairline still runs the full width of the container. In `'stacked'` every key and value pads both sides, and in `'inline'` the strip pads its own start and end. Set it on the KeyValue or any ancestor, for example inside a card or a `Panel` with no body padding. Padding the `<dl>` instead would inset the hairlines too.
 
 With `@labelStyle='eyebrow'`, the unset typography properties take the eyebrow role instead and the text transform becomes uppercase. The color stays `--muted-foreground`.
 

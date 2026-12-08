@@ -69,8 +69,13 @@
 //  4. **Severity picks the live-region politeness**, rather than announcing
 //     every toast the same way: `role='alert'` for warning/danger,
 //     `role='status'` for the rest.
-// 5. **The remaining time is a non-colour channel** — the
+// 5. **The remaining time is a non-color channel** — the
 //     life bar is the only "how long have I got" signal in any of the three.
+import AlertCircleIcon from '@cardstack/boxel-icons/alert-circle';
+import AlertTriangleIcon from '@cardstack/boxel-icons/alert-triangle';
+import CheckIcon from '@cardstack/boxel-icons/check';
+import InfoIcon from '@cardstack/boxel-icons/info-circle';
+import XIcon from '@cardstack/boxel-icons/x';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { fn } from '@ember/helper';
@@ -80,6 +85,8 @@ import { htmlSafe } from '@ember/template';
 // it here (accepted parse baseline, same as menu.gts / focus.gts)
 import { modifier } from 'ember-modifier';
 import { OwnedTimers, listenDocument, listenDocumentCapture } from '../focus';
+import { Button } from './button';
+import { IconButton } from './icon-button';
 
 // ── The toast model ──────────────────────────────────────────────────────
 
@@ -90,6 +97,9 @@ export type ToastTone =
   | 'success'
   | 'warning'
   | 'danger';
+
+/** How urgently a toast is announced; see `ToastItem.priority`. */
+export type ToastPriority = 'high' | 'low';
 
 /**
  * Where the stack lives. Logical `start`/`end` rather than physical
@@ -121,6 +131,19 @@ export interface ToastItem {
   /** the second line — optional, because most toasts are one line */
   message?: string;
   tone?: ToastTone;
+  /**
+   * How the toast is announced: `high` interrupts (`role='alert'`), `low`
+   * waits for a pause (`role='status'`). The tone decides when this is unset.
+   * Setting it is for a toast whose tone says one thing and whose news says
+   * another, such as a warning that only follows up on a failure already
+   * announced.
+   */
+  priority?: ToastPriority;
+  /** The tone's glyph before the title (a check on success) is how a toast
+   * shows its tone, so a toned toast has it unless this is false. The glyph
+   * is decorative: the title carries the meaning. A neutral toast has no
+   * glyph. */
+  icon?: boolean;
   /**
    * Seconds before the toast ages out; `0` makes it sticky. Seconds, not ms,
    * per the kit's duration law — Sonner's `duration: 4000` reads as four
@@ -270,13 +293,19 @@ export function queuedCount(
 }
 
 /**
- * Live-region politeness by severity.
+ * Live-region politeness by severity, unless the toast sets `priority`.
  *
  * `alert` interrupts; `status` waits for a pause. A save confirmation that
  * interrupts what someone is reading is a defect, and a failure that waits
  * politely behind three other announcements is a worse one.
  */
-export function toastRole(tone: ToastTone | undefined): 'alert' | 'status' {
+export function toastRole(
+  tone: ToastTone | undefined,
+  priority?: ToastPriority,
+): 'alert' | 'status' {
+  if (priority) {
+    return priority === 'high' ? 'alert' : 'status';
+  }
   return tone === 'danger' || tone === 'warning' ? 'alert' : 'status';
 }
 
@@ -285,8 +314,9 @@ export function toastRole(tone: ToastTone | undefined): 'alert' | 'status' {
  * mapped bare `role='alert'` inconsistently. */
 export function toastLive(
   tone: ToastTone | undefined,
+  priority?: ToastPriority,
 ): 'assertive' | 'polite' {
-  return toastRole(tone) === 'alert' ? 'assertive' : 'polite';
+  return toastRole(tone, priority) === 'alert' ? 'assertive' : 'polite';
 }
 
 /** Normalises the React placement spellings onto the house enum. */
@@ -297,6 +327,26 @@ export function resolveToastPlacement(
     return 'bottom-end';
   }
   return (PLACEMENT_ALIASES[value] ?? value) as ToastPlacement;
+}
+
+// Danger takes the circled alert, not Alert's X, so it never reads as a
+// second dismiss control beside the real one.
+const TOAST_ICONS = {
+  info: InfoIcon,
+  success: CheckIcon,
+  warning: AlertTriangleIcon,
+  danger: AlertCircleIcon,
+};
+
+/** A tone's glyph, shared with Notification; a neutral tone has none. */
+export function toneIcon(tone: ToastTone | undefined) {
+  return tone && tone !== 'neutral' ? TOAST_ICONS[tone] : undefined;
+}
+
+/** The glyph a toast shows, or undefined when it turned it off or is
+ * neutral. */
+export function toastIcon(item: ToastItem) {
+  return item.icon === false ? undefined : toneIcon(item.tone);
 }
 
 const FOCUSABLE_IN_TOAST = 'button, a[href], [tabindex]:not([tabindex="-1"])';
@@ -335,19 +385,19 @@ export interface ToasterSignature {
     hotkey?: boolean;
   };
   Blocks: {
-    /** render-prop escape hatch: draw the toast body yourself. The chrome —
-     * region, roles, clock, dismiss, focus handling — stays ours. */
+    /** render-prop escape hatch: replaces the glyph, title and message,
+     * beside the dismiss control. The chrome — region, roles, clock, dismiss,
+     * action, focus handling — stays ours. */
     toast: [ToastItem];
-    /** extra content under the title and message, for a short list of chips.
-     * It sits inside the toast's own live region, after the title, so a
-     * screen reader still hears the title first. */
+    /** extra content under the title and message, inside the toast's live
+     * region: a short list of Chips. Ignored when `toast` is given. */
     detail: [ToastItem];
   };
   Element: HTMLElement;
 }
 
 export class Toaster extends Component<ToasterSignature> {
-  /** Dismiss buttons by toast id, so focus can be handed to a neighbour
+  /** Dismiss buttons by toast id, so focus can be handed to a neighbor
    * BEFORE the dismissed toast is torn down. Deliberately not `@tracked`: it
    * is written from inside a modifier body, and a tracked property written
    * where it is also read is a backtracking re-render. */
@@ -408,8 +458,9 @@ export class Toaster extends Component<ToasterSignature> {
   // ── Per-toast reads, invoked from the template ────────────────────────
 
   toneOf = (item: ToastItem): ToastTone => item.tone ?? 'neutral';
-  roleOf = (item: ToastItem): string => toastRole(item.tone);
-  liveOf = (item: ToastItem): string => toastLive(item.tone);
+  roleOf = (item: ToastItem): string => toastRole(item.tone, item.priority);
+  liveOf = (item: ToastItem): string => toastLive(item.tone, item.priority);
+  iconOf = (item: ToastItem) => toastIcon(item);
   isDismissible = (item: ToastItem): boolean => item.dismissible ?? true;
 
   /** Seconds, resolved against the host default. 0 means sticky. */
@@ -460,8 +511,8 @@ export class Toaster extends Component<ToasterSignature> {
   /**
    * Dismissal that hands focus on rather than dropping it.
    *
-   * The neighbour is resolved and focused BEFORE the removal, while both
-   * elements are still in the tree — the neighbour is a keyed `{{#each}}`
+   * The neighbor is resolved and focused BEFORE the removal, while both
+   * elements are still in the tree — the neighbor is a keyed `{{#each}}`
    * entry, so it survives the re-render with focus intact. When nothing is
    * left, focus returns to whatever the reader was doing before F6 or Tab
    * brought them here.
@@ -469,8 +520,8 @@ export class Toaster extends Component<ToasterSignature> {
   private dismissAndKeepFocus(id: string) {
     let list = this.visible;
     let at = list.findIndex((item) => item.id === id);
-    let neighbour = list[at + 1] ?? list[at - 1];
-    let target = neighbour ? this.dismissEls.get(neighbour.id) : undefined;
+    let neighbor = list[at + 1] ?? list[at - 1];
+    let target = neighbor ? this.dismissEls.get(neighbor.id) : undefined;
     let hadFocus =
       !!this.regionEl &&
       !!document.activeElement &&
@@ -560,7 +611,7 @@ export class Toaster extends Component<ToasterSignature> {
   /**
    * `focused` is cleared by a focusout, and a browser need not fire one when
    * it removes a focused element from the DOM, as when a dismissed toast's
-   * focused control goes with no neighbour or prior element to take focus.
+   * focused control goes with no neighbor or prior element to take focus.
    * A flag left set would pause every later clock, so each tick checks it
    * against where focus actually is.
    */
@@ -699,10 +750,10 @@ export class Toaster extends Component<ToasterSignature> {
       tabindex='-1'
       data-placement={{this.placement}}
       data-paused={{this.pausedAttr}}
-      data-test-pretui-toaster
       {{this.captureRegion}}
       {{listenDocumentCapture 'keydown' this.onDocumentKey}}
       {{listenDocument 'visibilitychange' this.onVisibility false}}
+      data-test-pretui-toaster
       ...attributes
     >
       {{#each this.visible key='id' as |item|}}
@@ -715,46 +766,68 @@ export class Toaster extends Component<ToasterSignature> {
           data-test-pretui-toast-item={{item.id}}
         >
           <div class='pretui-toast-face'>
-            {{#if (has-block 'toast')}}
-              {{yield item to='toast'}}
-            {{else}}
-              <div class='pretui-toast-text'>
-                <span class='pretui-toast-title' data-test-pretui-toast-title>{{item.title}}</span>
-                {{#if item.message}}
-                  <span class='pretui-toast-msg'>{{item.message}}</span>
-                {{/if}}
-                {{#if (has-block 'detail')}}
-                  <div class='pretui-toast-detail' data-test-pretui-toast-detail>{{yield item to='detail'}}</div>
-                {{/if}}
-              </div>
-            {{/if}}
+            <div class='pretui-toast-head'>
+              {{#if (has-block 'toast')}}
+                <div class='pretui-toast-body'>{{yield item to='toast'}}</div>
+              {{else}}
+                {{#let (this.iconOf item) as |Icon|}}
+                  {{#if Icon}}
+                    <span
+                      class='pretui-toast-icon'
+                      aria-hidden='true'
+                      data-test-pretui-toast-icon
+                    ><Icon width='1.25rem' height='1.25rem' /></span>
+                  {{/if}}
+                {{/let}}
+                <span
+                  class='pretui-toast-title'
+                  data-test-pretui-toast-title
+                >{{item.title}}</span>
+              {{/if}}
+            </div>
+
+            {{#unless (has-block 'toast')}}
+              {{#if item.message}}
+                <span
+                  class='pretui-toast-msg'
+                  data-test-pretui-toast-message
+                >{{item.message}}</span>
+              {{/if}}
+              {{#if (has-block 'detail')}}
+                <div
+                  class='pretui-toast-detail'
+                  data-test-pretui-toast-detail
+                >{{yield item to='detail'}}</div>
+              {{/if}}
+            {{/unless}}
 
             {{#if item.actionLabel}}
-              <button
-                type='button'
+              <Button
+                @tone={{this.toneOf item}}
+                @appearance='outlined'
+                @shape='pill'
+                @size='xs'
                 class='pretui-toast-do'
-                data-test-pretui-toast-action
                 {{on 'click' (fn this.onActionClick item)}}
-              >{{item.actionLabel}}</button>
+                data-test-pretui-toast-action
+              >{{item.actionLabel}}</Button>
             {{/if}}
 
+            {{! Last in reading and focus order; the grid places it beside the title. }}
             {{#if (this.isDismissible item)}}
-              <button
-                type='button'
+              <IconButton
+                @label={{this.dismissLabel}}
+                @icon={{XIcon}}
+                @iconWidth='1rem'
+                @iconHeight='1rem'
+                @tone='neutral'
+                @appearance='plain'
+                @size='xs'
                 class='pretui-toast-x'
-                aria-label={{this.dismissLabel}}
-                data-test-pretui-toast-dismiss
                 {{this.captureDismiss item.id}}
                 {{on 'click' (fn this.onDismissClick item)}}
-              >
-                <svg width='10' height='10' viewBox='0 0 12 12' aria-hidden='true'><path
-                    d='M2 2l8 8M10 2l-8 8'
-                    fill='none'
-                    stroke='currentColor'
-                    stroke-width='1.6'
-                    stroke-linecap='round'
-                  /></svg>
-              </button>
+                data-test-pretui-toast-dismiss
+              />
             {{/if}}
           </div>
 
@@ -767,9 +840,9 @@ export class Toaster extends Component<ToasterSignature> {
             <span
               class='pretui-toast-life'
               aria-hidden='true'
-              data-test-pretui-toast-life
               style={{this.lifeStyle item}}
               {{this.agesOut item}}
+              data-test-pretui-toast-life
             ></span>
           {{/if}}
         </div>
@@ -784,6 +857,7 @@ export class Toaster extends Component<ToasterSignature> {
     </section>
 
     <style scoped>
+      @layer PretComponent, PretComposite;
       @layer PretComponent {
         .pretui-toaster {
           /* A toast region must escape every scroll container and every
@@ -793,9 +867,12 @@ export class Toaster extends Component<ToasterSignature> {
           position: fixed;
           z-index: var(--pretui-z-toast, 100);
           display: grid;
-          gap: var(--space-3, 8px);
-          width: min(var(--pretui-toaster-width, 380px), calc(100vw - 24px));
-          padding: var(--space-4, 11px);
+          gap: var(--boxel-sp-xs);
+          /* fixed, so 100% is the viewport without its scrollbar; the cap
+             includes the padding */
+          box-sizing: border-box;
+          width: min(var(--pretui-toaster-width, 23.75rem), 100%);
+          padding: var(--pretui-toaster-padding, var(--boxel-sp));
           pointer-events: none;
           outline: none;
           font-family: var(--font-sans);
@@ -807,7 +884,7 @@ export class Toaster extends Component<ToasterSignature> {
           top: 0;
         }
         .pretui-toaster[data-placement^='bottom'] {
-          bottom: 0;
+          bottom: var(--pretui-toaster-offset-block-end, 0);
         }
         /* Written out rather than as a suffix-match attribute selector: the
            dollar sign it needs counts toward the twelve-metacharacter threshold
@@ -820,7 +897,11 @@ export class Toaster extends Component<ToasterSignature> {
         }
         .pretui-toaster[data-placement='top-end'],
         .pretui-toaster[data-placement='bottom-end'] {
-          inset-inline-end: 0;
+          inset-inline-end: var(--pretui-toaster-offset-inline-end, 0px);
+          width: min(
+            var(--pretui-toaster-width, 23.75rem),
+            100% - var(--pretui-toaster-offset-inline-end, 0px)
+          );
         }
         .pretui-toaster[data-placement='top'],
         .pretui-toaster[data-placement='bottom'] {
@@ -829,14 +910,33 @@ export class Toaster extends Component<ToasterSignature> {
         }
 
         .pretui-toast-item {
+          /* the header row's height: the dismiss target, and the box the
+             glyph and the title's first line center in */
+          --_toast-row: 1.5rem;
+          --_toast-action-h: 1.5rem;
+          /* the hit area the dismiss control grows to on touch */
+          --_toast-hit: 2.75rem;
+          /* Buttons read a LayoutControl's row height ahead of their own */
+          --pretui-row-h: initial;
+
           position: relative;
           overflow: hidden;
           display: grid;
-          background: var(--popover);
-          color: var(--popover-foreground);
-          border-radius: var(--radius-surface, 10px);
-          box-shadow: var(--pretui-shadow-raised, 0 0 0 1px var(--border), 0 6px 20px rgb(16 24 40 / 0.12));
-          font-size: var(--text-ui-md, 12.5px);
+          /* the page's own surface, set apart by the ring and the shadow (in
+             the default dark theme, the AI assistant toast's color); menus
+             and popovers keep --popover */
+          background-color: var(--background);
+          color: var(--foreground);
+          border-radius: var(--boxel-border-radius);
+          box-shadow:
+            0 0 0 1px var(--border),
+            var(--shadow-lg);
+          /* the edge forced-colors mode keeps, since it drops box-shadow */
+          outline: 1px solid transparent;
+          outline-offset: -1px;
+          font-size: var(--boxel-body-font-size);
+          line-height: var(--boxel-body-line-height);
+          letter-spacing: var(--boxel-body-letter-spacing);
           opacity: 1;
           translate: 0 0;
           transition: opacity var(--pretui-dur-enter, 220ms) var(--pretui-ease-enter, cubic-bezier(0.23, 1, 0.32, 1)),
@@ -845,121 +945,103 @@ export class Toaster extends Component<ToasterSignature> {
         @starting-style {
           .pretui-toaster[data-placement^='bottom'] .pretui-toast-item {
             opacity: 0;
-            translate: 0 12px;
+            translate: 0 0.75rem;
           }
           .pretui-toaster[data-placement^='top'] .pretui-toast-item {
             opacity: 0;
-            translate: 0 -12px;
+            translate: 0 -0.75rem;
           }
         }
 
+        /* The header row is the glyph and title beside the dismiss control,
+           which comes last in the DOM; the message and the action span the
+           width below it. */
         .pretui-toast-face {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) auto;
+          row-gap: var(--boxel-sp-xs);
+          padding: var(--boxel-sp);
+        }
+        .pretui-toast-head {
+          grid-row: 1;
+          grid-column: 1;
           display: flex;
           align-items: flex-start;
-          gap: var(--space-3, 8px);
-          padding: var(--space-4, 11px);
+          gap: var(--boxel-sp-xs);
         }
-        .pretui-toast-text {
+        .pretui-toast-icon {
+          flex: none;
           display: grid;
-          gap: 2px;
+          place-items: center;
+          block-size: var(--_toast-row);
+          color: var(--pretui-toast-icon-color, var(--pretui-toast-ink));
+        }
+        .pretui-toast-title,
+        .pretui-toast-body {
           flex: 1;
           min-width: 0;
         }
+        /* a <:toast> block's content lays out in a row, as the glyph and
+           title do */
+        .pretui-toast-body {
+          display: flex;
+          align-items: flex-start;
+          gap: var(--boxel-sp-xs);
+        }
         .pretui-toast-title {
+          /* centers the first line on the row, however the title wraps */
+          padding-block: calc((var(--_toast-row) - 1lh) / 2);
           font-weight: 600;
-          overflow: hidden;
-          text-overflow: ellipsis;
+          overflow-wrap: break-word;
+        }
+        /* Only where a host caps a title's lines. The title stops there with
+           an ellipsis; the rest stays in the DOM for assistive tech. The
+           space around it is a margin, not padding, so a cut-off title shows
+           none of the next line. */
+        @container style(--pretui-toast-title-lines) {
+          .pretui-toast-title {
+            display: -webkit-box;
+            -webkit-box-orient: vertical;
+            -webkit-line-clamp: var(--pretui-toast-title-lines);
+            overflow: hidden;
+            padding-block: 0;
+            margin-block: max(0px, calc((var(--_toast-row) - 1lh) / 2));
+          }
         }
         .pretui-toast-msg {
-          color: var(--muted-foreground);
-          font-size: var(--text-ui-sm, 11.5px);
-          line-height: 1.5;
+          grid-column: 1 / -1;
+          overflow-wrap: break-word;
         }
         .pretui-toast-detail {
+          grid-column: 1 / -1;
           display: flex;
           flex-wrap: wrap;
           align-items: center;
           gap: var(--boxel-sp-3xs);
-          margin-block-start: var(--boxel-sp-3xs);
-        }
-        .pretui-toast-do {
-          flex: none;
-          border: 0;
-          background: transparent;
-          color: var(--pretui-toast-tone, var(--primary));
-          font: inherit;
-          font-weight: 600;
-          padding: 2px 4px;
-          border-radius: var(--radius-control, 6px);
-          cursor: pointer;
-        }
-        .pretui-toast-do:hover {
-          background: var(--hover, color-mix(in oklch, currentColor 10%, transparent));
-        }
-        .pretui-toast-x {
-          flex: none;
-          display: grid;
-          place-items: center;
-          width: 20px;
-          height: 20px;
-          border: 0;
-          border-radius: var(--radius-control, 6px);
-          background: transparent;
-          color: var(--muted-foreground);
-          cursor: pointer;
-        }
-        .pretui-toast-x:hover {
-          color: var(--foreground);
-          background: var(--hover, color-mix(in oklch, currentColor 10%, transparent));
-        }
-        .pretui-toast-do:focus-visible,
-        .pretui-toast-x:focus-visible {
-          outline: 2px solid var(--ring);
-          outline-offset: 1px;
         }
 
-        /* Touch: the dismiss control has to clear 44px on a coarse pointer, and
-           it does it by growing its hit area rather than its ink. */
-        @media (any-pointer: coarse) {
-          .pretui-toast-x::after,
-          .pretui-toast-do::after {
-            content: '';
-            position: absolute;
-            inset: auto;
-            min-width: 44px;
-            min-height: 44px;
-          }
-          .pretui-toast-x {
-            position: relative;
-            width: 28px;
-            height: 28px;
-          }
-        }
-
-        /* Tone. One recipe, seven hue tokens — the stripe is the
-           only place a tone paints, so a neutral toast is genuinely neutral. */
+        /* Tone. The glyph and the action's label and outline paint the
+           tone's ink, which holds contrast on the toast's surface, and the
+           life bar paints the fill. A neutral toast is genuinely neutral. */
         .pretui-toast-item[data-tone='info'] {
-          --pretui-toast-tone: var(--pretui-info, var(--boxel-blue));
+          --pretui-toast-tone: var(--info);
+          --pretui-toast-ink: var(--info-ink);
         }
         .pretui-toast-item[data-tone='success'] {
-          --pretui-toast-tone: var(--success, var(--boxel-success));
+          --pretui-toast-tone: var(--success);
+          --pretui-toast-ink: var(--success-ink);
         }
         .pretui-toast-item[data-tone='warning'] {
-          --pretui-toast-tone: var(--warning, var(--boxel-warning));
+          --pretui-toast-tone: var(--warning);
+          --pretui-toast-ink: var(--warning-ink);
         }
         .pretui-toast-item[data-tone='danger'] {
           --pretui-toast-tone: var(--destructive);
+          --pretui-toast-ink: var(--destructive-ink);
         }
         .pretui-toast-item[data-tone='neutral'] {
           --pretui-toast-tone: var(--muted-foreground);
-        }
-        .pretui-toast-item::before {
-          content: '';
-          position: absolute;
-          inset-block: 0;
-          inset-inline-start: 0;
-          width: 3px;
-          background: var(--pretui-toast-tone, var(--muted-foreground));
+          --pretui-toast-ink: var(--foreground);
         }
 
         /* The countdown, drawn as the bar's width. Each tick sets the
@@ -985,17 +1067,27 @@ export class Toaster extends Component<ToasterSignature> {
         .pretui-toaster-more {
           margin: 0;
           justify-self: end;
-          padding: 3px 8px;
-          border-radius: 999px;
-          background: var(--popover);
-          box-shadow: var(--pretui-shadow-raised, 0 0 0 1px var(--border));
-          color: var(--muted-foreground);
-          font-size: var(--text-ui-sm, 11.5px);
+          padding: var(--boxel-sp-5xs) var(--boxel-sp-xs);
+          border-radius: var(--boxel-border-radius-pill);
+          background-color: var(--background);
+          color: var(--foreground);
+          box-shadow:
+            0 0 0 1px var(--border),
+            var(--shadow-sm);
+          outline: 1px solid transparent;
+          outline-offset: -1px;
+          font-size: var(--boxel-font-size-xs);
         }
         .pretui-toaster-more-n {
           font-variant-numeric: tabular-nums;
           font-weight: 600;
-          color: var(--foreground);
+        }
+
+        /* Touch: the row grows so the dismiss control does. */
+        @media (any-pointer: coarse) {
+          .pretui-toast-item {
+            --_toast-row: 1.75rem;
+          }
         }
 
         /* Reduced motion takes the ENTRANCE, not the life bar. The bar is
@@ -1004,6 +1096,44 @@ export class Toaster extends Component<ToasterSignature> {
         @media (prefers-reduced-motion: reduce) {
           .pretui-toast-item {
             transition: none;
+          }
+        }
+      }
+
+      /* The dismiss and action controls are Pret UI buttons, tuned through
+         their own knobs. */
+      @layer PretComposite {
+        .pretui-toast-x {
+          --pretui-button-h: var(--_toast-row);
+          grid-row: 1;
+          grid-column: 2;
+          align-self: start;
+          margin-inline-start: var(--boxel-sp-xs);
+        }
+        /* The label and its outline take the tone's ink, the glyph's color
+           and the theme's text color for that tone, rather than Button's own
+           mix. */
+        .pretui-toast-do {
+          --pretui-button-fg: var(--pretui-toast-ink);
+          --pretui-button-edge: var(--pretui-toast-ink);
+          --pretui-size-xs: var(--boxel-ui-label-font-size);
+          --pretui-button-h: var(--_toast-action-h);
+          --pretui-button-px: var(--boxel-sp-xs);
+          grid-column: 1 / -1;
+          justify-self: end;
+        }
+        /* Touch: the dismiss control, a small square, grows its hit area
+           to 44px, not its ink. The action is a wide 24px pill that already
+           clears the 24px target, and a grown hit area on it would overlap
+           the dismiss control's when it sits right under the header. */
+        @media (any-pointer: coarse) {
+          .pretui-toast-x::after {
+            content: '';
+            position: absolute;
+            inset: 50% auto auto 50%;
+            translate: -50% -50%;
+            min-inline-size: var(--_toast-hit);
+            min-block-size: var(--_toast-hit);
           }
         }
       }

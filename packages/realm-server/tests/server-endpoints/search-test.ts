@@ -20,11 +20,18 @@ import {
   resetSearchBoundsForTests,
   setSearchShapeSink,
   LinkShapePolicy,
+  DefinitionNotReadyError,
+  SupportedMimeType,
   X_BOXEL_LINK_SHAPE_HEADER,
   type Expression,
   type SearchShapeEvent,
 } from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres';
+import {
+  DEFINITION_NOT_READY_CODE,
+  DEFINITION_NOT_READY_TITLE,
+  DEFINITION_RETRY_AFTER_SECONDS,
+} from '@cardstack/runtime-common/definition-not-ready';
 import { resetCatalogRealms } from '../../handlers/handle-fetch-catalog-realms.ts';
 import { LIVE_SEARCH_CACHE_HEADER } from '../../handlers/handle-search.ts';
 import { LiveSearchCache } from '../../live-search-cache.ts';
@@ -35,6 +42,7 @@ import {
 import {
   closeServer,
   connectionTenantsDuring,
+  createJWT,
   createVirtualNetwork,
   definitionCacheReads,
   indexReads,
@@ -728,6 +736,132 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
       }
     });
 
+    test('an HTML-leg search naming no page gets a bounded page and the full total', async function (assert) {
+      // Two Persons in each realm and a default page of one: each realm
+      // answers one row, and the total still counts all four.
+      setSearchBoundsForTests({
+        serverMaxPageSize: 1,
+        serverAbsoluteMaxPageSize: 1,
+      });
+      try {
+        // The default fieldset, which prefers prerendered HTML and falls back
+        // to the item only per row.
+        let unpaged = await postSearch({
+          filter: personFilter(),
+          realms: [testRealm.url, secondaryRealm.url],
+        });
+        assert.strictEqual(unpaged.status, 200, 'HTTP 200 status');
+        assert.strictEqual(
+          unpaged.body.data.length,
+          2,
+          'each realm answers no more than the default page',
+        );
+        assert.strictEqual(
+          unpaged.body.meta.page.total,
+          4,
+          'the true match count is reported beside the short page',
+        );
+
+        let htmlOnly = await postSearch({
+          filter: personFilter(),
+          fields: { entry: ['html'] },
+          realms: [testRealm.url, secondaryRealm.url],
+          page: { size: 9 },
+        });
+        assert.strictEqual(htmlOnly.status, 200, 'HTTP 200 status');
+        assert.strictEqual(
+          htmlOnly.body.data.length,
+          2,
+          'an HTML-only page above the maximum is clamped to it',
+        );
+        assert.strictEqual(htmlOnly.body.meta.page.total, 4);
+
+        // The header that marks a render is the caller's to set, so it does
+        // not lift the bound.
+        let duringRender = await postSearch({
+          filter: personFilter(),
+          realms: [testRealm.url, secondaryRealm.url],
+        }).set('x-boxel-during-prerender', 'true');
+        assert.strictEqual(duringRender.status, 200, 'HTTP 200 status');
+        assert.strictEqual(
+          duringRender.body.data.length,
+          2,
+          "a render's search is held to the same page",
+        );
+        assert.strictEqual(duringRender.body.meta.page.total, 4);
+      } finally {
+        resetSearchBoundsForTests();
+      }
+    });
+
+    test('the realms of a federated search share the maximum page', async function (assert) {
+      // Two realms of two Persons, and a default and maximum page of two:
+      // alone, each realm would answer both of its rows, but together they
+      // share two rows.
+      setSearchBoundsForTests({
+        serverMaxPageSize: 2,
+        serverAbsoluteMaxPageSize: 2,
+      });
+      try {
+        let federated = await postSearch({
+          filter: personFilter(),
+          realms: [testRealm.url, secondaryRealm.url],
+        });
+        assert.strictEqual(federated.status, 200, 'HTTP 200 status');
+        assert.strictEqual(
+          federated.body.data.length,
+          2,
+          'the merged response holds no more than the maximum',
+        );
+        assert.strictEqual(
+          federated.body.meta.page.total,
+          4,
+          'the true match count is reported beside the short page',
+        );
+
+        let single = await postSearch({
+          filter: personFilter(),
+          realms: [testRealm.url],
+        });
+        assert.strictEqual(
+          single.body.data.length,
+          2,
+          'a single realm keeps the whole default page',
+        );
+      } finally {
+        resetSearchBoundsForTests();
+      }
+    });
+
+    test('the time budget cuts off an HTML-leg search, but not a render', async function (assert) {
+      setSearchBoundsForTests({ timeBudgetMs: 0 });
+      try {
+        let live = await postSearch({
+          filter: personFilter(),
+          fields: { entry: ['html'] },
+          realms: [testRealm.url, secondaryRealm.url],
+        });
+        assert.strictEqual(
+          live.status,
+          408,
+          'an over-budget HTML-leg search is cut off',
+        );
+
+        let duringRender = await postSearch({
+          filter: personFilter(),
+          fields: { entry: ['html'] },
+          realms: [testRealm.url, secondaryRealm.url],
+        }).set('x-boxel-during-prerender', 'true');
+        assert.strictEqual(
+          duringRender.status,
+          200,
+          "a render's search runs to completion; the render's own timeout bounds it",
+        );
+      } finally {
+        resetSearchBoundsForTests();
+      }
+    });
+
     test('identical live searches within the TTL share one cached body', async function (assert) {
       let searchBody = {
         filter: personFilter(),
@@ -996,6 +1130,105 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
     // anchored on, so one person's save stops unreaching every other reader's
     // cached search. These pin both directions of that: what survives a write,
     // and what must not.
+    module('a definition the search cannot read', function () {
+      let personRef = () => ({
+        module: rri(`${testRealm.url}person`),
+        name: 'Person',
+      });
+      let johnFilter = () => ({
+        'item.on': personRef(),
+        eq: { 'item.firstName': 'John' },
+      });
+
+      // Replaces the test realm's cached Person definitions with the row the
+      // definition cache stores when the module's render times out. Dated
+      // ahead, so the row reads as fresh however slowly the test runs.
+      async function timeOutPersonModule(assert: Assert) {
+        let errorDoc = {
+          type: 'module-error',
+          error: {
+            id: `${testRealm.url}person.gts`,
+            message: 'Render timeout after 30000ms',
+            status: 504,
+            title: 'Render timeout',
+            deps: [],
+            additionalErrors: null,
+          },
+        };
+        let rows = await dbAdapter.execute(
+          `UPDATE modules
+             SET error_doc = $1::jsonb, definitions = '{}'::jsonb, created_at = $2
+           WHERE url = $3 OR file_alias = $4
+           RETURNING url`,
+          {
+            bind: [
+              JSON.stringify(errorDoc),
+              Date.now() + 60_000,
+              `${testRealm.url}person.gts`,
+              `${testRealm.url}person`,
+            ],
+          },
+        );
+        assert.true(rows.length > 0, 'the Person module has a cached row');
+      }
+
+      function assertDefinitionNotReady(
+        assert: Assert,
+        response: Awaited<ReturnType<typeof postSearch>>,
+      ) {
+        assert.strictEqual(response.status, 503, 'refused as retryable');
+        assert.strictEqual(
+          response.headers['retry-after'],
+          String(DEFINITION_RETRY_AFTER_SECONDS),
+          'says when to retry',
+        );
+        let [error] = response.body.errors;
+        assert.strictEqual(error.code, DEFINITION_NOT_READY_CODE);
+        assert.strictEqual(error.title, DEFINITION_NOT_READY_TITLE);
+      }
+
+      test('a federated search every realm refuses is a definition-not-ready 503, not an empty page', async function (assert) {
+        await timeOutPersonModule(assert);
+        let response = await postSearch({
+          filter: johnFilter(),
+          realms: [testRealm.url, secondaryRealm.url],
+        });
+        assertDefinitionNotReady(assert, response);
+      });
+
+      test("a realm's own _search is a definition-not-ready 503, not an empty page", async function (assert) {
+        await timeOutPersonModule(assert);
+        let response = await request
+          .post(`${new URL(testRealm.url).pathname}_search`)
+          .set('Accept', SupportedMimeType.CardJson)
+          .set('Content-Type', 'application/json')
+          .set('X-HTTP-Method-Override', 'QUERY')
+          .set(
+            'Authorization',
+            `Bearer ${createJWT(testRealm, ownerUserId, ['read', 'write', 'realm-owner'])}`,
+          )
+          .send({ filter: johnFilter() });
+        assertDefinitionNotReady(assert, response);
+      });
+
+      test('a federated search one realm refuses answers the other realm, marked incomplete', async function (assert) {
+        secondaryRealm.searchEntries = async () => {
+          throw new DefinitionNotReadyError(personRef());
+        };
+        let response = await postSearch({
+          filter: personFilter(),
+          realms: [testRealm.url, secondaryRealm.url],
+        });
+        assert.strictEqual(response.status, 200);
+        assert.true(response.body.meta.incomplete, 'marked incomplete');
+        assert.deepEqual(
+          response.body.data.map((entry: { id: string }) => entry.id),
+          [`${testRealm.url}jane`, `${testRealm.url}john`],
+          "only the answering realm's rows",
+        );
+      });
+    });
+
     module('the type-scoped cache key', function (hooks) {
       let personRef = () => ({
         module: rri(`${testRealm.url}person`),

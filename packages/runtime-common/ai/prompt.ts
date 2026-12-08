@@ -39,6 +39,7 @@ import type {
   MatrixEvent as DiscreteMatrixEvent,
   EncodedToolRequest,
   MatrixEventWithBoxelContext,
+  RealmPolicyForContext,
   SkillsConfigEvent,
   Tool,
 } from '@cardstack/base/matrix-event';
@@ -85,6 +86,10 @@ import {
   VIEW_ATTACHMENT_TOOL_NAME,
 } from './constants.ts';
 import { MAX_CORRECTNESS_FIX_ATTEMPTS } from './correctness-constants.ts';
+import {
+  describeCheckTargetCount,
+  isCardCheckTarget,
+} from './correctness-targets.ts';
 import { humanReadable } from '../code-ref.ts';
 import { readStopState } from './stop.ts';
 import {
@@ -1503,13 +1508,6 @@ function getToolResults(
   return toolResultEvents;
 }
 
-function isCheckCorrectnessToolResultEvent(
-  toolResultEvent: ToolResultEvent,
-  history: DiscreteMatrixEvent[],
-) {
-  return checkCorrectnessBatchFor(toolResultEvent, history) !== undefined;
-}
-
 // The latest result that is a call's outcome. A request can accumulate
 // several result events — a 'failed' from a first attempt and an 'applied'
 // from a later retry — and an approval is not an outcome at all.
@@ -1743,6 +1741,22 @@ function buildCheckCorrectnessResultContent(
   }
   let status = toolResult.content['m.relates_to']?.key ?? 'unknown';
   let read = readCorrectnessResult(toolResult);
+  let batchTargets = batchTargetsOf(request);
+  if (batchTargets && read.kind === 'card') {
+    return batchCheckCorrectnessResultContent(
+      batchTargets,
+      read.summary,
+      status,
+    );
+  }
+  if (batchTargets && read.kind === 'no-card' && status === 'applied') {
+    // A check of several targets always answers with a result card; without
+    // one, nothing says which targets passed.
+    return {
+      toolMessage: `The correctness result for ${targetDescription} could not be read.`,
+      followUp: 'unresolved',
+    };
+  }
   if (read.kind === 'card') {
     let formattedSummary = formatCorrectnessResultSummary(
       targetDescription,
@@ -1793,15 +1807,16 @@ function buildCheckCorrectnessResultContent(
 // A card can be written as its .json file, so that counts too.
 function isCardCorrectnessTarget(request?: ToolRequest): boolean {
   let { targetType, targetRef } = extractCheckCorrectnessTargetParts(request);
-  return (
-    targetType === 'card' ||
-    (typeof targetRef === 'string' && targetRef.endsWith('.json'))
-  );
+  return isCardCheckTarget({ type: targetType, ref: targetRef });
 }
 
 function describeCheckCorrectnessTarget(request?: ToolRequest) {
   if (!request) {
     return 'the requested target';
+  }
+  let batchTargets = batchTargetsOf(request);
+  if (batchTargets) {
+    return describeCheckTargetCount(batchTargets);
   }
   let attributes =
     (((request.arguments as Record<string, any>) ?? {}).attributes as
@@ -1817,6 +1832,15 @@ function describeCheckCorrectnessTarget(request?: ToolRequest) {
 
 type CorrectnessResultSummary = {
   correct: boolean;
+  errors: string[];
+  warnings: string[];
+  // A check of several targets: one entry per target that failed or warned.
+  targetResults?: CorrectnessTargetResult[];
+};
+
+type CorrectnessTargetResult = {
+  targetType?: string;
+  targetRef?: string;
   errors: string[];
   warnings: string[];
 };
@@ -1874,7 +1898,7 @@ const CORRECTNESS_SUCCESS_SUMMARY_INSTRUCTION =
 const CORRECTNESS_WARNINGS_FIX_INSTRUCTION =
   'The write above passed its checks, but the warnings above may point at mistakes in what you just wrote: a misnamed field, a value outside the allowed options, data written in the wrong place, or a link to a card that does not exist. Fix the ones that are mistakes now by re-reading the file and using the run-realm-code tool. If none are mistakes, note the warnings in at most one line and finish your answer to the user. Do not mention correctness, automated checks or tool calls.';
 
-const CORRECTNESS_FAILURE_LIMIT_INSTRUCTION = `Automated correctness fixes have already been attempted ${MAX_CORRECTNESS_FIX_ATTEMPTS} times and the target is still failing validation. Stop proposing further automated patches; instead, summarize the remaining errors and ask the user how they want to proceed. Do not mention correctness or automated checks or tool calls.`;
+const CORRECTNESS_FAILURE_LIMIT_INSTRUCTION = `Automated correctness fixes have already been attempted ${MAX_CORRECTNESS_FIX_ATTEMPTS} times and the errors above remain. Stop proposing further automated patches; instead, summarize the remaining errors and ask the user how they want to proceed. Do not mention correctness or automated checks or tool calls.`;
 
 // Rides the trailing context message after a batch with a check that did
 // not come back clean and no instruction to act on: a card that says it is
@@ -1916,6 +1940,7 @@ function readCorrectnessResult(
             correct?: boolean;
             errors?: string[];
             warnings?: string[];
+            targetResults?: Partial<CorrectnessTargetResult>[];
           };
         };
       }
@@ -1936,8 +1961,27 @@ function readCorrectnessResult(
       correct: Boolean(attributes.correct),
       errors: Array.isArray(attributes.errors) ? attributes.errors : [],
       warnings: Array.isArray(attributes.warnings) ? attributes.warnings : [],
+      ...(Array.isArray(attributes.targetResults)
+        ? {
+            targetResults: attributes.targetResults.map((result) => ({
+              targetType: result?.targetType,
+              targetRef: result?.targetRef,
+              errors: nonEmptyLines(result?.errors),
+              warnings: nonEmptyLines(result?.warnings),
+            })),
+          }
+        : {}),
     },
   };
+}
+
+function nonEmptyLines(entries: unknown): string[] {
+  return Array.isArray(entries)
+    ? entries.filter(
+        (entry): entry is string =>
+          typeof entry === 'string' && entry.trim().length > 0,
+      )
+    : [];
 }
 
 function correctnessErrorLines(summary: CorrectnessResultSummary): string[] {
@@ -1975,6 +2019,187 @@ function correctnessCheckHasWarnings(toolResult: ToolResultEvent): boolean {
   );
 }
 
+// One file or card a correctness check covers, from either request shape:
+// one target per request (`targetType` and `targetRef`, the shape older rooms
+// carry) or several (`targets`). `replyEventId` is the reply whose edits the
+// check covers. `attempt` is 0 when a one-target request doesn't say; a
+// target of several without one is on its first round.
+interface CheckedTarget {
+  type: string;
+  ref: string;
+  attempt: number;
+  replyEventId?: string;
+}
+
+function checkCorrectnessAttributes(
+  request?: Partial<ToolRequest>,
+): Record<string, any> {
+  return (
+    (((request?.arguments as Record<string, any>) ?? {}).attributes as
+      | Record<string, any>
+      | undefined) ?? {}
+  );
+}
+
+// The targets of a check of several targets, or undefined for a request in
+// the one-target shape. A target's attempt is left out on its first round.
+function batchTargetsOf(
+  request?: Partial<ToolRequest>,
+  sourceEvent?: DiscreteMatrixEvent,
+): CheckedTarget[] | undefined {
+  let { targets } = checkCorrectnessAttributes(request);
+  if (!Array.isArray(targets)) {
+    return undefined;
+  }
+  let replyEventId = correctnessReplyEventId(sourceEvent);
+  return targets
+    .filter((target) => typeof target?.ref === 'string' && target.ref)
+    .map((target) => ({
+      type: typeof target.type === 'string' ? target.type : 'target',
+      ref: target.ref,
+      attempt:
+        typeof target.attempt === 'number' && Number.isFinite(target.attempt)
+          ? target.attempt
+          : 1,
+      replyEventId,
+    }));
+}
+
+function checkedTargetsOf(
+  request: Partial<ToolRequest>,
+  sourceEvent: DiscreteMatrixEvent,
+): CheckedTarget[] {
+  let batchTargets = batchTargetsOf(request, sourceEvent);
+  if (batchTargets) {
+    return batchTargets;
+  }
+  let { targetRef, targetType, targetEventId } =
+    extractCheckCorrectnessTargetParts(request as ToolRequest);
+  if (!targetRef) {
+    return [];
+  }
+  return [
+    {
+      type: targetType ?? 'target',
+      ref: String(targetRef),
+      attempt: getCorrectnessCheckAttemptFromRequest(request as ToolRequest),
+      replyEventId: targetEventId,
+    },
+  ];
+}
+
+// Added to the fix instruction when some failing targets are under the
+// attempt limit and others are at it. The checks will not run on the ones at
+// the limit again, so an edit to them would never be confirmed.
+const CORRECTNESS_AT_LIMIT_NOTE =
+  'Leave the targets marked as at the attempt limit unchanged: report their remaining errors to the user instead.';
+
+// The result of a check of several targets: each failing target with its
+// errors and its attempt, the warnings, and how many passed. The instruction
+// that follows is decided across the targets: fix while any failing target
+// has attempts left, stop at the limit when none has.
+function batchCheckCorrectnessResultContent(
+  targets: CheckedTarget[],
+  summary: CorrectnessResultSummary,
+  status: string,
+): CheckCorrectnessResultContent {
+  let results = summary.targetResults ?? [];
+  let resultFor = (target: CheckedTarget) =>
+    results.find(
+      (result) =>
+        result.targetRef === target.ref && result.targetType === target.type,
+    );
+  let attemptOf = (target: CheckedTarget) => Math.max(1, target.attempt);
+  let failing = targets.filter((target) => resultFor(target)?.errors.length);
+  let warned = targets.filter(
+    (target) =>
+      !resultFor(target)?.errors.length && resultFor(target)?.warnings.length,
+  );
+  let description = describeCheckTargetCount(targets);
+  let sections: string[] = [];
+  if (status !== 'applied') {
+    sections.push(
+      `Check correctness was marked as ${status} for ${description}.`,
+    );
+  } else if (failing.length) {
+    sections.push(
+      `Check correctness found errors in ${failing.length} of ${description}; the other ${targets.length - failing.length} passed.`,
+    );
+  } else if (!summary.correct) {
+    sections.push(`Check correctness was marked as failed for ${description}.`);
+  } else {
+    sections.push(`Check correctness passed for ${description}.`);
+  }
+  if (failing.length) {
+    sections.push(
+      `Errors:\n${failing
+        .map((target) => {
+          let attempt = attemptOf(target);
+          let attemptNote = `automated fix attempts so far: ${Math.min(attempt, MAX_CORRECTNESS_FIX_ATTEMPTS)} of ${MAX_CORRECTNESS_FIX_ATTEMPTS}`;
+          if (attempt >= MAX_CORRECTNESS_FIX_ATTEMPTS) {
+            attemptNote = `${attemptNote}, at the attempt limit`;
+          }
+          return [
+            `- ${target.type} "${target.ref}" (${attemptNote}):`,
+            ...resultFor(target)!.errors.map((line) => `  - ${line}`),
+          ].join('\n');
+        })
+        .join('\n')}`,
+    );
+  }
+  let warningLines = targets.flatMap(
+    (target) => resultFor(target)?.warnings ?? [],
+  );
+  if (warningLines.length) {
+    sections.push(
+      `Warnings:\n${warningLines.map((line) => `- ${line}`).join('\n')}`,
+    );
+  }
+  let toolMessage = sections.join('\n\n');
+
+  if (failing.length) {
+    let withAttemptsLeft = failing.filter(
+      (target) => attemptOf(target) < MAX_CORRECTNESS_FIX_ATTEMPTS,
+    );
+    if (!withAttemptsLeft.length) {
+      return {
+        toolMessage,
+        followUpUserMessage: CORRECTNESS_FAILURE_LIMIT_INSTRUCTION,
+        followUp: 'limit',
+      };
+    }
+    return {
+      toolMessage,
+      followUpUserMessage:
+        withAttemptsLeft.length < failing.length
+          ? `${CODE_FIX_INSTRUCTION}\n3. ${CORRECTNESS_AT_LIMIT_NOTE}`
+          : CODE_FIX_INSTRUCTION,
+      followUp: 'fix',
+    };
+  }
+  if (status !== 'applied' || !summary.correct) {
+    return { toolMessage, followUp: 'unresolved' };
+  }
+  if (
+    warned.some(
+      (target) =>
+        isCardCheckTarget(target) &&
+        attemptOf(target) < MAX_CORRECTNESS_FIX_ATTEMPTS,
+    )
+  ) {
+    return {
+      toolMessage,
+      followUpUserMessage: CORRECTNESS_WARNINGS_FIX_INSTRUCTION,
+      followUp: 'warnings',
+    };
+  }
+  return {
+    toolMessage,
+    followUpUserMessage: CORRECTNESS_SUCCESS_SUMMARY_INSTRUCTION,
+    followUp: 'success',
+  };
+}
+
 function formatCorrectnessResultSummary(
   targetDescription: string,
   result: CorrectnessResultSummary,
@@ -2006,20 +2231,6 @@ function formatCorrectnessResultSummary(
     hasErrors: errorLines.length > 0,
     hasWarnings: warningLines.length > 0,
   };
-}
-
-function findCheckCorrectnessToolRequest(
-  history: DiscreteMatrixEvent[],
-  commandRequestId: string,
-): ToolRequest | undefined {
-  for (let event of history) {
-    let requests = getCheckCorrectnessToolRequests(event);
-    let match = requests.find((request) => request.id === commandRequestId);
-    if (match) {
-      return match;
-    }
-  }
-  return undefined;
 }
 
 function formatCorrectnessTargetKeyWithEvent(
@@ -2060,22 +2271,6 @@ function extractCheckCorrectnessTargetParts(
   return { targetRef, targetType, targetEventId };
 }
 
-function getCheckCorrectnessTargetKey(
-  request?: ToolRequest,
-  { withEvent = true }: { withEvent?: boolean } = {},
-): string | undefined {
-  let { targetRef, targetType, targetEventId } =
-    extractCheckCorrectnessTargetParts(request);
-  if (!targetRef) {
-    return undefined;
-  }
-  return formatCorrectnessTargetKeyWithEvent(
-    targetType,
-    targetRef,
-    withEvent ? targetEventId : undefined,
-  );
-}
-
 function getCorrectnessCheckAttemptFromRequest(request?: ToolRequest): number {
   if (!request) {
     return 0;
@@ -2091,58 +2286,90 @@ function getCorrectnessCheckAttemptFromRequest(request?: ToolRequest): number {
   return 0;
 }
 
-type CorrectnessCheckAttemptInfo = { attempt: number; succeeded: boolean };
+// One target's outcome in one check result, in history order.
+interface CorrectnessCheckRecord {
+  type: string;
+  ref: string;
+  replyEventId?: string;
+  attempt: number;
+  succeeded: boolean;
+  historyIndex: number;
+}
 
-function getLatestCorrectnessCheckAttemptInfo(
+// Every target outcome of the check results in the history, read once so
+// the attempts of a bulk edit's hundreds of targets are each a lookup.
+function collectCorrectnessCheckRecords(
   history: DiscreteMatrixEvent[],
-  targetKey: string,
-  opts: {
-    // match on the target alone, across the patch events that wrote it
-    ignoreEvent?: boolean;
-    // stop looking back at (and don't look past) an event matching this
-    stopAt?: (event: DiscreteMatrixEvent) => boolean;
-  } = {},
-): CorrectnessCheckAttemptInfo | undefined {
-  for (let index = history.length - 1; index >= 0; index--) {
-    let event = history[index];
-    if (opts.stopAt?.(event)) {
-      return undefined;
+): CorrectnessCheckRecord[] {
+  let requestsById = new Map<
+    string,
+    { request: ToolRequest; event: DiscreteMatrixEvent }
+  >();
+  for (let event of history) {
+    for (let request of getCheckCorrectnessToolRequests(event)) {
+      if (!requestsById.has(request.id)) {
+        requestsById.set(request.id, { request, event });
+      }
     }
+  }
+  let records: CorrectnessCheckRecord[] = [];
+  history.forEach((event, historyIndex) => {
     if (!isToolResultEventType(event.type)) {
-      continue;
+      return;
     }
     let toolResult = event as ToolResultEvent;
-    if (!isCheckCorrectnessToolResultEvent(toolResult, history)) {
-      continue;
-    }
-    let sourceRequest = findCheckCorrectnessToolRequest(
-      history,
-      toolResult.content.commandRequestId,
-    );
-    if (!sourceRequest) {
-      continue;
-    }
+    let source = requestsById.get(toolResult.content.commandRequestId);
     if (
-      getCheckCorrectnessTargetKey(sourceRequest, {
-        withEvent: !opts.ignoreEvent,
-      }) !== targetKey
+      !source ||
+      toolResult.content['m.relates_to']?.event_id !== source.event.event_id
     ) {
-      continue;
+      return;
     }
-    let attempt = Math.max(
-      1,
-      getCorrectnessCheckAttemptFromRequest(sourceRequest),
-    );
-    // A pass that still carries warnings asks for a fix, so it keeps the
-    // attempt count running rather than resetting it.
-    return {
-      attempt,
-      succeeded:
-        correctnessCheckPassed(toolResult) &&
-        !correctnessCheckHasWarnings(toolResult),
-    };
+    let isBatch = batchTargetsOf(source.request) !== undefined;
+    for (let target of checkedTargetsOf(source.request, source.event)) {
+      records.push({
+        ...target,
+        attempt: Math.max(1, target.attempt),
+        succeeded: isBatch
+          ? batchTargetSucceeded(toolResult, target)
+          : // A pass that still carries warnings asks for a fix, so it keeps
+            // the attempt count running rather than resetting it.
+            correctnessCheckPassed(toolResult) &&
+            !correctnessCheckHasWarnings(toolResult),
+        historyIndex,
+      });
+    }
+  });
+  return records;
+}
+
+// A target of a check of several targets passed clean when the check ran and
+// its result names no error or warning for it. A check that failed, timed
+// out, was canceled or can't be read says nothing about any of its targets.
+function batchTargetSucceeded(
+  toolResult: ToolResultEvent,
+  target: CheckedTarget,
+): boolean {
+  if (toolResult.content['m.relates_to']?.key !== 'applied') {
+    return false;
   }
-  return undefined;
+  let read = readCorrectnessResult(toolResult);
+  if (read.kind !== 'card') {
+    return false;
+  }
+  let results = read.summary.targetResults ?? [];
+  let result = results.find(
+    (candidate) =>
+      candidate.targetRef === target.ref &&
+      candidate.targetType === target.type,
+  );
+  if (result) {
+    return !result.errors.length && !result.warnings.length;
+  }
+  // Not named: it passed, unless the check failed without naming a target.
+  return (
+    read.summary.correct || results.some((candidate) => candidate.errors.length)
+  );
 }
 
 // Attempts count consecutive automated rounds on one target. Each fix the AI
@@ -2150,26 +2377,30 @@ function getLatestCorrectnessCheckAttemptInfo(
 // patch event continues the count from its last check under an earlier
 // event — unless the user has spoken since, which starts a fresh run.
 function getNextCorrectnessCheckAttempt(
-  history: DiscreteMatrixEvent[],
-  targetKey: string,
-  targetKeyWithoutEvent: string | undefined,
-  aiBotUserId: string,
+  records: CorrectnessCheckRecord[],
+  { type, ref }: { type: string; ref: string },
+  replyEventId: string | undefined,
+  lastUserMessageIndex: number,
 ): number {
+  let sameTarget = (record: CorrectnessCheckRecord) =>
+    record.type === type && record.ref === ref;
   let latest =
-    getLatestCorrectnessCheckAttemptInfo(history, targetKey) ??
-    (targetKeyWithoutEvent
-      ? getLatestCorrectnessCheckAttemptInfo(history, targetKeyWithoutEvent, {
-          ignoreEvent: true,
-          stopAt: (event) => isUserChatMessage(event, aiBotUserId),
-        })
-      : undefined);
-  if (!latest) {
+    (replyEventId
+      ? findLast(
+          records,
+          (record) =>
+            sameTarget(record) && record.replyEventId === replyEventId,
+        )
+      : undefined) ??
+    findLast(
+      records,
+      (record) =>
+        sameTarget(record) && record.historyIndex > lastUserMessageIndex,
+    );
+  if (!latest || latest.succeeded) {
     return 1;
   }
-  if (latest.succeeded) {
-    return 1;
-  }
-  return Math.max(1, latest.attempt + 1);
+  return latest.attempt + 1;
 }
 
 function toCheckCorrectnessResultContent(
@@ -2545,6 +2776,8 @@ function resolveCodeEdits(
   };
 }
 
+// The checks for a reply's edits, once per reply. Targets past the attempt
+// limit are left out; undefined when nothing is left to check.
 function buildCodePatchCorrectnessMessage(
   messageEvent: CardMessageEvent,
   { content, relevantTools, toolResults }: ResolvedCodeEdits,
@@ -2562,10 +2795,6 @@ function buildCodePatchCorrectnessMessage(
   let files = gatherPatchedFiles(relevantTools, toolResults);
   let cards = gatherPatchedCards(relevantTools, toolResults);
 
-  if (files.length === 0 && cards.length === 0) {
-    return undefined;
-  }
-
   let attemptsByTargetKey = buildCorrectnessCheckAttemptMap(
     history,
     files,
@@ -2573,6 +2802,18 @@ function buildCodePatchCorrectnessMessage(
     aiBotUserId,
     messageEvent.event_id,
   );
+  let withinLimit = (type: string, ref: string) =>
+    (attemptsByTargetKey[
+      formatCorrectnessTargetKeyWithEvent(type, ref, messageEvent.event_id)!
+    ] ?? 1) <= MAX_CORRECTNESS_FIX_ATTEMPTS;
+  files = files.filter((file) =>
+    withinLimit('file', file.sourceUrl || file.displayName),
+  );
+  cards = cards.filter((card) => withinLimit('card', card.cardId));
+
+  if (files.length === 0 && cards.length === 0) {
+    return undefined;
+  }
 
   return {
     targetEventId: messageEvent.event_id!,
@@ -2679,6 +2920,10 @@ function buildCorrectnessCheckAttemptMap(
   targetEventId?: string,
 ): Record<string, number> {
   let attempts: Record<string, number> = {};
+  let records = collectCorrectnessCheckRecords(history);
+  let lastUserMessageIndex = findLastIndex(history, (event) =>
+    isUserChatMessage(event, aiBotUserId),
+  );
   let targets = [
     ...files.map((file) => ({
       type: 'file',
@@ -2696,10 +2941,10 @@ function buildCorrectnessCheckAttemptMap(
       continue;
     }
     attempts[targetKey] = getNextCorrectnessCheckAttempt(
-      history,
-      targetKey,
-      formatCorrectnessTargetKeyWithEvent(type, ref),
-      aiBotUserId,
+      records,
+      { type, ref },
+      targetEventId,
+      lastUserMessageIndex,
     );
   }
   return attempts;
@@ -2739,20 +2984,25 @@ function isCodePatchCorrectnessEventForMessage(
   event: DiscreteMatrixEvent,
   targetEventId: string,
 ) {
+  return correctnessReplyEventId(event) === targetEventId;
+}
+
+// The reply whose edits a correctness event checks; undefined for any other
+// event.
+function correctnessReplyEventId(
+  event: DiscreteMatrixEvent | undefined,
+): string | undefined {
   if (
-    event.type !== 'm.room.message' ||
+    event?.type !== 'm.room.message' ||
     event.content?.msgtype !== APP_BOXEL_CODE_PATCH_CORRECTNESS_MSGTYPE
   ) {
-    return false;
+    return undefined;
   }
   let relatesTo = event.content?.['m.relates_to'];
-  if (!relatesTo) {
-    return false;
+  if (relatesTo?.rel_type !== APP_BOXEL_CODE_PATCH_CORRECTNESS_REL_TYPE) {
+    return undefined;
   }
-  return (
-    relatesTo.rel_type === APP_BOXEL_CODE_PATCH_CORRECTNESS_REL_TYPE &&
-    relatesTo.event_id === targetEventId
-  );
+  return relatesTo.event_id;
 }
 
 function formatFileDisplayName(identifier?: string) {
@@ -3321,6 +3571,86 @@ function mediaFileLabel(file: SerializedFileDef): string {
   return file.sourceUrl ? `${name} (${file.sourceUrl})` : name;
 }
 
+// A user the realm admits only through its policy reads only what the policy
+// grants, and each kind of read on a grant of its own (ADR 024 §1.4, §1.7).
+// The realm answers anything else as missing rather than refused, so the note
+// says so before a read comes back empty.
+const POLICY_GRANTED_READS = `The user can't read this workspace directly either. The realm serves them only what its policy grants, and each read needs its own grant: realm.cards.get a read, realm.cards.search a query, and realm.fs.readText (a card's .json too) a readSource. It answers anything no grant reaches as not found, so realm.fs.exists can't tell a missing file from one the user can't read, and throws rather than answer false.`;
+
+// Whether a grant admits the user on a given card turns on its condition,
+// which reads the card and the user, and on grants the context may not list.
+// The realm answers that without running anything, so the note names the call
+// that asks it.
+const CHECK_GRANTED_OPERATIONS = `To learn whether the realm allows the user an operation now, on a given card or as a create of a given type, ask it with realm.operations.capabilities in run-realm-code, which runs nothing. Ask before offering an operation whose grant, or whose condition, you can't confirm from what you've read.`;
+
+// The realm judges a direct write by a user its permissions don't let write
+// as the operation the write amounts to, so a grant admits one as it admits
+// the operation (ADR 006 §1.3, ADR 022 §1.4).
+const POLICY_GRANTED_WRITES = `The realm judges a direct write the same way: realm.cards.update or a realm.fs write of a card's .json is the card's update (keeping its type) or create, realm.fs.delete of one is its delete, and a realm.fs write of a file that exists is the file's update. It allows each one a grant allows and refuses the rest.`;
+
+// What the context says about a workspace the user can't write. The realm's
+// policy can still grant them operations there, so where the host knows the
+// realm names one, the note lists what it grants rather than saying every
+// change is refused, or, where the host couldn't read the policy, says it may
+// grant some. `user` is the Matrix id that a policy condition's `actor()`
+// reads, and `canRead` whether the user can read the workspace.
+function readOnlyWorkspaceNote(
+  policy: RealmPolicyForContext | undefined,
+  user: string | undefined,
+  canRead: boolean,
+): string {
+  let reads = canRead ? '' : ` ${POLICY_GRANTED_READS}`;
+  if (!policy) {
+    return `This workspace is read-only for the user: edits to its cards and files will be rejected.\n`;
+  }
+  if (policy.tooLarge && policy.card) {
+    return `The user can't edit this workspace's cards and files directly, but its policy, ${policy.card}, grants them operations here: more than the context can list. Read that card to see which. ${OFFER_GRANTED_OPERATIONS} ${CHECK_GRANTED_OPERATIONS} ${POLICY_GRANTED_WRITES}${reads} The realm refuses an operation the policy doesn't grant when it runs.\n`;
+  }
+  if (!policy.rules) {
+    let named = policy.card ? `, ${policy.card},` : '';
+    return `The user can't edit this workspace's cards and files directly. Its policy${named} can still grant them operations a card's type declares, but the policy couldn't be read, so which ones is unknown. ${OFFER_GRANTED_OPERATIONS} ${CHECK_GRANTED_OPERATIONS} ${POLICY_GRANTED_WRITES}${reads} The realm refuses an operation the policy doesn't grant when it runs.\n`;
+  }
+  if (policy.rules.length === 0) {
+    return `This workspace is read-only for the user: edits to its cards and files will be rejected. Its policy, ${policy.card}, grants no operations.\n`;
+  }
+  let note = `The user can't edit this workspace's cards and files directly, but its policy, ${policy.card}, grants them these operations. Each applies to cards of the type named and of the types that extend it, and the realm allows it only when its condition holds for the user and the card it runs on:\n`;
+  for (let { targetType, grants } of policy.rules) {
+    let granted = grants
+      .map(({ operation, where }) =>
+        where
+          ? `${codeSpan(operation)} when ${codeSpan(where)}`
+          : codeSpan(operation),
+      )
+      .join('; ');
+    note += ` - ${humanReadable(targetType)}: ${granted}\n`;
+  }
+  note += `In a condition, actor() is the user${user ? ` (${user})` : ''}, and a path that starts with "." reads a field of the card. ${OFFER_GRANTED_OPERATIONS} ${CHECK_GRANTED_OPERATIONS} ${POLICY_GRANTED_WRITES}${reads} Any other change to this workspace is refused.\n`;
+  return note;
+}
+
+// Both tools reach an operation through a card, or through its type alone,
+// named the way a policy names it, so a granted create runs in a workspace
+// that holds no card of the type yet.
+const OFFER_GRANTED_OPERATIONS = `When the user asks what they can do here, or asks for a change that an operation the policy grants would make, offer that operation and run it with invoke-card-operation, or realm.operations in run-realm-code, instead of telling them they need write access. An operation on a type, such as a create, needs no card of that type: name the type by its module and export, as "type" with "realm" in invoke-card-operation, or as { module, name } in place of the path in realm.operations.invoke.`;
+
+// Text from a policy, which the realm's owner writes, as a Markdown code span
+// on one line. A line break in it would end the list entry it is part of, and
+// the fence is one backtick longer than any run of them inside it, so a
+// backtick in the text can't close the span early.
+function codeSpan(text: string): string {
+  let line = text.replace(/\s+/g, ' ').trim();
+  let longestRun = Math.max(
+    0,
+    ...(line.match(BACKTICK_RUNS) ?? []).map((run) => run.length),
+  );
+  let fence = '`'.repeat(longestRun + 1);
+  // CommonMark strips one space from each end of a span's content, so one
+  // keeps a backtick at either end from joining the fence.
+  let pad = line.startsWith('`') || line.endsWith('`') ? ' ' : '';
+  return `${fence}${pad}${line}${pad}${fence}`;
+}
+const BACKTICK_RUNS = new RegExp('`+', 'g');
+
 export const buildContextMessage = async (
   history: DiscreteMatrixEvent[],
   aiBotUserId: string,
@@ -3354,7 +3684,11 @@ export const buildContextMessage = async (
     if (context?.realmUrl) {
       result += `Workspace: ${context.realmUrl}\n`;
       if (context?.realmPermissions?.canWrite === false) {
-        result += `This workspace is read-only for the user: edits to its cards and files will be rejected.\n`;
+        result += readOnlyWorkspaceNote(
+          context.realmPolicy,
+          lastEventWithContext?.sender,
+          context.realmPermissions.canRead === true,
+        );
       }
     }
     if (context?.workspaces) {
@@ -3464,7 +3798,10 @@ export const attachedCardsToMessage = (
 // path gives the model nothing reliable to resolve it against. Resolving
 // every relative markdown link against the skill's own URL up front hands the
 // model a copy-ready absolute URL, so one relative-authored document works
-// for both agents.
+// for both agents. A `[x](y)` inside a fenced block or an inline code span is
+// code, not a link (`super[getMenuItems](params)`, or a doc teaching the link
+// syntax), so it is left as written. A link whose text is code, such as
+// [`boxel/`](boxel/SKILL.md), starts outside the span and is still resolved.
 export function absolutizeSkillLinks(
   markdown: string,
   baseUrl: string | undefined,
@@ -3480,9 +3817,15 @@ export function absolutizeSkillLinks(
     // anchor resolution; leave the body untouched.
     return markdown;
   }
+  let code = [...markdown.matchAll(MARKDOWN_CODE_RE)].map(
+    (m) => [m.index!, m.index! + m[0].length] as const,
+  );
   return markdown.replace(
     /\[([^\]]*)\]\(([^)]+)\)/g,
-    (whole, text, destination) => {
+    (whole, text, destination, offset: number) => {
+      if (code.some(([start, end]) => offset >= start && offset < end)) {
+        return whole;
+      }
       let trimmed = destination.trim();
       let spaceIndex = trimmed.search(/\s/);
       let target = spaceIndex === -1 ? trimmed : trimmed.slice(0, spaceIndex);
@@ -3501,6 +3844,13 @@ export function absolutizeSkillLinks(
     },
   );
 }
+
+// The code in a markdown document: a fenced block (``` or ~~~, closed by the
+// same fence, or running to the end of the document when it isn't closed),
+// or an inline code span (a run of backticks closed by a run of the same
+// length on the same line).
+const MARKDOWN_CODE_RE =
+  /^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*\1[`~]*[ \t]*$|(?![\s\S]))|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\2(?!`)/gm;
 
 // A markdown link destination we resolve — document-relative paths only.
 // Absolute URLs, protocol- and root-relative refs, bare fragments, and
@@ -3522,9 +3872,9 @@ function isRelativeLink(target: string): boolean {
 // A skill body can mark a section as belonging to a feature that is off by
 // default:
 //
-//   <!-- feature:catalog-reuse -->
+//   <!-- feature:<name> -->
 //   ...text the model only sees when the feature is enabled...
-//   <!-- /feature:catalog-reuse -->
+//   <!-- /feature:<name> -->
 //
 // The markers are HTML comments, so the same file renders unchanged anywhere
 // else (the coding harness reads it from disk and sees every section). Here, a

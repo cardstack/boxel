@@ -17,6 +17,7 @@ import {
   mapIncrementalDoneResult,
   type IncrementalIndexEnqueueArgs,
 } from './jobs/indexing.ts';
+import type { RunIndexing } from './run-indexing.ts';
 import { enqueueReindexRealmJob } from './jobs/reindex-realm.ts';
 import type {
   DeferredPrerenderHtml,
@@ -94,6 +95,10 @@ export interface IncrementalIndexOptions {
   // the read endpoints' read-your-writes drain — see
   // #incrementalIndexingDeferreds.
   initiatedBy?: string | null;
+  // The signed-in user whose request this pass indexes, recorded on its
+  // caller entry for policy watchers (see `WriteOptions.requestActor`).
+  // Absent, it is `initiatedBy`.
+  requestActor?: string | null;
   // See IncrementalArgs. `onDeferredPrerenderHtml` receives the set the pass
   // declined to enqueue; it runs inside the deferred lifecycle, alongside
   // onInvalidation, so a caller can carry the set forward before
@@ -109,6 +114,10 @@ export interface IncrementalIndexOptions {
   // file watcher announcing a change somebody else made, a reindex answering
   // 204 — are the ones the in-flight join exists to serve.
   readsOwnWrite?: boolean;
+  // See IncrementalArgs. Set by a caller that changed the files it names, and
+  // left unset by one announcing a change already on disk — the file watcher,
+  // a reindex.
+  announcesOwnWrite?: boolean;
   // The modules in this change set whose write left their schema as it was,
   // by the writer's reading of the source before and after (see
   // `moduleSchemaChanged`). Such a module does not put the pass in the
@@ -116,6 +125,9 @@ export interface IncrementalIndexOptions {
   // one it already had. A module the writer did not read — a removal, a
   // change the file watcher picked up — is not listed, and holds the gate.
   modulesWithoutSchemaChange?: string[];
+  // The automation run whose commit this pass indexes, with what earlier
+  // passes of the commit measured. See `IncrementalArgs.runIndexing`.
+  runIndexing?: RunIndexing | null;
 }
 
 // What names a pass this process is waiting on in a diagnostic: its job type,
@@ -633,6 +645,8 @@ export class RealmIndexUpdater {
           ? { carriedPrerenderHtmlChanges: opts.carriedPrerenderHtmlChanges }
           : {}),
         ...(opts?.readsOwnWrite ? { readsOwnWrite: true } : {}),
+        ...(opts?.announcesOwnWrite ? { announcesOwnWrite: true } : {}),
+        ...(opts?.runIndexing ? { runIndexing: opts.runIndexing } : {}),
       };
       let clientRequestId = opts?.clientRequestId ?? null;
       let jobArgs = makeIncrementalArgsWithCallerMetadata(
@@ -642,6 +656,10 @@ export class RealmIndexUpdater {
           clientAuthored: opts?.clientAuthored ?? null,
           announcesPass: opts?.announcesPass === true,
           realmEvents: opts?.realmEvents !== false,
+          initiatedBy:
+            opts?.requestActor !== undefined
+              ? opts.requestActor
+              : (opts?.initiatedBy ?? null),
         },
       );
       job = await this.#queue.publish<IncrementalDoneResult>({
@@ -760,11 +778,14 @@ export class RealmIndexUpdater {
       | 'announcesPass'
       | 'realmEvents'
       | 'initiatedBy'
+      | 'requestActor'
       | 'deferPrerenderHtml'
       | 'carriedPrerenderHtmlChanges'
       | 'onDeferredPrerenderHtml'
       | 'readsOwnWrite'
+      | 'announcesOwnWrite'
       | 'modulesWithoutSchemaChange'
+      | 'runIndexing'
     >,
   ): Promise<void> {
     let { settled } = await this.enqueueChanges(changes, opts);

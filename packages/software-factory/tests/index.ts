@@ -18,6 +18,7 @@ import './factory-context-builder.test.ts';
 import './factory-tool-builder.test.ts';
 import './factory-tool-schema-adapter.test.ts';
 import './factory-agent-claude-code.test.ts';
+import './openrouter-forwarder.test.ts';
 import './issue-loop.test.ts';
 import './issue-scheduler.test.ts';
 import './run-log.test.ts';
@@ -40,5 +41,7 @@ import './parse-realm-imports.test.ts';
 import './catalog-reuse-delivery.test.ts';
 import './port-allocator.test.ts';
 import './find-and-hold-available-port.test.ts';
+import './compat-realm-proxy.test.ts';
+import './preflight.test.ts';
 
 QUnit.start();

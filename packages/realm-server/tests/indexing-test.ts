@@ -14,6 +14,7 @@ import {
   VirtualNetwork,
   userInitiatedPriority,
   diffDoc,
+  markVisitRequestFailure,
   sweepUnreferencedScopedCSS,
 } from '@cardstack/runtime-common';
 import type {
@@ -998,6 +999,163 @@ module(basename(import.meta.filename), function () {
           (diagRow?.diagnostics as { unattributedMs?: unknown } | null)
             ?.unattributedMs,
         )}`,
+      );
+    });
+
+    test("an index visit's meta step and file read carry measured sub-step spans", async function (assert) {
+      let [diagRow] = (await testDbAdapter.execute(
+        `SELECT diagnostics FROM boxel_index WHERE realm_url = $1 AND url = $2 AND type = 'instance'`,
+        { bind: [realm.url, `${testRealm}bad-link.json`] },
+      )) as { diagnostics: Record<string, any> | null }[];
+      let diagnostics = diagRow?.diagnostics ?? {};
+      // Each span is rounded to a whole millisecond on its own, so a sum of
+      // n spans can drift up to n/2 ms past the total measured around them.
+      let roundingSlack = (spans: number) => Math.ceil(spans / 2);
+      let sum = (values: unknown[]) =>
+        values.reduce<number>(
+          (total, v) => total + (typeof v === 'number' ? v : 0),
+          0,
+        );
+
+      // The runner's sub-steps of the `render.meta` step: each is measured
+      // around its own span, so together they fit inside the step's bucket.
+      let metaStepMs = diagnostics.metaStepMs ?? {};
+      for (let step of [
+        'transition',
+        'transition2',
+        'routeWait',
+        'settle',
+        'captureWait',
+        'captureRead',
+        'parse',
+      ]) {
+        assert.strictEqual(
+          typeof metaStepMs[step],
+          'number',
+          `diagnostics.metaStepMs.${step} persists on boxel_index, got: ${JSON.stringify(metaStepMs[step])}`,
+        );
+      }
+      let metaBucket = diagnostics.indexRoutesMs?.card?.meta;
+      assert.strictEqual(typeof metaBucket, 'number', 'the meta bucket exists');
+      let stepSpans = Object.values(metaStepMs);
+      assert.ok(
+        sum(stepSpans) <= metaBucket + roundingSlack(stepSpans.length),
+        `the meta step's sub-steps (${JSON.stringify(metaStepMs)}) fit inside its bucket (${metaBucket})`,
+      );
+      assert.ok(
+        diagnostics.metaPayloadBytes > 0,
+        `diagnostics.metaPayloadBytes measures the captured payload, got: ${JSON.stringify(diagnostics.metaPayloadBytes)}`,
+      );
+      for (let field of ['passes', 'storeLoadMs', 'frameWaitMs', 'totalMs']) {
+        assert.strictEqual(
+          typeof diagnostics.metaSettle?.[field],
+          'number',
+          `diagnostics.metaSettle.${field} carries the page's settle report, got: ${JSON.stringify(diagnostics.metaSettle)}`,
+        );
+      }
+
+      // The meta route's own phases fit inside its model hook's wall-clock.
+      for (let field of [
+        'metaModelMs',
+        'routerToModelMs',
+        'depsUnionMs',
+        'depsUnresolveMs',
+        'depsCount',
+        'typesMs',
+        'brokenLinksMs',
+      ]) {
+        assert.strictEqual(
+          typeof diagnostics[field],
+          'number',
+          `diagnostics.${field} persists on boxel_index, got: ${JSON.stringify(diagnostics[field])}`,
+        );
+      }
+      let hookPhases = [
+        diagnostics.cardApiLoadMs,
+        diagnostics.readySettleMs,
+        diagnostics.searchableLoadMs,
+        diagnostics.searchDocMs,
+        diagnostics.searchDocSettleMs,
+        diagnostics.depsUnionMs,
+        diagnostics.serializeMs,
+        diagnostics.typesMs,
+        diagnostics.brokenLinksMs,
+        diagnostics.depsUnresolveMs,
+        diagnostics.fileExtractMs,
+      ];
+      assert.ok(
+        sum(hookPhases) <=
+          diagnostics.metaModelMs + roundingSlack(hookPhases.length),
+        `the meta hook's phases (${sum(hookPhases)}) fit inside metaModelMs (${diagnostics.metaModelMs})`,
+      );
+      // The router's share and the hook both run between the step's first
+      // transition request and the route wait ending.
+      assert.ok(
+        diagnostics.routerToModelMs + diagnostics.metaModelMs <=
+          metaStepMs.transition +
+            metaStepMs.transition2 +
+            metaStepMs.routeWait +
+            roundingSlack(5),
+        `the router (${diagnostics.routerToModelMs}) and the meta hook (${diagnostics.metaModelMs}) run inside the transitions and route wait (${JSON.stringify(metaStepMs)})`,
+      );
+      assert.ok(
+        diagnostics.depsCount > 0,
+        'depsCount counts the dependency list',
+      );
+
+      // The indexer's file read, split into its serial spans.
+      let read = diagnostics.indexVisitClientMs?.read;
+      let readSteps = diagnostics.indexVisitReadMs ?? {};
+      for (let step of [
+        'fileRead',
+        'fetchHeaders',
+        'fetchBody',
+        'fetchMetadata',
+        'fetches',
+        'createdAt',
+        'parse',
+        'contentMeta',
+        'prep',
+        'readStage',
+        'readAhead',
+        'readWait',
+      ]) {
+        assert.strictEqual(
+          typeof readSteps[step],
+          'number',
+          `diagnostics.indexVisitReadMs.${step} persists on boxel_index, got: ${JSON.stringify(readSteps[step])}`,
+        );
+      }
+      assert.strictEqual(
+        readSteps.reread,
+        undefined,
+        'a file served on the first read has no re-read span',
+      );
+      assert.ok(readSteps.fetches >= 1, 'the read made at least one request');
+      assert.ok(
+        readSteps.fetchHeaders +
+          readSteps.fetchBody +
+          readSteps.fetchMetadata <=
+          readSteps.fileRead,
+        `the read's HTTP spans (${JSON.stringify(readSteps)}) fit inside fileRead`,
+      );
+      // The read runs ahead of the visit, so its spans reconcile against the
+      // read's own wall, and the visit's critical-path `read` against the
+      // wait on that read plus building the render options.
+      let serialReadSpans = [
+        readSteps.fileRead,
+        readSteps.reread,
+        readSteps.createdAt,
+        readSteps.parse,
+        readSteps.contentMeta,
+      ];
+      assert.ok(
+        sum(serialReadSpans) <= readSteps.readStage,
+        `the read's serial spans (${JSON.stringify(readSteps)}) fit inside readStage`,
+      );
+      assert.ok(
+        readSteps.readWait + readSteps.prep <= read,
+        `the wait on the read and the prep (${JSON.stringify(readSteps)}) fit inside indexVisitClientMs.read (${read})`,
       );
     });
 
@@ -2048,29 +2206,99 @@ module(basename(import.meta.filename), function () {
         // a pass over one card has nothing to amortize it against — so a pass
         // that changed no module must not ask for the drop.
         //
-        // `loaderResetReason` is the direct reading and `moduleEvaluationCount`
-        // is its consequence, and the two are asserted over different sets of
-        // passes. The reason is the pass's own doing, so every pass is held to
-        // it. The count is only the pass's doing on a tab already synchronized
-        // to this realm's epoch series: a pass routed onto a tab that is not
-        // rebuilds the whole reachable set whatever it asks for, and says so
-        // by naming `firstEpoch`, so the count is read on the passes that
-        // named nothing. Which passes those are is not fixed — the pool
-        // chooses — hence several passes and a floor of one that named
-        // nothing, rather than a count read off whichever pass happens to be
-        // first.
-        let diagnosticsFor = async (localPath: string) => {
-          let [row] = (await testDbAdapter.execute(
-            `SELECT diagnostics FROM boxel_index WHERE realm_url = $1 AND url = $2 AND type = 'instance'`,
-            { bind: [realm.url, `${testRealm}${localPath}`] },
-          )) as {
-            diagnostics: {
-              loaderResetReason?: string;
-              moduleEvaluationCount?: number;
-            } | null;
-          }[];
-          return row?.diagnostics ?? undefined;
+        // `loaderResetReason` is the direct reading and
+        // `moduleReEvaluationCount` is its consequence, and the two are
+        // asserted over different sets of passes. The reason is the pass's own
+        // doing, so every pass is held to it. The re-evaluations are only the
+        // pass's doing on a tab already synchronized to this realm's epoch
+        // series: a pass routed onto a tab that is not rebuilds the reachable
+        // set whatever it asks for, and says so by naming `firstEpoch`.
+        //
+        // A reset is named on the row of the visit that made it, and a pass
+        // renders `hassan.json`, the PetPerson linking to `ringo`, as well as
+        // `ringo.json` itself. So reasons are read off every row the pass
+        // wrote, and only a pass none of whose rows names one counts as warm.
+        //
+        // Re-evaluations rather than all evaluations, because a tab's page is
+        // not always the one that rendered this card before. The pool replaces
+        // a tab it evicts with a newly opened page, and the first visit of a
+        // pass that lands there names `firstEpoch`. A pass that lands there
+        // after another one has synchronized the page names nothing, yet can
+        // still evaluate `pet.gts` for the first time on that page. That
+        // evaluation is the page's first, not a dropped graph; only a module
+        // evaluated again counts against the pass.
+        type Diagnostics = {
+          passId?: string;
+          loaderResetReason?: string;
+          loaderReplacedBy?: string;
+          moduleEvaluationCount?: number;
+          moduleReEvaluationCount?: number;
+          evaluatedModules?: string[];
+          tabReused?: boolean;
         };
+        type Pass = {
+          ringo: Diagnostics | undefined;
+          rows: { url: string; diagnostics: Diagnostics }[];
+        };
+        let readPass = async (): Promise<Pass> => {
+          let [ringoRow] = (await testDbAdapter.execute(
+            `SELECT diagnostics FROM boxel_index WHERE realm_url = $1 AND url = $2 AND type = 'instance'`,
+            { bind: [realm.url, `${testRealm}ringo.json`] },
+          )) as { diagnostics: Diagnostics | null }[];
+          let ringo = ringoRow?.diagnostics ?? undefined;
+          let rows = ringo?.passId
+            ? ((await testDbAdapter.execute(
+                `SELECT url, diagnostics FROM boxel_index WHERE realm_url = $1 AND type = 'instance' AND diagnostics->>'passId' = $2`,
+                { bind: [realm.url, ringo.passId] },
+              )) as { url: string; diagnostics: Diagnostics }[])
+            : [];
+          return { ringo, rows };
+        };
+        let reasonsOf = (pass: Pass) =>
+          pass.rows.flatMap(({ diagnostics }) =>
+            diagnostics?.loaderResetReason
+              ? [diagnostics.loaderResetReason]
+              : [],
+          );
+        // Summed over every row of the pass: a lost graph is paid on whichever
+        // row first renders against it, which can be `hassan.json`'s, since
+        // the PetPerson it adopts from imports `pet.gts` too.
+        let reEvaluationsOf = (pass: Pass) =>
+          pass.rows.reduce(
+            (sum, { diagnostics }) =>
+              sum + (diagnostics?.moduleReEvaluationCount ?? 0),
+            0,
+          );
+        // What a failure needs to say about each pass: the resets its rows
+        // named and who made them, which rows evaluated a module again, what
+        // `ringo.json` evaluated, and whether the pool handed it a warm tab.
+        let describePasses = (passes: Pass[]) =>
+          JSON.stringify(
+            passes.map((pass, index) => ({
+              pass: index + 1,
+              resets: pass.rows
+                .filter(({ diagnostics }) => diagnostics?.loaderResetReason)
+                .map(({ url, diagnostics }) => ({
+                  url,
+                  loaderResetReason: diagnostics.loaderResetReason,
+                  loaderReplacedBy: diagnostics.loaderReplacedBy ?? null,
+                })),
+              reEvaluations: pass.rows
+                .filter(
+                  ({ diagnostics }) =>
+                    (diagnostics?.moduleReEvaluationCount ?? 0) > 0,
+                )
+                .map(({ url, diagnostics }) => ({
+                  url,
+                  moduleReEvaluationCount: diagnostics.moduleReEvaluationCount,
+                })),
+              moduleEvaluationCount: pass.ringo?.moduleEvaluationCount ?? null,
+              moduleReEvaluationCount:
+                pass.ringo?.moduleReEvaluationCount ?? null,
+              evaluatedModules: pass.ringo?.evaluatedModules ?? null,
+              tabReused: pass.ringo?.tabReused ?? null,
+            })),
+          );
 
         let write = (firstName: string) =>
           realm.write(
@@ -2085,38 +2313,67 @@ module(basename(import.meta.filename), function () {
           );
 
         // Each write is its own isolated pass, so a per-pass drop is paid
-        // again on every one of them rather than once.
-        let passes: Awaited<ReturnType<typeof diagnosticsFor>>[] = [];
-        for (let firstName of ['Ringo Starr', 'Richard Starkey', 'Ringo']) {
-          await write(firstName);
-          passes.push(await diagnosticsFor('ringo.json'));
+        // again on every one of them rather than once. At least three passes
+        // run, so the reason is read on more than whichever tab came first,
+        // and more run until one lands on a tab that named nothing; the cap
+        // leaves room for every tab in the pool to take its `firstEpoch`.
+        let minPasses = 3;
+        let maxPasses = 12;
+        let isWarm = (pass: Pass) => reasonsOf(pass).length === 0;
+        let passes: Pass[] = [];
+        while (passes.length < maxPasses) {
+          await write(`Ringo ${passes.length + 1}`);
+          passes.push(await readPass());
+          if (passes.length >= minPasses && passes.some(isWarm)) {
+            break;
+          }
         }
 
-        // `firstEpoch` says the tab it landed on had never synchronized to
-        // this realm's epoch series, which is a fact about where the pool ran
-        // the pass. The pass is answerable for `loaderEpoch` and `clearCache`
-        // only, and an invalidation set holding no executable is the condition
-        // under which it may record neither.
+        // `firstEpoch` says the tab a visit landed on had never synchronized
+        // to this realm's epoch series, which is a fact about where the pool
+        // ran it. `betweenVisits` is the same fact about the module route,
+        // which keeps an epoch of its own: a module render that lands on a
+        // page before that page has synchronized it replaces the loader on
+        // its first sync, and the next card visit names that replacement.
+        // Only that replacer is accepted; any other replacement between two
+        // visits of a pass that changed no module is a graph lost for no
+        // reason. An invalidation set holding no executable is the condition
+        // under which a pass may record nothing else: not `loaderEpoch` or
+        // `clearCache`, which the pass would have asked for.
+        let moduleRouteEpochSync = 'module-route loader epoch changed';
         for (let [index, pass] of passes.entries()) {
-          let reason = pass?.loaderResetReason ?? 'none';
           assert.ok(
-            ['none', 'firstEpoch'].includes(reason),
-            `pass ${index + 1} holds no executable in its invalidation set, so nothing the pass did can have cleared the loader, got: ${reason}`,
+            pass.rows.some(({ url }) => url === `${testRealm}ringo.json`),
+            `pass ${index + 1}'s rows are read by the pass id on ringo.json's own row; passes: ${describePasses(passes)}`,
           );
+          for (let { url, diagnostics } of pass.rows) {
+            let reason = diagnostics?.loaderResetReason;
+            if (reason === undefined || reason === 'firstEpoch') {
+              continue;
+            }
+            assert.strictEqual(
+              reason,
+              'betweenVisits',
+              `pass ${index + 1} holds no executable in its invalidation set, so nothing the pass did can have cleared the loader, on ${url}; passes: ${describePasses(passes)}`,
+            );
+            assert.strictEqual(
+              diagnostics.loaderReplacedBy,
+              moduleRouteEpochSync,
+              `and a replacement between its visits can only be a page's first module-route synchronization, on ${url}; passes: ${describePasses(passes)}`,
+            );
+          }
         }
 
-        let warmPasses = passes.filter(
-          (pass) => pass?.loaderResetReason === undefined,
-        );
+        let warmPasses = passes.filter(isWarm);
         assert.ok(
           warmPasses.length > 0,
-          `at least one pass ran on a tab that already held a graph, so the count below measures something, got reasons: ${JSON.stringify(passes.map((pass) => pass?.loaderResetReason))}`,
+          `at least one pass ran on a tab that already held this realm's epoch, so the count below measures something; passes: ${describePasses(passes)}`,
         );
         for (let pass of warmPasses) {
           assert.strictEqual(
-            pass?.moduleEvaluationCount,
+            reEvaluationsOf(pass),
             0,
-            `a pass on a warm tab evaluates no module, got: ${JSON.stringify(pass?.moduleEvaluationCount)}`,
+            `a pass on a tab synchronized to this realm's epoch evaluates no module again; passes: ${describePasses(passes)}`,
           );
         }
 
@@ -2143,11 +2400,22 @@ module(basename(import.meta.filename), function () {
           }
         `,
         );
-        let afterModule = await diagnosticsFor('ringo.json');
+        let modulePass = await readPass();
         assert.ok(
-          (afterModule?.moduleEvaluationCount ?? 0) > 0,
-          `a pass carrying an executable drops the graph, so the card that adopts from it re-evaluates, got: ${JSON.stringify(afterModule?.moduleEvaluationCount)}`,
+          (modulePass.ringo?.moduleEvaluationCount ?? 0) > 0,
+          `a pass carrying an executable drops the graph, so the card that adopts from it re-evaluates, got: ${JSON.stringify(modulePass.ringo?.moduleEvaluationCount)}; pass: ${describePasses([modulePass])}`,
         );
+        // And the re-evaluation counter sees it, so the warm passes' zeros
+        // above are a reading rather than a counter that never counts. Summed
+        // over the pass's rows for the same reason as there. A pass that
+        // landed on a newly opened page evaluates everything for the first
+        // time and has nothing to count again, which its `firstEpoch` says.
+        if (!reasonsOf(modulePass).includes('firstEpoch')) {
+          assert.ok(
+            reEvaluationsOf(modulePass) > 0,
+            `a pass that drops the graph on a page that had evaluated it counts the evaluations again; pass: ${describePasses([modulePass])}`,
+          );
+        }
       });
 
       test('a write that changes what a card adopts from stamps the type it left', async function (assert) {
@@ -6238,8 +6506,12 @@ module(basename(import.meta.filename), function () {
         },
         async prerenderVisit(args) {
           if (failVisitsFor && args.url.includes(failVisitsFor)) {
-            throw new Error(
-              'Prerender request to /prerender-visit aborted after 120000ms (simulated transport failure)',
+            // As the prerender client throws it: marked a transient
+            // request failure.
+            throw markVisitRequestFailure(
+              new Error(
+                'Prerender request to /prerender-visit aborted after 120000ms (simulated transport failure)',
+              ),
             );
           }
           return (await delegate()).prerenderVisit(args);
@@ -6288,7 +6560,8 @@ module(basename(import.meta.filename), function () {
         return (await testDbAdapter.execute(
           `SELECT type, has_error, is_deleted,
                   (pristine_doc IS NOT NULL) as has_pristine_doc,
-                  error_doc->>'message' as error_message
+                  error_doc->>'message' as error_message,
+                  diagnostics->'transientRenderError'->>'message' as transient_message
            FROM boxel_index
            WHERE url = '${testRealm}mango.json'
            ORDER BY type`,
@@ -6298,10 +6571,11 @@ module(basename(import.meta.filename), function () {
           is_deleted: boolean | null;
           has_pristine_doc: boolean;
           error_message: string | null;
+          transient_message: string | null;
         }[];
       }
 
-      test('a transport-level visit failure isolates to its file: the batch still commits and the card keeps last-known-good state under an error row', async function (assert) {
+      test('a transport-level visit failure isolates to its file: the batch still commits and the card keeps its last-known-good rows', async function (assert) {
         failVisitsFor = 'mango.json';
         await realm.write('mango.json', JSON.stringify(mangoDoc('Mang-Mang')));
 
@@ -6311,18 +6585,20 @@ module(basename(import.meta.filename), function () {
           ['file', 'instance'],
           'both the file and instance rows exist for the failed card',
         );
+        // The request failed, not the card: a transient failure with good
+        // rows to keep is recorded in diagnostics, not as an error row.
         for (let row of rows) {
-          assert.true(
+          assert.false(
             row.has_error,
-            `the ${row.type} row carries the failure as an error`,
+            `the ${row.type} row is not stored as an error`,
           );
           assert.notOk(
             row.is_deleted,
             `the ${row.type} row is not tombstoned by the transient failure`,
           );
           assert.ok(
-            row.error_message?.includes('simulated transport failure'),
-            `the ${row.type} row's error_doc carries the underlying failure text`,
+            row.transient_message?.includes('simulated transport failure'),
+            `the ${row.type} row's diagnostics carry the underlying failure text`,
           );
         }
         let instanceRow = rows.find((row) => row.type === 'instance')!;
@@ -6358,8 +6634,8 @@ module(basename(import.meta.filename), function () {
         );
         rows = await mangoIndexRows();
         assert.true(
-          rows.every((row) => !row.has_error),
-          'the error state clears once the visit succeeds',
+          rows.every((row) => !row.has_error && !row.transient_message),
+          'the recorded failure clears once the visit succeeds',
         );
         let { data: recovered } = await searchCardsForTest(
           realm.realmIndexQueryEngine,

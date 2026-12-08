@@ -23,6 +23,7 @@ import {
   resolveAdminCreds,
   logoutMatrixAccessToken,
 } from '../synapse.ts';
+import { withWorkspaceListLock } from '../lib/workspace-list.ts';
 
 const log = logger('realm-server');
 
@@ -102,7 +103,7 @@ export default function handleUpsertRealmUserPermission({
     if (!read && !write) {
       await sendResponseForBadRequest(
         ctxt,
-        `at least one of read or write must be true (use the realm-permissions delete flow to revoke)`,
+        `at least one of read or write must be true (POST /_grafana-remove-realm-user-permission to revoke)`,
       );
       return;
     }
@@ -114,26 +115,22 @@ export default function handleUpsertRealmUserPermission({
       return;
     }
 
-    // The upsert writes every permission column, so granting read/write to the
-    // realm owner would clear their `realm_owner` flag (ADR 006 §1.2).
-    let currentPermissions = await fetchRealmPermissions(
-      dbAdapter,
-      new URL(normalizedRealmHref),
-    );
-    if (currentPermissions[user]?.includes('realm-owner')) {
-      await sendResponseForBadRequest(
-        ctxt,
-        `cannot modify permissions of the realm owner ${user}`,
-      );
-      return;
-    }
-
     let actions: RealmAction[] = [];
     if (read) {
       actions.push('read');
     }
     if (write) {
       actions.push('write');
+    }
+    // The upsert writes every permission column, so the realm owner's flag is
+    // carried over: it names the user the realm is indexed as (ADR 006 §1.2).
+    // Every upsert grants `read`, which the owner keeps.
+    let currentPermissions = await fetchRealmPermissions(
+      dbAdapter,
+      new URL(normalizedRealmHref),
+    );
+    if (currentPermissions[user]?.includes('realm-owner')) {
+      actions.push('realm-owner');
     }
     await insertPermissions(dbAdapter, new URL(normalizedRealmHref), {
       [user]: actions,
@@ -188,25 +185,32 @@ export default function handleUpsertRealmUserPermission({
             adminPassword: creds.password,
             userId: user,
           });
-          let { alreadyPresent } = await appendRealmToUserAccountData({
-            matrixURL: matrixClient.matrixURL,
-            userId: user,
-            userAccessToken: userToken,
-            realmURL: normalizedRealmHref,
-          });
-          appendedToAccountData = !alreadyPresent;
-          // Keep `app.boxel.realm-servers` in lockstep with `app.boxel.realms`
-          // during the source-of-truth transition (CS-11655). Derive the
-          // realm-server origin from the realm URL — the host normalises the
-          // same way via the JWT's `realmServerURL` claim, but JWTs aren't
-          // in scope on this admin-impersonate path.
-          await appendRealmServerToUserAccountData({
-            matrixURL: matrixClient.matrixURL,
-            userId: user,
-            userAccessToken: userToken,
-            realmServerURL: ensureTrailingSlash(
-              new URL(normalizedRealmHref).origin,
-            ),
+          let token = userToken;
+          // Held around both writes, so neither overlaps another edit the
+          // realm server makes of this user's account data.
+          await withWorkspaceListLock(dbAdapter, user, async (signal) => {
+            let { alreadyPresent } = await appendRealmToUserAccountData({
+              matrixURL: matrixClient.matrixURL,
+              userId: user,
+              userAccessToken: token,
+              realmURL: normalizedRealmHref,
+              signal,
+            });
+            appendedToAccountData = !alreadyPresent;
+            // Keep `app.boxel.realm-servers` in lockstep with `app.boxel.realms`
+            // during the source-of-truth transition (CS-11655). Derive the
+            // realm-server origin from the realm URL — the host normalises the
+            // same way via the JWT's `realmServerURL` claim, but JWTs aren't
+            // in scope on this admin-impersonate path.
+            await appendRealmServerToUserAccountData({
+              matrixURL: matrixClient.matrixURL,
+              userId: user,
+              userAccessToken: token,
+              realmServerURL: ensureTrailingSlash(
+                new URL(normalizedRealmHref).origin,
+              ),
+              signal,
+            });
           });
         } catch (e: any) {
           matrixAccountDataWarning = `account_data sync failed: ${e?.message ?? String(e)}`;

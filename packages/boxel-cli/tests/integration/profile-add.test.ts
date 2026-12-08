@@ -20,15 +20,13 @@ import {
   matrixURL,
 } from '../helpers/integration.ts';
 import { runBoxel } from '../helpers/run-boxel.ts';
-import { secureOriginForProfiles } from '../../src/lib/secure-session.ts';
-import { browserLogin } from '../../src/lib/sso-login.ts';
 
 const realmServerUrl = `${TEST_REALM_SERVER_URL}/`;
 const matrixId = `@${TEST_USERNAME}:localhost`;
 
 beforeAll(async () => {
   // startTestRealmServer registers TEST_USERNAME in Synapse by default,
-  // which is what `boxel profile add -p ${TEST_PASSWORD}` will log in as.
+  // which is what `boxel profile add -u` with BOXEL_PASSWORD signs in as.
   await startTestRealmServer();
 });
 
@@ -111,7 +109,7 @@ describe('boxel profile add (integration, subprocess)', () => {
     expect(stdout).toMatch(/Profile created/);
   });
 
-  it('writes matrixAccessToken (not password) for a non-standard domain with URL flags', async () => {
+  it('saves a password profile, keeping no Matrix token and no password', async () => {
     await run(['-u', matrixId, '-m', matrixURL.href, '-r', realmServerUrl]);
 
     const config = readProfiles();
@@ -120,11 +118,35 @@ describe('boxel profile add (integration, subprocess)', () => {
       matrixUrl: matrixURL.href,
       realmServerUrl,
       matrixUserId: matrixId,
+      passwordFromEnv: true,
     });
-    expect(profile.matrixAccessToken).toEqual(expect.any(String));
-    expect(profile.matrixAccessToken.length).toBeGreaterThan(0);
-    expect(profile.matrixDeviceId).toEqual(expect.any(String));
+    expect(profile.realmServerToken).toEqual(expect.any(String));
+    expect(profile.matrixAccessToken).toBeUndefined();
+    expect(profile.matrixDeviceId).toBeUndefined();
     expect(profile.password).toBeUndefined();
+    expect(JSON.stringify(config)).not.toContain(TEST_PASSWORD);
+  });
+
+  it('refuses -u without a password in the environment, saving nothing', async () => {
+    let res = await runBoxel(
+      [
+        'profile',
+        'add',
+        '-u',
+        matrixId,
+        '-m',
+        matrixURL.href,
+        '-r',
+        realmServerUrl,
+      ],
+      { home: tmpHome, env: { BOXEL_PASSWORD: '', MATRIX_PASSWORD: '' } },
+    );
+
+    expect(res.ok).toBe(false);
+    expect(res.stderr).toContain('BOXEL_PASSWORD');
+    expect(fs.existsSync(join(tmpHome, '.boxel-cli', 'profiles.json'))).toBe(
+      false,
+    );
   });
 
   it('trims whitespace from URL flag values', async () => {
@@ -173,47 +195,93 @@ describe('boxel profile add (integration, subprocess)', () => {
     });
   });
 
-  it('refreshes the stored access token when re-adding an existing profile', async () => {
-    // Pre-CS-10725 this test verified that re-running `profile add` with
-    // different URLs updated the stored URLs. After CS-10725 we can no
-    // longer freely substitute fake URLs (both runs need to actually log
-    // in), so the test instead verifies the new, more important property:
-    // re-running addProfile against the same URLs produces a fresh
-    // matrixAccessToken and matrixDeviceId.
-    await run(['-u', matrixId, '-m', matrixURL.href, '-r', realmServerUrl]);
-    const first = readProfiles().profiles[matrixId];
+  // Synapse answers 200 for a token that is signed in, and 401 for one that
+  // has been signed out.
+  const whoamiStatus = async (accessToken: string) =>
+    (
+      await fetch(new URL('_matrix/client/v3/account/whoami', matrixURL), {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      })
+    ).status;
 
-    await run(['-u', matrixId, '-m', matrixURL.href, '-r', realmServerUrl]);
-    const second = readProfiles().profiles[matrixId];
-
-    expect(second.matrixAccessToken).not.toBe(first.matrixAccessToken);
-    expect(second.matrixDeviceId).not.toBe(first.matrixDeviceId);
-    expect(second.password).toBeUndefined();
-  });
-});
-
-// A realm server without a secure origin, as one from before secure sessions
-// is: `boxel profile add` opens the host app's own `/cli-auth`, as it always
-// has.
-describe('boxel profile add against a realm server without a secure origin', () => {
-  it('signs in on the host app', async () => {
-    expect(await secureOriginForProfiles(realmServerUrl)).toBeUndefined();
-    let opened: string | undefined;
-    await expect(
-      browserLogin({
-        matrixUrl: matrixURL.href,
-        hostUrl: realmServerUrl,
-        secureOriginUrl: await secureOriginForProfiles(realmServerUrl),
-        timeoutMs: 1000,
-        log: () => {},
-        openBrowserFn: async (link) => {
-          opened = link;
-          return true;
-        },
+  // A Matrix sign-in made here, apart from the CLI, to look at the account.
+  const signIn = async (): Promise<{
+    accessToken: string;
+    deviceId: string;
+  }> => {
+    let response = await fetch(new URL('_matrix/client/v3/login', matrixURL), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'm.login.password',
+        identifier: { type: 'm.id.user', user: TEST_USERNAME },
+        password: TEST_PASSWORD,
       }),
-    ).rejects.toThrow(/Timed out/);
-    expect(new URL(opened!).href.startsWith(`${realmServerUrl}cli-auth?`)).toBe(
-      true,
+    });
+    expect(response.status).toBe(200);
+    let body = await response.json();
+    return { accessToken: body.access_token, deviceId: body.device_id };
+  };
+
+  const devices = async (accessToken: string): Promise<string[]> => {
+    let response = await fetch(
+      new URL('_matrix/client/v3/devices', matrixURL),
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      },
     );
+    let body = await response.json();
+    return body.devices.map((d: { device_id: string }) => d.device_id).sort();
+  };
+
+  it('signs in to Matrix only while the command runs', async () => {
+    let own = await signIn();
+    try {
+      let before = await devices(own.accessToken);
+
+      await run(['-u', matrixId, '-m', matrixURL.href, '-r', realmServerUrl]);
+      await run(['-u', matrixId, '-m', matrixURL.href, '-r', realmServerUrl]);
+
+      expect(await devices(own.accessToken)).toEqual(before);
+    } finally {
+      await fetch(new URL('_matrix/client/v3/logout', matrixURL), {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${own.accessToken}` },
+      });
+    }
+  });
+
+  it("signs out the Matrix token of a profile signed in with Matrix when it's removed", async () => {
+    let legacy = await signIn();
+    fs.mkdirSync(join(tmpHome, '.boxel-cli'), { recursive: true });
+    fs.writeFileSync(
+      join(tmpHome, '.boxel-cli', 'profiles.json'),
+      JSON.stringify({
+        profiles: {
+          [matrixId]: {
+            displayName: 'CLI Test User',
+            matrixUrl: matrixURL.href,
+            realmServerUrl,
+            matrixAccessToken: legacy.accessToken,
+            matrixUserId: matrixId,
+            matrixDeviceId: legacy.deviceId,
+          },
+        },
+        activeProfile: matrixId,
+      }),
+      { mode: 0o600 },
+    );
+    expect(await whoamiStatus(legacy.accessToken)).toBe(200);
+
+    const res = await runBoxel(['profile', 'remove', matrixId], {
+      home: tmpHome,
+      input: 'y\n',
+    });
+
+    expect(res.ok, res.stderr).toBe(true);
+    expect(res.stdout).toMatch(/Profile removed/);
+    expect(res.stdout).not.toMatch(/Warning:/);
+    expect(readProfiles().profiles[matrixId]).toBeUndefined();
+    expect(await whoamiStatus(legacy.accessToken)).toBe(401);
   });
 });

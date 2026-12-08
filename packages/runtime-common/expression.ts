@@ -4,6 +4,7 @@ import stringify from 'safe-stable-stringify';
 import { flattenDeep } from 'lodash-es';
 
 import type { CodeRef, DBAdapter, TypeCoercion } from './index.ts';
+import { sqlTextLiteral } from './sql-literal.ts';
 
 export type Expression = (
   | string
@@ -170,12 +171,45 @@ export function separatedByCommas(
 ): CardExpression;
 export function separatedByCommas(expressions: Expression[]): Expression;
 export function separatedByCommas(expressions: unknown[][]): unknown {
-  return expressions.reduce((accum, expression) => {
-    if (accum.length > 0) {
-      accum.push(',');
+  // Appends in place: a multi-row upsert or a long `IN` list joins thousands
+  // of expressions, and copying the accumulated list for each one made
+  // building the statement quadratic.
+  let joined: unknown[] = [];
+  for (let expression of expressions) {
+    if (joined.length > 0) {
+      joined.push(',');
     }
-    return accum.concat(expression);
-  }, []);
+    appendExpression(joined, expression);
+  }
+  return joined;
+}
+
+// `target.concat(expression)`, in place: an array's elements are appended
+// one level deep, and anything else is appended as one element.
+function appendExpression(target: unknown[], expression: unknown) {
+  if (Array.isArray(expression)) {
+    for (let element of expression) {
+      target.push(element);
+    }
+  } else {
+    target.push(expression);
+  }
+}
+
+// The parenthesized expressions joined by `operator`, built in place for the
+// same reason as `separatedByCommas`.
+function joinedBy(operator: string, expressions: unknown[][]): unknown[] {
+  let joined: unknown[] = [];
+  for (let [index, expression] of expressions.entries()) {
+    if (index > 0) {
+      joined.push(operator);
+    }
+    appendExpression(
+      joined,
+      addExplicitParens(expression as Expression | CardExpression),
+    );
+  }
+  return joined;
 }
 
 export function param(value: { pg?: PgPrimitive; sqlite?: PgPrimitive }): Param;
@@ -342,15 +376,7 @@ export function every(expressions: unknown[][]): unknown {
   if (expressions.length === 0) {
     return ['true']; // this is "SQL true", not javascript true
   }
-  return expressions
-    .map((expression) =>
-      addExplicitParens(expression as Expression | CardExpression),
-    )
-    .reduce((accum, expression: Expression | CardExpression) => [
-      ...accum,
-      'AND',
-      ...expression,
-    ]);
+  return joinedBy('AND', expressions);
 }
 
 export function any(expressions: CardExpression[]): CardExpression;
@@ -359,15 +385,7 @@ export function any(expressions: unknown[][]): unknown {
   if (expressions.length === 0) {
     return ['false']; // this is "SQL false", not javascript false
   }
-  return expressions
-    .map((expression) =>
-      addExplicitParens(expression as Expression | CardExpression),
-    )
-    .reduce((accum, expression: Expression | CardExpression) => [
-      ...accum,
-      'OR',
-      ...expression,
-    ]);
+  return joinedBy('OR', expressions);
 }
 
 interface Options {
@@ -560,12 +578,20 @@ export function expressionToSql(
       let key = `tree_${column}_${fieldPath}`;
       let { name } = tableValuedFunctions.get(key) ?? {};
       if (!name) {
-        name = `${field}${nonce++}_tree`;
+        name = treeAlias(field, nonce++);
         let absolutePath = rootPath === '$' ? '$' : `$.${rootPath}`;
 
         tableValuedFunctions.set(key, {
           name,
-          fn: `jsonb_tree(${column}, '${absolutePath}') as ${name}`,
+          // The path is made of field names a card definition declares, so it
+          // is quoted as a literal. It cannot be a bound parameter: this
+          // fragment lands ahead of the WHERE clause, while its parameter would
+          // be numbered after the WHERE clause's, and SQLite binds parameters
+          // in the order they appear in the text.
+          fn: `jsonb_tree(${column}, ${sqlTextLiteral(
+            absolutePath,
+            dbAdapterKind,
+          )}) as ${name}`,
         });
       }
       return `${name}.${treeColumn}`;
@@ -664,6 +690,17 @@ export function expressionToSql(
 
 function trimBrackets(pathTraveled: string) {
   return pathTraveled.replace(/\[\]/g, '');
+}
+
+// The alias of a field's `jsonb_tree`, which is spliced into the statement as
+// an identifier. A field can be called anything its card definition declares,
+// so the alias keeps only word characters of the name. It never starts with a
+// digit, which an unquoted identifier cannot, and the name part is kept short
+// so that Postgres's 63-byte identifier limit cannot cut off the counter that
+// keeps two aliases apart.
+function treeAlias(field: string, counter: number) {
+  let alias = `${field.replace(/\W/g, '_').slice(0, 40)}${counter}_tree`;
+  return /^\d/.test(alias) ? `_${alias}` : alias;
 }
 
 // i'm slicing up the text as opposed to using a 'String.replace()' since

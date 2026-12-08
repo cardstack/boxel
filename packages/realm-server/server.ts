@@ -1,3 +1,4 @@
+import type { McpTool } from '@cardstack/mcp-server/src/types';
 import Koa from 'koa';
 import cors from '@koa/cors';
 import http from 'http';
@@ -5,6 +6,7 @@ import http2 from 'http2';
 import net from 'net';
 import { readFileSync } from 'fs';
 import type {
+  ChangeJournal,
   DefinitionLookup,
   LinkShapePolicy,
   Realm,
@@ -20,18 +22,21 @@ import {
   DEFAULT_CARD_SIZE_LIMIT_BYTES,
   DEFAULT_FILE_SIZE_LIMIT_BYTES,
   DEFAULT_VIDEO_SIZE_LIMIT_BYTES,
+  WRITE_CONTEXT_HEADERS,
 } from '@cardstack/runtime-common';
 import fsExtra from 'fs-extra';
 const { ensureDirSync } = fsExtra;
 import {
   httpLogging,
   instanceIdHeader,
+  isVanishedFileBody,
   searchAdmission,
   orderConnectionsByRealm,
   methodOverrideSupport,
   proxyAsset,
 } from './middleware/index.ts';
 import convertAcceptHeaderQueryParam from './middleware/convert-accept-header-qp.ts';
+import { compressResponse } from './middleware/compress-response.ts';
 import {
   clientAddress,
   clientAddressSettingsFromEnv,
@@ -48,6 +53,18 @@ import { createServeFromRealm } from './handlers/serve-from-realm.ts';
 import { createServeIndex } from './handlers/serve-index.ts';
 import { findOrMountRealm } from './lib/realm-routing.ts';
 import type { GoogleSignInConfig } from './lib/google-sign-in.ts';
+import type { OAuthProviderConfig } from './lib/oauth-provider/config.ts';
+import {
+  startOAuthProvider,
+  type OAuthProviderService,
+} from './lib/oauth-provider/provider.ts';
+import type { NewClientLimit } from './lib/oauth-provider/new-client-limit.ts';
+import type { CallerLimit } from './lib/oauth-provider/caller-limit.ts';
+import type { TokenLimit } from './lib/oauth-provider/token-limit.ts';
+import type { DeviceCodeLimit } from './lib/oauth-provider/device.ts';
+import type { LoopbackNetworkCheck } from './lib/oauth-provider/network-binding.ts';
+import { leaveCORSToOAuthProvider } from './lib/oauth-provider/serve.ts';
+import type { OAuthResourceDefinition } from './lib/oauth-provider/registry.ts';
 import {
   appOrigin,
   createSecureOrigin,
@@ -56,6 +73,15 @@ import {
 } from './lib/secure-origin.ts';
 import type { Prerenderer } from '@cardstack/runtime-common';
 import type { RealmRegistryReconciler } from './lib/realm-registry-reconciler.ts';
+import { HostURLResolver, resolveHostURLs } from './lib/realm-host-urls.ts';
+import {
+  HostURLDomains,
+  hostURLDomainFilter,
+} from './lib/realm-host-urls-domains.ts';
+import { translateAtHostURLs } from './lib/realm-host-urls-boundary.ts';
+import { GrafanaIdentityVerifier } from './lib/grafana-identity.ts';
+import { matrixAccountStanding } from './lib/automation-admission-checks.ts';
+import type { AccountStanding } from '@cardstack/runtime-common/automation-admission';
 
 const TLS_CERT_FILE_ENV = 'REALM_SERVER_TLS_CERT_FILE';
 const TLS_KEY_FILE_ENV = 'REALM_SERVER_TLS_KEY_FILE';
@@ -694,13 +720,16 @@ export class RealmServer {
   private realmServerSecretSeed: string;
   private realmSecretSeed: string;
   private grafanaSecret: string;
+  private grafanaIdentity: GrafanaIdentityVerifier | undefined;
   private aiBotDelegationSecret: string | undefined;
+  private matrixInviteCheckSecret: string | undefined;
 
   private realmsRootPath: string;
   private dbAdapter: DBAdapter;
   private queue: QueuePublisher;
   private definitionLookup: DefinitionLookup;
   private mediaCacheAdapter: MediaCacheAdapter | undefined;
+  private changeJournal: ChangeJournal | undefined;
   private assetsURL: URL;
   private hostURL: URL;
   private getIndexHTML: () => Promise<string>;
@@ -708,6 +737,7 @@ export class RealmServer {
   private matrixRegistrationSecret: string | undefined;
   private matrixAdminUsername: string | undefined;
   private matrixAdminPassword: string | undefined;
+  private automationAccountStanding: (user: string) => Promise<AccountStanding>;
   private getRegistrationSecret:
     | (() => Promise<string | undefined>)
     | undefined;
@@ -721,6 +751,12 @@ export class RealmServer {
         boxelSite?: string;
       }
     | undefined;
+  // The domains a host URL can be on. The resolver and the code that writes
+  // host URLs both read it.
+  private hostURLDomains: HostURLDomains;
+  // This process's cache of host URLs. A writer drops a host from it before
+  // it answers, so its change takes effect here at once (ADR 033 §1.3).
+  private hostURLResolver: HostURLResolver;
   private prerenderer: Prerenderer | undefined;
   private reportHostShell: (() => Promise<void>) | undefined;
   private reconciler: RealmRegistryReconciler;
@@ -730,6 +766,7 @@ export class RealmServer {
   private clientAddress: ReturnType<typeof clientAddressSettingsFromEnv>;
   private secureOrigin: SecureOrigin | undefined;
   private googleSignIn: GoogleSignInConfig | undefined;
+  private oauthProvider: OAuthProviderService | undefined;
   private cachedApp: ReturnType<RealmServer['buildApp']> | undefined;
 
   constructor({
@@ -741,18 +778,22 @@ export class RealmServer {
     realmServerSecretSeed,
     realmSecretSeed,
     grafanaSecret,
+    grafanaURL,
     aiBotDelegationSecret,
+    matrixInviteCheckSecret,
     realmsRootPath,
     dbAdapter,
     queue,
     definitionLookup,
     mediaCacheAdapter,
+    changeJournal,
     assetsURL,
     hostURL,
     getIndexHTML,
     matrixRegistrationSecret,
     matrixAdminUsername,
     matrixAdminPassword,
+    automationAccountStanding,
     getRegistrationSecret,
     domainsForPublishedRealms,
     prerenderer,
@@ -764,6 +805,16 @@ export class RealmServer {
     secureOriginURL,
     secureOriginAppOrigins = [],
     googleSignIn,
+    oauthProvider,
+    oauthNewClientLimit,
+    oauthUnconnectedClientCap,
+    oauthAuthorizationLimit,
+    oauthTokenLimit,
+    oauthDeviceCodeLimit,
+    oauthLoopbackNetworkCheck,
+    __testOnlyOAuthResources,
+    __testOnlyOAuthDocumentOrigins,
+    __testOnlyMcpTools,
   }: {
     serverURL: URL;
     realms: Realm[];
@@ -773,7 +824,10 @@ export class RealmServer {
     realmServerSecretSeed: string;
     realmSecretSeed: string;
     grafanaSecret: string;
+    // The Grafana whose ID tokens operator actions are checked against.
+    grafanaURL?: string;
     aiBotDelegationSecret?: string;
+    matrixInviteCheckSecret?: string;
     realmsRootPath: string;
     dbAdapter: DBAdapter;
     queue: QueuePublisher;
@@ -781,6 +835,10 @@ export class RealmServer {
     // MediaCache object store shared with the realms this server mounts;
     // absent means the POST capture endpoint captures without persisting.
     mediaCacheAdapter?: MediaCacheAdapter;
+    // The change journal shared with the realms this server mounts, which
+    // create-realm also appends a new realm's `scan` event to. Absent, this
+    // server records no history.
+    changeJournal?: ChangeJournal;
     assetsURL: URL;
     // The host app's origin, where the render route is served. Defaults to
     // `assetsURL`, which is the host app unless its assets are served from
@@ -790,6 +848,10 @@ export class RealmServer {
     matrixRegistrationSecret?: string;
     matrixAdminUsername?: string;
     matrixAdminPassword?: string;
+    // What the Matrix server says of an account, for the admission a resume
+    // makes of its new payer. Defaults to asking the Matrix server's admin
+    // API with `matrixAdminUsername` and `matrixAdminPassword`.
+    automationAccountStanding?: (user: string) => Promise<AccountStanding>;
     getRegistrationSecret?: () => Promise<string | undefined>;
     enableFileWatcher?: boolean;
     domainsForPublishedRealms?: {
@@ -827,6 +889,40 @@ export class RealmServer {
     // The Google client the secure window signs in with (see
     // `lib/google-sign-in.ts`). Unset, it offers only a password.
     googleSignIn?: GoogleSignInConfig;
+    // Turns on Boxel's OAuth provider (see `lib/oauth-provider/`), whose
+    // pages are on the secure origin, so it needs `secureOriginURL` too.
+    // Unset, the provider is off and none of its routes are served.
+    oauthProvider?: OAuthProviderConfig;
+    // The provider's limit on new clients. Unset, the default
+    // (`new-client-limit.ts`).
+    oauthNewClientLimit?: NewClientLimit;
+    // How many clients registered by dynamic client registration that never
+    // connected the provider keeps before it refuses registration. Unset, the
+    // default (`unconnected-client-cap.ts`).
+    oauthUnconnectedClientCap?: number;
+    // The provider's limit on starting a flow. Unset, the default
+    // (`authorization.ts`).
+    oauthAuthorizationLimit?: CallerLimit;
+    // The provider's limits on its token endpoint. Unset, the default
+    // (`token-limit.ts`).
+    oauthTokenLimit?: TokenLimit;
+    // The provider's limit on entering a device sign-in's user code. Unset,
+    // the default (`device.ts`).
+    oauthDeviceCodeLimit?: DeviceCodeLimit;
+    // Whether the provider refuses a boxel-cli code exchange from another
+    // network than the browser that allowed it. Unset, `log`
+    // (`network-binding.ts`).
+    oauthLoopbackNetworkCheck?: LoopbackNetworkCheck;
+    // Resources a test adds to the provider's registry. main.ts never passes
+    // it: production resources are declared in the registry's code.
+    __testOnlyOAuthResources?: OAuthResourceDefinition[];
+    // Client ID metadata documents a test serves from a stub on loopback:
+    // each `https://` origin is downloaded from the plain HTTP origin it maps
+    // to, still through the outbound guard. main.ts never passes it.
+    __testOnlyOAuthDocumentOrigins?: ReadonlyMap<string, string>;
+    // Tools a test adds to the MCP server at `/mcp`. main.ts never passes
+    // it: the server's tools are declared in `@cardstack/mcp-server`.
+    __testOnlyMcpTools?: readonly McpTool[];
   }) {
     if (!matrixRegistrationSecret && !getRegistrationSecret) {
       throw new Error(
@@ -854,21 +950,43 @@ export class RealmServer {
 
     this.realmSecretSeed = realmSecretSeed;
     this.aiBotDelegationSecret = aiBotDelegationSecret;
+    this.matrixInviteCheckSecret = matrixInviteCheckSecret;
     this.realmServerSecretSeed = realmServerSecretSeed;
     this.grafanaSecret = grafanaSecret;
+    this.grafanaIdentity = grafanaURL
+      ? new GrafanaIdentityVerifier(grafanaURL)
+      : undefined;
     this.realmsRootPath = realmsRootPath;
     this.dbAdapter = dbAdapter;
     this.queue = queue;
     this.definitionLookup = definitionLookup;
     this.mediaCacheAdapter = mediaCacheAdapter;
+    this.changeJournal = changeJournal;
     this.assetsURL = assetsURL;
     this.hostURL = hostURL ?? assetsURL;
     this.getIndexHTML = getIndexHTML;
     this.matrixRegistrationSecret = matrixRegistrationSecret;
     this.matrixAdminUsername = matrixAdminUsername;
     this.matrixAdminPassword = matrixAdminPassword;
+    this.automationAccountStanding =
+      automationAccountStanding ??
+      ((user) =>
+        matrixAccountStanding(
+          {
+            matrixURL: matrixClient.matrixURL,
+            matrixAdminUsername,
+            matrixAdminPassword,
+          },
+          user,
+        ));
     this.getRegistrationSecret = getRegistrationSecret;
     this.domainsForPublishedRealms = domainsForPublishedRealms;
+    this.hostURLDomains = HostURLDomains.fromDeployment(
+      domainsForPublishedRealms,
+    );
+    this.hostURLResolver = new HostURLResolver(this.dbAdapter, {
+      mayHaveHostURLs: hostURLDomainFilter(this.hostURLDomains),
+    });
     // Pass-by-reference: handlers and the reconciler both mutate this
     // array. Copying it would create two divergent views of mounted
     // realms — a bug under multi-instance Phase 3 semantics. The legacy
@@ -899,6 +1017,29 @@ export class RealmServer {
           { realmServerURL: serverURL, matrixURL: matrixClient.matrixURL },
         )
       : undefined;
+    if (oauthProvider) {
+      this.oauthProvider = startOAuthProvider({
+        serverURL,
+        config: oauthProvider,
+        dbAdapter,
+        realmSecretSeed: this.realmSecretSeed,
+        secureOriginURL: this.secureOrigin ? secureOriginURL : undefined,
+        appOrigins: secureOriginAppOrigins,
+        publishedDomains: [
+          domainsForPublishedRealms?.boxelSite,
+          domainsForPublishedRealms?.boxelSpace,
+        ].filter((domain): domain is string => Boolean(domain)),
+        newClientLimit: oauthNewClientLimit,
+        unconnectedClientCap: oauthUnconnectedClientCap,
+        authorizationLimit: oauthAuthorizationLimit,
+        tokenLimit: oauthTokenLimit,
+        deviceCodeLimit: oauthDeviceCodeLimit,
+        loopbackNetworkCheck: oauthLoopbackNetworkCheck,
+        testOnlyResources: __testOnlyOAuthResources,
+        testOnlyDocumentOrigins: __testOnlyOAuthDocumentOrigins,
+        testOnlyMcpTools: __testOnlyMcpTools,
+      });
+    }
   }
 
   get app() {
@@ -940,56 +1081,85 @@ export class RealmServer {
       .use(clientAddress(this.clientAddress))
       .use(httpLogging)
       .use(instanceIdHeader)
+      // Outside the host URL translation and every route, so it compresses
+      // each response body as it is finally sent.
+      .use(compressResponse)
+      // A request on a host URL is made to name its realm's URL here, ahead
+      // of every route that looks a realm up (ADR 033 §1.2).
+      .use(resolveHostURLs(this.hostURLResolver))
+      // Then the rest of the request is translated to the realm's URL, and
+      // its response back to the host URL it came in on (ADR 033 §1.5). On
+      // the realm's own URL, stored HTML that names a URL it was rendered
+      // against names the realm's URL instead (ADR 033 §1.8).
+      .use(translateAtHostURLs(this.hostURLResolver))
       .use(
-        cors({
-          origin: '*',
-          // Range/If-Range are here for native media playback: <audio>/<video>
-          // elements cannot attach Authorization, so the host's auth service
-          // worker re-issues their requests as mode:'cors' with the token
-          // injected. That rewrite turns the media element's Range header into
-          // an author header needing preflight approval — without Range in
-          // this list the preflight fails and the player errors before any
-          // bytes flow.
-          //
-          // Accept is here for the same reason, and it is easy to miss because
-          // Accept is normally CORS-safelisted. The safelist only covers
-          // *values* free of `"` `:` and the rest of the forbidden set, and the
-          // operations envelope's media type is
-          // `application/vnd.api+json;ext="https://boxel.ai/ext/operations"` —
-          // which carries both. So that request preflights, and without Accept
-          // here the preflight fails and no browser client can invoke a card
-          // operation cross-origin at all.
-          allowHeaders:
-            'Accept, Authorization, Content-Type, If-Match, If-None-Match, If-Range, Range, X-Requested-With, X-Boxel-Client-Request-Id, X-Boxel-Policy-Audit-Confirmation, X-Boxel-Assume-User, X-HTTP-Method-Override, X-Boxel-Disable-Module-Cache, X-Filename, X-Boxel-During-Prerender, X-Boxel-Skip-Index-Wait, X-Boxel-Realm-Events, X-Boxel-Consuming-Realm, X-Boxel-Job-Id, X-Boxel-Job-Priority, X-Boxel-Logging-Correlation-Id, X-Boxel-Link-Shape, X-Grafana-Device-Id, X-Grafana-Action',
-          // Without an explicit expose list, @koa/cors only emits the
-          // CORS-safelisted response headers (cache-control, content-*,
-          // expires, last-modified, pragma). ETag is not on that list,
-          // so cross-origin browser callers (the host SPA inside a
-          // prerender tab, or any in-DevTools fetch) get a response
-          // whose `headers.get('ETag')` is `null` even though the
-          // server emitted one — making the entire revalidation
-          // protocol invisible to JS. Location/Retry-After are likewise
-          // non-safelisted; expose them so a cross-origin client can read
-          // the async-publish status monitor target off the 202 response.
-          // Content-Range/Accept-Ranges are what a cross-origin caller needs
-          // to reason about a 206 byte-range response (Content-Length is
-          // safelisted, but is listed for symmetry with the range pair).
-          // X-Boxel-Live-Search-Cache names how the live-search cache served a
-          // `_federated-search` response (miss/join/hit); expose it so the
-          // outcome is legible to a browser caller (host DevTools, client
-          // telemetry), not just to server-side supertest/curl.
-          exposeHeaders:
-            'ETag, Location, Retry-After, Content-Range, Accept-Ranges, Content-Length, Content-Disposition, X-Boxel-Live-Search-Cache',
-          allowMethods: 'GET,HEAD,PUT,POST,DELETE,PATCH,OPTIONS,QUERY',
-          // Cache the preflight response for 24 h. Without this @koa/cors
-          // omits Access-Control-Max-Age and Chrome falls back to its
-          // ~5 s default, which forces a fresh OPTIONS round-trip in front
-          // of nearly every cross-origin QUERY the host fires during a
-          // long indexing run. The doubled HTTP-arrival count translates
-          // directly to wall-clock since each preflight is a serial RTT
-          // blocking the QUERY behind it.
-          maxAge: 86400,
-        }),
+        leaveCORSToOAuthProvider(
+          cors({
+            origin: '*',
+            // Range/If-Range are here for native media playback: <audio>/<video>
+            // elements cannot attach Authorization, so the host's auth service
+            // worker re-issues their requests as mode:'cors' with the token
+            // injected. That rewrite turns the media element's Range header into
+            // an author header needing preflight approval — without Range in
+            // this list the preflight fails and the player errors before any
+            // bytes flow.
+            //
+            // Accept is here for the same reason, and it is easy to miss because
+            // Accept is normally CORS-safelisted. The safelist only covers
+            // *values* free of `"` `:` and the rest of the forbidden set, and the
+            // operations envelope's media type is
+            // `application/vnd.api+json;ext="https://boxel.ai/ext/operations"` —
+            // which carries both. So that request preflights, and without Accept
+            // here the preflight fails and no browser client can invoke a card
+            // operation cross-origin at all.
+            //
+            // MCP-Protocol-Version is the header an MCP client sends on every
+            // request after initialization, discovery included; a browser-based
+            // client (MCP Inspector) needs it allowed to reach the server at
+            // all.
+            //
+            // The write context headers (`WRITE_CONTEXT_HEADERS`) name how a
+            // write was made, for its change event. A browser write that
+            // carries them cross-origin fails its preflight unless they are
+            // allowed here.
+            allowHeaders: [
+              'Accept, Authorization, Content-Type, If-Match, If-None-Match, If-Range, Range, X-Requested-With, X-Boxel-Client-Request-Id, X-Boxel-Policy-Audit-Confirmation, X-Boxel-Assume-User, X-HTTP-Method-Override, X-Boxel-Disable-Module-Cache, X-Filename, X-Boxel-During-Prerender, X-Boxel-Skip-Index-Wait, X-Boxel-Realm-Events, X-Boxel-Consuming-Realm, X-Boxel-Job-Id, X-Boxel-Job-Priority, X-Boxel-Logging-Correlation-Id, X-Boxel-Link-Shape, X-Grafana-Device-Id, X-Grafana-Action, MCP-Protocol-Version',
+              ...WRITE_CONTEXT_HEADERS,
+            ].join(', '),
+            // Without an explicit expose list, @koa/cors only emits the
+            // CORS-safelisted response headers (cache-control, content-*,
+            // expires, last-modified, pragma). ETag is not on that list,
+            // so cross-origin browser callers (the host SPA inside a
+            // prerender tab, or any in-DevTools fetch) get a response
+            // whose `headers.get('ETag')` is `null` even though the
+            // server emitted one — making the entire revalidation
+            // protocol invisible to JS. Location/Retry-After are likewise
+            // non-safelisted; expose them so a cross-origin client can read
+            // the async-publish status monitor target off the 202 response.
+            // Content-Range/Accept-Ranges are what a cross-origin caller needs
+            // to reason about a 206 byte-range response (Content-Length is
+            // safelisted, but is listed for symmetry with the range pair).
+            // X-Boxel-Live-Search-Cache names how the live-search cache served a
+            // `_federated-search` response (miss/join/hit); expose it so the
+            // outcome is legible to a browser caller (host DevTools, client
+            // telemetry), not just to server-side supertest/curl.
+            // WWW-Authenticate carries an OAuth resource's challenge, naming
+            // its metadata and scopes, which a browser-based OAuth client reads
+            // to start or restart its flow.
+            exposeHeaders:
+              'ETag, Location, Retry-After, Content-Range, Accept-Ranges, Content-Length, Content-Disposition, X-Boxel-Live-Search-Cache, WWW-Authenticate',
+            allowMethods: 'GET,HEAD,PUT,POST,DELETE,PATCH,OPTIONS,QUERY',
+            // Cache the preflight response for 24 h. Without this @koa/cors
+            // omits Access-Control-Max-Age and Chrome falls back to its
+            // ~5 s default, which forces a fresh OPTIONS round-trip in front
+            // of nearly every cross-origin QUERY the host fires during a
+            // long indexing run. The doubled HTTP-arrival count translates
+            // directly to wall-clock since each preflight is a serial RTT
+            // blocking the QUERY behind it.
+            maxAge: 86400,
+          }),
+          this.oauthProvider?.provider.issuer,
+        ),
       )
       .use(searchAdmission)
       .use(orderConnectionsByRealm({ reconciler: this.reconciler }))
@@ -1019,12 +1189,15 @@ export class RealmServer {
           dbAdapter: this.dbAdapter,
           definitionLookup: this.definitionLookup,
           mediaCacheAdapter: this.mediaCacheAdapter,
+          changeJournal: this.changeJournal,
           serverURL: this.serverURL.href,
           matrixClient: this.matrixClient,
           realmServerSecretSeed: this.realmServerSecretSeed,
           realmSecretSeed: this.realmSecretSeed,
           grafanaSecret: this.grafanaSecret,
+          grafanaIdentity: this.grafanaIdentity,
           aiBotDelegationSecret: this.aiBotDelegationSecret,
+          matrixInviteCheckSecret: this.matrixInviteCheckSecret,
           virtualNetwork: this.virtualNetwork,
           serveHostApp,
           serveIndex,
@@ -1038,7 +1211,10 @@ export class RealmServer {
           getMatrixRegistrationSecret: this.getMatrixRegistrationSecret,
           matrixAdminUsername: this.matrixAdminUsername,
           matrixAdminPassword: this.matrixAdminPassword,
+          automationAccountStanding: this.automationAccountStanding,
           domainsForPublishedRealms: this.domainsForPublishedRealms,
+          hostURLDomains: this.hostURLDomains,
+          hostURLResolver: this.hostURLResolver,
           prerenderer: this.prerenderer,
           reportHostShell: this.reportHostShell,
           reconciler: this.reconciler,
@@ -1047,6 +1223,7 @@ export class RealmServer {
           linkShapePolicy: this.linkShapePolicy,
           secureOriginURL: this.secureOrigin?.url,
           googleSignIn: this.googleSignIn,
+          oauthProvider: this.oauthProvider,
         }),
       )
       .use(
@@ -1060,6 +1237,16 @@ export class RealmServer {
       .use(serveFromRealm);
 
     app.on('error', (err, ctx) => {
+      // A file response body whose file was deleted after the response was
+      // built: the file is simply gone, which is not a server fault. Only an
+      // error marked on that body is passed over; the same code raised
+      // anywhere else is reported like any other error.
+      if (isVanishedFileBody(err)) {
+        this.log.warn(
+          `${ctx.method} ${ctx.url}: file vanished while its response was being sent (${err.code})`,
+        );
+        return;
+      }
       console.error(`Unhandled server error`, err);
       Sentry.withScope((scope) => {
         scope.setSDKProcessingMetadata({ request: ctx.request });
@@ -1125,12 +1312,14 @@ export class RealmServer {
     //    insertion order — realms[] is empty in production main.ts, so
     //    this is a no-op there.
     // 2. Reconciler-driven boot — reconciler.reconcile() reads
-    //    realm_registry into knownByUrl and eager-mounts every pinned
-    //    row via mountFromRow (the main.ts factory), which constructs
-    //    a Realm, publishes into realms[] + virtualNetwork, then
-    //    awaits realm.start() so each pinned realm is fully indexed
-    //    before this method returns. Non-pinned rows are deferred to
-    //    findOrMountRealm() on first request.
+    //    realm_registry into knownByUrl and eager-mounts the pinned
+    //    rows this process was started with (the reconciler's
+    //    `bootstrapRealms`; every pinned row when that is omitted) via
+    //    mountFromRow (the main.ts factory), which constructs a Realm,
+    //    publishes into realms[] + virtualNetwork, then awaits
+    //    realm.start() so each of those realms is fully indexed before
+    //    this method returns. Every other row, pinned or not, is
+    //    deferred to findOrMountRealm() on first request.
     //
     // The reconciler's background poll loop (LISTEN realm_registry +
     // 30s safety poll) starts in main.ts after this method returns.

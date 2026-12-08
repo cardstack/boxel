@@ -3,8 +3,15 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
+import { schedule } from '@ember/runloop';
+import { nowDate } from '@cardstack/runtime-common';
 import { focusWhen, rovingTabindex } from '../focus';
-import { LABEL_FMT, MONTH_FMT, fromIso, toIso } from '../internal/reading-extras';
+import {
+  LABEL_FMT,
+  MONTH_FMT,
+  fromIso,
+  toIso,
+} from '../internal/reading-extras';
 
 // ── Calendar ─────────────────────────────────────────────────────────────
 // THE Pretui date surface: one month-grid calendar shared by DatePicker and
@@ -63,6 +70,18 @@ export interface CalendarSignature {
 // data-outside. ISO yyyy-mm-dd strings at every boundary — they compare
 // lexicographically, so the range math needs no Date objects.
 export class Calendar extends Component<CalendarSignature> {
+  // With no value to show, open on today pulled into [minDate, maxDate] so the
+  // first month has a day to pick.
+  private clampedToday(): Date {
+    let { minDate, maxDate } = this.args;
+    let iso = toIso(nowDate());
+    if (minDate !== undefined && iso < minDate) {
+      iso = minDate;
+    } else if (maxDate !== undefined && iso > maxDate) {
+      iso = maxDate;
+    }
+    return fromIso(iso) ?? nowDate();
+  }
   private initDate =
     fromIso(
       this.args.value ??
@@ -72,8 +91,8 @@ export class Calendar extends Component<CalendarSignature> {
         this.args.range?.end ??
         this.args.defaultRange?.end ??
         '',
-    ) ?? new Date();
-  private todayIso = toIso(new Date());
+    ) ?? this.clampedToday();
+  private todayIso = toIso(nowDate());
   @tracked internalValue: string | undefined = this.args.defaultValue;
   @tracked internalRange: DateRangeValue | undefined = this.args.defaultRange;
   @tracked viewYear = this.initDate.getFullYear();
@@ -126,9 +145,24 @@ export class Calendar extends Component<CalendarSignature> {
     }
     return out;
   }
+  // The tab stop is an allowed day in view: an out-of-range @value must not
+  // leave only a disabled day focusable.
   get rovingIso(): string {
+    let { minDate, maxDate } = this.args;
+    let ok = (iso: string) =>
+      iso >= this.firstIso &&
+      iso <= this.lastIso &&
+      (minDate === undefined || iso >= minDate) &&
+      (maxDate === undefined || iso <= maxDate);
     let f = this.focusIso;
-    return f >= this.firstIso && f <= this.lastIso ? f : this.firstIso;
+    if (ok(f)) {
+      return f;
+    }
+    let first =
+      minDate !== undefined && minDate > this.firstIso
+        ? minDate
+        : this.firstIso;
+    return ok(first) ? first : this.firstIso;
   }
   // Committed range, or the prospective span while the end is unset — the
   // probe is the hovered day, falling back to the keyboard focus target.
@@ -189,11 +223,41 @@ export class Calendar extends Component<CalendarSignature> {
       );
     }
   };
-  prevMonth = () => {
-    this.setView(new Date(this.viewYear, this.viewMonth - 1, 1));
+  // The whole month before/after the view is out of range.
+  get prevDisabled(): boolean {
+    return (
+      this.args.minDate !== undefined && this.firstIso <= this.args.minDate
+    );
+  }
+  get nextDisabled(): boolean {
+    // First panel's last day: with a narrow multi-month view only that panel shows.
+    return (
+      this.args.maxDate !== undefined &&
+      toIso(new Date(this.viewYear, this.viewMonth + 1, 0)) >= this.args.maxDate
+    );
+  }
+  // A click that makes its own button disabled would drop focus to <body>;
+  // hand it to the roving day instead.
+  keepFocus = (e: Event) => {
+    let root = (e.currentTarget as HTMLElement).closest(
+      '[data-test-pretui-calendar]',
+    );
+    let button = e.currentTarget as HTMLButtonElement;
+    schedule('afterRender', () => {
+      if (button.disabled) {
+        root
+          ?.querySelector<HTMLElement>('.pretui-cal-day[tabindex="0"]')
+          ?.focus();
+      }
+    });
   };
-  nextMonth = () => {
+  prevMonth = (e: Event) => {
+    this.setView(new Date(this.viewYear, this.viewMonth - 1, 1));
+    this.keepFocus(e);
+  };
+  nextMonth = (e: Event) => {
     this.setView(new Date(this.viewYear, this.viewMonth + 1, 1));
+    this.keepFocus(e);
   };
   onDayKeydown = (e: Event) => {
     let key = (e as KeyboardEvent).key;
@@ -274,6 +338,7 @@ export class Calendar extends Component<CalendarSignature> {
                 class='pretui-cal-nav'
                 data-dir='prev'
                 aria-label='Previous month'
+                disabled={{if this.prevDisabled true}}
                 {{on 'click' this.prevMonth}}
               >‹</button>
               <span class='pretui-cal-month'>{{panel.label}}</span>
@@ -282,6 +347,7 @@ export class Calendar extends Component<CalendarSignature> {
                 class='pretui-cal-nav'
                 data-dir='next'
                 aria-label='Next month'
+                disabled={{if this.nextDisabled true}}
                 {{on 'click' this.nextMonth}}
               >›</button>
             </div>
@@ -363,9 +429,13 @@ export class Calendar extends Component<CalendarSignature> {
           place-content: center;
           cursor: pointer;
         }
-        .pretui-cal-nav:hover {
+        .pretui-cal-nav:hover:not(:disabled) {
           background: var(--hover, var(--boxel-100));
           color: var(--foreground);
+        }
+        .pretui-cal-nav:disabled {
+          color: var(--subtle-foreground);
+          cursor: default;
         }
         /* multi-month: prev lives on the first panel, next on the last */
         .pretui-cal-panel:not(:first-child) .pretui-cal-nav[data-dir='prev'],
@@ -403,8 +473,7 @@ export class Calendar extends Component<CalendarSignature> {
           background: var(--hover, var(--boxel-100));
         }
         .pretui-cal-day:disabled {
-          color: var(--ink-3, var(--boxel-400));
-          opacity: 0.55;
+          color: var(--subtle-foreground);
           cursor: default;
         }
         .pretui-cal-day[data-outside] {

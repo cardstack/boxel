@@ -11,9 +11,11 @@ export type KeyValueLayout = 'horizontal' | 'stacked' | 'inline';
 export const KEY_VALUE_VALUE_ALIGNS = ['start', 'end'] as const;
 export type KeyValueValueAlign = (typeof KEY_VALUE_VALUE_ALIGNS)[number];
 
-export interface KeyValueSignature {
+export interface KeyValueSignature<T extends KeyValueItem = KeyValueItem> {
   Args: {
-    items: KeyValueItem[];
+    /** Each item may carry fields of its own beyond `key` and `value`; the
+     *  `value` block is given the item as passed, with them. */
+    items: T[];
     /** 'horizontal' (default): keys in one column, values beside them.
      *  'stacked': each key above its value. 'inline': pairs side by side,
      *  wrapping onto the next line. 'vertical' is an alias of 'stacked'. */
@@ -28,11 +30,11 @@ export interface KeyValueSignature {
      *  Default 'start'. Only the 'horizontal' layout takes it. */
     valueAlign?: KeyValueValueAlign;
   };
-  Blocks: { value: [item: KeyValueItem] };
+  Blocks: { value: [item: T] };
   Element: HTMLDListElement;
 }
 
-export class KeyValue extends Component<KeyValueSignature> {
+export class KeyValue<T extends KeyValueItem = KeyValueItem> extends Component<KeyValueSignature<T>> {
   get layout(): KeyValueLayout {
     let { layout } = this.args;
     if (layout === 'stacked' || layout === 'vertical') {
@@ -170,6 +172,15 @@ export class KeyValue extends Component<KeyValueSignature> {
         .pretui-kv[data-divided] dd:not(:first-of-type) {
           border-block-start: 1px solid var(--border);
         }
+        /* Inline padding knob (default 0). The padding sits on the cells,
+           not the list, so divided hairlines keep running the full width:
+           keys pad their start edge, values their end edge. */
+        .pretui-kv dt {
+          padding-inline-start: var(--pretui-kv-pad-inline, 0);
+        }
+        .pretui-kv dd {
+          padding-inline-end: var(--pretui-kv-pad-inline, 0);
+        }
         .pretui-kv[data-value-align='end'] dd {
           justify-content: flex-end;
           text-align: end;
@@ -178,13 +189,31 @@ export class KeyValue extends Component<KeyValueSignature> {
           grid-template-columns: minmax(0, 1fr);
           row-gap: var(--boxel-sp-6xs);
         }
+        /* One column: every cell pads both sides. The key's end edge is set
+           only when the rows aren't divided, whose keys keep the end padding
+           that separates them from the values. */
+        .pretui-kv[data-layout='stacked'] dd {
+          padding-inline-start: var(--pretui-kv-pad-inline, 0);
+        }
+        .pretui-kv[data-layout='stacked']:not([data-divided]) dt {
+          padding-inline-end: var(--pretui-kv-pad-inline, 0);
+        }
         .pretui-kv[data-layout='stacked'] dt:not(:first-child) {
           margin-block-start: var(--boxel-sp-xs);
         }
+        /* Pairs sit in a wrapping strip, so the strip itself carries the
+           padding and the pairs' own cells take none. */
         .pretui-kv[data-layout='inline'] {
           display: flex;
           flex-wrap: wrap;
           align-items: center;
+          padding-inline: var(--pretui-kv-pad-inline, 0);
+        }
+        .pretui-kv[data-layout='inline'] dt {
+          padding-inline-start: 0;
+        }
+        .pretui-kv[data-layout='inline'] dd {
+          padding-inline-end: 0;
         }
         .pretui-kv-pair {
           display: flex;

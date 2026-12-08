@@ -17,6 +17,10 @@ account's at Google's token endpoint (`lib/outbound/google-service-account.ts`,
 which registers the private key and the signed assertion with the scrubber;
 see the `user-keys` skill) and an OAuth client's or connection's at its
 client's (see the `oauth-connections` skill).
+Boxel's OAuth provider also downloads each client ID metadata document through
+it (`lib/oauth-provider/client-metadata-document.ts`), with no credential:
+`destinationSetBy: 'user'` on the `call-api` path, held to 5 KB, and with
+`noRedirects`, so a redirect is the response rather than followed.
 A `callApi` carries no `credential`: its credentials are `substitutions`,
 filled into the request after the destination check and never followed across
 a redirect to another origin. A substitution may not change the URL's origin,
@@ -397,7 +401,7 @@ sizes over at least a week, separately for each environment, with the
 ```
 
 Run the same against `--service worker`, which sends `callApi` from
-pipelines. When one system key outgrows the path's cap, raise that key's own
+automations. When one system key outgrows the path's cap, raise that key's own
 cap (below), which needs no deploy. Change a path's cap in the task
 definition's environment (`OUTBOUND_RESPONSE_CAP_SYSTEM_KEY_BYTES` /
 `OUTBOUND_RESPONSE_CAP_CALL_API_BYTES`) only when every key on the path
@@ -542,6 +546,23 @@ await outboundFetch({ ..., credential, scrubber });
 - base64 and base64url at each of the three byte alignments the value can sit
   at inside a longer encoded run, in full or as a partial run of at least 10
   characters.
+
+One kind of match stays: a run from the start of a key's secret part inside
+one of its vendor's public object ids. A Stripe object id (`price_1Ud8kn…`,
+`prod_…`, `cs_test_…`, `pi_…`, `cus_…`) carries about 10 characters that the
+account's secret key carries too, from the stretch of the key that names the
+account. That run identifies the account, not the secret, and a card that
+stores the id needs it whole to send it back. `PUBLIC_ID_PREFIXES` in
+`scrubber.ts` lists each vendor's key prefixes beside its id prefixes. A match
+is kept only when it is a raw run (never an encoded form) of the first
+`ID_WINDOW_LENGTH` (24) characters of a registered key's secret part, for a
+key of that vendor; made only of letters and digits running back to a listed
+id prefix no more than 128 bytes earlier; and the key's secret part is at
+least 64 characters. However many ids come back, the exemption returns nothing
+past that window: a run from further into the key, the full key, or its secret
+part is still removed, inside an id or not. (Runs shorter than
+`MIN_PARTIAL_LENGTH` are never matched at all, exemption or not.) To cover another vendor whose ids
+share characters with its keys, add an entry there.
 
 A response with no match passes through byte for byte, binary included. The
 scrubber works on bytes and never decodes the body as a string. A match is

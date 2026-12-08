@@ -26,6 +26,10 @@ import {
   type LooseSingleCardDocument,
   type SingleCardDocument,
 } from '@cardstack/runtime-common';
+import {
+  DEFINITION_RETRY_AFTER_SECONDS,
+  definitionNotReady,
+} from '@cardstack/runtime-common/card-operations';
 import { parse } from 'qs';
 import {
   setupPermissionedRealmCached,
@@ -1076,7 +1080,7 @@ module(basename(import.meta.filename), function () {
           );
           assert.strictEqual(
             response.get('vary'),
-            'Accept, x-boxel-link-shape',
+            'Accept, x-boxel-link-shape, Accept-Encoding',
             'caches key on the negotiated type and on the link shape, which are the two request members that select which representation of this URL is returned',
           );
         });
@@ -1100,7 +1104,7 @@ module(basename(import.meta.filename), function () {
           assert.notOk(response.text, 'the 304 carries no body');
           assert.strictEqual(
             response.get('vary'),
-            'Accept, x-boxel-link-shape',
+            'Accept, x-boxel-link-shape, Accept-Encoding',
             'a 304 has to carry the same key as the 200 it revalidates, or a cache stores the response under a narrower one',
           );
         });
@@ -1221,6 +1225,56 @@ module(basename(import.meta.filename), function () {
             undefined,
             'nothing suggests the card is on its way',
           );
+        });
+
+        // A card's type definition comes from the realm's definition cache,
+        // not from the index. A read whose definition render outlasts the
+        // request's deadline is refused over the definition alone: the card
+        // here is indexed and healthy, and the lookup refusing stands in for
+        // that render.
+        test('a card whose type definition is still being rendered answers a retryable 503, not the awaiting-index 404', async function (assert) {
+          let lookup = testRealm.operationCore.definitionLookup;
+          let original = lookup.lookupDefinition;
+          lookup.lookupDefinition = async (codeRef) => {
+            throw definitionNotReady(undefined, codeRef);
+          };
+          try {
+            let response = await request
+              .get('/person-1')
+              .set('Accept', 'application/vnd.card+json');
+            assert.strictEqual(
+              response.status,
+              503,
+              `HTTP 503 status: ${response.text}`,
+            );
+            assert.strictEqual(
+              response.get('Retry-After'),
+              String(DEFINITION_RETRY_AFTER_SECONDS),
+              'the response says when to retry',
+            );
+            let [error] = response.body.errors;
+            assert.strictEqual(error.title, 'Definition not ready');
+            assert.true(
+              /still being rendered/.test(error.message),
+              `the detail says the definition is rendering: ${error.message}`,
+            );
+            assert.strictEqual(
+              error.awaitingIndex,
+              undefined,
+              'nothing suggests the card is waiting on the index',
+            );
+
+            let head = await request
+              .head('/person-1')
+              .set('Accept', 'application/vnd.card+json');
+            assert.strictEqual(head.status, 503, 'a HEAD answers the same');
+            assert.strictEqual(
+              head.get('Retry-After'),
+              String(DEFINITION_RETRY_AFTER_SECONDS),
+            );
+          } finally {
+            lookup.lookupDefinition = original;
+          }
         });
       });
 
@@ -2166,7 +2220,7 @@ module(basename(import.meta.filename), function () {
           );
           assert.strictEqual(
             response.get('vary'),
-            'Accept',
+            'Accept, Accept-Encoding',
             'the response varies on Accept',
           );
         });
@@ -4160,6 +4214,81 @@ module(basename(import.meta.filename), function () {
           );
         });
 
+        test('a PATCH that empties a linksToMany clears its stored links', async function (assert) {
+          let cardFile = join(
+            dir.name,
+            'realm_server_1',
+            'test',
+            'hassan.json',
+          );
+          let patchRelationships = async (
+            relationships: Record<string, unknown>,
+          ) => {
+            let response = await request
+              .patch('/hassan')
+              .send({
+                data: {
+                  type: 'card',
+                  relationships,
+                  meta: {
+                    adoptsFrom: { module: rri('./friend.gts'), name: 'Friend' },
+                  },
+                },
+              })
+              .set('Accept', 'application/vnd.card+json');
+            assert.strictEqual(
+              response.status,
+              200,
+              `HTTP 200 status: ${response.text}`,
+            );
+            return readJSONSync(cardFile).data.relationships;
+          };
+          let storedFriends = {
+            'friends.0': { links: { self: './jade' } },
+            'friends.1': { links: { self: './hassan' } },
+          };
+
+          for (let [form, emptied] of [
+            ['{ links: { self: null } }', { links: { self: null } }],
+            ['an empty array', []],
+            ['{ data: [] }', { data: [] }],
+          ] as const) {
+            let relationships = await patchRelationships(storedFriends);
+            assert.deepEqual(
+              [
+                relationships.friends,
+                relationships['friends.0'],
+                relationships['friends.1'],
+              ],
+              [
+                undefined,
+                storedFriends['friends.0'],
+                storedFriends['friends.1'],
+              ],
+              `${form}: the links are stored`,
+            );
+
+            relationships = await patchRelationships({ friends: emptied });
+            assert.deepEqual(
+              relationships.friends,
+              { links: { self: null } },
+              `${form}: the field is stored as empty`,
+            );
+            assert.deepEqual(
+              Object.keys(relationships).filter((key) =>
+                key.startsWith('friends.'),
+              ),
+              [],
+              `${form}: no stored links remain`,
+            );
+            assert.deepEqual(
+              relationships.friend,
+              { links: { self: './jade' } },
+              `${form}: a relationship the patch leaves out is kept`,
+            );
+          }
+        });
+
         test('no-op patch returns existing lastModified and does not rewrite file', async function (assert) {
           let cardFile = join(
             dir.name,
@@ -6087,7 +6216,7 @@ module(basename(import.meta.filename), function () {
           );
           assert.strictEqual(
             response.get('vary'),
-            'Accept',
+            'Accept, Accept-Encoding',
             'the response varies on Accept',
           );
         });
@@ -6159,7 +6288,7 @@ module(basename(import.meta.filename), function () {
           );
           assert.strictEqual(
             response.get('vary'),
-            'Accept',
+            'Accept, Accept-Encoding',
             'the no-op response varies on Accept',
           );
         });

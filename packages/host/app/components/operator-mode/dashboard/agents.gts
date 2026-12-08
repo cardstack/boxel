@@ -16,16 +16,18 @@ import { ProgressBar } from '@cardstack/pretui/components/progress-bar';
 import { RadioCard } from '@cardstack/pretui/components/radio-card';
 import { Select } from '@cardstack/pretui/components/select';
 import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
+import { add } from '@cardstack/pretui/helpers';
 import { restartableTask, timeout } from 'ember-concurrency';
 import { modifier } from 'ember-modifier';
 
-import { add, cn } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/boxel-ui/helpers';
 
 import { logger } from '@cardstack/runtime-common';
 
 import type AiAssistantPanelService from '@cardstack/host/services/ai-assistant-panel-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type NetworkService from '@cardstack/host/services/network';
+import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
 import type RealmServerService from '@cardstack/host/services/realm-server';
 
@@ -38,6 +40,7 @@ import {
   type DashboardAgent,
 } from './agent-kinds';
 import AgentMark from './agent-mark';
+import { aiStarterPrompt } from './ai-starter-prompt';
 
 const log = logger('component:dashboard/agents');
 
@@ -70,6 +73,7 @@ export default class Agents extends Component<Signature> {
   @service declare private aiAssistantPanelService: AiAssistantPanelService;
   @service declare private matrixService: MatrixService;
   @service declare private network: NetworkService;
+  @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private realm: RealmService;
   @service declare private realmServer: RealmServerService;
 
@@ -130,10 +134,10 @@ export default class Agents extends Component<Signature> {
 
   // The button that opened the coding agents goes away, so focus moves to
   // what it opened.
-  private focusIfOpened = modifier((element: HTMLElement) => {
+  private focusIfOpened = modifier((picker: HTMLElement) => {
     if (this.focusPicker) {
       this.focusPicker = false;
-      element.focus();
+      picker.querySelector<HTMLInputElement>('input:checked')?.focus();
     }
   });
 
@@ -320,31 +324,24 @@ export default class Agents extends Component<Signature> {
   }
 
   @action private async describeIt() {
-    await this.aiAssistantPanelService.openNewSession();
+    let prompt = await aiStarterPrompt(
+      this.realm,
+      this.realmServer,
+      this.operatorModeStateService,
+    );
+    await this.aiAssistantPanelService.openNewSessionWithPrompt(prompt);
   }
 
   <template>
     <div class='agents' data-test-agents ...attributes>
       {{#unless this.isMinimized}}
-        <header class='pitch'>
-          <h3
-            class='pitch-title'
-            tabindex='-1'
-            {{this.focusIfOpened}}
-            data-test-agents-pitch
-          >Build with the agent you already pay for</h3>
-          <p class='pitch-body'>
-            Add the Boxel plugin to your coding agent and it builds right in
-            your workspaces, or ask Boxel AI Assistant here.
-          </p>
-        </header>
-
         <RadioCard
           @options={{this.agentOptions}}
           @value={{this.kind.id}}
           @onValueChange={{this.pickAgent}}
           @orientation='horizontal'
           @label='Your agent'
+          {{this.focusIfOpened}}
           data-test-agent-picker
         >
           <:media as |option|>
@@ -548,25 +545,6 @@ export default class Agents extends Component<Signature> {
         display: flex;
         flex-direction: column;
         gap: var(--boxel-sp-lg);
-      }
-
-      .pitch {
-        display: flex;
-        flex-direction: column;
-        gap: var(--boxel-sp-2xs);
-        max-width: var(--_agents-panel-max-width);
-      }
-      /* Below the section heading in rank: the pitch never outshouts it. */
-      .pitch-title {
-        margin: 0;
-        font-size: var(--boxel-font-size-md);
-        font-weight: 700;
-        letter-spacing: calc(-1 * var(--boxel-lsp-sm));
-      }
-      .pitch-body {
-        margin: 0;
-        font-size: var(--boxel-font-size-sm);
-        color: var(--muted-foreground);
       }
 
       .agent-panel-row {

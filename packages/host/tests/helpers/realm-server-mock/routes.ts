@@ -1,4 +1,6 @@
 import {
+  applyFederatedRowBudget,
+  applyServerSearchPageBound,
   buildSearchErrorResponse,
   baseRealm,
   DURING_PRERENDER_HEADER,
@@ -97,6 +99,26 @@ export function registerDefaultRoutes() {
   registerAuthRoutes();
   registerArchiveRoutes();
   registerPublishRoutes();
+  registerOAuthProviderRoutes();
+}
+
+// The OAuth provider's discovery document, which the app reads to learn
+// whether the provider is on (`services/oauth-provider.ts`): the profile menu
+// asks when it opens, until the realm server has given a definite answer. The realm server answers 404 while the provider is
+// off, as it is here. A test that turns it on stands in its own route for the
+// test's duration and puts this one back.
+export const OAUTH_DISCOVERY_PATH = '/.well-known/oauth-authorization-server';
+
+function registerOAuthProviderRoutes() {
+  registerRealmServerRoute({
+    path: OAUTH_DISCOVERY_PATH,
+    handler: async (req) => {
+      if (req.method !== 'GET') {
+        return null;
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
 }
 
 // The test environment points `ENV.realmServerURL` at the fake `http://test-realm`
@@ -292,6 +314,20 @@ function registerSearchRoutes() {
         }
         throw e;
       }
+
+      // Mirror the realm-server's `handle-search` page bounds: a search with
+      // no page is clamped to the default page, and an explicit page above the
+      // absolute maximum is clamped to it — on either leg, and during a render
+      // too, as it is there.
+      parsed.itemQuery = applyServerSearchPageBound(parsed.itemQuery);
+      // The realms then share the absolute maximum, as there. The server
+      // counts the realms that contribute rows; whether a permission-checking
+      // realm contributes is known here only once it answers, so this counts
+      // every realm the request names.
+      parsed.itemQuery = applyFederatedRowBudget(
+        parsed.itemQuery,
+        new Set(realmList).size,
+      );
 
       // Mirror the realm-server's `handle-search`: read the client's
       // correlation id off the request and thread it into searchEntryRealms,
@@ -685,9 +721,13 @@ function registerAuthRoutes() {
   });
 
   // The app asks how many key notices the user hasn't seen when a session
-  // starts, from both listings. The mock keeps none, so the badge stays
+  // starts, from every listing. The mock keeps none, so the badge stays
   // hidden unless a test stands in its own listing.
-  for (let path of ['/_key-policy-notices', '/_key-limit-notices']) {
+  for (let path of [
+    '/_key-policy-notices',
+    '/_key-limit-notices',
+    '/_key-approval-notices',
+  ]) {
     registerRealmServerRoute({
       path,
       handler: async (req) =>
@@ -699,6 +739,41 @@ function registerAuthRoutes() {
           : null,
     });
   }
+
+  // The app reads the user's automation notices when a session starts, for
+  // the dashboard's badges. The mock keeps none, so nothing is badged unless
+  // a test stands in its own listing.
+  registerRealmServerRoute({
+    path: '/_automation-notices',
+    handler: async (req) =>
+      req.method === 'GET'
+        ? new Response(JSON.stringify({ data: [], meta: { total: 0 } }), {
+            status: 200,
+            headers: { 'content-type': 'application/vnd.api+json' },
+          })
+        : null,
+  });
+
+  // The realm server edits a user's workspace list only when its Synapse
+  // keeps an account for them. The mock keeps none, so it answers as the
+  // server does for a user of another homeserver, and the app writes the list
+  // to its mock Matrix itself. A test that wants the server to make the edit
+  // stands in its own route.
+  registerRealmServerRoute({
+    path: '/_user-realms',
+    handler: async (req) =>
+      req.method === 'PATCH'
+        ? new Response(
+            JSON.stringify({
+              errors: [{ status: '404', title: 'Not Found' }],
+            }),
+            {
+              status: 404,
+              headers: { 'content-type': SupportedMimeType.JSONAPI },
+            },
+          )
+        : null,
+  });
 
   registerRealmServerRoute({
     path: '/_delete-realm',
@@ -719,27 +794,11 @@ function registerAuthRoutes() {
 
       let normalizedRealmURL = ensureTrailingSlash(realmURL);
       let permissions = state.realmPermissions.get(normalizedRealmURL);
-      if (!permissions?.includes('realm-owner')) {
+      if (!permissions?.includes('write')) {
         return new Response(JSON.stringify({ errors: ['Forbidden'] }), {
           status: 403,
           headers: { 'content-type': SupportedMimeType.JSONAPI },
         });
-      }
-
-      let namespace = new URL(normalizedRealmURL).pathname
-        .split('/')
-        .filter(Boolean)
-        .at(-2);
-      if (namespace !== 'testuser') {
-        return new Response(
-          JSON.stringify({
-            errors: ['You can only delete realms that you created'],
-          }),
-          {
-            status: 403,
-            headers: { 'content-type': SupportedMimeType.JSONAPI },
-          },
-        );
       }
 
       state.realmPermissions.delete(normalizedRealmURL);
@@ -776,10 +835,10 @@ function registerArchiveRoutes() {
         };
       }[] = [];
       for (let [realmURL, { archivedAt }] of state.archivedRealms.entries()) {
-        // The endpoint is owner-scoped server-side; mirror that by surfacing
-        // only realms the caller owns.
+        // The endpoint is scoped server-side to the realms the caller
+        // administers; mirror that by surfacing only realms it can write.
         let permissions = state.realmPermissions.get(realmURL);
-        if (!permissions?.includes('realm-owner')) {
+        if (!permissions?.includes('write')) {
           continue;
         }
         let info = await getRealmInfoForURL(realmURL);
@@ -795,7 +854,7 @@ function registerArchiveRoutes() {
         });
       }
       // Order most-recently-archived first, breaking ties by url, matching
-      // fetchArchivedRealmsForOwner's `archived_at DESC, url ASC`.
+      // fetchArchivedRealmsForAdministrator's `archived_at DESC, url ASC`.
       data.sort((a, b) => {
         if (a.attributes.archivedAt !== b.attributes.archivedAt) {
           return a.attributes.archivedAt < b.attributes.archivedAt ? 1 : -1;
@@ -826,7 +885,7 @@ async function handleArchiveToggle(
 
   let normalizedRealmURL = ensureTrailingSlash(realmURL);
   let permissions = state.realmPermissions.get(normalizedRealmURL);
-  if (!permissions?.includes('realm-owner')) {
+  if (!permissions?.includes('write')) {
     return new Response(JSON.stringify({ errors: ['Forbidden'] }), {
       status: 403,
       headers: { 'content-type': SupportedMimeType.JSONAPI },

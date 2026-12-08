@@ -4,7 +4,7 @@ name: PR preview realm (reusable)
 # wanting per-PR previews) call to create/update/delete a published
 # realm tied to a pull request. Two jobs:
 #   deploy  - on pull_request open/synchronize/reopened
-#   cleanup - on pull_request closed
+#   cleanup - on pull_request closed, or when the caller sets unpublish
 #
 # Caller passes the per-repo realm-server, matrix, and published-realm
 # coordinates; this workflow handles boxel-cli profile setup, create-
@@ -50,6 +50,51 @@ on:
       boxel-cli-version:
         type: string
         default: latest
+      paths:
+        description: |
+          Newline-separated files and directories, relative to the
+          repository root, to push in place of the whole repository. The
+          realm mirrors exactly these, so a path dropped from the list is
+          deleted from the realm. Empty pushes the whole repository.
+        type: string
+        default: ""
+      content-ref:
+        description: |
+          Git ref whose files become the preview's content. Empty checks
+          out the ref the event names. A caller that runs on
+          `pull_request_target` passes the pull request's head SHA here:
+          its own job and scripts then come from the base branch, and
+          this workflow's runner copies and pushes the pull request's
+          files without running any of them. The realm server does run
+          them: it indexes and prerenders the pushed cards as the preview
+          account and serves them from the published domain.
+        type: string
+        default: ""
+      allow-fork-content:
+        description: |
+          Deploy a preview for a pull request whose head is in another
+          repository. Off, such a pull request gets no preview. A caller
+          that turns it on with `pull_request_target` runs and publishes
+          code from anyone who can open a pull request, so it MUST limit
+          who triggers it, for example by `author_association` or an
+          environment with required reviewers.
+        type: boolean
+        default: false
+      fail-on-deploy-error:
+        description: |
+          Whether a failed install, sign-in, create, push, publish or
+          unpublish fails this job. When false the check stays green: a
+          failed deploy is reported in the sticky comment, and a failed
+          cleanup leaves the comment unchanged, so the next run retries it.
+        type: boolean
+        default: true
+      unpublish:
+        description: |
+          Unpublish the preview and say so in the sticky comment, as a
+          closed PR does, while the PR stays open. For a caller whose PR no
+          longer has anything to preview.
+        type: boolean
+        default: false
       publish-timeout-ms:
         description: |
           Total readiness-poll budget for `boxel realm publish`. Covers
@@ -71,22 +116,42 @@ on:
 
 jobs:
   deploy:
-    if: github.event.action != 'closed'
+    if: >-
+      ${{ github.event.action != 'closed' && !inputs.unpublish
+      && (inputs.allow-fork-content
+      || github.event.pull_request.head.repo.full_name == github.repository) }}
     name: Deploy preview realm
     runs-on: ubuntu-latest
+    # Every step runs outside the checkout unless it says otherwise: the CLI
+    # reads `.env` from the directory it runs in, and the checkout's files
+    # are content.
+    defaults:
+      run:
+        working-directory: /tmp
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ inputs.content-ref }}
+          persist-credentials: false
 
+      # The checkout's package.json must not turn on a cache this job
+      # would save into the base branch's scope.
       - name: Setup Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version: "24"
+          package-manager-cache: false
 
       - name: Install Boxel CLI
+        id: install
+        continue-on-error: ${{ !inputs.fail-on-deploy-error }}
         run: npm install -g @cardstack/boxel-cli@${{ inputs.boxel-cli-version }}
 
       - name: Configure boxel profile
+        id: profile
+        if: steps.install.outcome == 'success'
+        continue-on-error: ${{ !inputs.fail-on-deploy-error }}
         env:
           MATRIX_URL: ${{ inputs.matrix-url }}
           MATRIX_USERNAME: ${{ secrets.matrix-username }}
@@ -112,7 +177,12 @@ jobs:
             --realm-server-url "${REALM_SERVER}"
 
       - name: Create preview realm
+        id: create
+        if: steps.profile.outcome == 'success'
+        continue-on-error: ${{ !inputs.fail-on-deploy-error }}
         env:
+          # A password profile signs in with this whenever its cached token runs out.
+          BOXEL_PASSWORD: ${{ secrets.matrix-password }}
           REALM_ENDPOINT: ${{ inputs.realm-endpoint-prefix }}${{ github.event.pull_request.number }}
           DISPLAY_NAME: "${{ inputs.display-name-prefix }} #${{ github.event.pull_request.number }} Preview"
         run: |
@@ -136,17 +206,108 @@ jobs:
           fi
 
       - name: Push content to preview realm
+        id: push
+        if: steps.create.outcome == 'success'
+        continue-on-error: ${{ !inputs.fail-on-deploy-error }}
         env:
+          # A password profile signs in with this whenever its cached token runs out.
+          BOXEL_PASSWORD: ${{ secrets.matrix-password }}
           REALM_SERVER: ${{ inputs.realm-server-url }}
           MATRIX_USERNAME: ${{ secrets.matrix-username }}
           REALM_ENDPOINT: ${{ inputs.realm-endpoint-prefix }}${{ github.event.pull_request.number }}
+          PUSH_PATHS: ${{ inputs.paths }}
         run: |
           SOURCE_REALM_URL="${REALM_SERVER%/}/${MATRIX_USERNAME}/${REALM_ENDPOINT}/"
+          SOURCE_DIR="$GITHUB_WORKSPACE"
+          if [ -n "${PUSH_PATHS//[[:space:]]/}" ]; then
+            SOURCE_DIR="${RUNNER_TEMP}/preview-content"
+            mkdir -p "$SOURCE_DIR"
+            cd "$GITHUB_WORKSPACE"
+            while IFS= read -r path; do
+              # A trailing slash would have every test below look through
+              # a link to what it points at.
+              while [ "$path" != "${path%/}" ]; do path="${path%/}"; done
+              [ -z "$path" ] && continue
+              case "$path" in
+                /* | .. | ../* | */../* | */..)
+                  echo "::error title=Preview realm::Path '${path}' is not inside the repository."
+                  exit 1
+                  ;;
+              esac
+              if [ ! -e "$path" ]; then
+                echo "::warning title=Preview realm::Path '${path}' does not exist, skipping it."
+                continue
+              fi
+              # A symbolic link on the way to a path would have the copy
+              # take files from outside the repository. A link below a
+              # listed folder, or anywhere in a whole-repository push, is
+              # copied as a link and never uploaded: the CLI's push walk
+              # (`getLocalFileList` in boxel-cli's realm-sync-base.ts)
+              # takes regular files and folders only.
+              part="$path"
+              while [ "$part" != . ]; do
+                if [ -L "$part" ]; then
+                  echo "::error title=Preview realm::'${part}' is a symbolic link. A listed path must be reached through regular folders."
+                  exit 1
+                fi
+                part=$(dirname "$part")
+              done
+              mkdir -p "${SOURCE_DIR}/$(dirname "$path")"
+              cp -R "$path" "${SOURCE_DIR}/$(dirname "$path")/"
+              # The CLI reads ignore files only inside the folder it pushes,
+              # so carry the ones above each path along with it.
+              dir=$(dirname "$path")
+              while :; do
+                for ignore in .gitignore .boxelignore; do
+                  # A linked ignore file is left behind: copying it would
+                  # stage what it points at as a regular file.
+                  if [ -f "${dir}/${ignore}" ] && [ ! -L "${dir}/${ignore}" ] && [ ! -e "${SOURCE_DIR}/${dir}/${ignore}" ]; then
+                    mkdir -p "${SOURCE_DIR}/${dir}"
+                    cp "${dir}/${ignore}" "${SOURCE_DIR}/${dir}/${ignore}"
+                  fi
+                done
+                [ "$dir" = . ] && break
+                dir=$(dirname "$dir")
+              done
+            done <<< "$PUSH_PATHS"
+            echo "Staged $(find "$SOURCE_DIR" -type f | wc -l | tr -d ' ') file(s) from the listed paths"
+          fi
+          cd "$RUNNER_TEMP"
           echo "Pushing content to ${SOURCE_REALM_URL}"
-          boxel realm push . "${SOURCE_REALM_URL}" --delete
+          boxel realm push "$SOURCE_DIR" "${SOURCE_REALM_URL}" --delete
+
+      - name: Compute comment fields
+        if: ${{ !cancelled() }}
+        id: stamp
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          {
+            echo "now=$(date -u '+%Y-%m-%d %H:%M:%S')"
+            echo "short_sha=${HEAD_SHA::7}"
+            echo "published_url=${{ inputs.published-realm-base }}/${{ inputs.realm-endpoint-prefix }}${{ github.event.pull_request.number }}/"
+          } >> "$GITHUB_OUTPUT"
+
+      # Said before publishing, so a run cancelled mid-publish still leaves a
+      # comment that tells a later run there may be a preview to unpublish.
+      - name: Say the preview is publishing
+        if: steps.push.outcome == 'success'
+        continue-on-error: true
+        uses: marocchino/sticky-pull-request-comment@0ea0beb66eb9baf113663a64ec522f60e49231c0 # v3.0.4
+        with:
+          header: ${{ inputs.sticky-header }}
+          message: |
+            ## Preview Realm - Publishing
+
+            The preview realm for commit `${{ steps.stamp.outputs.short_sha }}` is being published.
 
       - name: Publish preview realm
+        id: publish
+        if: steps.push.outcome == 'success'
+        continue-on-error: ${{ !inputs.fail-on-deploy-error }}
         env:
+          # A password profile signs in with this whenever its cached token runs out.
+          BOXEL_PASSWORD: ${{ secrets.matrix-password }}
           REALM_SERVER: ${{ inputs.realm-server-url }}
           MATRIX_USERNAME: ${{ secrets.matrix-username }}
           REALM_ENDPOINT: ${{ inputs.realm-endpoint-prefix }}${{ github.event.pull_request.number }}
@@ -164,21 +325,38 @@ jobs:
           if [ "${PUBLISH_TIMEOUT_MS}" -gt 0 ]; then
             TIMEOUT_ARGS=(--timeout "${PUBLISH_TIMEOUT_MS}")
           fi
-          boxel realm publish "${SOURCE_REALM_URL}" "${PUBLISHED_REALM_URL}" \
-            "${TIMEOUT_ARGS[@]}"
-
-      - name: Compute comment fields
-        if: ${{ !cancelled() }}
-        id: stamp
-        run: |
-          {
-            echo "now=$(date -u '+%Y-%m-%d %H:%M:%S')"
-            echo "short_sha=${GITHUB_SHA::7}"
-            echo "published_url=${{ inputs.published-realm-base }}/${{ inputs.realm-endpoint-prefix }}${{ github.event.pull_request.number }}/"
-          } >> "$GITHUB_OUTPUT"
+          # A card the indexer failed on only because it ran out of memory or
+          # time under load indexes fine on a second try, so a publish refused
+          # for error documents touches the cards and tries again, as does one
+          # that timed out waiting for the published copy to index. The loop
+          # can't tell a load failure from a real error: it touches every card
+          # `indexing-errors` reports, so a card that fails every time is
+          # touched too, and the publish fails after the last attempt.
+          set -o pipefail
+          for attempt in 1 2 3; do
+            if boxel realm publish "${SOURCE_REALM_URL}" "${PUBLISHED_REALM_URL}" \
+              "${TIMEOUT_ARGS[@]}" 2>&1 | tee publish.log; then
+              exit 0
+            fi
+            [ "$attempt" = 3 ] && exit 1
+            if grep -q 'error-document violation' publish.log && ! grep -q 'private-dependency' publish.log; then
+              mapfile -t paths < <(boxel realm indexing-errors --realm "${SOURCE_REALM_URL}" --json \
+                | jq -r '.data[] | select(.type == "indexing-error") | .attributes.url' \
+                | sed "s|^${SOURCE_REALM_URL}||")
+              echo "Reindexing ${#paths[@]} card(s) the source realm failed to index, then publishing again"
+              if [ "${#paths[@]}" -gt 0 ]; then
+                boxel file touch "${paths[@]}" --realm "${SOURCE_REALM_URL}" || true
+              fi
+              boxel realm wait-for-ready --realm "${SOURCE_REALM_URL}" --timeout 600000 || true
+            elif grep -q 'readiness check' publish.log; then
+              echo "The published copy didn't finish indexing in time; publishing again"
+            else
+              exit 1
+            fi
+          done
 
       - name: Comment on PR with preview URL
-        if: success()
+        if: steps.publish.outcome == 'success'
         uses: marocchino/sticky-pull-request-comment@0ea0beb66eb9baf113663a64ec522f60e49231c0 # v3.0.4
         with:
           header: ${{ inputs.sticky-header }}
@@ -190,7 +368,7 @@ jobs:
             _Updated at ${{ steps.stamp.outputs.now }} UTC for commit `${{ steps.stamp.outputs.short_sha }}`_
 
       - name: Report failure on PR
-        if: failure()
+        if: ${{ !cancelled() && steps.publish.outcome != 'success' }}
         uses: marocchino/sticky-pull-request-comment@0ea0beb66eb9baf113663a64ec522f60e49231c0 # v3.0.4
         with:
           header: ${{ inputs.sticky-header }}
@@ -204,7 +382,10 @@ jobs:
             _${{ steps.stamp.outputs.now }} UTC_
 
   cleanup:
-    if: github.event.action == 'closed'
+    if: >-
+      ${{ (github.event.action == 'closed' || inputs.unpublish)
+      && (inputs.allow-fork-content
+      || github.event.pull_request.head.repo.full_name == github.repository) }}
     name: Cleanup preview realm
     runs-on: ubuntu-latest
     steps:
@@ -214,9 +395,14 @@ jobs:
           node-version: "24"
 
       - name: Install Boxel CLI
+        id: install
+        continue-on-error: ${{ !inputs.fail-on-deploy-error }}
         run: npm install -g @cardstack/boxel-cli@${{ inputs.boxel-cli-version }}
 
       - name: Configure boxel profile
+        id: profile
+        if: steps.install.outcome == 'success'
+        continue-on-error: ${{ !inputs.fail-on-deploy-error }}
         env:
           MATRIX_URL: ${{ inputs.matrix-url }}
           MATRIX_USERNAME: ${{ secrets.matrix-username }}
@@ -239,7 +425,12 @@ jobs:
             --realm-server-url "${REALM_SERVER}"
 
       - name: Unpublish preview realm
+        id: unpublish
+        if: steps.profile.outcome == 'success'
+        continue-on-error: ${{ !inputs.fail-on-deploy-error }}
         env:
+          # A password profile signs in with this whenever its cached token runs out.
+          BOXEL_PASSWORD: ${{ secrets.matrix-password }}
           PUBLISHED_BASE: ${{ inputs.published-realm-base }}
           REALM_ENDPOINT: ${{ inputs.realm-endpoint-prefix }}${{ github.event.pull_request.number }}
         run: |
@@ -256,6 +447,7 @@ jobs:
         run: echo "now=$(date -u '+%Y-%m-%d %H:%M:%S')" >> "$GITHUB_OUTPUT"
 
       - name: Update PR comment
+        if: steps.unpublish.outcome == 'success'
         uses: marocchino/sticky-pull-request-comment@0ea0beb66eb9baf113663a64ec522f60e49231c0 # v3.0.4
         with:
           header: ${{ inputs.sticky-header }}

@@ -811,6 +811,12 @@ module(basename(import.meta.filename), function (hooks) {
           laneFamily: null,
         },
       });
+      // A job with no lane has no queued pass to hand its work to.
+      if ('handedOffTo' in result) {
+        throw new Error(
+          `the pass handed its work to job ${result.handedOffTo}`,
+        );
+      }
       return {
         result,
         realmEvents,
@@ -833,7 +839,10 @@ module(basename(import.meta.filename), function (hooks) {
         deferPrerenderHtml: false,
         carriedPrerenderHtmlChanges: [],
         readsOwnWrite: false,
+        announcesOwnWrite: false,
+        receivedHandOff: false,
         realmEvents,
+        runIndexing: null,
       };
     }
 
@@ -881,6 +890,7 @@ module(basename(import.meta.filename), function (hooks) {
             clientRequestId: null,
             urls: [`${testRealm}x`],
             clientAuthored: null,
+            initiatedBy: null,
             announcesPass: true,
           },
         ]),

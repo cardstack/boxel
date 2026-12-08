@@ -17,6 +17,7 @@ import { cached, tracked } from '@glimmer/tracking';
 import { ContextRing } from '@cardstack/pretui/components/context-ring';
 import { JumpChip } from '@cardstack/pretui/components/jump-chip';
 import { SessionPrep } from '@cardstack/pretui/components/session-prep';
+import { and, eq, not } from '@cardstack/pretui/helpers';
 
 import {
   enqueueTask,
@@ -44,7 +45,6 @@ import {
   BoxelButton,
   LoadingIndicator,
 } from '@cardstack/boxel-ui/components';
-import { and, eq, not } from '@cardstack/boxel-ui/helpers';
 
 import type {
   RealmResourceIdentifier,
@@ -73,6 +73,8 @@ import type { FileUploadState } from '@cardstack/host/lib/file-upload-state';
 import {
   formatCredits,
   formatTokenUsage,
+  isCountedTurn,
+  sessionUsage,
 } from '@cardstack/host/lib/format-token-usage';
 import type { Message } from '@cardstack/host/lib/matrix-classes/message';
 import {
@@ -133,11 +135,10 @@ import { Submodes } from '../submode-switcher';
 
 import RoomMessage from './room-message';
 
-import type { FoldedRun } from './room-message';
-
 import type RoomData from '../../lib/matrix-classes/room';
 import type { RoomSkill } from '../../resources/room';
 import type { Gate } from '../ai-assistant/composer-cap';
+import type { FoldedRun } from './room-message';
 import type { CardDef } from '@cardstack/base/card-api';
 import type { FileDef } from '@cardstack/base/file-api';
 import type { SessionPrepStep } from '@cardstack/pretui/components/session-prep';
@@ -183,6 +184,10 @@ const CONTINUATION_WAIT_MS = 30_000;
 // once: a session reopened later, far past any skew between the browser's
 // and the homeserver's clocks
 const CONTINUATION_STALE_MS = 10 * 60_000;
+
+// Prompt focus requests already acted on. A room rendered again keeps its
+// prompt box where the user left the focus.
+const handledPromptFocusRequests = new WeakSet<object>();
 
 interface CapState {
   gates: Gate[];
@@ -383,6 +388,7 @@ export default class Room extends Component<Signature> {
                   @onPaste={{this.handleChatInputPaste}}
                   @canSend={{this.canSend}}
                   @isSending={{this.isSending}}
+                  {{this.focusPromptOnRequest}}
                   data-test-message-field={{@roomId}}
                 />
                 {{#if this.aiAssistantPanelService.isFocusPillVisible}}
@@ -406,7 +412,7 @@ export default class Room extends Component<Signature> {
                       @selected={{@roomResource.activeLLM}}
                       @onChange={{perform @roomResource.activateLLMTask}}
                       @options={{this.llmsForSelectMenu}}
-                      @disabled={{@roomResource.isActivatingLLM}}
+                      @disabled={{this.isLLMSelectDisabled}}
                       @onExpand={{fn this.setSelectedBottomAction 'llm-select'}}
                       @onCollapse={{fn this.setSelectedBottomAction undefined}}
                     >
@@ -1427,12 +1433,7 @@ export default class Room extends Component<Signature> {
     if (!this.conversationTokenUsage) {
       return false;
     }
-    let turns = this.messages.filter(
-      (message) =>
-        message.usage &&
-        (message.usage.promptTokens != null ||
-          message.usage.completionTokens != null),
-    );
+    let turns = this.messages.filter((message) => isCountedTurn(message.usage));
     return turns.length > 1;
   }
 
@@ -1440,81 +1441,33 @@ export default class Room extends Component<Signature> {
     if (!this.conversationTokenUsage) {
       return undefined;
     }
-    let costUsd = 0;
-    let turnsWithCost = 0;
-    let turnsWithUsage = 0;
-    for (let message of this.messages) {
-      let usage = message.usage;
-      if (
-        !usage ||
-        (usage.promptTokens == null && usage.completionTokens == null)
-      ) {
-        continue;
-      }
-      turnsWithUsage++;
-      if (usage.costUsd != null) {
-        costUsd += usage.costUsd;
-        turnsWithCost++;
-      }
-    }
-    // A partial sum would read as the whole bill: fall back to the tokens.
-    return turnsWithCost === turnsWithUsage
+    let { costUsd } = sessionUsage(
+      this.messages.map((message) => message.usage),
+    );
+    // Without a cost for every turn there is no bill to give: fall back to
+    // the tokens.
+    return costUsd != null
       ? formatCredits(costUsd)
       : this.conversationTokenUsage;
   }
 
-  // The session's token bill so far: every turn's counts summed. Input is
-  // summed rather than read off the last turn because each turn re-sends the
-  // whole conversation — the sum is what the provider actually billed. Shown
-  // only behind the `showTokens` query param.
+  // The session's token bill so far, as `sessionUsage` sums it. Shown only
+  // behind the `showTokens` query param.
   @cached
   private get conversationTokenUsage() {
     if (!this.operatorModeStateService.operatorModeController.showTokens) {
       return undefined;
     }
-    let promptTokens = 0;
-    let completionTokens = 0;
-    let cachedTokens = 0;
-    let turnsWithCached = 0;
-    let costUsd = 0;
-    let turnsWithCost = 0;
-    let turnsWithUsage = 0;
-    for (let message of this.messages) {
-      let usage = message.usage;
-      // Same gate as the per-message line: a usage object without token
-      // counts must not add a turn to the total that line never shows.
-      if (
-        !usage ||
-        (usage.promptTokens == null && usage.completionTokens == null)
-      ) {
-        continue;
-      }
-      turnsWithUsage++;
-      promptTokens += usage.promptTokens ?? 0;
-      completionTokens += usage.completionTokens ?? 0;
-      if (usage.cachedTokens != null) {
-        cachedTokens += usage.cachedTokens;
-        turnsWithCached++;
-      }
-      if (usage.costUsd != null) {
-        costUsd += usage.costUsd;
-        turnsWithCost++;
-      }
-    }
+    let { turns, ...usage } = sessionUsage(
+      this.messages.map((message) => message.usage),
+    );
     // With a single counted turn the total merely repeats that message's own
     // line right below it; a sum only earns its place once there is
     // something to add up.
-    if (turnsWithUsage < 2) {
+    if (turns < 2) {
       return undefined;
     }
-    return formatTokenUsage({
-      promptTokens,
-      completionTokens,
-      // An optional figure is only a session total when every counted turn
-      // reported it; a partial sum would read as the whole bill.
-      ...(turnsWithCached === turnsWithUsage ? { cachedTokens } : {}),
-      ...(turnsWithCost === turnsWithUsage ? { costUsd } : {}),
-    });
+    return formatTokenUsage(usage);
   }
 
   // How full the active model's context window is: the latest turn's input
@@ -1617,8 +1570,13 @@ export default class Room extends Component<Signature> {
   // Called during render (from `llmsForSelectMenu`), so nothing on the
   // synchronous path here may write tracked state: when there is nothing to
   // load (realm unconfigured, no models) we return without performing the
-  // task, and the task body itself only writes after its await.
+  // task, and the task body itself only writes after its await. While the
+  // system card loads, the pickable models may still change (with no card yet
+  // they are the fallback list), so the load waits for the card.
   private ensureModelCostTiersLoaded() {
+    if (this.matrixService.isSystemCardLoading) {
+      return;
+    }
     let modelIds = this.pickerModelIds;
     let realmURL = ENV.resolvedOpenRouterRealmURL;
     let key =
@@ -2056,6 +2014,8 @@ export default class Room extends Component<Signature> {
   private startFileUploadTask = task(async (file: FileDef) => {
     let sourceUrl = file.sourceUrl;
     if (!sourceUrl) return;
+    // Set before the first await: the pill shows "uploading" as soon as the
+    // upload is started, and the file-attachment tests rely on this order.
     this._fileUploadStates.set(sourceUrl, { status: 'uploading' });
     try {
       let [uploadedFile] = await this.matrixService.uploadFiles([file]);
@@ -2456,6 +2416,11 @@ export default class Room extends Component<Signature> {
     );
   }
 
+  // The picker's models come from the system card, so it waits for the card.
+  private get isLLMSelectDisabled() {
+    return this.matrixService.isSystemCardLoading;
+  }
+
   // the ring, unless a menu is open and the row is the menu's
   private get shownContextFullness() {
     return this.selectedBottomAction ? undefined : this.contextFullness;
@@ -2677,6 +2642,24 @@ export default class Room extends Component<Signature> {
       this.capHeld = value;
     }
   }
+
+  // Focuses the prompt box, with the cursor after its text, once for each
+  // request that names this room. The request is recorded rather than
+  // cleared: writing tracked state the modifier has just read is an error.
+  private focusPromptOnRequest = modifier((element: HTMLTextAreaElement) => {
+    let request = this.aiAssistantPanelService.promptFocusRequest;
+    if (
+      !request ||
+      request.roomId !== this.args.roomId ||
+      handledPromptFocusRequests.has(request)
+    ) {
+      return;
+    }
+    handledPromptFocusRequests.add(request);
+    element.focus();
+    let end = element.value.length;
+    element.setSelectionRange(end, end);
+  });
 
   // A new slot opens over the same beat it closes in. A Web Animation's
   // clock starts on the first frame after it is created, so the long task
@@ -3149,20 +3132,20 @@ export default class Room extends Component<Signature> {
       // Retry, so the turn above never gets shorter when the next one
       // settles (ADR 013 §1.16)
       if (replyIndex >= 0) {
-        let costUsd = 0;
-        let costed = false;
-        for (let message of turn) {
-          if (message.usage?.costUsd != null) {
-            costUsd += message.usage.costUsd;
-            costed = true;
-          }
-        }
+        // the turn's cost on the session total's rule: none when one of its
+        // counted replies reported no cost
+        let { turns: costedReplies, costUsd } = sessionUsage(
+          turn.map((message) => message.usage),
+        );
         let reply = messages[replyIndex]!;
         let diff = this.turnDiff(tools);
         footers.set(replyIndex, {
           diff,
           markdown: reply.body,
-          credits: costed ? formatCredits(costUsd) : undefined,
+          credits:
+            costedReplies > 0 && costUsd != null
+              ? formatCredits(costUsd)
+              : undefined,
           // Retry is for a turn that went wrong: an error, a call that
           // failed or was invalid, a reply that was stopped. A turn that
           // answered needs no second try offered

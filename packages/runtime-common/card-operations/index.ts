@@ -56,6 +56,8 @@ export {
   searchPrincipal,
 } from './policy-query.ts';
 export type { PolicyQueryScope, SearchPrincipal } from './policy-query.ts';
+export { grantedPaths, grantedPathsAdmit } from './granted-paths.ts';
+export type { GrantedPaths, GrantedPathsQuestion } from './granted-paths.ts';
 export type {
   GateDecision,
   GrantedDecision,
@@ -78,7 +80,7 @@ export {
   pathsFor,
   readPlan,
   htmlDeclarationOf,
-  resolveFacadeWrite,
+  performsBuiltIn,
   resolveGatedOperation,
   resolveOperation,
   runOperation,
@@ -280,12 +282,21 @@ export {
   refusalSeenBy,
   unshareableFormatsOf,
   AUTHENTICATION_REQUIRED,
+  definitionNotReady,
+  DEFINITION_RETRY_AFTER_SECONDS,
+  WriteLockTimeoutError,
+  WRITE_LOCK_RETRY_AFTER_SECONDS,
+  isWriteLockTimeout,
 } from './types.ts';
 export {
   buildCallApiRequest,
   destinationCovers,
   notApproved,
+  refusedFrom,
+  slotKeyKinds,
+  subjectOfRefusal,
   slotsIn,
+  type CallApiKeyKind,
   type AnonymousCallApiCaller,
   type CallApiCredential,
   type CallApiFilledSlot,
@@ -295,7 +306,10 @@ export {
   type CallApiMode,
   type CallApiReadinessLookup,
   type CallApiRequest,
+  type CallApiRunAdmission,
+  type CallApiRunMeter,
   type CallApiSender,
+  type CallApiSendOptions,
   type CallApiSlotLookup,
 } from './call-api.ts';
 export type {
@@ -312,7 +326,7 @@ export type {
   ExplainedGrant,
   ExplainedGrantOutcome,
   ExplainedIndexLag,
-  ExplainedRule,
+  ExplainedPolicyRule,
   ExplainedSearch,
   OperationDocumentResult,
   OperationError,
@@ -341,5 +355,9 @@ export type {
   ValidatedGrant,
   ValidatedGrantInertia,
   ValidatedPolicyIssue,
-  ValidatedRule,
+  ValidatedPolicyRule,
 } from './types.ts';
+export {
+  requestDefinitionLookup,
+  REQUEST_DEFINITION_DEADLINE_MS,
+} from './request-definition-lookup.ts';

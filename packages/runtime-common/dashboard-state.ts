@@ -2,7 +2,8 @@ import { isPlainObject } from './is-plain-object.ts';
 
 // The content of the app.boxel.dashboard account-data key. Fields are only
 // ever added: a field whose meaning changes gets a new name, so every version
-// of the app can read and write what any other stored.
+// of the app can read and write what any other stored. Each write also stores
+// a writeId unique to it, which isn't state, so parseDashboardContent drops it.
 
 // Coding agents that build through the Boxel plugin, and Boxel's own
 // assistant.
@@ -11,11 +12,17 @@ export type DashboardAgent = (typeof DASHBOARD_AGENTS)[number];
 
 export interface AppBoxelDashboardContent {
   onboardingDismissed?: boolean;
+  // Whether the user left Get started's steps open, and folded to their
+  // progress line. Absent means closed, and expanded.
+  onboardingOpen?: boolean;
+  onboardingMinimized?: boolean;
   // The agent the Agents section shows setup for.
   agent?: DashboardAgent;
   // How many setup steps the user has copied, per agent. Nothing can see the
   // agent's chat, so copying a step is what counts as doing it.
   agentSetup?: Partial<Record<DashboardAgent, number>>;
+  // Set the first time the user opens a card, in any browser.
+  openedCard?: boolean;
 }
 
 // Account data is whatever was last written, by any version of the app, so
@@ -29,6 +36,15 @@ export function parseDashboardContent(
   let parsed: AppBoxelDashboardContent = {};
   if (typeof content.onboardingDismissed === 'boolean') {
     parsed.onboardingDismissed = content.onboardingDismissed;
+  }
+  if (typeof content.onboardingOpen === 'boolean') {
+    parsed.onboardingOpen = content.onboardingOpen;
+  }
+  if (typeof content.onboardingMinimized === 'boolean') {
+    parsed.onboardingMinimized = content.onboardingMinimized;
+  }
+  if (typeof content.openedCard === 'boolean') {
+    parsed.openedCard = content.openedCard;
   }
   if (isDashboardAgent(content.agent)) {
     parsed.agent = content.agent;

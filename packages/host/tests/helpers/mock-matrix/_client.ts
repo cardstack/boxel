@@ -38,9 +38,9 @@ import type { ExtendedClient } from '@cardstack/host/services/matrix-sdk-loader'
 
 import { assertNever } from '@cardstack/host/utils/assert-never';
 
+import type { Config } from '../mock-matrix';
 import type { MockSDK } from './_sdk';
 import type { ServerState } from './_server-state';
-import type { Config } from '../mock-matrix';
 import type { CardDef } from '@cardstack/base/card-api';
 import type { SerializedFile } from '@cardstack/base/file-api';
 import type { FileDef } from '@cardstack/base/file-api';
@@ -303,6 +303,12 @@ export class MockClient implements ExtendedClient {
       throw new Error(
         'Support for raw writes of this event type is not yet implemented in this mock.',
       );
+    }
+    if (this.sdkOpts.dashboardStateWriteError) {
+      // Waited on, so settled() waits at least for the rejection.
+      let failed = Promise.reject(this.sdkOpts.dashboardStateWriteError);
+      waitForPromise(failed.catch(() => undefined));
+      return failed;
     }
     this.sdkOpts.dashboardState = data as any;
     let echo = () =>

@@ -2,6 +2,7 @@
 import Component from '@glimmer/component';
 import { modifier } from 'ember-modifier';
 import { anchorTo } from '../internal/overlay';
+import { inTopLayer } from '../internal/top-layer';
 import { focusWhen, rovingTabindex, safeEdgeFor } from '../focus';
 import type { PopupPlacement } from '../internal/overlay';
 import type { SafeEdge } from '../focus';
@@ -18,8 +19,8 @@ export interface MenuPanelSignature {
     distance: number;
     /** key of the row holding the composite's single tab stop */
     rovingKey?: string;
-    /** true only while the keyboard is driving — a row takes REAL focus on
-     * the render where it became the tab stop, never on a pointer path */
+    /** true while the keyboard or a hover is driving — the tab-stop row takes
+     * REAL focus, and `focusWhen` runs again on each redraw while it's set */
     navigating: boolean;
     /** keys of rows whose submenu is open, for `aria-expanded` */
     openKeys: string[];
@@ -32,6 +33,9 @@ export interface MenuPanelSignature {
     parentItem?: HTMLElement;
     /** receives the panel's near edge on placement and on resize */
     onEdge?: (edge: SafeEdge | undefined) => void;
+    /** runs when the browser hides the panel because a list moved it; the
+     * owner closes the menu */
+    onHidden: () => void;
   };
   Element: HTMLElement;
 }
@@ -92,12 +96,14 @@ export class MenuPanel extends Component<MenuPanelSignature> {
   <template>
     <menu
       class='pretui-menu'
+      data-menu-panel
       role='menu'
       aria-label={{@level.label}}
       data-depth={{@level.depth}}
-      data-test-pretui-menu-panel={{@level.depth}}
+      {{inTopLayer @onHidden}}
       {{anchorTo @anchor @placement @distance false}}
       {{this.registerEdge @parentItem}}
+      data-test-pretui-menu-panel={{@level.depth}}
       ...attributes
     >
       {{#each @level.slots key='key' as |slot|}}
@@ -136,7 +142,10 @@ export class MenuPanel extends Component<MenuPanelSignature> {
                   aria-expanded={{this.isExpanded row}}
                   aria-keyshortcuts={{row.keyshortcuts}}
                   {{rovingTabindex (this.isRoving row)}}
-                  {{focusWhen (this.isFocusTarget row)}}
+                  {{focusWhen
+                    (this.isFocusTarget row)
+                    revealIn='[data-menu-panel]'
+                  }}
                   {{this.captureItem row.key}}
                 >
                   {{#if row.icon}}
@@ -165,18 +174,13 @@ export class MenuPanel extends Component<MenuPanelSignature> {
     <style scoped>
       @layer PretComponent {
         .pretui-menu {
-          /* anchored overlays must escape scroll clipping; measured on open
-             only — never during prerender (lint warns, accepted, same as
-             components/popup.gts) */
+          /* inTopLayer shows it in the top layer as a manual popover, above
+             every stacking context, so it takes no z-index; anchorTo writes
+             top and left, measured on open only — never during prerender.
+             These replace the popover's browser styles. */
           position: fixed;
-          top: 0;
-          left: 0;
-          /* Named, not invented. The kit's stacking components each picked their
-             own number, which is why none of them can be ordered against the
-             others; this consumes the shared scale and re-tints the moment the
-             token lands. The palette needs no z-index at all — a native
-             <dialog> lives in the top layer, above every stacking context. */
-          z-index: var(--pretui-z-dropdown, 60);
+          inset: 0 auto auto 0;
+          border: 0;
           margin: 0;
           padding: var(--pretui-menu-padding, 5px);
           list-style: none;
@@ -250,7 +254,7 @@ export class MenuPanel extends Component<MenuPanelSignature> {
           font-weight: 600;
         }
         .pretui-menuitem[data-destructive='true'] {
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
         }
         .pretui-menuitem[aria-disabled='true'] {
           /* dimmed, still focusable, still announced — HIG's "dim, don't

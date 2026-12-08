@@ -16,6 +16,7 @@ import {
   type UserKeyGrant,
 } from '../lib/user-key-grants.ts';
 import { UserKeyError } from '../lib/user-keys.ts';
+import { followEndedKeyApprovals } from '../lib/automation-key-approvals.ts';
 import {
   keysHandler,
   mayMintKeyWriteTicket,
@@ -58,7 +59,7 @@ export async function secureClientOf(
   if (!mayMintKeyWriteTicket(ctxt, secureOriginURL)) {
     throw new UserKeyError(
       403,
-      `${what} only from the secure window and the CLI`,
+      `${what} only from the Boxel popup and the CLI`,
     );
   }
   let client = await secureSessionClient(
@@ -140,7 +141,8 @@ export function handleCreateUserKeyGrant(args: CreateRoutesArgs): Handler {
       !target ||
       !(await new RealmPermissionChecker(
         await fetchRealmPermissions(args.dbAdapter, realmURL),
-        args.matrixClient,
+        args.dbAdapter,
+        args.matrixClient.serverName,
       ).can(owner, 'read'))
     ) {
       throw new UserKeyError(404, 'no such realm');
@@ -171,11 +173,12 @@ export function handleRemoveUserKeyGrant(args: CreateRoutesArgs): Handler {
   return keysHandler(async (ctxt) => {
     let owner = ownerOf(ctxt);
     let via = await secureClientOf(ctxt, args);
-    let { revokedBindings } = await removeGrant(args.dbAdapter, {
+    let { revokedBindings, affected } = await removeGrant(args.dbAdapter, {
       owner,
       grantId: ctxt.params.grantId,
       via,
     });
+    await followEndedKeyApprovals(args, affected);
     await sendJSON(ctxt, 200, { meta: { revokedBindings } });
   });
 }

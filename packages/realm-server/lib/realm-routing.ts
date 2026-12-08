@@ -3,24 +3,32 @@ import fsExtra from 'fs-extra';
 const { existsSync } = fsExtra;
 import type {
   DBAdapter,
+  HostRoute,
+  HostRouteLoad,
+  HostRouteResolution,
+  HostRouteSearch,
+  HostRoutesValidation,
   HostRoutingRule,
   Realm,
   ServedRealm,
 } from '@cardstack/runtime-common';
 import {
   executableExtensions,
+  resolveHostRoute,
   fetchRealmPermissions,
   hasExtension,
   logger,
   param,
   query,
   RealmPaths,
+  unavailableRouteMayAnswer,
 } from '@cardstack/runtime-common';
 import {
   indexCandidateExpressions,
   indexURLCandidates,
 } from './index-url-utils.ts';
 import type { RealmRegistryReconciler } from './realm-registry-reconciler.ts';
+import { startHostRouteResolution } from './host-route-telemetry.ts';
 
 const federatedLog = logger('realm-server:federated');
 
@@ -159,6 +167,9 @@ export type MatchedHostRoutingRule = {
   realm: Realm;
   rule: HostRoutingRule;
   canonicalPathname: string;
+  // The request's own path within the realm, before `local` decodes it and
+  // drops a trailing slash.
+  requestPath: string;
 };
 
 // Resolve a request URL against the routed realm's host routing rules.
@@ -183,15 +194,15 @@ export async function matchHostRoutingRule(
   let realmURL = new URL(realm.url);
   realmURL.protocol = requestURL.protocol;
   let realmPaths = new RealmPaths(realmURL);
-  let pathInRealm: string;
+  let localPath: string;
   try {
-    pathInRealm = '/' + realmPaths.local(requestURL);
+    localPath = '/' + realmPaths.local(requestURL);
   } catch {
     // local() throws when the request is not within the realm; treat as
     // no match rather than surfacing the error on the hot HTML path.
     return undefined;
   }
-  let rule = routingMap.find((r) => r.path === pathInRealm);
+  let rule = hostRoutingRuleFor(routingMap, localPath);
   if (!rule) {
     return undefined;
   }
@@ -199,7 +210,109 @@ export async function matchHostRoutingRule(
     realm,
     rule,
     canonicalPathname: realmURL.pathname + rule.path.replace(/^\//, ''),
+    requestPath: pathInRealm(requestURL, realm) ?? localPath,
   };
+}
+
+// The rule a realm's routing map applies to `pathInRealm`, a path within the
+// realm that starts with `/` (the realm root is `/`).
+export function hostRoutingRuleFor(
+  routingMap: HostRoutingRule[],
+  pathInRealm: string,
+): HostRoutingRule | undefined {
+  return routingMap.find((rule) => rule.path === pathInRealm);
+}
+
+// Whether a route dropped because its type's definition couldn't be read
+// when the realm was indexed, or a route under it, matches the request path.
+// The realm's next index may route that path, so it isn't known to be not
+// found.
+export function unavailableRouteMayAnswerRequest(
+  requestURL: URL,
+  realm: Realm,
+  validation: HostRoutesValidation,
+): boolean {
+  let realmURL = new URL(realm.url);
+  realmURL.protocol = requestURL.protocol;
+  let pathInRealm: string;
+  try {
+    pathInRealm = '/' + new RealmPaths(realmURL).local(requestURL);
+  } catch {
+    return false;
+  }
+  return unavailableRouteMayAnswer(validation, pathInRealm);
+}
+
+// Whether a realm's validated host routes hold any route the fixed routing
+// map leaves out: a card id template, a field match, a route or redirect
+// with `:name` segments, or a child route. Only such a realm needs the
+// resolver when no fixed route matches.
+export function hasDynamicHostRoutes(routes: readonly HostRoute[]): boolean {
+  return routes.some(
+    (route) =>
+      route.kind === 'card-id' ||
+      route.kind === 'field-match' ||
+      route.paramNames.length > 0 ||
+      route.routes.length > 0,
+  );
+}
+
+// A request path resolved through a realm's validated host routes, with the
+// canonical pathname a served card answers at: the realm's mount pathname
+// joined with the path, without a trailing slash. Callers redirect to it
+// with a 308 when the request arrived under another form, as for a fixed
+// route.
+export type ResolvedHostRoute = {
+  resolution: HostRouteResolution;
+  canonicalPathname: string;
+};
+
+// Runs the host route resolver for a request URL in `realm`, with lookups
+// that run as the visitor. The path handed to the resolver is relative to
+// the realm's root and still percent-encoded. Returns undefined when the
+// request is not within the realm.
+export async function resolveDynamicHostRoute(
+  requestURL: URL,
+  realm: Realm,
+  routes: readonly HostRoute[],
+  lookups: { load: HostRouteLoad; search: HostRouteSearch },
+): Promise<ResolvedHostRoute | undefined> {
+  let path = pathInRealm(requestURL, realm);
+  if (path === undefined) {
+    return undefined;
+  }
+  let mountPathname = new URL(realm.url).pathname;
+  let timing = startHostRouteResolution(realm.url, path, routes);
+  let { load, search } = timing?.time(lookups) ?? lookups;
+  let resolution = await resolveHostRoute({
+    path,
+    routes,
+    realmURL: new URL(realm.url),
+    load,
+    search,
+  });
+  timing?.finish(resolution);
+  let stripped =
+    path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path;
+  return {
+    resolution,
+    canonicalPathname: mountPathname + stripped.slice(1),
+  };
+}
+
+// The request's path relative to the realm's root, still percent-encoded, or
+// undefined when the request is not within the realm. Only the pathname is
+// compared, so a request under another protocol than the realm's still
+// matches. Card ids are filled under the realm's own URL, the form the realm
+// and its index key cards by.
+function pathInRealm(requestURL: URL, realm: Realm): string | undefined {
+  let mountPathname = new URL(realm.url).pathname;
+  let pathname = requestURL.pathname;
+  let realmRoot = mountPathname.replace(/\/$/, '');
+  if (pathname !== realmRoot && !pathname.startsWith(mountPathname)) {
+    return undefined;
+  }
+  return '/' + pathname.slice(mountPathname.length);
 }
 
 export async function getPublishedRealmInfo(
@@ -299,13 +412,23 @@ export async function hasExtensionlessSourceModule(
   deps: RealmRoutingDeps,
 ): Promise<boolean> {
   let realm = await findOrMountRealm(cardURL, deps);
-  if (!realm?.dir) {
+  return realm ? realmHoldsExtensionlessSourceModule(realm, cardURL) : false;
+}
+
+// Whether `url`, which names no extension, is the import name of a module
+// file in `realm`'s directory: `<path>.gts` and the like, or the `index`
+// module of a directory at `<path>`.
+export function realmHoldsExtensionlessSourceModule(
+  realm: Realm,
+  url: URL,
+): boolean {
+  if (!realm.dir) {
     return false;
   }
 
   let localPath: string;
   try {
-    localPath = realm.paths.local(cardURL);
+    localPath = realm.paths.local(url);
   } catch {
     return false;
   }
@@ -324,6 +447,29 @@ export async function hasExtensionlessSourceModule(
   }
 
   return false;
+}
+
+// Whether `url` names a file or directory of its realm on disk, or a module
+// by its path without the extension. A page request for such a path is not
+// one a host route answers with not found: the path is the file's own.
+export async function isRealmFilePath(
+  url: URL,
+  deps: RealmRoutingDeps,
+): Promise<boolean> {
+  let realm = await findOrMountRealm(url, deps);
+  if (!realm?.dir) {
+    return false;
+  }
+  let localPath: string;
+  try {
+    localPath = realm.paths.local(url);
+  } catch {
+    return false;
+  }
+  if (localPath && existsSync(join(realm.dir, localPath))) {
+    return true;
+  }
+  return await hasExtensionlessSourceModule(url, deps);
 }
 
 export async function hasPublicPermissions(

@@ -23,14 +23,17 @@ import {
   ensureTrailingSlash,
   hasExecutableExtension,
   logger,
+  now,
   RealmPaths,
   resolveRRIReference,
+  ri,
   rri,
   SKILLS_REALM_PREFIX,
   SupportedMimeType,
   type RealmIdentifier,
 } from '@cardstack/runtime-common';
 
+import { automationNoticeCount } from '@cardstack/host/components/operator-mode/dashboard/automation-notice-count';
 import {
   realmURLDisplayText,
   urlDisplayText,
@@ -51,14 +54,17 @@ export type TileStat = { label: string; count: number };
 
 export const WORKSPACE_TILE_TARGET = '[data-workspace-tile] [data-nav-index]';
 
-// The state and actions of one workspace as the dashboard and the workspace
-// chooser show it: its options menu, the delete, archive, duplicate and
-// re-index flows with their modals, and where focus goes once a modal closes.
+// The state and actions of one workspace as the dashboard shows it: its
+// options menu, the delete, archive, duplicate and re-index flows with their
+// modals, and where focus goes once a modal closes.
 // Each workspace component makes its own, since the modals and the focus
 // they return belong to that one item, and keeps only its markup.
 //
 // The component's element goes in `captureTile`, the options menu's trigger in
-// `captureMenuTrigger`, and `returnFocusTarget` to each modal.
+// `captureMenuTrigger`, and `returnFocusTarget` to each modal. Every list of
+// these workspaces is marked `data-workspace-list`, since each sits in a list
+// item of its own; the parent element stands in only for a workspace rendered
+// outside any list.
 export class WorkspaceActions {
   @service declare private workspaceDuplication: WorkspaceDuplicationService;
   @service declare private operatorModeStateService: OperatorModeStateService;
@@ -82,6 +88,13 @@ export class WorkspaceActions {
   @tracked reindexError: string | undefined;
 
   #getRealmIdentifier: () => RealmIdentifier;
+
+  // The count of the workspace's automation notices under Realm Settings,
+  // made once, so the menu doesn't remount it on every read of its items.
+  @cached
+  private get automationNoticeCount() {
+    return automationNoticeCount(this.realmIdentifier);
+  }
 
   // Destroyed with `parent`, which cancels its tasks.
   constructor(parent: object, getRealmIdentifier: () => RealmIdentifier) {
@@ -145,7 +158,9 @@ export class WorkspaceActions {
   }
 
   private rememberFocusContext() {
-    let list = this.tileElement?.parentElement;
+    let list =
+      this.tileElement?.closest<HTMLElement>('[data-workspace-list]') ??
+      this.tileElement?.parentElement;
     if (!list) {
       this.focusContext = undefined;
       return;
@@ -264,9 +279,10 @@ export class WorkspaceActions {
         label: 'Realm Settings',
         icon: FileSettingsIcon,
         action: this.openRealmConfig,
+        subtextComponent: this.automationNoticeCount,
       }),
     );
-    if (this.isRealmOwner) {
+    if (this.canAdminister) {
       items.push(
         new MenuItem({
           label: 'Re-index',
@@ -369,8 +385,8 @@ export class WorkspaceActions {
     return this.tileStatsWith([]);
   }
 
-  private get isRealmOwner() {
-    return this.realm.isRealmOwner(this.realmIdentifier);
+  private get canAdminister() {
+    return this.realm.canAdminister(this.realmIdentifier);
   }
 
   private get canDuplicateWorkspace() {
@@ -402,7 +418,7 @@ export class WorkspaceActions {
   }
 
   @action private openDeleteModal() {
-    if (!this.isRealmOwner) {
+    if (!this.canAdminister) {
       return;
     }
     this.deleteSummary = undefined;
@@ -421,7 +437,7 @@ export class WorkspaceActions {
   }
 
   @action private openArchiveModal() {
-    if (!this.isRealmOwner) {
+    if (!this.canAdminister) {
       return;
     }
     this.archiveError = undefined;
@@ -468,7 +484,7 @@ export class WorkspaceActions {
   }
 
   // Whether the workspace, or anything open from it, is on screen behind the
-  // dashboard or the chooser; removing it then clears the stacks. A stack's
+  // dashboard; removing it then clears the stacks. A stack's
   // base card counts as well as its top one: a stack based on the
   // workspace's index card makes it the current realm, and once it has left
   // the available realms the current realm no longer says so.
@@ -493,11 +509,20 @@ export class WorkspaceActions {
     );
   }
 
-  private async leaveRemovedWorkspace(wasActive: boolean) {
-    if (wasActive) {
-      this.operatorModeStateService.clearStacks();
-      await this.operatorModeStateService.updateCodePath(null);
-      this.operatorModeStateService.openWorkspaceChooser();
+  // The published copies removed along with the workspace count as it does.
+  // Each is checked before it is forgotten: while nothing else is open, it
+  // is the current realm only as the workspace last opened.
+  private async leaveRemovedWorkspace(
+    realmIdentifier: RealmIdentifier,
+    removedCopies: string[] = [],
+  ) {
+    let removed = [realmIdentifier, ...removedCopies.map(ri)];
+    let wasOnScreen = removed.some((id) => this.isOnScreen(id));
+    for (let id of removed) {
+      this.operatorModeStateService.forgetRemovedWorkspace(id);
+    }
+    if (wasOnScreen) {
+      await this.operatorModeStateService.leaveRemovedWorkspace();
     }
   }
 
@@ -512,7 +537,7 @@ export class WorkspaceActions {
     // Archiving seals the realm; its session goes so background requests
     // don't loop on 403. Restoring creates a new one.
     this.realm.removeRealm(realmIdentifier);
-    await this.leaveRemovedWorkspace(this.isOnScreen(realmIdentifier));
+    await this.leaveRemovedWorkspace(realmIdentifier);
   }
 
   archiveWorkspaceTask = dropTask(async () => {
@@ -593,7 +618,7 @@ export class WorkspaceActions {
       this.recentFilesService.removeRecentFilesForRealmURL(publishedRealmURL);
     }
     this.realm.removeRealm(realmIdentifier);
-    await this.leaveRemovedWorkspace(this.isOnScreen(realmIdentifier));
+    await this.leaveRemovedWorkspace(realmIdentifier, publishedRealmURLs);
   }
 
   deleteWorkspaceTask = dropTask(async () => {
@@ -666,7 +691,7 @@ export function joinWithAnd(parts: string[]): string {
 }
 
 export function formatRelativeTime(date: Date): string {
-  let diffMinutes = Math.floor((Date.now() - date.getTime()) / (60 * 1000));
+  let diffMinutes = Math.floor((now() - date.getTime()) / (60 * 1000));
   if (diffMinutes < 1) {
     return formatDate(date, 'h:mm a');
   }
@@ -689,10 +714,7 @@ export function formatUpdatedTime(
   // Clamp to 0: a clock skewed slightly ahead of the server (or a
   // just-written timestamp racing this render) can otherwise produce a
   // negative diff.
-  let diffSeconds = Math.max(
-    0,
-    Math.floor((Date.now() - date.getTime()) / 1000),
-  );
+  let diffSeconds = Math.max(0, Math.floor((now() - date.getTime()) / 1000));
   if (diffSeconds === 0) {
     return 'Updated just now';
   }

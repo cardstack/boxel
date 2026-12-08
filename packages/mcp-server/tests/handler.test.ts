@@ -1,0 +1,772 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import {
+  ErrorCode,
+  LATEST_PROTOCOL_VERSION,
+  type CallToolResult,
+} from '@modelcontextprotocol/sdk/types.js';
+
+import {
+  createMcpHandler,
+  MCP_SERVER_NAME,
+  MCP_SERVER_VERSION,
+} from '../src/handler.ts';
+import { createHash } from 'node:crypto';
+
+import type {
+  McpCaller,
+  McpCallReport,
+  McpHandler,
+  McpScopeRefusal,
+  McpTool,
+  McpToolCallRecord,
+  Telemetry,
+} from '../src/types.ts';
+
+const READER: McpCaller = { scopes: ['boxel:read'] };
+const WRITER: McpCaller = { scopes: ['boxel:read', 'boxel:write'] };
+
+function testTool(name: string, scope: string): McpTool {
+  return {
+    scope,
+    definition: {
+      name,
+      description: `A test tool needing ${scope || 'no scope'}.`,
+      inputSchema: { type: 'object' },
+    },
+    async call(args) {
+      return {
+        content: [{ type: 'text', text: `${name} ${JSON.stringify(args)}` }],
+      };
+    },
+  };
+}
+
+const TEST_TOOLS = [
+  testTool('test_read', 'boxel:read'),
+  testTool('test_write', 'boxel:write'),
+  testTool('test_unscoped', ''),
+];
+
+const NO_TELEMETRY: Telemetry = { toolCall() {} };
+
+function buildHandler(
+  tools?: McpTool[],
+  telemetry: Telemetry = NO_TELEMETRY,
+): McpHandler {
+  return createMcpHandler({
+    realmAccess: {},
+    outcomes: {},
+    limits: {},
+    telemetry,
+    docs: {},
+    ...(tools ? { tools } : {}),
+  });
+}
+
+// A telemetry that keeps each record it is told of, with its caller.
+function recording() {
+  let calls: { record: McpToolCallRecord; caller: McpCaller }[] = [];
+  let telemetry: Telemetry = {
+    toolCall(record, caller) {
+      calls.push({ record, caller });
+    },
+  };
+  return { calls, telemetry };
+}
+
+// A record without its latency, which differs from run to run.
+function withoutLatency({
+  latencyMs,
+  ...rest
+}: McpToolCallRecord): Omit<McpToolCallRecord, 'latencyMs'> {
+  assert.equal(typeof latencyMs, 'number');
+  assert.ok(latencyMs >= 0, 'latency is not negative');
+  return rest;
+}
+
+function sha256Prefix(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex').slice(0, 16);
+}
+
+function bytesOf(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value), 'utf8');
+}
+
+function post(body: unknown): Request {
+  return new Request('http://localhost/mcp', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+async function answered(
+  result: Response | McpScopeRefusal,
+): Promise<{ status: number; body: any }> {
+  assert.ok(result instanceof Response, 'answered, not refused');
+  return { status: result.status, body: await result.json() };
+}
+
+async function rpc(
+  handler: McpHandler,
+  method: string,
+  params?: Record<string, unknown>,
+  caller: McpCaller = WRITER,
+): Promise<{ status: number; body: any }> {
+  return answered(
+    await handler(post({ jsonrpc: '2.0', id: 1, method, params }), caller),
+  );
+}
+
+function toolNames(body: any): string[] {
+  return body.result.tools.map((tool: { name: string }) => tool.name);
+}
+
+test('initialize answers with the server and its tools capability', async () => {
+  let { status, body } = await rpc(buildHandler(), 'initialize', {
+    protocolVersion: LATEST_PROTOCOL_VERSION,
+    capabilities: {},
+    clientInfo: { name: 'test-client', version: '1.0.0' },
+  });
+  assert.equal(status, 200);
+  assert.equal(body.id, 1);
+  assert.equal(body.result.protocolVersion, LATEST_PROTOCOL_VERSION);
+  assert.deepEqual(body.result.serverInfo, {
+    name: MCP_SERVER_NAME,
+    version: MCP_SERVER_VERSION,
+  });
+  assert.deepEqual(body.result.capabilities, { tools: {} });
+});
+
+test('ping answers with an empty result', async () => {
+  let { status, body } = await rpc(buildHandler(), 'ping');
+  assert.equal(status, 200);
+  assert.deepEqual(body.result, {});
+});
+
+test('tools/list lists no tools', async () => {
+  let { status, body } = await rpc(buildHandler(), 'tools/list');
+  assert.equal(status, 200);
+  assert.deepEqual(body.result, { tools: [] });
+});
+
+for (let method of ['GET', 'DELETE']) {
+  test(`${method} is answered 405, since there is no stream or session`, async () => {
+    let response = await buildHandler()(
+      new Request('http://localhost/mcp', {
+        method,
+        headers: { accept: 'application/json, text/event-stream' },
+      }),
+      WRITER,
+    );
+    assert.ok(response instanceof Response);
+    assert.equal(response.status, 405);
+    assert.equal(response.headers.get('allow'), 'POST');
+    let body = (await response.json()) as { jsonrpc: string; id: unknown };
+    assert.equal(body.jsonrpc, '2.0');
+    assert.equal(body.id, null);
+  });
+}
+
+test('a call to a tool that is not served is an unknown tool', async () => {
+  let { status, body } = await rpc(buildHandler(), 'tools/call', {
+    name: 'boxel_anything',
+    arguments: {},
+  });
+  assert.equal(status, 200);
+  assert.equal(body.id, 1);
+  assert.equal(body.error.code, ErrorCode.InvalidParams);
+  assert.match(body.error.message, /Unknown tool: boxel_anything/);
+});
+
+test('tools/list lists only the tools whose scope the caller holds', async () => {
+  let handler = buildHandler(TEST_TOOLS);
+  let { body: reader } = await rpc(handler, 'tools/list', undefined, READER);
+  assert.deepEqual(toolNames(reader), ['test_read']);
+  let { body: writer } = await rpc(handler, 'tools/list', undefined, WRITER);
+  assert.deepEqual(toolNames(writer), ['test_read', 'test_write']);
+});
+
+test('a tool that names no scope is never served', async () => {
+  let handler = buildHandler(TEST_TOOLS);
+  let { body: list } = await rpc(handler, 'tools/list', undefined, {
+    scopes: ['boxel:read', 'boxel:write', ''],
+  });
+  assert.ok(!toolNames(list).includes('test_unscoped'));
+  let { body } = await rpc(handler, 'tools/call', {
+    name: 'test_unscoped',
+    arguments: {},
+  });
+  assert.match(body.error.message, /Unknown tool: test_unscoped/);
+});
+
+test('a call to a tool whose scope the caller holds runs it', async () => {
+  let { status, body } = await rpc(buildHandler(TEST_TOOLS), 'tools/call', {
+    name: 'test_write',
+    arguments: { card: 'x' },
+  });
+  assert.equal(status, 200);
+  assert.deepEqual(body.result.content, [
+    { type: 'text', text: 'test_write {"card":"x"}' },
+  ]);
+});
+
+test("a call to a tool outside the caller's scopes is refused, naming its scope", async () => {
+  let result = await buildHandler(TEST_TOOLS)(
+    post({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'test_write', arguments: {} },
+    }),
+    READER,
+  );
+  assert.deepEqual(result, {
+    refused: 'insufficient-scope',
+    scope: 'boxel:write',
+    tool: 'test_write',
+  });
+});
+
+test('a batch is refused, and nothing in it runs', async () => {
+  let ran: string[] = [];
+  let tools = TEST_TOOLS.map((tool) => ({
+    ...tool,
+    async call(
+      args: Record<string, unknown>,
+      caller: McpCaller,
+      report: McpCallReport,
+    ) {
+      ran.push(tool.definition.name);
+      return tool.call(args, caller, report);
+    },
+  }));
+  let call = (id: number, name: string) => ({
+    jsonrpc: '2.0',
+    id,
+    method: 'tools/call',
+    params: { name, arguments: {} },
+  });
+  for (let [batch, caller] of [
+    [[call(1, 'test_read')], READER],
+    [[call(1, 'test_read'), call(2, 'test_write')], READER],
+    [[call(1, 'test_read'), call(2, 'test_write')], WRITER],
+  ] as const) {
+    let { status, body } = await answered(
+      await buildHandler(tools)(post(batch), caller),
+    );
+    assert.equal(status, 400);
+    assert.equal(body.error.code, -32600);
+    assert.equal(body.id, null);
+  }
+  assert.deepEqual(ran, []);
+});
+
+test('a large batch is refused at once', async () => {
+  let pings = Array.from({ length: 50_000 }, (_, i) => ({
+    jsonrpc: '2.0',
+    id: i,
+    method: 'ping',
+  }));
+  let started = performance.now();
+  let { status } = await answered(
+    await buildHandler(TEST_TOOLS)(post(pings), READER),
+  );
+  assert.equal(status, 400);
+  assert.ok(
+    performance.now() - started < 2_000,
+    `answered in ${Math.round(performance.now() - started)}ms`,
+  );
+});
+
+test('a body that is not JSON is answered by the transport', async () => {
+  let result = await buildHandler(TEST_TOOLS)(
+    new Request('http://localhost/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      body: '{not json',
+    }),
+    READER,
+  );
+  let { status, body } = await answered(result);
+  assert.equal(status, 400);
+  assert.equal(body.error.code, -32700);
+});
+
+// A tool whose answer each test chooses.
+function toolAnswering(
+  name: string,
+  answer: (
+    args: Record<string, unknown>,
+    report: McpCallReport,
+  ) => Promise<CallToolResult>,
+): McpTool {
+  return {
+    scope: 'boxel:read',
+    definition: {
+      name,
+      description: `A test tool, ${name}.`,
+      inputSchema: { type: 'object' },
+    },
+    call: (args, _caller, report) => answer(args, report),
+  };
+}
+
+test('each tool call is recorded once, with its tool, scopes, outcome, latency and result size', async () => {
+  let { calls, telemetry } = recording();
+  let handler = buildHandler(TEST_TOOLS, telemetry);
+  let { body } = await rpc(handler, 'tools/call', {
+    name: 'test_read',
+    arguments: { card: 'x' },
+  });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(withoutLatency(calls[0]!.record), {
+    tool: 'test_read',
+    scopes: WRITER.scopes,
+    outcome: 'ok',
+    resultBytes: bytesOf(body.result),
+  });
+  assert.equal(calls[0]!.caller, WRITER, 'told the caller it was given');
+});
+
+test('no other request is recorded', async () => {
+  let { calls, telemetry } = recording();
+  let handler = buildHandler(TEST_TOOLS, telemetry);
+  await rpc(handler, 'initialize', {
+    protocolVersion: LATEST_PROTOCOL_VERSION,
+    capabilities: {},
+    clientInfo: { name: 'test-client', version: '1.0.0' },
+  });
+  await rpc(handler, 'ping');
+  await rpc(handler, 'tools/list');
+  await handler(
+    post({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+    WRITER,
+  );
+  await handler(
+    post([
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'test_read', arguments: {} },
+      },
+    ]),
+    WRITER,
+  );
+  assert.deepEqual(calls, []);
+});
+
+test("a call refused for the caller's scopes is recorded as refused, naming the refusal", async () => {
+  let { calls, telemetry } = recording();
+  let result = await buildHandler(TEST_TOOLS, telemetry)(
+    post({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'test_write', arguments: {} },
+    }),
+    READER,
+  );
+  assert.ok(!(result instanceof Response));
+  assert.deepEqual(
+    calls.map(({ record }) => withoutLatency(record)),
+    [
+      {
+        tool: 'test_write',
+        scopes: READER.scopes,
+        outcome: 'refused',
+        refusal: 'insufficient-scope',
+      },
+    ],
+  );
+});
+
+test('a tool that answers with an error, or throws, is recorded as an error, with nothing of its message', async () => {
+  let { calls, telemetry } = recording();
+  let handler = buildHandler(
+    [
+      toolAnswering('test_is_error', async () => ({
+        isError: true,
+        content: [{ type: 'text', text: 'the card says: secret plans' }],
+      })),
+      toolAnswering('test_throws', async () => {
+        throw new Error('the card says: secret plans');
+      }),
+    ],
+    telemetry,
+  );
+  let { body: isError } = await rpc(handler, 'tools/call', {
+    name: 'test_is_error',
+    arguments: {},
+  });
+  assert.equal(isError.result.isError, true);
+  let { body: thrown } = await rpc(handler, 'tools/call', {
+    name: 'test_throws',
+    arguments: {},
+  });
+  assert.equal(typeof thrown.error.code, 'number', 'the SDK answers a throw');
+  assert.deepEqual(
+    calls.map(({ record }) => withoutLatency(record)),
+    [
+      {
+        tool: 'test_is_error',
+        scopes: WRITER.scopes,
+        outcome: 'error',
+        resultBytes: bytesOf(isError.result),
+      },
+      { tool: 'test_throws', scopes: WRITER.scopes, outcome: 'error' },
+    ],
+  );
+  assert.ok(
+    !JSON.stringify(calls).includes('secret plans'),
+    'no record holds the message',
+  );
+});
+
+test('a call to a tool that is not served is recorded as an unknown tool, naming it only if it is shaped like a tool name', async () => {
+  let { calls, telemetry } = recording();
+  let handler = buildHandler(TEST_TOOLS, telemetry);
+  for (let name of [
+    'boxel_anything',
+    'test_unscoped',
+    'not a tool name: secret plans',
+    'x'.repeat(65),
+  ]) {
+    await rpc(handler, 'tools/call', { name, arguments: {} });
+  }
+  await rpc(handler, 'tools/call', { arguments: {} });
+  assert.deepEqual(
+    calls.map(({ record }) => withoutLatency(record)),
+    [
+      {
+        tool: 'boxel_anything',
+        scopes: WRITER.scopes,
+        outcome: 'unknown-tool',
+      },
+      { tool: 'test_unscoped', scopes: WRITER.scopes, outcome: 'unknown-tool' },
+      { scopes: WRITER.scopes, outcome: 'unknown-tool' },
+      { scopes: WRITER.scopes, outcome: 'unknown-tool' },
+      { scopes: WRITER.scopes, outcome: 'unknown-tool' },
+    ],
+  );
+});
+
+test('what a tool reports of its call is recorded, and its request key only as a hash', async () => {
+  let { calls, telemetry } = recording();
+  let requestKey = 'b9c1f0e2-request-key';
+  let handler = buildHandler(
+    [
+      toolAnswering('test_keyed_write', async (_args, report) => {
+        report.writeId = 'w_1234';
+        report.truncated = true;
+        report.replay = 'replayed';
+        return { content: [{ type: 'text', text: 'saved' }] };
+      }),
+      toolAnswering('test_refusing', async (_args, report) => {
+        report.refused = 'not-found';
+        return {
+          isError: true,
+          content: [{ type: 'text', text: '{"refused":"not-found"}' }],
+        };
+      }),
+    ],
+    telemetry,
+  );
+  let { body } = await rpc(handler, 'tools/call', {
+    name: 'test_keyed_write',
+    arguments: { requestKey, card: 'secret plans' },
+  });
+  await rpc(handler, 'tools/call', {
+    name: 'test_refusing',
+    arguments: { requestKey: 42 },
+  });
+  assert.deepEqual(
+    calls.map(({ record }) => withoutLatency(record)),
+    [
+      {
+        tool: 'test_keyed_write',
+        scopes: WRITER.scopes,
+        outcome: 'ok',
+        resultBytes: bytesOf(body.result),
+        writeId: 'w_1234',
+        truncated: true,
+        replay: 'replayed',
+        requestKeyHash: sha256Prefix(requestKey),
+      },
+      {
+        tool: 'test_refusing',
+        scopes: WRITER.scopes,
+        outcome: 'refused',
+        refusal: 'not-found',
+        resultBytes: calls[1]!.record.resultBytes,
+      },
+    ],
+  );
+  let recorded = JSON.stringify(calls);
+  assert.ok(!recorded.includes(requestKey), 'the request key is not recorded');
+  assert.ok(!recorded.includes('secret plans'), 'no argument is recorded');
+});
+
+test('a telemetry that throws changes no answer', async () => {
+  let handler = buildHandler(TEST_TOOLS, {
+    toolCall() {
+      throw new Error('telemetry is down');
+    },
+  });
+  let { status, body } = await rpc(handler, 'tools/call', {
+    name: 'test_read',
+    arguments: {},
+  });
+  assert.equal(status, 200);
+  assert.deepEqual(body.result.content, [
+    { type: 'text', text: 'test_read {}' },
+  ]);
+  let refused = await handler(
+    post({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'test_write', arguments: {} },
+    }),
+    READER,
+  );
+  assert.equal((refused as McpScopeRefusal).refused, 'insufficient-scope');
+});
+
+test('a call refused for its scopes keeps its request key hash', async () => {
+  let { calls, telemetry } = recording();
+  await buildHandler(TEST_TOOLS, telemetry)(
+    post({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'test_write', arguments: { requestKey: 'rk-123' } },
+    }),
+    READER,
+  );
+  assert.deepEqual(
+    calls.map(({ record }) => withoutLatency(record)),
+    [
+      {
+        tool: 'test_write',
+        scopes: READER.scopes,
+        outcome: 'refused',
+        refusal: 'insufficient-scope',
+        requestKeyHash: sha256Prefix('rk-123'),
+      },
+    ],
+  );
+});
+
+test('a writeId reported before a tool throws is recorded with the error', async () => {
+  let { calls, telemetry } = recording();
+  let handler = buildHandler(
+    [
+      toolAnswering('test_write_then_throw', async (_args, report) => {
+        report.writeId = 'w_1';
+        throw new Error('the write timed out');
+      }),
+    ],
+    telemetry,
+  );
+  await rpc(handler, 'tools/call', {
+    name: 'test_write_then_throw',
+    arguments: {},
+  });
+  assert.deepEqual(
+    calls.map(({ record }) => withoutLatency(record)),
+    [
+      {
+        tool: 'test_write_then_throw',
+        scopes: WRITER.scopes,
+        outcome: 'error',
+        writeId: 'w_1',
+      },
+    ],
+  );
+});
+
+function toolCallBody(
+  name: string,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name, arguments: {} },
+    ...extra,
+  };
+}
+
+test('a call to a served tool refused before it runs is recorded as an invalid request, naming the tool', async () => {
+  let { calls, telemetry } = recording();
+  let ran: string[] = [];
+  let handler = buildHandler(
+    [
+      toolAnswering('test_read', async () => {
+        ran.push('test_read');
+        return { content: [{ type: 'text', text: 'ok' }] };
+      }),
+    ],
+    telemetry,
+  );
+  let send = (body: unknown, headers: Record<string, string> = {}) =>
+    handler(
+      new Request('http://localhost/mcp', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          ...headers,
+        },
+        body: JSON.stringify(body),
+      }),
+      WRITER,
+    );
+  let statuses = [
+    await send(toolCallBody('test_read'), { accept: 'application/json' }),
+    await send(toolCallBody('test_read'), { 'content-type': 'text/plain' }),
+    await send({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'test_read', arguments: 'x' },
+    }),
+    await send({
+      jsonrpc: '2.0',
+      method: 'tools/call',
+      params: { name: 'test_read', arguments: {} },
+    }),
+    await send(toolCallBody('test_read', { jsonrpc: '1.0' })),
+  ].map((result) => (result as Response).status);
+  assert.deepEqual(statuses, [406, 415, 200, 202, 400]);
+  assert.deepEqual(ran, [], 'the tool never ran');
+  assert.deepEqual(
+    calls.map(({ record }) => withoutLatency(record)),
+    Array.from({ length: 5 }, () => ({
+      tool: 'test_read',
+      scopes: WRITER.scopes,
+      outcome: 'invalid-request',
+    })),
+  );
+});
+
+test('a result the server rejects is recorded as an error', async () => {
+  let { calls, telemetry } = recording();
+  let handler = buildHandler(
+    [
+      toolAnswering(
+        'test_bad_result',
+        async () => ({ content: 'not an array' }) as unknown as CallToolResult,
+      ),
+    ],
+    telemetry,
+  );
+  let { body } = await rpc(handler, 'tools/call', {
+    name: 'test_bad_result',
+    arguments: {},
+  });
+  assert.equal(typeof body.error.code, 'number', 'the client gets an error');
+  assert.deepEqual(
+    calls.map(({ record: { outcome } }) => outcome),
+    ['error'],
+  );
+});
+
+test('a result that cannot be written as JSON is recorded as an error, with no size', async () => {
+  let { calls, telemetry } = recording();
+  let handler = buildHandler(
+    [
+      toolAnswering(
+        'test_unserializable',
+        async () =>
+          ({
+            content: [],
+            structuredContent: { count: 1n },
+          }) as unknown as CallToolResult,
+      ),
+    ],
+    telemetry,
+  );
+  let { body } = await rpc(handler, 'tools/call', {
+    name: 'test_unserializable',
+    arguments: {},
+  });
+  assert.equal(typeof body.error.code, 'number', 'the client gets an error');
+  assert.deepEqual(
+    calls.map(({ record: { outcome, resultBytes } }) => ({
+      outcome,
+      resultBytes,
+    })),
+    [{ outcome: 'error', resultBytes: undefined }],
+  );
+});
+
+test('a reported writeId or refusal code not shaped like an id is left off the record', async () => {
+  let { calls, telemetry } = recording();
+  let handler = buildHandler(
+    [
+      toolAnswering('test_reports_content', async (_args, report) => {
+        report.writeId = 'w_card says: secret plans';
+        report.refused = 'card says: secret plans';
+        return { isError: true, content: [{ type: 'text', text: 'no' }] };
+      }),
+      toolAnswering('test_reports_long', async (_args, report) => {
+        report.writeId = `w_${'x'.repeat(127)}`;
+        return { content: [{ type: 'text', text: 'saved' }] };
+      }),
+    ],
+    telemetry,
+  );
+  await rpc(handler, 'tools/call', {
+    name: 'test_reports_content',
+    arguments: {},
+  });
+  await rpc(handler, 'tools/call', {
+    name: 'test_reports_long',
+    arguments: {},
+  });
+  assert.deepEqual(
+    calls.map(({ record: { tool, outcome, refusal, writeId } }) => ({
+      tool,
+      outcome,
+      refusal,
+      writeId,
+    })),
+    [
+      {
+        tool: 'test_reports_content',
+        outcome: 'refused',
+        refusal: undefined,
+        writeId: undefined,
+      },
+      {
+        tool: 'test_reports_long',
+        outcome: 'ok',
+        refusal: undefined,
+        writeId: undefined,
+      },
+    ],
+  );
+  assert.ok(!JSON.stringify(calls).includes('secret plans'));
+});
+
+test('a notification is accepted with 202 and no body', async () => {
+  let response = await buildHandler()(
+    post({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+    WRITER,
+  );
+  assert.ok(response instanceof Response);
+  assert.equal(response.status, 202);
+  assert.equal(await response.text(), '');
+});

@@ -59,10 +59,19 @@ function formatTime(iso: string): string {
   return new Date(iso).toLocaleString();
 }
 
+// What `keys sign-in` and `keys status` say on a profile signed in with
+// OAuth, which never keeps a secure session.
+const OAUTH_SIGNS_IN_PER_COMMAND =
+  'This profile is signed in with OAuth, so each `boxel keys` command signs in through the browser for that command, and no session is kept.';
+
 export async function keysSignIn(
   options: SignInOptions & SignInDeps = {},
 ): Promise<void> {
   let pm = options.profileManager ?? getProfileManager();
+  if (activeProfile(pm).profile.oauth) {
+    console.log(OAUTH_SIGNS_IN_PER_COMMAND);
+    return;
+  }
   let session = await signInToManageKeys(pm, {
     openBrowserFn: options.openBrowserFn,
     ...(options.timeout ? { timeoutMs: Number(options.timeout) * 1000 } : {}),
@@ -91,7 +100,10 @@ export function keysStatus(
   options: { profileManager?: ProfileManager } = {},
 ): void {
   let pm = options.profileManager ?? getProfileManager();
-  activeProfile(pm);
+  if (activeProfile(pm).profile.oauth) {
+    console.log(OAUTH_SIGNS_IN_PER_COMMAND);
+    return;
+  }
   let session = pm.getSecureSession();
   if (session) {
     console.log(
@@ -273,14 +285,14 @@ export function registerKeysCommand(program: Command): void {
   keys
     .command('swap')
     .description(
-      "Put one of your keys into a realm's suspended share, which resumes with you as its owner",
+      "Put one of your keys into a realm's suspended share, or one whose key the service refused, which serves again with you as its owner",
     )
     .argument('<label>', 'The share')
     .requiredOption('--realm <url>', 'The realm')
     .requiredOption('--key <name>', 'Your key')
     .option(
       '--timeout <seconds>',
-      'How long to wait for the secure window, when the swap is confirmed there',
+      'How long to wait for the Boxel page in your browser, when the swap is confirmed there',
     )
     .option('--json', 'Output JSON')
     .action(
@@ -299,20 +311,20 @@ export function registerKeysCommand(program: Command): void {
     keys
       .command('approve')
       .description(
-        "Approve a card's operations to send one of your keys, or your share in the realm, from its pipelines, and with --interactive also when a card is opened. Without .<operation>, every operation on the class that needs your approval is approved as one batch. Every request is printed before you confirm; one that sends a key somewhere it has never been sent is confirmed in the secure window",
+        "Approve a card's operations to send one of your keys, or your share in the realm, from its automations, and with --interactive also when a card is opened. Without .<operation>, every operation on the class that needs your approval is approved as one batch. Every request is printed before you confirm; one that sends a key somewhere it has never been sent is confirmed on a Boxel page in your browser",
       )
       .argument(
         '<name>',
-        'Your key, or the label of your share in the realm, that fills the slots',
+        "What fills the slots: for a {{userKey}} slot, your key's name; for an {{apiKey}} or {{apiKey:name}} slot, the label of your share in the realm (the --as of `boxel keys share`), not the shared key's name",
       ),
   )
     .option(
       '--interactive',
-      'Also approve use when a card is opened (in the browser, the AI assistant or the CLI), not only in pipelines. Calls count against the key’s limits',
+      'Also approve use when a card is opened (in the browser, the AI assistant or the CLI), not only in automations. Calls count against the key’s limits',
     )
     .option(
       '--daily-budget <calls>',
-      "With --interactive, the daily budget of a share allowed in open cards for the first time: calls a day across every reader of the realm. In the secure window it's asked for there",
+      "With --interactive, the daily budget of a share allowed in open cards for the first time: calls a day across every reader of the realm. On the Boxel page in your browser it's asked for there",
     )
     .option(
       '--anonymous',
@@ -320,7 +332,7 @@ export function registerKeysCommand(program: Command): void {
     )
     .option(
       '--timeout <seconds>',
-      'How long to wait for the secure window, when the approval is confirmed there',
+      'How long to wait for the Boxel page in your browser, when the approval is confirmed there',
     )
     .action((name: string, options: Parameters<typeof keysApprove>[1]) =>
       runKeysCommand(options.json, () => keysApprove(name, options)),
@@ -543,7 +555,7 @@ function oauthClientOptions(command: Command): Command {
     )
     .option(
       '--api-host <url>',
-      'An OAuth client: an API address it serves, so the secure window offers it for operations sent there (repeat for more)',
+      'An OAuth client: an API address it serves, so Boxel offers it for operations sent there (repeat for more)',
       collect,
     );
 }

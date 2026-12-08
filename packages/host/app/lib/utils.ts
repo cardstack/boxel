@@ -91,18 +91,22 @@ export function urlForRealmLookup(card: CardDef) {
   return urlForRealmLookup;
 }
 
-// Catalog and Skills realm URLs as plain strings (always trailing-slashed).
-// Use `.url`-style URL operations directly; for realm-membership checks
-// against either of these, construct a `RealmPaths` with a VN at the call site.
-export const catalogRealmURL: string | null = ENV.resolvedCatalogRealmURL
-  ? ensureTrailingSlash(decodeURI(new URL(ENV.resolvedCatalogRealmURL).href))
-  : null;
+// The Catalog and Skills realm URLs, always trailing-slashed. Use `.url`-style
+// URL operations directly; for realm-membership checks against either of
+// these, construct a `RealmPaths` with a VN at the call site.
+// `catalogRealmURL()` reads the config on each call, so a test can point the
+// app at a fixture catalog for one module.
+export function catalogRealmURL(): string | null {
+  return ENV.resolvedCatalogRealmURL
+    ? ensureTrailingSlash(decodeURI(new URL(ENV.resolvedCatalogRealmURL).href))
+    : null;
+}
 export const skillsRealmURL: string = ensureTrailingSlash(
   decodeURI(new URL(ENV.resolvedSkillsRealmURL).href),
 );
 
 /**
- * The URL of a `.md` skill file (`skills/<name>/SKILL.md`) in the skills
+ * The URL of a `.md` skill file (`<name>/SKILL.md`) in the skills
  * realm — the markdown skill form, resolved as a `MarkdownDef` whose
  * `boxel.kind: skill` frontmatter makes it a skill source. Spelled as a
  * resolved absolute URL for the same reason as `skillsIndexId`: a skill body
@@ -110,10 +114,10 @@ export const skillsRealmURL: string = ensureTrailingSlash(
  * id can anchor that resolution.
  *
  * @example
- * skillFileURL('source-code-editing')  // `${skillsRealmURL}skills/source-code-editing/SKILL.md`
+ * skillFileURL('source-code-editing')  // `${skillsRealmURL}source-code-editing/SKILL.md`
  */
 export function skillFileURL(skillName: string): string {
-  return `${skillsRealmURL}skills/${skillName}/SKILL.md`;
+  return `${skillsRealmURL}${skillName}/SKILL.md`;
 }
 
 // The skills index, the default skill for every new AI room. Spelled as a

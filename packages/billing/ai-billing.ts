@@ -1,10 +1,13 @@
 import {
   getUserByMatrixUserId,
   spendCredits,
-  sumUpCreditsLedger,
+  sumUpAvailableCredits,
+  type SpendResult,
 } from './billing-queries.ts';
 import {
+  type ChargeUsage,
   type DBAdapter,
+  type SpendCharge,
   CREDITS_PER_USD,
   MINIMUM_AI_CREDITS_TO_CONTINUE,
   logger,
@@ -39,18 +42,7 @@ async function getAvailableCredits(
     );
   }
 
-  return await sumUpCreditsLedger(dbAdapter, {
-    userId: user.id,
-    creditType: [
-      'plan_allowance',
-      'plan_allowance_used',
-      'plan_allowance_expired',
-      'daily_credit',
-      'daily_credit_used',
-      'extra_credit',
-      'extra_credit_used',
-    ],
-  });
+  return await sumUpAvailableCredits(dbAdapter, user.id);
 }
 
 /**
@@ -73,10 +65,16 @@ export async function validateAICredits(
   };
 }
 
+// Charges an AI provider's reported cost, in USD, to the user. `charge` says
+// what it paid for: an AI call, by default, or a batch billed when it ends.
+// The charge records the provider's cost as its `ai_provider_usd` usage,
+// beside any token counts the caller passes in `usage`.
 export async function spendUsageCost(
   dbAdapter: DBAdapter,
   matrixUserId: string,
   costInUsd: number,
+  charge: Extract<SpendCharge, { kind: 'ai' | 'batched_ai' }> = { kind: 'ai' },
+  usage: Pick<ChargeUsage, 'ai_input_tokens' | 'ai_output_tokens'> = {},
 ) {
   try {
     if (
@@ -99,7 +97,10 @@ export async function spendUsageCost(
       );
     }
 
-    await spendCredits(dbAdapter, user.id, creditsConsumed);
+    await spendCredits(dbAdapter, user.id, creditsConsumed, charge, {
+      ...usage,
+      ai_provider_usd: costInUsd,
+    });
   } catch (err) {
     log.error(
       `Failed to spend usage cost (matrixUserId: ${matrixUserId}, costInUsd: ${costInUsd}):`,
@@ -107,6 +108,56 @@ export async function spendUsageCost(
     );
     Sentry.captureException(err);
   }
+}
+
+// What charging a batch did: what `spendCredits` did (`charged`,
+// `already-charged`, or `nothing-to-charge` when the payer's buckets held
+// nothing, or the cost rounds to no credit), or `no-payer` when the person the
+// batch is billed to has no `users` row.
+export type AIBatchChargeResult = SpendResult | 'no-payer';
+
+// Charges a batch of AI requests once it ends (ADR 030 §1.4): `usd` to
+// `payer`, the Matrix user id its run acted as, at 1,000 credits to the dollar
+// with no margin, rounded to the nearest credit as every AI charge is. `usd`
+// is the cost the provider reported, recorded as `ai_provider_usd`, or, when
+// `estimated`, the estimate made at submit, recorded as `ai_estimated_usd` so
+// the cost coverage report can tell the two apart. A batch is charged once:
+// a retry finds the charge in the ledger and writes nothing. Holds the payer's
+// cost lock around the spend.
+export async function chargeAIBatch(
+  dbAdapter: DBAdapter,
+  {
+    payer,
+    charge,
+    usd,
+    estimated,
+  }: {
+    payer: string;
+    charge: Extract<SpendCharge, { kind: 'batched_ai' }>;
+    usd: number;
+    estimated: boolean;
+  },
+): Promise<AIBatchChargeResult> {
+  if (!Number.isFinite(usd) || usd < 0) {
+    throw new Error(
+      `a batch is charged a finite number of USD, 0 or more, not ${usd}`,
+    );
+  }
+  let user = await getUserByMatrixUserId(dbAdapter, payer);
+  if (!user) {
+    return 'no-payer';
+  }
+  let userId = user.id;
+  let credits = Math.round(usd * CREDITS_PER_USD);
+  return await dbAdapter.withUserCostLock(payer, () =>
+    spendCredits(
+      dbAdapter,
+      userId,
+      credits,
+      charge,
+      estimated ? { ai_estimated_usd: usd } : { ai_provider_usd: usd },
+    ),
+  );
 }
 
 // Sends the cost lookup. The realm-server passes its guarded outbound client;

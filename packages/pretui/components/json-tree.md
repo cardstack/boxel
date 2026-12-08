@@ -1,6 +1,6 @@
 ## What it is
 
-JSON rendered as a real APG treeview: expandable containers, type-coloured scalars, child counts, and a copy-path affordance on every node.
+JSON rendered as a real APG treeview: expandable containers, type-colored scalars, child counts, and a copy-path affordance on every node.
 
 ## The contract
 
@@ -45,7 +45,7 @@ Where it is thinner: read-only — there is no editing — no JSON Pointer or JS
 
 ## Theming
 
-`--pretui-json-indent` (depth step), `--pretui-json-row-height` (density), `--pretui-json-max-height` (the scroll ceiling), `--pretui-destructive-ink` (parse errors), `--pretui-shadow-hairline`, `--pretui-dur-snap` / `--pretui-ease-snap` for expansion.
+`--pretui-json-indent` (depth step), `--pretui-json-row-height` (density), `--pretui-json-max-height` (the scroll ceiling), `--destructive-ink` (parse errors), `--pretui-shadow-hairline`, `--pretui-dur-snap` / `--pretui-ease-snap` for expansion.
 
 Indent as a token rather than a fixed value is what lets a dense inspector and a roomy document view share one component — and because depth is also carried by `aria-level`, tightening the indent for space never costs a reader the structure.
 

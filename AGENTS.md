@@ -94,6 +94,14 @@
   ```
   This is a red herring. Just ignore this error.
 
+#### Build-time feature flags
+
+These are the host app's flags, fixed when the host is built. Realm-server feature flags are a separate mechanism: environment variables the realm server reads when it starts, set in its deployment config.
+
+- A flag is a boolean under `featureFlags` in `config/environment.js`, typed in `app/config/environment.ts`. App code reads it from `ENV.featureFlags` when it runs. The test build starts with every flag off.
+- To turn a flag on in a test module, call `setupFeatureFlag(hooks, 'FLAG_NAME')` from `tests/helpers/feature-flags.ts`. It turns the flag on before each test and restores it after. Don't set `ENV.featureFlags` directly in a test: the value carries over into every test that runs after it.
+- When you retire a flag, remove its `setupFeatureFlag` calls, its entries in both config files, and any CI job or environment variable that set it. Keep the helper, even when nothing calls it.
+
 #### Running tests from a fresh worktree or after switching branches
 
 The instructions above assume a fully bootstrapped checkout. A fresh `git worktree`, or the shared checkout after switching to a branch based on newer `main`, is NOT bootstrapped, and the failure looks nothing like "missing dependency" — the dev server / `vite build` reports a cryptic unresolved-import error and the QUnit page hangs forever without ever booting (`window.QUnit` stays undefined). Bootstrap in this order before building or serving:
@@ -115,7 +123,7 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
 
 #### Signing a browser into a host
 
-- A local host (`https://localhost:<port>/`, `http://localhost:<port>/` or the same on `127.0.0.1`) against staging or production can use the email/password sign-in form: the secure origin lets loopback origins frame it. The `local-host-against-remote` skill covers pointing the host at the environment and a blank password frame. Any other origin that isn't the environment's own, such as a Railway deployment against staging, can't, until it is added to staging's `--secureOriginAppOrigin` by name; production lists only loopback origins. When the user wants a browser signed in without typing a password, run `boxel browse --profile <id> --host-url <host origin>` for them: it opens their default browser already signed in, as a one-time login whose token never reaches the terminal or the chat. To sign in a specific browser such as Chrome, or a browser you drive, follow the skill: `--print-url` prints the token, so its output only ever goes straight into a browser launcher or the clipboard. The `boxel-cli:browser-sign-in` skill (`packages/boxel-cli/plugin/skills/browser-sign-in/SKILL.md`) has the details.
+- A local host (`https://localhost:<port>/`, `http://localhost:<port>/` or the same on `127.0.0.1`) against staging or production can use the email/password sign-in form: the secure origin lets loopback origins frame it. The `local-host-against-remote` skill covers pointing the host at the environment and a blank password frame. Any other origin that isn't the environment's own, such as a Railway deployment against staging, can't, until it is added to staging's `--secureOriginAppOrigin` by name; production lists only loopback origins. When the user wants a browser signed in without typing a password, run `boxel browse --profile <id> --host-url <host origin>` for them: it opens their default browser already signed in as the profile's account, as a one-time login whose token never reaches the terminal or the chat, so switching `--profile` switches the browser's account without a password. A profile signed in with OAuth needs its connection to allow `boxel:sign-in-as-you`, which `boxel profile add` asks for; one signed in before that is told to sign in again. To sign in a specific browser such as Chrome, or a browser you drive, follow the skill: `--print-url` prints the token, so its output only ever goes straight into a browser launcher or the clipboard. The `boxel-cli:browser-sign-in` skill (`packages/boxel-cli/plugin/skills/browser-sign-in/SKILL.md`) has the details.
 
 #### CSS Guidance
 
@@ -140,10 +148,9 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
 - To run the tests from the command line:
   - First make sure that the matrix server is not already running. You can stop the matrix server
     `pnpm stop:synapse`
-  - Ensure that host and realm server are running, the host with the dashboard on (the specs drive it, as CI's matrix host build does):
-    `cd ../host && DASHBOARD_V2=true pnpm start`
+  - Ensure that host and realm server are running:
+    `cd ../host && pnpm start`
     `MATRIX_REGISTRATION_SHARED_SECRET='xxxx' mise run test-services:matrix`
-  - The flag is baked in at build time. `test-services:matrix` reuses whatever host already answers on port 4200, so restart a dev server started without the flag. With no dev server it serves `packages/host/dist`: build that with `DASHBOARD_V2=true pnpm build` first, and rebuild it without the flag before running host tests or the AI assistant evals (`packages/ai-assistant-evals`) from it. The evals drive the workspace chooser, so they hang against a host with the flag.
   - Run tests:
     `pnpm test`
   - `pnpm test` starts Synapse from the `test` template, which asks for an invite code at registration. A spec that needs a Synapse configured otherwise goes under `tests/with-synapse/<template>/`, named for a template in `support/synapse/`, and runs in a pass of its own against a Synapse from that template:
@@ -183,6 +190,22 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
 - make sure to kill previously running realm-server tests if they are still running before starting a new test run.
 - run `pnpm lint` directly in this directory to lint changes made to this package
 - run `pnpm lint:fix` directly in this directory to apply fixes for lint failures made to this package that can be automatically fixed.
+
+### packages/mcp-server
+
+- The package's tests need no stack: they call the handler with web-standard `Request` objects.
+  `pnpm test`
+- run `pnpm lint` directly in this directory to lint changes made to this package
+- The package's conventions, including the CI change filters to update when it gains an import or a consumer, are in ADR 053.
+
+### packages/realm-historian
+
+- The package's tests need no stack, only a Postgres the `PG*` variables reach, with the right to create databases: each test module migrates a database of its own and drops it afterwards. Locally the development `boxel-pg` serves:
+  `PGPORT=5435 pnpm test`
+- The realm server's history tests are `packages/realm-server/tests/realm-history-*-test.ts`. Each test module runs against a database of its own, so they never see the realm-historian that `mise run dev` and `mise run test-services:realm-server` start, which records the stack's own database. Run them from `packages/realm-server`, one file at a time, with the services the realm-server tests need (see above):
+  `TEST_FILES=realm-history-journal-test pnpm test`
+- run `pnpm lint` directly in this directory to lint changes made to this package
+- The package README's "Local development" section covers recording a dev realm and reading its history repo.
 
 ### packages/postgres
 

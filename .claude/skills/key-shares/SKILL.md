@@ -35,11 +35,60 @@ holds no key, so whatever it was suspended for, it becomes `key-deleted`
 owner is no longer a direct writer leaves it suspended as `owner-lost-write`,
 and it resumes when they write again.
 
+### A share whose key the service refused
+
+A share stays `active` when the service refuses the key it holds: everywhere
+the key is sent (`user_keys.state = 'rejected'`), or at a destination one of
+the share's own bindings sends it to (a rejected grant). Nobody suspended it,
+yet calls through it to where the service refused it are refused
+`credential-rejected` (calls the share's other bindings send elsewhere keep
+working, and a probe the service accepts clears the refusal). One rule,
+`shareKeyRefusedSQL` in `lib/key-shares.ts`, says when that is so, and three
+things read it: the automation notice that tells the realm's direct writers
+to fix the share (`fix-share`, `lib/automation-credential-notices.ts`), the
+realm's listing (`keyRefused` on each share), and the swap, which takes a key
+into such a share as into a suspended one. A working active share takes no
+other key (409): a writer who means to take one over suspends it first.
+A swap that would leave the share refused, because the service refused the
+key swapped in too (the same key, or a key with a rejected grant where the
+share's bindings send), is refused 409 and changes nothing, and the
+`swap-key` page doesn't offer the share's current key. The rows that decide
+the refusal (the key and the bindings' grants) are locked `FOR SHARE` for the
+swap, so a concurrent replace of the key's value or a probe the service
+accepts waits for it. Taking over a refused share records no
+`key_share_notices` row, since the share is never suspended: the realm's
+listing shows its new owner, and the `re-approved` rows in
+`key_binding_approvals` name who approved its operations for the new key.
+
 A suspension keeps the share's place, label and history: only its owner's
 unshare, or deleting its realm, deletes a share, so cards that name it by
 label keep working once it is brought back. Deleting a realm deletes its
 shares and their notices, so a realm later made at the same URL gets none of
 them back.
+
+### What an unattended run checks before it starts
+
+An automation run, acting as its identity (the payer, or whoever started it), asks
+`automationAdmission` in `lib/key-bindings.ts` about each operation it
+declares before its script starts. For a slot filled from a share, that's the
+check every call makes (`checkSlots`), and the first one the slot fails stops
+the run:
+
+- the share is suspended, for any reason: `share-suspended`;
+- the share's binding was made for another request than the operation sends
+  now: `binding-needs-reapproval`;
+- the share's grant at the destination is gone: `binding-not-approved`;
+- the vendor rejected the share's key at that destination, or Google refused
+  its service-account key, and no probe is due: `credential-rejected`;
+- the share's key is a `client_credentials` client whose token endpoint
+  refused its secret (`oauth_clients.state = 'broken'`): `credential-rejected`
+  with `reason: 'needs-admin'`. A connection is never shared, so the
+  connection-only reasons don't arise for a share slot. See the
+  `oauth-connections` skill.
+
+The run opens no key at admission and asks no vendor. A run doesn't need the
+share's binding approved for interactive use, and it isn't counted against
+the share's limits, since only interactive calls are.
 
 ## Triggers
 
@@ -65,13 +114,13 @@ suspends what they made.
 
 ## Who may do what
 
-| Action  | Who                                                                                                                                                                                                                                                        | Ticket                       |
-| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| Share   | The key's owner, into a realm where they are a direct writer                                                                                                                                                                                               | `share` for that key + realm |
-| Unshare | The share's owner, whether or not they still write the realm                                                                                                                                                                                               | none                         |
-| Suspend | Any direct writer of the realm, on an active share                                                                                                                                                                                                         | none                         |
-| Resume  | Any direct writer of the realm, on a `suspended-by-writer` share                                                                                                                                                                                           | `resume` for that share      |
-| Swap    | Any direct writer of the realm, putting one of their own keys into a suspended share; they become its owner and it resumes, and its bindings move to grants of their key (a secure-origin session is needed when it has any; see the `key-bindings` skill) | `swap` for that key + share  |
+| Action  | Who                                                                                                                                                                                                                                                                                                             | Ticket                       |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| Share   | The key's owner, into a realm where they are a direct writer                                                                                                                                                                                                                                                    | `share` for that key + realm |
+| Unshare | The share's owner, whether or not they still write the realm                                                                                                                                                                                                                                                    | none                         |
+| Suspend | Any direct writer of the realm, on an active share                                                                                                                                                                                                                                                              | none                         |
+| Resume  | Any direct writer of the realm, on a `suspended-by-writer` share                                                                                                                                                                                                                                                | `resume` for that share      |
+| Swap    | Any direct writer of the realm, putting one of their own keys into a suspended share, or an active one whose key the service refused; they become its owner and it serves again, and its bindings move to grants of their key (a secure-origin session is needed when it has any; see the `key-bindings` skill) | `swap` for that key + share  |
 
 A direct writer is a person whose own permission row grants write
 (`isDirectWriter`): a `*` or `users` row, a bot account or a policy grant
@@ -218,9 +267,20 @@ realm's config card (`realm.json`, `packages/base/realm-api-keys.gts`), in its
 edit and isolated formats. It lists the realm's shares
 (`GET /_key-shares?realm=`) with label, owner and state, and why a suspended
 one is suspended. Suspend and the owner's Unshare call the routes directly, from the
-app page, since neither takes a ticket. Share one of my keys and Swap one of my
-keys in open the secure window (`share-key`, `swap-key`), where the ticket is
-minted. For anyone who isn't a direct writer the listing answers 403 and the
+app page, since neither takes a ticket. Share one of my keys and Replace with
+one of my keys open the secure window (`share-key`, `swap-key`), where the
+ticket is minted. Replace with one of my keys is offered on a suspended share
+and on an active share whose key the service refused (`keyRefused`, drawn as
+Key refused with a note saying calls through it fail), which also keeps
+Suspend. A `suspended-by-writer` share also has Resume the shared
+key, which opens the same `swap-key` window. The `swap-key` page (titled Replace key) takes a key into a suspended share
+or a refused one, and tells a writer who opens it on a working share that
+there is nothing to replace. It offers Resume
+the shared key on a `suspended-by-writer` share, which mints a `resume` ticket
+and calls `POST /_key-shares/:id/resume`; a window `boxel keys swap` opened
+offers only the swap. A resume of a share whose owner has since lost write
+answers the share still suspended (`owner-lost-write`); the page stays on the
+form with a warning, and offers only the replacement. For anyone who isn't a direct writer the listing answers 403 and the
 entry isn't drawn. The host tools behind it are `list-realm-key-shares`,
 `suspend-key-share` and `unshare-key` (`packages/host/app/tools/`).
 
@@ -329,4 +389,4 @@ method and path of these routes.
 | 400    | Malformed body, a missing realm or key, a missing, over-long or control-character label, an attribute that can't be set (`anonymous`, `anonymousDailyCap` and `anonymousMonthlyCap` included); sharing a key that doesn't allow anonymous use into a realm whose policy opens a call that sends a shared key to people who aren't signed in |
 | 403    | No valid ticket; sharing into a realm the owner isn't a direct writer of; a writer action by someone who isn't one; unsharing someone else's share; listing a realm's shares or notices without being a direct writer                                                                                                                       |
 | 404    | No such share, or one the user can't see; no such key of the user's                                                                                                                                                                                                                                                                         |
-| 409    | A label the realm already has; suspending a suspended share; resuming one a writer didn't suspend; swapping into an active one                                                                                                                                                                                                              |
+| 409    | A label the realm already has; suspending a suspended share; resuming one a writer didn't suspend; swapping into an active one whose key the service accepts                                                                                                                                                                                |

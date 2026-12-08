@@ -5,10 +5,10 @@ import Component from '@glimmer/component';
 import CaptionsIcon from '@cardstack/boxel-icons/captions';
 import FileCode from '@cardstack/boxel-icons/file-code';
 import PlusIcon from '@cardstack/boxel-icons/plus';
+import { eq } from '@cardstack/pretui/helpers';
 import { restartableTask } from 'ember-concurrency';
 
 import { BoxelSelect } from '@cardstack/boxel-ui/components';
-import { eq } from '@cardstack/boxel-ui/helpers';
 
 import { chooseCard, baseCardRef, chooseFile } from '@cardstack/runtime-common';
 
@@ -84,7 +84,7 @@ export default class AttachButton extends Component<Signature> {
       }
       .attach-button:not(:disabled):hover,
       .attach-button:not(:disabled):focus:not(:focus-visible) {
-        color: #e0e0e0;
+        color: var(--boxel-dark);
       }
       .attach-button
         + :deep(

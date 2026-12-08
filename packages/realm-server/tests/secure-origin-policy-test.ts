@@ -1,11 +1,26 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { basename } from 'path';
+import { readFileSync } from 'fs';
+import { createRequire } from 'module';
+import { basename, dirname, extname, join } from 'path';
 import { createServer, type Server } from 'http';
 import type { AddressInfo } from 'net';
 import Koa from 'koa';
-import puppeteer, { type Browser, type Frame, type Page } from 'puppeteer';
-import { createSecureOrigin, secureOriginGate } from '../lib/secure-origin.ts';
+import puppeteer, {
+  type Browser,
+  type Frame,
+  type HTTPRequest,
+  type Page,
+} from 'puppeteer';
+import {
+  CHROME_NO_SANDBOX_ARGS,
+  chromeSandboxEnabled,
+} from '@cardstack/runtime-common/chrome-sandbox';
+import {
+  createSecureOrigin,
+  secureOriginGate,
+  secureOriginHeaders,
+} from '../lib/secure-origin.ts';
 import { PAGE_PATHS } from '@cardstack/secure-origin/shell/pages.js';
 
 // Each page the secure origin serves, loaded from its build in a real browser
@@ -17,7 +32,7 @@ import { PAGE_PATHS } from '@cardstack/secure-origin/shell/pages.js';
 // The built pages are also where the theme's tokens resolve, so this is where
 // the error and muted text colours are checked against WCAG AA contrast, and
 // the key panel's focus rings and choice indicators (the chosen radio tile's
-// ring, a checkbox's edge, a radio's accent) against WCAG's 3:1 for a non-text
+// ring, a checkbox's and a radio's edge) against WCAG's 3:1 for a non-text
 // indicator.
 
 const KEY_ID = '0b6c1e9e-5a1f-4c47-9d0e-2f5b8f6f1a3c';
@@ -26,6 +41,54 @@ const KEY_ID = '0b6c1e9e-5a1f-4c47-9d0e-2f5b8f6f1a3c';
 const WINDOW_SIGN_IN =
   'body:not(:has([data-test-secure-cli-sign-in-subtitle], [data-test-secure-cli-auth-subtitle])) [data-test-secure-sign-in-form]';
 const STATE = 'example-state-0123';
+// An OAuth flow the authorize page is sent to, by its interaction ID.
+const INTERACTION = 'policy-flow-1';
+
+// The errors the stubbed provider has stored, one per state of the authorize
+// page's error page that needs a lookup, each under a reference shaped as the
+// realm server issues them (43 base64url characters), with what the provider
+// answers for it.
+function errorReference(name: string): string {
+  return `policy-error-${name}-`.padEnd(43, 'x');
+}
+const POLICY_TEST_ERROR_APP = { kind: 'dynamic', shown: 'example.com' };
+const POLICY_TEST_ERRORS: {
+  state: string;
+  ref: string;
+  status: number;
+  body: unknown;
+}[] = [
+  ['invalid-client', 'unknown-client', false],
+  ['bad-redirect', 'bad-redirect-uri', false],
+  ['not-offered', 'unknown-resource', true],
+  ['not-allowed', 'client-not-allowed', true],
+  ['unsupported', 'pkce-required', true],
+  ['cant-continue', 'library', false],
+].map(([state, reason, returnOffered]) => ({
+  state: state as string,
+  ref: errorReference(state as string),
+  status: 200,
+  body: {
+    error: 'invalid_request',
+    reason,
+    ...(reason === 'unknown-client' ? {} : { app: POLICY_TEST_ERROR_APP }),
+    returnOffered,
+  },
+}));
+POLICY_TEST_ERRORS.push(
+  {
+    state: 'expired',
+    ref: errorReference('never-issued'),
+    status: 404,
+    body: { error: 'expired' },
+  },
+  {
+    state: 'load-failed',
+    ref: errorReference('load-failed'),
+    status: 403,
+    body: { error: 'forbidden' },
+  },
+);
 
 // Every page the shell presents, loaded directly at its own path with what it
 // is told, and something only that page draws. A key page signed out draws
@@ -147,6 +210,46 @@ const SHELL_PAGES: { page: string; address: string; marker: string }[] = [
       'review-changes#card=https%3A%2F%2Frealm.example%2Fcard&operation=list',
     marker: '[data-test-keys-page="review-changes"]',
   },
+  // Signed out, an app's flow asks for a sign-in on the page itself.
+  {
+    page: 'authorize',
+    address: `authorize?interaction=${INTERACTION}`,
+    marker: '[data-test-authorize-sign-in-intro]',
+  },
+  {
+    page: 'authorize',
+    address: `authorize?interaction=${INTERACTION}&error=expired`,
+    marker: '[data-test-oauth-error="expired"]',
+  },
+  // The error page in each of its states: the two the provider sends by
+  // name, and one for each stored error it is asked about.
+  {
+    page: 'authorize',
+    address: 'authorize?error=rate_limited',
+    marker: '[data-test-oauth-error="rate-limited"]',
+  },
+  ...POLICY_TEST_ERRORS.map(({ state, ref }) => ({
+    page: 'authorize',
+    address: `authorize?error=${ref}`,
+    marker: `[data-test-oauth-error="${state}"]`,
+  })),
+  {
+    page: 'authorize',
+    address: `authorize?error=${POLICY_TEST_ERRORS[2]!.ref}`,
+    marker: '[data-test-oauth-error-return]',
+  },
+  // Signed out, the window says so and lists no apps.
+  {
+    page: 'connected-apps',
+    address: 'connected-apps',
+    marker: '[data-test-keys-page="connected-apps"]',
+  },
+  // Signed out, device sign-in asks for a sign-in before the code.
+  {
+    page: 'device',
+    address: 'device',
+    marker: '[data-test-device-sign-in-intro]',
+  },
 ];
 
 // Addresses that name a page by the `mode` query parameter, as earlier CLI
@@ -212,6 +315,45 @@ const LEGACY_ADDRESSES: { legacy: string; landed: string; marker: string }[] = [
 // Every form the credential fields present.
 const CREDENTIAL_FORMS = ['change-password', 'confirm-password'];
 
+// The build probe: a page the build makes, and the realm server never serves,
+// that renders a Pret UI component wrapping boxel-ui and a boxel-icons icon.
+// It is served here, from the build's `probe/`, under the origin's headers,
+// as the realm server serves a page, so it is checked under the real policy
+// too.
+const PROBE_PATH = '/probe';
+const requireFromTest = createRequire(import.meta.url);
+const PROBE_DIR = join(
+  dirname(requireFromTest.resolve('@cardstack/secure-origin/package.json')),
+  'dist',
+  'probe',
+);
+const PROBE_CONTENT_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+};
+
+function probeFiles(): Map<string, { body: string; contentType: string }> {
+  let { base, entries } = JSON.parse(
+    readFileSync(join(PROBE_DIR, 'manifest.json'), 'utf8'),
+  ) as { base: string; entries: Record<string, string[]> };
+  let files = new Map<string, { body: string; contentType: string }>();
+  let serve = (name: string, file: string) =>
+    files.set(`${PROBE_PATH}/${name}`, {
+      body: readFileSync(file, 'utf8').replaceAll(base, `${PROBE_PATH}/`),
+      contentType: PROBE_CONTENT_TYPES[extname(name)],
+    });
+  for (let name of new Set(Object.values(entries).flat())) {
+    serve(name, join(PROBE_DIR, name));
+  }
+  // The tokens the probe links, as the realm server serves them beside a page.
+  serve(
+    'variables.css',
+    requireFromTest.resolve('@cardstack/boxel-ui/styles/variables.css'),
+  );
+  return files;
+}
+
 // Records every policy violation in a frame, from before any of its own
 // script runs.
 function recordViolations() {
@@ -243,6 +385,132 @@ async function close(server: Server | undefined) {
   }
 }
 
+// What the stubbed realm server lists for a signed-in window: one key, and
+// two workspaces to share it into.
+const POLICY_TEST_KEY = {
+  type: 'user-key',
+  id: 'key-1',
+  attributes: {
+    name: 'Weather service',
+    kind: 'static',
+    state: 'active',
+    createdAt: '2026-10-01T12:00:00.000Z',
+    updatedAt: '2026-10-01T12:00:00.000Z',
+    anonymous: false,
+    anonymousDailyCap: null,
+    anonymousMonthlyCap: null,
+    usedWith: [],
+    sharedInto: [],
+  },
+};
+// A flow's consent, as the stubbed provider answers it: an app that
+// registered itself, asking for two resources, so the page draws every part
+// consent has for an app outside Boxel. `POLICY_TEST_OWN_APP_CONSENT` draws
+// the rest.
+const POLICY_TEST_CONSENT = {
+  app: {
+    kind: 'dynamic',
+    shown: 'an app on this computer',
+    verified: false,
+    claimedName: 'Example AI app',
+  },
+  outsideApp: true,
+  resources: [
+    {
+      id: 'https://realm-server.test/mcp',
+      name: 'Boxel workspaces',
+      description: 'Lets the app find, read and change cards and files.',
+      coverage: 'This covers every workspace you can open.',
+      scopes: [
+        {
+          name: 'boxel:read',
+          description: 'See the cards and files in your workspaces.',
+          label: 'Read',
+          caution: false,
+        },
+        {
+          name: 'boxel:write',
+          description: 'Create and change cards and files.',
+          label: 'Change',
+          caution: true,
+        },
+      ],
+    },
+    {
+      id: 'https://realm-server.test/billing',
+      name: 'Boxel billing',
+      description: "Lets the app read your account's usage.",
+      coverage: 'This covers your account.',
+      scopes: [
+        {
+          name: 'billing:read',
+          description: "Read your account's usage.",
+          label: 'Read',
+          caution: false,
+        },
+      ],
+    },
+  ],
+  account: { email: 'someone@example.test' },
+  renewalOffered: true,
+};
+// Boxel's own app on the user's computer, with the confirmation code it
+// sends: the own-app note, the code and the warning.
+const POLICY_TEST_OWN_APP_CONSENT = {
+  ...POLICY_TEST_CONSENT,
+  app: {
+    kind: 'pre-registered',
+    shown: 'Boxel CLI',
+    verified: true,
+    place: 'this-computer',
+  },
+  outsideApp: false,
+  confirmationCode: 'WDJB-MJHT',
+};
+// The consent the stubbed provider answers, which a test may set.
+let policyTestConsent: Record<string, unknown> = POLICY_TEST_CONSENT;
+// The connections the stubbed provider lists, which a test sets and a
+// disconnect takes from. Ending `POLICY_TEST_FAILING_GRANT` is refused.
+let policyTestConnections: Record<string, unknown>[] = [];
+const POLICY_TEST_FAILING_GRANT = 'grant-refused';
+
+function policyTestConnection(
+  id: string,
+  app: Record<string, unknown>,
+  ageDays: number,
+  more: Record<string, unknown> = {},
+) {
+  let day = 24 * 60 * 60 * 1000;
+  return {
+    id,
+    app,
+    resources: [
+      {
+        id: 'https://realm-server.example.test/mcp',
+        name: 'Boxel workspaces',
+        scopes: [
+          { name: 'boxel:read', label: 'Read' },
+          { name: 'boxel:write', label: 'Change' },
+        ],
+      },
+    ],
+    connectedAt: new Date(Date.now() - ageDays * day).toISOString(),
+    lastUsedAt: new Date(Date.now() - day / 12).toISOString(),
+    endsAt: new Date(Date.now() + (30 - ageDays) * day).toISOString(),
+    renewing: true,
+    ...more,
+  };
+}
+
+const POLICY_TEST_REALMS = [
+  ['https://realm-server.test/example-user/notes/', 'Notes'],
+  ['https://realm-server.test/example-team/notes/', 'Notes'],
+].map(([id, name]) => ({
+  type: 'secure-window-realm',
+  id,
+  attributes: { name },
+}));
+
 module(basename(import.meta.filename), function (hooks) {
   let browser: Browser;
   let page: Page;
@@ -251,17 +519,79 @@ module(basename(import.meta.filename), function (hooks) {
   let apiServer: Server | undefined;
   let secureOrigin: string;
   let appOrigin: string;
+  let apiOrigin: string;
 
   hooks.before(async function () {
-    // The realm server and the Matrix server the pages talk to. Neither has
-    // anything to say: a page that can't reach one still renders, and a
+    // The realm server and the Matrix server the pages talk to. They answer
+    // only what draws the parts of a page that come and go — a key's share
+    // page with its workspaces to pick from, and a username being checked —
+    // and nothing else: a page that can't reach one still renders, and a
     // request to one is within the policy either way.
-    let api = await listen((_req, res) => {
-      res.writeHead(404, { 'Content-Type': 'application/json' });
-      res.end('{}');
+    let api = await listen((req, res) => {
+      let cors = {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Headers':
+          'authorization, content-type, x-boxel-logging-correlation-id',
+        'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+      };
+      let answer = (status: number, body?: unknown) => {
+        res.writeHead(status, {
+          ...cors,
+          'Content-Type': 'application/vnd.api+json',
+        });
+        res.end(body === undefined ? '' : JSON.stringify(body));
+      };
+      let { pathname } = new URL(req.url ?? '/', 'http://localhost');
+      if (req.method === 'OPTIONS') {
+        return answer(204);
+      }
+      if (req.method === 'GET' && pathname === '/_user-keys') {
+        return answer(200, { data: [POLICY_TEST_KEY] });
+      }
+      if (req.method === 'GET' && pathname === '/_secure-window/realms') {
+        return answer(200, { data: POLICY_TEST_REALMS });
+      }
+      let stored = POLICY_TEST_ERRORS.find(
+        ({ ref }) => pathname === `/_oauth-provider/error/${ref}`,
+      );
+      if (req.method === 'GET' && stored) {
+        return answer(stored.status, stored.body);
+      }
+      if (pathname === `/_oauth-provider/consent/${INTERACTION}`) {
+        return req.method === 'GET'
+          ? answer(200, policyTestConsent)
+          : answer(201, { ticket: 'policy-test-ticket' });
+      }
+      if (req.method === 'GET' && pathname === '/_oauth-provider/connections') {
+        return answer(200, { connections: policyTestConnections });
+      }
+      let grant = /^\/_oauth-provider\/connections\/([^/]+)$/.exec(pathname);
+      if (req.method === 'DELETE' && grant) {
+        let id = decodeURIComponent(grant[1]!);
+        if (id === POLICY_TEST_FAILING_GRANT) {
+          return answer(500, { error: 'failed' });
+        }
+        policyTestConnections = policyTestConnections.filter(
+          (connection) => connection.id !== id,
+        );
+        return answer(204);
+      }
+      if (pathname === `/_oauth-provider/interaction/${INTERACTION}/finish`) {
+        // Long enough for the page to show where the browser goes next
+        // before it leaves.
+        setTimeout(() => answer(204), 5000);
+        return;
+      }
+      if (req.method === 'GET' && pathname.endsWith('/register/available')) {
+        // Long enough for the page to show that it is checking.
+        setTimeout(() => answer(200, { available: true }), 3000);
+        return;
+      }
+      answer(404, {});
     });
     apiServer = api.server;
     let apiURL = new URL(`http://localhost:${api.port}/`);
+    apiOrigin = apiURL.origin;
 
     // The app page that frames the credential fields, on an origin of its
     // own, as the host app's is.
@@ -284,6 +614,18 @@ module(basename(import.meta.filename), function (hooks) {
     let secure = await listen((req, res) => koa.callback()(req, res));
     secureServer = secure.server;
     secureOrigin = `http://127.0.0.1:${secure.port}`;
+    let probe = probeFiles();
+    koa.use(async (ctx, next) => {
+      let file = probe.get(
+        ctx.path === PROBE_PATH ? `${PROBE_PATH}/probe.html` : ctx.path,
+      );
+      if (!file) {
+        return next();
+      }
+      ctx.set(secureOriginHeaders());
+      ctx.type = file.contentType;
+      ctx.body = file.body;
+    });
     koa.use(
       secureOriginGate(
         createSecureOrigin(
@@ -301,17 +643,17 @@ module(basename(import.meta.filename), function (hooks) {
     browser = await puppeteer.launch({
       headless: true,
       args: [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        // Keeps the framed credential fields in the page's own process, so
-        // the violation listener is installed in that frame too.
-        '--disable-features=IsolateOrigins,site-per-process',
+        // The sandbox is off only on Linux, for the reasons
+        // `chromeSandboxEnabled` gives.
+        ...(chromeSandboxEnabled() ? [] : CHROME_NO_SANDBOX_ARGS),
       ],
       ...(process.env.PUPPETEER_EXECUTABLE_PATH
         ? { executablePath: process.env.PUPPETEER_EXECUTABLE_PATH }
         : {}),
     });
     page = await browser.newPage();
+    // Puppeteer installs this in every frame, the cross-site credential fields
+    // included, though site isolation puts them in a process of their own.
     await page.evaluateOnNewDocument(recordViolations);
   });
 
@@ -364,6 +706,29 @@ module(basename(import.meta.filename), function (hooks) {
       assert.ok(true, `${path}: the page rendered`);
       assert.deepEqual(await violationsIn(page), [], `${path}: no violation`);
     }
+  });
+
+  test('the build probe renders Pret UI and boxel-icons under the policy', async function (assert) {
+    let response = await page.goto(`${secureOrigin}${PROBE_PATH}`, {
+      waitUntil: 'networkidle0',
+    });
+    assert.strictEqual(response?.status(), 200, 'status');
+    assert.ok(
+      response
+        ?.headers()
+        ['content-security-policy']?.includes(`default-src 'self'`),
+      'served with the policy',
+    );
+    await page.waitForSelector(
+      '[data-test-build-probe] [data-test-pretui-accordion] [data-test-build-probe-content]',
+      { visible: true, timeout: 10000 },
+    );
+    assert.ok(true, "Pret UI's Accordion rendered its open item");
+    assert.ok(
+      await page.$('svg[data-test-build-probe-icon]'),
+      "boxel-icons' icon rendered",
+    );
+    assert.deepEqual(await violationsIn(page), [], 'no violation');
   });
 
   test('an address naming a page by its `mode` lands on that page', async function (assert) {
@@ -437,6 +802,53 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(await violationsIn(page), [], 'signed out: no violation');
   });
 
+  test('sign-in and sign-up each load as a document of their own', async function (assert) {
+    // A password manager reads a page's form as the page loads, so the
+    // sign-up form never replaces the sign-in form in place, nor the other
+    // way round.
+    await page.goto(`${secureOrigin}/secure/sign-in`, {
+      waitUntil: 'networkidle0',
+    });
+    await page.waitForSelector('[data-test-secure-register]', {
+      timeout: 10000,
+    });
+    await page.evaluate(() => {
+      (window as any).__document = 'sign-in';
+    });
+    await Promise.all([
+      page.waitForNavigation({ waitUntil: 'networkidle0' }),
+      page.click('[data-test-secure-register]'),
+    ]);
+    await page.waitForSelector('[data-test-register-form]', {
+      timeout: 10000,
+    });
+    assert.strictEqual(
+      await page.evaluate(() => window.location.pathname),
+      '/secure/register',
+    );
+    assert.strictEqual(
+      await page.evaluate(() => (window as any).__document),
+      undefined,
+      'the sign-up page is a new document',
+    );
+    assert.deepEqual(await violationsIn(page), [], 'sign-up: no violation');
+
+    await page.evaluate(() => {
+      (window as any).__document = 'register';
+    });
+    await Promise.all([
+      page.waitForNavigation({ waitUntil: 'networkidle0' }),
+      page.click('[data-test-cancel-btn]'),
+    ]);
+    await page.waitForSelector(WINDOW_SIGN_IN, { timeout: 10000 });
+    assert.strictEqual(
+      await page.evaluate(() => (window as any).__document),
+      undefined,
+      'the sign-in page it goes back to is a new document too',
+    );
+    assert.deepEqual(await violationsIn(page), [], 'sign-in: no violation');
+  });
+
   test('the screens a sign-in is handed back to the app from run under the policy', async function (assert) {
     // A window already signed in, sent here by an app on a loopback origin:
     // it asks to confirm, then, with nothing to mint the token, says the
@@ -476,6 +888,192 @@ module(basename(import.meta.filename), function (hooks) {
       'handing over, and failing to: no violation',
     );
     await page.evaluate(() => localStorage.clear());
+  });
+
+  // The page side of a hand-made error-page address (ADR 021 §1.8): whatever
+  // it carries, the page asks only the realm server, by a reference, and the
+  // browser stays on the page.
+  test('a hand-made error-page address sends the browser nowhere', async function (assert) {
+    let hits = 0;
+    let attacker = await listen((_req, res) => {
+      hits++;
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<!doctype html><p>attacker</p>');
+    });
+    let attackerURL = `http://127.0.0.1:${attacker.port}/landing`;
+    let description = 'Your account is locked, sign in at attacker';
+    let requests: { url: string; navigation: boolean }[] = [];
+    let record = (request: HTTPRequest) =>
+      requests.push({
+        url: request.url(),
+        navigation: request.isNavigationRequest(),
+      });
+    page.on('request', record);
+    try {
+      for (let error of [
+        attackerURL,
+        errorReference('never-issued'),
+        POLICY_TEST_ERRORS[0]!.ref,
+      ]) {
+        requests = [];
+        let query = new URLSearchParams({
+          error,
+          error_description: description,
+          redirect_uri: attackerURL,
+          state: 'attacker-state',
+        });
+        let address = `${secureOrigin}/secure/authorize?${query}`;
+        await page.goto(address, { waitUntil: 'networkidle0' });
+        await page.waitForSelector('[data-test-oauth-error]', {
+          timeout: 10000,
+        });
+        // Long enough for anything the page would do on its own to start.
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        assert.strictEqual(page.url(), address, `${error}: still on the page`);
+        assert.deepEqual(
+          requests.filter((r) => r.navigation).map((r) => r.url),
+          [address],
+          `${error}: the page's own load is its only navigation`,
+        );
+        assert.deepEqual(
+          requests
+            .map((r) => new URL(r.url).origin)
+            .filter(
+              (origin) => origin !== secureOrigin && origin !== apiOrigin,
+            ),
+          [],
+          `${error}: nothing but the secure origin and the realm server is asked`,
+        );
+        let text = await page.evaluate(() => document.body.innerText);
+        for (let value of [attackerURL, description, 'attacker']) {
+          assert.notOk(text.includes(value), `${error}: shows no ${value}`);
+        }
+        assert.strictEqual(
+          await page.$$eval(
+            'a[href]',
+            (links, attackerOrigin) =>
+              links.filter((a) =>
+                (a as HTMLAnchorElement).href.startsWith(attackerOrigin),
+              ).length,
+            new URL(attackerURL).origin,
+          ),
+          0,
+          `${error}: links nowhere the address names`,
+        );
+      }
+      assert.strictEqual(
+        hits,
+        0,
+        'the address the page was given is never reached',
+      );
+    } finally {
+      page.off('request', record);
+      await close(attacker.server);
+    }
+  });
+
+  test("an app's consent, and each answer to it, run under the policy", async function (assert) {
+    await page.goto(`${secureOrigin}/secure?mode=none`, {
+      waitUntil: 'networkidle0',
+    });
+    await page.evaluate(() =>
+      localStorage.setItem(
+        'boxel-secure-session',
+        JSON.stringify({
+          token: 'policy-test',
+          user: '@someone:example.test',
+          expiresAt: '2099-01-01T00:00:00.000Z',
+        }),
+      ),
+    );
+    for (let answer of ['allow', 'deny']) {
+      let response = await page.goto(
+        `${secureOrigin}/secure/authorize?interaction=${INTERACTION}`,
+        { waitUntil: 'networkidle0' },
+      );
+      assert.ok(
+        response
+          ?.headers()
+          ['content-security-policy']?.includes(`frame-ancestors 'none'`),
+        "the page can't be framed",
+      );
+      await page.waitForSelector('[data-test-authorize-consent]', {
+        timeout: 10000,
+      });
+      await page.click('[data-test-authorize-renew]');
+      await page.waitForSelector('[data-test-authorize-expiry]', {
+        timeout: 10000,
+      });
+      assert.deepEqual(
+        await violationsIn(page),
+        [],
+        `consent, with renewal unchecked: no violation`,
+      );
+      // Allow takes a click only once the page has been in view a moment.
+      await page.waitForSelector(
+        `[data-test-authorize-${answer}]:not([disabled])`,
+        { timeout: 10000 },
+      );
+      await page.click(`[data-test-authorize-${answer}]`);
+      await page.waitForSelector(
+        `[data-test-authorize-outcome="${answer === 'allow' ? 'allowed' : 'denied'}"]`,
+        { timeout: 10000 },
+      );
+      assert.deepEqual(
+        await violationsIn(page),
+        [],
+        `on to finish after ${answer}: no violation`,
+      );
+    }
+    await page.goto(`${secureOrigin}/secure?mode=none`, {
+      waitUntil: 'networkidle0',
+    });
+    await page.evaluate(() => localStorage.clear());
+  });
+
+  test("Boxel's own app's consent, with its confirmation code, runs under the policy", async function (assert) {
+    policyTestConsent = POLICY_TEST_OWN_APP_CONSENT;
+    try {
+      await page.goto(`${secureOrigin}/secure?mode=none`, {
+        waitUntil: 'networkidle0',
+      });
+      await page.evaluate(() =>
+        localStorage.setItem(
+          'boxel-secure-session',
+          JSON.stringify({
+            token: 'policy-test',
+            user: '@someone:example.test',
+            expiresAt: '2099-01-01T00:00:00.000Z',
+          }),
+        ),
+      );
+      await page.goto(
+        `${secureOrigin}/secure/authorize?interaction=${INTERACTION}`,
+        { waitUntil: 'networkidle0' },
+      );
+      await page.waitForSelector('[data-test-authorize-confirmation-code]', {
+        timeout: 10000,
+      });
+      assert.ok(
+        await page.$('[data-test-authorize-own-app]'),
+        'the own-app note is drawn',
+      );
+      assert.ok(
+        await page.$('[data-test-authorize-confirmation-warning]'),
+        'the warning is drawn',
+      );
+      assert.deepEqual(
+        await violationsIn(page),
+        [],
+        `own-app consent: no violation`,
+      );
+    } finally {
+      policyTestConsent = POLICY_TEST_CONSENT;
+      await page.goto(`${secureOrigin}/secure?mode=none`, {
+        waitUntil: 'networkidle0',
+      });
+      await page.evaluate(() => localStorage.clear());
+    }
   });
 
   // The error rules a selector pattern picks out of every stylesheet the
@@ -588,6 +1186,167 @@ module(basename(import.meta.filename), function (hooks) {
     }
   }
 
+  test('Connected apps, empty, listed and disconnecting, runs under the policy', async function (assert) {
+    await page.goto(`${secureOrigin}/secure?mode=none`, {
+      waitUntil: 'networkidle0',
+    });
+    await page.evaluate(() =>
+      localStorage.setItem(
+        'boxel-secure-session',
+        JSON.stringify({
+          token: 'policy-test',
+          user: '@someone:example.test',
+          expiresAt: '2099-01-01T00:00:00.000Z',
+        }),
+      ),
+    );
+
+    policyTestConnections = [];
+    let response = await page.goto(`${secureOrigin}/secure/connected-apps`, {
+      waitUntil: 'networkidle0',
+    });
+    let headers = response?.headers() ?? {};
+    assert.ok(
+      headers['content-security-policy']?.includes(`frame-ancestors 'none'`),
+      "the page can't be framed",
+    );
+    assert.strictEqual(headers['x-frame-options'], 'DENY');
+    await page.waitForSelector('[data-test-connected-apps-empty]', {
+      timeout: 10000,
+    });
+    assert.deepEqual(await violationsIn(page), [], 'empty: no violation');
+
+    let claude = {
+      kind: 'metadata-document',
+      shown: 'claude.ai',
+      verified: true,
+    };
+    policyTestConnections = [
+      policyTestConnection('grant-claude-new', claude, 1),
+      policyTestConnection('grant-claude-old', claude, 5),
+      policyTestConnection(
+        POLICY_TEST_FAILING_GRANT,
+        {
+          kind: 'dynamic',
+          shown: 'an app on this computer',
+          verified: false,
+          claimedName: 'Example agent app',
+        },
+        0,
+        {
+          lastUsedAt: null,
+          endsAt: new Date(Date.now() + 55 * 60 * 1000).toISOString(),
+          renewing: false,
+        },
+      ),
+    ];
+    await page.goto(`${secureOrigin}/secure/connected-apps`, {
+      waitUntil: 'networkidle0',
+    });
+    await page.waitForSelector('[data-test-connected-apps-list]', {
+      timeout: 10000,
+    });
+    assert.deepEqual(await violationsIn(page), [], 'listed: no violation');
+
+    await page.click(
+      '[data-test-connection="grant-claude-new"] [data-test-connection-disconnect]',
+    );
+    await page.waitForSelector('[data-test-connected-apps-confirm]', {
+      timeout: 10000,
+    });
+    assert.deepEqual(await violationsIn(page), [], 'confirming: no violation');
+    await page.click('[data-test-connected-apps-confirm-disconnect]');
+    await page.waitForFunction(
+      () =>
+        !document.querySelector('[data-test-connection="grant-claude-new"]'),
+      { timeout: 10000 },
+    );
+    assert.ok(
+      await page.$('[data-test-connection="grant-claude-old"]'),
+      "the app's other connection stays",
+    );
+    assert.deepEqual(
+      await violationsIn(page),
+      [],
+      'disconnected: no violation',
+    );
+
+    await page.click(
+      `[data-test-connection="${POLICY_TEST_FAILING_GRANT}"] [data-test-connection-disconnect]`,
+    );
+    await page.waitForSelector('[data-test-connected-apps-confirm]', {
+      timeout: 10000,
+    });
+    await page.click('[data-test-connected-apps-confirm-disconnect]');
+    await page.waitForSelector('[data-test-connected-apps-disconnect-error]', {
+      timeout: 10000,
+    });
+    assert.deepEqual(
+      await violationsIn(page),
+      [],
+      'a refused disconnect: no violation',
+    );
+  });
+
+  test('a workspace picker opened and a username being checked run under the policy', async function (assert) {
+    // The workspace list renders in the dropdown's wormhole, and the
+    // username's spinner only while the check is out: neither is on a page
+    // as it loads.
+    await page.goto(`${secureOrigin}/secure?mode=none`, {
+      waitUntil: 'networkidle0',
+    });
+    await page.evaluate(() =>
+      localStorage.setItem(
+        'boxel-secure-session',
+        JSON.stringify({
+          token: 'policy-test',
+          user: '@someone:example.test',
+          expiresAt: '2099-01-01T00:00:00.000Z',
+        }),
+      ),
+    );
+    await page.goto(`${secureOrigin}/secure/keys/key-1/share`, {
+      waitUntil: 'networkidle0',
+    });
+    let trigger =
+      '[data-test-workspace-dropdown] [data-test-pretui-select-trigger]';
+    await page.waitForSelector(trigger, { timeout: 10000 });
+    await page.click(trigger);
+    await page.waitForSelector('[data-test-pretui-select-search-input]', {
+      timeout: 10000,
+    });
+    await page.type('[data-test-pretui-select-search-input]', 'not');
+    assert.strictEqual(
+      await page.$$eval(
+        '#ember-basic-dropdown-wormhole [role="option"]',
+        (options) => options.length,
+      ),
+      2,
+      'the list is open',
+    );
+    assert.deepEqual(
+      await violationsIn(page),
+      [],
+      'the workspace list open: no violation',
+    );
+    await page.evaluate(() => localStorage.clear());
+
+    await page.goto(`${secureOrigin}/secure/register`, {
+      waitUntil: 'networkidle0',
+    });
+    await page.type('[data-test-username-field] input', 'someone-new');
+    await page.focus('[data-test-name-field]');
+    await page.waitForSelector(
+      '[data-test-username-field] [data-test-loading-indicator]',
+      { timeout: 10000 },
+    );
+    assert.deepEqual(
+      await violationsIn(page),
+      [],
+      'a username being checked: no violation',
+    );
+  });
+
   test('error and muted text on the sign-in pages meet WCAG AA contrast', async function (assert) {
     // Every page's stylesheet ships with the shell, so this one page holds
     // the error rules of all the sign-in pages.
@@ -606,8 +1365,8 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('error and muted text on the key pages meet WCAG AA contrast', async function (assert) {
-    // The key pages draw their errors on the key window's own panel, which
-    // has a theme and background of its own.
+    // The key pages draw their errors as Pret UI Alerts on the key window's
+    // own panel, which has a theme and background of its own.
     await page.goto(`${secureOrigin}/secure/keys`, {
       waitUntil: 'networkidle0',
     });
@@ -615,19 +1374,97 @@ module(basename(import.meta.filename), function (hooks) {
     assertContrast(
       assert,
       'key pages',
-      await textColors('[data-test-keys-panel]', /^\.keys-error(\[[^\]]+\])?$/),
+      await textColors(
+        '[data-test-keys-panel]',
+        /^\.pretui-alert(\[[^\]]+\])?$/,
+      ),
     );
+
+    // An Alert's text sits on its own tint, not on the panel, so it is also
+    // measured there: each tone's hue, put through the Alert rule's own
+    // background and color on a probe in the panel. The hues are a copy of
+    // Pret UI's `ALERT_COLORS`, whose comment points back here; the build
+    // exposes no rule that names them.
+    let tinted = await page.evaluate(() => {
+      let panel = document.querySelector('[data-test-keys-panel]')!;
+      let rule: CSSStyleRule | undefined;
+      let visit = (rules: CSSRuleList) => {
+        for (let r of rules) {
+          if (r instanceof CSSGroupingRule) {
+            visit(r.cssRules);
+          } else if (
+            r instanceof CSSStyleRule &&
+            /^\.pretui-alert(\[[^\]]+\])?$/.test(r.selectorText) &&
+            r.style.getPropertyValue('background-color')
+          ) {
+            rule = r;
+          }
+        }
+      };
+      for (let sheet of document.styleSheets) {
+        visit(sheet.cssRules);
+      }
+      if (!rule) {
+        return undefined;
+      }
+      let canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 1;
+      let context = canvas.getContext('2d', { willReadFrequently: true })!;
+      let toRGB = (color: string) => {
+        context.clearRect(0, 0, 1, 1);
+        context.fillStyle = color;
+        context.fillRect(0, 0, 1, 1);
+        return [...context.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+      };
+      let hues = {
+        info: 'var(--info)',
+        success: 'var(--success)',
+        warning: 'var(--warning)',
+        danger: 'var(--destructive)',
+      };
+      return Object.entries(hues).map(([tone, hue]) => {
+        let probe = document.createElement('div');
+        probe.style.setProperty('--pretui-alert-hue', hue);
+        probe.style.setProperty(
+          '--pretui-alert-mix',
+          rule!.style.getPropertyValue('--pretui-alert-mix'),
+        );
+        probe.style.setProperty(
+          'background-color',
+          rule!.style.getPropertyValue('background-color'),
+        );
+        probe.style.setProperty('color', rule!.style.getPropertyValue('color'));
+        panel.append(probe);
+        let style = getComputedStyle(probe);
+        let result = {
+          tone,
+          text: toRGB(style.color),
+          background: toRGB(style.backgroundColor),
+        };
+        probe.remove();
+        return result;
+      });
+    });
+    assert.ok(tinted, "the key pages' stylesheets hold Pret UI's Alert rule");
+    for (let { tone, text, background } of tinted ?? []) {
+      let ratio = contrast(text, background);
+      assert.ok(
+        ratio >= 4.5,
+        `key pages: a ${tone} Alert's text rgb(${text.join(', ')}) on its tint rgb(${background.join(', ')}) is ${ratio.toFixed(2)}:1`,
+      );
+    }
   });
 
-  test("the chosen radio tile's ring meets WCAG's 3:1 against the key panel, and a hovered tile's is thinner", async function (assert) {
-    // The radio tile's rules ship with the shell, so the signed-out key page
-    // holds them, under the panel whose theme and background the tiles sit
-    // on.
+  test("the chosen radio tile's ring meets WCAG's 3:1 against the key panel, and a hovered tile isn't ringed", async function (assert) {
+    // Pret UI's RadioCard ships with the shell, so the signed-out key page
+    // holds its rules. A tile is drawn under the panel, with the scoping
+    // attribute its rules carry, chosen, and its ring read as the browser
+    // resolves it there.
     await page.goto(`${secureOrigin}/secure/keys`, {
       waitUntil: 'networkidle0',
     });
     await page.waitForSelector('[data-test-keys-panel]', { timeout: 10000 });
-    let { background, rings } = await page.evaluate(() => {
+    let { background, chosen, hoverRings } = await page.evaluate(() => {
       let panel = document.querySelector('[data-test-keys-panel]')!;
       let canvas = document.createElement('canvas');
       canvas.width = canvas.height = 1;
@@ -640,22 +1477,8 @@ module(basename(import.meta.filename), function (hooks) {
         context.fillRect(0, 0, 1, 1);
         return [...context.getImageData(0, 0, 1, 1).data.slice(0, 3)];
       };
-      // A ring is a box shadow with no offset or blur: its spread is its
-      // width, and its colour is resolved under the panel's theme.
-      let ring = (boxShadow: string) => {
-        let probe = document.createElement('span');
-        probe.style.setProperty('box-shadow', boxShadow);
-        panel.append(probe);
-        let computed = getComputedStyle(probe).boxShadow;
-        probe.remove();
-        let [, color, spread] =
-          /^(\w+\([^)]*\)) 0px 0px 0px (\d+(?:\.\d+)?)px$/.exec(computed) ?? [];
-        return color
-          ? { rgb: toRGB(color), width: Number(spread) }
-          : { rgb: [], width: 0 };
-      };
-      let rings: Record<string, ReturnType<typeof ring> & { rule: string }> =
-        {};
+      let scope: string | undefined;
+      let hoverRings: string[] = [];
       let visit = (rules: CSSRuleList) => {
         for (let rule of rules) {
           if (rule instanceof CSSGroupingRule) {
@@ -665,37 +1488,153 @@ module(basename(import.meta.filename), function (hooks) {
           if (!(rule instanceof CSSStyleRule)) {
             continue;
           }
-          let state =
-            /^\.radio-tile(?:\[[^\]]+\])*(:hover|:has\(input:checked\))$/.exec(
-              rule.selectorText,
-            )?.[1];
-          let boxShadow = rule.style.getPropertyValue('box-shadow');
-          if (state && boxShadow) {
-            rings[state === ':hover' ? 'hover' : 'chosen'] = {
-              rule: `${rule.selectorText} { box-shadow: ${boxShadow} }`,
-              ...ring(boxShadow),
-            };
+          let selector = rule.selectorText;
+          if (/^\.pretui-optioncard\[data-scopedcss-[\w-]+\]$/.test(selector)) {
+            scope = /\[(data-scopedcss-[\w-]+)\]/.exec(selector)![1];
+          }
+          if (
+            /^\.pretui-optioncard(\[[^\]]+\])*:hover$/.test(selector) &&
+            rule.style.getPropertyValue('box-shadow')
+          ) {
+            hoverRings.push(selector);
           }
         }
       };
       for (let sheet of document.styleSheets) {
         visit(sheet.cssRules);
       }
-      return { background: toRGB(backgroundColor), rings };
+      if (!scope) {
+        return { background: [], chosen: undefined, hoverRings };
+      }
+      let tile = document.createElement('label');
+      tile.className = 'pretui-optioncard';
+      tile.setAttribute(scope, '');
+      tile.dataset.selected = 'true';
+      panel.append(tile);
+      // The first shadow is the ring: no offset or blur, its spread its width.
+      let [, color, spread] =
+        /^(\w+\([^)]*\)) 0px 0px 0px (\d+(?:\.\d+)?)px/.exec(
+          getComputedStyle(tile).boxShadow,
+        ) ?? [];
+      tile.remove();
+      return {
+        background: toRGB(backgroundColor),
+        chosen: color
+          ? { rgb: toRGB(color), width: Number(spread) }
+          : undefined,
+        hoverRings,
+      };
     });
 
-    let { chosen, hover } = rings;
     assert.ok(chosen, "the shell's stylesheets ring a chosen radio tile");
-    assert.ok(hover, "the shell's stylesheets ring a hovered radio tile");
-    let ratio = contrast(chosen.rgb, background);
+    assert.ok(chosen!.width > 0, `the ring is drawn (${chosen!.width}px)`);
+    let ratio = contrast(chosen!.rgb, background);
     assert.ok(
       ratio >= 3,
-      `${chosen.rule}: rgb(${chosen.rgb.join(', ')}) on rgb(${background.join(', ')}) is ${ratio.toFixed(2)}:1`,
+      `the chosen tile's ring: rgb(${chosen!.rgb.join(', ')}) on rgb(${background.join(', ')}) is ${ratio.toFixed(2)}:1`,
     );
-    assert.ok(hover.width > 0, `a hovered tile is ringed (${hover.width}px)`);
+    assert.deepEqual(
+      hoverRings,
+      [],
+      'a hovered tile is filled, never ringed, so it never reads as chosen',
+    );
+  });
+
+  test("a radio on the key panel draws its own face, and a chosen one's fill meets 3:1", async function (assert) {
+    // The shell declares a dark color scheme, under which the browser's own
+    // radio paints an unchosen one as a dark disc on the white panel, so Pret
+    // UI's RadioGroup draws every state itself. A radio is drawn under the
+    // panel, with the scoping attribute its rules carry, and read as the
+    // browser resolves it there.
+    await page.goto(`${secureOrigin}/secure/keys`, {
+      waitUntil: 'networkidle0',
+    });
+    await page.waitForSelector('[data-test-keys-panel]', { timeout: 10000 });
+    let { background, colorScheme, unchosen, chosen } = await page.evaluate(
+      () => {
+        let panel = document.querySelector('[data-test-keys-panel]')!;
+        let canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 1;
+        let context = canvas.getContext('2d', { willReadFrequently: true })!;
+        let backgroundColor = getComputedStyle(panel).backgroundColor;
+        let toRGB = (color: string) => {
+          context.fillStyle = backgroundColor;
+          context.fillRect(0, 0, 1, 1);
+          context.fillStyle = color;
+          context.fillRect(0, 0, 1, 1);
+          return [...context.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+        };
+        let scope: string | undefined;
+        let visit = (rules: CSSRuleList) => {
+          for (let rule of rules) {
+            if (rule instanceof CSSGroupingRule) {
+              visit(rule.cssRules);
+            } else if (
+              rule instanceof CSSStyleRule &&
+              /^\.pretui-radio\[data-scopedcss-[\w-]+\]$/.test(
+                rule.selectorText,
+              )
+            ) {
+              scope = /\[(data-scopedcss-[\w-]+)\]/.exec(rule.selectorText)![1];
+            }
+          }
+        };
+        for (let sheet of document.styleSheets) {
+          visit(sheet.cssRules);
+        }
+        if (!scope) {
+          return {
+            background: [],
+            colorScheme: '',
+            unchosen: undefined,
+            chosen: undefined,
+          };
+        }
+        let draw = (checked: boolean) => {
+          let radio = document.createElement('input');
+          radio.type = 'radio';
+          radio.className = 'pretui-radio';
+          radio.setAttribute(scope!, '');
+          radio.checked = checked;
+          panel.append(radio);
+          let style = getComputedStyle(radio);
+          let drawn = {
+            appearance: style.appearance,
+            fill: toRGB(style.backgroundColor),
+          };
+          radio.remove();
+          return drawn;
+        };
+        return {
+          background: toRGB(backgroundColor),
+          // The scheme the page declares to the browser, which paints its own
+          // controls under it.
+          colorScheme:
+            document
+              .querySelector('meta[name="color-scheme"]')
+              ?.getAttribute('content') ?? '',
+          unchosen: draw(false),
+          chosen: draw(true),
+        };
+      },
+    );
+
+    assert.ok(unchosen, "the shell's stylesheets draw Pret UI's radio");
+    assert.ok(chosen, 'and a chosen one');
     assert.ok(
-      hover.width < chosen.width,
-      `a hovered tile's ring (${hover.width}px) is thinner than a chosen one's (${chosen.width}px)`,
+      /dark/.test(colorScheme),
+      `the shell declares a dark color scheme (${colorScheme})`,
+    );
+    assert.strictEqual(
+      unchosen!.appearance,
+      'none',
+      'an unchosen radio is drawn by the page, not the browser',
+    );
+    assert.strictEqual(chosen!.appearance, 'none', 'so is a chosen one');
+    let ratio = contrast(chosen!.fill, background);
+    assert.ok(
+      ratio >= 3,
+      `a chosen radio's fill: rgb(${chosen!.fill.join(', ')}) on rgb(${background.join(', ')}) is ${ratio.toFixed(2)}:1`,
     );
   });
 
@@ -739,6 +1678,12 @@ module(basename(import.meta.filename), function (hooks) {
         return color === SENTINEL ? undefined : toRGB(color);
       };
       let indicators: { label: string; rgb: number[] | undefined }[] = [];
+      // A CSS-wide keyword paints no colour of its own: the property takes
+      // its inherited or initial value, which the rules that set it are
+      // measured for. A rule like `all: unset` reports one for every
+      // property it resets.
+      let paintsNothing = (value: string) =>
+        /^(unset|initial|inherit|revert|revert-layer)$/.test(value.trim());
       let visit = (rules: CSSRuleList) => {
         for (let rule of rules) {
           if (rule instanceof CSSGroupingRule) {
@@ -760,7 +1705,11 @@ module(basename(import.meta.filename), function (hooks) {
               let value = style.getPropertyValue(property);
               // An outline drawn transparent on purpose shows nothing to
               // measure.
-              if (value && !/transparent|none|rgba\([^)]*,\s*0\)/.test(value)) {
+              if (
+                value &&
+                !paintsNothing(value) &&
+                !/transparent|none|rgba\([^)]*,\s*0\)/.test(value)
+              ) {
                 indicators.push({
                   label: `${selector} { ${property}: ${value} }`,
                   rgb: paints(property, value, 'outline-color'),
@@ -768,17 +1717,18 @@ module(basename(import.meta.filename), function (hooks) {
               }
             }
           }
-          // An unticked checkbox is drawn by its edge alone, and a ticked one
-          // keeps an edge around its fill. An unchosen radio is drawn by its
-          // edge alone too, and a chosen one by an edge and dot of one colour.
+          // An unticked checkbox and an unchosen radio are drawn by their edge
+          // alone, and a ticked or chosen one keeps an edge around its fill;
+          // a chosen radio tile is ringed in its tone. Pret UI draws each from
+          // the token the panel sets.
           for (let property of [
-            '--checkbox-border-color',
-            '--checkbox-checked-border-color',
-            '--radio-border-color',
-            '--radio-checked-color',
+            '--pretui-control-border',
+            '--pretui-control-checked-border',
+            '--pretui-radio-checked-fill',
+            '--pretui-choice-card-tone',
           ]) {
             let edge = style.getPropertyValue(property);
-            if (edge) {
+            if (edge && !paintsNothing(edge)) {
               indicators.push({
                 label: `${selector} { ${property}: ${edge} }`,
                 rgb: paints('color', edge, 'color'),
@@ -786,7 +1736,7 @@ module(basename(import.meta.filename), function (hooks) {
             }
           }
           let accent = style.getPropertyValue('accent-color');
-          if (accent) {
+          if (accent && !paintsNothing(accent)) {
             indicators.push({
               label: `${selector} { accent-color: ${accent} }`,
               rgb: paints('color', accent, 'color'),
@@ -801,31 +1751,36 @@ module(basename(import.meta.filename), function (hooks) {
     });
 
     assert.ok(
-      indicators.some(({ label }) => label.includes('.radio-tile')),
+      indicators.some(({ label }) => label.includes('.pretui-optioncard')),
       "the radio tile's focus ring is among them",
     );
     assert.ok(
-      indicators.some(({ label }) => label.includes('--checkbox-border-color')),
-      "the checkbox's edge is among them",
+      indicators.some(({ label }) =>
+        /^\.pretui-radio(\[[^\]]+\])*:focus/.test(label),
+      ),
+      "the radio's focus ring is among them",
     );
     assert.ok(
       indicators.some(({ label }) =>
-        label.includes('--checkbox-checked-border-color'),
+        /^\.pretui-checkbox(\[[^\]]+\])*:focus/.test(label),
       ),
-      "a ticked checkbox's edge is among them",
+      "the checkbox's focus ring is among them",
     );
     assert.ok(
       indicators.some(({ label }) => /^a:focus /.test(label)),
       'the global link focus outline is among them',
     );
-    assert.ok(
-      indicators.some(({ label }) => label.includes('--radio-border-color')),
-      "the radio's edge is among them",
-    );
-    assert.ok(
-      indicators.some(({ label }) => label.includes('--radio-checked-color')),
-      "a chosen radio's edge and dot are among them",
-    );
+    for (let property of [
+      '--pretui-control-border',
+      '--pretui-control-checked-border',
+      '--pretui-radio-checked-fill',
+      '--pretui-choice-card-tone',
+    ]) {
+      assert.ok(
+        indicators.some(({ label }) => label.includes(property)),
+        `${property} is among them`,
+      );
+    }
     for (let { label, rgb } of indicators) {
       if (!rgb) {
         assert.ok(false, `${label}: the colour doesn't resolve on the panel`);
@@ -837,6 +1792,38 @@ module(basename(import.meta.filename), function (hooks) {
         `${label}: rgb(${rgb.join(', ')}) on rgb(${background.join(', ')}) is ${ratio.toFixed(2)}:1`,
       );
     }
+  });
+
+  test('a violation in the framed credential fields is seen', async function (assert) {
+    await page.goto(`${appOrigin}/?form=${CREDENTIAL_FORMS[0]}`, {
+      waitUntil: 'networkidle0',
+    });
+    let frame = (await (await page.$('#fields'))!.contentFrame())!;
+    await frame.waitForSelector('#credential-fields input', { timeout: 10000 });
+    // The fields' own target shows they run out of the page's process, so the
+    // listener below is the one Puppeteer installed across that boundary.
+    assert.ok(
+      browser
+        .targets()
+        .some((target) =>
+          target.url().startsWith(`${secureOrigin}/secure/credentials`),
+        ),
+      'the fields run in a process of their own, as site isolation puts them',
+    );
+    await frame.evaluate(() => {
+      let div = document.createElement('div');
+      div.setAttribute('style', 'color: red');
+      document.body.append(div);
+    });
+    await frame.waitForFunction(
+      () => (window as any).__securePolicyViolations?.length > 0,
+      { timeout: 5000 },
+    );
+    let [violation] = await violationsIn(frame);
+    assert.ok(
+      violation.startsWith('style-src-attr refused inline'),
+      `a style attribute in the frame is refused and recorded (${violation})`,
+    );
   });
 
   test('each credential form runs under the policy, framed by the app', async function (assert) {

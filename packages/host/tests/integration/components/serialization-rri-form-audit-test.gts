@@ -156,7 +156,7 @@ module('Integration | serialization | RRI form audit', function (hooks) {
       'FieldDef module is RRI form',
     );
 
-    // `packages/base/string.ts` is a re-export — `export default StringField`
+    // `packages/base/string.gts` is a re-export — `export default StringField`
     // pointing at the class defined in card-api.gts, so StringField is tagged
     // by card-api, the module that declares it.
     let stringFieldRef = identify(StringField)!;

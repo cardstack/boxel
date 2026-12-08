@@ -86,9 +86,23 @@ const contactDef: Definition = {
   type: 'field-def',
   codeRef: contactRef,
   displayName: 'Contact',
-  fields: { email: 'f0' },
+  // `e_mail` and `eXmail` differ only where `e_mail` holds an underscore, which
+  // a SQL `LIKE` pattern would read as a wildcard.
+  fields: { email: 'f0', e_mail: 'f1', eXmail: 'f2' },
   fieldDefs: {
     f0: {
+      type: 'contains',
+      isPrimitive: true,
+      isComputed: false,
+      fieldOrCard: stringRef,
+    },
+    f1: {
+      type: 'contains',
+      isPrimitive: true,
+      isComputed: false,
+      fieldOrCard: stringRef,
+    },
+    f2: {
       type: 'contains',
       isPrimitive: true,
       isComputed: false,
@@ -109,6 +123,12 @@ const policyDef: Definition = {
     tags: 'f4',
     metadata: 'f5',
     contacts: 'f6',
+    // Plural fields whose declared names are hostile to SQL text: a quote, a
+    // backslash, a leading digit and a space, and a letter outside ASCII.
+    "it's": 'f7',
+    'back\\slash': 'f8',
+    '2nd tags': 'f9',
+    naïve: 'f10',
   },
   fieldDefs: {
     f0: {
@@ -155,6 +175,30 @@ const policyDef: Definition = {
       isComputed: false,
       fieldOrCard: contactRef,
     },
+    f7: {
+      type: 'containsMany',
+      isPrimitive: true,
+      isComputed: false,
+      fieldOrCard: stringRef,
+    },
+    f8: {
+      type: 'containsMany',
+      isPrimitive: true,
+      isComputed: false,
+      fieldOrCard: stringRef,
+    },
+    f9: {
+      type: 'containsMany',
+      isPrimitive: true,
+      isComputed: false,
+      fieldOrCard: stringRef,
+    },
+    f10: {
+      type: 'containsMany',
+      isPrimitive: true,
+      isComputed: false,
+      fieldOrCard: stringRef,
+    },
   },
 };
 
@@ -181,6 +225,9 @@ function makeDefinitionLookup(): DefinitionLookup {
     },
     async lookupCachedDefinition() {
       return undefined;
+    },
+    async lookupCachedDefinitionEntry() {
+      return { status: 'not-cached' as const };
     },
     async invalidate() {
       return [];
@@ -223,6 +270,10 @@ const policies: SeededPolicy[] = [
       tags: ['vip', 'new'],
       metadata: { region: 'EU' },
       contacts: [{ email: 'p1@x.com' }, { email: 'shared@x.com' }],
+      "it's": ['match'],
+      'back\\slash': ['match'],
+      '2nd tags': ['match'],
+      naïve: ['match'],
     },
   },
   {
@@ -234,7 +285,7 @@ const policies: SeededPolicy[] = [
       customer: { id: c2, name: 'Beta' },
       tags: ['new'],
       metadata: { region: 'US' },
-      contacts: [{ email: 'p2@x.com' }],
+      contacts: [{ email: 'p2@x.com', eXmail: 'wild@x.com' }],
     },
   },
   {
@@ -246,7 +297,11 @@ const policies: SeededPolicy[] = [
       customer: { id: c1, name: 'Acme' },
       tags: ['vip'],
       metadata: { region: 'EU' },
-      contacts: [{ email: 'shared@x.com' }],
+      contacts: [{ email: 'shared@x.com', e_mail: 'tame@x.com' }],
+      "it's": ['other'],
+      'back\\slash': ['other'],
+      '2nd tags': ['other'],
+      naïve: ['other'],
     },
   },
   {
@@ -451,6 +506,52 @@ module(basename(import.meta.filename), function () {
       assert.ok(
         lastFilterSql().includes('fullkey'),
         'the json_tree `fullkey LIKE` path-anchor is used instead',
+      );
+    });
+
+    test('a plural field is searchable whatever its declared name holds', async function (assert) {
+      for (let name of ["it's", 'back\\slash', '2nd tags', 'naïve']) {
+        let { cards, meta } = await engine.searchCards(new URL(testRealmURL), {
+          filter: { on: policyRef, eq: { [name]: 'match' } },
+        });
+        assert.strictEqual(meta.page.total, 1, `one row matches on ${name}`);
+        assert.deepEqual(
+          ids(cards),
+          [`${testRealmURL}Policy/p1`],
+          `the row with a match under ${name} is found`,
+        );
+      }
+    });
+
+    test('an underscore in a field name matches only an underscore', async function (assert) {
+      // p2's contact has `eXmail: 'wild@x.com'`. Read as a `LIKE` wildcard,
+      // the `_` of `e_mail` would match its `X`.
+      let wild = await engine.searchCards(new URL(testRealmURL), {
+        filter: { on: policyRef, eq: { 'contacts.e_mail': 'wild@x.com' } },
+      });
+      assert.deepEqual(ids(wild.cards), [], 'eXmail is not read as e_mail');
+
+      let tame = await engine.searchCards(new URL(testRealmURL), {
+        filter: { on: policyRef, eq: { 'contacts.e_mail': 'tame@x.com' } },
+      });
+      assert.deepEqual(
+        ids(tame.cards),
+        [`${testRealmURL}Policy/p3`],
+        'e_mail itself is still found',
+      );
+    });
+
+    test('a page size that is not a number is refused, not spliced', async function (assert) {
+      await assert.rejects(
+        engine.searchCards(new URL(testRealmURL), {
+          filter: { on: policyRef, eq: { policyId: 'P1' } },
+          page: { size: '1; SELECT 1' as unknown as number },
+        }),
+        /page size and number must be numbers/,
+      );
+      assert.notOk(
+        executedSql.some((sql) => sql.includes('; SELECT 1')),
+        'no statement carried the page size',
       );
     });
 

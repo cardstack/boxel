@@ -31,6 +31,7 @@ import type {
   MatrixEvent as DiscreteMatrixEvent,
   Tool,
   CardMessageContent,
+  RealmPolicyForContext,
 } from '@cardstack/base/matrix-event';
 import { EventStatus } from 'matrix-js-sdk';
 import type { CardDef } from '@cardstack/base/card-api';
@@ -53,6 +54,7 @@ import {
   absolutizeSkillLinks,
   ATTACHED_MEDIA_NOT_IN_HISTORY_NOTE,
   attachedFilesToMessage,
+  buildContextMessage,
   buildPromptForModel,
   CHECK_CORRECTNESS_SUMMARY_INSTRUCTION,
   constructHistory,
@@ -70,13 +72,17 @@ import {
   toolSourceEventIdsToCarry,
   isMarkdownSkillFile,
   parseMarkdownSkill,
+  realmsOfDisabledFeatures,
   sessionSkillFeatures,
+  SKILL_FEATURE_REALMS,
+  SKILL_FEATURES,
   skillCardsToMessages,
   SKILL_INSTRUCTIONS_MESSAGE,
   TRAILING_CONTEXT_PREAMBLE,
   VIEW_ATTACHMENT_TOOL_NAME,
 } from '@cardstack/runtime-common/ai';
 import { STOPPED_TOOL_CALL_REASON } from '@cardstack/runtime-common/ai/stop';
+import { CATALOG_REALM_PREFIX } from '@cardstack/runtime-common/realm-prefixes';
 import { fulfillViewAttachmentCall } from '../lib/bot-tools/view-attachment/fulfillment.ts';
 import { roomAttachments } from '../lib/bot-tools/view-attachment/view.ts';
 import type { TextContent } from '@cardstack/runtime-common/ai/types';
@@ -329,6 +335,276 @@ Current date and time: 2025-06-11T11:43:00.533Z
       ),
       'the open file keeps its prefix form',
     );
+  });
+
+  module('a workspace the user can only read', function () {
+    const WORKSPACE = 'http://localhost:4201/example-library/';
+    const POLICY = rri(
+      'http://localhost:4201/example-library/policies/lending',
+    );
+    const LIBRARY = rri('http://localhost:4201/example-library/library');
+
+    async function contextFor(
+      realmPolicy?: RealmPolicyForContext,
+      { canRead = true }: { canRead?: boolean } = {},
+    ): Promise<string> {
+      const history: DiscreteMatrixEvent[] = [
+        {
+          type: 'm.room.message',
+          event_id: '1',
+          origin_server_ts: 1234567890,
+          content: {
+            msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+            format: 'org.matrix.custom.html',
+            body: 'What can I do here?',
+            isStreamingFinished: true,
+            data: {
+              context: {
+                submode: 'interact',
+                realmUrl: WORKSPACE,
+                realmPermissions: { canRead, canWrite: false },
+                ...(realmPolicy ? { realmPolicy } : {}),
+              },
+            },
+          },
+          sender: '@reader:localhost',
+          room_id: 'room1',
+          unsigned: { age: 1000, transaction_id: '1' },
+          status: EventStatus.SENT,
+        },
+      ];
+      return await buildContextMessage(history, '@aibot:localhost', []);
+    }
+
+    test('lists the operations its policy grants, with their conditions', async () => {
+      let context = await contextFor({
+        card: POLICY,
+        rules: [
+          {
+            targetType: { module: LIBRARY, name: 'Book' },
+            grants: [
+              { operation: 'borrow' },
+              { operation: 'renew', where: '.borrowerId == actor()' },
+            ],
+          },
+          {
+            targetType: { module: LIBRARY, name: 'Shelf' },
+            grants: [{ operation: 'addBook' }],
+          },
+        ],
+      });
+
+      assert.false(
+        context.includes('edits to its cards and files will be rejected'),
+        'the workspace is not described as refusing every change',
+      );
+      assert.true(
+        context.includes(
+          `its policy, ${POLICY}, grants them these operations.`,
+        ),
+        'the policy is named as granting operations',
+      );
+      assert.true(
+        context.includes(
+          ` - Book from ${LIBRARY}: \`borrow\`; \`renew\` when \`.borrowerId == actor()\`\n` +
+            ` - Shelf from ${LIBRARY}: \`addBook\`\n`,
+        ),
+        'each type lists its grants, each with its condition',
+      );
+      assert.true(
+        context.includes('actor() is the user (@reader:localhost)'),
+        'the condition says who actor() is',
+      );
+      assert.true(
+        context.includes(
+          'offer that operation and run it with invoke-card-operation',
+        ),
+        'the assistant is told to offer the granted operations',
+      );
+      assert.true(
+        context.includes(
+          'An operation on a type, such as a create, needs no card of that type: name the type by its module and export',
+        ),
+        'and that a create runs on its type where no card of it exists',
+      );
+    });
+
+    test('says its policy may grant operations when the policy card could not be read', async () => {
+      let context = await contextFor({ card: POLICY });
+
+      assert.true(
+        context.includes(
+          `Its policy, ${POLICY}, can still grant them operations a card's type declares, but the policy couldn't be read, so which ones is unknown.`,
+        ),
+        'the policy is named, with its grants unknown',
+      );
+      assert.true(
+        context.includes(
+          'offer that operation and run it with invoke-card-operation',
+        ),
+        'the assistant is told to offer operations rather than refuse',
+      );
+      assert.false(
+        context.includes('edits to its cards and files will be rejected'),
+        'the workspace is not described as refusing every change',
+      );
+    });
+
+    test('names a policy too large to list, and points at its card', async () => {
+      let context = await contextFor({ card: POLICY, tooLarge: true });
+
+      assert.true(
+        context.includes(
+          `its policy, ${POLICY}, grants them operations here: more than the context can list. Read that card to see which.`,
+        ),
+        'the policy is named, with the card to read for its grants',
+      );
+      assert.false(
+        context.includes('edits to its cards and files will be rejected'),
+        'the workspace is not described as refusing every change',
+      );
+    });
+
+    test('says a policy may grant operations to a user the realm admits only through it', async () => {
+      let context = await contextFor({}, { canRead: false });
+
+      assert.true(
+        context.includes(
+          "Its policy can still grant them operations a card's type declares, but the policy couldn't be read",
+        ),
+        'the policy is unknown rather than absent',
+      );
+      assert.true(
+        context.includes(
+          'offer that operation and run it with invoke-card-operation',
+        ),
+        'the assistant is told to offer operations rather than refuse',
+      );
+      assert.false(
+        context.includes('edits to its cards and files will be rejected'),
+        'the workspace is not described as refusing every change',
+      );
+      assert.true(
+        context.includes(
+          "The user can't read this workspace directly either. The realm serves them only what its policy grants, and each read needs its own grant: realm.cards.get a read, realm.cards.search a query, and realm.fs.readText (a card's .json too) a readSource. It answers anything no grant reaches as not found, so realm.fs.exists can't tell a missing file from one the user can't read, and throws rather than answer false.",
+        ),
+        'and the assistant is told what a read the policy does not grant comes back as',
+      );
+    });
+
+    test('keeps a condition on its own list line, in a code span its backticks cannot close', async () => {
+      let context = await contextFor({
+        card: POLICY,
+        rules: [
+          {
+            targetType: { module: LIBRARY, name: 'Book' },
+            grants: [
+              {
+                operation: 'renew',
+                where: '.shelf == `new`\n  || .borrowerId == actor()',
+              },
+            ],
+          },
+        ],
+      });
+
+      assert.true(
+        context.includes(
+          ` - Book from ${LIBRARY}: \`renew\` when \`\`.shelf == \`new\` || .borrowerId == actor()\`\`\n` +
+            'In a condition, actor() is the user',
+        ),
+        'the condition is on one line, fenced past its own backticks',
+      );
+    });
+
+    test('points at realm.operations.capabilities to ask the realm whether it allows an operation', async () => {
+      const ASKS =
+        'To learn whether the realm allows the user an operation now, on a given card or as a create of a given type, ask it with realm.operations.capabilities in run-realm-code, which runs nothing.';
+      let notes = {
+        'a policy whose grants are listed': await contextFor({
+          card: POLICY,
+          rules: [
+            {
+              targetType: { module: LIBRARY, name: 'Book' },
+              grants: [{ operation: 'renew', where: '.borrowerId == actor()' }],
+            },
+          ],
+        }),
+        'a policy that could not be read': await contextFor({ card: POLICY }),
+        'a policy too large to list': await contextFor({
+          card: POLICY,
+          tooLarge: true,
+        }),
+      };
+      for (let [policy, context] of Object.entries(notes)) {
+        assert.true(context.includes(ASKS), `the note for ${policy} names it`);
+        assert.false(
+          context.includes("can't read this workspace directly"),
+          `and the note for ${policy} does not tell a reader their reads are limited`,
+        );
+      }
+      assert.false(
+        (await contextFor()).includes('realm.operations.capabilities'),
+        'a workspace whose realm names no policy has nothing to ask about',
+      );
+      assert.true(
+        (await contextFor({}, { canRead: false })).includes(ASKS),
+        'the note for a user the realm admits only through its policy names it, since the policy is all that admits them',
+      );
+    });
+
+    test('says the realm judges a direct write as the operation it amounts to', async () => {
+      const JUDGES =
+        "realm.cards.update or a realm.fs write of a card's .json is the card's update (keeping its type) or create";
+      let notes = {
+        'a policy whose grants are listed': await contextFor({
+          card: POLICY,
+          rules: [
+            {
+              targetType: { module: LIBRARY, name: 'Book' },
+              grants: [{ operation: 'update' }],
+            },
+          ],
+        }),
+        'a policy that could not be read': await contextFor({ card: POLICY }),
+        'a policy too large to list': await contextFor({
+          card: POLICY,
+          tooLarge: true,
+        }),
+      };
+      for (let [policy, context] of Object.entries(notes)) {
+        assert.true(context.includes(JUDGES), `the note for ${policy} says so`);
+      }
+      assert.false(
+        (await contextFor()).includes(JUDGES),
+        'a workspace whose realm names no policy refuses every write',
+      );
+    });
+
+    test('refuses every edit when the realm names no policy', async () => {
+      let context = await contextFor();
+
+      assert.true(
+        context.includes(
+          'This workspace is read-only for the user: edits to its cards and files will be rejected.\n',
+        ),
+      );
+    });
+
+    test('refuses every edit for a user who cannot read it, where no policy is known', async () => {
+      let context = await contextFor(undefined, { canRead: false });
+
+      assert.true(
+        context.includes(
+          'This workspace is read-only for the user: edits to its cards and files will be rejected.\n',
+        ),
+        'a realm that may name no policy is not said to grant anything',
+      );
+      assert.false(
+        context.includes('invoke-card-operation'),
+        'and the assistant is not told to offer operations',
+      );
+    });
   });
 
   test('should generate a prompt from the user (viewing CardDef in code mode)', async () => {
@@ -2479,6 +2755,21 @@ Current date and time: 2025-06-11T11:43:00.533Z
     assert.true(
       systemPrompt.includes('mode `replace-key` with the card and operation'),
       'the prompt sends a rejected key to the secure window to be replaced',
+    );
+    assert.true(
+      systemPrompt.includes('click "Open the popup"'),
+      'the prompt points a blocked popup at the dialog\'s "Open the popup" button',
+    );
+    // "secure window" is an internal name: the prompt mentions the name only
+    // inside the instruction that forbids saying the name to the user.
+    assert.strictEqual(
+      systemPrompt.match(/secure window/gi)?.length,
+      1,
+      'the prompt never calls the key popup "the secure window"',
+    );
+    assert.true(
+      systemPrompt.includes('never "the secure window"'),
+      'the one mention of "secure window" forbids the name',
     );
   });
 
@@ -5513,12 +5804,14 @@ ${patchedFileSource}
       let patchEventId = addPatch(index);
       let attempt = await nextAttempt(patchEventId);
       attempts.push(attempt);
-      addWarningCheck(index, patchEventId, attempt ?? 1);
+      if (attempt !== undefined) {
+        addWarningCheck(index, patchEventId, attempt);
+      }
     }
     assert.deepEqual(
       attempts,
-      [1, 2, 3, 4],
-      'each fix message continues the count, so the fourth round is past the cap',
+      [1, 2, 3, undefined],
+      'each fix message continues the count, and past the cap no check is pending',
     );
 
     events.push({
@@ -11309,19 +11602,19 @@ module('absolutizeSkillLinks', () => {
   const INDEX = 'https://localhost:4201/skills/index.md';
 
   test('resolves a document-relative link against the skill url', () => {
-    // The skills realm is itself named `skills`, so a link relative to the
-    // index (which lives at the realm root) doubles the segment — the exact
-    // shape the ai-bot used to flatten to a 404.
     assert.strictEqual(
-      absolutizeSkillLinks('See [boxel](skills/boxel/SKILL.md).', INDEX),
-      'See [boxel](https://localhost:4201/skills/skills/boxel/SKILL.md).',
+      absolutizeSkillLinks('See [boxel](boxel/SKILL.md).', INDEX),
+      'See [boxel](https://localhost:4201/skills/boxel/SKILL.md).',
     );
   });
 
-  test('resolves against the skill url, not a shorter prefix', () => {
+  test('resolves a parent-relative link against the skill url', () => {
     assert.strictEqual(
-      absolutizeSkillLinks('[g](skills/glossary.md)', INDEX),
-      '[g](https://localhost:4201/skills/skills/glossary.md)',
+      absolutizeSkillLinks(
+        '[g](../glossary.md)',
+        'https://localhost:4201/skills/boxel/SKILL.md',
+      ),
+      '[g](https://localhost:4201/skills/glossary.md)',
     );
   });
 
@@ -11341,8 +11634,44 @@ module('absolutizeSkillLinks', () => {
     );
   });
 
+  test('leaves a [x](y) inside a fenced block or code span as written', () => {
+    let body = [
+      'Read [the rules](references/rules.md).',
+      '```ts',
+      'return [...super[getMenuItems](params)];',
+      '```',
+      '~~~',
+      'Links look like [text](url).',
+      '~~~',
+      'Write a link as `[text](url)`, or ``[a](b)`` with [a link](x.md) after.',
+      'See [`boxel/`](boxel/SKILL.md).',
+    ].join('\n');
+    assert.strictEqual(
+      absolutizeSkillLinks(body, INDEX),
+      [
+        'Read [the rules](https://localhost:4201/skills/references/rules.md).',
+        '```ts',
+        'return [...super[getMenuItems](params)];',
+        '```',
+        '~~~',
+        'Links look like [text](url).',
+        '~~~',
+        'Write a link as `[text](url)`, or ``[a](b)`` with [a link](https://localhost:4201/skills/x.md) after.',
+        'See [`boxel/`](https://localhost:4201/skills/boxel/SKILL.md).',
+      ].join('\n'),
+    );
+  });
+
+  test('a fenced block that is never closed runs to the end of the body', () => {
+    let body = '[a](a.md)\n```\n[b](b.md)\n';
+    assert.strictEqual(
+      absolutizeSkillLinks(body, INDEX),
+      '[a](https://localhost:4201/skills/a.md)\n```\n[b](b.md)\n',
+    );
+  });
+
   test('leaves the body untouched when the id is not an absolute url', () => {
-    let body = '[boxel](skills/boxel/SKILL.md)';
+    let body = '[boxel](boxel/SKILL.md)';
     assert.strictEqual(
       absolutizeSkillLinks(body, '@cardstack/skills/index.md'),
       body,
@@ -11356,27 +11685,51 @@ module('absolutizeSkillLinks', () => {
         id: INDEX,
         attributes: {
           title: 'Index',
-          instructions: 'Read [boxel](skills/boxel/SKILL.md).',
+          instructions: 'Read [boxel](boxel/SKILL.md).',
         },
       },
     ]);
     assert.true(
-      message.includes(
-        '[boxel](https://localhost:4201/skills/skills/boxel/SKILL.md)',
-      ),
+      message.includes('[boxel](https://localhost:4201/skills/boxel/SKILL.md)'),
       'the prompt carries a copy-ready absolute url',
     );
   });
 });
 
-module('skill feature sections', () => {
+module('skill feature sections', (hooks) => {
+  // The tests register a stand-in feature of their own, so they hold whatever
+  // features are registered, and put back what the registries held for it.
+  // They are read-only by type.
+  const FEATURE = 'stand-in-feature';
+  let features = SKILL_FEATURES as Record<string, string>;
+  let featureRealms = SKILL_FEATURE_REALMS as Record<string, string[]>;
+  let savedFeature: string | undefined;
+  let savedRealms: string[] | undefined;
+  hooks.beforeEach(() => {
+    savedFeature = features[FEATURE];
+    savedRealms = featureRealms[FEATURE];
+    features[FEATURE] = 'Does nothing.';
+  });
+  hooks.afterEach(() => {
+    if (savedFeature) {
+      features[FEATURE] = savedFeature;
+    } else {
+      delete features[FEATURE];
+    }
+    if (savedRealms) {
+      featureRealms[FEATURE] = savedRealms;
+    } else {
+      delete featureRealms[FEATURE];
+    }
+  });
+
   const INDEX = 'https://localhost:4201/skills/index.md';
   const instructions = [
     'Before.',
     '',
-    '<!-- feature:catalog-reuse -->',
+    `<!-- feature:${FEATURE} -->`,
     'Search the catalog first.',
-    '<!-- /feature:catalog-reuse -->',
+    `<!-- /feature:${FEATURE} -->`,
     '',
     'After.',
   ].join('\n');
@@ -11394,7 +11747,7 @@ module('skill feature sections', () => {
   });
 
   test('keeps a feature section, without its markers, when its feature is enabled', () => {
-    let [message] = skillCardsToMessages([skill], ['catalog-reuse']);
+    let [message] = skillCardsToMessages([skill], [FEATURE]);
     assert.true(message.includes('Search the catalog first.'));
     assert.false(message.includes('feature:'), 'the markers are removed');
   });
@@ -11410,16 +11763,16 @@ module('skill feature sections', () => {
     assert.deepEqual(sessionSkillFeatures([], bot), []);
     assert.deepEqual(
       sessionSkillFeatures(
-        [message(user, 'boxel-debug:feature:enable:catalog-reuse')],
+        [message(user, `boxel-debug:feature:enable:${FEATURE}`)],
         bot,
       ),
-      ['catalog-reuse'],
+      [FEATURE],
     );
     assert.deepEqual(
       sessionSkillFeatures(
         [
-          message(user, 'boxel-debug:feature:enable:catalog-reuse'),
-          message(user, 'boxel-debug:feature:disable:catalog-reuse'),
+          message(user, `boxel-debug:feature:enable:${FEATURE}`),
+          message(user, `boxel-debug:feature:disable:${FEATURE}`),
         ],
         bot,
       ),
@@ -11428,11 +11781,42 @@ module('skill feature sections', () => {
     );
     assert.deepEqual(
       sessionSkillFeatures(
-        [message(bot, 'boxel-debug:feature:enable:catalog-reuse')],
+        [message(bot, `boxel-debug:feature:enable:${FEATURE}`)],
         bot,
       ),
       [],
       'the bot cannot enable a feature',
     );
+    assert.deepEqual(
+      sessionSkillFeatures(
+        [message(user, 'boxel-debug:feature:enable:constructor')],
+        bot,
+      ),
+      [],
+      'a name inherited from Object.prototype is not a feature',
+    );
+  });
+
+  // The type of SKILL_FEATURE_REALMS rejects an unregistered key only while
+  // SKILL_FEATURES has an entry: against an empty registry TypeScript skips
+  // the excess-property check. A realm under an unregistered key would be
+  // left out of every room's searches, with no command that can enable it.
+  test('every feature that gates realms is a registered feature', () => {
+    assert.deepEqual(
+      Object.keys(SKILL_FEATURE_REALMS).filter(
+        (feature) => !Object.hasOwn(SKILL_FEATURES, feature),
+      ),
+      [],
+    );
+  });
+
+  test('the catalog is searched in a room that enabled no feature', () => {
+    assert.false(realmsOfDisabledFeatures([]).includes(CATALOG_REALM_PREFIX));
+  });
+
+  test("a feature's realms are left out until the room enables it", () => {
+    featureRealms[FEATURE] = ['@cardstack/some-realm/'];
+    assert.deepEqual(realmsOfDisabledFeatures([]), ['@cardstack/some-realm/']);
+    assert.deepEqual(realmsOfDisabledFeatures([FEATURE]), []);
   });
 });

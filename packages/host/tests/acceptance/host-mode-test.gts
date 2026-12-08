@@ -5,6 +5,7 @@ import {
   currentURL,
   scrollTo,
   settled,
+  triggerEvent,
   triggerKeyEvent,
   visit,
   waitFor,
@@ -16,9 +17,22 @@ import { getPageTitle } from 'ember-page-title/test-support';
 import window from 'ember-window-mock';
 import { module, test } from 'qunit';
 
-import { Deferred, type HostRoutingRule } from '@cardstack/runtime-common';
+import {
+  Deferred,
+  hostRouteAddress,
+  isCardInstance,
+  validateHostRoutes,
+  VirtualNetwork,
+  type CardAPIForMatching,
+  type HostRoute,
+  type HostRouteTypeInfo,
+  type HostRoutingRule,
+  type RawHostRoutingRule,
+} from '@cardstack/runtime-common';
 
-import HostModeService from '@cardstack/host/services/host-mode-service';
+import HostModeService, {
+  type HostDynamicRoutes,
+} from '@cardstack/host/services/host-mode-service';
 import type StoreService from '@cardstack/host/services/store';
 
 import {
@@ -31,11 +45,13 @@ import {
   setupAuthEndpoints,
   setupUserSubscription,
   realmConfigCardJSON,
-  fixtureImageURL,
 } from '../helpers';
 import { viewCardDemoCardSource } from '../helpers/cards/view-card-demo';
 import { setupMockMatrix } from '../helpers/mock-matrix';
 import { setupApplicationTest } from '../helpers/setup';
+
+import type { CardDef as CardDefType } from '@cardstack/base/card-api';
+import type * as HrefToModule from '@cardstack/base/href-to';
 
 let testHostModeRealmURLWithoutRealm = testHostModeRealmURL.replace(
   /\/test\/?$/,
@@ -94,7 +110,167 @@ class StubHijackedOriginHostModeService extends StubRoutingHostModeService {
   }
 }
 
+// Dynamic routes arrive on the same config meta tag as the routing map, so
+// stub the raw config read, with routes validated here the way the server
+// validates them; the service checks the value as it checks the injected
+// one. The fixed rule stays in
+// `hostRoutingMap`, where the server puts it.
+const DYNAMIC_ROUTE_RULES: RawHostRoutingRule[] = [
+  { path: '/terms', instance: { id: `${testHostModeRealmURL}Pet/mango` } },
+  // Ahead of the card id templates that also fit a post's id, so that it is
+  // the canonical route of a post.
+  {
+    path: '/posts/:slug',
+    type: { module: `${testHostModeRealmURL}post`, name: 'Post' },
+    match: { slug: ':slug' },
+  },
+  { path: '/pets/:pet', card: './Pet/:pet' },
+  {
+    path: '/by-name/:name',
+    type: { module: `${testHostModeRealmURL}pet`, name: 'Pet' },
+    match: { name: ':name' },
+  },
+  {
+    path: '/folders/:folder',
+    card: './:folder/index',
+    routes: [{ path: '/:item', card: './:folder/:item' }],
+  },
+  { path: '/old-pets/:pet', redirectTo: '/pets/:pet', statusCode: 301 },
+  { path: '/files/:name', card: './:name' },
+  // Matches a card's own path, `/Pet/<id>`, but names no card there.
+  { path: '/Pet/:pet', card: './Pets/:pet' },
+];
+
+function dynamicRoutes(): readonly HostRoute[] {
+  let petKey = `${testHostModeRealmURL}pet/Pet`;
+  let postKey = `${testHostModeRealmURL}post/Post`;
+  let types: Record<string, HostRouteTypeInfo> = {
+    [petKey]: {
+      key: petKey,
+      types: [petKey],
+      isCardType: true,
+      fields: { name: { type: 'contains', isPrimitive: true } },
+    },
+    [postKey]: {
+      key: postKey,
+      types: [postKey],
+      isCardType: true,
+      fields: { slug: { type: 'contains', isPrimitive: true } },
+    },
+  };
+  let { routes, warnings } = validateHostRoutes(DYNAMIC_ROUTE_RULES, {
+    realmURL: new URL(testHostModeRealmURL),
+    virtualNetwork: new VirtualNetwork(),
+    lookupType: (ref) => types[`${ref.module}/${ref.name}`],
+  });
+  let dropped = warnings.filter((w) => w.dropped);
+  if (dropped.length > 0) {
+    throw new Error(`test routes were dropped: ${JSON.stringify(dropped)}`);
+  }
+  return routes;
+}
+
+class StubDynamicRoutingHostModeService extends StubHostModeService {
+  get hostRoutingMap(): HostRoutingRule[] {
+    return [{ path: '/test/terms', id: `${testHostModeRealmURL}Pet/mango` }];
+  }
+
+  get hostDynamicRoutesConfig(): HostDynamicRoutes {
+    return { realmURL: testHostModeRealmURL, routes: dynamicRoutes() };
+  }
+}
+
+// The routing map of a full page load the server served through a dynamic
+// route: it carries a serve rule for that page's path next to the fixed
+// rules.
+class StubBootstrappedDynamicRoutingHostModeService extends StubDynamicRoutingHostModeService {
+  get hostRoutingMap(): HostRoutingRule[] {
+    return [
+      ...super.hostRoutingMap,
+      { path: '/test/by-name/Mango', id: `${testHostModeRealmURL}Pet/mango` },
+    ];
+  }
+}
+
+class StubMalformedDynamicRoutingHostModeService extends StubDynamicRoutingHostModeService {
+  get hostDynamicRoutesConfig(): HostDynamicRoutes {
+    return { ...super.hostDynamicRoutesConfig, realmURL: 'not a realm url' };
+  }
+}
+
+// A page served on a host URL whose URL and path differ from the realm's:
+// the realm `https://app.boxel.ai/example-user/example-blog/` at its Boxel
+// Space URL. The server translates the realm's URL to the host URL in every
+// response there, the page's config included, so the config names the host
+// URL and the realm's own URL never reaches the page. No test server
+// translates, so the stub gives the config as the server sends it.
+const HOST_URL_ORIGIN = 'https://example-user.boxel.space';
+const HOST_URL = `${HOST_URL_ORIGIN}/example-blog/`;
+const HOST_URL_REALM_URL = 'https://app.boxel.ai/example-user/example-blog/';
+
+class StubHostURLHostModeService extends HostModeService {
+  get isActive() {
+    return true;
+  }
+
+  get hostModeOrigin() {
+    return HOST_URL_ORIGIN;
+  }
+
+  // A fixed route, and the serve rule the server adds for the dynamically
+  // routed page it served, both under the host URL's path.
+  get hostRoutingMap(): HostRoutingRule[] {
+    return [
+      { path: '/example-blog/about', id: `${HOST_URL}Page/about` },
+      { path: '/example-blog/posts/hello', id: `${HOST_URL}Post/hello` },
+    ];
+  }
+
+  get hostDynamicRoutesConfig(): HostDynamicRoutes {
+    let { routes, warnings } = validateHostRoutes(
+      [
+        { path: '/about', instance: { id: `${HOST_URL}Page/about` } },
+        { path: '/posts/:slug', card: './Post/:slug' },
+      ],
+      {
+        realmURL: new URL(HOST_URL),
+        virtualNetwork: new VirtualNetwork(),
+        lookupType: () => undefined,
+      },
+    );
+    let dropped = warnings.filter((w) => w.dropped);
+    if (dropped.length > 0) {
+      throw new Error(`test routes were dropped: ${JSON.stringify(dropped)}`);
+    }
+    return { realmURL: HOST_URL, routes };
+  }
+}
+
+// Registers `Stub` as the host mode service. The services that hold it are
+// made again too: the realm's index renders each card's head, whose og:url
+// is a link, so the link service may already hold the host mode service from
+// before, and the link navigation service may hold both. The link service is
+// looked up at once, as the app's boot does, so that `hrefTo` finds it.
+function useHostModeService(context: object, Stub: typeof HostModeService) {
+  let owner = getOwner(context)!;
+  let ownerWithUnregister = owner as {
+    unregister?: (fullName: string) => void;
+  };
+  ownerWithUnregister.unregister?.('service:host-mode-service');
+  owner.register('service:host-mode-service', Stub);
+  ownerWithUnregister.unregister?.('service:host-link-navigation');
+  ownerWithUnregister.unregister?.('service:host-route-links');
+  owner.lookup('service:host-route-links');
+}
+
 module('Acceptance | host mode tests', function (hooks) {
+  // The `hrefTo` helper of the loader the app renders with, which the link
+  // page's routed link calls. Set by the tests that use that page.
+  let linkHrefTo: (typeof HrefToModule)['hrefTo'] | undefined;
+  hooks.afterEach(function () {
+    linkHrefTo = undefined;
+  });
+
   setupApplicationTest(hooks);
   setupLocalIndexing(hooks);
   setupOnSave(hooks);
@@ -107,12 +283,7 @@ module('Acceptance | host mode tests', function (hooks) {
   let { setActiveRealms, setExpiresInSec, createAndJoinRoom } = mockMatrixUtils;
 
   hooks.beforeEach(function (this) {
-    let owner = getOwner(this)!;
-    let ownerWithUnregister = owner as {
-      unregister?: (fullName: string) => void;
-    };
-    ownerWithUnregister.unregister?.('service:host-mode-service');
-    owner.register('service:host-mode-service', StubHostModeService);
+    useHostModeService(this, StubHostModeService);
   });
 
   hooks.beforeEach(async function () {
@@ -131,7 +302,7 @@ module('Acceptance | host mode tests', function (hooks) {
     cardApi = await loader.import('@cardstack/base/card-api');
     string = await loader.import('@cardstack/base/string');
 
-    let { field, contains, CardDef, Component } = cardApi;
+    let { field, contains, linksTo, CardDef, Component } = cardApi;
     let { default: StringField } = string;
 
     class Pet extends CardDef {
@@ -305,6 +476,105 @@ module('Acceptance | host mode tests', function (hooks) {
       };
     }
 
+    class Post extends CardDef {
+      static displayName = 'Post';
+      @field slug = contains(StringField);
+      @field cardTitle = contains(StringField, {
+        computeVia: function (this: Post) {
+          return this.slug;
+        },
+      });
+      static isolated = class Isolated extends Component<typeof this> {
+        <template>
+          <h2 data-test-post-isolated={{@model.slug}}><@fields.slug /></h2>
+        </template>
+      };
+    }
+    // A page of links, one for each way a click on a link can go.
+    class LinkPage extends CardDef {
+      static displayName = 'Link Page';
+      @field post = linksTo(Post);
+      // A post whose slug another post shares, and sorts after it.
+      @field twin = linksTo(Post);
+
+      static isolated = class Isolated extends Component<typeof this> {
+        realm = testHostModeRealmURL;
+        handle = (event: Event) => event.preventDefault();
+        routedHref = (card: CardDefType | null | undefined) =>
+          linkHrefTo?.(card);
+
+        <template>
+          <nav>
+            <a
+              data-test-link='routed'
+              href={{this.routedHref @model.post}}
+            >Routed</a>
+            <a
+              data-test-link='routed-twin'
+              href={{this.routedHref @model.twin}}
+            >Routed twin</a>
+            <a
+              data-test-link='non-ascii'
+              href='{{this.realm}}posts/josé'
+            >Non-ASCII</a>
+            <a data-test-link='by-hand' href='{{this.realm}}by-name/Mango'>By
+              hand</a>
+            <a data-test-link='own-url' href='{{this.realm}}Pet/mango'>Own URL</a>
+            <a data-test-link='fixed' href='{{this.realm}}terms'>Fixed</a>
+            <a
+              data-test-link='redirect'
+              href='{{this.realm}}old-pets/mango'
+            >Redirect</a>
+            <a
+              data-test-link='missing'
+              href='{{this.realm}}posts/no-such-post'
+            >Missing</a>
+            <a
+              data-test-link='failing'
+              href='{{this.realm}}pets/unavailable'
+            >Failing</a>
+            <a
+              data-test-link='new-tab'
+              target='_blank'
+              rel='noopener noreferrer'
+              href='{{this.realm}}posts/trail-runner'
+            >New tab</a>
+            <a
+              data-test-link='download'
+              download
+              href='{{this.realm}}posts/trail-runner'
+            >Download</a>
+            <a
+              data-test-link='query'
+              href='{{this.realm}}posts/trail-runner?ref=list'
+            >Query</a>
+            <a
+              data-test-link='fragment'
+              href='{{this.realm}}posts/trail-runner#comments'
+            >Fragment</a>
+            <a data-test-link='same-page-fragment' href='#links'>Same page</a>
+            <a
+              data-test-link='file'
+              href='{{this.realm}}spring-guide.md'
+            >File</a>
+            <a
+              data-test-link='other-realm'
+              href='http://test-realm/user/other/posts/trail-runner'
+            >Other realm</a>
+            <a
+              data-test-link='other-site'
+              href='https://boxel.example/posts/trail-runner'
+            >Other site</a>
+            <a
+              data-test-link='handled'
+              href='{{this.realm}}posts/trail-runner'
+              {{on 'click' this.handle}}
+            >Handled</a>
+          </nav>
+        </template>
+      };
+    }
+
     await setupAcceptanceTestRealm({
       realmURL: testHostModeRealmURL,
       mockMatrixUtils,
@@ -314,6 +584,70 @@ module('Acceptance | host mode tests', function (hooks) {
       contents: {
         ...SYSTEM_CARD_FIXTURE_CONTENTS,
         'pet.gts': { Pet },
+        'post.gts': { Post },
+        'link-page.gts': { LinkPage },
+        'Post/trail-runner.json': {
+          data: {
+            attributes: { slug: 'trail-runner' },
+            meta: {
+              adoptsFrom: {
+                module: `${testHostModeRealmURL}post`,
+                name: 'Post',
+              },
+            },
+          },
+        },
+        'Post/twin-a.json': {
+          data: {
+            attributes: { slug: 'twin' },
+            meta: {
+              adoptsFrom: {
+                module: `${testHostModeRealmURL}post`,
+                name: 'Post',
+              },
+            },
+          },
+        },
+        'Post/twin-b.json': {
+          data: {
+            attributes: { slug: 'twin' },
+            meta: {
+              adoptsFrom: {
+                module: `${testHostModeRealmURL}post`,
+                name: 'Post',
+              },
+            },
+          },
+        },
+        'Post/jose.json': {
+          data: {
+            attributes: { slug: 'josé' },
+            meta: {
+              adoptsFrom: {
+                module: `${testHostModeRealmURL}post`,
+                name: 'Post',
+              },
+            },
+          },
+        },
+        'LinkPage/index.json': {
+          data: {
+            relationships: {
+              post: {
+                links: { self: `${testHostModeRealmURL}Post/trail-runner` },
+              },
+              twin: {
+                links: { self: `${testHostModeRealmURL}Post/twin-b` },
+              },
+            },
+            meta: {
+              adoptsFrom: {
+                module: `${testHostModeRealmURL}link-page`,
+                name: 'LinkPage',
+              },
+            },
+          },
+        },
         'whitepaper.gts': { Whitepaper },
         'view-card-demo.gts': viewCardDemoCardSource,
         'tall-stack-card.gts': { TallStackCard },
@@ -511,22 +845,52 @@ module('Acceptance | host mode tests', function (hooks) {
     setActiveRealms([testHostModeRealmURL]);
   });
 
-  test('visiting a default width card in host mode', async function (assert) {
+  test('a published page draws a default width card full width, with no background and no border', async function (assert) {
     await visit('/test/Pet/mango.json');
-
-    assert.dom('[data-test-host-mode-content]').hasStyle({
-      'background-image': `url("${fixtureImageURL(
-        '/test-fixtures/realm-images/pawel-czerwinski-Ly-ZLa-A5jti-Y-unsplash.jpg',
-      )}")`,
-    });
 
     assert
       .dom(`[data-test-host-mode-card="${testHostModeRealmURL}Pet/mango"]`)
       .exists();
-    assert.dom('[data-test-host-mode-content]').hasNoClass('is-wide');
+    assert
+      .dom('[data-test-host-mode-content]')
+      .hasStyle(
+        { 'background-image': 'none' },
+        'the realm background is not drawn',
+      );
+    assert
+      .dom('[data-test-host-mode-primary-card]')
+      .hasStyle(
+        { 'box-shadow': 'none', 'border-radius': '0px' },
+        'the card has no border and no rounded corners',
+      );
+    let content = document.querySelector<HTMLElement>(
+      '[data-test-host-mode-content]',
+    )!;
+    let card = document.querySelector<HTMLElement>(
+      '[data-test-host-mode-primary-card]',
+    )!;
+    assert.strictEqual(
+      card.offsetWidth,
+      content.clientWidth,
+      'the card spans the full width',
+    );
     assert.strictEqual(getPageTitle(), 'Mango');
 
     await percySnapshot(assert);
+
+    let stackedCardId = `${testHostModeRealmURL}ViewCardDemo/secondary`;
+    let hostModeStackValue = encodeURIComponent(
+      JSON.stringify([stackedCardId]),
+    );
+    await visit(`/test/Pet/mango.json?hostModeStack=${hostModeStackValue}`);
+    assert
+      .dom(
+        `[data-test-host-mode-stack-item="${stackedCardId}"] [data-test-host-mode-card-loaded]`,
+      )
+      .hasStyle(
+        { 'border-radius': '20px' },
+        'a card opened on top keeps its rounded corners',
+      );
   });
 
   test('visiting a full width card in host mode', async function (assert) {
@@ -1408,12 +1772,7 @@ module('Acceptance | host mode tests', function (hooks) {
     // capturing it out here would read the real page's origin instead.
 
     hooks.beforeEach(function (this) {
-      let owner = getOwner(this)!;
-      let ownerWithUnregister = owner as {
-        unregister?: (fullName: string) => void;
-      };
-      ownerWithUnregister.unregister?.('service:host-mode-service');
-      owner.register('service:host-mode-service', StubRoutingHostModeService);
+      useHostModeService(this, StubRoutingHostModeService);
     });
 
     test('a serve rule still renders its target card', async function (assert) {
@@ -1473,15 +1832,7 @@ module('Acceptance | host mode tests', function (hooks) {
       // transitions (it is a declared query param), so resolving a
       // realm-relative target against `hostModeOrigin` would turn every
       // redirect rule into an open redirect to a visitor-chosen origin.
-      let owner = getOwner(this)!;
-      let ownerWithUnregister = owner as {
-        unregister?: (fullName: string) => void;
-      };
-      ownerWithUnregister.unregister?.('service:host-mode-service');
-      owner.register(
-        'service:host-mode-service',
-        StubHijackedOriginHostModeService,
-      );
+      useHostModeService(this, StubHijackedOriginHostModeService);
 
       await visit('/test/tos');
 
@@ -1513,17 +1864,862 @@ module('Acceptance | host mode tests', function (hooks) {
     });
   });
 
+  module('with dynamic routes', function (hooks) {
+    // In-app transitions to paths only a dynamic route resolves. A full
+    // page load of one is resolved by serve-index; here the route resolves
+    // it in the browser, with lookups that go through the app's own fetch.
+    let lookups: string[];
+    // When set, a route search waits for it, after fulfilling
+    // `searchStarted`.
+    let searchGate: Deferred<void> | undefined;
+    let searchStarted: Deferred<void> | undefined;
+    // When set, each route search adds a gate of its own here and waits for
+    // it, so a test can let searches finish in an order it chooses.
+    let heldSearches: Deferred<void>[] | undefined;
+    let failingCardURL = `${testHostModeRealmURL}Pet/unavailable`;
+    let handler = async (request: Request) => {
+      let accept = request.headers.get('Accept') ?? '';
+      if (
+        accept.includes('card+json') &&
+        (request.url.endsWith('_search') ||
+          request.url.startsWith(`${testHostModeRealmURL}Pet/`) ||
+          request.url.startsWith(`${testHostModeRealmURL}ViewCardDemo/`))
+      ) {
+        lookups.push(`${request.method} ${request.url}`);
+      }
+      if (searchGate && request.url.endsWith('_search')) {
+        searchStarted?.fulfill();
+        await searchGate.promise;
+      }
+      if (heldSearches && request.url.endsWith('_search')) {
+        let gate = new Deferred<void>();
+        heldSearches.push(gate);
+        await gate.promise;
+      }
+      if (request.method === 'GET' && request.url === failingCardURL) {
+        return new Response('unavailable', { status: 503 });
+      }
+      return null;
+    };
+
+    hooks.beforeEach(function (this) {
+      useHostModeService(this, StubDynamicRoutingHostModeService);
+      lookups = [];
+      searchGate = undefined;
+      searchStarted = undefined;
+      heldSearches = undefined;
+      getService('network').virtualNetwork.mount(handler, { prepend: true });
+    });
+
+    hooks.afterEach(function () {
+      getService('network').virtualNetwork.unmount(handler);
+    });
+
+    test('a card id template route renders the card its path names', async function (assert) {
+      await visit('/test/pets/mango');
+
+      assert
+        .dom(`[data-test-host-mode-card="${testHostModeRealmURL}Pet/mango"]`)
+        .exists();
+      assert.dom('[data-test-pet-isolated="Mango"]').exists();
+      assert.strictEqual(currentURL(), '/test/pets/mango');
+    });
+
+    test('a field-match route renders the card whose field matches', async function (assert) {
+      await visit('/test/by-name/Mango');
+
+      assert
+        .dom(`[data-test-host-mode-card="${testHostModeRealmURL}Pet/mango"]`)
+        .exists();
+      assert.ok(
+        lookups.some((l) => l.endsWith('_search')),
+        'the route searched the realm',
+      );
+    });
+
+    test('a nested route renders the card its child route names', async function (assert) {
+      await visit('/test/folders/ViewCardDemo/secondary');
+
+      assert
+        .dom(
+          `[data-test-host-mode-card="${testHostModeRealmURL}ViewCardDemo/secondary"]`,
+        )
+        .exists();
+    });
+
+    test('moving from one dynamic page to another inside the app renders each card', async function (assert) {
+      await visit('/test/folders/ViewCardDemo');
+      assert
+        .dom(
+          `[data-test-host-mode-card="${testHostModeRealmURL}ViewCardDemo/index"]`,
+        )
+        .exists();
+
+      await visit('/test/pets/mango');
+      assert
+        .dom(`[data-test-host-mode-card="${testHostModeRealmURL}Pet/mango"]`)
+        .exists();
+      assert.dom('[data-test-host-mode-404]').doesNotExist();
+    });
+
+    test('a stack change on a dynamic page runs no lookup again', async function (assert) {
+      await visit('/test/by-name/Mango');
+      lookups = [];
+
+      let hostModeStackValue = encodeURIComponent(
+        JSON.stringify([`${testHostModeRealmURL}ViewCardDemo/secondary`]),
+      );
+      await visit(`/test/by-name/Mango?hostModeStack=${hostModeStackValue}`);
+
+      assert
+        .dom(`[data-test-host-mode-card="${testHostModeRealmURL}Pet/mango"]`)
+        .exists();
+      assert.notOk(
+        lookups.some((l) => l.endsWith('_search')),
+        'the current page keeps its card',
+      );
+    });
+
+    test('coming back to a dynamic page runs its lookup again', async function (assert) {
+      await visit('/test/by-name/Mango');
+      await visit('/test/folders/ViewCardDemo');
+      lookups = [];
+
+      await visit('/test/by-name/Mango');
+
+      assert
+        .dom(`[data-test-host-mode-card="${testHostModeRealmURL}Pet/mango"]`)
+        .exists();
+      assert.ok(
+        lookups.some((l) => l.endsWith('_search')),
+        'a path from an earlier page is resolved again',
+      );
+    });
+
+    test('a lookup that finishes after the visitor moved on is not rendered', async function (assert) {
+      searchGate = new Deferred<void>();
+      searchStarted = new Deferred<void>();
+      let first = visit('/test/by-name/Mango').catch(() => {
+        // Aborted by the second visit.
+      });
+      await searchStarted.promise;
+      // The visitor moves on while the first lookup still waits.
+      let gate = searchGate;
+      searchGate = undefined;
+      let second = visit('/test/folders/ViewCardDemo');
+      gate.fulfill();
+      await second;
+      await first;
+      await settled();
+
+      assert.strictEqual(currentURL(), '/test/folders/ViewCardDemo');
+      assert
+        .dom(
+          `[data-test-host-mode-card="${testHostModeRealmURL}ViewCardDemo/index"]`,
+        )
+        .exists();
+      assert
+        .dom(`[data-test-host-mode-card="${testHostModeRealmURL}Pet/mango"]`)
+        .doesNotExist('the late result of the first lookup is dropped');
+    });
+
+    test('a lookup that finishes after the visitor moved on is not kept for its path', async function (assert) {
+      searchGate = new Deferred<void>();
+      searchStarted = new Deferred<void>();
+      let first = visit('/test/by-name/Mango').catch(() => {
+        // Aborted by the second visit.
+      });
+      await searchStarted.promise;
+      let gate = searchGate;
+      searchGate = undefined;
+      let second = visit('/test/folders/ViewCardDemo');
+      gate.fulfill();
+      await second;
+      await first;
+      await settled();
+      lookups = [];
+
+      await visit('/test/by-name/Mango');
+
+      assert
+        .dom(`[data-test-host-mode-card="${testHostModeRealmURL}Pet/mango"]`)
+        .exists();
+      assert.ok(
+        lookups.some((l) => l.endsWith('_search')),
+        'the path the visitor never saw is resolved afresh',
+      );
+    });
+
+    test('leaving a dynamic page through a fixed route and coming back runs its lookup again', async function (assert) {
+      await visit('/test/by-name/Mango');
+      await visit('/test/terms');
+      lookups = [];
+
+      await visit('/test/by-name/Mango');
+
+      assert
+        .dom(`[data-test-host-mode-card="${testHostModeRealmURL}Pet/mango"]`)
+        .exists();
+      assert.ok(
+        lookups.some((l) => l.endsWith('_search')),
+        'the dynamic page is resolved afresh',
+      );
+    });
+
+    test('a malformed dynamic routes config falls back to loading the path as a card URL', async function (assert) {
+      useHostModeService(this, StubMalformedDynamicRoutingHostModeService);
+
+      await visit('/test/Pet/mango');
+
+      assert
+        .dom(`[data-test-host-mode-card="${testHostModeRealmURL}Pet/mango"]`)
+        .exists();
+      assert.dom('[data-card-error]').doesNotExist();
+    });
+
+    module(
+      'after a full page load of a dynamically routed page',
+      function (hooks) {
+        hooks.beforeEach(function (this) {
+          useHostModeService(
+            this,
+            StubBootstrappedDynamicRoutingHostModeService,
+          );
+        });
+
+        test('the first render keeps the served card without a lookup', async function (assert) {
+          await visit('/test/by-name/Mango');
+
+          assert
+            .dom(
+              `[data-test-host-mode-card="${testHostModeRealmURL}Pet/mango"]`,
+            )
+            .exists();
+          assert.dom('[data-test-host-mode-404]').doesNotExist();
+          assert.notOk(
+            lookups.some((l) => l.endsWith('_search')),
+            'the serve rule the server added is used',
+          );
+        });
+
+        test('coming back to the served page runs its lookup again', async function (assert) {
+          await visit('/test/by-name/Mango');
+          await visit('/test/folders/ViewCardDemo');
+          lookups = [];
+
+          await visit('/test/by-name/Mango');
+
+          assert
+            .dom(
+              `[data-test-host-mode-card="${testHostModeRealmURL}Pet/mango"]`,
+            )
+            .exists();
+          assert.ok(
+            lookups.some((l) => l.endsWith('_search')),
+            'the serve rule counts only for the first render',
+          );
+        });
+      },
+    );
+
+    test('a dynamic redirect replaces the location with its filled target', async function (assert) {
+      await visit('/test/old-pets/mango?utm_source=newsletter');
+
+      assert.strictEqual(
+        window.location.href,
+        `${window.location.origin}/test/pets/mango?utm_source=newsletter`,
+      );
+    });
+
+    test('a path no route resolves shows the not-found page', async function (assert) {
+      await visit('/test/pets/nobody');
+
+      await waitFor('[data-test-host-mode-404]');
+      assert
+        .dom('[data-test-host-mode-404]')
+        .containsText('This page could not be found.');
+    });
+
+    test('a failed lookup shows an error, not the not-found page', async function (assert) {
+      try {
+        await visit('/test/pets/unavailable');
+      } catch (e) {
+        // The transition ends in the index route's error state.
+        assert.strictEqual(
+          (e as Error).name,
+          'HostRouteResolutionError',
+          'the lookup error ends the transition',
+        );
+      }
+      await settled();
+
+      assert.dom('[data-card-error]').exists();
+      assert
+        .dom('[data-card-error]')
+        .containsText('This page could not be loaded.');
+      assert
+        .dom('[data-card-error]')
+        .doesNotContainText(failingCardURL, 'the lookup URL is not shown');
+      assert
+        .dom('[data-card-error]')
+        .doesNotContainText('503', 'the lookup status is not shown');
+      assert.dom('[data-test-host-mode-404]').doesNotExist();
+    });
+
+    test('a card id that names a file that is not a card is a miss', async function (assert) {
+      await visit('/test/files/spring-guide.md');
+
+      await waitFor('[data-test-host-mode-404]');
+      assert.dom('[data-test-host-mode-404]').exists();
+      assert.dom('[data-card-error]').doesNotExist();
+    });
+
+    module('link clicks', function (hooks) {
+      // The links of `LinkPage`. A click the app does not take over would
+      // load another page in the test's own tab, so a listener that runs
+      // after the app's records each such click and stops it there.
+      let leftToBrowser: string[];
+      let stopNavigation = (event: MouseEvent) => {
+        if (event.defaultPrevented) {
+          return;
+        }
+        let anchor = (event.target as Element).closest('[data-test-link]');
+        leftToBrowser.push(anchor?.getAttribute('data-test-link') ?? '');
+        event.preventDefault();
+      };
+      let link = (name: string) => `[data-test-link="${name}"]`;
+      let post = `[data-test-host-mode-card="${testHostModeRealmURL}Post/trail-runner"]`;
+      let mango = `[data-test-host-mode-card="${testHostModeRealmURL}Pet/mango"]`;
+      let searches = () => lookups.filter((l) => l.endsWith('_search')).length;
+      let pageURL: string;
+
+      hooks.beforeEach(async function () {
+        leftToBrowser = [];
+        globalThis.addEventListener('click', stopNavigation);
+        let loader = getService('loader-service').loader;
+        ({ hrefTo: linkHrefTo } = await loader.import<typeof HrefToModule>(
+          '@cardstack/base/href-to',
+        ));
+        await visit('/test/LinkPage/index');
+        // The routed link has its address once the linked post has loaded.
+        await waitFor(`${link('routed')}[href$="/posts/trail-runner"]`);
+        await settled();
+        lookups = [];
+        pageURL = window.location.href;
+      });
+
+      hooks.afterEach(function () {
+        globalThis.removeEventListener('click', stopNavigation);
+      });
+
+      test('a click on a routed link opens its card with one lookup and no page load', async function (assert) {
+        // A keyboard activation of a link arrives as a click too.
+        await click(link('routed'));
+
+        assert.dom(post).exists();
+        assert.dom('[data-test-post-isolated="trail-runner"]').exists();
+        assert.strictEqual(currentURL(), '/test/posts/trail-runner');
+        assert.strictEqual(
+          searches(),
+          1,
+          'the address was looked up once, as a page load of it is',
+        );
+        assert.deepEqual(leftToBrowser, [], 'the app took the click');
+        assert.strictEqual(window.location.href, pageURL, 'no page load');
+      });
+
+      test('a click and a page load of an address that two cards share open the same card', async function (assert) {
+        let twinA = `[data-test-host-mode-card="${testHostModeRealmURL}Post/twin-a"]`;
+        let twinB = `[data-test-host-mode-card="${testHostModeRealmURL}Post/twin-b"]`;
+        await waitFor(`${link('routed-twin')}[href$="/posts/twin"]`);
+
+        await click(link('routed-twin'));
+
+        assert.strictEqual(currentURL(), '/test/posts/twin');
+        assert
+          .dom(twinA)
+          .exists(
+            'the link to the second card opens the first, which sorts first',
+          );
+        assert.dom(twinB).doesNotExist();
+
+        await visit('/test/LinkPage/index');
+        await visit('/test/posts/twin');
+        assert.dom(twinA).exists('a page load of the address opens it too');
+      });
+
+      test('a link to an address with a non-ASCII value opens its card with one lookup', async function (assert) {
+        await click(link('non-ascii'));
+
+        assert
+          .dom(`[data-test-host-mode-card="${testHostModeRealmURL}Post/jose"]`)
+          .exists();
+        assert.strictEqual(decodeURI(currentURL()), '/test/posts/josé');
+        assert.strictEqual(
+          searches(),
+          1,
+          'the index route used the card the click resolved',
+        );
+        assert.deepEqual(leftToBrowser, []);
+        assert.strictEqual(window.location.href, pageURL, 'no page load');
+      });
+
+      test('the new page takes focus', async function (assert) {
+        await click(link('routed'));
+        await waitFor(post);
+        await settled();
+
+        assert.ok(
+          document.activeElement?.matches(
+            '[data-test-host-mode-content] > [data-test-host-mode-card-loaded]',
+          ),
+          'focus is on the page that was navigated to',
+        );
+      });
+
+      test('a link written by hand resolves through the routes', async function (assert) {
+        await click(link('by-hand'));
+
+        assert.dom(mango).exists();
+        assert.strictEqual(currentURL(), '/test/by-name/Mango');
+        assert.strictEqual(searches(), 1, 'the route searched once');
+        assert.deepEqual(leftToBrowser, []);
+      });
+
+      test("a link written by hand to a routed link's address opens the same card", async function (assert) {
+        // The new-tab link has the routed link's address. Without its
+        // target, it is an ordinary link to that address.
+        document.querySelector(link('new-tab'))!.removeAttribute('target');
+
+        await click(link('new-tab'));
+
+        assert.dom(post).exists();
+        assert.strictEqual(currentURL(), '/test/posts/trail-runner');
+        assert.strictEqual(searches(), 1);
+      });
+
+      test("a link to a card's own URL opens the card", async function (assert) {
+        await click(link('own-url'));
+
+        assert
+          .dom(`[data-test-host-mode-card="${testHostModeRealmURL}Pet/mango"]`)
+          .exists();
+        assert.strictEqual(currentURL(), '/test/Pet/mango');
+        assert.deepEqual(leftToBrowser, []);
+      });
+
+      test('a link to a fixed route opens its card', async function (assert) {
+        await click(link('fixed'));
+
+        assert
+          .dom(`[data-test-host-mode-card="${testHostModeRealmURL}Pet/mango"]`)
+          .exists();
+        assert.strictEqual(currentURL(), '/test/terms');
+        assert.deepEqual(leftToBrowser, []);
+      });
+
+      test('Back and Forward move between the pages', async function (assert) {
+        let linkPage = `[data-test-host-mode-card="${testHostModeRealmURL}LinkPage/index"]`;
+        await click(link('routed'));
+        await waitFor(post);
+
+        // Back and Forward are transitions to the URLs either side.
+        await visit('/test/LinkPage/index');
+        assert.dom(linkPage).exists('Back shows the page the link was on');
+        assert.dom(post).doesNotExist();
+
+        await visit('/test/posts/trail-runner');
+        assert.dom(post).exists('Forward shows the linked page');
+        assert.strictEqual(
+          searches(),
+          2,
+          'the click looked the address up, and a URL the visitor did not follow a link to is looked up again',
+        );
+      });
+
+      for (let [name, why] of [
+        ['redirect', 'a redirect route, which the server answers'],
+        ['missing', 'a path that resolves to nothing'],
+        ['failing', 'a path whose lookup fails'],
+      ]) {
+        test(`a link to ${why} is loaded by the browser`, async function (assert) {
+          let href = (document.querySelector(link(name!)) as HTMLAnchorElement)
+            .href;
+
+          await click(link(name!));
+
+          assert.strictEqual(
+            window.location.href,
+            href,
+            'the browser was sent to the address',
+          );
+          assert.strictEqual(currentURL(), '/test/LinkPage/index');
+          assert.dom('[data-test-host-mode-404]').doesNotExist();
+          assert.dom('[data-card-error]').doesNotExist();
+        });
+      }
+
+      for (let name of [
+        'new-tab',
+        'download',
+        'query',
+        'fragment',
+        'same-page-fragment',
+        'file',
+        'other-realm',
+        'other-site',
+      ]) {
+        test(`a click on the ${name} link is left to the browser`, async function (assert) {
+          await click(link(name));
+
+          assert.deepEqual(leftToBrowser, [name]);
+          assert.strictEqual(currentURL(), '/test/LinkPage/index');
+          assert.strictEqual(window.location.href, pageURL);
+          assert.strictEqual(searches(), 0);
+        });
+      }
+
+      for (let [what, options] of [
+        ['the meta key', { metaKey: true }],
+        ['the control key', { ctrlKey: true }],
+        ['the shift key', { shiftKey: true }],
+        ['the alt key', { altKey: true }],
+        ['another button', { button: 1 }],
+      ] as const) {
+        test(`a click with ${what} is left to the browser`, async function (assert) {
+          await click(link('routed'), options);
+
+          assert.deepEqual(leftToBrowser, ['routed']);
+          assert.strictEqual(currentURL(), '/test/LinkPage/index');
+        });
+      }
+
+      test('a click that the card handled is left alone', async function (assert) {
+        // The click focuses the link first, which may work out where it
+        // leads; the click itself goes nowhere.
+        await click(link('handled'));
+
+        assert.deepEqual(leftToBrowser, []);
+        assert.strictEqual(currentURL(), '/test/LinkPage/index');
+        assert.strictEqual(window.location.href, pageURL);
+      });
+
+      test('a link that is hovered is resolved once, and the click uses it', async function (assert) {
+        await triggerEvent(link('by-hand'), 'mouseover');
+        await waitUntil(() => searches() === 1);
+        await settled();
+        assert.strictEqual(currentURL(), '/test/LinkPage/index');
+
+        await triggerEvent(link('by-hand'), 'mouseover');
+
+        assert.strictEqual(searches(), 1, 'a second hover loads nothing');
+
+        await click(link('by-hand'));
+        assert.dom(mango).exists();
+        assert.strictEqual(currentURL(), '/test/by-name/Mango');
+        assert.strictEqual(searches(), 1, 'the click ran no lookup');
+      });
+
+      test('a link that takes focus is resolved', async function (assert) {
+        await triggerEvent(link('by-hand'), 'focusin');
+        await waitUntil(() => searches() === 1);
+
+        assert.strictEqual(currentURL(), '/test/LinkPage/index');
+      });
+
+      test('hovering a link the browser handles loads nothing', async function (assert) {
+        await triggerEvent(link('query'), 'mouseover');
+        await triggerEvent(link('other-site'), 'mouseover');
+
+        assert.strictEqual(searches(), 0);
+      });
+
+      test('a click still waiting for its lookup when the visitor goes to another page does nothing', async function (assert) {
+        searchGate = new Deferred<void>();
+        searchStarted = new Deferred<void>();
+        // Not through `click`, which would wait for the held lookup.
+        document
+          .querySelector(link('by-hand'))!
+          .dispatchEvent(
+            new MouseEvent('click', { bubbles: true, cancelable: true }),
+          );
+        await searchStarted.promise;
+
+        await getService('router').transitionTo('/test/terms');
+        searchGate.fulfill();
+        await settled();
+
+        assert.strictEqual(
+          currentURL(),
+          '/test/terms',
+          'the visitor stays on the page they went to',
+        );
+        assert.dom(mango).exists();
+        assert.deepEqual(leftToBrowser, []);
+        assert.strictEqual(window.location.href, pageURL, 'no page load');
+      });
+
+      test('a click whose lookup finishes while a move to another page still waits for its own lookup does nothing', async function (assert) {
+        let held: Deferred<void>[] = [];
+        heldSearches = held;
+        // Not through `click`, which would wait for the held lookup.
+        document
+          .querySelector(link('by-hand'))!
+          .dispatchEvent(
+            new MouseEvent('click', { bubbles: true, cancelable: true }),
+          );
+        await waitUntil(() => held.length === 1);
+
+        // Back to a routed address, which the index route looks up.
+        let back = getService('router').transitionTo(
+          '/test/posts/trail-runner',
+        );
+        await waitUntil(() => held.length === 2);
+        heldSearches = undefined;
+        let [clickSearch, backSearch] = held;
+
+        // The click's lookup and its card load finish first.
+        clickSearch!.fulfill();
+        let store = getService('store');
+        await waitUntil(() =>
+          isCardInstance(store.peek(`${testHostModeRealmURL}Pet/mango`)),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 50));
+
+        backSearch!.fulfill();
+        await back;
+        await settled();
+
+        assert.strictEqual(
+          currentURL(),
+          '/test/posts/trail-runner',
+          'the visitor ends on the page they went back to',
+        );
+        assert.dom(post).exists();
+        assert.dom(mango).doesNotExist();
+        assert.deepEqual(leftToBrowser, []);
+        assert.strictEqual(window.location.href, pageURL, 'no page load');
+      });
+
+      test("a page's linked cards are kept through a transition that is aborted, and forgotten once the visitor leaves", async function (assert) {
+        let links = getService('host-route-links');
+        let routedHref = (
+          document.querySelector(link('routed')) as HTMLAnchorElement
+        ).href;
+        assert.ok(links.linkedCard(routedHref), 'the routed link is known');
+
+        let transition = getService('router').transitionTo('/test/terms');
+        transition.abort();
+        await transition.catch(() => undefined);
+        await settled();
+        assert.strictEqual(currentURL(), '/test/LinkPage/index');
+        assert.ok(
+          links.linkedCard(routedHref),
+          'an aborted transition leaves the visitor on the page, with its links',
+        );
+
+        await visit('/test/terms');
+        assert.strictEqual(
+          links.linkedCard(routedHref),
+          undefined,
+          'a page the visitor left keeps no linked cards',
+        );
+      });
+
+      test('a lookup that fails on hover is tried again on click', async function (assert) {
+        let failSearches = true;
+        let failed = false;
+        let failing = async (request: Request) => {
+          if (failSearches && request.url.endsWith('_search')) {
+            failed = true;
+            return new Response('unavailable', { status: 503 });
+          }
+          return null;
+        };
+        let network = getService('network');
+        network.virtualNetwork.mount(failing, { prepend: true });
+        try {
+          await triggerEvent(link('by-hand'), 'mouseover');
+          await waitUntil(() => failed);
+          await settled();
+
+          failSearches = false;
+          await click(link('by-hand'));
+
+          assert.dom(mango).exists('the click worked out the link again');
+          assert.strictEqual(currentURL(), '/test/by-name/Mango');
+          assert.deepEqual(leftToBrowser, []);
+        } finally {
+          network.virtualNetwork.unmount(failing);
+        }
+      });
+
+      test('a failed prefetch leaves the page as it is', async function (assert) {
+        await triggerEvent(link('failing'), 'mouseover');
+        await waitUntil(() =>
+          lookups.some((l) => l === `GET ${failingCardURL}`),
+        );
+        await settled();
+
+        assert.strictEqual(currentURL(), '/test/LinkPage/index');
+        assert.dom(link('failing')).exists();
+        assert.dom('[data-card-error]').doesNotExist();
+      });
+    });
+
+    test('a fixed route renders its card without running a lookup', async function (assert) {
+      await visit('/test/terms');
+
+      assert
+        .dom(`[data-test-host-mode-card="${testHostModeRealmURL}Pet/mango"]`)
+        .exists();
+      assert.notOk(
+        lookups.some((l) => l.endsWith('_search')),
+        'no route search ran',
+      );
+    });
+
+    test("a card's own path still renders the card", async function (assert) {
+      await visit('/test/Pet/mango.json');
+
+      assert
+        .dom(`[data-test-host-mode-card="${testHostModeRealmURL}Pet/mango"]`)
+        .exists();
+    });
+
+    test("the head lookup searches the site's realm while the card's realm is not known", async function (assert) {
+      let cardUrl = `${testHostModeRealmURL}Pet/mango`;
+      let realm = getService('realm');
+      let realmOf = realm.realmOf.bind(realm);
+      realm.realmOf = (input) =>
+        input instanceof URL && input.href === cardUrl
+          ? undefined
+          : realmOf(input);
+
+      // The head lookup goes through the global fetch, not the virtual
+      // network.
+      let headQueryRealms: unknown;
+      let realFetch = globalThis.fetch;
+      globalThis.fetch = async (input: any, init?: any) => {
+        let url = typeof input === 'string' ? input : (input?.url ?? '');
+        if (url.includes('_federated-search') && init?.body) {
+          let body = JSON.parse(init.body);
+          if (body?.filter?.eq?.htmlQuery) {
+            headQueryRealms = body.realms;
+            return new Response('{"data":[]}', {
+              status: 200,
+              headers: { 'content-type': 'application/vnd.card+json' },
+            });
+          }
+        }
+        return realFetch(input, init);
+      };
+
+      try {
+        await visit('/test/Pet/mango.json');
+
+        assert.deepEqual(
+          headQueryRealms,
+          [testHostModeRealmURL],
+          "searches the site's realm, not the card's folder",
+        );
+      } finally {
+        globalThis.fetch = realFetch;
+        realm.realmOf = realmOf;
+      }
+    });
+  });
+
+  module(
+    "on a host URL whose URL and path differ from the realm's",
+    function (hooks) {
+      hooks.beforeEach(function (this) {
+        useHostModeService(this, StubHostURLHostModeService);
+      });
+
+      test('the site is the host URL, and its paths are taken under it', function (assert) {
+        let hostModeService = getService('host-mode-service');
+
+        assert.strictEqual(hostModeService.siteURL, HOST_URL);
+        assert.strictEqual(
+          hostModeService.sitePath(new URL(`${HOST_URL}posts/hello?x=1#top`)),
+          'example-blog/posts/hello',
+        );
+        assert.strictEqual(
+          hostModeService.sitePath(new URL(`${HOST_URL_ORIGIN}/example-blog`)),
+          'example-blog',
+          'the site URL without its trailing slash is inside the site',
+        );
+        assert.strictEqual(
+          hostModeService.sitePath(new URL(`${HOST_URL_ORIGIN}/other-site/x`)),
+          undefined,
+          'another site on the same host is outside the site',
+        );
+        assert.strictEqual(
+          hostModeService.sitePath(new URL(`${HOST_URL_REALM_URL}posts/hello`)),
+          undefined,
+          "the realm's own URL is outside the site",
+        );
+      });
+
+      test("the routes are mounted at the host URL's path", function (assert) {
+        let hostModeService = getService('host-mode-service');
+
+        assert.deepEqual(
+          hostModeService.fixedRoutingRule('example-blog/about'),
+          { path: '/example-blog/about', id: `${HOST_URL}Page/about` },
+          'a fixed route of the realm is a fixed rule under the host path',
+        );
+        assert.strictEqual(
+          hostModeService.fixedRoutingRule('example-blog/posts/hello'),
+          null,
+          'the serve rule of the served page is left to the dynamic routes',
+        );
+      });
+
+      test("a routed link's address is taken from the host URL's routes", function (assert) {
+        let routes = getService('host-route-links').routes();
+        assert.strictEqual(
+          routes?.realmURL.href,
+          HOST_URL,
+          "the link code reads the routes of the page's config",
+        );
+        // Ids only, so only the virtual network is read.
+        let options = {
+          routes: routes!.routes,
+          realmURL: routes!.realmURL,
+          api: { virtualNetwork: new VirtualNetwork() } as CardAPIForMatching,
+        };
+        let address = (id: string) => {
+          let result = hostRouteAddress(
+            { kind: 'cards', cards: [id] },
+            options,
+          );
+          return result.ok ? result.address : result.reason;
+        };
+
+        assert.strictEqual(
+          address(`${HOST_URL}Post/hello`),
+          '/posts/hello',
+          'a card of a dynamic route',
+        );
+        assert.strictEqual(
+          address(`${HOST_URL}Page/about`),
+          '/about',
+          'the card of a fixed route',
+        );
+        assert.strictEqual(
+          address(`${HOST_URL_REALM_URL}Post/hello`),
+          'other-realm',
+          "a card on the realm's own URL is not a card of this site",
+        );
+      });
+    },
+  );
+
   module('with a custom subdomain', function (hooks) {
     hooks.beforeEach(function (this) {
-      let owner = getOwner(this)!;
-      let ownerWithUnregister = owner as {
-        unregister?: (fullName: string) => void;
-      };
-      ownerWithUnregister.unregister?.('service:host-mode-service');
-      owner.register(
-        'service:host-mode-service',
-        StubCustomSubdomainHostModeService,
-      );
+      useHostModeService(this, StubCustomSubdomainHostModeService);
     });
 
     test('visiting a card in host mode', async function (assert) {
