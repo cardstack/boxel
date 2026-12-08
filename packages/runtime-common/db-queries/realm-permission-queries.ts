@@ -584,17 +584,22 @@ export async function fetchUserPermissions(
 export interface ReachableRealm {
   url: string;
   archived: boolean;
+  // What the user may do there: the permissions the realm enforces for them
+  // (`effectiveRealmPermissions`), or, in an archived realm, their own row's,
+  // which apply once it is restored. The user's, not a credential's: a
+  // caller whose credential caps them holds them to its ceiling itself.
+  actions: RealmAction[];
 }
 
 // Which of `realmURLs` the user can still open on this realm server, in the
-// order given, each marked archived or not. A realm counts while the
-// permissions it enforces for the user (`effectiveRealmPermissions`: their
-// own row, `*` and `users`) include read or write. An archived realm is
-// sealed, so it counts only for a user whose own row can write it, who may
-// restore it, as `fetchArchivedRealmsForAdministrator` decides. Published
-// snapshots don't count, and nor does a realm with no permission rows here:
-// one that was deleted, which loses them all, or one another realm server
-// serves.
+// order given, each marked archived or not and with what the user may do
+// there. A realm counts while the permissions it enforces for the user
+// (`effectiveRealmPermissions`: their own row, `*` and `users`) include read
+// or write. An archived realm is sealed, so it counts only for a user whose
+// own row can write it, who may restore it, as
+// `fetchArchivedRealmsForAdministrator` decides. Published snapshots don't
+// count, and nor does a realm with no permission rows here: one that was
+// deleted, which loses them all, or one another realm server serves.
 export async function fetchReachableRealms(
   dbAdapter: DBAdapter,
   {
@@ -653,8 +658,9 @@ export async function fetchReachableRealms(
       continue;
     }
     if (realm.archived) {
-      if (realm.permissions[userId]?.includes('write')) {
-        reachable.push({ url, archived: true });
+      let own = realm.permissions[userId] ?? [];
+      if (own.includes('write')) {
+        reachable.push({ url, archived: true, actions: own });
       }
       continue;
     }
@@ -665,7 +671,7 @@ export async function fetchReachableRealms(
       hasAccount,
     );
     if (actions.includes('read') || actions.includes('write')) {
-      reachable.push({ url, archived: false });
+      reachable.push({ url, archived: false, actions });
     }
   }
   return reachable;
