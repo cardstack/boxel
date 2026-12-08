@@ -347,6 +347,138 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  async function remove(path: string) {
+    let response = await request
+      .delete(`/${path}`)
+      .set('Accept', SupportedMimeType.CardSource)
+      .set(
+        'Authorization',
+        `Bearer ${createJWT(testRealm, writer, ['read', 'write', 'realm-owner'])}`,
+      );
+    if (response.status !== 204) {
+      throw new Error(`removing ${path} answered ${response.status}`);
+    }
+    await recorded();
+  }
+
+  async function ownerAnswer(
+    name: string,
+    href: string,
+    data: Record<string, unknown> = {},
+  ): Promise<Record<string, any>> {
+    let response = await request
+      .post('/_operations')
+      .set('Accept', OPERATIONS)
+      .set('Content-Type', OPERATIONS)
+      .set(
+        'Authorization',
+        `Bearer ${createJWT(testRealm, writer, ['read', 'write', 'realm-owner'])}`,
+      )
+      .send(
+        JSON.stringify({
+          'boxel:operations': [
+            { op: 'invoke', 'boxel:name': name, href, data },
+          ],
+        }),
+      );
+    if (response.status !== 200) {
+      throw new Error(`${name} answered ${response.status}: ${response.text}`);
+    }
+    return response.body['atomic:results'][0];
+  }
+
+  function changedPaths(answer: Record<string, any>): string[] {
+    return answer.revisions.flatMap(
+      (revision: { changes: { path: string }[] }) =>
+        revision.changes.map(({ path }) => path),
+    );
+  }
+
+  test('every policy card stays hidden, one the pointer never named and one since deleted included', async function (assert) {
+    await write('docs/a.txt', 'one\n');
+    await write('docs/draft-policy.json', JSON.stringify(policyCard));
+    let [added] = (await ownerAnswer('readHistory', '/docs/draft-policy.json'))
+      .revisions;
+    await write('docs/draft-policy.json', JSON.stringify(policyCard, null, 2));
+
+    let draft = await answer(
+      auditor,
+      'readAtRevision',
+      '/docs/draft-policy.json',
+      {
+        revision: added.id,
+      },
+    );
+    assert.strictEqual(draft.kind, 'path-not-found-at-revision');
+    assert.strictEqual(draft.content, undefined, 'no content is answered');
+
+    let docs = await answer(auditor, 'readHistory', '/docs/');
+    assert.deepEqual(
+      changedPaths(docs),
+      ['docs/a.txt'],
+      'its revisions are left out of the history',
+    );
+
+    let page = await answer(auditor, 'readHistory', '/docs/', { limit: 1 });
+    assert.deepEqual(
+      changedPaths(page),
+      ['docs/a.txt'],
+      'a page past revisions the caller may not see is still filled',
+    );
+    assert.false(page.hasMore, 'and says when nothing follows');
+
+    await remove('docs/draft-policy.json');
+    let deleted = await answer(
+      auditor,
+      'readAtRevision',
+      '/docs/draft-policy.json',
+      {
+        revision: added.id,
+      },
+    );
+    assert.strictEqual(
+      deleted.kind,
+      'path-not-found-at-revision',
+      'a deleted policy card is judged by what it held then',
+    );
+  });
+
+  test('a filtered read leaves out the ids and counts that may name hidden writes', async function (assert) {
+    let response = await request
+      .post('/docs/c.txt')
+      .set('Accept', SupportedMimeType.CardSource)
+      .set('Content-Type', 'text/plain;charset=UTF-8')
+      .set('X-Boxel-Logging-Correlation-Id', 'grants-test-write')
+      .set(
+        'Authorization',
+        `Bearer ${createJWT(testRealm, writer, ['read', 'write', 'realm-owner'])}`,
+      )
+      .send('three\n');
+    assert.strictEqual(response.status, 204);
+    await recorded();
+
+    let [owner] = (await ownerAnswer('readHistory', '/docs/c.txt')).revisions;
+    assert.deepEqual(
+      owner.trailers['Boxel-Correlation-Ids'],
+      ['grants-test-write'],
+      'a realm writer sees the ids',
+    );
+    let [granted] = (await answer(auditor, 'readHistory', '/docs/c.txt'))
+      .revisions;
+    for (let trailer of [
+      'Boxel-Correlation-Ids',
+      'Boxel-Operation-Ids',
+      'Boxel-Write-Count',
+    ]) {
+      assert.strictEqual(
+        granted.trailers[trailer],
+        undefined,
+        `${trailer} is left out`,
+      );
+    }
+    assert.strictEqual(granted.message.split('\n')[0], 'Add docs/c.txt');
+  });
+
   test('the compile leaves out grants that cannot apply, with an issue', async function (assert) {
     let policy = await testRealm.getCompiledPolicy();
     let codes = (policy?.issues ?? []).map(
