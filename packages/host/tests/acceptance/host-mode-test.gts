@@ -1922,6 +1922,32 @@ module('Acceptance | host mode tests', function (hooks) {
         .doesNotExist("the platform's error view does not show");
     });
 
+    // The realm's document for a card reports the card's current render
+    // error next to the card's data. The test realm records a template that
+    // throws as an index error, so the store's report is set here.
+    test("a card that loads while its render is recorded as failed shows the realm's error card", async function (assert) {
+      let store = getService('store') as StoreService;
+      let mangoId = `${testHostModeRealmURL}Pet/mango`;
+      let peekRenderError = store.peekRenderError.bind(store);
+      store.peekRenderError = (id: string) =>
+        id.replace(/\.json$/, '') === mangoId
+          ? { status: 500, message: 'the template failed' }
+          : peekRenderError(id);
+
+      await visit('/test/Pet/mango.json');
+
+      await waitFor('[data-test-host-mode-error-card]');
+      assert
+        .dom(
+          `[data-test-host-mode-error-card="${testHostModeRealmURL}site-error"]`,
+        )
+        .exists();
+      assert
+        .dom('[data-test-host-mode-card]')
+        .doesNotExist('the failed card does not render in its place');
+      assert.strictEqual(currentURL(), '/test/Pet/mango.json');
+    });
+
     test("a path that holds no card keeps the platform's not-found view", async function (assert) {
       await visit('/test/Pet/nobody.json');
 

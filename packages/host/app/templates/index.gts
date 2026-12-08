@@ -21,6 +21,7 @@ import {
   GetCardsContextName,
   GetCardCollectionContextName,
   isCardErrorJSONAPI,
+  isCardInstance,
   CardContextName,
   CommandContextName,
   type getCard as GetCardType,
@@ -149,21 +150,36 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
     return this.args.model as CardDef;
   }
 
+  // The realm's 404 or 500 page, where it shows in place of the page's
+  // card: the realm names one for how the card's read ended, and that card
+  // loaded. A status page that can't be loaded does not show, and the page
+  // keeps the title it has without one.
+  private get shownStatusCardId() {
+    let model = this.args.model;
+    if (!model || !this.hostModeService.isActive) {
+      return undefined;
+    }
+    let statusCardId = this.hostModeService.statusCardIdFor(
+      model.id,
+      isCardErrorJSONAPI(model) ? model : undefined,
+    );
+    return statusCardId && isCardInstance(this.store.peek(statusCardId))
+      ? statusCardId
+      : undefined;
+  }
+
   get title() {
+    // The status page's own head gives the title; these stand in while that
+    // head has none.
+    if (this.shownStatusCardId) {
+      return this.shownStatusCardId === this.hostModeService.notFoundCardId
+        ? 'Page not found'
+        : 'Something went wrong';
+    }
     if (this.isError) {
       let error = this.args.model as CardErrorJSONAPI;
       if (error.status === 404) {
-        // The realm's 404 page shows in place of the card. Its own head
-        // gives the title; this stands in while that head has none.
-        if (this.hostModeService.notFoundCardId) {
-          return 'Page not found';
-        }
         return `Card not found: ${error.id}`;
-      }
-      // As for the 404 page: the realm's 500 page shows in place of the
-      // card.
-      if (error.status >= 500 && this.hostModeService.errorCardId) {
-        return 'Something went wrong';
       }
       return `Error rendering ${error.id}`;
     }

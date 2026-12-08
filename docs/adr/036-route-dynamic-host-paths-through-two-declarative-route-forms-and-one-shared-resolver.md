@@ -224,8 +224,11 @@ URL, a page whose card is in an error state in the index MUST get the 500
 page with status 500, and only where the visitor may read that card. A
 status page's stored markup goes through the same checks as any page's, and
 the page names no canonical address. The host app shows a status page only
-in place of the page's own card, not in place of a stacked card. A realm
-that names no status page gets the platform's own view.
+in place of the page's own card, not in place of a stacked card. It MUST
+show the 500 page for the state the server answers 500 for and no other: a
+read that failed for another reason, such as a realm server that can't
+answer for now, keeps the platform's view. A realm that names no status page
+gets the platform's own view.
 
 ## 2. Rationale
 

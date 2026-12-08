@@ -58,21 +58,25 @@ export default class HostModeCard extends Component<Signature> {
   // this treatment: the store reports it with its real (non-404) status, so
   // its error is surfaced instead of a bare 404.
   get isNotFound() {
-    return this.cardError?.status === 404;
+    return this.cardError?.status === 404 && !this.cardError.meta?.indexError;
   }
 
   // The card the realm's config names for a page that is not found (its 404
   // page) or whose card failed (its 500 page). It is loaded only once this
-  // card is known to have failed. Until it loads, and when the realm names
-  // none or the card can't be loaded, the platform's own view shows. Only
-  // the page's own card gets it: a status page stands for an address, and a
+  // card is known to have failed, which covers a card that loads while its
+  // current render is recorded as failed. When the realm names none or the
+  // card can't be loaded, the page shows as it does without one. Only the
+  // page's own card gets it: a status page stands for an address, and a
   // stacked card is not at an address, so a stacked card that is missing or
   // failed keeps the platform's view.
   get statusCardId() {
-    if (!this.args.isPrimary || !this.cardError) {
+    if (!this.args.isPrimary || (!this.cardError && !this.card)) {
       return undefined;
     }
-    return this.hostModeService.statusCardId(this.cardError.status);
+    return this.hostModeService.statusCardIdFor(
+      this.args.cardId,
+      this.cardError,
+    );
   }
 
   @cached
@@ -166,26 +170,29 @@ export default class HostModeCard extends Component<Signature> {
       data-test-host-mode-card-loaded={{bool this.card}}
       ...attributes
     >
-      {{#if this.cardError}}
-        {{#if this.statusCard}}
-          <CardRenderer
-            class='card'
-            @card={{this.statusCard}}
-            @format='isolated'
-            data-host-mode-card-scroll-container
-            data-test-host-mode-not-found-card={{if
-              this.isNotFound
-              this.statusCardId
-            }}
-            data-test-host-mode-error-card={{unless
-              this.isNotFound
-              this.statusCardId
-            }}
-          />
-        {{else if this.isLoadingStatusCard}}
-          {{! Nothing shows while the realm's status page loads, so the
-              platform's view does not flash before it. }}
-        {{else if this.isNotFound}}
+      {{#if this.statusCard}}
+        <CardRenderer
+          class='card'
+          @card={{this.statusCard}}
+          @format='isolated'
+          data-host-mode-card-scroll-container
+          data-test-host-mode-not-found-card={{if
+            this.isNotFound
+            this.statusCardId
+          }}
+          data-test-host-mode-error-card={{unless
+            this.isNotFound
+            this.statusCardId
+          }}
+        />
+      {{else if this.isLoadingStatusCard}}
+        {{! The loading message stays while the realm's status page loads, so
+            the platform's view does not flash before it. }}
+        <div class='message' data-test-host-mode-status-card-loading>
+          <p>Loading card…</p>
+        </div>
+      {{else if this.cardError}}
+        {{#if this.isNotFound}}
           <div class='not-found' data-test-host-mode-404>
             <p class='not-found-code'>404</p>
             <p class='not-found-message'>This page could not be found.</p>

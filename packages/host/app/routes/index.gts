@@ -520,8 +520,11 @@ export default class Card extends Route {
     // A page whose card is not found or failed shows the realm's 404 or
     // 500 page, so the page's head, its title included, is that card's.
     let statusCardId =
-      stackItems.length === 0 && model && isCardErrorJSONAPI(model)
-        ? this.hostModeService.statusCardId(model.status)
+      stackItems.length === 0 && model
+        ? this.hostModeService.statusCardIdFor(
+            primaryCardId,
+            isCardErrorJSONAPI(model) ? model : undefined,
+          )
         : undefined;
 
     await this.hostModeService.updateHeadTemplate(statusCardId ?? headCardId, {

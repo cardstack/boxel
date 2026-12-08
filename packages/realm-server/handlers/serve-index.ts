@@ -1090,51 +1090,52 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       cardURL = new URL(notFoundCardURL);
     }
 
+    let readMarkup = (url: URL) => {
+      headLog.debug(`Fetching head HTML for ${url.href}`);
+      isolatedLog.debug(`Fetching isolated HTML for ${url.href}`);
+      scopedCSSLog.debug(`Fetching scoped CSS for ${url.href}`);
+      return Promise.all([
+        retrieveHeadHTML({ cardURL: url, dbAdapter, log: headLog }),
+        retrieveIsolatedHTML({ cardURL: url, dbAdapter, log: isolatedLog }),
+        retrieveScopedCSS({ cardURL: url, dbAdapter, log: scopedCSSLog }),
+      ]);
+    };
+
     // The card the rule with the path `500` names is the page for a card
     // that failed to render. On a host URL, a page whose card is in an error
     // state in the index is that card's stored markup, served under the same
     // checks, with status 500. The failed card counts only where the visitor
     // may read it, so a card the visitor can't read answers as it does
     // without the rule. A realm that names no 500 page is served as before.
-    let errorCardURL = hostRoutesValidation?.statusCards?.['500'];
+    // The check runs beside the read of the page's own markup, so a page
+    // that did not fail waits for no extra round trip; only a failed page
+    // reads markup a second time, for the 500 page's card.
+    let errorCardURL = hostURL
+      ? hostRoutesValidation?.statusCards?.['500']
+      : undefined;
+    let pageCardURL = cardURL;
+    let [markup, inError] = await Promise.all([
+      readMarkup(pageCardURL),
+      errorCardURL && !notFound
+        ? isCardInstanceInError(pageCardURL, routingDeps)
+        : false,
+    ]);
     let failed = false;
     if (
-      hostURL &&
       errorCardURL &&
-      !notFound &&
-      (await isCardInstanceInError(cardURL, routingDeps)) &&
-      (await visitorMayRead({ url: cardURL, isCard: true }))
+      inError &&
+      (await visitorMayRead({ url: pageCardURL, isCard: true }))
     ) {
-      hostRoutesLog.warn(
-        `${requestURL.href} answers 500: its card ${cardURL.href} is in an error state`,
+      hostRoutesLog.debug(
+        `${requestURL.href} answers 500: its card ${pageCardURL.href} is in an error state`,
       );
       failed = true;
       cardURL = new URL(errorCardURL);
+      markup = await readMarkup(cardURL);
     }
     // A page that shows a status page's card in place of its own.
     let statusPage = notFound || failed;
-
-    headLog.debug(`Fetching head HTML for ${cardURL.href}`);
-    isolatedLog.debug(`Fetching isolated HTML for ${cardURL.href}`);
-    scopedCSSLog.debug(`Fetching scoped CSS for ${cardURL.href}`);
-
-    let [headMarkup, isolatedMarkup, scopedCSS] = await Promise.all([
-      retrieveHeadHTML({
-        cardURL,
-        dbAdapter,
-        log: headLog,
-      }),
-      retrieveIsolatedHTML({
-        cardURL,
-        dbAdapter,
-        log: isolatedLog,
-      }),
-      retrieveScopedCSS({
-        cardURL,
-        dbAdapter,
-        log: scopedCSSLog,
-      }),
-    ]);
+    let [headMarkup, isolatedMarkup, scopedCSS] = markup;
     // The page is a read rooted at the card, so a format its type's `read`
     // declares unshareable is served data-only here as on every other route:
     // no markup of it is injected, and the host renders the card from its

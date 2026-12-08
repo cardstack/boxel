@@ -25,7 +25,7 @@ import {
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 
-// Pages served on host URLs, from two realms:
+// Pages served on host URLs, from three realms:
 // - Governed: only its owner may read it, and its policy, in the Org realm,
 //   opens its Home cards to visitors who aren't signed in, and nothing else.
 //   A routing rule serves its About card at `/about`, a card id route
@@ -35,14 +35,18 @@ import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 // - Open: everyone may read it. A field match serves its Member cards at
 //   `/people/:slug`. It is served at the root of its canonical host, and
 //   under a path prefix on another host.
+// - Plain: everyone may read it, and its config has no routing rules. It is
+//   served at the root of one host.
 const GOVERNED = 'http://127.0.0.1:4444/governed-site/';
 const OPEN = 'http://127.0.0.1:4444/open-site/';
+const PLAIN = 'http://127.0.0.1:4444/plain-site/';
 const ORG = 'http://127.0.0.1:4444/org/';
 const GOVERNED_POLICY = `${ORG}policies/governed-site`;
 const OWNER = '@owner:localhost';
 
 const GOVERNED_HOST = 'governed.localhost';
 const OPEN_HOST = 'open.localhost';
+const PLAIN_HOST = 'plain.localhost';
 const SPACE_HOST = 'space.localhost';
 const SPACE_PREFIX = '/shop/';
 
@@ -162,6 +166,7 @@ function governedRealmConfig() {
     { path: '/people/:id', card: './team/:id' },
     // A 404 page that visitors may not read.
     { path: '404', card: './secret' },
+    { path: '500', card: './about' },
   ];
   doc.data.relationships = {
     'hostRoutingRules.0.instance': { links: { self: './about' } },
@@ -259,6 +264,14 @@ module(basename(import.meta.filename), function (hooks) {
           permissions: { '*': ['read'], ...ownerOnly },
         },
         {
+          realmURL: new URL(PLAIN),
+          fileSystem: {
+            'realm.json': realmConfigCardJSON({ name: 'Plain' }),
+            'broken.json': card('./no-such-module', 'Missing', {}),
+          },
+          permissions: { '*': ['read'], ...ownerOnly },
+        },
+        {
           realmURL: new URL(ORG),
           fileSystem: {
             'realm.json': realmConfigCardJSON({ name: 'Org' }),
@@ -340,6 +353,7 @@ module(basename(import.meta.filename), function (hooks) {
       await start({ dbAdapter, publisher, runner });
       await addHostURL(GOVERNED, GOVERNED_HOST, '/', true);
       await addHostURL(OPEN, OPEN_HOST, '/', true);
+      await addHostURL(PLAIN, PLAIN_HOST, '/', true);
       await addHostURL(OPEN, SPACE_HOST, SPACE_PREFIX, false);
     },
     afterEach: stop,
@@ -511,7 +525,29 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('a realm whose rules name no 500 page serves a failed card as before', async function (assert) {
+    let response = await page('/broken', PLAIN_HOST);
+
+    assert.notStrictEqual(response.status, 500);
+    assert.strictEqual(hostConfig(response.text).hostErrorCard, undefined);
+  });
+
+  test('a failed card that visitors may not read does not get the error card', async function (assert) {
     let response = await page('/broken', GOVERNED_HOST);
+
+    assert.notStrictEqual(response.status, 500);
+    assert.false(response.text.includes('About us'));
+    assert.strictEqual(
+      hostConfig(response.text).hostErrorCard,
+      `http://${GOVERNED_HOST}/about`,
+      'the app is still told the card',
+    );
+  });
+
+  test("a page at the realm's own URL is not told the error card", async function (assert) {
+    let response = await page(
+      `${new URL(OPEN).pathname}broken`,
+      new URL(OPEN).host,
+    );
 
     assert.notStrictEqual(response.status, 500);
     assert.strictEqual(hostConfig(response.text).hostErrorCard, undefined);

@@ -15,6 +15,7 @@ import {
   resolveRedirectTarget,
   rri,
   sanitizeHeadHTML,
+  type CardErrorJSONAPI,
   type HostRoute,
   type HostRoutingRule,
 } from '@cardstack/runtime-common';
@@ -43,6 +44,7 @@ import type OperatorModeStateService from '@cardstack/host/services/operator-mod
 import type RealmService from '@cardstack/host/services/realm';
 import type RealmServerService from '@cardstack/host/services/realm-server';
 import type SessionService from '@cardstack/host/services/session';
+import type StoreService from '@cardstack/host/services/store';
 
 // The routing realm's validated routes, the whole tree, as the realm server
 // injects them next to the fixed routing map, for a realm with any routes.
@@ -106,6 +108,7 @@ export default class HostModeService extends Service {
   @service declare realm: RealmService;
   @service declare realmServer: RealmServerService;
   @service declare session: SessionService;
+  @service declare private store: StoreService;
   @service declare private network: NetworkService;
 
   // The card the dynamic routes resolved the current page to, by canonical
@@ -387,14 +390,26 @@ export default class HostModeService extends Service {
     return typeof id === 'string' && id ? id : undefined;
   }
 
-  // The card the realm names for a page that ends in `status`: the 404 page
-  // for a card that is not found, the 500 page for a card that failed. A
-  // card the visitor may not read (401, 403) is neither.
-  statusCardId(status: number | undefined): string | undefined {
-    if (status === 404) {
-      return this.notFoundCardId;
+  // The card the realm names for the page whose card is `cardId`, where the
+  // store read that card as `error`, or loaded it when there is none. The
+  // 404 page is for a card that is not found. The 500 page is for a card
+  // that failed: one whose index row records the error, or one that loads
+  // while its current render is recorded as failed, which is what the realm
+  // server answers 500 for. Any other error is neither: a card the visitor
+  // may not read, or a read the realm server could not answer for now.
+  statusCardIdFor(
+    cardId: string | null | undefined,
+    error: CardErrorJSONAPI | undefined,
+  ): string | undefined {
+    if (error) {
+      if (error.meta?.indexError) {
+        return this.errorCardId;
+      }
+      return error.status === 404 ? this.notFoundCardId : undefined;
     }
-    return status !== undefined && status >= 500 ? this.errorCardId : undefined;
+    return cardId && this.errorCardId && this.store.peekRenderError(cardId)
+      ? this.errorCardId
+      : undefined;
   }
 
   // The dynamic routes as the realm server injected them on the config meta
