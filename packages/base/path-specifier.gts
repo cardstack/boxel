@@ -174,7 +174,7 @@ class View extends Component<typeof PathSpecifierField> {
                 title={{item.message}}
                 aria-hidden='true'
               >
-                <TriangleAlertIcon class='invalid-icon' />
+                <TriangleAlertIcon width='1em' height='1em' />
               </span>
               <VisuallyHidden data-test-path-specifier-invalid>
                 Invalid.
@@ -224,7 +224,7 @@ class View extends Component<typeof PathSpecifierField> {
         align-items: center;
         gap: var(--boxel-sp-4xs);
         max-width: 100%;
-        margin-inline-end: var(--boxel-sp-xxs);
+        margin-inline-end: var(--boxel-sp-2xs);
       }
       .item:last-child {
         margin-inline-end: 0;
@@ -246,17 +246,13 @@ class View extends Component<typeof PathSpecifierField> {
         white-space: normal;
       }
       .invalid .prefix {
-        box-shadow: inset 0 0 0 1px var(--destructive);
+        box-shadow: inset 0 0 0 1px var(--destructive-ink);
       }
       .invalid-mark {
         display: inline-flex;
         flex-shrink: 0;
         color: var(--destructive-ink);
         font-size: var(--boxel-font-size-sm);
-      }
-      .invalid-icon {
-        width: 1em;
-        height: 1em;
       }
       .show-in-realm {
         margin-inline-start: var(--boxel-sp-4xs);
@@ -518,7 +514,7 @@ class Edit extends Component<typeof PathSpecifierField> {
         display: grid;
         grid-template-columns: minmax(0, 1fr) auto;
         justify-self: stretch;
-        gap: var(--boxel-sp-xs) var(--boxel-sp-xxs);
+        gap: var(--boxel-sp-xs) var(--boxel-sp-2xs);
         margin: 0;
         padding: 0;
         list-style: none;
@@ -537,7 +533,6 @@ class Edit extends Component<typeof PathSpecifierField> {
         gap: var(--boxel-sp-xs);
       }
       .no-limit {
-        margin: 0;
         color: var(--muted-foreground);
         font-size: var(--boxel-font-size-sm);
       }
