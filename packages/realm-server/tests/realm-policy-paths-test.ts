@@ -516,8 +516,9 @@ module(basename(import.meta.filename), function (hooks) {
 
   // What the policy card reports of itself when the IT admin asks it to
   // validate.
-  // Or, given Education's config card, what it reports of the policy its
-  // pointer names when Education's admin asks.
+  // Or, given Education's config card, what it reports through
+  // `validatePolicy` of the policy its pointer names, asked by the IT admin,
+  // who reads both realms that compiling reads.
   async function validation(
     card: string = POLICY_CARD,
   ): Promise<PolicyValidation> {
@@ -527,10 +528,15 @@ module(basename(import.meta.filename), function (hooks) {
       .set('X-HTTP-Method-Override', 'QUERY')
       .set('Accept', SupportedMimeType.BoxelOperations)
       .set('Content-Type', SupportedMimeType.BoxelOperations)
-      .set('Authorization', ofConfig ? AUTH.admin() : AUTH.itAdmin())
+      .set(
+        'Authorization',
+        ofConfig ? bearer(education, IT_ADMIN, ['read']) : AUTH.itAdmin(),
+      )
       .send(
         JSON.stringify({
-          'boxel:operations': [invoke('validate', { href: card })],
+          'boxel:operations': [
+            invoke(ofConfig ? 'validatePolicy' : 'validate', { href: card }),
+          ],
         }),
       );
     if (response.status !== 200) {
