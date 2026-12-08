@@ -50,7 +50,7 @@ Naming an operation a card does not carry is refused with the list of the ones i
 
 Besides a type's declared operations, the plain "create" mints a new card of the type of the card at "cardId". It alone reads the other two inputs: "payload" as the new card's field values, "relationships" as the cards it is created linking to - JSON:API relationship objects such as {"author": {"links": {"self": "<card id>"}}} - and "realm" as where it lands, which defaults to the realm holding the card at "cardId". Every other operation reached through "cardId" acts on that card and runs in that card's own realm, so it takes neither "realm" nor "relationships".
 
-A card the realm doesn't let the user read can still be the target of an operation its policy grants them on it. Give its type too, as "type" beside "cardId": the module and export of the card's type, or of a type it extends, the way the policy names it. The type is used only when the card can't be read, to know what the operation is; the realm still runs and judges the operation on the card itself.
+A card the user can't read can still be the target of an operation the realm's policy grants them on it. Give its type too, as "type" beside "cardId": the module and export of the type that declares the operation, which is the card's type or one it extends, the way the policy names it. The type is used only when the card can't be read, to know what the operation is; the realm still runs and judges the operation on the card itself. The plain "create" mints the card's own type, which a card the user can't read doesn't reveal, so run it on the type instead, with "type" and "realm" and no "cardId".
 
 An operation that acts on a type rather than on one of its cards - the plain "create", or a create the type declares - needs no card at all: give "type", the type's module and export name such as {"module": "https://realm.example/member", "name": "Member"} (the same pair a realm's policy names a type by), in place of "cardId", and "realm", the realm it runs in and where a card it creates lands. That is how the first card of a type is made in a realm that holds none. A relative "module" is read from the root of "realm". An operation that acts on a card is refused when named on a type, with the ones the type carries.
 
@@ -87,10 +87,10 @@ A write answers the card it wrote and the version that card now holds; a read an
   private async targetCard(
     input: BaseToolModule.InvokeCardOperationInput,
     type: CodeRef | undefined,
-  ): Promise<CardDef> {
+  ): Promise<{ card: CardDef; standIn: boolean }> {
     let card = await this.store.get(input.cardId);
     if (isCardInstance(card)) {
-      return card;
+      return { card, standIn: false };
     }
     let unloaded = `cannot invoke "${input.operation}": ${input.cardId} did not load: ${card.message}`;
     if (!type) {
@@ -107,20 +107,23 @@ A write answers the card it wrote and the version that card now holds; a read an
     if (!realm) {
       throw new Error(`${unloaded}, and no realm answers for it`);
     }
-    return await standInForCard(
-      input.operation,
-      type,
-      input.cardId,
-      realm,
-      this.loaderService.loader,
-    );
+    return {
+      card: await standInForCard(
+        input.operation,
+        type,
+        input.cardId,
+        realm,
+        this.loaderService.loader,
+      ),
+      standIn: true,
+    };
   }
 
   private async runOnCard(
     input: BaseToolModule.InvokeCardOperationInput,
     type: CodeRef | undefined,
   ): Promise<BaseToolModule.InvokeCardOperationResult> {
-    let card = await this.targetCard(input, type);
+    let { card, standIn } = await this.targetCard(input, type);
 
     let operationsModule = await this.loadOperationsModule();
     let bucketFor = operationsModule.operations as (
@@ -166,6 +169,14 @@ A write answers the card it wrote and the version that card now holds; a read an
     // links to. Everything else either acts on a card that already exists, or
     // — a declared create — describes the new card from its own params.
     let mintsACard = base === 'create' && !declarations[name];
+    if (mintsACard && standIn) {
+      // The plain `create` mints the class of the card it is reached through,
+      // and a stand-in's class is the type the caller named, which may be one
+      // the card only extends.
+      throw new Error(
+        `"${name}" mints a card of the type of ${input.cardId}, which can't be read here, so its type isn't known. Run "${name}" on the type itself: give "type" and "realm" without "cardId".`,
+      );
+    }
     if (base === 'query') {
       throw new Error(
         `"${name}" is a query operation: it answers a live set of search results that re-runs as realms index, not a value this tool can hand back. Search with search-entries instead; a card reads the same search by handing the query to its search results component.`,

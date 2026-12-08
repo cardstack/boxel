@@ -8,6 +8,7 @@ import {
   coerceErrorMessage,
   describeError,
   ensureTrailingSlash,
+  humanReadable,
   isAbsoluteIdentifier,
   isBinaryContentType,
   isCardInstance,
@@ -4549,8 +4550,9 @@ export default class RunRealmCodeTool extends HostBaseTool<
     'payload }]) (prefer them over realm.cards.update when the type ' +
     'declares one for the change; each runs at once and answers { path, ' +
     'operation, id, version } for a write). The realm can grant an ' +
-    "operation on a card it doesn't let the user read; give such a card's " +
-    'type as { module, name }, the way the policy names it, with ' +
+    "operation on a card the user can't read; give such a card's " +
+    'type as { module, name }, the type that declares the operation, the ' +
+    'way the policy names it, with ' +
     'realm.operations.invoke(path, operation, payload, { type }) or as a ' +
     'batch entry\'s "type", and it says what the operation is where the ' +
     "card can't be read. To run an operation on a type " +
@@ -5837,10 +5839,19 @@ export default class RunRealmCodeTool extends HostBaseTool<
       // type its entry names, which is all the request needs: the realm
       // judges the operation on the card itself.
       let entry = cardEntries.find((one) => one.cardId === cardId)!;
-      let typed = cardEntries.find(
+      let typed = cardEntries.filter(
         (one) => one.cardId === cardId && one.cardType,
       );
-      if (!typed?.cardType) {
+      // One card stands in for every entry naming it, so its entries have to
+      // agree on what type it is.
+      let named = new Set(typed.map((one) => humanReadable(one.cardType!)));
+      if (named.size > 1) {
+        throw new Error(
+          `the entries naming ${cardId} give it different types (${[...named].join(', ')}); give each the same type, one that declares every operation they run on it`,
+        );
+      }
+      let [first] = typed;
+      if (!first?.cardType) {
         throw new Error(
           `cannot run "${entry.operation}": ${cardId} did not load: ${card.message}. If the realm's policy grants this operation on a card the user can't read, give the card's type as { type: { module, name } }, the way the policy names it: the fourth argument of realm.operations.invoke, or a batch entry's "type"`,
         );
@@ -5848,8 +5859,8 @@ export default class RunRealmCodeTool extends HostBaseTool<
       cards.set(
         cardId,
         await standInForCard(
-          typed.operation,
-          typed.cardType,
+          first.operation,
+          first.cardType,
           cardId,
           realmURL,
           this.loaderService.loader,

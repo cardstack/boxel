@@ -1443,10 +1443,12 @@ export class ExecuteAtomicOperationsResult extends CardDef {
 // One invocation of one operation a card's type declares. 'payload' carries
 // the operation's params, keyed exactly as its 'params' schema names them.
 //
-// The operation is reached through exactly one of 'cardId' and 'type'. A card
-// id names a card to act on, and through that card's class its type. 'type'
-// names the type itself, by module and export, for an operation that acts on
-// a type - such as a create - where no card of it is at hand.
+// The operation is reached through 'cardId' or 'type'. A card id names a card
+// to act on, and through that card's class its type. 'type' alone names the
+// type itself, by module and export, for an operation that acts on a type -
+// such as a create - where no card of it is at hand. Beside 'cardId', 'type'
+// names the card's type for a card the user can't read, whose class the host
+// can't learn from the card.
 //
 // 'realm' is where a type's operation runs, so a call naming 'type' needs it.
 // With 'cardId' it is read only for the plain 'create', as where the minted

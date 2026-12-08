@@ -1277,13 +1277,22 @@ return { title: card.attributes.title, source, exists };`,
     });
     await signInToSchoolAfresh();
 
-    let { untyped, renamed, refused } = await runInSchool(
+    let { untyped, conflicting, renamed, refused } = await runInSchool(
       `const type = { module: '${DEFINITIONS}classroom', name: 'Classroom' };
 let untyped;
 try {
   await realm.operations.invoke('classrooms/room-204', 'rename', { title: 'Renamed' });
 } catch (e) {
   untyped = e.message;
+}
+let conflicting;
+try {
+  await realm.operations.invokeBatchOperation([
+    { path: 'classrooms/room-204', type, operation: 'rename', payload: { title: 'One' } },
+    { path: 'classrooms/room-204', type: { module: type.module, name: 'Lab' }, operation: 'rename', payload: { title: 'Two' } },
+  ]);
+} catch (e) {
+  conflicting = e.message;
 }
 let [renamed] = await realm.operations.invokeBatchOperation([
   { path: 'classrooms/room-204', type, operation: 'rename', payload: { title: 'Renamed' } },
@@ -1294,11 +1303,15 @@ try {
 } catch (e) {
   refused = e.message;
 }
-return { untyped, renamed: renamed.id, refused };`,
+return { untyped, conflicting, renamed: renamed.id, refused };`,
     );
     assert.true(
       /did not load.*give the card's type/.test(untyped),
       `without its type, the classroom the user can't read is refused before anything is sent, saying to name the type: ${untyped}`,
+    );
+    assert.true(
+      /give it different types/.test(conflicting),
+      `a batch naming one unreadable classroom with two types is refused before anything is sent: ${conflicting}`,
     );
     assert.strictEqual(
       renamed,
@@ -1333,6 +1346,24 @@ return { untyped, renamed: renamed.id, refused };`,
     );
     // The type as the AI context names it, from the policy's rule.
     let type = { module: `${DEFINITIONS}classroom`, name: 'Classroom' };
+
+    // The plain create mints the card's own type, which the named type may
+    // only be one it extends, so it is pointed at the type instead.
+    let createRefusal: unknown;
+    try {
+      await tool.execute({
+        cardId: ROOM_204,
+        type,
+        operation: 'create',
+        payload: { title: 'Room 300' },
+      } as any);
+    } catch (e) {
+      createRefusal = e;
+    }
+    assert.true(
+      /on the type itself/.test(String(createRefusal)),
+      `the plain create through a classroom the user can't read is refused before anything is sent: ${String(createRefusal)}`,
+    );
 
     let result = await tool.execute({
       cardId: ROOM_204,
