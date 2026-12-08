@@ -769,7 +769,7 @@ const DEFINITION_FREE_OPERATIONS: Readonly<
   ),
 );
 
-function isBaseOperation(name: string): name is BaseOperation {
+export function isBaseOperation(name: string): name is BaseOperation {
   return own(ALL_BASE_OPERATIONS, name) !== undefined;
 }
 
@@ -1054,7 +1054,7 @@ async function resolveAndGate(
       }
       if (
         path !== 'unplaced' &&
-        !named.some((grant) => grantCoversPath(grant, path))
+        !named.some((entry) => grantCoversPath(entry, path))
       ) {
         scope.trace?.refused('outside-paths');
         throw notPermitted(target, name);

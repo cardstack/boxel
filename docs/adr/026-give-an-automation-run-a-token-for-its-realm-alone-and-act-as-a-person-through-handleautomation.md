@@ -167,11 +167,24 @@ named realm: each request to one carries the run token.
 A named realm with `write` access MUST take a run's writes the way the
 automation's realm does: staged in the run's overlay, held to the same
 refusals (§1.4) and to no deletes, and counted against the one `writes` cap.
-Each realm's staged writes MUST commit as one batch in that realm, after
-direct write is confirmed there. The named realms MUST commit in the order
-the card names them, and the automation's realm last. A batch that fails
-MUST stop every later realm's commit, and the run's log MUST say which
-realms committed.
+A run that writes named realms MUST commit every realm together, all or
+nothing. Before any realm writes, every realm MUST confirm it would take the
+run's writes (direct write, the `writes` cap, the refusals above), and a
+realm that would refuse MUST leave every realm unwritten. The commit MUST
+then be decided once, for every realm, in one transaction, and a decided
+commit MUST NOT be undone: each realm MUST write its batch from the run's
+staged writes, which the decision keeps, and a batch that doesn't land MUST
+be written again, by the run and by later passes, until every realm's batch
+has landed. A realm whose identity is no longer a direct writer MUST hold
+its batch until a later pass finds the identity a direct writer again. The
+automation's realm MUST land last. The run MUST become complete only once
+every realm's batch has landed, and its log MUST say which realms are still
+to land. A named realm MUST commit a run's writes only as part of a decided
+commit. While a run's decided commit hasn't landed in every realm, a later
+run of the automation MUST NOT run its script: the later run's attempt first
+finishes the earlier commit, and leaves its slot when it can't. A named realm
+deleted after the decision MUST drop out of the commit, with the writes the
+run staged for it, so the commit's other realms can land.
 
 Archiving a named realm MUST pause every automation whose snapshot names it.
 Deleting a named realm MUST take it out of every snapshot in the transaction
@@ -280,13 +293,16 @@ serves its card documents with their computed fields, and its index answers
 searches. So a run reads a named realm as data and loads nothing from it.
 
 Realms commit separately, each under its own write lock and index pass, so no
-one transaction covers a run's writes to two realms. A run's state is
-its realms' files and its paths come from stable keys (ADR 027), so a run
-that commits some realms and not others is followed by one that finds those
-writes in place and finishes the rest. Committing the named realms before
-the automation's own keeps the automation's own records, such as a cursor
-file, from moving past writes that didn't land. The log says which realms
-committed, so a person can tell a partial run from a whole one.
+one database transaction covers a run's writes to two realms, and undoing a
+realm that already wrote could itself fail and leave the realms apart. So a
+run's commit is decided once and then only ever finished: nothing is written
+anywhere until every realm has said it would take the writes and the
+decision is recorded, and from then on the run's staged writes are kept and
+written into each realm, again if need be, until every realm has them. A
+reader can see one realm's writes moments before another's, and every realm
+reaches the same end. Writing the automation's own realm last keeps its own
+records, such as a cursor file, from moving past writes another realm
+doesn't have yet.
 
 Administrators of a named realm are its gatekeepers, but the automation's
 card lives in another realm they may not be able to read. So their own realm

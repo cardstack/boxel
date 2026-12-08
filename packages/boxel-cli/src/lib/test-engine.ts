@@ -3,7 +3,10 @@ import { readFileSync, statSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { dirname, join, normalize, resolve } from 'node:path';
 
-import { chromeSandboxEnabled } from '@cardstack/runtime-common/chrome-sandbox';
+import {
+  installedChromePath,
+  playwrightChromeLaunchOptions,
+} from '@cardstack/runtime-common/installed-chrome';
 import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
 
 import {
@@ -352,7 +355,7 @@ export function oauthRealmRequestHandlers(
 export function describeRefusedForOAuth(refused: string[]): string {
   return (
     `The realm server refused this profile's OAuth token on ${refused.join(', ')}. ` +
-    "An OAuth token doesn't reach every route the app uses; run this suite with a profile signed in with Matrix."
+    "An OAuth token doesn't reach every route the app uses; run this suite with a profile signed in with a password (`BOXEL_PASSWORD=... boxel profile add -u <your Matrix ID>`)."
   );
 }
 
@@ -606,15 +609,21 @@ async function runQunitInBrowser(options: QunitRunnerOptions): Promise<{
     setHtml(html);
 
     let chromium = await loadChromium();
-    // The QUnit page runs card code from a realm. The sandbox is off only on
-    // Linux, for the reasons `chromeSandboxEnabled` gives.
-    browser = await chromium.launch({
-      headless: true,
-      chromiumSandbox: chromeSandboxEnabled(),
-    });
+    // The QUnit page runs card code from a realm, so it runs in the installed
+    // Chrome when there is one, with the sandbox off only on Linux, for the
+    // reasons `chromeSandboxEnabled` gives.
+    let launchOptions = playwrightChromeLaunchOptions();
+    browser = await chromium.launch({ headless: true, ...launchOptions });
     let page = await browser.newPage();
 
     if (options.debug) {
+      process.stderr.write(
+        `[boxel test] browser: ${
+          launchOptions.channel === 'chrome'
+            ? `Chrome ${browser.version()} at ${installedChromePath()}`
+            : `Playwright's bundled Chromium ${browser.version()}`
+        }\n`,
+      );
       page.on('console', (msg) => {
         process.stderr.write(`[browser ${msg.type()}] ${msg.text()}\n`);
       });

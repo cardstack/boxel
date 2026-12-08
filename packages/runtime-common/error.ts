@@ -44,6 +44,10 @@ export interface SerializedError {
   // time ("Render timed-out after N ms"). Typed, so classification never
   // reads the message (`isTransientRenderError`).
   renderTimeout?: true;
+  // Set by the prerender server on the error of a render whose tab's renderer
+  // process exited before it finished: out of memory, or killed by the
+  // prerender server's renderer memory guard.
+  rendererCrashed?: true;
   // Set by the index and prerendered-html writers on a transient failure they
   // stored as the row's error because the row had no good content to keep. It
   // counts like any error: the card shows as errored at once, never invisible.
@@ -135,7 +139,8 @@ export function isGatewayFailureStatus(status: unknown): boolean {
 
 // A render error that records the render failing to finish rather than a
 // verdict about the card, read from its markers: a render that ran out of time
-// (`renderTimeout`, stamped by the prerender server), a visit whose prerender
+// (`renderTimeout`, stamped by the prerender server) or whose renderer process
+// exited (`rendererCrashed`, likewise), a visit whose prerender
 // request aborted, met a 5xx from the prerender path or lost its connection
 // before any response existed (`visitRequestFailure`, which the visit loops
 // stamp on a rejection the prerender client marked with
@@ -158,6 +163,7 @@ export function isTransientRenderError(
   }
   return (
     error.renderTimeout === true ||
+    error.rendererCrashed === true ||
     error.visitRequestFailure === true ||
     error.gatewayFailure === true ||
     isLegacyRenderTimeout(error)
@@ -278,7 +284,7 @@ export function transientRenderErrorSQL(alias: string): string {
   let doc = `${alias}.error_doc`;
   let flag = (key: string) =>
     `CAST(${doc} ->> '${key}' AS TEXT) IN ('true', '1')`;
-  return `COALESCE((${flag('renderTimeout')} OR ${flag('visitRequestFailure')} OR ${flag('gatewayFailure')} OR ${
+  return `COALESCE((${flag('renderTimeout')} OR ${flag('rendererCrashed')} OR ${flag('visitRequestFailure')} OR ${flag('gatewayFailure')} OR ${
     // LEGACY READER (see `isLegacyRenderTimeout`): delete with it.
     `${doc} ->> 'title' = '${RENDER_TIMEOUT_TITLE}' OR ${doc} ->> 'message' LIKE '${RENDER_TIMEOUT_MESSAGE_PREFIX}%'`
   }), FALSE)`;

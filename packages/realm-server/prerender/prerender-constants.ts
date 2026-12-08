@@ -3,6 +3,10 @@ import { AUTOMATION_TAB_GRACE_MS } from '@cardstack/runtime-common/automation-ru
 
 export const PRERENDER_SERVER_STATUS_HEADER = 'X-Boxel-Prerender-Server-Status';
 export const PRERENDER_SERVER_STATUS_DRAINING = 'draining';
+// Set on a 5xx that reports one request's failure on a server that is itself
+// fine (a render whose tab lost its renderer process). The manager passes such
+// a response through instead of pruning the server, as it does any other 5xx.
+export const PRERENDER_SERVER_STATUS_HEALTHY = 'healthy';
 export const PRERENDER_SERVER_DRAINING_STATUS_CODE = 410;
 
 // Opaque token for the current host shell: a truncated hash of the host app's
@@ -171,6 +175,22 @@ function parseTimeoutMs(raw: string | undefined, fallback: number): number {
   }
   return Math.max(MIN_TIMEOUT_MS, parsed);
 }
+
+// How long Puppeteer waits for Chrome to answer any one DevTools protocol call
+// before failing it. This is Puppeteer's own default, passed explicitly
+// because a wait in a tab is bounded by it too: `waitForFunction` holds a
+// single protocol call open until its predicate passes, so one wait can never
+// outlast this, whatever `timeout` it is given. A wait that may run longer
+// goes through `waitForFunctionUntil` (utils.ts).
+export const BROWSER_PROTOCOL_TIMEOUT_MS = 180_000;
+
+// How long a browser restart waits for Chrome to answer `Browser.getVersion`
+// before treating it as hung and killing its process. The restart then closes
+// every tab and context over CDP, and against a connected but hung browser each
+// of those calls waits out `BROWSER_PROTOCOL_TIMEOUT_MS` in turn, so a pool of
+// a dozen entries holds the restart for half an hour. A browser that is only
+// busy answers `getVersion` from its UI thread in milliseconds.
+export const BROWSER_RESTART_PROBE_TIMEOUT_MS = 5_000;
 
 // Primary knob for prerender timeout behavior across layers.
 export const prerenderRenderTimeoutMs = parseTimeoutMs(

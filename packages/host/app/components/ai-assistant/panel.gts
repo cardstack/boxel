@@ -9,6 +9,7 @@ import { tracked } from '@glimmer/tracking';
 
 import HistoryIcon from '@cardstack/boxel-icons/history';
 import { AgentMark } from '@cardstack/pretui/components/agent-mark';
+import { not } from '@cardstack/pretui/helpers';
 
 import { restartableTask } from 'ember-concurrency';
 import { modifier } from 'ember-modifier';
@@ -18,7 +19,7 @@ import {
   ContextButton,
   LoadingIndicator,
 } from '@cardstack/boxel-ui/components';
-import { cssVar, not } from '@cardstack/boxel-ui/helpers';
+import { cssVar } from '@cardstack/boxel-ui/helpers';
 
 import type { ResolvedCodeRef } from '@cardstack/runtime-common';
 import { aiBotUsername } from '@cardstack/runtime-common';
@@ -328,7 +329,7 @@ export default class AiAssistantPanel extends Component<Signature> {
         --success: var(--boxel-highlight);
         --success-ink: var(--boxel-highlight);
         --destructive: var(--boxel-danger);
-        --pretui-destructive-ink: color-mix(
+        --destructive-ink: color-mix(
           in oklch,
           var(--boxel-danger) 55%,
           var(--boxel-light)

@@ -8,6 +8,7 @@ import { isTesting } from '@embroider/macros';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import { gt } from '@cardstack/pretui/helpers';
 import { dropTask, restartableTask, timeout } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
 import onKeyMod from 'ember-keyboard/modifiers/on-key';
@@ -17,7 +18,7 @@ import { consume } from 'ember-provide-consume-context';
 import window from 'ember-window-mock';
 import { get } from 'lodash-es';
 
-import { cn, gt, MenuItem, MenuDivider } from '@cardstack/boxel-ui/helpers';
+import { cn, MenuItem, MenuDivider } from '@cardstack/boxel-ui/helpers';
 import {
   IconCode,
   IconSearch,
@@ -164,9 +165,10 @@ export default class InteractSubmode extends Component {
     | ReturnType<getCardCollection>
     | undefined;
 
-  // While interact mode shows, a plain click on a link to a routed address
-  // opens its card in the stack the link is in, or in the right-most stack
-  // for a link outside the stacks, such as in a modal or the search sheet.
+  // While interact mode shows, a plain click on a link to a routed address,
+  // or to a card's own URL, opens the card in the stack the link is in, or
+  // in the right-most stack for a link outside the stacks, such as in a
+  // modal or the search sheet.
   // The browser loads an address the app can't show. See
   // `HostRouteLinksService.followRoutedLinks`.
   private followRoutedLinks = modifier((element: HTMLElement) =>

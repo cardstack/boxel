@@ -112,7 +112,10 @@ import type { ReportRunChange } from './automation-run-events.ts';
 import type { DBAdapter } from './db.ts';
 import { isSessionRevoked } from './db-queries/user-queries.ts';
 import { logger } from './log.ts';
-import { MAX_AUTOMATION_SCRIPT_CHARS } from './automation-run-command.ts';
+import {
+  MAX_AUTOMATION_SCRIPT_CHARS,
+  MAX_AUTOMATION_SCRIPT_ENCODED_CHARS,
+} from './automation-run-command.ts';
 import { wrapRealmRunnerScript } from './realm-runner-script.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 
@@ -420,8 +423,9 @@ export async function admitRunIdentity(
 }
 
 // Why the script at `scriptURL`, whose text is `code`, can't run (step 3):
-// it is empty, longer than `MAX_AUTOMATION_SCRIPT_CHARS`, or doesn't parse.
-// Undefined when it can.
+// it is empty, longer than `MAX_AUTOMATION_SCRIPT_CHARS` or, JSON-encoded,
+// than `MAX_AUTOMATION_SCRIPT_ENCODED_CHARS`, or doesn't parse. Undefined
+// when it can.
 export function scriptRefusal(
   code: string,
   scriptURL: string,
@@ -430,6 +434,13 @@ export function scriptRefusal(
     return {
       reason: 'script-error',
       message: `The script ${scriptURL} must be between 1 and ${MAX_AUTOMATION_SCRIPT_CHARS} characters`,
+    };
+  }
+  let encoded = JSON.stringify(code).length;
+  if (encoded > MAX_AUTOMATION_SCRIPT_ENCODED_CHARS) {
+    return {
+      reason: 'script-error',
+      message: `The script ${scriptURL} is ${encoded} characters once encoded for the run, more than the ${MAX_AUTOMATION_SCRIPT_ENCODED_CHARS} a run takes; control characters each encode as six`,
     };
   }
   let parseError = scriptParseError(code);

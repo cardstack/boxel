@@ -83,6 +83,8 @@ export async function runCommand(
     let insufficientScope = describeInsufficientScope(
       response,
       'Running a command',
+      pm.signInAgainCommand(),
+      pm.oauthScope(),
     );
     if (insufficientScope) {
       return { status: 'error', error: insufficientScope };

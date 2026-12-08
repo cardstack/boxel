@@ -403,7 +403,9 @@ server's password check.
    signed in.
    A page may also name the account it needs, `user` beside `return` (ADR 005
    §1.7): the app does so for a link carrying `?signInAs=<Matrix user ID>`,
-   which `boxel browse` sends for a profile with no Matrix token. The window
+   which released CLIs' `boxel browse` sends for a profile signed in with
+   OAuth (this repo's CLI hands such a profile's browser a login token
+   instead, from `POST /_oauth-sign-in-token`, ADR 021 §1.6). The window
    then hands over only when its session is that account's. Signed in as
    another, it offers that account's sign-in, filled in, with Cancel to keep
    its own; a sign-in as yet another account hands nothing over and says so.

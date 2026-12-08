@@ -181,6 +181,8 @@ jobs:
         if: steps.profile.outcome == 'success'
         continue-on-error: ${{ !inputs.fail-on-deploy-error }}
         env:
+          # A password profile signs in with this whenever its cached token runs out.
+          BOXEL_PASSWORD: ${{ secrets.matrix-password }}
           REALM_ENDPOINT: ${{ inputs.realm-endpoint-prefix }}${{ github.event.pull_request.number }}
           DISPLAY_NAME: "${{ inputs.display-name-prefix }} #${{ github.event.pull_request.number }} Preview"
         run: |
@@ -208,6 +210,8 @@ jobs:
         if: steps.create.outcome == 'success'
         continue-on-error: ${{ !inputs.fail-on-deploy-error }}
         env:
+          # A password profile signs in with this whenever its cached token runs out.
+          BOXEL_PASSWORD: ${{ secrets.matrix-password }}
           REALM_SERVER: ${{ inputs.realm-server-url }}
           MATRIX_USERNAME: ${{ secrets.matrix-username }}
           REALM_ENDPOINT: ${{ inputs.realm-endpoint-prefix }}${{ github.event.pull_request.number }}
@@ -302,6 +306,8 @@ jobs:
         if: steps.push.outcome == 'success'
         continue-on-error: ${{ !inputs.fail-on-deploy-error }}
         env:
+          # A password profile signs in with this whenever its cached token runs out.
+          BOXEL_PASSWORD: ${{ secrets.matrix-password }}
           REALM_SERVER: ${{ inputs.realm-server-url }}
           MATRIX_USERNAME: ${{ secrets.matrix-username }}
           REALM_ENDPOINT: ${{ inputs.realm-endpoint-prefix }}${{ github.event.pull_request.number }}
@@ -423,6 +429,8 @@ jobs:
         if: steps.profile.outcome == 'success'
         continue-on-error: ${{ !inputs.fail-on-deploy-error }}
         env:
+          # A password profile signs in with this whenever its cached token runs out.
+          BOXEL_PASSWORD: ${{ secrets.matrix-password }}
           PUBLISHED_BASE: ${{ inputs.published-realm-base }}
           REALM_ENDPOINT: ${{ inputs.realm-endpoint-prefix }}${{ github.event.pull_request.number }}
         run: |

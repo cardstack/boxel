@@ -146,9 +146,10 @@ export async function sendJSON(
 }
 
 // The signed-in user. Keys are managed only in the user's own session. The
-// session check ahead of these routes already refuses a delegated session; a
-// realm-authority session is a realm acting on its own authority, not the
-// user, so it is refused here.
+// session check ahead of these routes already refuses a delegated session, a
+// render or diagnostic session (on its signature) and an ordinary session that
+// carries realm authority. A realm-authority session is refused here as well,
+// in case one ever reaches this far.
 export function ownerOf(ctxt: Koa.Context): string {
   let token = ctxt.state.token as RealmServerTokenClaim | undefined;
   if (!token?.user) {
@@ -318,7 +319,7 @@ export function handleMintKeyWriteTicket({
     if (!mayMintKeyWriteTicket(ctxt, secureOriginURL)) {
       throw new UserKeyError(
         403,
-        'key write tickets are issued only to the secure window and the CLI',
+        'key write tickets are issued only to the Boxel popup and the CLI',
       );
     }
     if (

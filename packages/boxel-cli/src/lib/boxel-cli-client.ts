@@ -45,9 +45,10 @@ import {
 } from '../commands/realm/indexing-errors.ts';
 import { waitForReady as coreWaitForReady } from '../commands/realm/wait-for-ready.ts';
 import { getProfileManager, type ProfileManager } from './profile-manager.ts';
+import { endDroppedSignIns, signInEnders } from '../commands/profile.ts';
 import { resolveRealmNetwork } from './resolve-realm-identifier.ts';
 import { describeFetchError } from './describe-fetch-error.ts';
-import { OAUTH_REFUSALS, describeInsufficientScope } from './oauth-refusals.ts';
+import { describeInsufficientScope } from './oauth-refusals.ts';
 import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
 
 export type {
@@ -188,6 +189,13 @@ export class BoxelCLIClient {
     let pm = getProfileManager();
     let result = await pm.migrateFromEnv();
     if (result?.profileId) {
+      // The profile it saved over may have held an OAuth connection or a
+      // Matrix token, which the profiles file no longer names: end them.
+      await endDroppedSignIns(
+        result.replaced,
+        pm.getProfile(result.profileId),
+        signInEnders(),
+      );
       pm.switchProfile(result.profileId);
     }
   }
@@ -348,6 +356,8 @@ export class BoxelCLIClient {
       let insufficientScope = describeInsufficientScope(
         response,
         'Running a command',
+        this.pm.signInAgainCommand(),
+        this.pm.oauthScope(),
       );
       if (insufficientScope) {
         return { status: 'error', error: insufficientScope };
@@ -551,14 +561,12 @@ export class BoxelCLIClient {
    * the per-request 401 retries this getter cannot, and so keeps the shorter
    * lifetime.
    *
-   * Throws on a profile signed in with OAuth, which has no realm-server JWT
-   * to give. Such a profile reaches the realm server's routes, the ones that
-   * spend AI credits included, only through `authedServerFetch`.
+   * On a profile signed in with OAuth the realm server mints it for the
+   * profile's user, which needs the profile's connection to hold
+   * `boxel:sign-in-as-you`, and it lasts a day rather than the long lifetime.
+   * It outlives the OAuth connection: disconnecting the CLI doesn't end it.
    */
   async getServerToken(): Promise<string> {
-    if (this.pm.getActiveProfile()?.profile.oauth) {
-      throw new Error(OAUTH_REFUSALS.serverToken);
-    }
     return this.pm.mintExtendedServerToken();
   }
 

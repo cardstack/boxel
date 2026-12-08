@@ -17,12 +17,17 @@ description: >-
   alerts (tick stopped, runs made up by reconcile, pricing check failed in
   the realm server or worker, pricing check failed in the prerender server,
   runs waiting for a worker, Batched AI unsettled 24 hours after submission):
-  what each means and the first steps for it. Use when an operator
+  what each means and the first steps for it, and the batch completion
+  webhook's signing secret: what each `ai-batch-callback` log line means and
+  the `check-ai-batch-webhook` script that checks the secret end to end with a
+  probe batch and cleans up after it. Use when an operator
   or a person asks why an automation didn't run, ran twice, ran late, failed,
   was slow, paused itself or charged what it did, or when automation runs'
   queue wait or prerender capacity is in question, when a batch of AI
   requests ran late, fell back to the normal price or stays unsettled, or when
-  one of those alerts fires.
+  one of those alerts fires, or when the completion webhook is refused (401),
+  a batched run goes on only at the minute tick, or the signing secret is set
+  or rotated.
 allowed-tools: Read, Grep, Glob, Bash
 ---
 
@@ -98,7 +103,8 @@ SELECT automation_id, realm, payer, state, pause_reason, paused_by,
   no longer directly writes, or that someone archived or deleted.
   `pause_problems` names the realm. The `automations` skill's _Other realms a
   run reads_ says how each clears; `caps_snapshot->'readRealms'` holds the
-  realms the payer agreed to, and a deleted realm is already gone from it.
+  realms the payer agreed to, `caps_snapshot->'writeRealms'` those the runs
+  may write, and a deleted realm is already gone from both.
 - **`done`**: every trigger is spent (past `until`, or `count` reached).
 - **`active` with `next_run` in the future, past last night**: the schedule
   placed no run last night. Read the card's triggers (cron, time zone, `until`,
@@ -149,6 +155,26 @@ that is:
   `automations` skill's _Admission_ lists them). `timed-out`, `call-failed` and
   `script-error` after the script started are the script's own; `run-failed`
   is the runner or the platform failing it. Read the run log (step 5).
+  An automation that writes other realms commits every realm together. A
+  run that ended before deciding its commit (a realm would refuse: the log
+  line has `data.refusedBy`) wrote nothing anywhere. A run that ended as
+  `commit-pending` decided its commit and hasn't landed in every realm yet;
+  reconcile keeps writing the rest, and the run becomes complete once the
+  last realm lands. Each realm's part is a row in
+  `automation_run_realm_commits`:
+
+  ```sql
+  SELECT realm_url, decided_at, committed_at, applying_at
+    FROM automation_run_realm_commits WHERE run_id = '<run>'
+   ORDER BY realm_url;
+  ```
+
+  A row with `committed_at` empty is still to land. When it stays that way
+  across reconcile passes, the realm's log has the refusal, as
+  `run-token call ... held` (the identity is no longer a direct writer) or
+  the commit's refusal code; once the cause is fixed, the next pass lands it.
+  The `automations` skill's _Writes in another realm_ covers the commit.
+
 - **`canceled`**: `canceled_by` names the person; empty means an automatic
   pause or a remove, and `error_reason` names which.
 - **`complete`**: it ran. The question is what it did: steps 5 and 6.
@@ -638,3 +664,147 @@ packages/observability/scripts/tail-logs.sh --env staging --service worker \
 The alert changes nothing for a batch's run: a run that reads the batch at or
 after the batch's deadline sends the batch's requests at the normal price,
 whether or not the settle job has billed the batch.
+
+## The completion webhook's signing secret
+
+OpenRouter posts each batch's completion webhook to the `callback_url` the
+batch was submitted with, signed with the OpenRouter workspace's webhook
+signing secret, and the realm server verifies it with the platform secret
+`openrouter-batch-webhook-signing` (the `automations` skill, _The completion
+webhook_).
+
+OpenRouter signs a callback URL's deliveries with the secret the workspace
+held when OpenRouter first saw that URL, and goes on doing so after the
+workspace's secret is regenerated. A URL it first saw under another secret
+is refused with `no v1 signature matches` however the stored secret is set.
+So a submit's `callback_url` names the stored secret:
+`<serverURL>/_ai-batch-callback?signing-key=<8 hex digits of the secret's SHA-256>`
+(`callbackURLNamingSecret`). Storing a new secret gives new submits a new
+URL, which OpenRouter signs with the workspace's current secret. A batch
+submitted before the change keeps its old URL, its deliveries are refused,
+and the minute tick reads its status instead. The URL depends only on the
+secret, so storing a secret the server held before (a rollback, or an earlier
+value stored again) gives back a URL OpenRouter may have seen under another
+workspace secret, and its deliveries can be refused: always generate a new
+signing secret and store that. A run whose batch ended goes on within seconds when the
+webhook verifies, and at the next minute tick when it doesn't, so a wrong
+secret shows as batched runs that each wait up to a minute longer and as
+OpenRouter redelivering about every 100 seconds.
+
+The route logs one line per delivery on the `ai-batch-callback` channel, each
+ending in `(body <n> bytes, naming batch <id>)`, the length and the batch id of
+the body as it arrived. Neither is trusted until the signature verifies, and
+a batch id that isn't shaped like one is logged as `(none)`.
+
+| Line                                                                                     | Means                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `a batch webhook's signature verified`                                                   | The stored secret is the one OpenRouter signs with.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `refused a batch webhook whose signature doesn't verify: no v1 signature matches …`      | The stored secret isn't the workspace's current signing secret, or something ahead of the route changed the body. Answered 401. A line that goes on `its callback URL names signing key <a>, and the stored secret's is <b>` is a batch submitted while another secret was stored, and needs nothing done. A line that goes on `its callback URL names no signing key` is a batch submitted to the bare URL, before callback URLs named a key or while the submit couldn't read the secret (the `ai-batches` log warns `could not read the batch webhook signing secret`). |
+| `refused … : it was signed <n> s ago, past the 300 s tolerance` (or `in the future`)     | A clock is off, or the delivery is a replay. Answered 401.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `refused … : its X-OpenRouter-Signature header lacks a numeric t= or a 64-hex-digit v1=` | The header isn't OpenRouter's format. Answered 401.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `refused … : the delivery has no X-OpenRouter-Signature header`                          | The sender doesn't sign. OpenRouter signs only when the workspace has a signing secret. Answered 401.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `refused … : the delivery has an empty body`                                             | The body didn't reach the route. Answered 401.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `… the platform secret openrouter-batch-webhook-signing isn't set …`                     | No secret is stored. Answered 503.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `a <type> webhook named batch <id>, which has no record`                                 | The signature verified, and the batch has no `ai_batches` row in this environment (a probe, or the other environment's batch). Answered 404.                                                                                                                                                                                                                                                                                                                                                                                                                               |
+
+### Checking the secret
+
+`pnpm check-ai-batch-webhook` in `packages/realm-server`
+(`scripts/check-ai-batch-webhook.ts`) checks an environment end to end. It
+submits a one-request probe batch whose `callback_url` is the environment's
+callback route under a `probe=` URL OpenRouter has never seen, so the probe
+is signed with the workspace's current secret, as a submit's
+`signing-key` URL is once a new secret is stored. It
+waits for the batch to end (a batch that fails or expires sends a webhook
+too), reads the realm-server log group for the line naming the probe, and
+reports `verified`, `signature mismatch` (with the line naming the check that
+failed), `no secret` or `no delivery seen`. It exits 0 only for `verified`.
+A `which has no record` line for the probe also counts as `verified`, since
+the route looks a batch up only after its signature verifies.
+
+```bash
+cd packages/realm-server
+OPENROUTER_API_KEY=<a key of the platform's OpenRouter workspace> \
+AWS_PROFILE=claude-staging pnpm check-ai-batch-webhook check staging
+OPENROUTER_API_KEY=… AWS_PROFILE=claude-prod \
+  pnpm check-ai-batch-webhook check production
+```
+
+The key must belong to the OpenRouter workspace the platform submits batches
+through: the signing secret is per workspace, and a probe sent through
+another workspace is signed with that workspace's secret. The same holds for
+the secret itself: it comes from the settings of the workspace that owns the
+platform's key, which may be a workspace other than the one an operator's
+own OpenRouter account opens. `--model <id>`
+picks the probe's model (`openai/gpt-4.1-mini` by default, `max_tokens: 5`, a
+fraction of a cent). The AWS profile needs read access to the environment's
+`ecs-boxel-realm-server-<env>` log group (the `aws-access` skill).
+
+`signature mismatch` with `no v1 signature matches` has two causes: the
+stored secret isn't the workspace's current signing secret, or something
+ahead of the route changes the body. The stored secret is write-only, so the
+test is made with the value OpenRouter's workspace settings show:
+
+1. Capture a real delivery. `capture` submits a probe whose `callback_url` is
+   a request inbox (webhook.site) instead of a realm server:
+
+   ```bash
+   OPENROUTER_API_KEY=… pnpm check-ai-batch-webhook capture https://webhook.site/<inbox id>
+   ```
+
+   Save the delivery's body from the inbox byte for byte, and copy its
+   `X-OpenRouter-Signature` header.
+
+2. Check the workspace's value against it:
+
+   ```bash
+   pnpm check-ai-batch-webhook verify-capture '<X-OpenRouter-Signature value>' <body file>
+   ```
+
+   It asks for the secret at a hidden prompt, prints how many characters it
+   read (bracketed-paste markers and surrounding whitespace removed), and
+   prints `MATCH` or `NO MATCH` with the failed check, timed at the capture's
+   own signing time. On a mismatch it also says whether another reading of
+   the value (prefix removed, base64, hex) matches. A value as long as the
+   platform's API key (73 characters, `sk-or-v1-…`) is likely the key, not
+   the signing secret.
+
+3. Act on the answer:
+   - **`MATCH`**: the workspace's value is the one OpenRouter signs with.
+     Store it (below) and run `check` again. Still `no v1 signature matches`
+     with that value stored means something ahead of the route changes the
+     body. A delivery signed by hand with the value and posted to the
+     environment's `/_ai-batch-callback` tells the two apart: a `404` (no
+     record of the batch) means the stored secret is right and the route
+     verifies what reaches it.
+   - **`NO MATCH`, or the settings don't show the value**: generate a new
+     signing secret, store it, and run `check` again. A secret just generated
+     and stored that still fails `check` means the body changes on its way in.
+
+The `capture` probe needs the same cleanup as any other probe.
+
+### Cleaning up after a probe
+
+A probe batch is submitted straight to OpenRouter, so it has no `ai_batches`
+row. About 30 minutes after it is submitted, the settle job's reconcile pass
+in each environment that shares the workspace records it in
+`unrecorded_ai_batches` and raises a Sentry error titled
+`An OpenRouter batch has no ai_batches row, so nothing bills it`, tagged
+`ai-batch-id:<id>` (the `pricing` skill, _Batches the settle job reports_). The check prints the probe's id and the cleanup for it.
+Once the reconcile pass has run, dismiss it in each environment, from
+`packages/realm-server`:
+
+```bash
+GRAFANA_SECRET=<staging Grafana secret> \
+  pnpm check-ai-batch-webhook dismiss staging <batch id>...
+GRAFANA_SECRET=<production Grafana secret> \
+  pnpm check-ai-batch-webhook dismiss production <batch id>...
+```
+
+which calls `POST /_grafana-dismiss-unrecorded-ai-batch` with the reason
+`webhook signing-secret probe`. It exits non-zero unless every batch is
+dismissed or was resolved already; a `404` means the reconcile pass has not
+recorded the batch. The probe's Sentry events belong to the one issue that
+holds every unrecorded batch, so resolve that issue only once the
+_OpenRouter Batched AI with no record_ panel lists no other unresolved batch
+in that environment.

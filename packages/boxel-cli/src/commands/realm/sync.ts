@@ -1,6 +1,7 @@
 import type { Command } from 'commander';
 import {
   RealmSyncBase,
+  formatUploadFailure,
   isProtectedFile,
   type SyncOptions,
 } from '../../lib/realm-sync-base.ts';
@@ -356,7 +357,7 @@ class RealmSyncer extends RealmSyncBase {
             ? `${result.error.message} (${titles.join('; ')})`
             : result.error.message;
         for (const entry of result.error.perFile) {
-          console.error(`  ${entry.path}: ${entry.title}`);
+          console.error(`  ${formatUploadFailure(entry)}`);
         }
       }
     }
@@ -422,9 +423,22 @@ class RealmSyncer extends RealmSyncBase {
           updatedHashes.set(rel, hash);
         }
       }
+      // A file this sync didn't bring into agreement keeps the previous
+      // manifest's record of it, realm mtime included: a skipped conflict, or
+      // a pull or push that failed. Recording its current state would have
+      // the next sync or push take the other side's change as already seen.
+      const pushed = new Set(this.pushedFiles);
+      const pulled = new Set(this.pulledFiles);
+      const unsettled = new Set([
+        ...this.skippedConflicts,
+        ...toPush.filter((rel) => !pushed.has(rel)),
+        ...toPull.filter((rel) => !pulled.has(rel)),
+      ]);
       // Overlay current local file hashes (covers new, changed, and unchanged local files)
       for (const [rel, hash] of localHashes) {
-        updatedHashes.set(rel, hash);
+        if (!unsettled.has(rel)) {
+          updatedHashes.set(rel, hash);
+        }
       }
       // Recompute hashes for pushed files (content may have been normalized)
       for (const rel of this.pushedFiles) {
@@ -452,7 +466,10 @@ class RealmSyncer extends RealmSyncBase {
         }
       }
 
-      await this.writeManifest(updatedHashes, freshMtimes);
+      await this.writeManifest(updatedHashes, freshMtimes, {
+        unsettled,
+        previous: effectiveManifest,
+      });
     }
 
     // Phase 7: Checkpoint
@@ -508,6 +525,7 @@ class RealmSyncer extends RealmSyncBase {
   private async writeManifest(
     hashes: Map<string, string>,
     remoteMtimes: Map<string, number>,
+    keep?: { unsettled: Set<string>; previous: SyncManifest | null },
   ): Promise<void> {
     const manifest: SyncManifest = {
       realmUrl: this.normalizedRealmUrl,
@@ -517,7 +535,9 @@ class RealmSyncer extends RealmSyncBase {
 
     for (const [rel, hash] of hashes) {
       manifest.files[rel] = hash;
-      const mtime = remoteMtimes.get(rel);
+      const mtime = keep?.unsettled.has(rel)
+        ? keep.previous?.remoteMtimes?.[rel]
+        : remoteMtimes.get(rel);
       if (mtime !== undefined && mtime !== 0) {
         manifest.remoteMtimes![rel] = mtime;
       }
@@ -602,7 +622,7 @@ export function registerSyncCommand(realm: Command): Command {
     )
     .option(
       '--realm-secret-seed',
-      'Administrative auth: prompt for a realm secret seed and mint a JWT locally instead of using a Matrix profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)',
+      'Administrative auth: prompt for a realm secret seed and mint a JWT locally instead of using the active profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)',
     )
     .option(
       '--confirm-shared-keys',

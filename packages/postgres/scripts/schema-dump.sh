@@ -60,11 +60,13 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=automation_runs \
   --exclude-table-and-children=run_overlay_files \
   --exclude-table-and-children=automation_preview_files \
+  --exclude-table-and-children=automation_run_realm_commits \
   --exclude-table-and-children=automation_run_log \
   --exclude-table-and-children=automation_run_milestones \
   --exclude-table-and-children=automation_run_tasks \
   --exclude-table-and-children=automation_run_journals \
   --exclude-table-and-children=automations \
+  --exclude-table-and-children=automation_changes \
   --exclude-table-and-children=ai_batches \
   --exclude-table-and-children=unrecorded_ai_batches \
   --exclude-table-and-children=ai_batch_requests \

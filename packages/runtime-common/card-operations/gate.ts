@@ -3,7 +3,11 @@ import { isFilterRefersToNonexistentTypeError } from '../definition-lookup.ts';
 import type { Definition, FieldDefinition } from '../definitions.ts';
 import type { InstanceOrError } from '../index-query-engine.ts';
 import type { LocalPath } from '../paths.ts';
-import { pathSpecifierMatches, type PathKind } from '../path-specifier.ts';
+import {
+  pathSpecifierMatches,
+  type PathKind,
+  type PathSpecifier,
+} from '../path-specifier.ts';
 import { isCardResource } from '../card-document-shape.ts';
 import { now } from '../clock.ts';
 import { logger } from '../log.ts';
@@ -230,8 +234,8 @@ export type GateSubject =
   // gets here. Resolution refuses it first, as not found.
   //
   // `landing` is where the card the create mints will be stored, which is
-  // what a grant's paths are matched against. Without one, only a grant with
-  // no path limit can admit the create.
+  // what a grant's and its rule's paths are matched against. Without one, only
+  // a grant with no path limit, in a rule with none, can admit the create.
   | { kind: 'type'; types: string[]; landing?: CreateLanding }
   // A stored path that names no card. Only a stored-bytes read and an update
   // that replaces the file's bytes are matched against one, and each resolves
@@ -305,9 +309,7 @@ type Admission = MatchedGrant | typeof GATE_REFUSED | typeof GATE_FAULTED;
 
 // One grant the gate matched, with the rule and the compiled policy it came
 // from.
-export interface MatchedGrant {
-  rule: CompiledPolicyRule;
-  grant: CompiledOperationGrant;
+export interface MatchedGrant extends PolicyRuleGrant {
   policy: CompiledRealmPolicy;
 }
 
@@ -696,7 +698,7 @@ async function decide(
     if (named.length === 0) {
       return refuse('no-grant');
     }
-    if (!named.some((grant) => grantCoversPath(grant, target))) {
+    if (!named.some((entry) => grantCoversPath(entry, target))) {
       return refuse('outside-paths');
     }
   }
@@ -744,13 +746,13 @@ async function decide(
     core.policy,
     notes ? notes.alongside(trace) : trace,
   );
-  // A grant applies only where its paths cover the target, as its rule's type
-  // must cover the target's type.
+  // A grant applies only where its paths and its rule's cover the target, as
+  // its rule's type must cover the target's type.
   let typeMatched = matched.length;
-  matched = matched.filter(({ grant }) => {
-    let covers = grantCoversPath(grant, target);
+  matched = matched.filter((entry) => {
+    let covers = grantCoversPath(entry, target);
     if (!covers) {
-      trace?.outsidePaths(grant);
+      trace?.outsidePaths(entry.grant);
     }
     return covers;
   });
@@ -906,8 +908,11 @@ class DecisionNotes {
     this.targetType ??= type;
   }
 
-  ruleMatched(rule: CompiledPolicyRule, grants: CompiledOperationGrant[]) {
-    this.rules.push(rule.path);
+  policyRuleMatched(
+    policyRule: CompiledPolicyRule,
+    grants: CompiledOperationGrant[],
+  ) {
+    this.rules.push(policyRule.path);
     for (let grant of grants) {
       this.grants.push(grant.path);
     }
@@ -921,12 +926,12 @@ class DecisionNotes {
   }
 
   // These notes and `trace` both hearing which rules matched.
-  alongside(trace: GateTrace | undefined): RuleMatchRecorder {
+  alongside(trace: GateTrace | undefined): PolicyRuleMatchRecorder {
     return trace
       ? {
-          ruleMatched: (rule, grants) => {
-            trace.ruleMatched(rule, grants);
-            this.ruleMatched(rule, grants);
+          policyRuleMatched: (policyRule, grants) => {
+            trace.policyRuleMatched(policyRule, grants);
+            this.policyRuleMatched(policyRule, grants);
           },
         }
       : this;
@@ -934,7 +939,7 @@ class DecisionNotes {
 }
 
 // What hears which rules `matchingGrants` matched.
-type RuleMatchRecorder = Pick<GateTrace, 'ruleMatched'>;
+type PolicyRuleMatchRecorder = Pick<GateTrace, 'policyRuleMatched'>;
 
 // Notes for a decision this scope records, or undefined for one it does not:
 // a capability check's, which decides nothing and is counted on its own line.
@@ -1010,7 +1015,7 @@ function recordDecision(
       decidedAt: how.decidedAt,
       outcome,
       reason,
-      rule: admitted?.rule.path ?? null,
+      rule: admitted?.policyRule.path ?? null,
       grant: admitted?.grant.path ?? null,
       rules: notes.rules.join(','),
       grants: notes.grants.join(','),
@@ -1214,7 +1219,7 @@ async function codeTypes(
 // kept, and the next module read asks again.
 const fileDefKeys = new WeakMap<OperationCore, string>();
 
-async function fileDefKeyFor(
+export async function fileDefKeyFor(
   core: OperationCore,
   relativeTo: URL,
 ): Promise<string | undefined> {
@@ -1503,9 +1508,11 @@ function recordLockDecision(
       for (let { grant } of decision.grants) {
         notes.grants.push(grant.path);
       }
-      notes.rules = [...new Set(decision.grants.map(({ rule }) => rule.path))];
+      notes.rules = [
+        ...new Set(decision.grants.map(({ policyRule }) => policyRule.path)),
+      ];
     } else {
-      notes.rules = [decision.grant.rule.path];
+      notes.rules = [decision.grant.policyRule.path];
       notes.grants = [decision.grant.grant.path];
     }
     recordDecision(core, scope, name, matchedOn?.base ?? null, notes, started, {
@@ -1746,8 +1753,8 @@ async function firstHolding(
         actor: scope.caller.kind === 'user' ? scope.caller.actor : null,
         operation: candidate.grant.operation,
         targetType: {
-          module: candidate.rule.targetType.module,
-          name: candidate.rule.targetType.name,
+          module: candidate.policyRule.targetType.module,
+          name: candidate.policyRule.targetType.name,
         },
         grant: candidate.grant.path,
         decidedAt: lane,
@@ -2022,7 +2029,7 @@ export const MAX_REMEMBERED_MS = 5_000;
 // what it mints.
 //
 // A chain that cannot be read might be a policy card's, so it answers yes.
-async function reachesPolicyCard(
+export async function reachesPolicyCard(
   core: OperationCore,
   access: OperationPolicyAccess,
   types: string[],
@@ -2105,9 +2112,9 @@ export async function matchingGrants(
   name: string,
   access: OperationPolicyAccess,
   // What hears the rules matched: an explain's trace, or a decision record.
-  trace?: RuleMatchRecorder,
+  trace?: PolicyRuleMatchRecorder,
 ): Promise<MatchedGrant[]> {
-  let byType = await rulesByTypeKey(policy, access);
+  let byType = await policyRulesByTypeKey(policy, access);
   let positions = new Set<number>();
   for (let type of types) {
     for (let position of byType.get(type) ?? []) {
@@ -2117,41 +2124,62 @@ export async function matchingGrants(
   let matched: MatchedGrant[] = [];
   // In policy order, which is the order an explain reports rules in.
   for (let position of [...positions].sort((a, b) => a - b)) {
-    let rule = policy.rules[position];
-    let grants = rule.grants.filter((grant) => grant.operation === name);
-    trace?.ruleMatched(rule, grants);
+    let policyRule = policy.rules[position];
+    let grants = policyRule.grants.filter((grant) => grant.operation === name);
+    trace?.policyRuleMatched(policyRule, grants);
     for (let grant of grants) {
-      matched.push({ rule, grant, policy });
+      matched.push({ policyRule, grant, policy });
     }
   }
   return matched;
 }
 
-// Every grant in the policy that names `name`, whatever its rule's type: the
-// grants whose paths decide whether the gate reads the target at all.
+// Every grant in the policy that names `name`, whatever its rule's type, with
+// its rule: the grants whose paths, and their rules', decide whether the gate
+// reads the target at all.
 export function grantsNaming(
   policy: CompiledRealmPolicy,
   name: string,
-): CompiledOperationGrant[] {
-  return policy.rules.flatMap((rule) =>
-    rule.grants.filter((grant) => grant.operation === name),
+): PolicyRuleGrant[] {
+  return policy.rules.flatMap((policyRule) =>
+    policyRule.grants
+      .filter((grant) => grant.operation === name)
+      .map((grant) => ({ policyRule, grant })),
   );
 }
 
-// Whether a grant's paths cover a target. A grant with no path limit covers
-// every target. One with a limit covers only a target whose path is known and
-// falls under one of its prefixes, so a target the realm can't place is
-// admitted only by a grant with no limit.
+// A grant with the rule it is in. A grant's paths are only half of where it
+// applies, so whatever matches a grant's paths takes its rule too.
+export interface PolicyRuleGrant {
+  policyRule: CompiledPolicyRule;
+  grant: CompiledOperationGrant;
+}
+
+// Whether a grant's paths, and its rule's, cover a target (ADR 038 §1.1). A
+// grant and rule with no path limit cover every target. Where either has a
+// limit, they cover only a target whose path is known and falls under one of
+// the prefixes of each, so a target the realm can't place is admitted only
+// by a grant with no limit in a rule with none.
 export function grantCoversPath(
-  grant: CompiledOperationGrant,
+  { policyRule, grant }: PolicyRuleGrant,
   target: TargetPath | undefined,
 ): boolean {
-  if (!grant.paths) {
+  return (
+    specifierCovers(policyRule.paths, target) &&
+    specifierCovers(grant.paths, target)
+  );
+}
+
+function specifierCovers(
+  paths: PathSpecifier | undefined,
+  target: TargetPath | undefined,
+): boolean {
+  if (!paths) {
     return true;
   }
   return (
     target !== undefined &&
-    pathSpecifierMatches(grant.paths, target.path, target.kind)
+    pathSpecifierMatches(paths, target.path, target.kind)
   );
 }
 
@@ -2207,7 +2235,7 @@ export function targetPathOf(
 // next invocation asks again.
 const typeIndexes = new WeakMap<CompiledRealmPolicy, Map<string, number[]>>();
 
-async function rulesByTypeKey(
+async function policyRulesByTypeKey(
   policy: CompiledRealmPolicy,
   access: OperationPolicyAccess,
 ): Promise<Map<string, number[]>> {
@@ -2216,11 +2244,11 @@ async function rulesByTypeKey(
     return index;
   }
   let keys = await Promise.all(
-    policy.rules.map((rule) => ruleTypeKeys(rule, access)),
+    policy.rules.map((policyRule) => policyRuleTypeKeys(policyRule, access)),
   );
   index = new Map();
-  for (let [position, ruleKeys] of keys.entries()) {
-    for (let key of ruleKeys ?? []) {
+  for (let [position, policyRuleKeys] of keys.entries()) {
+    for (let key of policyRuleKeys ?? []) {
       let positions = index.get(key);
       if (positions) {
         positions.push(position);
@@ -2240,18 +2268,18 @@ async function rulesByTypeKey(
 // failed asks again for that rule alone.
 const typeKeys = new WeakMap<CompiledPolicyRule, string[]>();
 
-async function ruleTypeKeys(
-  rule: CompiledPolicyRule,
+async function policyRuleTypeKeys(
+  policyRule: CompiledPolicyRule,
   access: OperationPolicyAccess,
 ): Promise<string[] | undefined> {
-  let keys = typeKeys.get(rule);
+  let keys = typeKeys.get(policyRule);
   if (!keys) {
     try {
-      keys = await access.typeKeys(rule.targetType);
+      keys = await access.typeKeys(policyRule.targetType);
     } catch {
       return undefined;
     }
-    typeKeys.set(rule, keys);
+    typeKeys.set(policyRule, keys);
   }
   return keys;
 }
@@ -2766,24 +2794,18 @@ async function evaluate(
 // caller, the realm's settings and the policy card's fields, exactly as the
 // gate runs it for any card. `actor` is the caller's user id, or
 // `ANONYMOUS_ACTOR` for a caller who isn't signed in. Only `true` holds, and a
-// throw is logged as any predicate's is.
+// throw is logged as any predicate's is, as judging `judging`.
 export async function settleForSearch(
   core: OperationCore,
   matched: MatchedGrant,
   actor: string,
+  judging = `the cards of ${matched.policyRule.targetType.name} a search would find`,
 ): Promise<'holds' | 'fails' | 'threw'> {
   let where = matched.grant.where;
   if (!where) {
     return 'fails';
   }
-  return await evaluate(
-    core,
-    matched,
-    where,
-    { input: null },
-    actor,
-    `the cards of ${matched.rule.targetType.name} a search would find`,
-  );
+  return await evaluate(core, matched, where, { input: null }, actor, judging);
 }
 
 // Each predicate's program, parsed and checked once and run for every subject
@@ -2893,6 +2915,26 @@ function parseURL(url: string): URL | undefined {
   } catch {
     return undefined;
   }
+}
+
+// The adoption chain of the card stored at `localPath`, judged from its bytes
+// as a stored-bytes read judges them: `'not-a-card'` where nothing is stored
+// there or what is stored isn't a card document, and undefined for a card
+// whose type can't be read, which might be a policy card's.
+export async function storedCardChain(
+  core: OperationCore,
+  localPath: LocalPath,
+): Promise<string[] | 'not-a-card' | undefined> {
+  let content = await core.readFileAsText(localPath);
+  let resource = content === undefined ? undefined : cardResourceIn(content);
+  if (!resource) {
+    return 'not-a-card';
+  }
+  let fileURL = pathsFor(core).fileURL(localPath);
+  let id = new URL(fileURL.href.replace(/\.json$/, ''));
+  let adoptsFrom = resource.meta?.adoptsFrom;
+  let type = adoptsFrom ? core.resolveCodeRef(adoptsFrom, id) : undefined;
+  return type ? await recordedChain(core, type) : undefined;
 }
 
 function cardResourceIn(content: string): CardResource | undefined {

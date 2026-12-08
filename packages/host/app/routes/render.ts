@@ -40,6 +40,7 @@ import {
   type BuildModelStagesMs,
   type ModuleEvaluation,
   type StoreSettleWait,
+  type RenderSettleReport,
 } from '@cardstack/runtime-common';
 import { Deferred } from '@cardstack/runtime-common/deferred';
 import {
@@ -83,6 +84,7 @@ import {
 } from '../utils/render-timer-stub';
 
 import type CardService from '../services/card-service';
+import type HostRouteLinksService from '../services/host-route-links';
 import type LoaderService from '../services/loader-service';
 import type NetworkService from '../services/network';
 import type RealmService from '../services/realm';
@@ -156,6 +158,7 @@ export default class RenderRoute extends Route<Model> {
   @service('store') declare private cardContextStore: StoreService;
   @service declare router: RouterService;
   @service declare private cardService: CardService;
+  @service declare private hostRouteLinks: HostRouteLinksService;
   @service declare loaderService: LoaderService;
   @service declare realm: RealmService;
   @service declare realmServer: RealmServerService;
@@ -183,6 +186,10 @@ export default class RenderRoute extends Route<Model> {
     | undefined;
   private lastRenderErrorSignature: string | undefined;
   #windowListenersAttached = false;
+  // The loader service's replacement count as this route's previous visit
+  // left it. Kept on the route rather than the window, so it lives exactly
+  // as long as the loader service whose count it is.
+  #replacementsAtPreviousVisit: number | undefined;
   #cardTypeTracker = new RenderCardTypeTracker();
   #modelStates = new Map<Model, ModelState>();
   #pendingReadyModels = new Set<Model>();
@@ -444,15 +451,20 @@ export default class RenderRoute extends Route<Model> {
         recentQueryLoads: storeService.recentQueryLoads?.() ?? [],
       };
     };
-    (globalThis as any).__waitForRenderLoadStability = async () => {
+    // Resolves with the loop's settle report, which the prerender server
+    // records on the step it settled; undefined when an auth error ended the
+    // wait.
+    (globalThis as any).__waitForRenderLoadStability = async (): Promise<
+      RenderSettleReport | undefined
+    > => {
       try {
-        await this.#authGuard.race(() =>
+        return await this.#authGuard.race(() =>
           this.#waitForRenderLoadStability(this.#normalizeCardId(id)),
         );
       } catch (error) {
         if (this.#authGuard.isAuthError(error)) {
           this.#processRenderError(error);
-          return;
+          return undefined;
         }
         throw error;
       }
@@ -504,6 +516,9 @@ export default class RenderRoute extends Route<Model> {
     // settle-time snapshot; #settleModelAfterRender repopulates it.
     (globalThis as any).__boxelRenderCapturedDeps = undefined;
     (globalThis as any).__boxelRenderRefreshCapturedDeps = undefined;
+    // Same reason for the links that don't resolve: the record the visit
+    // reads after the format renders holds this card's links alone.
+    this.hostRouteLinks.startUnresolvedLinkRecord();
     // Same reason: a stale bucket set from the previous card must not be
     // readable as this build's. The trivial file branches below return
     // before any stage runs, so they leave this empty.
@@ -526,6 +541,19 @@ export default class RenderRoute extends Route<Model> {
     // reader looking at `moduleEvaluationCount` needs to know whether this
     // visit caused it.
     let loaderResetReason: BuildModelDiagnostics['loaderResetReason'];
+    let loaderReplacedBy: string | undefined;
+
+    // The render route is not the only thing that replaces this tab's loader:
+    // the module route keeps its own epoch series, and anything else holding
+    // the loader service can reset it too. Compared against the replacement
+    // count this route left behind on its previous visit, so a graph emptied
+    // between two visits is named on the visit that pays to rebuild it.
+    let replacedBetweenVisits =
+      this.#replacementsAtPreviousVisit !== undefined &&
+      this.#replacementsAtPreviousVisit !== this.loaderService.replacementCount;
+    if (replacedBetweenVisits) {
+      loaderReplacedBy = this.loaderService.lastReplacementReason;
+    }
 
     // Loader-epoch synchronization: indexing renders thread the realm's
     // loader epoch (re-minted whenever an index pass invalidates executable
@@ -574,6 +602,13 @@ export default class RenderRoute extends Route<Model> {
       });
       this.#resetStoreOnce(id, nonce);
     }
+    // A reset this visit made above would have emptied the graph anyway, so
+    // its own reason is the more specific one. Recorded after those resets, so
+    // the next visit compares against the loader this one builds on.
+    if (replacedBetweenVisits) {
+      loaderResetReason ??= 'betweenVisits';
+    }
+    this.#replacementsAtPreviousVisit = this.loaderService.replacementCount;
     // The store half on its own. An index pass sends this on its first render
     // whether or not it changed a module, because a pass must never be handed
     // an instance, a cached document, or a local-id pairing another pass left
@@ -919,13 +954,28 @@ export default class RenderRoute extends Route<Model> {
     );
     let prunedHydrateFieldsMs = pruneTimingPaths(hydrateFieldsMs);
     let moduleTotalsAfter = loader.moduleEvaluationTotals;
+    let moduleEvaluationCount =
+      moduleTotalsAfter.count - moduleTotalsBefore.count;
+    // Named in full when there are only a few: a handful of cheap evaluations
+    // on a warm tab is the case the floor-pruned list above cannot explain.
+    let evaluatedModules =
+      moduleEvaluationCount > 0
+        ? loader.lastModuleEvaluations(moduleEvaluationCount)
+        : undefined;
     model.buildModelDiagnostics = {
       buildModelMs,
-      moduleEvaluationCount: moduleTotalsAfter.count - moduleTotalsBefore.count,
+      moduleEvaluationCount,
+      moduleReEvaluationCount:
+        moduleTotalsAfter.reEvaluationCount -
+        moduleTotalsBefore.reEvaluationCount,
+      ...(evaluatedModules ? { evaluatedModules } : {}),
       moduleEvaluationTotalMs: roundMs(
         moduleTotalsAfter.totalMs - moduleTotalsBefore.totalMs,
       ),
       ...(loaderResetReason ? { loaderResetReason } : {}),
+      ...(loaderResetReason === 'betweenVisits' && loaderReplacedBy
+        ? { loaderReplacedBy }
+        : {}),
       ...(cardSourceFrom ? { cardSourceFrom } : {}),
       ...(moduleEvaluationsMs ? { moduleEvaluationsMs } : {}),
       ...(prunedHydrateFieldsMs
@@ -1443,7 +1493,9 @@ export default class RenderRoute extends Route<Model> {
     });
   }
 
-  async #waitForRenderLoadStability(cardId: string): Promise<void> {
+  async #waitForRenderLoadStability(
+    cardId: string,
+  ): Promise<RenderSettleReport> {
     (globalThis as any).__boxelSetRenderStage?.('waiting-stability');
     let settleStartMs = nowMs();
     let stablePasses = 0;
@@ -1493,6 +1545,12 @@ export default class RenderRoute extends Route<Model> {
         `waitForRenderLoadStability hit max passes cardId=${cardId} stablePasses=${stablePasses} requiredStablePasses=${READY_SETTLE_REQUIRED_STABLE_PASSES} totalMs=${formatMs(totalSettleMs)}`,
       );
     }
+    return {
+      passes: passesCompleted,
+      storeLoadMs: roundMs(storeLoadWaitMs),
+      frameWaitMs: roundMs(frameWaitMs),
+      totalMs: roundMs(totalSettleMs),
+    };
   }
 
   async #waitForNextRenderFrame(): Promise<void> {
@@ -2000,13 +2058,11 @@ export default class RenderRoute extends Route<Model> {
     });
   }
 
+  // Every id given here was already decoded once by the router, so it is the
+  // id the prerenderer asked for. Decoding again turns `with%20space` into
+  // `with space`, and the prerenderer never matches that error to its render.
   #normalizeCardId(id: string): string {
-    try {
-      let decoded = decodeURIComponent(id);
-      return decoded.replace(/\.json$/, '');
-    } catch {
-      return id.replace(/\.json$/, '');
-    }
+    return id.replace(/\.json$/, '');
   }
 
   #applyErrorMetadataAttrs(context: { cardId?: string; nonce?: string }) {

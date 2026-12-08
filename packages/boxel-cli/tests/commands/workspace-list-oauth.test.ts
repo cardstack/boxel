@@ -37,6 +37,9 @@ function realmServer(
     // Answers as a realm server that predates `reachableRealms`.
     withoutReachable?: boolean;
     createStatus?: number;
+    // The connection holds `boxel:sign-in-as-you`, so the server signs it in
+    // to Matrix, and `_realm-auth` answers the session minted from that.
+    signsInAsYou?: boolean;
   } = {},
 ) {
   let realms = [...(options.realms ?? [MINE])];
@@ -103,6 +106,35 @@ function realmServer(
       }
       if (url.pathname === '/someone-else/shared/_info') {
         return Response.json({ data: { id: SHARED } });
+      }
+      if (options.signsInAsYou) {
+        if (url.pathname === '/_oauth-sign-in-token') {
+          return Response.json(
+            {
+              data: {
+                type: 'realm-server-session',
+                attributes: {
+                  token: 'server-session',
+                  expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+                },
+              },
+            },
+            { status: 201 },
+          );
+        }
+        if (url.pathname === '/_realm-auth') {
+          return Response.json({
+            [MINE]: 'mine-token',
+            [SHARED]: 'shared-token',
+          });
+        }
+      }
+      if (url.pathname === '/_oauth-sign-in-token') {
+        // A connection without `boxel:sign-in-as-you`.
+        return Response.json(
+          { errors: [{ status: '403', detail: 'insufficient scope' }] },
+          { status: 403 },
+        );
       }
       // `_realm-auth` included: the Boxel API doesn't offer it.
       return new Response(null, { status: 404 });
@@ -259,17 +291,37 @@ describe('the workspace list on a profile signed in with OAuth', () => {
     });
   });
 
-  it('refuses --hidden and --all-accessible, which need a Matrix profile', async () => {
+  it('lists the realms beyond the workspace list with a session from signing in as its user', async () => {
+    let server = serve({ signsInAsYou: true });
+
+    let result = await listRealms({ profileManager: pm, hidden: true });
+
+    expect(result.error).toBeUndefined();
+    expect(result.realms).toEqual([
+      expect.objectContaining({ url: SHARED, hidden: true }),
+    ]);
+    let realmAuth = server.requests.find((r) => r.path === '/_realm-auth');
+    expect(realmAuth?.authorization).toBe('server-session');
+    // The session comes from the realm server: no Matrix request is made.
+    expect(
+      server.requests.filter((r) => r.path.startsWith('/_matrix/')),
+    ).toEqual([]);
+  });
+
+  it('says to sign in again for --hidden and --all-accessible when the connection may not sign in as its user', async () => {
     let server = serve();
 
     for (let options of [{ hidden: true }, { allAccessible: true }]) {
       let result = await listRealms({ profileManager: pm, ...options });
       expect(result.realms).toEqual([]);
       expect(result.error).toMatch(
-        /signed in with OAuth, so it lists only your workspaces/,
+        /doesn't let the CLI sign in to Boxel as you\. Sign in again/,
       );
     }
-    expect(server.requests).toEqual([]);
+    expect(server.requests.map((r) => `${r.method} ${r.path}`)).toEqual([
+      'POST /_oauth-sign-in-token',
+      'POST /_oauth-sign-in-token',
+    ]);
   });
 
   it('creates a realm and leaves the list to the server, waiting for it with the access token', async () => {

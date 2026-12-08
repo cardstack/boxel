@@ -1,6 +1,7 @@
 import { tracked } from '@glimmer/tracking';
 
 import {
+  describeError,
   RealmPaths,
   resolveRRIReference,
   rri,
@@ -10,6 +11,7 @@ import {
   AUTOMATION_PREVIEW_FILE_PATH,
   AUTOMATION_PREVIEW_PATH,
   AUTOMATION_ROUTE_PATH_PARAM,
+  AUTOMATION_ROUTE_STAGED_REALM_PARAM,
   AUTOMATION_RUN_LOG_LIMIT_PARAM,
   AUTOMATION_RUN_LOG_PATH,
   AUTOMATION_RUN_LOG_RUN_PARAM,
@@ -343,7 +345,7 @@ export class AutomationGate {
           cardURL: call.path,
           triggers: [],
           monthlyCredits: null,
-          problem: `Boxel couldn’t read the automation: ${(error as Error).message}`,
+          problem: `Boxel couldn’t read the automation: ${describeError(error)}`,
         }))),
     );
   }
@@ -629,8 +631,20 @@ export async function automationRunReport(
         ...(writes.stagedReplacedBy
           ? { stagedFilesReplacedBy: writes.stagedReplacedBy }
           : {}),
-        // A Run now's saved paths.
+        // A Run now's saved paths, in its own workspace and in each other
+        // workspace it writes.
         ...(writes.committed ? { committedPaths: writes.committed } : {}),
+        ...(writes.committedRealms
+          ? { committedRealms: writes.committedRealms }
+          : {}),
+        // The workspaces a commit Boxel decided to save in every workspace
+        // hasn't reached yet; Boxel keeps saving them.
+        ...(writes.pendingRealms
+          ? { pendingRealms: writes.pendingRealms }
+          : {}),
+        // Why Boxel didn't let a run whose card turns batched AI on batch:
+        // `{ reason, message }` (`UnbatchedAIReason`).
+        ...(report_.unbatchedAI ? { unbatchedAI: report_.unbatchedAI } : {}),
         logLines: lines.map(
           (line: {
             level?: string;
@@ -658,6 +672,8 @@ export async function automationPreviewFile(
   realmURL: string,
   runId: string,
   path: string,
+  // Another realm the Preview wrote, for a file staged there.
+  stagedRealm?: string,
 ): Promise<
   | {
       ok: true;
@@ -672,6 +688,9 @@ export async function automationPreviewFile(
   url.searchParams.set(AUTOMATION_ROUTE_REALM_PARAM, realmURL);
   url.searchParams.set(AUTOMATION_ROUTE_RUN_PARAM, runId);
   url.searchParams.set(AUTOMATION_ROUTE_PATH_PARAM, path);
+  if (stagedRealm) {
+    url.searchParams.set(AUTOMATION_ROUTE_STAGED_REALM_PARAM, stagedRealm);
+  }
   let response = await io.realmServerFetch(url.href);
   if (!response.ok) {
     let body: any;

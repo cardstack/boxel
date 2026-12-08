@@ -10,6 +10,7 @@ import { isTesting } from '@embroider/macros';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import { not } from '@cardstack/pretui/helpers';
 import { dropTask, restartableTask, timeout } from 'ember-concurrency';
 
 import perform from 'ember-concurrency/helpers/perform';
@@ -29,7 +30,7 @@ import {
   LoadingIndicator,
   ResizablePanelGroup,
 } from '@cardstack/boxel-ui/components';
-import { not, MenuItem, MenuDivider } from '@cardstack/boxel-ui/helpers';
+import { MenuItem, MenuDivider } from '@cardstack/boxel-ui/helpers';
 import { File, Upload } from '@cardstack/boxel-ui/icons';
 
 import type { CodeRef } from '@cardstack/runtime-common';
@@ -880,10 +881,10 @@ export default class CodeSubmode extends Component<Signature> {
     await this.operatorModeStateService.updateCodePath(codePath);
   }
 
-  // While code mode shows, a plain click on a link to a routed address,
-  // such as one in a card's preview, opens the card's file here, as a click
-  // on a linked card in the preview does. An address the app can't show
-  // opens in a new tab, so the editor stays open. See
+  // While code mode shows, a plain click on a link to a routed address or
+  // to a card's own URL, such as one in a card's preview, opens the card's
+  // file here, as a click on a linked card in the preview does. An address
+  // the app can't show opens in a new tab, so the editor stays open. See
   // `HostRouteLinksService.followRoutedLinks`.
   private followRoutedLinks = modifier((element: HTMLElement) =>
     this.hostRouteLinks.followRoutedLinks(element.ownerDocument, {

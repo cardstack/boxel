@@ -5,6 +5,7 @@ import {
   AUTOMATION_ROUTE_AUTOMATION_PARAM,
   AUTOMATION_ROUTE_PATH_PARAM,
   AUTOMATION_ROUTE_REALM_PARAM,
+  AUTOMATION_ROUTE_STAGED_REALM_PARAM,
   AUTOMATION_ROUTE_RUN_PARAM,
   AUTOMATION_RUN_CANCEL_PATH,
   AUTOMATION_RUN_RESOURCE_TYPE,
@@ -91,6 +92,7 @@ export default class AutomationRequestTool extends HostBaseTool<
         [AUTOMATION_ROUTE_AUTOMATION_PARAM, input.automation],
         [AUTOMATION_ROUTE_RUN_PARAM, input.run],
         [AUTOMATION_ROUTE_PATH_PARAM, input.filePath],
+        [AUTOMATION_ROUTE_STAGED_REALM_PARAM, input.stagedRealm],
       ];
       for (let [name, value] of params) {
         if (value) {

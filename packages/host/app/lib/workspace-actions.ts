@@ -10,7 +10,6 @@ import CopyIcon from '@cardstack/boxel-icons/copy';
 import FileSettingsIcon from '@cardstack/boxel-icons/file-settings';
 import RefreshIcon from '@cardstack/boxel-icons/refresh-cw';
 import IconTrash from '@cardstack/boxel-icons/trash-2';
-import PublishIcon from '@cardstack/boxel-icons/world-upload';
 
 import { format as formatDate } from 'date-fns';
 import { didCancel, dropTask, task } from 'ember-concurrency';
@@ -27,6 +26,7 @@ import {
   now,
   RealmPaths,
   resolveRRIReference,
+  ri,
   rri,
   SKILLS_REALM_PREFIX,
   SupportedMimeType,
@@ -34,14 +34,12 @@ import {
 } from '@cardstack/runtime-common';
 
 import { automationNoticeCount } from '@cardstack/host/components/operator-mode/dashboard/automation-notice-count';
-import ENV from '@cardstack/host/config/environment';
 import {
   realmURLDisplayText,
   urlDisplayText,
 } from '@cardstack/host/lib/realm-utils';
 import { publishedRealmURLsFromInfo } from '@cardstack/host/lib/utils';
 import { wallpaperImage } from '@cardstack/host/lib/workspace-list';
-import type HostModeService from '@cardstack/host/services/host-mode-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type NetworkService from '@cardstack/host/services/network';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
@@ -75,7 +73,6 @@ export class WorkspaceActions {
   @service declare private recentFilesService: RecentFilesService;
   @service declare private realm: RealmService;
   @service declare private realmServer: RealmServerService;
-  @service declare private hostModeService: HostModeService;
 
   @tracked showDeleteModal = false;
   @tracked deleteError: string | undefined;
@@ -285,17 +282,6 @@ export class WorkspaceActions {
         subtextComponent: this.automationNoticeCount,
       }),
     );
-    if (this.canPublish) {
-      items.push(
-        new MenuItem({
-          // With Host Mode v2 it opens the host URL manager, whose button
-          // in host mode has the same name.
-          label: ENV.featureFlags?.hostModeV2 ? 'Host URLs' : 'Publish',
-          icon: PublishIcon,
-          action: this.openToPublish,
-        }),
-      );
-    }
     if (this.canAdminister) {
       items.push(
         new MenuItem({
@@ -401,15 +387,6 @@ export class WorkspaceActions {
 
   private get canAdminister() {
     return this.realm.canAdminister(this.realmIdentifier);
-  }
-
-  private get canPublish() {
-    return this.realm.canPublish(this.realmIdentifier);
-  }
-
-  // Publishing happens in host mode, which shows the site it publishes.
-  @action private openToPublish() {
-    this.hostModeService.openToPublishTask.perform(this.realmIdentifier);
   }
 
   private get canDuplicateWorkspace() {
@@ -532,11 +509,20 @@ export class WorkspaceActions {
     );
   }
 
-  private async leaveRemovedWorkspace(wasActive: boolean) {
-    if (wasActive) {
-      this.operatorModeStateService.clearStacks();
-      await this.operatorModeStateService.updateCodePath(null);
-      this.operatorModeStateService.openWorkspaceChooser();
+  // The published copies removed along with the workspace count as it does.
+  // Each is checked before it is forgotten: while nothing else is open, it
+  // is the current realm only as the workspace last opened.
+  private async leaveRemovedWorkspace(
+    realmIdentifier: RealmIdentifier,
+    removedCopies: string[] = [],
+  ) {
+    let removed = [realmIdentifier, ...removedCopies.map(ri)];
+    let wasOnScreen = removed.some((id) => this.isOnScreen(id));
+    for (let id of removed) {
+      this.operatorModeStateService.forgetRemovedWorkspace(id);
+    }
+    if (wasOnScreen) {
+      await this.operatorModeStateService.leaveRemovedWorkspace();
     }
   }
 
@@ -551,7 +537,7 @@ export class WorkspaceActions {
     // Archiving seals the realm; its session goes so background requests
     // don't loop on 403. Restoring creates a new one.
     this.realm.removeRealm(realmIdentifier);
-    await this.leaveRemovedWorkspace(this.isOnScreen(realmIdentifier));
+    await this.leaveRemovedWorkspace(realmIdentifier);
   }
 
   archiveWorkspaceTask = dropTask(async () => {
@@ -632,7 +618,7 @@ export class WorkspaceActions {
       this.recentFilesService.removeRecentFilesForRealmURL(publishedRealmURL);
     }
     this.realm.removeRealm(realmIdentifier);
-    await this.leaveRemovedWorkspace(this.isOnScreen(realmIdentifier));
+    await this.leaveRemovedWorkspace(realmIdentifier, publishedRealmURLs);
   }
 
   deleteWorkspaceTask = dropTask(async () => {

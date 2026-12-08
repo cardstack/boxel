@@ -10,6 +10,7 @@ import {
   getUsernameFromMatrixId,
   getDomainFromMatrixId,
   getEnvironmentLabel,
+  type Profile,
   type ProfileManagerDeps,
 } from '../../src/lib/profile-manager.js';
 import { MatrixAuthError, type MatrixAuth } from '../../src/lib/auth.js';
@@ -38,23 +39,86 @@ function stubLogin(): ProfileManagerDeps {
         matrixUrl,
       ),
     ),
+    matrixLogout: vi.fn(async () => {}),
   };
+}
+
+// A profile saved while the CLI still stored Matrix tokens.
+function legacyMatrixProfile(
+  matrixId: string,
+  overrides: Partial<Profile> = {},
+): Profile {
+  return {
+    displayName: 'Legacy',
+    matrixUrl: 'https://matrix-staging.stack.cards',
+    realmServerUrl: 'https://realms-staging.stack.cards/',
+    matrixAccessToken: `token-for-${matrixId}`,
+    matrixUserId: matrixId,
+    matrixDeviceId: `DEVICE_${matrixId.replace(/[^A-Za-z0-9]/g, '_')}`,
+    ...overrides,
+  };
+}
+
+function writeProfiles(
+  dir: string,
+  config: { profiles: Record<string, Profile>; activeProfile: string | null },
+): void {
+  fs.writeFileSync(
+    path.join(dir, 'profiles.json'),
+    JSON.stringify(config, null, 2),
+  );
+}
+
+// Stands in for Matrix's OpenID endpoint and the realm server's
+// `_server-session`, which mint a realm-server token from a Matrix sign-in.
+function stubServerSession(token = 'minted-server-token') {
+  let fetchStub = vi.fn(async (input: string | URL | Request) => {
+    const url =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+    if (url.includes('/openid/request_token')) {
+      return new Response(JSON.stringify({ token: 'oid' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url.includes('/_server-session')) {
+      return new Response(null, {
+        status: 201,
+        headers: { authorization: token },
+      });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  });
+  vi.stubGlobal('fetch', fetchStub);
+  return fetchStub;
 }
 
 describe('ProfileManager', () => {
   let tmpDir: string;
   let manager: ProfileManager;
   let loginStub: ReturnType<typeof vi.fn>;
+  let logoutStub: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-profile-test-'));
     loginStub = vi.fn(async (matrixUrl: string, username: string) =>
       fakeAuth(`@${username}:stack.cards`, matrixUrl),
     );
-    manager = new ProfileManager(tmpDir, { matrixLogin: loginStub });
+    logoutStub = vi.fn(async () => {});
+    manager = new ProfileManager(tmpDir, {
+      matrixLogin: loginStub,
+      matrixLogout: logoutStub,
+    });
+    stubServerSession();
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -64,7 +128,7 @@ describe('ProfileManager', () => {
     expect(manager.getActiveProfile()).toBeNull();
   });
 
-  it('addProfile logs in once and stores tokens (not password)', async () => {
+  it('addProfile checks the password with one Matrix sign-in, keeps the realm-server token it mints, and logs the sign-in out', async () => {
     await manager.addProfile(
       '@testuser:stack.cards',
       'password123',
@@ -77,12 +141,18 @@ describe('ProfileManager', () => {
       'testuser',
       'password123',
     );
+    expect(logoutStub).toHaveBeenCalledWith(
+      'https://matrix-staging.stack.cards',
+      'token-for-@testuser:stack.cards',
+    );
 
     const profile = manager.getProfile('@testuser:stack.cards')!;
     expect(profile.displayName).toBe('Test User');
-    expect(profile.matrixAccessToken).toBe('token-for-@testuser:stack.cards');
+    expect(profile.passwordFromEnv).toBe(true);
+    expect(profile.matrixAccessToken).toBeUndefined();
+    expect(profile.matrixDeviceId).toBeUndefined();
     expect(profile.matrixUserId).toBe('@testuser:stack.cards');
-    expect(profile.matrixDeviceId).toBe('DEVICE__testuser_stack_cards');
+    expect(profile.realmServerToken).toBe('minted-server-token');
     expect(profile.matrixUrl).toBe('https://matrix-staging.stack.cards');
     expect(profile.realmServerUrl).toBe('https://realms-staging.stack.cards/');
     // The password must never end up on the persisted Profile.
@@ -92,12 +162,29 @@ describe('ProfileManager', () => {
       fs.readFileSync(path.join(tmpDir, 'profiles.json'), 'utf-8'),
     );
     expect(onDisk.profiles['@testuser:stack.cards'].password).toBeUndefined();
-    expect(onDisk.profiles['@testuser:stack.cards'].matrixAccessToken).toBe(
-      'token-for-@testuser:stack.cards',
-    );
+    expect(
+      onDisk.profiles['@testuser:stack.cards'].matrixAccessToken,
+    ).toBeUndefined();
+    expect(onDisk.profiles['@testuser:stack.cards'].passwordFromEnv).toBe(true);
   });
 
-  it('addProfile rejects when Matrix returns a different userId than the matrixId', async () => {
+  it('addProfile saves the profile when no realm-server token can be minted', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('fetch failed');
+      }),
+    );
+
+    await manager.addProfile('@testuser:stack.cards', 'password123');
+
+    const profile = manager.getProfile('@testuser:stack.cards')!;
+    expect(profile.passwordFromEnv).toBe(true);
+    expect(profile.realmServerToken).toBeUndefined();
+    expect(logoutStub).toHaveBeenCalledOnce();
+  });
+
+  it('addProfile rejects when Matrix returns a different userId than the matrixId, and logs that sign-in out', async () => {
     loginStub.mockResolvedValueOnce({
       accessToken: 't',
       deviceId: 'd',
@@ -108,52 +195,66 @@ describe('ProfileManager', () => {
     await expect(
       manager.addProfile('@testuser:stack.cards', 'pw'),
     ).rejects.toThrow(/Matrix returned userId.*@someoneelse/);
+    expect(logoutStub).toHaveBeenCalledWith(
+      'https://matrix-staging.stack.cards',
+      't',
+    );
+    expect(manager.listProfiles()).toEqual([]);
   });
 
-  it('addProfileWithAuth persists tokens without invoking matrixLogin', async () => {
-    await manager.addProfileWithAuth(
+  it('addPasswordProfile saves a password profile without signing in', () => {
+    manager.addPasswordProfile(
       '@bob:stack.cards',
-      fakeAuth('@bob:stack.cards', 'https://matrix-staging.stack.cards'),
+      { matrixUrl: 'https://matrix-staging.stack.cards' },
       'Bob',
+      'server-token',
     );
     expect(loginStub).not.toHaveBeenCalled();
     const profile = manager.getProfile('@bob:stack.cards')!;
-    expect(profile.matrixAccessToken).toBe('token-for-@bob:stack.cards');
+    expect(profile.passwordFromEnv).toBe(true);
+    expect(profile.matrixAccessToken).toBeUndefined();
     expect(profile.matrixUserId).toBe('@bob:stack.cards');
-    expect(profile.matrixDeviceId).toBe('DEVICE__bob_stack_cards');
+    expect(profile.realmServerToken).toBe('server-token');
+    expect(manager.getActiveProfileId()).toBe('@bob:stack.cards');
   });
 
-  it('addProfileWithAuth preserves cached realm tokens when re-adding a profile', async () => {
-    await manager.addProfileWithAuth(
-      '@bob:stack.cards',
-      fakeAuth('@bob:stack.cards', 'https://matrix-staging.stack.cards'),
-    );
+  it('addPasswordProfile preserves cached realm tokens when re-adding a profile', () => {
+    manager.addPasswordProfile('@bob:stack.cards');
     manager.setRealmServerToken('cached-server-token');
     manager.setRealmToken('https://realms-staging.stack.cards/r/', 'realm-jwt');
 
-    await manager.addProfileWithAuth('@bob:stack.cards', {
-      ...fakeAuth('@bob:stack.cards', 'https://matrix-staging.stack.cards'),
-      accessToken: 'new-token',
-    });
+    manager.addPasswordProfile('@bob:stack.cards');
 
     expect(manager.getRealmServerToken()).toBe('cached-server-token');
     expect(manager.getRealmToken('https://realms-staging.stack.cards/r/')).toBe(
       'realm-jwt',
     );
-    const profile = manager.getProfile('@bob:stack.cards')!;
-    expect(profile.matrixAccessToken).toBe('new-token');
+  });
+
+  it('addPasswordProfile drops the Matrix token of a profile it replaces', () => {
+    writeProfiles(tmpDir, {
+      profiles: {
+        '@bob:stack.cards': legacyMatrixProfile('@bob:stack.cards'),
+      },
+      activeProfile: '@bob:stack.cards',
+    });
+    let fresh = new ProfileManager(tmpDir, { matrixLogin: loginStub });
+
+    fresh.addPasswordProfile('@bob:stack.cards');
+
+    const profile = fresh.getProfile('@bob:stack.cards')!;
+    expect(profile.passwordFromEnv).toBe(true);
+    expect(profile.matrixAccessToken).toBeUndefined();
+    expect(profile.matrixDeviceId).toBeUndefined();
   });
 
   // The refresh margin has to stay well under the realm server's session TTL.
   // A margin at or above it makes every token the server just minted look
-  // already-expired, so the CLI re-mints on every single call — and in any
-  // context where the Matrix re-auth path can't run (no TTY), the command fails
-  // outright instead of using the perfectly good token it already holds.
+  // already-expired, so the CLI re-mints on every single call, each time
+  // signing in to Matrix again, instead of using the perfectly good token it
+  // already holds.
   it('treats a freshly minted server token as usable rather than near-expiry', async () => {
-    await manager.addProfileWithAuth(
-      '@bob:stack.cards',
-      fakeAuth('@bob:stack.cards', 'https://matrix-staging.stack.cards'),
-    );
+    manager.addPasswordProfile('@bob:stack.cards');
     // Backdate the mint by a minute. A token checked in the same second it was
     // signed has exactly the full TTL left, which slips past a strict `<`
     // comparison even against a bad margin — the bug only shows once any time
@@ -170,8 +271,9 @@ describe('ProfileManager', () => {
     manager.setRealmServerToken(freshToken);
 
     // Resolving to the cached token proves no refresh was attempted. Were the
-    // margin too wide, this would reach for the network and reject instead.
+    // margin too wide, this would sign in to Matrix and mint another instead.
     await expect(manager.getOrRefreshServerToken()).resolves.toBe(freshToken);
+    expect(loginStub).not.toHaveBeenCalled();
   });
 
   // Consumers that receive the bare token can't notice a 401 and re-mint, so
@@ -179,10 +281,8 @@ describe('ProfileManager', () => {
   // because the CLI's own fetch wrappers do recover and shouldn't inherit a
   // lifetime chosen for something that can't.
   it('mintExtendedServerToken asks for an extended lifetime and leaves the cache alone', async () => {
-    await manager.addProfileWithAuth(
-      '@bob:stack.cards',
-      fakeAuth('@bob:stack.cards', 'https://matrix-staging.stack.cards'),
-    );
+    vi.stubEnv('BOXEL_PASSWORD', 'example-password');
+    manager.addPasswordProfile('@bob:stack.cards');
     manager.setRealmServerToken('cached-short-token');
 
     let sessionBodies: any[] = [];
@@ -204,23 +304,28 @@ describe('ProfileManager', () => {
       throw new Error(`Unexpected fetch: ${url}`);
     });
     vi.stubGlobal('fetch', fetchStub);
-    try {
-      const token = await manager.mintExtendedServerToken();
 
-      expect(token).toBe('extended-jwt');
-      expect(sessionBodies).toHaveLength(1);
-      expect(sessionBodies[0].lifetime).toBe('extended');
-      expect(manager.getRealmServerToken()).toBe('cached-short-token');
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    const token = await manager.mintExtendedServerToken();
+
+    expect(token).toBe('extended-jwt');
+    expect(sessionBodies).toHaveLength(1);
+    expect(sessionBodies[0].lifetime).toBe('extended');
+    expect(manager.getRealmServerToken()).toBe('cached-short-token');
+    // The Matrix sign-in it was minted from is logged out.
+    expect(loginStub).toHaveBeenCalledWith(
+      'https://matrix-staging.stack.cards',
+      'bob',
+      'example-password',
+    );
+    expect(logoutStub).toHaveBeenCalledWith(
+      'https://matrix-staging.stack.cards',
+      'token-for-@bob:stack.cards',
+    );
   });
 
   it('getOrRefreshServerToken does not ask for an extended lifetime', async () => {
-    await manager.addProfileWithAuth(
-      '@bob:stack.cards',
-      fakeAuth('@bob:stack.cards', 'https://matrix-staging.stack.cards'),
-    );
+    vi.stubEnv('BOXEL_PASSWORD', 'example-password');
+    manager.addPasswordProfile('@bob:stack.cards');
 
     let sessionBodies: any[] = [];
     const fetchStub = vi.fn(async (input: any, init: any) => {
@@ -241,26 +346,20 @@ describe('ProfileManager', () => {
       throw new Error(`Unexpected fetch: ${url}`);
     });
     vi.stubGlobal('fetch', fetchStub);
-    try {
-      await manager.getOrRefreshServerToken();
 
-      expect(sessionBodies).toHaveLength(1);
-      expect(sessionBodies[0].lifetime).toBeUndefined();
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    await expect(manager.getOrRefreshServerToken()).resolves.toBe('short-jwt');
+
+    expect(sessionBodies).toHaveLength(1);
+    expect(sessionBodies[0].lifetime).toBeUndefined();
+    expect(manager.getRealmServerToken()).toBe('short-jwt');
   });
 
-  it('addProfileWithAuth clears cached realm tokens when matrixUrl changes', async () => {
-    await manager.addProfileWithAuth(
-      '@bob:stack.cards',
-      fakeAuth('@bob:stack.cards', 'https://matrix-staging.stack.cards'),
-    );
+  it('addPasswordProfile clears cached realm tokens when matrixUrl changes', () => {
+    manager.addPasswordProfile('@bob:stack.cards');
     manager.setRealmServerToken('cached-server-token');
     manager.setRealmToken('https://realms-staging.stack.cards/r/', 'realm-jwt');
 
-    await manager.addProfileWithAuth('@bob:stack.cards', {
-      ...fakeAuth('@bob:stack.cards', 'https://matrix.new-host.example'),
+    manager.addPasswordProfile('@bob:stack.cards', {
       matrixUrl: 'https://matrix.new-host.example',
     });
 
@@ -270,51 +369,36 @@ describe('ProfileManager', () => {
     expect(profile.realmServerToken).toBeUndefined();
   });
 
-  it('addProfileWithAuth keeps the key-management sign-in across a re-auth to the same servers, and drops it when they change', async () => {
+  it('addPasswordProfile keeps the key-management sign-in when signing in again on the same servers, and drops it when they change', () => {
     let secureSession = {
       token: 'secure-session-jwt',
       userId: '@bob:stack.cards',
       expiresAt: new Date(Date.now() + 3600_000).toISOString(),
     };
-    await manager.addProfileWithAuth(
-      '@bob:stack.cards',
-      fakeAuth('@bob:stack.cards', 'https://matrix-staging.stack.cards'),
-    );
+    manager.addPasswordProfile('@bob:stack.cards');
     manager.setSecureSession(secureSession);
 
-    await manager.addProfileWithAuth(
-      '@bob:stack.cards',
-      fakeAuth('@bob:stack.cards', 'https://matrix-staging.stack.cards'),
-    );
+    manager.addPasswordProfile('@bob:stack.cards');
     expect(manager.getProfile('@bob:stack.cards')!.secureSession).toEqual(
       secureSession,
     );
 
-    await manager.addProfileWithAuth(
-      '@bob:stack.cards',
-      fakeAuth('@bob:stack.cards', 'https://matrix-staging.stack.cards'),
-      undefined,
-      'https://realms.new-host.example/',
-    );
+    manager.addPasswordProfile('@bob:stack.cards', {
+      realmServerUrl: 'https://realms.new-host.example/',
+    });
     expect(
       manager.getProfile('@bob:stack.cards')!.secureSession,
     ).toBeUndefined();
   });
 
-  it('addProfileWithAuth clears cached realm tokens when realmServerUrl changes', async () => {
-    await manager.addProfileWithAuth(
-      '@bob:stack.cards',
-      fakeAuth('@bob:stack.cards', 'https://matrix-staging.stack.cards'),
-    );
+  it('addPasswordProfile clears cached realm tokens when realmServerUrl changes', () => {
+    manager.addPasswordProfile('@bob:stack.cards');
     manager.setRealmServerToken('cached-server-token');
     manager.setRealmToken('https://realms-staging.stack.cards/r/', 'realm-jwt');
 
-    await manager.addProfileWithAuth(
-      '@bob:stack.cards',
-      fakeAuth('@bob:stack.cards', 'https://matrix-staging.stack.cards'),
-      undefined,
-      'https://realms.new-host.example/',
-    );
+    manager.addPasswordProfile('@bob:stack.cards', {
+      realmServerUrl: 'https://realms.new-host.example/',
+    });
 
     const profile = manager.getProfile('@bob:stack.cards')!;
     expect(profile.realmServerUrl).toBe('https://realms.new-host.example/');
@@ -436,7 +520,8 @@ describe('ProfileManager', () => {
     expect(manager2.getActiveProfileId()).toBe('@testuser:stack.cards');
 
     const profile = manager2.getProfile('@testuser:stack.cards')!;
-    expect(profile.matrixAccessToken).toBe('token-for-@testuser:stack.cards');
+    expect(profile.passwordFromEnv).toBe(true);
+    expect(profile.realmServerToken).toBe('minted-server-token');
   });
 
   it.skipIf(process.platform === 'win32')(
@@ -463,12 +548,10 @@ describe('ProfileManager', () => {
   });
 
   it('updateUrls replaces stored URLs and clears cached tokens', async () => {
-    await manager.addProfileWithAuth(
-      '@testuser:my.server',
-      fakeAuth('@testuser:my.server', 'https://matrix.old.server'),
-      undefined,
-      'https://realms.old.server/',
-    );
+    manager.addPasswordProfile('@testuser:my.server', {
+      matrixUrl: 'https://matrix.old.server',
+      realmServerUrl: 'https://realms.old.server/',
+    });
     manager.setRealmServerToken('cached-server-token');
     manager.setRealmToken('https://realms.old.server/r/', 'cached-realm-token');
 
@@ -560,52 +643,129 @@ describe('ProfileManager', () => {
   });
 });
 
-describe('getStoredMatrixAuth', () => {
+describe('withMatrixAuth', () => {
   let tmpDir: string;
+  let deps: ProfileManagerDeps & {
+    matrixLogin: ReturnType<typeof vi.fn>;
+    matrixLogout: ReturnType<typeof vi.fn>;
+  };
   let manager: ProfileManager;
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-profile-test-'));
-    manager = new ProfileManager(tmpDir, stubLogin());
+    deps = {
+      matrixLogin: vi.fn(async (matrixUrl: string, username: string) =>
+        fakeAuth(`@${username}:stack.cards`, matrixUrl),
+      ),
+      matrixLogout: vi.fn(async () => {}),
+    };
+    manager = new ProfileManager(tmpDir, deps);
+    vi.stubEnv('BOXEL_PASSWORD', '');
+    vi.stubEnv('MATRIX_PASSWORD', '');
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('returns the stored MatrixAuth for the active profile', async () => {
-    await manager.addProfileWithAuth(
-      '@user:stack.cards',
-      fakeAuth('@user:stack.cards', 'https://matrix-staging.stack.cards'),
-    );
+  it('signs a password profile in with the password in BOXEL_PASSWORD, and logs that sign-in out afterwards', async () => {
+    vi.stubEnv('BOXEL_PASSWORD', 'example-password');
+    manager.addPasswordProfile('@user:stack.cards');
 
-    const auth = manager.getStoredMatrixAuth();
-    expect(auth.accessToken).toBe('token-for-@user:stack.cards');
-    expect(auth.userId).toBe('@user:stack.cards');
-    expect(auth.deviceId).toBe('DEVICE__user_stack_cards');
-    expect(auth.matrixUrl).toBe('https://matrix-staging.stack.cards');
+    let userId = await manager.withMatrixAuth(async (auth) => auth.userId);
+
+    expect(userId).toBe('@user:stack.cards');
+    expect(deps.matrixLogin).toHaveBeenCalledWith(
+      'https://matrix-staging.stack.cards',
+      'user',
+      'example-password',
+    );
+    expect(deps.matrixLogout).toHaveBeenCalledWith(
+      'https://matrix-staging.stack.cards',
+      'token-for-@user:stack.cards',
+    );
   });
 
-  it('returns the stored MatrixAuth for an explicit profileId', async () => {
-    await manager.addProfileWithAuth(
-      '@first:stack.cards',
-      fakeAuth('@first:stack.cards', 'https://matrix-staging.stack.cards'),
-    );
-    await manager.addProfileWithAuth(
-      '@second:stack.cards',
-      fakeAuth('@second:stack.cards', 'https://matrix-staging.stack.cards'),
-    );
+  it('reads MATRIX_PASSWORD when BOXEL_PASSWORD is not set', async () => {
+    vi.stubEnv('MATRIX_PASSWORD', 'other-password');
+    manager.addPasswordProfile('@user:stack.cards');
 
-    const auth = manager.getStoredMatrixAuth('@second:stack.cards');
-    expect(auth.userId).toBe('@second:stack.cards');
+    await manager.withMatrixAuth(async () => {});
+
+    expect(deps.matrixLogin).toHaveBeenCalledWith(
+      'https://matrix-staging.stack.cards',
+      'user',
+      'other-password',
+    );
   });
 
-  it('throws when no profile is active', () => {
-    expect(() => manager.getStoredMatrixAuth()).toThrow(/No active profile/);
+  it('logs the sign-in out when the work done with it fails', async () => {
+    vi.stubEnv('BOXEL_PASSWORD', 'example-password');
+    manager.addPasswordProfile('@user:stack.cards');
+
+    await expect(
+      manager.withMatrixAuth(async () => {
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow('boom');
+    expect(deps.matrixLogout).toHaveBeenCalledOnce();
   });
 
-  it('throws a "re-authenticate" error for a profile with no stored access token', () => {
-    // A pre-CS-10725 profile on disk: matrix URL set but no access token.
+  it('refuses a sign-in that lands on another account, and logs it out', async () => {
+    vi.stubEnv('BOXEL_PASSWORD', 'example-password');
+    manager.addPasswordProfile('@user:stack.cards');
+    deps.matrixLogin.mockResolvedValueOnce(
+      fakeAuth(
+        '@someone-else:stack.cards',
+        'https://matrix-staging.stack.cards',
+      ),
+    );
+    let work = vi.fn();
+
+    await expect(manager.withMatrixAuth(work)).rejects.toThrow(
+      'Signed in to Matrix as @someone-else:stack.cards, not as profile "@user:stack.cards".',
+    );
+    expect(work).not.toHaveBeenCalled();
+    expect(deps.matrixLogout).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a password profile when neither password variable is set, naming them', async () => {
+    manager.addPasswordProfile('@user:stack.cards');
+
+    await expect(manager.withMatrixAuth(async () => {})).rejects.toThrow(
+      /neither BOXEL_PASSWORD nor MATRIX_PASSWORD is set/,
+    );
+    expect(deps.matrixLogin).not.toHaveBeenCalled();
+  });
+
+  it('throws when no profile is active', async () => {
+    await expect(manager.withMatrixAuth(async () => {})).rejects.toThrow(
+      /No active profile/,
+    );
+  });
+
+  it('refuses a profile saved with a Matrix token, saying how to sign in again, without using the token', async () => {
+    writeProfiles(tmpDir, {
+      profiles: {
+        '@legacy:stack.cards': legacyMatrixProfile('@legacy:stack.cards'),
+      },
+      activeProfile: '@legacy:stack.cards',
+    });
+    let fresh = new ProfileManager(tmpDir, deps);
+    let fn = vi.fn(async () => {});
+
+    await expect(fresh.withMatrixAuth(fn)).rejects.toThrow(
+      'Profile "@legacy:stack.cards" was signed in with Matrix, which the CLI no longer supports. Sign in again with `boxel profile add --staging`.',
+    );
+    expect(fn).not.toHaveBeenCalled();
+    expect(deps.matrixLogin).not.toHaveBeenCalled();
+    expect(deps.matrixLogout).not.toHaveBeenCalled();
+  });
+
+  it('refuses a profile with no sign-in at all', async () => {
+    // A profile from before the CLI stored any token: matrix URL set but
+    // no access token.
     fs.writeFileSync(
       path.join(tmpDir, 'profiles.json'),
       JSON.stringify(
@@ -624,254 +784,10 @@ describe('getStoredMatrixAuth', () => {
         2,
       ),
     );
-    const freshManager = new ProfileManager(tmpDir);
-    expect(() => freshManager.getStoredMatrixAuth()).toThrow(
-      /no stored Matrix access token.*boxel profile add.*re-authenticate/,
+    const freshManager = new ProfileManager(tmpDir, deps);
+    await expect(freshManager.withMatrixAuth(async () => {})).rejects.toThrow(
+      /isn't signed in.*boxel profile add/,
     );
-  });
-});
-
-describe('reAuthenticate', () => {
-  let tmpDir: string;
-
-  beforeEach(() => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-profile-test-'));
-  });
-
-  afterEach(() => {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  });
-
-  it('throws a clear error when stdin is not a TTY', async () => {
-    const manager = new ProfileManager(tmpDir, {
-      ...stubLogin(),
-      isTty: () => false,
-    });
-    await manager.addProfileWithAuth(
-      '@user:stack.cards',
-      fakeAuth('@user:stack.cards', 'https://matrix-staging.stack.cards'),
-    );
-
-    await expect(manager.reAuthenticate()).rejects.toThrow(
-      /no longer valid.*boxel profile add/,
-    );
-  });
-
-  it('takes up the session another process saved since, without asking for a password', async () => {
-    const matrixUrl = 'https://matrix-staging.stack.cards';
-    const running = new ProfileManager(tmpDir, {
-      ...stubLogin(),
-      isTty: () => false,
-    });
-    await running.addProfileWithAuth(
-      '@user:stack.cards',
-      fakeAuth('@user:stack.cards', matrixUrl),
-    );
-    // `boxel profile add` in another process signs the profile in again.
-    await new ProfileManager(tmpDir).addProfileWithAuth('@user:stack.cards', {
-      accessToken: 'signed-in-again',
-      userId: '@user:stack.cards',
-      deviceId: 'NEW_DEVICE',
-      matrixUrl,
-    });
-
-    const fresh = await running.reAuthenticate();
-
-    expect(fresh.accessToken).toBe('signed-in-again');
-    expect(fresh.deviceId).toBe('NEW_DEVICE');
-    expect(running.getStoredMatrixAuth().accessToken).toBe('signed-in-again');
-  });
-
-  it("doesn't take up a session saved for another Matrix server", async () => {
-    const running = new ProfileManager(tmpDir, {
-      ...stubLogin(),
-      isTty: () => false,
-    });
-    await running.addProfileWithAuth(
-      '@user:stack.cards',
-      fakeAuth('@user:stack.cards', 'https://matrix-staging.stack.cards'),
-    );
-    await new ProfileManager(tmpDir).addProfileWithAuth('@user:stack.cards', {
-      accessToken: 'other-server-token',
-      userId: '@user:stack.cards',
-      deviceId: 'OTHER_DEVICE',
-      matrixUrl: 'https://matrix.example.test',
-    });
-
-    await expect(running.reAuthenticate()).rejects.toThrow(
-      /no longer valid.*boxel profile add/,
-    );
-  });
-
-  it("doesn't sign in again a profile another process removed", async () => {
-    const loginStub = vi.fn(async () =>
-      fakeAuth('@user:stack.cards', 'https://matrix-staging.stack.cards'),
-    );
-    const promptStub = vi.fn(async () => 'typed-password');
-    const running = new ProfileManager(tmpDir, {
-      matrixLogin: loginStub,
-      promptPassword: promptStub,
-      isTty: () => true,
-    });
-    await running.addProfileWithAuth(
-      '@user:stack.cards',
-      fakeAuth('@user:stack.cards', 'https://matrix-staging.stack.cards'),
-    );
-    // `boxel profile remove` in another process.
-    await new ProfileManager(tmpDir).removeProfile('@user:stack.cards');
-
-    await expect(running.reAuthenticate()).rejects.toThrow(/was removed/);
-    expect(promptStub).not.toHaveBeenCalled();
-    expect(loginStub).not.toHaveBeenCalled();
-  });
-
-  it('prompts for password, re-runs matrixLogin, and writes new tokens on TTY', async () => {
-    const loginStub = vi.fn(async () => ({
-      accessToken: 'fresh-token',
-      userId: '@user:stack.cards',
-      deviceId: 'FRESH_DEVICE',
-      matrixUrl: 'https://matrix-staging.stack.cards',
-    }));
-    const promptStub = vi.fn(async () => 'typed-password');
-    const manager = new ProfileManager(tmpDir, {
-      matrixLogin: loginStub,
-      promptPassword: promptStub,
-      isTty: () => true,
-    });
-    await manager.addProfileWithAuth(
-      '@user:stack.cards',
-      fakeAuth('@user:stack.cards', 'https://matrix-staging.stack.cards'),
-    );
-
-    const fresh = await manager.reAuthenticate();
-
-    expect(promptStub).toHaveBeenCalledOnce();
-    expect(loginStub).toHaveBeenCalledWith(
-      'https://matrix-staging.stack.cards',
-      'user',
-      'typed-password',
-    );
-    expect(fresh.accessToken).toBe('fresh-token');
-    expect(manager.getProfile('@user:stack.cards')!.matrixAccessToken).toBe(
-      'fresh-token',
-    );
-  });
-
-  it('refreshServerToken recovers from a 401 by re-authenticating once', async () => {
-    let loginCount = 0;
-    const loginStub = vi.fn(async () => {
-      loginCount += 1;
-      return {
-        accessToken: `token-v${loginCount}`,
-        userId: '@user:stack.cards',
-        deviceId: `DEV${loginCount}`,
-        matrixUrl: 'https://matrix-staging.stack.cards',
-      };
-    });
-    const promptStub = vi.fn(async () => 'typed-password');
-    const manager = new ProfileManager(tmpDir, {
-      matrixLogin: loginStub,
-      promptPassword: promptStub,
-      isTty: () => true,
-    });
-    await manager.addProfileWithAuth(
-      '@user:stack.cards',
-      fakeAuth('@user:stack.cards', 'https://matrix-staging.stack.cards'),
-    );
-
-    // Stub global fetch: first call to OpenID returns 401, after re-auth it
-    // succeeds; subsequent /_server-session returns a JWT in the
-    // Authorization header.
-    let openIdCount = 0;
-    const fetchStub = vi.fn(async (input: any) => {
-      const url = typeof input === 'string' ? input : input.url;
-      if (url.includes('/openid/request_token')) {
-        openIdCount += 1;
-        if (openIdCount === 1) {
-          return new Response('expired', { status: 401 });
-        }
-        return new Response(JSON.stringify({ token: 'oid' }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
-      }
-      if (url.includes('/_server-session')) {
-        return new Response('{}', {
-          status: 200,
-          headers: { Authorization: 'realm-jwt' },
-        });
-      }
-      throw new Error(`Unexpected fetch: ${url}`);
-    });
-    vi.stubGlobal('fetch', fetchStub);
-    try {
-      const token = await manager.refreshServerToken();
-      expect(token).toBe('realm-jwt');
-      // Should have re-authed exactly once.
-      expect(promptStub).toHaveBeenCalledOnce();
-      expect(manager.getProfile('@user:stack.cards')!.matrixAccessToken).toBe(
-        'token-v1',
-      );
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it('removeFromUserRealms recovers from a 401 on the PUT by re-authenticating once', async () => {
-    // The PUT to /account_data/.../m.boxel.realms used to throw a generic
-    // Error on 401/403, so withMatrixAuthRecovery couldn't recover. After
-    // the fix it throws MatrixAuthError and the operation retries against
-    // freshly-minted credentials.
-    let loginCount = 0;
-    const loginStub = vi.fn(async () => {
-      loginCount += 1;
-      return {
-        accessToken: `token-v${loginCount}`,
-        userId: '@user:stack.cards',
-        deviceId: `DEV${loginCount}`,
-        matrixUrl: 'https://matrix-staging.stack.cards',
-      };
-    });
-    const promptStub = vi.fn(async () => 'typed-password');
-    const manager = new ProfileManager(tmpDir, {
-      matrixLogin: loginStub,
-      promptPassword: promptStub,
-      isTty: () => true,
-    });
-    await manager.addProfileWithAuth(
-      '@user:stack.cards',
-      fakeAuth('@user:stack.cards', 'https://matrix-staging.stack.cards'),
-    );
-
-    const realmToRemove = 'https://realms.example/my-realm/';
-    let putCount = 0;
-    const fetchStub = vi.fn(async (input: any, init?: any) => {
-      const url = typeof input === 'string' ? input : input.url;
-      const method = init?.method ?? 'GET';
-      if (url.includes('/account_data/') && method === 'GET') {
-        return new Response(JSON.stringify({ realms: [realmToRemove] }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
-      }
-      if (url.includes('/account_data/') && method === 'PUT') {
-        putCount += 1;
-        if (putCount === 1) {
-          return new Response('expired', { status: 401 });
-        }
-        return new Response('', { status: 200 });
-      }
-      throw new Error(`Unexpected fetch: ${method} ${url}`);
-    });
-    vi.stubGlobal('fetch', fetchStub);
-    try {
-      const removed = await manager.removeFromUserRealms(realmToRemove);
-      expect(removed).toBe(true);
-      expect(promptStub).toHaveBeenCalledOnce();
-      expect(putCount).toBe(2);
-    } finally {
-      vi.unstubAllGlobals();
-    }
   });
 });
 
@@ -879,14 +795,16 @@ describe('token storage', () => {
   let tmpDir: string;
   let manager: ProfileManager;
 
-  beforeEach(async () => {
+  beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-profile-test-'));
     manager = new ProfileManager(tmpDir, stubLogin());
-    await manager.addProfileWithAuth(
+    manager.addPasswordProfile(
       '@test:localhost',
-      fakeAuth('@test:localhost', 'http://localhost:8008'),
+      {
+        matrixUrl: 'http://localhost:8008',
+        realmServerUrl: 'http://localhost:4201/',
+      },
       'Test',
-      'http://localhost:4201/',
     );
   });
 
@@ -980,45 +898,92 @@ describe('migrateFromEnv', () => {
     vi.stubEnv('MATRIX_USERNAME', 'alice');
     vi.stubEnv('MATRIX_PASSWORD', 'pw');
     vi.stubEnv('REALM_SERVER_URL', 'http://localhost:4201/');
+    stubServerSession();
   });
 
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('keys the profile by the user id the homeserver signs in', async () => {
+  it('keys the profile by the user id the homeserver signs in, and saves it as a password profile', async () => {
     let login = vi.fn(async (matrixUrl: string) =>
       fakeAuth('@alice:localhost', matrixUrl),
     );
-    let manager = new ProfileManager(tmpDir, { matrixLogin: login });
+    let logout = vi.fn(async () => {});
+    let manager = new ProfileManager(tmpDir, {
+      matrixLogin: login,
+      matrixLogout: logout,
+    });
 
     let result = await manager.migrateFromEnv();
 
     expect(login).toHaveBeenCalledWith('http://localhost:8008', 'alice', 'pw');
+    expect(logout).toHaveBeenCalledWith(
+      'http://localhost:8008',
+      'token-for-@alice:localhost',
+    );
     expect(result).toEqual({ profileId: '@alice:localhost', created: true });
     let profile = manager.getProfile('@alice:localhost')!;
     expect(profile.matrixUserId).toBe('@alice:localhost');
     expect(profile.matrixUrl).toBe('http://localhost:8008');
     expect(profile.realmServerUrl).toBe('http://localhost:4201/');
+    expect(profile.passwordFromEnv).toBe(true);
+    expect(profile.matrixAccessToken).toBeUndefined();
+    expect(profile.realmServerToken).toBe('minted-server-token');
   });
 
   it('refreshes an existing profile and keeps its display name', async () => {
     let login = vi.fn(async (matrixUrl: string) =>
       fakeAuth('@alice:localhost', matrixUrl),
     );
-    let manager = new ProfileManager(tmpDir, { matrixLogin: login });
-    await manager.addProfileWithAuth(
+    let manager = new ProfileManager(tmpDir, {
+      matrixLogin: login,
+      matrixLogout: vi.fn(async () => {}),
+    });
+    manager.addPasswordProfile(
       '@alice:localhost',
-      fakeAuth('@alice:localhost', 'http://localhost:8008'),
+      {
+        matrixUrl: 'http://localhost:8008',
+        realmServerUrl: 'http://localhost:4201/',
+      },
       'Alice',
-      'http://localhost:4201/',
     );
 
     let result = await manager.migrateFromEnv();
 
-    expect(result).toEqual({ profileId: '@alice:localhost', created: false });
+    expect(result).toMatchObject({
+      profileId: '@alice:localhost',
+      created: false,
+    });
     expect(manager.getProfile('@alice:localhost')!.displayName).toBe('Alice');
+  });
+
+  it('answers the profile it saved over, so its caller can end what that held', async () => {
+    writeProfiles(tmpDir, {
+      profiles: {
+        '@alice:localhost': legacyMatrixProfile('@alice:localhost', {
+          matrixUrl: 'http://localhost:8008',
+          realmServerUrl: 'http://localhost:4201/',
+          matrixAccessToken: 'stored-matrix-token',
+        }),
+      },
+      activeProfile: '@alice:localhost',
+    });
+    let manager = new ProfileManager(tmpDir, {
+      matrixLogin: vi.fn(async (matrixUrl: string) =>
+        fakeAuth('@alice:localhost', matrixUrl),
+      ),
+      matrixLogout: vi.fn(async () => {}),
+    });
+
+    let result = await manager.migrateFromEnv();
+
+    expect(result?.replaced?.matrixAccessToken).toBe('stored-matrix-token');
+    expect(
+      manager.getProfile('@alice:localhost')!.matrixAccessToken,
+    ).toBeUndefined();
   });
 });
 
@@ -1046,7 +1011,22 @@ describe('boxel profile remove', () => {
       .filter((line) => line.includes('Warning:'));
   }
 
-  beforeEach(async () => {
+  // A profile saved while the CLI still stored Matrix tokens.
+  function saveMatrixProfile(overrides: Partial<Profile> = {}): void {
+    writeProfiles(tmpDir, {
+      profiles: {
+        [matrixId]: legacyMatrixProfile(matrixId, {
+          matrixUrl,
+          realmServerUrl,
+          ...overrides,
+        }),
+      },
+      activeProfile: matrixId,
+    });
+    manager = new ProfileManager(tmpDir);
+  }
+
+  beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-profile-remove-'));
     manager = new ProfileManager(tmpDir);
     log = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -1058,17 +1038,13 @@ describe('boxel profile remove', () => {
   });
 
   it("signs out a Matrix profile's token and ends its secure session", async () => {
-    await manager.addProfileWithAuth(
-      matrixId,
-      fakeAuth(matrixId, matrixUrl),
-      undefined,
-      realmServerUrl,
-      {
+    saveMatrixProfile({
+      secureSession: {
         token: 'secure-session-token',
         userId: matrixId,
         expiresAt: '2099-01-01T00:00:00.000Z',
       },
-    );
+    });
     let d = deps();
 
     await removeProfile(manager, matrixId, d);
@@ -1087,12 +1063,7 @@ describe('boxel profile remove', () => {
   });
 
   it("removes the profile, and warns with its device, when its token can't be signed out", async () => {
-    await manager.addProfileWithAuth(
-      matrixId,
-      fakeAuth(matrixId, matrixUrl),
-      undefined,
-      realmServerUrl,
-    );
+    saveMatrixProfile();
     let d = deps();
     d.matrixLogout.mockRejectedValueOnce(new Error('network down'));
 
@@ -1104,6 +1075,18 @@ describe('boxel profile remove', () => {
     expect(warning).toMatch(/could not sign out its Matrix session/);
     expect(warning).toContain('DEVICE__user_stack_cards');
     expect(warning).toMatch(/Element/);
+  });
+
+  it('removes a password profile, signing nothing out on Matrix', async () => {
+    manager.addPasswordProfile(matrixId, { matrixUrl, realmServerUrl });
+    let d = deps();
+
+    await removeProfile(manager, matrixId, d);
+
+    expect(manager.getProfile(matrixId)).toBeUndefined();
+    expect(d.matrixLogout).not.toHaveBeenCalled();
+    expect(d.revokeConnection).not.toHaveBeenCalled();
+    expect(warnings()).toEqual([]);
   });
 
   it("ends an OAuth profile's connection, and signs nothing out on Matrix", async () => {
@@ -1129,22 +1112,22 @@ describe('boxel profile remove', () => {
     expect(warnings()).toEqual([]);
   });
 
-  it('signs out the token another process signed the profile in with while removing it was being confirmed', async () => {
-    await manager.addProfileWithAuth(
-      matrixId,
-      fakeAuth(matrixId, matrixUrl),
-      undefined,
-      realmServerUrl,
-    );
+  it('ends the OAuth connection another process signed the profile in with while removing it was being confirmed', async () => {
+    saveMatrixProfile();
+    let signedInAgain = {
+      issuer: 'https://realms-staging.stack.cards',
+      tokenEndpoint: 'https://realms-staging.stack.cards/_oauth-provider/token',
+      accessToken: 'signed-in-again',
+      accessExpiresAt: '2099-01-01T00:00:00.000Z',
+      connectionEndsAt: '2099-01-01T00:00:00.000Z',
+    };
     let d = {
       ...deps(),
       // `boxel profile add` in another process, while the question is open.
       prompt: vi.fn(async () => {
-        await new ProfileManager(tmpDir).addProfileWithAuth(matrixId, {
-          accessToken: 'signed-in-again',
-          userId: matrixId,
-          deviceId: 'NEW_DEVICE',
+        new ProfileManager(tmpDir).addOAuthProfile(matrixId, signedInAgain, {
           matrixUrl,
+          realmServerUrl,
         });
         return 'y';
       }),
@@ -1153,17 +1136,15 @@ describe('boxel profile remove', () => {
     await removeProfile(manager, matrixId, d);
 
     expect(new ProfileManager(tmpDir).getProfile(matrixId)).toBeUndefined();
-    expect(d.matrixLogout).toHaveBeenCalledOnce();
-    expect(d.matrixLogout).toHaveBeenCalledWith(matrixUrl, 'signed-in-again');
+    expect(d.revokeConnection).toHaveBeenCalledOnce();
+    expect(d.revokeConnection).toHaveBeenCalledWith(
+      signedInAgain,
+      signedInAgain,
+    );
   });
 
   it('leaves the profile and its sign-ins alone when removing it is declined', async () => {
-    await manager.addProfileWithAuth(
-      matrixId,
-      fakeAuth(matrixId, matrixUrl),
-      undefined,
-      realmServerUrl,
-    );
+    saveMatrixProfile();
     let d = { ...deps(), prompt: vi.fn(async () => '') };
 
     await removeProfile(manager, matrixId, d);
@@ -1177,38 +1158,45 @@ describe('boxel profile add -u for a profile it signs in again', () => {
   const matrixUrl = 'https://matrix-staging.stack.cards';
   const matrixId = '@user:stack.cards';
   let tmpDir: string;
-  let manager: ProfileManager;
+  let logout: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-profile-add-u-'));
-    manager = new ProfileManager(tmpDir, {
+    logout = vi.fn(async () => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    stubServerSession();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('replaces a Matrix profile with a password profile, signing out its token, and ends the secure session a move to another realm server drops, on the servers that issued them', async () => {
+    writeProfiles(tmpDir, {
+      profiles: {
+        [matrixId]: legacyMatrixProfile(matrixId, {
+          matrixUrl,
+          realmServerUrl: 'https://other-realm.example.test/',
+          secureSession: {
+            token: 'other-server-session',
+            userId: matrixId,
+            expiresAt: '2099-01-01T00:00:00.000Z',
+          },
+        }),
+      },
+      activeProfile: matrixId,
+    });
+    let manager = new ProfileManager(tmpDir, {
       matrixLogin: vi.fn(async () => ({
         accessToken: 'signed-in-again',
         userId: matrixId,
         deviceId: 'NEW_DEVICE',
         matrixUrl,
       })),
+      matrixLogout: logout,
     });
-    vi.spyOn(console, 'log').mockImplementation(() => {});
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  });
-
-  it('signs out the old token, and ends the secure session a move to another realm server drops, on the servers that issued them', async () => {
-    await manager.addProfileWithAuth(
-      matrixId,
-      fakeAuth(matrixId, matrixUrl),
-      undefined,
-      'https://other-realm.example.test/',
-      {
-        token: 'other-server-session',
-        userId: matrixId,
-        expiresAt: '2099-01-01T00:00:00.000Z',
-      },
-    );
     let d = {
       revokeConnection: vi.fn(async () => true),
       matrixLogout: vi.fn(async () => {}),
@@ -1226,9 +1214,12 @@ describe('boxel profile add -u for a profile it signs in again', () => {
     );
 
     let profile = manager.getProfile(matrixId)!;
-    expect(profile.matrixAccessToken).toBe('signed-in-again');
+    expect(profile.passwordFromEnv).toBe(true);
+    expect(profile.matrixAccessToken).toBeUndefined();
     expect(profile.realmServerUrl).toBe('https://realms-staging.stack.cards/');
     expect(profile.secureSession).toBeUndefined();
+    // The sign-in that checked the password is logged out too.
+    expect(logout).toHaveBeenCalledWith(matrixUrl, 'signed-in-again');
     expect(d.matrixLogout).toHaveBeenCalledWith(
       matrixUrl,
       `token-for-${matrixId}`,

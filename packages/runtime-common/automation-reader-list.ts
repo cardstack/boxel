@@ -1,12 +1,14 @@
-// The automations in other realms that read a realm (ADR 026 §1.6), for the
-// realm's direct writers: what the realm config's Automations section lists
-// under "Automations in other workspaces that read this workspace".
+// The automations in other realms that read or write a realm (ADR 026 §1.6),
+// for the realm's direct writers: what the realm config's Automations section
+// lists under "Automations in other workspaces that read or write this
+// workspace".
 //
-// An automation's card may name other realms for its runs to read, and its
-// payer must be a direct writer of each. So a realm's administrators can see
-// every switched-on automation, wherever its card lives, whose runs read their
-// realm: the realms its payer agreed to are in its caps snapshot
-// (`readRealms`), which is what the runs' tokens admit. An automation whose
+// An automation's card may name other realms for its runs to read or write,
+// and its payer must be a direct writer of each. So a realm's administrators
+// can see every switched-on automation, wherever its card lives, whose runs
+// reach their realm, and whether they write it: the realms its payer agreed
+// to are in its caps snapshot (`readRealms`, and `writeRealms` for those the
+// runs may write), which is what the runs' tokens admit. An automation whose
 // card names the realm but that isn't switched on reads nothing, and isn't
 // listed.
 //
@@ -47,6 +49,9 @@ export interface AutomationReaderAttributes {
   title: string | null;
   // Whether the viewer can read the realm the card lives in, and so open it.
   viewerCanRead: boolean;
+  // What the payer agreed the runs may do in this realm: read it, or read
+  // and write it (`writeRealms` in the caps snapshot).
+  access: 'read' | 'write';
   state: AutomationState;
   pauseReason: AutomationPauseReason | null;
   // The realms the runs can't read, when the automation is paused for them.
@@ -146,6 +151,9 @@ export async function answerAutomationReaderList({
       shown = payerShown.get(row.payer) === true;
     }
     let lastRun = lastRuns.get(row.automationId);
+    let listedAs = ensureTrailingSlash(
+      virtualNetwork.unresolveURL(realmURL.href),
+    );
     data.push({
       type: AUTOMATION_READER_TYPE,
       id: virtualNetwork.toURLHref(row.automationId),
@@ -153,6 +161,9 @@ export async function answerAutomationReaderList({
         realm: row.realm,
         title: row.title,
         viewerCanRead: readable.get(row.realm) === true,
+        access: row.capsSnapshot.writeRealms.includes(listedAs)
+          ? 'write'
+          : 'read',
         state: row.state,
         pauseReason: row.pauseReason,
         pausedRealms: pausedRealms(row),

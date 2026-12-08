@@ -35,8 +35,9 @@ export type GateTraceRefusal =
   | 'unmatchable-target'
   // No rule governing the target's type has a grant for the operation.
   | 'no-grant'
-  // Grants name the operation, but none of their paths covers the target's
-  // path, or where the create would store its card.
+  // Grants name the operation, but none has both its own paths and its
+  // rule's covering the target's path, or where the create would store its
+  // card.
   | 'outside-paths'
   // A grant opens the operation to a caller who isn't signed in, but the
   // operation as the target's type resolves it reads `actor()`, which such a
@@ -50,7 +51,7 @@ export class GateTrace {
   // Every rule whose type is in the target's adoption chain, in policy order,
   // each with the grants in it that name the operation.
   readonly rules: {
-    rule: CompiledPolicyRule;
+    policyRule: CompiledPolicyRule;
     grants: CompiledOperationGrant[];
   }[] = [];
   readonly outcomes = new Map<CompiledOperationGrant, GateTraceOutcome>();
@@ -65,8 +66,8 @@ export class GateTrace {
     this.explains = explains;
   }
 
-  // The grants among `rules` whose paths don't cover the target, which the
-  // gate set aside without evaluating.
+  // The grants among `rules` whose paths, or whose rule's paths, don't cover
+  // the target, which the gate set aside without evaluating.
   readonly outsideItsPaths = new Set<CompiledOperationGrant>();
   refusal: GateTraceRefusal | undefined;
   // How resolving the operation refused, before the gate was reached: no such
@@ -79,8 +80,11 @@ export class GateTrace {
     this.resolutionFailure ??= failure;
   }
 
-  ruleMatched(rule: CompiledPolicyRule, grants: CompiledOperationGrant[]) {
-    this.rules.push({ rule, grants });
+  policyRuleMatched(
+    policyRule: CompiledPolicyRule,
+    grants: CompiledOperationGrant[],
+  ) {
+    this.rules.push({ policyRule, grants });
   }
 
   evaluated(grant: CompiledOperationGrant, outcome: GateTraceOutcome) {

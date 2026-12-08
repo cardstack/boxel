@@ -25,8 +25,8 @@ import {
 // On the way in this translates the rest of the request: its query string and
 // its JSON body, so that card ids and code refs in a `_search`, an
 // `_operations` or a `_capabilities` request name the realm's URL. On the way
-// out it translates every response header, and the body of an HTML or JSON
-// response. The realm's URL and its canonical host URL are translated to the
+// out it translates every response header, and the body of an HTML, JSON or
+// compiled module response. The realm's URL and its canonical host URL are translated to the
 // host URL the request came in on. In stored HTML, each URL that HTML was
 // rendered against is translated too, so a page is right whichever of them
 // its markup names, also while the realm's HTML is rendered again against a
@@ -69,13 +69,21 @@ function isMarkupEnvelopeType(type: string): boolean {
   return type.endsWith('+html');
 }
 
+// A compiled module. Its exports name their own module by the realm's URL,
+// which is how the browser identifies a card's type, so on a host URL it
+// names the host URL, as the card data and route types beside it do.
+function isModuleType(type: string): boolean {
+  return type === 'text/javascript' || type === 'application/javascript';
+}
+
 // The response types whose bodies are translated.
 function isTranslatedResponseType(type: string): boolean {
   return (
     type === 'text/html' ||
     type === 'application/json' ||
     type.endsWith('+json') ||
-    type.endsWith('+html')
+    type.endsWith('+html') ||
+    isModuleType(type)
   );
 }
 
@@ -87,6 +95,9 @@ const CANONICAL_TAG =
 
 const ENTITY_TAG = /(W\/)?"([^"]*)"/g;
 const CONDITIONAL_HEADERS = ['if-match', 'if-none-match', 'if-range'];
+// An `If-Range` can name a date in place of an entity tag.
+const HTTP_DATE =
+  /^[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/;
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -94,8 +105,9 @@ function escapeRegExp(text: string): string {
 
 // What may follow a URL that names a realm or host root without its trailing
 // slash: the end of the text, a query, a fragment, or the end of a quoted or
-// delimited value. Anything else, such as `realm-two/`, is another URL.
-const AFTER_BARE_ROOT = `(?=$|[?#"'\\s<>),])`;
+// delimited value, including a template literal or statement in a module.
+// Anything else, such as `realm-two/`, is another URL.
+const AFTER_BARE_ROOT = `(?=$|[?#"'\\s<>),;\`])`;
 
 // Replaces each key of `pairs` with its value in one pass, longest key first,
 // so that no replacement is translated again. Each key is a URL that ends with
@@ -286,8 +298,12 @@ export class HostURLTranslator {
     this.#validatorSuffix = `.h${hash}`;
   }
 
-  // The realm's ETag, as the ETag of this translation of it.
+  // The realm's ETag, as the ETag of this translation of it. A module's ETag
+  // is written without quotes, and gets the same mark.
   outboundETag(value: string): string {
+    if (!value.includes('"')) {
+      return value.trim() ? `${value}${this.#validatorSuffix}` : value;
+    }
     return value.replace(
       ENTITY_TAG,
       (_match, weak: string | undefined, tag: string) =>
@@ -298,6 +314,23 @@ export class HostURLTranslator {
   // A conditional header's entity tags, as the realm's own. A tag from
   // another translation keeps a mark that matches no realm ETag.
   inboundConditional(value: string): string {
+    if (!value.includes('"')) {
+      if (HTTP_DATE.test(value.trim())) {
+        return value;
+      }
+      return value
+        .split(',')
+        .map((token) => {
+          let tag = token.trim();
+          if (!tag || tag === '*') {
+            return tag;
+          }
+          return tag.endsWith(this.#validatorSuffix)
+            ? tag.slice(0, -this.#validatorSuffix.length)
+            : `${tag}.stale`;
+        })
+        .join(', ');
+    }
     return value.replace(
       ENTITY_TAG,
       (_match, weak: string | undefined, tag: string) => {
@@ -365,6 +398,9 @@ export class HostURLTranslator {
   outboundBody(text: string, type: string): string {
     if (type === 'text/html') {
       return this.outboundHTML(this.#storedHTML(text));
+    }
+    if (isModuleType(type)) {
+      return this.outbound(text);
     }
     let translated = namesAny(text, this.#renderedAgainstNeedles)
       ? mapHTMLResources(text, (html) => this.#storedHTML(html))
@@ -572,7 +608,13 @@ async function backMapAtRealmURL(
   ctxt: Koa.Context,
   resolver: HostURLResolver,
 ): Promise<void> {
-  if (ctxt.body == null || !hasTranslatableBody(ctxt)) {
+  // Only stored HTML is rendered against another URL, so a module has
+  // nothing to map back.
+  if (
+    ctxt.body == null ||
+    !hasTranslatableBody(ctxt) ||
+    isModuleType(ctxt.response.type)
+  ) {
     return;
   }
   let renderedAgainstURLs = await resolver.renderedAgainstURLs();
@@ -601,7 +643,7 @@ async function backMapAtRealmURL(
 const TRANSLATOR_CACHE_SIZE = 500;
 const translators = new Map<string, HostURLTranslator>();
 
-function translatorFor(match: HostURLMatch): HostURLTranslator {
+export function translatorFor(match: HostURLMatch): HostURLTranslator {
   let key = [
     match.hostURL,
     match.realmURL,

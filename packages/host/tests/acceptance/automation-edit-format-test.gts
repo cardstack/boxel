@@ -23,6 +23,7 @@ import {
   visitOperatorMode,
   setupAuthEndpoints,
   setupUserSubscription,
+  realmConfigCardJSON,
 } from '../helpers';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset';
 import {
@@ -36,6 +37,9 @@ import { setupApplicationTest } from '../helpers/setup';
 import type { TestRealmAdapter } from '../helpers/adapter';
 
 const SCRIPT = `const { cards } = await realm.cards.search({});\n`;
+// Another workspace the test user can write, which the editor's workspace
+// picker lists.
+const OTHER_REALM_URL = 'http://test-realm/test2/';
 const SCRIPT_EDITOR = '[data-test-automation-script-editor]';
 
 function trigger(kind: string, extra: Record<string, unknown> = {}) {
@@ -261,15 +265,23 @@ module('Acceptance | automation edit format', function (hooks) {
   setupRealmCacheTeardown(hooks);
   let mockMatrixUtils = setupMockMatrix(hooks, {
     loggedInAs: '@testuser:localhost',
-    activeRealms: [baseRealm.url, testRealmURL],
+    activeRealms: [baseRealm.url, testRealmURL, OTHER_REALM_URL],
   });
 
   hooks.beforeEach(async function () {
     mockMatrixUtils.setRealmPermissions({
       [testRealmURL]: ['read', 'write'],
+      [OTHER_REALM_URL]: ['read', 'write'],
     });
     setupUserSubscription();
     setupAuthEndpoints();
+    await setupAcceptanceTestRealm({
+      mockMatrixUtils,
+      realmURL: OTHER_REALM_URL,
+      contents: {
+        'realm.json': realmConfigCardJSON({ name: 'Team notes' }),
+      },
+    });
     ({ adapter } = await setupAcceptanceTestRealm({
       mockMatrixUtils,
       contents: {
@@ -293,7 +305,11 @@ module('Acceptance | automation edit format', function (hooks) {
         'automations/batched.json': (() => {
           let json = automationJSON('Batched', { script: null });
           let attributes = json.data.attributes as Record<string, any>;
-          attributes.triggers = [attributes.triggers[1]];
+          // A winter date, so the run's zone reads CST while the test
+          // clock's September reads CDT.
+          attributes.triggers = [
+            { ...attributes.triggers[1], date: '2030-01-10' },
+          ];
           attributes.caps = {
             ...attributes.caps,
             resolveCalls: 5,
@@ -1082,6 +1098,75 @@ module('Acceptance | automation edit format', function (hooks) {
       'removing it is saved',
     );
   });
+  test('a workspace added by URL starts with Read access, and the workspace’s row sets Read and write', async function (assert) {
+    const OTHER = 'https://other.example/team/';
+    await openEdit();
+    assert
+      .dom('[data-test-automation-edit-realms]')
+      .includesText(
+        'Boxel adds a new workspace with Read access. Choose Read or Read and write on the workspace’s row to change the access.',
+      );
+    assert.dom('[data-test-automation-edit-realm]').doesNotExist();
+
+    await fillIn('[data-test-automation-realm-url]', OTHER);
+    await click('[data-test-automation-add-realm-url]');
+    await waitForSave(
+      (d) =>
+        d.attributes.realms?.length === 1 &&
+        d.attributes.realms[0].realm === OTHER &&
+        d.attributes.realms[0].access === 'read',
+      'the workspace is saved with read access',
+    );
+    let access = '[data-test-automation-edit-realm-access="0"]';
+    assert
+      .dom(`${access} [data-test-pretui-segmented-option="read"]`)
+      .isChecked('the new row shows Read');
+    assert
+      .dom('[data-test-automation-remove-realm="0"]')
+      .hasAria('label', `Remove the workspace ${OTHER}`);
+
+    await click(`${access} [data-test-pretui-segmented-option="write"]`);
+    await waitForSave(
+      (d) => d.attributes.realms?.[0]?.access === 'write',
+      'choosing Read and write saves write access',
+    );
+    assert
+      .dom(`${access} [data-test-pretui-segmented-option="write"]`)
+      .isChecked('the row shows Read and write');
+
+    await click('[data-test-automation-remove-realm="0"]');
+    await waitForSave(
+      (d) => (d.attributes.realms ?? []).length === 0,
+      'removing the workspace is saved',
+    );
+  });
+  test('the workspace picker lists the other workspaces the person can write, and adds the picked one with Read access', async function (assert) {
+    await openEdit();
+    await waitFor('[data-test-automation-realm-picker]');
+    let picker = field('Add a workspace');
+    await click(picker.querySelector('[data-ebd-id$="-trigger"]')!);
+    await waitFor('[role="option"]');
+    let options = [
+      ...document.querySelectorAll('[role="option"]'),
+    ] as HTMLElement[];
+    assert.deepEqual(
+      options.map((option) => option.textContent?.replace(/\s+/g, ' ').trim()),
+      ['Team notes'],
+      'the picker lists the other writable workspace, not the automation’s own',
+    );
+    await click(options[0]!);
+    await click('[data-test-automation-add-realm]');
+    await waitForSave(
+      (d) =>
+        d.attributes.realms?.length === 1 &&
+        d.attributes.realms[0].realm === OTHER_REALM_URL &&
+        d.attributes.realms[0].access === 'read',
+      'the picked workspace is saved with read access',
+    );
+    assert
+      .dom('[data-test-automation-realm-picker]')
+      .doesNotExist('a workspace on the list is no longer a choice');
+  });
   test('the fitted view says when it runs, and flags a missing script and batched AI', async function (assert) {
     await visitOperatorMode({
       submode: 'code',
@@ -1110,7 +1195,17 @@ module('Acceptance | automation edit format', function (hooks) {
     await waitFor('[data-test-automation-fitted-no-script]');
     assert
       .dom('[data-test-automation-fitted-when]')
-      .hasText('Once, at 9:00 AM on Jun 10, 2030');
+      .includesText('Once, at 9:00 AM on Jan 10, 2030');
+    assert
+      .dom(
+        '[data-test-automation-fitted-when] [data-test-automation-zone="long"]',
+      )
+      .hasText('Chicago time', "a one-time run names the trigger's zone");
+    assert
+      .dom(
+        '[data-test-automation-fitted-when] [data-test-automation-zone="short"]',
+      )
+      .hasText('CST', "the abbreviation is the one the run's own date goes by");
     assert
       .dom('[data-test-automation-fitted-more]')
       .doesNotExist('one trigger has nothing more to count');

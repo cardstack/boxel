@@ -334,7 +334,10 @@ describe('ProfileManager on an OAuth profile', () => {
 
     await expect(attempt).rejects.toBeInstanceOf(OAuthConnectionEndedError);
     await expect(attempt).rejects.toThrow(
-      `The OAuth connection for ${USER_ID} has ended: it was disconnected, or its 30 days ran out. Run \`boxel profile add --oauth\` to sign in again.`,
+      `The OAuth connection for ${USER_ID} has ended: it was disconnected, its 30 days ran out, ` +
+        'or a copy of this profile elsewhere (another computer, a container, a CI secret) renewed it first, ' +
+        'which ends the connection for every copy. Run `boxel profile add --realm-server-url https://realms.example.test/ --matrix-url https://matrix.example.test/` to sign in again, ' +
+        'separately on each computer that needs it.',
     );
   });
 
@@ -441,7 +444,9 @@ describe('ProfileManager on an OAuth profile, spending AI credits', () => {
       pm.authedRealmServerFetch(`${REALM_SERVER_URL}_request-forward`, {
         method: 'POST',
       }),
-    ).rejects.toThrow('boxel profile add --oauth --allow-ai-credits');
+    ).rejects.toThrow(
+      'boxel profile add --realm-server-url https://realms.example.test/ --matrix-url https://matrix.example.test/ --allow-ai-credits',
+    );
   });
 
   it('sends a route that spends credits on a connection signed in with it', async () => {
@@ -465,7 +470,7 @@ describe('ProfileManager on an OAuth profile, spending AI credits', () => {
         status: 403,
         headers: {
           'WWW-Authenticate':
-            'Bearer error="insufficient_scope", scope="boxel:spend-credit"',
+            'Bearer error="insufficient_scope", scope="boxel:read boxel:write boxel:spend-credit"',
         },
       });
     await expect(
@@ -473,6 +478,29 @@ describe('ProfileManager on an OAuth profile, spending AI credits', () => {
         method: 'POST',
       }),
     ).rejects.toThrow(AiCreditsNotAllowedError);
+    expect(requests).toHaveLength(1);
+  });
+
+  // The spend routes are mapped only under boxel:spend-credit, so a realm
+  // server never refuses its holder for another scope there; the guard is
+  // for a server whose route map differs from this CLI's.
+  it('passes on a refusal for another scope, on a connection that holds boxel:spend-credit, since the challenge names the scopes the connection holds too', async () => {
+    signIn('boxel:read boxel:spend-credit');
+    let pm = manager();
+    expect(pm.canSpendAiCredits()).toBe(true);
+    answer = () =>
+      new Response(JSON.stringify({ error: 'insufficient_scope' }), {
+        status: 403,
+        headers: {
+          'WWW-Authenticate':
+            'Bearer error="insufficient_scope", scope="boxel:read boxel:spend-credit boxel:write"',
+        },
+      });
+    let response = await pm.authedRealmServerFetch(
+      `${REALM_SERVER_URL}_request-forward`,
+      { method: 'POST' },
+    );
+    expect(response.status).toBe(403);
     expect(requests).toHaveLength(1);
   });
 

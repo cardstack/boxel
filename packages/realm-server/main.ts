@@ -5,6 +5,7 @@ import { DEFAULT_GOOGLE_ISSUER } from './lib/google-sign-in.ts';
 import {
   readAuthorizationLimit,
   readDeviceCodeLimit,
+  readLoopbackNetworkCheck,
   readTokenLimit,
   readNewClientLimit,
   readOAuthProviderConfig,
@@ -519,6 +520,9 @@ const oauthAuthorizationLimit = oauthProvider
 const oauthTokenLimit = oauthProvider ? readTokenLimit(process.env) : undefined;
 const oauthDeviceCodeLimit = oauthProvider
   ? readDeviceCodeLimit(process.env)
+  : undefined;
+const oauthLoopbackNetworkCheck = oauthProvider
+  ? readLoopbackNetworkCheck(process.env)
   : undefined;
 
 let hrefs = urlMappings.map(([from, to]) => [from.href, to.href]);
@@ -1089,6 +1093,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
           oauthAuthorizationLimit,
           oauthTokenLimit,
           oauthDeviceCodeLimit,
+          oauthLoopbackNetworkCheck,
         }
       : {}),
   });

@@ -8,6 +8,7 @@ import { htmlSafe, type SafeString } from '@ember/template';
 import Component from '@glimmer/component';
 import { tracked, cached } from '@glimmer/tracking';
 
+import { eq, or } from '@cardstack/pretui/helpers';
 import { restartableTask, task } from 'ember-concurrency';
 import ToElsewhere from 'ember-elsewhere/components/to-elsewhere';
 import { consume, provide } from 'ember-provide-consume-context';
@@ -17,7 +18,7 @@ import {
   CardContainer,
   LoadingIndicator,
 } from '@cardstack/boxel-ui/components';
-import { eq, MenuItem, or, toMenuItems } from '@cardstack/boxel-ui/helpers';
+import { MenuItem } from '@cardstack/boxel-ui/helpers';
 import { Folder, IconPlusThin } from '@cardstack/boxel-ui/icons';
 import type { Icon } from '@cardstack/boxel-ui/icons';
 
@@ -65,6 +66,7 @@ import ElementTracker, {
   type RenderedCardForOverlayActions,
 } from '@cardstack/host/resources/element-tracker';
 
+import type ActionFailuresService from '@cardstack/host/services/action-failures';
 import type AiAssistantPanelService from '@cardstack/host/services/ai-assistant-panel-service';
 import type LoaderService from '@cardstack/host/services/loader-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
@@ -125,6 +127,7 @@ interface Signature {
 export default class PlaygroundPanel extends Component<Signature> {
   @consume(GetCardContextName) declare private getCard: getCard;
   @consume(CardContextName) declare private cardContext: CardContext;
+  @service declare private actionFailures: ActionFailuresService;
   @service declare private aiAssistantPanelService: AiAssistantPanelService;
   @service declare private toolService: ToolService;
   @service declare private loaderService: LoaderService;
@@ -218,7 +221,7 @@ export default class PlaygroundPanel extends Component<Signature> {
     if (!cardId) {
       return [];
     }
-    return toMenuItems(
+    return this.actionFailures.menuItems(
       this.card?.[getMenuItems]?.({
         canEdit: this.canEditCard,
         cardCrudFunctions: {},
@@ -227,6 +230,7 @@ export default class PlaygroundPanel extends Component<Signature> {
         format: this.format,
         workspacePin: this.workspacePins.pinStateFor(rri(cardId)),
       }) || [],
+      { subject: this.card?.cardTitle },
     );
   }
 

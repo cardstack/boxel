@@ -1686,7 +1686,7 @@
       ]
     },
     "shell.css": {
-      "bytes": 145763,
+      "bytes": 146178,
       "sources": [
         {
           "package": "@cardstack/boxel-ui@0.0.0",
@@ -1714,11 +1714,11 @@
         },
         {
           "package": "@cardstack/boxel-ui@0.0.0",
-          "module": "src/components/select/07eefebab2.css"
+          "module": "src/components/select/26399f7c1f.css"
         },
         {
           "package": "@cardstack/boxel-ui@0.0.0",
-          "module": "src/components/select/26399f7c1f.css"
+          "module": "src/components/select/7230d9545d.css"
         },
         {
           "package": "@cardstack/boxel-ui@0.0.0",
@@ -1726,15 +1726,11 @@
         },
         {
           "package": "@cardstack/boxel-ui@0.0.0",
-          "module": "src/components/select/919ea60df0.css"
-        },
-        {
-          "package": "@cardstack/boxel-ui@0.0.0",
           "module": "src/components/select/b595555c27.css"
         },
         {
-          "package": "@cardstack/pretui@0.0.0",
-          "module": "components/0059e1acee.css"
+          "package": "@cardstack/boxel-ui@0.0.0",
+          "module": "src/components/select/e08a41469a.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -1751,6 +1747,10 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/24df79f237.css"
+        },
+        {
+          "package": "@cardstack/pretui@0.0.0",
+          "module": "components/2df4d991bf.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -2115,7 +2115,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 657187,
+      "bytes": 658764,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -2270,8 +2270,8 @@
         {
           "package": "@cardstack/boxel-ui@0.0.0",
           "module": "src/components/select/index.gts",
-          "sha256": "d5107073de9a6f187f0b30e4af063e7451ebc521bc52818d70e3b1a6a730fb16",
-          "size": 7864
+          "sha256": "ebcac90b9319c5920b426ab41e74f8dd603fb8bc7180e56244f5912dbc532a3b",
+          "size": 9009
         },
         {
           "package": "@cardstack/boxel-ui@0.0.0",
@@ -2312,7 +2312,7 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/button.gts",
-          "sha256": "5e86d373d88cbb0f6cfbb9c812aa7221e3e55155aa167c3b395d4fdc1bb15502",
+          "sha256": "3c5b62d0e46cb98ee929190a89f6b44de57a903f47e965ed0069179fea4fa6a5",
           "size": 7011
         },
         {
@@ -2444,8 +2444,8 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "internal/overlay.gts",
-          "sha256": "46fad7aebd362999759b5473b3b879ebd7792e3952a1a78601768a4868c3666a",
-          "size": 3346
+          "sha256": "079bc6953eb6708594c9caaefeb8837ab29a1ef147f9d5c02c2faa8c62cf8033",
+          "size": 4484
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -2462,7 +2462,7 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "pretui-css.gts",
-          "sha256": "ecffd00181b8bcf481901aaf67cb53e9ec99955aab1aa633785143474a4bba27",
+          "sha256": "6af309c6ded36dcca0d85fa18d23b3c4c3d5ef1b8dc656b7740d63c4f0f26faf",
           "size": 1912
         },
         {
@@ -2683,7 +2683,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/approve-page.gts",
-          "size": 49672
+          "size": 49840
         },
         {
           "package": "@cardstack/secure-origin",

@@ -89,6 +89,17 @@ function shelfSearchOf(body: {
   return undefined;
 }
 
+// Takes the server's catalogs out of the Catalogs section, so it has no
+// tiles.
+function removeCatalogTiles() {
+  let realmServer = getService('realm-server') as any;
+  for (let i = realmServer.availableRealms.length - 1; i >= 0; i--) {
+    if (realmServer.availableRealms[i].type === 'catalog') {
+      realmServer.availableRealms.splice(i, 1);
+    }
+  }
+}
+
 // The shelf on its own, with a cursor that marks no story, so none takes
 // focus.
 class ShelfOf extends GlimmerComponent<{ Args: { realmURL: string } }> {
@@ -243,6 +254,82 @@ module('Integration | dashboard | catalog shelf', function (hooks) {
       );
   });
 
+  test('arrowing onto a story below the fold brings the whole story into view', async function (assert) {
+    let scroller = find('[data-test-dashboard-scroller]') as HTMLElement;
+    let story = find(
+      `[data-test-catalog-story="${wineCellar}"]`,
+    ) as HTMLElement;
+    // Items scrolled into view land below the frosted band at the top, with
+    // room around them for the cursor's ring.
+    let band = parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0;
+    let margin = parseFloat(getComputedStyle(story).scrollMarginBottom) || 0;
+    // Room for one story below the band, with the shelf starting below it.
+    scroller.style.height = `${band + story.offsetHeight + 2 * margin + 16}px`;
+    scroller.scrollTop = 0;
+    assert.ok(
+      story.getBoundingClientRect().bottom >
+        scroller.getBoundingClientRect().bottom,
+      'the story starts below the fold',
+    );
+
+    await focus('[data-test-workspace-button="Workspace A"]');
+    await pressKey('ArrowRight');
+    await pressKey('ArrowRight');
+    assert
+      .dom(
+        `[data-test-catalog-story="${wineCellar}"] [data-test-catalog-story-open]`,
+      )
+      .isFocused();
+
+    let shown = scroller.getBoundingClientRect();
+    // The runner may draw the app scaled down; the band is in CSS pixels.
+    let scale = shown.height / scroller.offsetHeight || 1;
+    let { top, bottom } = story.getBoundingClientRect();
+    assert.ok(
+      top >= shown.top + band * scale - 1,
+      `the story's top clears the band (story ${top}, scroller ${shown.top}, band ${band * scale})`,
+    );
+    // The cursor's ring (`--dashboard-ring`) stands 2px outside the story.
+    let ring = 2;
+    assert.ok(
+      bottom + ring * scale <= shown.bottom + 0.5,
+      `its picture, buttons and ring are in view (story ${bottom}, scroller ${shown.bottom})`,
+    );
+  });
+
+  test('Down treats the stories as one row when their headlines sit at different heights', async function (assert) {
+    let first = find(
+      `[data-test-catalog-story="${wineCellar}"]`,
+    ) as HTMLElement;
+    let second = find(
+      `[data-test-catalog-story="${recipeBox}"]`,
+    ) as HTMLElement;
+    assert.strictEqual(
+      Math.round(first.getBoundingClientRect().top),
+      Math.round(second.getBoundingClientRect().top),
+      'the stories share a row',
+    );
+    // As a longer eyebrow that wraps would.
+    second.querySelector<HTMLElement>(
+      '[data-test-catalog-story-open]',
+    )!.style.marginBlockStart = '3rem';
+
+    await focus('[data-test-workspace-button="Workspace A"]');
+    await pressKey('ArrowRight');
+    await pressKey('ArrowRight');
+    assert
+      .dom('[data-test-catalog-story-selected]')
+      .hasAttribute('data-test-catalog-story-selected', 'Wine Cellar');
+
+    await pressKey('ArrowDown');
+    assert
+      .dom('[data-test-catalog-story-selected]')
+      .doesNotExist('Down leaves the row of stories');
+    assert
+      .dom('[data-test-catalog-list] [data-test-workspace-selected]')
+      .exists('for the catalog tiles below it');
+  });
+
   test('Hosted takes the stories out of the walk along with the shelf', async function (assert) {
     markHosted(testRealmURL);
     markHosted(skillsRealmURL);
@@ -294,7 +381,74 @@ module('Integration | dashboard | catalog shelf', function (hooks) {
         "focus on a story's own button selects the story",
       );
   });
+
+  test('with no catalog tiles, Catalogs says it is empty only once the shelf is gone', async function (assert) {
+    removeCatalogTiles();
+    await settled();
+
+    assert.dom('[data-test-catalog-list]').doesNotExist();
+    assert.dom('[data-test-catalog-shelf]').exists();
+    assert
+      .dom('[data-test-catalog-empty]')
+      .doesNotExist('the shelf fills the section');
+
+    await clickScopeOption('hosted');
+
+    assert.dom('[data-test-catalog-shelf]').doesNotExist();
+    assert
+      .dom('[data-test-catalog-empty]')
+      .hasText('No catalogs yet. Switch to All to add one.');
+  });
 });
+
+// A catalog realm with no listings leaves the shelf with no stories.
+module(
+  'Integration | dashboard | catalog shelf with no stories',
+  function (hooks) {
+    setupRenderingTest(hooks);
+    setupLocalIndexing(hooks);
+
+    let mockMatrixUtils = setupMockMatrix(hooks, {
+      loggedInAs: '@testuser:localhost',
+      activeRealms: [testRealmURL],
+      autostart: true,
+    });
+
+    hooks.beforeEach(async function () {
+      await setupIntegrationTestRealm({
+        mockMatrixUtils,
+        permissions: {
+          '@testuser:localhost': ['read', 'write', 'realm-owner'],
+        },
+        contents: {
+          'realm.json': realmConfigCardJSON({ name: 'Workspace A' }),
+        },
+      });
+    });
+
+    test('with no catalog tiles, Catalogs says it is empty', async function (assert) {
+      let sections = new DashboardSections();
+      await renderComponent(
+        class TestDriver extends GlimmerComponent {
+          <template>
+            <Dashboard
+              @sections={{sections}}
+              @catalogRealmURL={{testRealmURL}}
+            />
+          </template>
+        },
+      );
+      removeCatalogTiles();
+      await waitFor('[data-test-catalog-empty]');
+
+      assert.dom('[data-test-catalog-shelf]').doesNotExist();
+      assert.dom('[data-test-catalog-shelf-pending]').doesNotExist();
+      assert
+        .dom('[data-test-catalog-empty]')
+        .hasText('No catalogs yet. Add public realms with the gear.');
+    });
+  },
+);
 
 // What the shelf asks the catalog for, and when.
 module('Integration | dashboard | catalog shelf loading', function (hooks) {
@@ -397,6 +551,38 @@ module('Integration | dashboard | catalog shelf loading', function (hooks) {
       },
     };
   }
+
+  test('with no catalog tiles, Catalogs has no empty text while the shelf holds its place', async function (assert) {
+    // A catalog no other test answers for, so no remembered stories end the
+    // shelf's wait.
+    let pendingCatalogURL = `${testRealmURL}pending-catalog/`;
+    let searches = watchShelfSearches('index');
+    let sections = new DashboardSections();
+    let rendered = renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template>
+          <Dashboard
+            @sections={{sections}}
+            @catalogRealmURL={{pendingCatalogURL}}
+          />
+        </template>
+      },
+    );
+    try {
+      await waitFor('[data-test-catalog-shelf-pending]');
+      removeCatalogTiles();
+      await waitUntil(() => !find('[data-test-catalog-list]'));
+
+      assert.dom('[data-test-catalog-list]').doesNotExist();
+      assert.dom('[data-test-catalog-shelf-pending]').exists();
+      assert
+        .dom('[data-test-catalog-empty]')
+        .doesNotExist('the pending shelf fills the section');
+    } finally {
+      searches.stop();
+      await rendered;
+    }
+  });
 
   test('asks for the other listings without waiting for the index card', async function (assert) {
     let searches = watchShelfSearches('index');

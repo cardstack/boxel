@@ -66,6 +66,9 @@ export default class AddWorkspace extends Component<Signature> {
       .add-workspace {
         justify-content: center;
         align-items: center;
+        /* Keeps a gap around it, ring included, when the keyboard scrolls it
+           into view. */
+        scroll-margin-block: var(--boxel-sp);
         background-color: transparent;
         box-shadow: inset 0 0 0 1px var(--boxel-light-25);
         color: var(--boxel-light);

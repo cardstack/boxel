@@ -12,6 +12,7 @@ import {
 import { module, test } from 'qunit';
 
 import { isOffScreen } from '@cardstack/host/lib/workspace-list';
+import type RealmService from '@cardstack/host/services/realm';
 import type RealmServerService from '@cardstack/host/services/realm-server';
 
 import { visitOperatorMode } from '../helpers';
@@ -327,14 +328,21 @@ module('Acceptance | dashboard archive', function (hooks) {
   });
 });
 
-// Two owned workspaces, so the Archived section can hold two.
+// Two owned workspaces, so the Archived section can hold two, and two more
+// that stay, so the keyboard cursor can rest off the first tile.
 module('Acceptance | dashboard archive | restore focus', function (hooks) {
   const secondOwnedRealmURL = 'http://test-realm/testuser/workspace-b/';
+  const keptRealmURL = 'http://test-realm/testuser/workspace-d/';
 
   setupDashboardTest(hooks, {
     matrix: {
       loggedInAs: '@testuser:localhost',
-      activeRealms: [ownedRealmURL, secondOwnedRealmURL, readOnlyRealmURL],
+      activeRealms: [
+        ownedRealmURL,
+        secondOwnedRealmURL,
+        readOnlyRealmURL,
+        keptRealmURL,
+      ],
     },
     authEndpoints: false,
     realms: [
@@ -352,6 +360,11 @@ module('Acceptance | dashboard archive | restore focus', function (hooks) {
         url: readOnlyRealmURL,
         name: 'Workspace C',
         permissions: { '@testuser:localhost': ['read'] },
+        contents: { 'index.json': cardsGridIndex },
+      },
+      {
+        url: keptRealmURL,
+        name: 'Workspace D',
         contents: { 'index.json': cardsGridIndex },
       },
     ],
@@ -489,5 +502,57 @@ module('Acceptance | dashboard archive | restore focus', function (hooks) {
       .dom(`[data-test-workspace-menu-trigger="${first}"]`)
       .exists('the workspace is restored');
     assert.dom(ARCHIVED_TOGGLE).isFocused('focus stays on Archived');
+  });
+
+  test('after two quick restores, focus goes to the workspace restored last', async function (assert) {
+    await visitOperatorMode({ workspaceChooserOpened: true });
+    await archiveBothAndExpand();
+    // Moves the keyboard cursor off the first tile, where each restored
+    // workspace is added, so the cursor never focuses a restored workspace
+    // itself, and focus stays on the page until a restore moves it.
+    await focus('[data-test-workspace-button="Workspace D"]');
+    let [first, second] = restoreURLs();
+
+    // Holds each restored workspace's load until released, so the first
+    // finishes loading after the second's row has left.
+    let realm = this.owner.lookup('service:realm') as RealmService;
+    let ensureRealmMeta = realm.ensureRealmMeta.bind(realm);
+    let releases = new Map<string, () => void>();
+    let loads = new Map(
+      [first!, second!].map((url) => [
+        url,
+        new Promise<void>((resolve) => releases.set(url, resolve)),
+      ]),
+    );
+    realm.ensureRealmMeta = async (url: string) => {
+      await loads.get(url);
+      return ensureRealmMeta(url);
+    };
+
+    try {
+      await click(`[data-test-restore-workspace-btn="${first}"]`);
+      await waitUntil(() => !restoreURLs().includes(first!));
+      await click(`[data-test-restore-workspace-btn="${second}"]`);
+      await waitUntil(() => !restoreURLs().includes(second!));
+      releases.get(first!)!();
+      await settled();
+      releases.get(second!)!();
+      await waitUntil(() => focusedWorkspace() === NAMES[second!], {
+        timeoutMessage: 'focus never reached the workspace restored last',
+      });
+    } finally {
+      // Released however the steps above end, so a failure among them
+      // doesn't leave teardown waiting on a held load.
+      for (let release of releases.values()) {
+        release();
+      }
+    }
+    await settled();
+
+    assert.strictEqual(
+      focusedWorkspace(),
+      NAMES[second!],
+      'focus is on the workspace restored last',
+    );
   });
 });

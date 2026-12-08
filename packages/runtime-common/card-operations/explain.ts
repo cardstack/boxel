@@ -71,7 +71,7 @@ import {
   type ExplainedGrantAnonymous,
   type ExplainedGrantOutcome,
   type ExplainedIndexLag,
-  type ExplainedRule,
+  type ExplainedPolicyRule,
   type ExplainedSearch,
   type OperationError,
   type OperationExplainListingResult,
@@ -440,7 +440,7 @@ async function anonymousAdmission(
   let platformLimit =
     core.policy?.platformAnonymousRateLimit?.() ?? DEFAULT_ANONYMOUS_RATE_LIMIT;
   let settled = await settleGrants(
-    (policy?.rules ?? []).flatMap((rule) => rule.grants),
+    (policy?.rules ?? []).flatMap((policyRule) => policyRule.grants),
     { realmConfig: await core.realmConfig(), policy: policy?.fields ?? {} },
     platformLimit,
   );
@@ -478,8 +478,8 @@ async function detailer(
 ): Promise<(explanation: PolicyExplanation) => Promise<PolicyExplanation>> {
   let compiled = await core.policy?.compiledPolicy();
   let grants = new Map<string, CompiledOperationGrant>();
-  for (let rule of compiled?.rules ?? []) {
-    for (let grant of rule.grants) {
+  for (let policyRule of compiled?.rules ?? []) {
+    for (let grant of policyRule.grants) {
       grants.set(grant.path, grant);
     }
   }
@@ -507,9 +507,9 @@ async function detailer(
   return async (explanation) => ({
     ...explanation,
     rules: await Promise.all(
-      explanation.rules.map(async (rule) => ({
-        ...rule,
-        grants: await Promise.all(rule.grants.map(detail)),
+      explanation.rules.map(async (policyRule) => ({
+        ...policyRule,
+        grants: await Promise.all(policyRule.grants.map(detail)),
       })),
     ),
     ...(anonymous
@@ -760,13 +760,13 @@ async function explainSearch(
       'failed',
     );
   }
-  let rules = await searchRules(core, invocation, actor);
+  let policyRules = await searchPolicyRules(core, invocation, actor);
   if (scope.kind === 'scoped') {
     return {
       ...base,
       decision: 'allowed',
       reason: 'granted',
-      rules,
+      rules: policyRules,
       search: {
         ...answer,
         fragment: wireFilterFromFilter({ any: scope.filters }),
@@ -778,7 +778,7 @@ async function explainSearch(
   // descends from. A grant whose predicate the search settled, and that did
   // not hold for the actor, composed nothing for that reason instead. Without
   // either, nothing grants the search.
-  let kept = rules.some(({ grants }) =>
+  let kept = policyRules.some(({ grants }) =>
     grants.some(
       ({ filterable, outcome }) =>
         filterable && outcome !== 'did-not-hold' && outcome !== 'threw',
@@ -788,7 +788,7 @@ async function explainSearch(
     ...base,
     decision: 'denied',
     reason: kept ? 'non-grantable' : 'no-grant',
-    rules,
+    rules: policyRules,
   };
 }
 
@@ -799,11 +799,11 @@ async function explainSearch(
 // A grant is filterable for the caller the question names: a caller who isn't
 // signed in is scoped by a grant's reading for them, and only a grant whose
 // `where` names them has one.
-async function searchRules(
+async function searchPolicyRules(
   core: OperationCore,
   invocation: { operation: string; types: readonly CodeRef[] },
   actor: ScopeCaller,
-): Promise<ExplainedRule[]> {
+): Promise<ExplainedPolicyRule[]> {
   let policy = await core.policy?.compiledPolicy();
   if (!policy || !core.policy) {
     return [];
@@ -828,12 +828,12 @@ async function searchRules(
     }
   }
   let seen = new Set<unknown>();
-  let explained: ExplainedRule[] = [];
-  for (let { rule, grants } of trace.rules) {
-    if (seen.has(rule)) {
+  let explained: ExplainedPolicyRule[] = [];
+  for (let { policyRule, grants } of trace.rules) {
+    if (seen.has(policyRule)) {
       continue;
     }
-    seen.add(rule);
+    seen.add(policyRule);
     let explainedGrants: ExplainedGrant[] = [];
     for (let grant of grants) {
       let filter = actor.kind === 'user' ? grant.filter : grant.anonymousFilter;
@@ -856,7 +856,7 @@ async function searchRules(
             ? settledOutcome(
                 await settleForSearch(
                   core,
-                  { rule, grant, policy },
+                  { policyRule, grant, policy },
                   actor.kind === 'user' ? actor.actor : ANONYMOUS_ACTOR,
                 ),
               )
@@ -866,10 +866,11 @@ async function searchRules(
     }
     explained.push({
       targetType: {
-        module: rule.targetType.module,
-        name: rule.targetType.name,
+        module: policyRule.targetType.module,
+        name: policyRule.targetType.name,
       },
-      path: rule.path,
+      path: policyRule.path,
+      ...explainedPaths(policyRule),
       grants: explainedGrants,
     });
   }
@@ -1022,7 +1023,7 @@ async function explain(
     if (!trace.resolutionFailure && error.code === 'target-not-found') {
       throw noSuchTarget();
     }
-    return withRules(
+    return withPolicyRules(
       refused(
         base,
         refusalReason(trace, error.status),
@@ -1037,7 +1038,7 @@ async function explain(
   // gate has let it through, before any write lock decides it, so that is
   // what this caller would receive however the gate let it through.
   if (actor.kind !== 'user' && needsActor(definition)) {
-    return withRules(
+    return withPolicyRules(
       refused(base, 'reads-actor', { status: 401, code: 'actor-required' }),
       trace,
     );
@@ -1059,7 +1060,7 @@ async function explain(
       admitting = admission;
     }
   }
-  let explained = withRules(base, trace);
+  let explained = withPolicyRules(base, trace);
   if (!admitting) {
     // A pending write refused under the lock is refused as the gate refuses:
     // a 500 where a predicate threw and none held, and otherwise the gate's
@@ -1173,34 +1174,41 @@ function refusalReason(
 
 // The rules the gate matched, each with its grants for the operation and what
 // each grant's predicate said.
-function withRules(
+function withPolicyRules(
   explanation: PolicyExplanation,
   trace: GateTrace,
 ): PolicyExplanation {
-  let rules: ExplainedRule[] = trace.rules.map(({ rule, grants }) => ({
-    targetType: { module: rule.targetType.module, name: rule.targetType.name },
-    path: rule.path,
-    grants: grants.map((grant) => ({
-      path: grant.path,
-      ...explainedPaths(grant),
-      ...(grant.where
-        ? {
-            where: grant.where.source,
-            tier: grant.where.snapshot ? 'snapshot' : 'stored',
-          }
-        : {}),
-      outcome: grantOutcome(trace, grant),
-    })),
-  }));
-  return { ...explanation, rules };
+  let policyRules: ExplainedPolicyRule[] = trace.rules.map(
+    ({ policyRule, grants }) => ({
+      targetType: {
+        module: policyRule.targetType.module,
+        name: policyRule.targetType.name,
+      },
+      path: policyRule.path,
+      ...explainedPaths(policyRule),
+      grants: grants.map((grant) => ({
+        path: grant.path,
+        ...explainedPaths(grant),
+        ...(grant.where
+          ? {
+              where: grant.where.source,
+              tier: grant.where.snapshot ? 'snapshot' : 'stored',
+            }
+          : {}),
+        outcome: grantOutcome(trace, grant),
+      })),
+    }),
+  );
+  return { ...explanation, rules: policyRules };
 }
 
-// A grant's paths as its author wrote them, where it has a path limit.
+// A rule's or a grant's paths as its author wrote them, where it has a path
+// limit.
 function explainedPaths(
-  grant: MatchedGrant['grant'],
+  part: MatchedGrant['policyRule'] | MatchedGrant['grant'],
 ): Pick<ExplainedGrant, 'paths'> {
-  return grant.paths
-    ? { paths: grant.paths.prefixes.map((prefix) => prefix.source) }
+  return part.paths
+    ? { paths: part.paths.prefixes.map((prefix) => prefix.source) }
     : {};
 }
 
@@ -1221,14 +1229,20 @@ function grantOutcome(
 function admittedBy(
   explanation: PolicyExplanation,
   trace: GateTrace,
-  { rule, grant }: MatchedGrant,
+  { policyRule, grant }: MatchedGrant,
 ): Pick<PolicyExplanation, 'admittedBy'> {
-  let ruleIndex = trace.rules.findIndex((matched) => matched.rule === rule);
+  let policyRuleIndex = trace.rules.findIndex(
+    (matched) => matched.policyRule === policyRule,
+  );
   let grantIndex =
-    ruleIndex === -1 ? -1 : trace.rules[ruleIndex].grants.indexOf(grant);
-  return ruleIndex === -1 || grantIndex === -1 || !explanation.rules[ruleIndex]
+    policyRuleIndex === -1
+      ? -1
+      : trace.rules[policyRuleIndex].grants.indexOf(grant);
+  return policyRuleIndex === -1 ||
+    grantIndex === -1 ||
+    !explanation.rules[policyRuleIndex]
     ? {}
-    : { admittedBy: { rule: ruleIndex, grant: grantIndex } };
+    : { admittedBy: { rule: policyRuleIndex, grant: grantIndex } };
 }
 
 // Whether the target is there to explain. A card is there when the index

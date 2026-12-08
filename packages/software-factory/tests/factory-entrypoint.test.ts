@@ -334,7 +334,7 @@ module('factory-entrypoint', function (hooks) {
             },
           },
         ),
-        /boxel profile add --oauth --allow-ai-credits/,
+        /boxel profile add --allow-ai-credits/,
       );
     } finally {
       if (ownKey !== undefined) {

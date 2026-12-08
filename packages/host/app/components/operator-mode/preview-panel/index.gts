@@ -6,6 +6,7 @@ import { service } from '@ember/service';
 
 import Component from '@glimmer/component';
 
+import { and, eq, not, or } from '@cardstack/pretui/helpers';
 import Modifier from 'ember-modifier';
 import { consume, provide } from 'ember-provide-consume-context';
 
@@ -14,7 +15,6 @@ import {
   BoxelButton,
   CardContainer,
 } from '@cardstack/boxel-ui/components';
-import { and, eq, not, or, toMenuItems } from '@cardstack/boxel-ui/helpers';
 import { Eye, IconCode } from '@cardstack/boxel-ui/icons';
 
 import {
@@ -44,6 +44,7 @@ import Overlays from '@cardstack/host/components/operator-mode/overlays';
 import ElementTracker, {
   type RenderedCardForOverlayActions,
 } from '@cardstack/host/resources/element-tracker';
+import type ActionFailuresService from '@cardstack/host/services/action-failures';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 
 import type RealmService from '@cardstack/host/services/realm';
@@ -77,6 +78,7 @@ interface Signature {
 
 export default class PreviewPanel extends Component<Signature> {
   @consume(CardContextName) declare private cardContext: CardContext;
+  @service declare private actionFailures: ActionFailuresService;
   @service declare private toolService: ToolService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private realm: RealmService;
@@ -161,7 +163,7 @@ export default class PreviewPanel extends Component<Signature> {
     if (!this.args.card || !(getMenuItems in this.args.card)) {
       return [];
     }
-    return toMenuItems(
+    return this.actionFailures.menuItems(
       (this.args.card as CardDef)[getMenuItems]({
         canEdit: this.cardId ? this.realm.canWrite(this.cardId) : false,
         cardCrudFunctions: {},
@@ -171,6 +173,7 @@ export default class PreviewPanel extends Component<Signature> {
           ? this.workspacePins.pinStateFor(rri(this.cardId))
           : undefined,
       }),
+      { subject: (this.args.card as CardDef).cardTitle },
     );
   }
 

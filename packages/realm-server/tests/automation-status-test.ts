@@ -11,6 +11,7 @@ import {
 } from '@cardstack/billing/billing-queries';
 import {
   archiveRealm,
+  claimAutomationRunCommit,
   dbAdapterQuerier,
   insertPermissions,
   internalKeyFor,
@@ -49,12 +50,15 @@ import {
   type AutomationCredentialNotice,
 } from '@cardstack/runtime-common/automation-notices';
 import {
+  addAutomationRunCounts,
+  addAutomationRunTabTime,
   cancelAutomationRun,
   createAutomationRun,
   endAutomationRunAtCap,
   finishAutomationRun,
   getAutomationRun,
   recordAutomationRunAdmitted,
+  recordAutomationRunScriptEnded,
   startAutomationRunAttempt,
   waitAutomationRun,
 } from '@cardstack/runtime-common/automation-runs';
@@ -299,7 +303,15 @@ module(basename(import.meta.filename), function (hooks) {
     async function waitingRun(
       batchId: string,
       deadline: string,
-      { requestCount = 2 }: { requestCount?: number } = {},
+      {
+        requestCount = 2,
+        milestones,
+      }: {
+        requestCount?: number;
+        // The plan and the milestones the run's pass reaches before the
+        // pass sends the batched AI requests.
+        milestones?: { plan: string[]; reached: string[] };
+      } = {},
     ) {
       let run = await createAutomationRun(dbAdapter, {
         automationId: rri(automationURL()),
@@ -309,6 +321,25 @@ module(basename(import.meta.filename), function (hooks) {
         actsAs: PAYER,
       });
       await startAutomationRunAttempt(dbAdapter, run.id, 1);
+      if (milestones) {
+        let at = Date.parse('2026-11-10T18:00:00.000Z');
+        await appendRunLog(dbAdapter, run.id, [
+          {
+            at,
+            source: 'script',
+            kind: 'plan',
+            message: `Plan: ${milestones.plan.join(' → ')}`,
+            data: { milestones: milestones.plan },
+          },
+          ...milestones.reached.map((name, index) => ({
+            at: at + index * 1_000,
+            source: 'script' as const,
+            kind: 'milestone' as const,
+            message: `Milestone: ${name}`,
+            data: { name },
+          })),
+        ]);
+      }
       await recordAIBatch(dbAdapter, {
         batchId,
         runId: run.id,
@@ -351,6 +382,17 @@ module(basename(import.meta.filename), function (hooks) {
       await startAutomationRunAttempt(dbAdapter, runId, attempt);
     }
 
+    // Moves a run's start an hour before another run's, so a read that
+    // prefers the run can't be preferring the later start.
+    async function startedBefore(runId: string, otherRunId: string) {
+      await query(dbAdapter, [
+        `UPDATE automation_runs SET started_at = (SELECT started_at - interval '1 hour' FROM automation_runs WHERE id =`,
+        param(otherRunId),
+        `) WHERE id =`,
+        param(runId),
+      ]);
+    }
+
     async function stateOf(runId: string) {
       return (await getAutomationRun(dbAdapter, runId))?.state;
     }
@@ -390,6 +432,7 @@ module(basename(import.meta.filename), function (hooks) {
             lastRun: null,
             currentRun: null,
             lastRunUsage: null,
+            lastRunLimits: null,
           },
         },
         meta: { directWriter: true },
@@ -483,6 +526,203 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('the last run reads with what it used and the limits it was held to, whatever the card sets after it', async function (assert) {
+      await writeAutomation();
+      // A run no attempt admitted records no limits.
+      await ranThrough(['Import'], ['Import'], { state: 'complete' });
+      let unrecorded = attributesOf(
+        (await statusOf(ADMIN, ['read', 'write'])).body,
+      );
+      assert.strictEqual(
+        unrecorded.lastRunLimits,
+        null,
+        'a run with no recorded limits reports none, so the view judges it by the card',
+      );
+
+      let run = await createAutomationRun(dbAdapter, {
+        automationId: rri(automationURL()),
+        realm: ri(testRealm.url),
+        trigger: 'nightly',
+        slot: 'slot-held',
+        actsAs: PAYER,
+      });
+      await startAutomationRunAttempt(dbAdapter, run.id, 1);
+      let held = {
+        callApiCalls: 0,
+        responseBytes: 0,
+        resolveCalls: 0,
+        aiCredits: 0,
+        writes: 5,
+        seconds: 300,
+      };
+      await recordAutomationRunAdmitted(dbAdapter, run.id, 1, held);
+      await addAutomationRunCounts(dbAdapter, run.id, { writes: 5 });
+      await finishAutomationRun(dbAdapter, run.id, 1, { state: 'complete' });
+
+      // The card then allows 10 saves a run: later runs get the new limit,
+      // and the run that saved 5 still reads as held to 5.
+      await testRealm.write(
+        'automations/nightly.json',
+        JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: {
+              ...attributes,
+              caps: { ...attributes.caps, writes: 10 },
+            },
+            relationships: {
+              script: { links: { self: '../scripts/nightly-import.js' } },
+            },
+            meta: { adoptsFrom: automationRef },
+          },
+        }),
+      );
+
+      let off = attributesOf((await statusOf(ADMIN, ['read', 'write'])).body);
+      assert.strictEqual(off.lastRun?.runId, run.id);
+      assert.strictEqual(off.lastRunUsage?.writes, 5, 'what the run saved');
+      assert.deepEqual(
+        off.lastRunLimits,
+        held,
+        'the limits the run was held to, not the ones the card sets now',
+      );
+
+      await switchOn();
+      let on = attributesOf((await statusOf(ADMIN, ['read', 'write'])).body);
+      assert.true(on.switchedOn);
+      assert.deepEqual(
+        on.lastRunLimits,
+        held,
+        'a switched-on automation reports them the same',
+      );
+    });
+
+    test('the last run’s run time is the time its time limit counted, which leaves out a wait for batched AI and the commit', async function (assert) {
+      await writeAutomation();
+      let held = {
+        callApiCalls: 0,
+        responseBytes: 0,
+        resolveCalls: 0,
+        aiCredits: 0,
+        writes: 5,
+        seconds: 1200,
+      };
+      let setRun = (id: string, set: string) =>
+        query(dbAdapter, [
+          `UPDATE automation_runs SET ${set} WHERE id =`,
+          param(id),
+        ]);
+      // A run held to 20 minutes, started and admitted as attempt 1.
+      let startRun = async (slot: string) => {
+        let run = await createAutomationRun(dbAdapter, {
+          automationId: rri(automationURL()),
+          realm: ri(testRealm.url),
+          trigger: 'nightly',
+          slot,
+          actsAs: PAYER,
+        });
+        await startAutomationRunAttempt(dbAdapter, run.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, run.id, 1, held);
+        return run;
+      };
+      let lastRunUsage = async (runId: string) => {
+        let status = attributesOf(
+          (await statusOf(ADMIN, ['read', 'write'])).body,
+        );
+        assert.strictEqual(status.lastRun?.runId, runId);
+        return status.lastRunUsage;
+      };
+
+      // A first pass of 2 minutes of tab time, a 46-minute wait for its
+      // batch, and a second pass whose script ran for a minute.
+      let waited = await startRun('slot-waited');
+      await addAutomationRunTabTime(dbAdapter, waited.id, 120_000);
+      assert.ok(
+        await waitAutomationRun(dbAdapter, waited.id, 1, {
+          runId: waited.id,
+          scheduledAt: new Date().toISOString(),
+          dryRun: false,
+        }),
+        'the run waits for its batch',
+      );
+      await setRun(
+        waited.id,
+        `state = 'pending', started_at = now() - interval '49 minutes'`,
+      );
+      await startAutomationRunAttempt(dbAdapter, waited.id, 2);
+      await setRun(waited.id, `pass_started_at = now() - interval '1 minute'`);
+      await recordAutomationRunScriptEnded(dbAdapter, waited.id, 2);
+      await addAutomationRunTabTime(dbAdapter, waited.id, 55_000);
+      await finishAutomationRun(dbAdapter, waited.id, 2, {
+        state: 'complete',
+      });
+      assert.strictEqual(
+        (await lastRunUsage(waited.id))?.seconds,
+        180,
+        'the run used 3 minutes of its 20-minute limit: the first pass’s tab time, and the second pass from its start until its script ended',
+      );
+
+      // A pass whose script ran for 3 minutes, then a 2-minute commit.
+      let committed = await startRun('slot-committed');
+      await setRun(
+        committed.id,
+        `started_at = now() - interval '5 minutes', pass_started_at = now() - interval '5 minutes'`,
+      );
+      await recordAutomationRunScriptEnded(dbAdapter, committed.id, 1);
+      await setRun(
+        committed.id,
+        `script_ended_at = now() - interval '2 minutes'`,
+      );
+      await finishAutomationRun(dbAdapter, committed.id, 1, {
+        state: 'complete',
+      });
+      assert.strictEqual(
+        (await lastRunUsage(committed.id))?.seconds,
+        180,
+        'the commit after the script ended doesn’t count',
+      );
+
+      // A pass that ran past its deadline, with the time before its
+      // prerender tab started left out of its tab time.
+      let timedOut = await startRun('slot-timed-out');
+      await setRun(
+        timedOut.id,
+        `started_at = now() - interval '1203 seconds', pass_started_at = now() - interval '1203 seconds'`,
+      );
+      await addAutomationRunTabTime(dbAdapter, timedOut.id, 1_198_000);
+      await finishAutomationRun(dbAdapter, timedOut.id, 1, {
+        state: 'complete',
+      });
+      assert.strictEqual(
+        (await lastRunUsage(timedOut.id))?.seconds,
+        1200,
+        'a run stopped at its time limit reads as reaching it',
+      );
+
+      // A run canceled an hour into its wait for a batch, after a first pass
+      // of 2 minutes of tab time.
+      let canceled = await startRun('slot-canceled');
+      await addAutomationRunTabTime(dbAdapter, canceled.id, 120_000);
+      assert.ok(
+        await waitAutomationRun(dbAdapter, canceled.id, 1, {
+          runId: canceled.id,
+          scheduledAt: new Date().toISOString(),
+          dryRun: false,
+        }),
+        'the run waits for its batch',
+      );
+      await setRun(canceled.id, `started_at = now() - interval '1 hour'`);
+      assert.ok(
+        await cancelAutomationRun(dbAdapter, canceled.id, PAYER),
+        'the waiting run is canceled',
+      );
+      assert.strictEqual(
+        (await lastRunUsage(canceled.id))?.seconds,
+        120,
+        'a run that ends while it waits counts its passes’ tab time, not the wait',
+      );
+    });
+
     test('a Preview never reads as the last run or the run in progress', async function (assert) {
       await writeAutomation();
       let runId = await ranThrough(['Import'], ['Import'], {
@@ -561,7 +801,84 @@ module(basename(import.meta.filename), function (hooks) {
         { text: 'Imported the March invoices', at: new Date(at).toISOString() },
       ]);
       assert.strictEqual(current.milestones[0].endedAt, null);
+      assert.false(current.commitStarted);
       assert.strictEqual(attributes.lastRun, null, 'no run has ended');
+
+      // Once the run claims its commit, its script is over: the milestone it
+      // was in has ended, and the run is in none.
+      let claimed = await claimAutomationRunCommit(dbAdapter, created.id, 1);
+      let committing = attributesOf(
+        (await statusOf(ADMIN, ['read', 'write'])).body,
+      ).currentRun!;
+      assert.strictEqual(committing.state, 'running');
+      assert.true(committing.commitStarted);
+      assert.strictEqual(committing.current, null);
+      assert.strictEqual(
+        committing.milestones[0].endedAt,
+        claimed!.commitStartedAt,
+        'the milestone ends where the commit starts',
+      );
+    });
+
+    test('a run waiting for batched AI reads as currentRun, still in the milestone the run waits in, and lastRun stays the last run that ended', async function (assert) {
+      await writeAutomation();
+      let ended = await ranThrough(['Import'], ['Import'], {
+        state: 'complete',
+      });
+      let waiting = await waitingRun(
+        'batch_current',
+        '2026-11-10T19:00:00.000Z',
+        {
+          milestones: {
+            plan: ['Import', 'Write', 'Publish'],
+            reached: ['Import', 'Write'],
+          },
+        },
+      );
+
+      let attributes = attributesOf(
+        (await statusOf(ADMIN, ['read', 'write'])).body,
+      );
+      let current = attributes.currentRun;
+      assert.strictEqual(
+        current?.runId,
+        waiting.id,
+        'the waiting run is the run in progress',
+      );
+      assert.strictEqual(current?.state, 'waiting');
+      assert.deepEqual(
+        current?.milestones.map(({ name, endedAt }) => [name, endedAt]),
+        [
+          ['Import', current?.milestones[1].startedAt],
+          ['Write', null],
+        ],
+        'the milestone the run waits in has not ended',
+      );
+      assert.deepEqual(current?.ahead, ['Publish']);
+      assert.false(current?.commitStarted);
+      assert.strictEqual(
+        attributes.lastRun?.runId,
+        ended,
+        'the last run is the last run that ended',
+      );
+
+      // A waiting run holds no queue job, so another of the automation's
+      // runs can run meanwhile, and that run is the one in progress.
+      let running = await createAutomationRun(dbAdapter, {
+        automationId: rri(automationURL()),
+        realm: ri(testRealm.url),
+        trigger: 'nightly',
+        slot: 'running-beside-waiting-slot',
+        actsAs: PAYER,
+      });
+      await startAutomationRunAttempt(dbAdapter, running.id, 1);
+      await startedBefore(running.id, waiting.id);
+      assert.strictEqual(
+        attributesOf((await statusOf(ADMIN, ['read', 'write'])).body).currentRun
+          ?.runId,
+        running.id,
+        'a running run reads as currentRun over a waiting run',
+      );
     });
 
     test("a switched-on automation reads with its payer, state and each trigger's runs left", async function (assert) {
@@ -1298,7 +1615,7 @@ module(basename(import.meta.filename), function (hooks) {
       ) {
         await startAutomationRunAttempt(dbAdapter, runId, 1);
         if (admit) {
-          await recordAutomationRunAdmitted(dbAdapter, runId, 1);
+          await recordAutomationRunAdmitted(dbAdapter, runId, 1, null);
         }
         await finishAutomationRun(dbAdapter, runId, 1, outcome);
       }
@@ -1321,7 +1638,7 @@ module(basename(import.meta.filename), function (hooks) {
         let preview = await made('manual', randomUUID(), 30, { dryRun: true });
         await ended(preview.id, { state: 'complete' });
         let runNow = await made('manual', randomUUID(), 20);
-        await recordAutomationRunAdmitted(dbAdapter, runNow.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, runNow.id, 1, null);
         let waiting = await made('hourly', '2026-11-10T18:00:00.000Z', 10, {
           waiting: true,
         });
@@ -1403,7 +1720,7 @@ module(basename(import.meta.filename), function (hooks) {
         });
         let capped = await made('nightly', '2026-11-10T08:30:00.000Z', 30);
         await startAutomationRunAttempt(dbAdapter, capped.id, 1);
-        await recordAutomationRunAdmitted(dbAdapter, capped.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, capped.id, 1, null);
         await endAutomationRunAtCap(dbAdapter, capped.id, 1, 'writes');
         let refused = await made('hourly', '2026-11-10T18:00:00.000Z', 20);
         await ended(
@@ -1487,7 +1804,7 @@ module(basename(import.meta.filename), function (hooks) {
           ]);
         }
         let failed = await made('nightly', '2026-11-09T08:30:00.000Z', 20);
-        await recordAutomationRunAdmitted(dbAdapter, failed.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, failed.id, 1, null);
         await reached(failed.id, ['Fetch open issues', 'Group by label']);
         await finishAutomationRun(dbAdapter, failed.id, 1, {
           state: 'error',
@@ -1495,7 +1812,7 @@ module(basename(import.meta.filename), function (hooks) {
           message: scriptErrorText('TypeError: labels is undefined', 12),
         });
         let running = await made('nightly', '2026-11-10T08:30:00.000Z', 10);
-        await recordAutomationRunAdmitted(dbAdapter, running.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, running.id, 1, null);
         await reached(running.id, ['Fetch open issues']);
 
         let { data } = await listed();
@@ -1535,14 +1852,14 @@ module(basename(import.meta.filename), function (hooks) {
           data: kind === 'task' ? { text } : { name: text },
         });
         let ended = await made('nightly', '2026-11-09T08:30:00.000Z', 20);
-        await recordAutomationRunAdmitted(dbAdapter, ended.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, ended.id, 1, null);
         await appendRunLog(dbAdapter, ended.id, [
           line(0, 'milestone', 'Fetch open issues'),
           line(100, 'task', 'Fetched 42 open issues'),
           line(1_000, 'milestone', 'Group by label'),
         ]);
         let running = await made('nightly', '2026-11-10T08:30:00.000Z', 10);
-        await recordAutomationRunAdmitted(dbAdapter, running.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, running.id, 1, null);
         await appendRunLog(dbAdapter, running.id, [
           line(0, 'milestone', 'Fetch open issues'),
           line(100, 'task', 'Skipped 3 archived issues'),
@@ -1602,7 +1919,7 @@ module(basename(import.meta.filename), function (hooks) {
         );
 
         let running = await made('manual', randomUUID(), 20);
-        await recordAutomationRunAdmitted(dbAdapter, running.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, running.id, 1, null);
         waiting = await byWaiting();
         let ahead = {
           kind: 'run',
@@ -1925,7 +2242,7 @@ module(basename(import.meta.filename), function (hooks) {
             },
           });
         } else {
-          await recordAutomationRunAdmitted(dbAdapter, run.id, 1);
+          await recordAutomationRunAdmitted(dbAdapter, run.id, 1, null);
         }
         await finishAutomationRun(dbAdapter, run.id, 1, outcome);
         return run;
@@ -2646,8 +2963,60 @@ module(basename(import.meta.filename), function (hooks) {
           startedAt: entry.attributes.currentRun?.startedAt ?? null,
           milestone: 'Import',
           task: 'Imported the March invoices',
+          committing: false,
+          waiting: false,
         });
         assert.ok(entry.attributes.currentRun?.startedAt, 'with its start');
+
+        await claimAutomationRunCommit(dbAdapter, created.id, 1);
+        [entry] = await entries();
+        assert.true(
+          entry.attributes.currentRun?.committing,
+          'a run that claimed its commit lists as committing',
+        );
+      });
+
+      test('an automation whose run waits for batched AI lists that run as the run in progress, in the milestone the run waits in, and a running run over it', async function (assert) {
+        await writeAutomation();
+        await switchOn();
+        let waiting = await waitingRun(
+          'list_batch_current',
+          '2026-11-10T19:00:00.000Z',
+          {
+            milestones: {
+              plan: ['Import', 'Write', 'Publish'],
+              reached: ['Import', 'Write'],
+            },
+          },
+        );
+        let [entry] = await entries();
+        assert.deepEqual(entry.attributes.currentRun, {
+          runId: waiting.id,
+          startedAt: entry.attributes.currentRun?.startedAt ?? null,
+          milestone: 'Write',
+          task: null,
+          committing: false,
+          waiting: true,
+        });
+
+        let running = await createAutomationRun(dbAdapter, {
+          automationId: rri(automationURL()),
+          realm: ri(testRealm.url),
+          trigger: 'nightly',
+          slot: 'list-running-beside-waiting-slot',
+          actsAs: PAYER,
+        });
+        await startAutomationRunAttempt(dbAdapter, running.id, 1);
+        await startedBefore(running.id, waiting.id);
+        [entry] = await entries();
+        assert.deepEqual(
+          [
+            entry.attributes.currentRun?.runId,
+            entry.attributes.currentRun?.waiting,
+          ],
+          [running.id, false],
+          'a running run lists as the run in progress over a waiting run',
+        );
       });
 
       test('an automation lists how its last run ended, switched on or not, and the status reads the same', async function (assert) {

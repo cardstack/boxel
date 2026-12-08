@@ -1,7 +1,7 @@
 import type { RealmResourceIdentifier } from '@cardstack/runtime-common/realm-identifiers';
 
 import type { RoomAnalysis } from './room-analysis.ts';
-import type { RoutingResult } from './routing.ts';
+import type { ReadBeforeWriteResult, RoutingResult } from './routing.ts';
 
 // The shape of one run's JSON in the results directory, and the grade read
 // off it. Shared by the spec that writes it and run-eval.ts that turns it
@@ -51,9 +51,15 @@ export interface RunResult {
   skillFeatures: string[];
   // The evaluation's own time budget per prompt, when it sets one.
   secondsPerPrompt?: number;
+  // How many popups on Boxel's secure origin the browser blocked, when the
+  // evaluation sets `blockSecurePopups`.
+  securePopupsBlocked?: number;
   // Whether each question's covering skill was opened, when the evaluation
   // sets `expectedReads`.
   routing?: RoutingResult;
+  // Whether each group of skill files was read before the first write, when
+  // the evaluation sets `readBeforeFirstWrite`.
+  readBeforeWrite?: ReadBeforeWriteResult;
   username: string;
   stoppedBy:
     | 'idle'

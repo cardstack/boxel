@@ -54,6 +54,8 @@ export interface Evaluation {
   // A conversation-only evaluation: the run passes when every prompt was sent
   // and nothing was written, with no card to render.
   expectsNoWrites: boolean;
+  // The runner makes the browser block every popup on Boxel's secure origin.
+  blockSecurePopups: boolean;
   // The seed script (eval-seeds/) whose cards the run starts from. Its
   // contents are already listed in `initialFiles`, and its card lists merged
   // into the fields above.
@@ -61,6 +63,9 @@ export interface Evaluation {
   // Per prompt, the skill files any one of which covers it (routing.ts).
   // Empty when the evaluation sets no expectations.
   expectedReads: ExpectedReads[];
+  // Groups of skill files, each met by any one of its files, that must all be
+  // read before the run's first write. Empty means no such check.
+  readBeforeFirstWrite: ExpectedReads[];
   adoptsFrom: { module: string; name: string };
 }
 
@@ -207,8 +212,13 @@ export async function loadEvaluation(
     automationApprovals,
     confirmAutomations: attributes.confirmAutomations === true,
     expectsNoWrites: attributes.expectsNoWrites === true,
+    blockSecurePopups: attributes.blockSecurePopups === true,
     seedScript,
     expectedReads,
+    // An empty group can't be met or missed, so it is dropped.
+    readBeforeFirstWrite: expectedReadsOf(
+      attributes.readBeforeFirstWrite,
+    ).filter((group) => group.length > 0),
     adoptsFrom: doc.data.meta.adoptsFrom,
   };
 }

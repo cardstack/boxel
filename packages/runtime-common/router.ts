@@ -1,6 +1,6 @@
 import { withholdsErrorStacks } from './create-response.ts';
 import {
-  definitionNotReady,
+  transientDefinitionRefusal,
   isOperationFailure,
 } from './card-operations/types.ts';
 import { CardError, responseWithError } from './error.ts';
@@ -381,6 +381,8 @@ export interface RouteDescription {
   grantableBytes: boolean;
   operationalEndpoint: boolean;
   aclOnly: boolean;
+  takesRunWrites: boolean;
+  anonymous?: AnonymousRouteOptions;
 }
 
 export class Router {
@@ -482,8 +484,9 @@ export class Router {
   }
 
   // Every registered route, in registration order within each family, so a
-  // caller can check what each route does with the realm ACL's outcome
-  // without having to reach it with a request.
+  // caller can check what each route does with the realm ACL's outcome, with
+  // an automation run's writes and with a caller who isn't signed in, without
+  // having to reach it with a request.
   routes(): RouteDescription[] {
     let descriptions: RouteDescription[] = [];
     for (let [mimeType, family] of this.#routeTable) {
@@ -500,6 +503,8 @@ export class Router {
             grantableBytes: route.grantableBytes,
             operationalEndpoint: route.operationalEndpoint,
             aclOnly: route.aclOnly,
+            takesRunWrites: route.takesRunWrites,
+            ...(route.anonymous ? { anonymous: route.anonymous } : {}),
           });
         }
       }
@@ -545,11 +550,7 @@ export class Router {
       // `definition-not-ready` 503 with `Retry-After`.
       let refusal =
         isTransientDefinitionLookupError(err) || isDefinitionNotReadyError(err)
-          ? definitionNotReady(
-              undefined,
-              err.codeRef,
-              'could not be read just now (its module did not finish rendering)',
-            )
+          ? transientDefinitionRefusal(err.codeRef)
           : err;
       // A refusal from the operation core that reaches a route answering in
       // statuses rather than an operations envelope, saying the realm can't do

@@ -50,7 +50,15 @@ endpoint is the URL.
   "Interactive use not approved"), `expectsNoWrites` marking a
   conversation-only evaluation (the run passes when every prompt was sent and
   nothing was written, with no card to render; any write fails it, as does a
-  seeded card that no longer holds its seed data), `seedScript` naming a seed
+  seeded card that no longer holds its seed data), `blockSecurePopups` making
+  the browser block every popup on Boxel's secure origin (`window.open` answers
+  `null` there, as for a popup opened outside a click, so the app shows its
+  "Open the popup" dialog; the browser the runner drives otherwise never
+  blocks one, and the result's notes say how many it blocked; a run where
+  `open-secure-window` ran, so the popup opened, with none blocked is a
+  `runner-failure`, while a call the host rejected for its arguments stays
+  the model's miss),
+  `seedScript` naming a seed
   script whose cards are copied in too (see below), and a query-backed
   `sessionReports` list.
 - **EvaluationResult**: one per model per session. The runner fills the
@@ -157,6 +165,36 @@ question, and the summary prints `routing N / M`. The note that an enabled
 skill feature's `SKILL.md` was never read is left out for a feature whose
 skill an expected read names, since the routing rows cover it. `pnpm test`
 runs the check's unit tests.
+
+An evaluation's `readBeforeFirstWrite` turns on a second check: a list of
+groups of skill files, each met by any one of its files (the same paths as
+`expectedReads`), that must all have been read before the run's first write.
+An empty group is ignored.
+
+The first write is the first turn that asked for one, applied or not: a
+`run-realm-code` script that writes and then throws reports failed, but the
+files it wrote are saved. A `switch-submode` call with `createFile` counts too,
+when it was applied.
+
+A read is an applied `readRealmFile` call, or a literal path read with
+`realm.fs.readText` in an applied `run-realm-code` call. A skill file enabled on
+the room counts as read from the first turn. A read counts only on a turn before
+the first write: a read the model asks for in the same reply as the write was
+not in front of it when it wrote.
+
+A run with no write reports `n/a`. A group read only on or after the first
+write, or never read, is not met. A group whose files the skills don't serve, or
+whose feature is off, is unchecked. The run's notes give one line per group,
+and the result JSON carries the outcome as `readBeforeWrite`.
+
+Unlike the routing check, it changes the verdict: a run that would pass but
+wrote before a group was met is a `model-failure`. It leaves the verdict alone
+when the skills realm's URL can't be read, since reads made by URL can't be
+matched then, and the notes say so.
+
+`linkedin-profile-computed-edit-restyle` uses it. Its card is one a person will
+look at, asked for with no feel and no follow-up questions, so it must read
+`boxel-design` or the design-playbook before its first write.
 
 Add one by adding a JSON file under `eval-realm/Evaluation/` and running setup
 again. An evaluation that wants a card or a file already in the test workspace

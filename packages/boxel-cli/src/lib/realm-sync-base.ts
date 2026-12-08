@@ -64,7 +64,7 @@ const OAUTH_POLICY_REFUSAL =
 export function describeOAuthPolicyRefusal(text: string): string | undefined {
   let refusal = text.match(OAUTH_POLICY_REFUSAL)?.[0];
   return refusal
-    ? `${refusal}. This profile is signed in with OAuth, which can't change who a realm admits: make this change in the app, or with a profile signed in with Matrix.`
+    ? `${refusal}. This profile is signed in with OAuth, which can't change who a realm admits: make this change in the Boxel app.`
     : undefined;
 }
 
@@ -93,8 +93,24 @@ async function throwUploadError(
 
 // Shared shape for per-file upload errors that need to bubble back to
 // callers (push.ts / sync.ts) so they can format hints and decide which
-// successes to persist alongside the failures.
-type UploadFailure = { path: string; status: number; title: string };
+// successes to persist alongside the failures. `detail` is the realm's
+// account of what went wrong, when it gave one.
+export type UploadFailure = {
+  path: string;
+  status: number;
+  title: string;
+  detail?: string;
+};
+
+// A failed file as push and sync print it: the file and the realm's title for
+// the failure, then the realm's account of it on the next line when that says
+// more than the title.
+export function formatUploadFailure(failure: UploadFailure): string {
+  let line = failure.path ? `${failure.path}: ${failure.title}` : failure.title;
+  return failure.detail && failure.detail !== failure.title
+    ? `${line}\n    ${failure.detail}`
+    : line;
+}
 
 export const SupportedMimeType = {
   CardSource: 'application/vnd.card+source',
@@ -289,6 +305,31 @@ export abstract class RealmSyncBase {
     return files;
   }
 
+  // Keys a realm `_mtimes` body by relative path. The realm sends URL-encoded
+  // hrefs (spaces → %20) while local listings use decoded paths
+  // (`Knowledge Articles/foo.json`), so a key left encoded reads as a second
+  // file beside the decoded one, and a sync or watch would download a
+  // duplicate. A malformed escape keeps its raw form, so one bad entry doesn't
+  // fail the whole read. Files the remote listing ignores are left out.
+  protected relativeMtimes(
+    mtimesByUrl: Record<string, number>,
+  ): Map<string, number> {
+    const mtimes = new Map<string, number>();
+    for (const [fileUrl, mtime] of Object.entries(mtimesByUrl)) {
+      const rawRelativePath = fileUrl.replace(this.normalizedRealmUrl, '');
+      let relativePath: string;
+      try {
+        relativePath = decodeURIComponent(rawRelativePath);
+      } catch {
+        relativePath = rawRelativePath;
+      }
+      if (!this.shouldIgnoreRemoteFile(relativePath)) {
+        mtimes.set(relativePath, mtime);
+      }
+    }
+    return mtimes;
+  }
+
   protected async getRemoteMtimes(): Promise<Map<string, number>> {
     const mtimes = new Map<string, number>();
 
@@ -304,7 +345,7 @@ export abstract class RealmSyncBase {
       if (!response.ok) {
         if (response.status === 404) {
           console.log(
-            'Note: _mtimes endpoint not available, will upload all files',
+            "Note: the realm has no _mtimes endpoint, so changes made on the realm can't be detected",
           );
           return mtimes;
         }
@@ -333,27 +374,7 @@ export abstract class RealmSyncBase {
             );
           }
         }
-        for (const [fileUrl, mtime] of remoteMtimeEntries) {
-          const rawRelativePath = fileUrl.replace(this.normalizedRealmUrl, '');
-          // Realm `_mtimes` keys are URL-encoded (e.g. spaces → %20).
-          // The local file listing uses decoded paths
-          // (`Knowledge Articles/foo.json`), so leaving the remote
-          // form encoded makes the diff treat the encoded and decoded
-          // variants as two separate files — sync then "downloads"
-          // the remote copy alongside the existing local one and
-          // duplicates the workspace.
-          let relativePath: string;
-          try {
-            relativePath = decodeURIComponent(rawRelativePath);
-          } catch {
-            // Malformed percent escape — fall back to the raw value
-            // so a single bad entry doesn't kill the whole sync.
-            relativePath = rawRelativePath;
-          }
-          if (!this.shouldIgnoreRemoteFile(relativePath)) {
-            mtimes.set(relativePath, mtime);
-          }
-        }
+        return this.relativeMtimes(data.data.attributes.mtimes);
       } else if (process.env.DEBUG) {
         console.log(
           'No mtimes in response:',
@@ -362,7 +383,7 @@ export abstract class RealmSyncBase {
       }
     } catch (error) {
       console.warn(
-        'Could not fetch remote mtimes, will upload all files:',
+        "Could not fetch remote mtimes, so changes made on the realm can't be detected:",
         error,
       );
     }
@@ -866,6 +887,7 @@ export abstract class RealmSyncBase {
         path: hrefToRelative.get(href) ?? href,
         status: e.status ?? response.status,
         title: e.title ?? 'Error',
+        ...(detail ? { detail } : {}),
       };
     });
 

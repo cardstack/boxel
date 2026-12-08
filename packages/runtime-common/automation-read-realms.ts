@@ -1,17 +1,21 @@
-// The other realms an automation's runs may read (ADR 026 §1.6).
+// The other realms an automation's runs may reach (ADR 026 §1.6).
 //
-// An automation card may name realms besides its own in `realms`. Its runs'
-// tokens admit reads there, and nothing else: a run never writes another
-// realm. The payer must be a direct writer of each realm the card names, the
-// same standing ADR 026 §1.5 asks of them in the automation's own realm, so
-// a realm's administrators decide which automations read it, and an
-// automation reads only what its payer could read by hand.
+// An automation card may name realms besides its own in `realms`, each with
+// an access of `read` or `write`. Its runs' tokens admit reads in every realm
+// the card names, and writes only in one it gives `write`, which the realm
+// stages in the run's overlay and commits as one batch after the script. The
+// payer must be a direct writer of each realm the card names, whatever the
+// access, the same standing ADR 026 §1.5 asks of them in the automation's own
+// realm, so a realm's administrators decide which automations reach it, and
+// an automation reaches only what its payer could by hand.
 //
 // Switch-on and resume refuse a card naming a realm this server doesn't
 // serve, one that is archived, or one the payer doesn't administer
 // (`unadministeredRealmProblems`). The caps snapshot keeps the realms the
-// payer agreed to, so a card edit that names another pauses the automation
-// with `realms-changed` until a resume. Each run's admission asks again
+// payer agreed to (`readRealms`, every realm whatever its access) and the
+// ones of those it agreed to let the runs write (`writeRealms`), so a card
+// edit that names another realm, or asks for `write` where the payer agreed
+// to `read`, pauses the automation with `realms-changed` until a resume. Each run's admission asks again
 // (`unreadableRealms`) and pauses the automation with `read-realm-deleted`,
 // `read-realm-archived` or `realm-access-lost`, and each of a run's calls to
 // such a realm asks once more on the realm that answers it. Archiving a realm
@@ -22,6 +26,7 @@
 import type {
   AutomationDeclaration,
   AutomationProblem,
+  AutomationRealmAccess,
 } from './automation-declaration.ts';
 import type { DBAdapter } from './db.ts';
 import {
@@ -40,14 +45,34 @@ export function declaredReadRealms(
   return [...new Set(declaration.realms.map(({ realm }) => realm))].sort();
 }
 
-// Whether the card names a realm the payer didn't agree to, and so pauses
-// with `realms-changed`. Removing a realm asks for nothing more.
+// The realms a declaration gives `write`, each once, sorted. The caps
+// snapshot keeps them as the realms the payer agreed the runs may write.
+export function declaredWriteRealms(
+  declaration: Pick<AutomationDeclaration, 'realms'>,
+): string[] {
+  return [
+    ...new Set(
+      declaration.realms
+        .filter(({ access }) => access === 'write')
+        .map(({ realm }) => realm),
+    ),
+  ].sort();
+}
+
+// Whether the card names a realm the payer didn't agree to, or gives `write`
+// to one the payer agreed only to let the runs read, and so pauses with
+// `realms-changed`. Removing a realm, or lowering its access to `read`, asks
+// for nothing more.
 export function readRealmsWidenedFrom(
-  agreed: readonly string[],
+  agreed: { readRealms: readonly string[]; writeRealms: readonly string[] },
   card: Pick<AutomationDeclaration, 'realms'>,
 ): boolean {
-  let agreedRealms = new Set(agreed);
-  return declaredReadRealms(card).some((realm) => !agreedRealms.has(realm));
+  let agreedRealms = new Set(agreed.readRealms);
+  let agreedWrites = new Set(agreed.writeRealms);
+  return (
+    declaredReadRealms(card).some((realm) => !agreedRealms.has(realm)) ||
+    declaredWriteRealms(card).some((realm) => !agreedWrites.has(realm))
+  );
 }
 
 // Serializes reading a realm with stopping the automations that read it, as
@@ -95,7 +120,7 @@ export async function unadministeredRealmProblems(
   for (let realm of declaredReadRealms(declaration)) {
     await lockRealmReaders(txQuery, realm, 'shared');
   }
-  for (let [index, { realm }] of declaration.realms.entries()) {
+  for (let [index, { realm, access }] of declaration.realms.entries()) {
     let realmURL: URL;
     try {
       realmURL = virtualNetwork.toURL(realm);
@@ -118,13 +143,13 @@ export async function unadministeredRealmProblems(
       'AND archived_at IS NOT NULL',
     ]);
     if (archived) {
-      problems.push(archivedRealm(index, realm));
+      problems.push(archivedRealmProblem(`realms.${index}.realm`, realm));
       continue;
     }
     if (
       !(await isDirectWriterLocked(txQuery, realmURL, user, matrixServerName))
     ) {
-      problems.push(notAdministered(index, realm));
+      problems.push(notAdministered(index, realm, access));
     }
   }
   return problems;
@@ -159,12 +184,12 @@ export async function unreadableRealms(
     notAdministered: [],
   };
   let querier = dbAdapterQuerier(dbAdapter);
-  for (let [index, { realm }] of declaration.realms.entries()) {
+  for (let [index, { realm, access }] of declaration.realms.entries()) {
     let realmURL: URL;
     try {
       realmURL = virtualNetwork.toURL(realm);
     } catch {
-      found.deleted.push(deletedRealm(index, realm));
+      found.deleted.push(deletedRealmProblem(`realms.${index}.realm`, realm));
       continue;
     }
     let [served] = await querier([
@@ -172,13 +197,13 @@ export async function unreadableRealms(
       param(realmURL.href),
     ]);
     if (!served) {
-      found.deleted.push(deletedRealm(index, realm));
+      found.deleted.push(deletedRealmProblem(`realms.${index}.realm`, realm));
     } else if (await isRealmArchived(dbAdapter, realmURL)) {
-      found.archived.push(archivedRealm(index, realm));
+      found.archived.push(archivedRealmProblem(`realms.${index}.realm`, realm));
     } else if (
       !(await isDirectWriter(dbAdapter, realmURL, user, matrixServerName))
     ) {
-      found.notAdministered.push(notAdministered(index, realm));
+      found.notAdministered.push(notAdministered(index, realm, access));
     }
   }
   return found;
@@ -189,33 +214,47 @@ function unknownRealm(index: number, realm: string): AutomationProblem {
     code: 'unknown-realm',
     path: `realms.${index}.realm`,
     realm,
-    message: `Boxel serves no workspace at ${realm} here, so the runs can’t read ${realm}`,
+    message: `Boxel serves no workspace at ${realm} here, so the runs can’t read or write ${realm}`,
   };
 }
 
-function deletedRealm(index: number, realm: string): AutomationProblem {
+// The problem a deleted workspace raises for an automation that names it, at
+// `path` in the automation's declaration.
+export function deletedRealmProblem(
+  path: string,
+  realm: string,
+): AutomationProblem {
   return {
     code: 'unknown-realm',
-    path: `realms.${index}.realm`,
+    path,
     realm,
-    message: `Someone deleted the workspace ${realm}, so the runs can’t read ${realm}`,
+    message: `Someone deleted the workspace ${realm}, so the runs can’t read or write ${realm}`,
   };
 }
 
-function archivedRealm(index: number, realm: string): AutomationProblem {
+// The problem an archived workspace raises for an automation that names it,
+// at `path` in the automation's declaration.
+export function archivedRealmProblem(
+  path: string,
+  realm: string,
+): AutomationProblem {
   return {
     code: 'archived-realm',
-    path: `realms.${index}.realm`,
+    path,
     realm,
-    message: `Someone archived the workspace ${realm}, so the runs can’t read ${realm}`,
+    message: `Someone archived the workspace ${realm}, so the runs can’t read or write ${realm}`,
   };
 }
 
-function notAdministered(index: number, realm: string): AutomationProblem {
+function notAdministered(
+  index: number,
+  realm: string,
+  access: AutomationRealmAccess,
+): AutomationProblem {
   return {
     code: 'realm-not-administered',
     path: `realms.${index}.realm`,
     realm,
-    message: `Only a realm administrator of ${realm} can pay for an automation that reads ${realm}`,
+    message: `Only a realm administrator of ${realm} can pay for an automation that ${access === 'write' ? 'writes' : 'reads'} ${realm}`,
   };
 }

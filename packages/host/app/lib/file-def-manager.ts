@@ -18,7 +18,11 @@ import {
   type ResolvedCodeRef,
 } from '@cardstack/runtime-common';
 
-import { canonicalizeMatrixMediaKey } from '@cardstack/runtime-common/ai/matrix-utils';
+import {
+  canonicalizeMatrixMediaKey,
+  fetchMatrixMedia,
+  matrixMediaKey,
+} from '@cardstack/runtime-common/ai/matrix-utils';
 import {
   basicMappings,
   TOOL_CALL_DESCRIPTION_SCHEMA,
@@ -290,6 +294,11 @@ export default class FileDefManagerImpl
     if (isSampledContentHash(contentHash)) {
       return;
     }
+    // A URL that names no Matrix media item has nothing on the homeserver to
+    // check against, and its download would be refused.
+    if (!matrixMediaKey(url)) {
+      return;
+    }
     const canonicalKey = canonicalizeMatrixMediaKey(url) || url;
     if (this.invalidUrlCache.has(canonicalKey)) {
       // Skipping re-caching for this url as it was previously checked and is invalid
@@ -535,6 +544,10 @@ export default class FileDefManagerImpl
     return uploadedFiles;
   }
 
+  // Room content names the files the download methods below fetch, and each
+  // request carries the user's Matrix access token. So they all fetch through
+  // `fetchMatrixMedia`, which requests only the homeserver's media endpoint
+  // and refuses a URL that names no Matrix media item.
   async downloadContentAsBlob(serializedFile: SerializedFile): Promise<Blob> {
     const canonicalKey =
       canonicalizeMatrixMediaKey(serializedFile.url) || serializedFile.url;
@@ -545,14 +558,7 @@ export default class FileDefManagerImpl
     }
 
     const fetchPromise = (async () => {
-      const response = await fetch(serializedFile.url, {
-        headers: {
-          Authorization: `Bearer ${this.client.getAccessToken()}`,
-        },
-      });
-      if (!response.ok) {
-        throw new Error(`HTTP error. Status: ${response.status}`);
-      }
+      const response = await fetchMatrixMedia(this.client, serializedFile.url);
       return await response.blob();
     })();
 
@@ -583,14 +589,7 @@ export default class FileDefManagerImpl
     }
 
     const fetchPromise = (async () => {
-      const response = await fetch(url, {
-        headers: {
-          Authorization: `Bearer ${this.client.getAccessToken()}`,
-        },
-      });
-      if (!response.ok) {
-        throw new Error(`HTTP error. Status: ${response.status}`);
-      }
+      const response = await fetchMatrixMedia(this.client, url);
       const text = await response.text();
 
       // store text in the cache under canonicalKey for future callers
@@ -623,14 +622,7 @@ export default class FileDefManagerImpl
   }
 
   async downloadContentAsBytes(url: string): Promise<Uint8Array> {
-    const response = await fetch(url, {
-      headers: {
-        Authorization: `Bearer ${this.client.getAccessToken()}`,
-      },
-    });
-    if (!response.ok) {
-      throw new Error(`HTTP error. Status: ${response.status}`);
-    }
+    const response = await fetchMatrixMedia(this.client, url);
     return new Uint8Array(await response.arrayBuffer());
   }
 

@@ -1,6 +1,7 @@
 import { service } from '@ember/service';
 
 import {
+  describeError,
   ensureTrailingSlash,
   isAutomationScriptInput,
   type AutomationScriptOutcome,
@@ -96,17 +97,26 @@ export default class RunAutomationTool extends HostBaseTool<
     }
     let secrets = [runToken];
     let { run } = claimsFromRawToken(runToken) as {
-      run?: { id?: unknown; readRealms?: unknown; grantedRealms?: unknown };
+      run?: {
+        id?: unknown;
+        readRealms?: unknown;
+        grantedRealms?: unknown;
+        writeRealms?: unknown;
+      };
     };
     let runId = typeof run?.id === 'string' ? run.id : 'unknown';
     // The other realms the token lets the run read: the realms its cards'
     // modules load from, and the realms the automation's card names (ADR 026
     // §1.6). The realm each read reaches checks the token again.
-    let otherRealms = [run?.readRealms, run?.grantedRealms].flatMap((list) =>
+    let strings = (list: unknown) =>
       Array.isArray(list)
         ? list.filter((realm): realm is string => typeof realm === 'string')
-        : [],
-    );
+        : [];
+    let otherRealms = [run?.readRealms, run?.grantedRealms].flatMap(strings);
+    // Those of the card's realms it gives `write`, which the run writes the
+    // way it writes its own realm; the realm each write reaches checks the
+    // token again.
+    let writeRealms = strings(run?.writeRealms);
     let endsAt = Date.parse(scriptInput.endsAt);
     // The run's console lines, progress and the error it ends with go to its
     // run log, sent with the run's token through the same network as the
@@ -131,7 +141,11 @@ export default class RunAutomationTool extends HostBaseTool<
     // run waits on it again.
     let batchNotDue = false;
     let io: AutomationRealmIO = {
-      ...runner.automationRealmIO(realmURL, { runToken, otherRealms }),
+      ...runner.automationRealmIO(realmURL, {
+        runToken,
+        otherRealms,
+        writeRealms,
+      }),
       resolve: (request, signal) => resolveJSON(request, send, signal),
       resolveChat: (body, signal) => resolveChat(body, send, signal),
       submitBatch: this.runTokenBatchSubmit(runToken),
@@ -461,10 +475,7 @@ function errorOutcome(
   secrets: string[],
   platformFailed: boolean,
 ): AutomationScriptOutcome {
-  let message = redactSecrets(
-    error instanceof Error ? error.message : String(error),
-    secrets,
-  );
+  let message = redactSecrets(describeError(error), secrets);
   if (error instanceof AutomationTimeLimitError) {
     return { state: 'error', reason: 'timed-out', message };
   }

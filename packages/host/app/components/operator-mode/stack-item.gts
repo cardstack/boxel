@@ -12,6 +12,7 @@ import { tracked, cached } from '@glimmer/tracking';
 import DeselectIcon from '@cardstack/boxel-icons/deselect';
 import Maximize from '@cardstack/boxel-icons/maximize';
 import SelectAllIcon from '@cardstack/boxel-icons/select-all';
+import { not } from '@cardstack/pretui/helpers';
 import { provide, consume } from 'ember-provide-consume-context';
 import { motion } from 'glimmer-motion';
 
@@ -28,9 +29,9 @@ import {
   MenuDivider,
   MenuItem,
   getContrastColor,
-  toMenuItems,
+  type MenuItemOptions,
 } from '@cardstack/boxel-ui/helpers';
-import { cn, cssVar, optional, not } from '@cardstack/boxel-ui/helpers';
+import { cn, cssVar, optional } from '@cardstack/boxel-ui/helpers';
 
 import { IconLink, IconTrash } from '@cardstack/boxel-ui/icons';
 
@@ -54,7 +55,6 @@ import {
   localId as localIdSymbol,
   CardContextName,
   CardCrudFunctionsContextName,
-  getMenuItems,
   baseCardRef,
 } from '@cardstack/runtime-common';
 
@@ -82,10 +82,12 @@ import { STACK_ITEM_ROLE } from './motion/stack-motion';
 import OperatorModeOverlays from './operator-mode-overlays';
 import FollowFocus from './stack-focus';
 
+import type ActionFailuresService from '../../services/action-failures';
 import type CardService from '../../services/card-service';
 import type NetworkService from '../../services/network';
 import type OperatorModeStateService from '../../services/operator-mode-state-service';
 import type RealmService from '../../services/realm';
+import type RealmExtensionsService from '../../services/realm-extensions';
 import type StoreService from '../../services/store';
 import type WorkspacePinsService from '../../services/workspace-pins';
 import type {
@@ -144,10 +146,12 @@ export default class OperatorModeStackItem extends Component<Signature> {
   @consume(CardCrudFunctionsContextName)
   declare private cardCrudFunctions: CardCrudFunctions;
 
+  @service declare private actionFailures: ActionFailuresService;
   @service declare private cardService: CardService;
   @service declare private network: NetworkService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private realm: RealmService;
+  @service declare private realmExtensions: RealmExtensionsService;
   @service declare private store: StoreService;
   @service declare private workspacePins: WorkspacePinsService;
 
@@ -597,29 +601,29 @@ export default class OperatorModeStackItem extends Component<Signature> {
       return undefined;
     }
     let cardId = this.cardIdentifier;
-    let items = [
-      new MenuItem({
+    let items: MenuItemOptions[] = [
+      {
         label: 'Copy Card URL',
         action: () =>
           cardId &&
           copyOpenableURLToClipboard(cardId, this.network.virtualNetwork),
         icon: IconLink,
         disabled: !cardId,
-      }),
+      },
     ];
     // A card that failed to load is deleted on the same check as any other.
     if (cardId && this.operatorModeStateService.canDeleteCard(cardId)) {
-      items.push(
-        new MenuItem({
-          label: 'Delete Card',
-          action: () => this.cardCrudFunctions.deleteCard?.(cardId),
-          icon: IconTrash,
-          dangerous: true,
-          disabled: !this.cardCrudFunctions.deleteCard,
-        }),
-      );
+      items.push({
+        label: 'Delete Card',
+        action: () => this.cardCrudFunctions.deleteCard?.(cardId),
+        icon: IconTrash,
+        dangerous: true,
+        disabled: !this.cardCrudFunctions.deleteCard,
+      });
     }
-    return items;
+    return this.actionFailures.menuItems(items, {
+      subject: this.cardError?.meta?.cardTitle ?? undefined,
+    });
   }
 
   private get moreOptionsMenuItems() {
@@ -627,21 +631,24 @@ export default class OperatorModeStackItem extends Component<Signature> {
       return undefined;
     }
 
-    const items = toMenuItems(
-      this.card?.[getMenuItems]?.({
-        canEdit: this.url ? this.realm.canWrite(this.url as string) : false,
-        canDelete: this.url
-          ? this.operatorModeStateService.canDeleteCard(this.url as string)
-          : false,
-        cardCrudFunctions: this.cardCrudFunctions,
-        menuContext: 'interact',
-        toolContext: this.args.toolContext,
-        format: this.cardFormat,
-        useBaseTemplate: this.args.item.useBaseTemplate,
-        workspacePin: this.url
-          ? this.workspacePins.pinStateFor(rri(this.url))
-          : undefined,
-      }) ?? [],
+    const items = this.actionFailures.menuItems(
+      this.card
+        ? this.realmExtensions.menuItems(this.card, {
+            canEdit: this.url ? this.realm.canWrite(this.url as string) : false,
+            canDelete: this.url
+              ? this.operatorModeStateService.canDeleteCard(this.url as string)
+              : false,
+            cardCrudFunctions: this.cardCrudFunctions,
+            menuContext: 'interact',
+            toolContext: this.args.toolContext,
+            format: this.cardFormat,
+            useBaseTemplate: this.args.item.useBaseTemplate,
+            workspacePin: this.url
+              ? this.workspacePins.pinStateFor(rri(this.url))
+              : undefined,
+          })
+        : [],
+      { subject: this.card?.cardTitle },
     );
 
     if (this.canToggleExpanded) {

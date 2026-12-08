@@ -32,8 +32,8 @@
 // payer, and their caps are snapshotted. Two changes pause it without a
 // person asking: a card edit that raises a cap above the snapshot, turns on
 // `batchedAI` (`checkAutomationCaps`), names an incoming webhook the
-// snapshot doesn't (`webhooksChangedFrom`) or names another realm to read
-// that the snapshot doesn't (`readRealmsWidenedFrom`), and the payer no
+// snapshot doesn't (`webhooksChangedFrom`) or names another realm, or asks to
+// write one, that the snapshot doesn't (`readRealmsWidenedFrom`), and the payer no
 // longer being a direct writer of the automation's realm
 // (`checkAutomationPayer`) or of a realm its runs read
 // (`pauseForUnreadableRealm`). Archiving the automation's realm pauses it
@@ -106,7 +106,10 @@ import {
   type TriggerRunState,
 } from './automation-schedule.ts';
 import {
+  archivedRealmProblem,
   declaredReadRealms,
+  deletedRealmProblem,
+  declaredWriteRealms,
   lockRealmReaders,
   readRealmsWidenedFrom,
   unadministeredRealmProblems,
@@ -224,6 +227,11 @@ export const PLATFORM_FAILURE_REASONS = [
   'run-failed',
   'commit-failed',
   'commit-interrupted',
+  // A commit decided for every realm together that hasn't landed in every
+  // realm yet; it lands later, and the run becomes complete.
+  'commit-pending',
+  // An earlier run's decided commit hadn't landed, so the run didn't start.
+  'earlier-commit-pending',
   'job-lost',
   'dry-run-mismatch',
 ] as const;
@@ -237,14 +245,17 @@ const UNCOUNTED_FAILURE_REASONS: readonly string[] = [
 
 // The caps the payer agreed to pay for when they switched the automation on
 // or resumed it, whether it used batched AI then, the incoming webhooks its
-// triggers named (`declaredWebhookPaths`), and the other realms its runs
-// read (`declaredReadRealms`). The payer agreed to those webhooks and realms
-// and no others: a stored snapshot without `webhookPaths` or `readRealms`
-// reads as agreeing to none (`capsSnapshotFromJSON`).
+// triggers named (`declaredWebhookPaths`), the other realms its runs reach
+// (`declaredReadRealms`, every one whatever its access) and those of them the
+// runs may write (`declaredWriteRealms`). The payer agreed to those webhooks
+// and realms and no others: a stored snapshot without `webhookPaths`,
+// `readRealms` or `writeRealms` reads as agreeing to none
+// (`capsSnapshotFromJSON`).
 export type AutomationCapsSnapshot = AutomationCaps & {
   batchedAI: boolean;
   webhookPaths: string[];
   readRealms: string[];
+  writeRealms: string[];
 };
 
 // A trigger's run state as the row keeps it: what the schedule reads, plus
@@ -921,7 +932,7 @@ function agreementExceededBy(
     (webhooksChangedFrom(snapshot, declaration)
       ? 'webhook-changed'
       : undefined) ??
-    (readRealmsWidenedFrom(snapshot.readRealms, declaration)
+    (readRealmsWidenedFrom(snapshot, declaration)
       ? 'realms-changed'
       : undefined)
   );
@@ -1107,18 +1118,8 @@ export async function pauseReadersOfRealm(
     ]);
     let problem: AutomationProblem =
       stop.reason === 'read-realm-archived'
-        ? {
-            code: 'archived-realm',
-            path: 'realms',
-            realm,
-            message: `Someone archived the workspace ${realm}, so the runs can’t read ${realm}`,
-          }
-        : {
-            code: 'unknown-realm',
-            path: 'realms',
-            realm,
-            message: `Someone deleted the workspace ${realm}, so the runs can’t read ${realm}`,
-          };
+        ? archivedRealmProblem('realms', realm)
+        : deletedRealmProblem('realms', realm);
     let paused: AutomationRow[] = [];
     for (let row of rows) {
       paused.push(
@@ -1148,7 +1149,9 @@ export async function forgetDeletedReadRealm(
 ): Promise<RealmResourceIdentifier[]> {
   realm = ri(ensureTrailingSlash(realm));
   let rows = await txQuery([
-    "UPDATE automations SET caps_snapshot = jsonb_set(caps_snapshot, '{readRealms}', (caps_snapshot->'readRealms') -",
+    "UPDATE automations SET caps_snapshot = jsonb_set(jsonb_set(caps_snapshot, '{readRealms}', (caps_snapshot->'readRealms') -",
+    param(realm),
+    "::text), '{writeRealms}', COALESCE(caps_snapshot->'writeRealms', '[]'::jsonb) -",
     param(realm),
     "::text), updated_at = now() WHERE caps_snapshot->'readRealms' @> jsonb_build_array(",
     param(realm),
@@ -1793,14 +1796,25 @@ export async function syncAutomationWithCard(
     // to there: the snapshot keeps only the realms the card still names, so a
     // later edit that names the realm again pauses the automation, and the
     // realm no longer lists the automation as one that reads it.
+    // The same goes for a realm whose access the card lowers to `read`: the
+    // snapshot stops agreeing to the runs writing it.
     let stillRead = new Set(declaredReadRealms(declaration));
+    let stillWritten = new Set(declaredWriteRealms(declaration));
     let keptRealms = automation.capsSnapshot.readRealms.filter((realm) =>
       stillRead.has(realm),
     );
-    if (keptRealms.length < automation.capsSnapshot.readRealms.length) {
+    let keptWrites = automation.capsSnapshot.writeRealms.filter((realm) =>
+      stillWritten.has(realm),
+    );
+    if (
+      keptRealms.length < automation.capsSnapshot.readRealms.length ||
+      keptWrites.length < automation.capsSnapshot.writeRealms.length
+    ) {
       let [updated] = await txQuery([
-        "UPDATE automations SET caps_snapshot = jsonb_set(caps_snapshot, '{readRealms}',",
+        "UPDATE automations SET caps_snapshot = jsonb_set(jsonb_set(caps_snapshot, '{readRealms}',",
         param(JSON.stringify(keptRealms)),
+        "::jsonb), '{writeRealms}',",
+        param(JSON.stringify(keptWrites)),
         '::jsonb), updated_at = now() WHERE automation_id =',
         param(automationId),
         'RETURNING *',
@@ -2422,6 +2436,7 @@ function snapshotCaps(
     batchedAI: declaration.batchedAI,
     webhookPaths: declaredWebhookPaths(declaration),
     readRealms: declaredReadRealms(declaration),
+    writeRealms: declaredWriteRealms(declaration),
   } as AutomationCapsSnapshot;
 }
 
@@ -2448,19 +2463,23 @@ async function webhookProblems(
 // any webhook its card names pauses the automation with `webhook-changed`,
 // and no delivery starts its run (`startWebhookAutomationRuns`). One without
 // `readRealms` agreed to no other realm, so any realm its card names for its
-// runs to read pauses the automation with `realms-changed`.
+// runs to reach pauses the automation with `realms-changed`. One without
+// `writeRealms` agreed to the runs writing no other realm, so a realm its
+// card gives `write` pauses the automation the same way.
 function capsSnapshotFromJSON(value: PgPrimitive): AutomationCapsSnapshot {
   let snapshot = json(value) as Omit<
     AutomationCapsSnapshot,
-    'webhookPaths' | 'readRealms'
+    'webhookPaths' | 'readRealms' | 'writeRealms'
   > & {
     webhookPaths?: string[];
     readRealms?: string[];
+    writeRealms?: string[];
   };
   return {
     ...snapshot,
     webhookPaths: snapshot.webhookPaths ?? [],
     readRealms: snapshot.readRealms ?? [],
+    writeRealms: snapshot.writeRealms ?? [],
   };
 }
 

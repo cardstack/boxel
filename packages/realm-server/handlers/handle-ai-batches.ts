@@ -43,6 +43,7 @@ import {
 } from '../middleware/index.ts';
 import { outboundLogContext } from '../lib/proxy-forward.ts';
 import { currentPricing } from '../lib/pricing.ts';
+import { checkAutomationModel } from '../lib/automation-models.ts';
 import {
   BATCHED_AI_RESERVE_FACTOR,
   settleAutomationRunAIRequest,
@@ -55,14 +56,21 @@ import {
   MAX_AI_BATCH_DEADLINE_SECONDS,
   OPENROUTER_BATCHES_URL,
   callOpenRouterBatchAPI,
+  AI_BATCH_WEBHOOK_SECRET_NAME,
+  callbackURLNamingSecret,
   openRouterBatchSubmitBody,
   openRouterBatchURL,
   readOpenRouterBatch,
 } from '../lib/openrouter-batches.ts';
+import { readPlatformSecret } from '../lib/platform-secrets.ts';
 import { verifyRunToken } from '../lib/run-token.ts';
 import { aiBatchSubmitsEnabled } from '../lib/ai-batch-submits-config.ts';
 import { runTokenOf } from '@cardstack/runtime-common/run-token';
 import { countRunCall } from '@cardstack/runtime-common/automation-run-limits';
+import {
+  boxelCreditsText,
+  creditsText,
+} from '@cardstack/runtime-common/automation-spend';
 import { RUN_MILESTONE_MAX_NAME_CHARS } from '@cardstack/runtime-common/automation-run-milestones';
 import { logRunPlatformLine } from '@cardstack/runtime-common/automation-run-log';
 import {
@@ -147,9 +155,27 @@ export interface AIBatchHandlerArgs {
   reportRunChange?: ReportRunChange;
   // Whether this server submits batches. `aiBatchSubmitsEnabled` when absent.
   submitsEnabled?: () => boolean;
-  // The `callback_url` a submit carries (`aiBatchCallbackURL`); none when
-  // absent.
+  // The `callback_url` a submit carries (`aiBatchCallbackURL`), naming the
+  // stored signing secret (`callbackURLNamingSecret`); none when absent.
   callbackURL?: string;
+}
+
+// The batch webhook's signing secret, which a submit's `callback_url` names
+// by fingerprint (`callbackURLNamingSecret`); the secret itself is never sent.
+// When it can't be read the submit goes on with the bare URL, whose
+// deliveries are refused, and the minute tick reads the batch's status.
+async function readWebhookSigningSecret(
+  dbAdapter: DBAdapter,
+): Promise<string | undefined> {
+  try {
+    return await readPlatformSecret(dbAdapter, AI_BATCH_WEBHOOK_SECRET_NAME);
+  } catch (error) {
+    log.warn(
+      `could not read the batch webhook signing secret, so this batch's callback URL names no signing key and its webhook will be refused:`,
+      error,
+    );
+    return undefined;
+  }
 }
 
 export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
@@ -243,10 +269,23 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
       await sendResponseForUnprocessableEntity(ctxt, estimated.message);
       return;
     }
+    let allowed = await checkAutomationModel(dbAdapter, virtualNetwork, model);
+    if (!allowed.ok) {
+      await sendResponseForError(
+        ctxt,
+        allowed.status,
+        allowed.status === 503 ? 'Service Unavailable' : 'Unprocessable Entity',
+        allowed.message,
+      );
+      return;
+    }
 
     let reserved = await reserveBatch(ctxt, dbAdapter, {
       run,
-      aiCreditsCap: automation.capsSnapshot.aiCredits,
+      // The caps admission recorded for the run, or the caps snapshot for a
+      // run with none recorded.
+      aiCreditsCap:
+        run.heldCaps?.aiCredits ?? automation.capsSnapshot.aiCredits,
       listedCredits: estimated.listedCredits,
       requestCount: requests.length,
     });
@@ -264,7 +303,7 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
       dbAdapter,
       { runId: run.id, attempt, automationId: run.automationId },
       'resolveCalls',
-      automation.capsSnapshot.resolveCalls,
+      run.heldCaps?.resolveCalls ?? automation.capsSnapshot.resolveCalls,
       args.reportRunChange,
       requests.length,
     );
@@ -292,14 +331,16 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
     };
 
     let deadline = new Date(Date.now() + deadlineSeconds * 1000);
+    let callbackURL = args.callbackURL
+      ? callbackURLNamingSecret(
+          args.callbackURL,
+          await readWebhookSigningSecret(dbAdapter),
+        )
+      : undefined;
     let answer = await sendToOpenRouter(ctxt, dbAdapter, {
       url: OPENROUTER_BATCHES_URL,
       method: 'POST',
-      body: openRouterBatchSubmitBody({
-        model,
-        requests,
-        callbackURL: args.callbackURL,
-      }),
+      body: openRouterBatchSubmitBody({ model, requests, callbackURL }),
     });
     if (answer.kind === 'not-sent') {
       await release();
@@ -902,9 +943,10 @@ async function reserveBatch(
       let { aiCreditsSpent, aiCreditsReserved } = reservation.run;
       await sendResponseForForbiddenRequest(
         ctxt,
-        `This batch of ${requestCount} requests could cost up to ${formatCredits(credits)} credits (twice its most at the listed price, since it is batched). ` +
-          `The run has spent ${formatCredits(aiCreditsSpent)} and holds ${formatCredits(aiCreditsReserved)} for requests in flight, ` +
-          `against an AI spending cap of ${aiCreditsCap} credits`,
+        `This run will reach its AI spending limit of ${boxelCreditsText(aiCreditsCap)}. ` +
+          `This batch of ${requestCount} requests could cost up to ${creditsText(credits, { roundUp: true })} (twice its most at the listed price, since it is batched), ` +
+          `which would bring the run’s AI spending to ${creditsText(aiCreditsSpent + aiCreditsReserved + credits, { roundUp: true })}. ` +
+          `A realm administrator can raise the AI spending limit in this automation.`,
       );
       return undefined;
     }
@@ -918,10 +960,6 @@ async function reserveBatch(
       await sendResponseForForbiddenRequest(ctxt, 'There is no such run');
       return undefined;
   }
-}
-
-function formatCredits(credits: number): string {
-  return Number(credits.toFixed(3)).toString();
 }
 
 async function readSubmit(ctxt: Koa.Context): Promise<

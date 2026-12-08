@@ -56,6 +56,8 @@ export {
   searchPrincipal,
 } from './policy-query.ts';
 export type { PolicyQueryScope, SearchPrincipal } from './policy-query.ts';
+export { grantedPaths, grantedPathsAdmit } from './granted-paths.ts';
+export type { GrantedPaths, GrantedPathsQuestion } from './granted-paths.ts';
 export type {
   GateDecision,
   GrantedDecision,
@@ -324,7 +326,7 @@ export type {
   ExplainedGrant,
   ExplainedGrantOutcome,
   ExplainedIndexLag,
-  ExplainedRule,
+  ExplainedPolicyRule,
   ExplainedSearch,
   OperationDocumentResult,
   OperationError,
@@ -353,7 +355,7 @@ export type {
   ValidatedGrant,
   ValidatedGrantInertia,
   ValidatedPolicyIssue,
-  ValidatedRule,
+  ValidatedPolicyRule,
 } from './types.ts';
 export {
   requestDefinitionLookup,

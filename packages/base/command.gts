@@ -1658,6 +1658,9 @@ export class AutomationRequestInput extends CardDef {
   @field run = contains(StringField);
   // A realm-local path, for a Preview's staged file.
   @field filePath = contains(StringField);
+  // The realm a Preview's staged file is in, when it is another realm the
+  // Preview wrote rather than the automation's own.
+  @field stagedRealm = contains(StringField);
   // The monthly credit cap the caller agrees to, for switch-on and resume.
   @field monthlyCredits = contains(NumberField);
   // A fresh id per click, for Preview and Run now.

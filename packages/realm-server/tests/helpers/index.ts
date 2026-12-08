@@ -374,6 +374,7 @@ export const testRealmInfo = {
   publishable: null,
   lastPublishedAt: null,
   includePrerenderedDefaultRealmIndex: null,
+  realmExtensionModules: null,
   anonymousRateLimitDefault: { requests: 300, windowSeconds: 60 },
 };
 
@@ -590,6 +591,10 @@ export function makeTestReconciler(
     serverURL: URL;
     definitionLookup: CachingDefinitionLookup;
     enableFileWatcher?: boolean;
+    // The change journal a realm mounted from its registry row appends its
+    // writes to, as the production server's realms do; absent, they record
+    // no history.
+    history?: RealmHistory;
   },
 ): RealmRegistryReconciler {
   let reconciler = new RealmRegistryReconciler({
@@ -629,6 +634,9 @@ export function makeTestReconciler(
               ? { publishedFrom: publishedMount.publishedFrom }
               : {}),
           }),
+          ...(dynamicMountDeps.history
+            ? { history: dynamicMountDeps.history }
+            : {}),
         },
         // Mounted as the server mounts a realm from its registry row.
         publishedMount.realm,
@@ -722,6 +730,13 @@ async function dropDatabase(databaseName: string): Promise<void> {
 // failing brings that growth back.
 async function dropTestDatabase(databaseName: string): Promise<void> {
   try {
+    await reportJobIdsPastRange(databaseName);
+  } catch (e) {
+    console.warn(
+      `could not check the job ids of test database ${databaseName}: ${String(e)}`,
+    );
+  }
+  try {
     await dropDatabase(databaseName);
   } catch (e) {
     console.warn(`could not drop test database ${databaseName}: ${String(e)}`);
@@ -793,6 +808,104 @@ async function cloneTestDBFromTemplate(
       );
     }
     throw e;
+  } finally {
+    await client.end();
+  }
+  await startJobIdsAboveEarlierDatabases(database);
+}
+
+// The job ids test databases hand out start at this floor. Ids below it are
+// free for a test to give a pass that has no `jobs` row, and never meet an id
+// the table hands out.
+export const TEST_DATABASE_JOB_ID_BASE = 100_000_000;
+// Each test database's job ids start this far above the previous database's.
+// A database that hands out more is reported when it is dropped (see
+// `reportJobIdsPastRange`).
+export const JOB_IDS_PER_TEST_DATABASE = 10_000;
+// `jobs.id` is a 4-byte serial.
+const MAX_JOB_ID = 2 ** 31 - 1;
+let nextTestDatabaseJobIdFloor = TEST_DATABASE_JOB_ID_BASE;
+// The floor each test database's job ids start at, by database name.
+const testDatabaseJobIdFloors = new Map<string, number>();
+
+// A job id names one job for as long as the prerender server runs, as it does
+// in a deployment, where one database hands out every id. The test process
+// shares one prerender server across every database it creates, and its tab
+// keeps state keyed by the job a render is for: the realm routes an HTML
+// visit read, and the store's caches for the render's scope. Two databases
+// copied from one template would otherwise hand out the same ids, and a
+// render for a job in one database would find state a job with the same id
+// in an earlier database left on the tab: in a realm at the same URL, the
+// routes that realm had.
+async function startJobIdsAboveEarlierDatabases(
+  databaseName: string,
+): Promise<void> {
+  let floor = nextTestDatabaseJobIdFloor;
+  if (floor + JOB_IDS_PER_TEST_DATABASE > MAX_JOB_ID) {
+    throw new Error(
+      `test database ${databaseName} has no job ids left to start at: the next range starts at ${floor}, each test database's range is ${JOB_IDS_PER_TEST_DATABASE} ids, and jobs.id ends at ${MAX_JOB_ID}`,
+    );
+  }
+  nextTestDatabaseJobIdFloor += JOB_IDS_PER_TEST_DATABASE;
+  testDatabaseJobIdFloors.set(databaseName, floor);
+  let client = new PgClient({
+    ...pgAdminConnectionConfig(),
+    database: databaseName,
+  });
+  try {
+    await client.connect();
+    let {
+      rows: [{ next_id }],
+    } = await client.query<{ next_id: string }>(
+      `SELECT setval(
+         pg_get_serial_sequence('jobs', 'id'),
+         GREATEST((SELECT COALESCE(MAX(id), 0) FROM jobs), $1::bigint)
+       ) + 1 AS next_id`,
+      [floor],
+    );
+    if (Number(next_id) > floor + 1) {
+      // A template whose jobs reach past the floor this copy was given. The
+      // next database's ids start past the ids this copy hands out.
+      nextTestDatabaseJobIdFloor = Math.max(
+        nextTestDatabaseJobIdFloor,
+        Number(next_id) + JOB_IDS_PER_TEST_DATABASE,
+      );
+      console.warn(
+        `test database ${databaseName} starts its job ids at ${next_id}, above its floor ${floor}`,
+      );
+    }
+  } finally {
+    await client.end();
+  }
+}
+
+// Reports a test database that handed out job ids past its range, into the
+// range of the database after it, whose jobs can then meet its jobs' ids on
+// the prerender tab. Called before the database is dropped.
+async function reportJobIdsPastRange(databaseName: string): Promise<void> {
+  let floor = testDatabaseJobIdFloors.get(databaseName);
+  testDatabaseJobIdFloors.delete(databaseName);
+  if (floor === undefined) {
+    return;
+  }
+  let client = new PgClient({
+    ...pgAdminConnectionConfig(),
+    database: databaseName,
+  });
+  try {
+    await client.connect();
+    let {
+      rows: [{ max_id }],
+    } = await client.query<{ max_id: string | null }>(
+      `SELECT MAX(id) AS max_id FROM jobs`,
+    );
+    if (Number(max_id ?? 0) >= floor + JOB_IDS_PER_TEST_DATABASE) {
+      console.warn(
+        `test database ${databaseName} handed out job ids up to ${max_id}, past its range ${floor}-${
+          floor + JOB_IDS_PER_TEST_DATABASE - 1
+        }; raise JOB_IDS_PER_TEST_DATABASE`,
+      );
+    }
   } finally {
     await client.end();
   }
@@ -1402,6 +1515,40 @@ export function setupSecretsKeyring(hooks: NestedHooks) {
   });
 }
 
+// Indexes the catalog's default system card, which lists the models the AI
+// assistant offers, with a model configuration for each of `modelIds`: the
+// models an automation run's AI requests may name besides the default
+// `realm.resolve` model.
+export async function insertAutomationModels(
+  dbAdapter: DBAdapter,
+  modelIds: string[],
+): Promise<void> {
+  let insert = async (url: string, doc: Record<string, unknown>) =>
+    await dbAdapter.execute(
+      `INSERT INTO boxel_index (url, file_alias, type, generation, realm_url, pristine_doc)
+       VALUES ($1, $2, 'instance', 1, $3, $4)`,
+      {
+        bind: [
+          `${url}.json`,
+          url,
+          localCatalogRealm,
+          JSON.stringify({ type: 'card', ...doc }),
+        ],
+      },
+    );
+  let relationships: Record<string, unknown> = {};
+  for (let [index, modelId] of modelIds.entries()) {
+    let slug = modelId.replace(/[^a-z0-9]+/gi, '-').toLowerCase();
+    await insert(`${localCatalogRealm}ModelConfiguration/${slug}`, {
+      attributes: { modelId },
+    });
+    relationships[`modelConfigurations.${index}`] = {
+      links: { self: `../ModelConfiguration/${slug}` },
+    };
+  }
+  await insert(`${localCatalogRealm}SystemCard/default`, { relationships });
+}
+
 // Adds proxy endpoints as the application writes them, each key sealed under
 // the installed keyring.
 export async function insertProxyEndpoints(
@@ -1867,11 +2014,13 @@ export async function runTestRealmServer({
   oauthProvider,
   oauthTestResources,
   oauthTestDocumentOrigins,
+  mcpTestTools,
   oauthNewClientLimit,
   oauthUnconnectedClientCap,
   oauthAuthorizationLimit,
   oauthTokenLimit,
   oauthDeviceCodeLimit,
+  oauthLoopbackNetworkCheck,
   secureOriginAppOrigins,
   clientAddress,
   cardDocumentCache,
@@ -1921,6 +2070,10 @@ export async function runTestRealmServer({
   // Client ID metadata documents served from a stub: each `https://` origin
   // maps to the stub's plain HTTP origin.
   oauthTestDocumentOrigins?: ReadonlyMap<string, string>;
+  // Tools added to the MCP server at `/mcp` for this test.
+  mcpTestTools?: ConstructorParameters<
+    typeof RealmServer
+  >[0]['__testOnlyMcpTools'];
   // The provider's limit on new clients; omit for the production default.
   oauthNewClientLimit?: ConstructorParameters<
     typeof RealmServer
@@ -1942,6 +2095,11 @@ export async function runTestRealmServer({
   oauthDeviceCodeLimit?: ConstructorParameters<
     typeof RealmServer
   >[0]['oauthDeviceCodeLimit'];
+  // Whether a boxel-cli code exchange from another network is refused; omit
+  // for the production default, `log`.
+  oauthLoopbackNetworkCheck?: ConstructorParameters<
+    typeof RealmServer
+  >[0]['oauthLoopbackNetworkCheck'];
   // App origins listed for the secure origin, as `--secureOriginAppOrigin`.
   secureOriginAppOrigins?: string[];
   // How the server works out a caller's address. Omit for none in front of
@@ -2057,6 +2215,7 @@ export async function runTestRealmServer({
     serverURL: new URL(realmURL.origin),
     definitionLookup,
     enableFileWatcher,
+    ...(history ? { history } : {}),
   });
   let testRealmServer = new RealmServer({
     realms,
@@ -2080,7 +2239,7 @@ export async function runTestRealmServer({
     prerenderer,
     // The server shares the realm's journal, as the production server shares
     // one with every realm it mounts, so a realm it creates appends its
-    // `scan` event there.
+    // `scan` event there, and its writes once it is mounted.
     ...(history ? { changeJournal: history.journal } : {}),
     ...(linkShapePolicy ? { linkShapePolicy } : {}),
     ...(secureOriginURL ? { secureOriginURL } : {}),
@@ -2092,11 +2251,13 @@ export async function runTestRealmServer({
     ...(oauthTestDocumentOrigins
       ? { __testOnlyOAuthDocumentOrigins: oauthTestDocumentOrigins }
       : {}),
+    ...(mcpTestTools ? { __testOnlyMcpTools: mcpTestTools } : {}),
     ...(oauthNewClientLimit ? { oauthNewClientLimit } : {}),
     ...(oauthUnconnectedClientCap ? { oauthUnconnectedClientCap } : {}),
     ...(oauthAuthorizationLimit ? { oauthAuthorizationLimit } : {}),
     ...(oauthTokenLimit ? { oauthTokenLimit } : {}),
     ...(oauthDeviceCodeLimit ? { oauthDeviceCodeLimit } : {}),
+    ...(oauthLoopbackNetworkCheck ? { oauthLoopbackNetworkCheck } : {}),
     ...(secureOriginAppOrigins ? { secureOriginAppOrigins } : {}),
     ...(clientAddress ? { clientAddress } : {}),
     ...(matrixAdmin
@@ -4146,6 +4307,8 @@ export async function createAutomationRunToken(
   {
     attempt = 1,
     readRealms = [],
+    grantedRealms = [],
+    writeRealms = [],
     writesCap = 100,
     timeLimitSeconds = 600,
     automation,
@@ -4154,6 +4317,10 @@ export async function createAutomationRunToken(
   }: {
     attempt?: number;
     readRealms?: string[];
+    // Other realms the automation's card names, and those of them it gives
+    // `write` (ADR 026 §1.6).
+    grantedRealms?: string[];
+    writeRealms?: string[];
     writesCap?: number;
     timeLimitSeconds?: number;
     automation?: string;
@@ -4183,6 +4350,8 @@ export async function createAutomationRunToken(
     run: start.run,
     realmURL: realm.url,
     readRealms,
+    grantedRealms,
+    writeRealms,
     writesCap,
     realmServerURL: realm.realmServerURL,
     timeLimitSeconds,
@@ -4190,7 +4359,12 @@ export async function createAutomationRunToken(
   return { token, run: start.run };
 }
 
-const TEST_RUN_VERSION = { versionKey: 'test-run-version', callApiCalls: 1000 };
+const TEST_RUN_VERSION = {
+  capabilityKey: 'test-run-capability',
+  caps: JSON.stringify({ callApiCalls: 1000 }),
+  versionKey: 'test-run-version',
+  callApiCalls: 1000,
+};
 
 // Approves `run`'s automation for every binding in `realm`, whatever its
 // state (so a suspended or changed binding still answers its own refusal), at the
@@ -4211,27 +4385,35 @@ async function approveRunForRealmBindings(
   // The run records a version but no operations, so its admission checks
   // the operations its card declares as the realm reads them.
   await dbAdapter.execute(
-    `UPDATE automation_runs SET version_key = $1, version_call_api_calls = $2 WHERE id = $3`,
+    `UPDATE automation_runs
+        SET version_key = $1, version_call_api_calls = $2,
+            version_capability_key = $3, version_caps = $4::jsonb
+      WHERE id = $5`,
     {
       bind: [
         TEST_RUN_VERSION.versionKey,
         TEST_RUN_VERSION.callApiCalls,
+        TEST_RUN_VERSION.capabilityKey,
+        TEST_RUN_VERSION.caps,
         run.id,
       ],
     },
   );
   await dbAdapter.execute(
-    `INSERT INTO automation_key_approvals (automation_id, binding_id, approved_by, version, version_key, call_api_calls)
-     SELECT $1, b.id, b.approved_by, '{}'::jsonb, $2, $3
+    `INSERT INTO automation_key_approvals (automation_id, binding_id, approved_by, version, version_key, call_api_calls, capability_key, caps)
+     SELECT $1, b.id, b.approved_by, '{"caps": {}}'::jsonb, $2, $3, $4, $5::jsonb
        FROM key_bindings b
-      WHERE b.realm_url = $4
+      WHERE b.realm_url = $6
      ON CONFLICT (automation_id, binding_id) DO UPDATE
-       SET version_key = EXCLUDED.version_key, call_api_calls = EXCLUDED.call_api_calls`,
+       SET version_key = EXCLUDED.version_key, call_api_calls = EXCLUDED.call_api_calls,
+           capability_key = EXCLUDED.capability_key, caps = EXCLUDED.caps`,
     {
       bind: [
         run.automationId,
         TEST_RUN_VERSION.versionKey,
         TEST_RUN_VERSION.callApiCalls,
+        TEST_RUN_VERSION.capabilityKey,
+        TEST_RUN_VERSION.caps,
         realm.url,
       ],
     },

@@ -2,6 +2,7 @@ import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
 
+import { MAX_AUTOMATION_SCRIPT_CHARS } from '@cardstack/runtime-common/automation-run-command';
 import type { RunJournalRead } from '@cardstack/runtime-common/automation-run-journal';
 
 import type {
@@ -21,6 +22,7 @@ import type {
   RunBatchSubmit,
   SubmitRunBatch,
 } from '@cardstack/host/lib/realm-runner/run-batching';
+import { JOURNAL_TEXT_METHOD } from '@cardstack/host/lib/realm-runner/run-journal';
 import runRealmCode, {
   RealmCallFailure,
   RealmScriptError,
@@ -370,7 +372,7 @@ module('Integration | tools | run-automation-script', function (hooks) {
     );
     assert.strictEqual(
       result.message,
-      `An automation run may hold at most 20000000 characters of file content; reading ${testRealmURL}big/22.txt would pass it`,
+      `realm.fs.copy("big/22.txt", "out/22.txt") failed: An automation run may hold at most 20000000 characters of file content; reading ${testRealmURL}big/22.txt would pass it`,
     );
   });
 
@@ -538,6 +540,191 @@ module('Integration | tools | run-automation-script', function (hooks) {
     );
   });
 
+  test('a script writes a realm the card gives write, by URL, each write carrying the run token to that realm', async function (assert) {
+    let seen: { method: string; url: string; auth: string | null }[] = [];
+    let staged = new Map<string, string>();
+    let kiwi = JSON.stringify(
+      {
+        data: {
+          type: 'card',
+          attributes: { name: 'Kiwi' },
+          meta: { adoptsFrom: { module: '../pet', name: 'Pet' } },
+        },
+      },
+      null,
+      2,
+    );
+    let network = getService('network');
+    let handler = async (request: Request) => {
+      if (!request.url.startsWith(otherRealmURL)) {
+        return null;
+      }
+      seen.push({
+        method: request.method,
+        url: request.url,
+        auth: request.headers.get('Authorization'),
+      });
+      if (request.method === 'GET') {
+        let content = staged.get(request.url);
+        if (content === undefined && request.url.endsWith('Pet/kiwi.json')) {
+          content = kiwi;
+        }
+        return content === undefined
+          ? new Response('not found', { status: 404 })
+          : new Response(content, {
+              status: 200,
+              headers: { 'content-type': 'text/plain' },
+            });
+      }
+      if (request.url === `${otherRealmURL}_atomic`) {
+        return new Response(JSON.stringify({ 'atomic:results': [{}] }), {
+          status: 201,
+          headers: { 'content-type': 'application/vnd.api+json' },
+        });
+      }
+      staged.set(request.url, await request.text());
+      return new Response(null, { status: 204 });
+    };
+    network.virtualNetwork.mount(handler, { prepend: true });
+    try {
+      let tool = new RunRealmCodeTool(getService('tool-service').toolContext);
+      let { done } = run(
+        `
+          const other = ${JSON.stringify(otherRealmURL)};
+          const written = await realm.fs.writeText(other + 'notes/new.md', '# New\\n');
+          const updated = await realm.cards.update(other + 'Pet/kiwi', { name: 'Kiwi II' });
+          return {
+            written: written.path,
+            updated: updated.path,
+            readBack: await realm.fs.readText(other + 'notes/new.md'),
+          };
+        `,
+        {
+          io: tool.automationRealmIO(testRealmURL, {
+            runToken: 'the-run-token',
+            otherRealms: [otherRealmURL],
+            writeRealms: [otherRealmURL],
+          }),
+        },
+      );
+      let result = JSON.parse((await done).scriptResult);
+      assert.deepEqual(result, {
+        written: `${otherRealmURL}notes/new.md`,
+        updated: `${otherRealmURL}Pet/kiwi.json`,
+        readBack: '# New\n',
+      });
+    } finally {
+      network.virtualNetwork.unmount(handler);
+    }
+    let writes = seen.filter(({ method }) => method === 'POST');
+    assert.deepEqual(
+      writes.map(({ url }) => url),
+      [`${otherRealmURL}notes/new.md`, `${otherRealmURL}_atomic`],
+      'the file is written where it is, and the card update goes to that realm’s own atomic write',
+    );
+    assert.true(
+      seen.every(({ auth }) => auth === 'the-run-token'),
+      'every call to the realm carries the run token',
+    );
+  });
+
+  test('in a realm the card gives write, a .json of plain data is held to the file limit and a card document to the card limit', async function (assert) {
+    let posted: string[] = [];
+    let network = getService('network');
+    let handler = async (request: Request) => {
+      if (!request.url.startsWith(otherRealmURL)) {
+        return null;
+      }
+      if (request.method === 'GET') {
+        return new Response('not found', { status: 404 });
+      }
+      posted.push(request.url);
+      return new Response(null, { status: 204 });
+    };
+    let environment = getService('environment-service');
+    let limits = {
+      card: environment.cardSizeLimitBytes,
+      file: environment.fileSizeLimitBytes,
+    };
+    environment.cardSizeLimitBytes = 512;
+    environment.fileSizeLimitBytes = 4096;
+    network.virtualNetwork.mount(handler, { prepend: true });
+    try {
+      let tool = new RunRealmCodeTool(getService('tool-service').toolContext);
+      let { done } = run(
+        `
+          const other = ${JSON.stringify(otherRealmURL)};
+          const data = JSON.stringify({ readings: 'x'.repeat(1000) });
+          const card = JSON.stringify({
+            data: {
+              type: 'card',
+              attributes: { notes: 'x'.repeat(600) },
+              meta: { adoptsFrom: { module: '../pet', name: 'Pet' } },
+            },
+          });
+          const saved = await realm.fs.writeText(other + 'feed/day.json', data);
+          let refused;
+          try {
+            await realm.fs.writeText(other + 'Pet/big.json', card);
+          } catch (e) {
+            refused = e.message;
+          }
+          return { saved: saved.saved, refused };
+        `,
+        {
+          io: tool.automationRealmIO(testRealmURL, {
+            runToken: 'the-run-token',
+            otherRealms: [otherRealmURL],
+            writeRealms: [otherRealmURL],
+          }),
+        },
+      );
+      let result = JSON.parse((await done).scriptResult);
+      assert.true(result.saved, 'a 1,000-byte .json of plain data is saved');
+      assert.strictEqual(
+        result.refused,
+        `realm.fs.writeText can write at most 512 bytes in one card's file; the content for ${otherRealmURL}Pet/big.json is 705 bytes`,
+      );
+    } finally {
+      network.virtualNetwork.unmount(handler);
+      environment.cardSizeLimitBytes = limits.card;
+      environment.fileSizeLimitBytes = limits.file;
+    }
+    assert.deepEqual(
+      posted,
+      [`${otherRealmURL}feed/day.json`],
+      'only the plain-data file is sent',
+    );
+  });
+
+  test('a script that writes one other realm is refused a write to another it only reads', async function (assert) {
+    let tool = new RunRealmCodeTool(getService('tool-service').toolContext);
+    let elsewhere = 'http://test-realm/elsewhere/';
+    let { done } = run(
+      `
+        try {
+          await realm.fs.writeText(${JSON.stringify(`${otherRealmURL}notes/new.md`)}, 'nope');
+          return 'written';
+        } catch (error) {
+          return error.message;
+        }
+      `,
+      {
+        io: tool.automationRealmIO(testRealmURL, {
+          otherRealms: [otherRealmURL, elsewhere],
+          writeRealms: [elsewhere],
+        }),
+      },
+    );
+    let message = JSON.parse((await done).scriptResult);
+    assert.true(
+      message.includes(
+        `writes only its own realm, ${testRealmURL}, and ${elsewhere}`,
+      ),
+      `the refusal names the realms the run writes: ${message}`,
+    );
+  });
+
   test('a run that reads no other realm still searches only its own', async function (assert) {
     let { done } = run(`
       try {
@@ -647,6 +834,36 @@ return 'done';`,
     });
   });
 
+  test('a script as long as a run takes compiles, runs and reports its lines', async function (assert) {
+    // A library of small functions, as a script that carries its own library
+    // is, padded with a comment to the longest script a run takes. Its last
+    // line throws, so the error's line shows QuickJS read all of it.
+    let library: string[] = [];
+    let size = 0;
+    let count = 0;
+    while (size < MAX_AUTOMATION_SCRIPT_CHARS - 1_000) {
+      let line = `function step${count}(value) { return { step: ${count}, value: value + ${count} }; }\n`;
+      library.push(line);
+      size += line.length;
+      count++;
+    }
+    let call = `let total = step0(1).value + step${count - 1}(1).value;\n`;
+    let last = `throw new Error('reached the end with ' + total);`;
+    let padding =
+      MAX_AUTOMATION_SCRIPT_CHARS - size - call.length - last.length - 3;
+    let code = `${library.join('')}${call}//${'x'.repeat(padding)}\n${last}`;
+    assert.strictEqual(code.length, MAX_AUTOMATION_SCRIPT_CHARS);
+
+    let { done } = run(code);
+    await assert.rejects(done, (error: unknown) => {
+      return (
+        error instanceof RealmScriptError &&
+        error.scriptError.line === count + 3 &&
+        error.scriptError.message === `reached the end with ${count + 1}`
+      );
+    });
+  });
+
   test("a realm call's error is the call failing the run, not the script's error", async function (assert) {
     let caught = run(`
       try {
@@ -677,6 +894,141 @@ return 'done';`,
       rethrown.done,
       (error: unknown) => error instanceof RealmScriptError,
       'an error the script throws in its place is its own',
+    );
+  });
+
+  test('a realm call that rejects with a plain object reads as what the object says, naming the call and its path', async function (assert) {
+    let rejection = {
+      errors: [
+        {
+          status: 413,
+          title: 'Payload Too Large',
+          message:
+            'File size (600000 bytes) exceeds maximum allowed size (524288 bytes)',
+        },
+      ],
+    };
+    let script = (code: string) =>
+      runRealmCode(
+        {
+          code,
+          realmURL: testRealmURL,
+          timeoutMs: 5_000,
+          surface: 'automation',
+          automation: CONTEXT,
+        },
+        (method) =>
+          method === 'fs.writeText'
+            ? Promise.reject(rejection)
+            : Promise.resolve(null),
+      );
+    let expected =
+      'realm.fs.writeText("feed/example-resort/2026-12-01.json") failed: Payload Too Large: File size (600000 bytes) exceeds maximum allowed size (524288 bytes) (HTTP 413)';
+
+    let caught = await script(`
+      try {
+        await realm.fs.writeText('feed/example-resort/2026-12-01.json', '{}');
+      } catch (error) {
+        return { name: error.name, message: error.message };
+      }
+    `);
+    assert.deepEqual(JSON.parse(caught.scriptResult), {
+      name: 'RealmCallError',
+      message: expected,
+    });
+
+    await assert.rejects(
+      script(
+        `await realm.fs.writeText('feed/example-resort/2026-12-01.json', '{}');`,
+      ),
+      (error: unknown) =>
+        error instanceof RealmCallFailure && error.message === expected,
+      'a call the script lets through fails the run with the same message',
+    );
+  });
+
+  test('a run writes a 5 MB JSON file of data and reads it back', async function (assert) {
+    let { done } = run(`
+      const items = [];
+      for (let i = 0; i < 100000; i++) {
+        items.push({ i, name: 'forecast ' + i, depth: [i % 7, i % 11, i % 13] });
+      }
+      const text = JSON.stringify(items);
+      await realm.fs.writeText('feed/day.json', text);
+      const back = await realm.fs.readText('feed/day.json');
+      return {
+        written: text.length,
+        read: back.length,
+        items: JSON.parse(back).length,
+      };
+    `);
+    let result = await done;
+    let { written, read, items } = JSON.parse(result.scriptResult);
+    assert.true(written > 5_000_000, `the file is ${written} bytes`);
+    assert.strictEqual(read, written, 'the run reads back what it wrote');
+    assert.strictEqual(items, 100_000);
+    assert.deepEqual(result.written, [`${testRealmURL}feed/day.json`]);
+  });
+
+  test("a write past the realm's limit for one file is refused before it is sent, naming the call, the limit, the path and the size", async function (assert) {
+    let tool = new RunRealmCodeTool(getService('tool-service').toolContext);
+    let io = tool.automationRealmIO(testRealmURL);
+    let sent: string[] = [];
+    let { done } = run(
+      `
+        const messages = [];
+        const attempt = async (call) => {
+          try {
+            await call();
+            messages.push('saved');
+          } catch (error) {
+            messages.push(error.message);
+          }
+        };
+        await attempt(() =>
+          realm.fs.writeText('feed/day.json', JSON.stringify({ pad: 'x'.repeat(2000) })),
+        );
+        await attempt(() =>
+          realm.fs.writeText('notes/long.md', '雪'.repeat(400)),
+        );
+        await attempt(() =>
+          realm.fs.writeText(
+            'Pet/big.json',
+            JSON.stringify({
+              data: {
+                type: 'card',
+                attributes: { name: 'x'.repeat(600) },
+                meta: { adoptsFrom: { module: '../pet', name: 'Pet' } },
+              },
+            }),
+          ),
+        );
+        await attempt(() => realm.fs.writeText('feed/small.json', '{"ok":true}'));
+        return messages;
+      `,
+      {
+        io: {
+          ...io,
+          fileSizeLimitBytes: 1024,
+          cardSizeLimitBytes: 512,
+          readSource: async () => ({ status: 404, content: '', binary: false }),
+          writeFile: async (url: string, content: string) => {
+            sent.push(url);
+            return content;
+          },
+        },
+      },
+    );
+    assert.deepEqual(JSON.parse((await done).scriptResult), [
+      'realm.fs.writeText can write at most 1 KiB in one file; the content for feed/day.json is 2,010 bytes',
+      'realm.fs.writeText can write at most 1 KiB in one file; the content for notes/long.md is 1,200 bytes',
+      "realm.fs.writeText can write at most 512 bytes in one card's file; the content for Pet/big.json is 704 bytes",
+      'saved',
+    ]);
+    assert.deepEqual(
+      sent,
+      [`${testRealmURL}feed/small.json`],
+      'nothing past the limit reaches the realm',
     );
   });
 
@@ -1527,6 +1879,208 @@ return 'done';`);
       [...first.writes, ...next.writes],
       ['out/started.txt', 'out/labels.json'],
       'batched, the run writes each file once across its passes, as it does in one pass',
+    );
+  });
+
+  // A request that names its model, asks it to reason, shares a long system
+  // text and writes a schema too large for strict output into the prompt.
+  const ANALYSE = {
+    model: 'anthropic/claude-haiku-5.5',
+    reasoning: { effort: 'high' },
+    // Long enough that the run's journal holds it once for every request.
+    system: 'You read ski tickets for a groomer. '.repeat(40),
+    instruction: 'Classify the ticket',
+    outputSchema: {
+      type: 'object',
+      properties: { label: { type: 'string' } },
+      required: ['label'],
+    },
+    schemaInPrompt: true,
+    maxTokens: 64_000,
+  };
+  const ANALYSE_SCRIPT = LABELS_SCRIPT.replace(
+    JSON.stringify(CLASSIFY),
+    JSON.stringify(ANALYSE),
+  );
+
+  function analyseBodyFor(ticket: string) {
+    return resolveChatBody(
+      resolveRequest({ ...ANALYSE, input: { ticket } }, { modelOptions: true }),
+    );
+  }
+
+  test('a script that names a model, its reasoning, a system text and a schema in the prompt runs unchanged with batched AI on, against a batch to that model, and off, at the normal price', async function (assert) {
+    assert.notStrictEqual(ANALYSE_SCRIPT, LABELS_SCRIPT);
+
+    // Batched AI on: one batch to the named model, of the bodies
+    // realm.resolve sends; the next pass reads each answer out of the
+    // fenced JSON the model wrote.
+    let first = batchingPass(ANALYSE_SCRIPT);
+    assert.strictEqual((await first.done).waitingOn, 'batch_1');
+    let [batch] = first.submitted;
+    assert.strictEqual(
+      batch.model,
+      ANALYSE.model,
+      'the batch goes to the model',
+    );
+    assert.deepEqual(batch.requests, [
+      { customId: '0', body: analyseBodyFor('one') },
+      { customId: '1', body: analyseBodyFor('two') },
+    ]);
+    let body = batch.requests[0].body as Record<string, any>;
+    assert.deepEqual(body.reasoning, { effort: 'high', exclude: true });
+    assert.strictEqual(body.temperature, undefined);
+    assert.strictEqual(body.response_format, undefined, 'no strict schema');
+    assert.deepEqual(body.messages[0].content[0].cache_control, {
+      type: 'ephemeral',
+    });
+    assert.true(
+      body.messages[0].content[0].text.endsWith(ANALYSE.system),
+      'the system text follows the policy, as one cacheable prefix',
+    );
+    assert.deepEqual(
+      JSON.parse(body.messages[1].content).outputSchema,
+      ANALYSE.outputSchema,
+      'the schema is in the prompt',
+    );
+
+    let next = batchingPass(ANALYSE_SCRIPT, {
+      replayFrom: '2026-11-13T11:30:00.000Z',
+      read: async () => ({
+        entries: batch.journal,
+        batch: {
+          id: 'batch_1',
+          late: false,
+          state: 'completed',
+          requests: batch.requests.map(({ customId, body }) => ({
+            customId,
+            body,
+            answer: chatAnswer(
+              '```json\n' +
+                JSON.stringify({ label: `label-${ticketOf(body)}` }) +
+                '\n```',
+            ),
+          })),
+        },
+      }),
+    });
+    let onResult = await next.done;
+
+    // Batched AI off: the same script sends each request at the normal
+    // price, with the same options.
+    let off = batchingPass(ANALYSE_SCRIPT, {
+      batching: false,
+      resolve: async (request) => {
+        assert.strictEqual(request.model, ANALYSE.model);
+        assert.deepEqual(request.reasoning, { effort: 'high' });
+        assert.strictEqual(request.system, ANALYSE.system);
+        assert.true(request.schemaInPrompt);
+        assert.strictEqual(request.maxTokens, ANALYSE.maxTokens);
+        return {
+          output: {
+            label: `label-${(request.input as { ticket: string }).ticket}`,
+          },
+          model: ANALYSE.model,
+        };
+      },
+    });
+    let offResult = await off.done;
+    assert.strictEqual(off.submitted.length, 0);
+
+    assert.deepEqual(JSON.parse(onResult.scriptResult), [
+      'label-one',
+      'label-two',
+    ]);
+    assert.deepEqual(
+      JSON.parse(offResult.scriptResult),
+      JSON.parse(onResult.scriptResult),
+      'the script returns the same either way',
+    );
+  });
+
+  test('requests waiting together that name different models go at the normal price, and batched AI goes on for the run', async function (assert) {
+    let script = `
+      const [one, two] = await Promise.all([
+        realm.resolve({ ...${JSON.stringify(CLASSIFY)}, input: { ticket: 'one' } }),
+        realm.resolve({ ...${JSON.stringify(ANALYSE)}, input: { ticket: 'two' } }),
+      ]);
+      const three = await realm.resolve({ ...${JSON.stringify(ANALYSE)}, input: { ticket: 'three' } });
+      return [one.output.label, two.output.label];
+    `;
+    let { submitted, sentNow, events, done } = batchingPass(script, {
+      resolve: async (request) => ({
+        output: {
+          label: `label-${(request.input as { ticket: string }).ticket}`,
+        },
+        model: request.model,
+      }),
+    });
+    let result = await done;
+
+    assert.deepEqual(
+      sentNow,
+      [{ ticket: 'one' }, { ticket: 'two' }],
+      'the two models go at the normal price',
+    );
+    assert.strictEqual(submitted.length, 1, 'the next request is batched');
+    assert.strictEqual(submitted[0].model, ANALYSE.model);
+    assert.strictEqual(result.waitingOn, 'batch_1');
+    assert.true(
+      milestoneEvents(events).some((line) =>
+        /ask 2 models .*a batch goes to one model, so they go at the normal price$/.test(
+          line,
+        ),
+      ),
+      milestoneEvents(events).join('\n'),
+    );
+  });
+
+  test("a batch's journal holds a system text its requests share once, and the next pass replays and resends them whole", async function (assert) {
+    let first = batchingPass(ANALYSE_SCRIPT);
+    await first.done;
+    let [batch] = first.submitted;
+    let texts = batch.journal.filter(
+      (entry) => entry.method === JOURNAL_TEXT_METHOD,
+    );
+    assert.strictEqual(texts.length, 1, 'the shared text is held once');
+    assert.strictEqual(JSON.parse(texts[0].value!), ANALYSE.system);
+    let held = batch.journal.filter((entry) => entry.method === 'resolve');
+    assert.strictEqual(held.length, 2);
+    for (let entry of held) {
+      assert.false(
+        entry.args.includes(ANALYSE.system),
+        'a request names the text rather than carrying it',
+      );
+    }
+
+    // The batch is late: the next pass sends its requests again at the
+    // normal price, rebuilt whole from the journal.
+    let resent: Record<string, unknown>[] = [];
+    let next = batchingPass(ANALYSE_SCRIPT, {
+      replayFrom: '2026-11-13T11:30:00.000Z',
+      read: async () => ({
+        entries: batch.journal,
+        batch: { id: 'batch_1', late: true, state: 'expired', requests: [] },
+      }),
+      resolveChat: async (body) => {
+        resent.push(body);
+        return {
+          output: { label: `late-${ticketOf(body)}` },
+          model: ANALYSE.model,
+        };
+      },
+    });
+    let result = await next.done;
+    assert.deepEqual(
+      resent,
+      [analyseBodyFor('one'), analyseBodyFor('two')],
+      'each request is sent whole, its system text in place',
+    );
+    assert.deepEqual(JSON.parse(result.scriptResult), ['late-one', 'late-two']);
+    assert.deepEqual(
+      next.submitted,
+      [],
+      'the replay answers the journaled requests rather than holding them again',
     );
   });
 

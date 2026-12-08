@@ -455,9 +455,13 @@ module(basename(import.meta.filename), function () {
           // Reads the batch webhook signing secret to verify a delivery's
           // signature; nothing it sends carries the secret.
           'realm-server/handlers/handle-ai-batch-callback.ts',
+          // Reads the same secret to name it in a submit's callback URL by the
+          // first 8 hex digits of its SHA-256; the secret itself is never
+          // sent.
+          'realm-server/handlers/handle-ai-batches.ts',
           'realm-server/handlers/handle-platform-secrets.ts',
         ],
-        'only the operator endpoints and the batch webhook use the store',
+        'only the operator endpoints and the batch webhook and submit use the store',
       );
       assert.false(
         importingModule.some((path) =>

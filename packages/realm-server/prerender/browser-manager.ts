@@ -3,6 +3,7 @@ import {
   CHROME_NO_SANDBOX_ARGS,
   chromeSandboxEnabled,
 } from '@cardstack/runtime-common/chrome-sandbox';
+import { isHttpsLoopback } from '@cardstack/runtime-common/is-https-loopback';
 import { promises as fs } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
@@ -10,12 +11,12 @@ import puppeteer, { type Browser, type LaunchOptions } from 'puppeteer';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 
-import { isHttpsLoopback } from '../lib/is-https-loopback.ts';
 import {
   v8ProfEnabled,
   v8ProfJsFlags,
   prepareV8ProfForLaunch,
 } from './v8-prof.ts';
+import { BROWSER_PROTOCOL_TIMEOUT_MS } from './prerender-constants.ts';
 
 const log = logger('prerenderer');
 const PUPPETEER_PROFILE_PREFIX = 'puppeteer_dev_chrome_profile-';
@@ -141,6 +142,7 @@ export class BrowserManager {
 
     this.#browser = await this.#launchChrome({
       timeout: BROWSER_LAUNCH_TIMEOUT_MS,
+      protocolTimeout: BROWSER_PROTOCOL_TIMEOUT_MS,
       headless: process.env.BOXEL_SHOW_PRERENDER !== 'true',
       ...(launchArgs.length > 0 ? { args: launchArgs } : {}),
       ...(process.env.PUPPETEER_EXECUTABLE_PATH
@@ -188,6 +190,44 @@ export class BrowserManager {
       } catch (e) {
         log.warn('Error killing browser process:', e);
       }
+    }
+  }
+
+  // Whether the running Chrome answers a browser-level CDP call within
+  // `timeoutMs`. `Browser.getVersion` is served by the browser process, not a
+  // renderer, so a tab pegged by card code does not make it late; a browser
+  // that stops answering it stops answering the `Target.*` calls a teardown
+  // needs as well. The command is sent on a session of its own rather than
+  // through `browser.version()`, which answers from Puppeteer's cache after
+  // its first call and so never reaches Chrome again. With no browser running
+  // there is nothing to answer, and nothing to kill, so that reads as
+  // responsive.
+  async answersWithin(timeoutMs: number): Promise<boolean> {
+    let browser = this.#browser;
+    if (!browser) {
+      return true;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        browser
+          .target()
+          .createCDPSession()
+          .then((session) =>
+            session
+              .send('Browser.getVersion')
+              .finally(() => void session.detach().catch(() => undefined)),
+          )
+          .then(
+            () => true,
+            () => false,
+          ),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), timeoutMs);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 

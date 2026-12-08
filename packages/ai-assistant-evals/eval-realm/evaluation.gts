@@ -232,9 +232,17 @@ export class EvaluationCard extends CardDef {
   // nothing was written, and no card has to render. Writing anything fails
   // it.
   @field expectsNoWrites = contains(BooleanField);
+  // The browser blocks every popup the app opens on Boxel's secure origin,
+  // as it does a popup the assistant opens outside a click, so the app shows
+  // its "Open the popup" dialog in its place. For an evaluation of what the
+  // assistant tells the user when its popup is blocked.
+  @field blockSecurePopups = contains(BooleanField);
   // Per prompt, in order: the skill files that cover it. The runner checks
   // each prompt's reads against them. Empty means no routing check.
   @field expectedReads = containsMany(PromptReads);
+  // Groups of skill files that must all be read before the run's first
+  // write; any one file of a group meets it. Empty means no such check.
+  @field readBeforeFirstWrite = containsMany(PromptReads);
 
   @field sessionReports = linksToMany(() => EvaluationReportCard, {
     query: {
@@ -273,6 +281,10 @@ export class EvaluationCard extends CardDef {
             <p class='hint'>Conversation only: the run passes without a write or
               a rendered card, and any write fails it.</p>
           {{/if}}
+          {{#if @model.blockSecurePopups}}
+            <p class='hint'>The runner simulates a browser that blocks the Boxel
+              popup, so the app shows its “Open the popup” dialog instead.</p>
+          {{/if}}
           <@fields.successCriteria />
         </section>
 
@@ -285,6 +297,25 @@ export class EvaluationCard extends CardDef {
                 <li><Reads /></li>
               {{/each}}
             </ol>
+          </section>
+        {{/if}}
+
+        {{#if (gt @model.readBeforeFirstWrite.length 0)}}
+          <section>
+            <h2>Read before the first write</h2>
+            <p class='hint'>Each group must be read before the assistant writes
+              anything.</p>
+            <ul class='follow-ups'>
+              {{#each @model.readBeforeFirstWrite as |group|}}
+                {{#if (gt group.files.length 0)}}
+                  <li>
+                    {{#each group.files as |file index|}}
+                      {{#if (gt index 0)}} or {{/if}}<code>{{file}}</code>
+                    {{/each}}
+                  </li>
+                {{/if}}
+              {{/each}}
+            </ul>
           </section>
         {{/if}}
 

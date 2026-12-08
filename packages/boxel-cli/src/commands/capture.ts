@@ -7,15 +7,12 @@ import {
   RealmPaths,
 } from '@cardstack/runtime-common/paths';
 import { resolveRealmAuthenticator } from '../lib/auth-resolver.ts';
-import {
-  OAUTH_HELP_NOTES,
-  OAUTH_REFUSALS,
-  describeInsufficientScope,
-} from '../lib/oauth-refusals.ts';
+import { describeInsufficientScope } from '../lib/oauth-refusals.ts';
 import { cliLog } from '../lib/cli-log.ts';
 import { FG_CYAN, FG_GREEN, FG_RED, RESET } from '../lib/colors.ts';
 import { describeFetchError } from '../lib/describe-fetch-error.ts';
 import {
+  fetchWithSession,
   getProfileManager,
   type ProfileManager,
 } from '../lib/profile-manager.ts';
@@ -43,8 +40,8 @@ import {
  * only durable for captures the server persists (canonical captures) — a
  * capture returned inline-only has `url: null` and is reported as an error
  * in that mode. The server answers a capture made with an OAuth token with
- * its bytes and no URL, so a profile signed in with OAuth refuses
- * `--url-only` before making a request.
+ * its bytes and no URL, so on a profile signed in with OAuth `--url-only`
+ * captures with a realm-server session the realm server mints for it.
  */
 
 const DEFAULT_MAX_WAIT_SECONDS = 120;
@@ -165,17 +162,6 @@ export async function capture(
   cardUrl: string | undefined,
   options: CaptureOptions = {},
 ): Promise<CaptureResult> {
-  if (
-    options.urlOnly &&
-    !options.realmSecretSeed &&
-    !options.authenticator &&
-    !options.serverFetch &&
-    (options.profileManager ?? getProfileManager()).getActiveProfile()?.profile
-      .oauth
-  ) {
-    return topLevelError(OAUTH_REFUSALS.captureUrlOnly);
-  }
-
   // Assemble the jobs: one server request (one settle) per card.
   let jobs: CaptureJob[];
   if (options.specPath) {
@@ -281,12 +267,9 @@ export async function capture(
           `${e instanceof Error ? e.message : String(e)} — pass --as-user`,
         );
       }
-      let token = mintRealmServerToken(options.realmSecretSeed, asUser);
-      serverFetch = async (url, init) => {
-        let headers = new Headers(init?.headers);
-        headers.set('Authorization', token);
-        return fetch(url, { ...init, headers });
-      };
+      serverFetch = fetchWithSession(
+        mintRealmServerToken(options.realmSecretSeed, asUser),
+      );
     } else if (resolution.mode === 'injected') {
       // Test fakes route every URL through the one injected authenticator.
       serverFetch = (url, init) => authenticator.authedRealmFetch(url, init);
@@ -300,6 +283,19 @@ export async function capture(
       let active = pm.getActiveProfile();
       if (active?.profile.oauth) {
         realmServerUrl ??= active.profile.realmServerUrl;
+        if (options.urlOnly) {
+          // The realm server answers an OAuth capture with its bytes and no
+          // served URL, so `--url-only` captures with a realm-server session
+          // the realm server mints for the profile instead
+          // (`boxel:sign-in-as-you`).
+          let session: string;
+          try {
+            session = await pm.getOrRefreshServerToken();
+          } catch (e) {
+            return topLevelError(e instanceof Error ? e.message : String(e));
+          }
+          serverFetch = fetchWithSession(session);
+        }
       }
     }
   }
@@ -312,6 +308,7 @@ export async function capture(
   let usedFileNames = new Set<string>();
   let entries: CaptureManifestEntry[] = [];
   let regions: Record<string, unknown> = {};
+  let profileManager = options.profileManager ?? getProfileManager();
   for (let job of jobs) {
     let jobResult = await runJob(job, {
       authenticator,
@@ -323,6 +320,8 @@ export async function capture(
       usedFileNames,
       maxWaitMs: options.maxWaitMs ?? DEFAULT_MAX_WAIT_SECONDS * 1000,
       sleep: options.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))),
+      signInAgain: profileManager.signInAgainCommand(),
+      heldScope: profileManager.oauthScope(),
     });
     entries.push(...jobResult.entries);
     if (jobResult.regions !== undefined) {
@@ -386,6 +385,11 @@ interface JobContext {
   usedFileNames: Set<string>;
   maxWaitMs: number;
   sleep: (ms: number) => Promise<void>;
+  // What to run to sign the profile in again when its OAuth connection
+  // lacks a scope a request needs, and the scopes it holds (space-separated,
+  // undefined when not recorded), so the refusal names only what it lacks.
+  signInAgain: string;
+  heldScope: string | undefined;
 }
 
 async function runJob(
@@ -430,6 +434,8 @@ async function runJob(
       let insufficientScope = describeInsufficientScope(
         response,
         'Reading the card',
+        ctx.signInAgain,
+        ctx.heldScope,
       );
       if (insufficientScope) {
         return fail(insufficientScope);
@@ -517,6 +523,8 @@ async function runJob(
     let insufficientScope = describeInsufficientScope(
       response,
       'Capturing a card',
+      ctx.signInAgain,
+      ctx.heldScope,
     );
     if (insufficientScope) {
       return fail(insufficientScope);
@@ -774,7 +782,6 @@ export function registerCaptureCommand(program: Command): void {
     .description(
       'Capture a card via the realm server: writes image or PDF files (or prints served URLs) plus a per-capture manifest',
     )
-    .addHelpText('after', OAUTH_HELP_NOTES.capture)
     .argument(
       '[card-url]',
       'Card instance URL or @cardstack/<realm>/<path> identifier (omit when using --spec)',
@@ -833,7 +840,7 @@ export function registerCaptureCommand(program: Command): void {
     )
     .option(
       '--realm-secret-seed',
-      'Administrative auth: prompt for a realm secret seed and mint tokens locally instead of using a Matrix profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)',
+      'Administrative auth: prompt for a realm secret seed and mint tokens locally instead of using the active profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)',
     )
     .option(
       '--as-user <matrix-id>',

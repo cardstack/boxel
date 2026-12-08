@@ -38,6 +38,7 @@ import {
   isHostedRealm,
   listedFavoriteRealmIdentifiers,
   orderedCatalogRealmURLs,
+  scrollNavItemIntoView,
   unreachableRealmServersMessage,
 } from '@cardstack/host/lib/workspace-list';
 import type MatrixService from '@cardstack/host/services/matrix-service';
@@ -92,6 +93,11 @@ const SCOPE_OPTIONS: { value: Scope; label: string }[] = [
   { value: 'all', label: 'All' },
   { value: 'hosted', label: 'Hosted' },
 ];
+
+// What a section says when Hosted hides everything in it.
+function hostedEmptyMessage(what: string) {
+  return `None of your ${what} are hosted. Switch to All to see them.`;
+}
 
 export default class Dashboard extends Component<Signature> {
   @service declare private matrixService: MatrixService;
@@ -248,22 +254,30 @@ export default class Dashboard extends Component<Signature> {
     return await this.restoreTask.perform(url);
   }
 
+  // Numbers restores as they start. Only the latest moves focus, so of two
+  // quick restores the one started last wins.
+  private restoreCount = 0;
+
   private restoreTask = task(
     async (url: string): Promise<string | undefined> => {
+      let restore = ++this.restoreCount;
       try {
         await this.realmServer.unarchiveRealm(url);
       } catch (error: any) {
         return error.message;
       }
-      await this.focusRestoredWorkspace(url);
+      await this.focusRestoredWorkspace(
+        url,
+        () => restore === this.restoreCount,
+      );
       return undefined;
     },
   );
 
   // Focus fell to the page when the restored workspace's row left. Unless the
-  // user has put it somewhere since, it goes to the restored workspace once
-  // that has loaded.
-  private async focusRestoredWorkspace(url: string) {
+  // user has put it somewhere since, or a later restore has started, it goes
+  // to the restored workspace once that has loaded.
+  private async focusRestoredWorkspace(url: string, isLatest: () => boolean) {
     let realmIdentifier = ri(url);
     try {
       // Loads the realm as its workspace does: the recent tiles' order reads
@@ -274,6 +288,9 @@ export default class Dashboard extends Component<Signature> {
       // The workspace reports its own load failure.
     }
     await renderSettled();
+    if (!isLatest()) {
+      return;
+    }
     let active = document.activeElement;
     // Focus the user has put somewhere stays. The cursor's container holds
     // focus while its item is out of view.
@@ -300,8 +317,10 @@ export default class Dashboard extends Component<Signature> {
         : container
             .querySelector('[data-archived-section]')
             ?.querySelector<HTMLElement>('button[aria-expanded]');
-    target?.focus({ preventScroll: true });
-    target?.scrollIntoView({ block: 'nearest' });
+    if (target) {
+      target.focus({ preventScroll: true });
+      scrollNavItemIntoView(target);
+    }
   }
 
   @action private loadArchivedRealms() {
@@ -334,13 +353,16 @@ export default class Dashboard extends Component<Signature> {
   }
 
   @cached
-  private get filteredCatalogRealmIdentifiers() {
-    return this.filterByScope(
-      orderedCatalogRealmURLs(
-        this.realmServer.displayedCatalogRealmIdentifiers,
-        this.realm.info,
-      ),
+  private get listedCatalogRealmIdentifiers() {
+    return orderedCatalogRealmURLs(
+      this.realmServer.displayedCatalogRealmIdentifiers,
+      this.realm.info,
     );
+  }
+
+  @cached
+  private get filteredCatalogRealmIdentifiers() {
+    return this.filterByScope(this.listedCatalogRealmIdentifiers);
   }
 
   @cached
@@ -372,9 +394,15 @@ export default class Dashboard extends Component<Signature> {
     return this.listedFavorites.length > 0;
   }
 
+  // Favorites is on the page only while there are favorites, so the list is
+  // empty only when Hosted hides them all.
+  private favoritesEmptyMessage = hostedEmptyMessage('favorites');
+
   private get userWorkspacesEmptyMessage(): string | null {
     if (this.scope === 'hosted' && this.userRealmIdentifiers.length === 0) {
-      return 'No matching results';
+      return this.realmServer.userRealmIdentifiers.length > 0
+        ? hostedEmptyMessage('workspaces')
+        : 'No workspaces yet. Switch to All to create one.';
     }
     return null;
   }
@@ -488,9 +516,12 @@ export default class Dashboard extends Component<Signature> {
   }
 
   private get catalogEmptyMessage() {
-    return this.scope === 'hosted'
-      ? 'No matching results'
-      : 'No catalogs yet. Add public realms with the gear.';
+    if (this.scope !== 'hosted') {
+      return 'No catalogs yet. Add public realms with the gear.';
+    }
+    return this.listedCatalogRealmIdentifiers.length > 0
+      ? hostedEmptyMessage('catalogs')
+      : 'No catalogs yet. Switch to All to add one.';
   }
 
   // Listings aren't hosted workspaces, so Hosted hides the shelf.
@@ -593,7 +624,7 @@ export default class Dashboard extends Component<Signature> {
     flyout: realmListFlyout(
       'Favorites',
       () => this.favoriteRealmIdentifiers,
-      () => 'No matching results',
+      () => this.favoritesEmptyMessage,
     ),
   };
 
@@ -628,7 +659,11 @@ export default class Dashboard extends Component<Signature> {
     flyout: realmListFlyout(
       'Catalogs',
       () => this.filteredCatalogRealmIdentifiers,
-      () => this.catalogEmptyMessage,
+      // The gear is on the section, not in the flyout.
+      () =>
+        this.scope === 'hosted'
+          ? this.catalogEmptyMessage
+          : 'No catalogs yet. Add one from the Catalogs section.',
     ),
   };
 
@@ -798,8 +833,10 @@ export default class Dashboard extends Component<Signature> {
                   {{/each}}
                 </ul>
               {{else}}
-                <p class='group-empty' data-test-favorites-empty>No matching
-                  results</p>
+                <p
+                  class='group-empty'
+                  data-test-favorites-empty
+                >{{this.favoritesEmptyMessage}}</p>
               {{/if}}
             </section>
           {{/if}}

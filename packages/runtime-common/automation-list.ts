@@ -76,6 +76,12 @@ export interface AutomationSummaryCurrentRun {
   milestone: string | null;
   // Null before the script reports a task inside the milestone.
   task: string | null;
+  // The run's script is over and its commit has begun, so Boxel is committing
+  // what the script wrote.
+  committing: boolean;
+  // The run waits for batched AI between passes, in `milestone`, the one its
+  // pass sent the batched AI requests from.
+  waiting: boolean;
 }
 
 export interface AutomationSummaryAttributes {
@@ -107,7 +113,8 @@ export interface AutomationSummaryAttributes {
   // leaving out Previews: a run its triggers started, or a Run now.
   lastResult: AutomationRunResult | null;
   lastFinishedAt: string | null;
-  // The automation's run in progress, leaving out a Preview, or null.
+  // The automation's run in progress, leaving out a Preview, or null: the
+  // run running, or else the run waiting for batched AI.
   currentRun: AutomationSummaryCurrentRun | null;
   // The automation's open batches of AI requests (`readOpenAIBatches`): how
   // many there are and the earliest deadline among them, or null when there
@@ -410,8 +417,9 @@ export async function readLastRunsOf(
 }
 
 // Each automation's run in progress, leaving out Previews, as
-// `readCurrentRunMilestones` picks it, with the milestone its script last
-// reported and the last task inside that milestone.
+// `readCurrentRunMilestones` picks it (the run running, or else the run
+// waiting for batched AI), with the milestone its script last reported and
+// the last task inside that milestone.
 async function readCurrentRunsOf(
   querier: Querier,
   ids: string[],
@@ -422,6 +430,8 @@ async function readCurrentRunsOf(
   }
   let rows = (await querier([
     'SELECT DISTINCT ON (r.automation_id) r.automation_id, r.id, r.started_at,',
+    'COALESCE(r.script_ended_at, r.commit_started_at) IS NOT NULL AS committing,',
+    "r.state = 'waiting' AS waiting,",
     'm.name, t.text AS task',
     'FROM automation_runs r LEFT JOIN LATERAL (',
     'SELECT position, name FROM automation_run_milestones',
@@ -433,12 +443,14 @@ async function readCurrentRunsOf(
     ') t ON TRUE',
     'WHERE r.automation_id IN',
     ...inList(ids),
-    "AND r.state = 'running' AND NOT r.dry_run",
-    'ORDER BY r.automation_id, r.started_at DESC NULLS LAST, r.id',
+    "AND r.state IN ('running', 'waiting') AND NOT r.dry_run",
+    "ORDER BY r.automation_id, r.state = 'running' DESC, r.started_at DESC NULLS LAST, r.id",
   ] as Expression)) as {
     automation_id: string;
     id: string;
     started_at: unknown;
+    committing: boolean;
+    waiting: boolean;
     name: string | null;
     task: string | null;
   }[];
@@ -448,6 +460,8 @@ async function readCurrentRunsOf(
       startedAt: iso(row.started_at),
       milestone: row.name ?? null,
       task: row.task ?? null,
+      committing: Boolean(row.committing),
+      waiting: Boolean(row.waiting),
     };
     currentRuns.set(row.automation_id, run);
   }

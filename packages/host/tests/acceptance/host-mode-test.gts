@@ -19,9 +19,11 @@ import { module, test } from 'qunit';
 
 import {
   Deferred,
+  hostRouteAddress,
   isCardInstance,
   validateHostRoutes,
   VirtualNetwork,
+  type CardAPIForMatching,
   type HostRoute,
   type HostRouteTypeInfo,
   type HostRoutingRule,
@@ -196,6 +198,71 @@ class StubMalformedDynamicRoutingHostModeService extends StubDynamicRoutingHostM
   }
 }
 
+// A page served on a host URL whose URL and path differ from the realm's:
+// the realm `https://app.boxel.ai/example-user/example-blog/` at its Boxel
+// Space URL. The server translates the realm's URL to the host URL in every
+// response there, the page's config included, so the config names the host
+// URL and the realm's own URL never reaches the page. No test server
+// translates, so the stub gives the config as the server sends it.
+const HOST_URL_ORIGIN = 'https://example-user.boxel.space';
+const HOST_URL = `${HOST_URL_ORIGIN}/example-blog/`;
+const HOST_URL_REALM_URL = 'https://app.boxel.ai/example-user/example-blog/';
+
+class StubHostURLHostModeService extends HostModeService {
+  get isActive() {
+    return true;
+  }
+
+  get hostModeOrigin() {
+    return HOST_URL_ORIGIN;
+  }
+
+  // A fixed route, and the serve rule the server adds for the dynamically
+  // routed page it served, both under the host URL's path.
+  get hostRoutingMap(): HostRoutingRule[] {
+    return [
+      { path: '/example-blog/about', id: `${HOST_URL}Page/about` },
+      { path: '/example-blog/posts/hello', id: `${HOST_URL}Post/hello` },
+    ];
+  }
+
+  get hostDynamicRoutesConfig(): HostDynamicRoutes {
+    let { routes, warnings } = validateHostRoutes(
+      [
+        { path: '/about', instance: { id: `${HOST_URL}Page/about` } },
+        { path: '/posts/:slug', card: './Post/:slug' },
+      ],
+      {
+        realmURL: new URL(HOST_URL),
+        virtualNetwork: new VirtualNetwork(),
+        lookupType: () => undefined,
+      },
+    );
+    let dropped = warnings.filter((w) => w.dropped);
+    if (dropped.length > 0) {
+      throw new Error(`test routes were dropped: ${JSON.stringify(dropped)}`);
+    }
+    return { realmURL: HOST_URL, routes };
+  }
+}
+
+// Registers `Stub` as the host mode service. The services that hold it are
+// made again too: the realm's index renders each card's head, whose og:url
+// is a link, so the link service may already hold the host mode service from
+// before, and the link navigation service may hold both. The link service is
+// looked up at once, as the app's boot does, so that `hrefTo` finds it.
+function useHostModeService(context: object, Stub: typeof HostModeService) {
+  let owner = getOwner(context)!;
+  let ownerWithUnregister = owner as {
+    unregister?: (fullName: string) => void;
+  };
+  ownerWithUnregister.unregister?.('service:host-mode-service');
+  owner.register('service:host-mode-service', Stub);
+  ownerWithUnregister.unregister?.('service:host-link-navigation');
+  ownerWithUnregister.unregister?.('service:host-route-links');
+  owner.lookup('service:host-route-links');
+}
+
 module('Acceptance | host mode tests', function (hooks) {
   // The `hrefTo` helper of the loader the app renders with, which the link
   // page's routed link calls. Set by the tests that use that page.
@@ -216,12 +283,7 @@ module('Acceptance | host mode tests', function (hooks) {
   let { setActiveRealms, setExpiresInSec, createAndJoinRoom } = mockMatrixUtils;
 
   hooks.beforeEach(function (this) {
-    let owner = getOwner(this)!;
-    let ownerWithUnregister = owner as {
-      unregister?: (fullName: string) => void;
-    };
-    ownerWithUnregister.unregister?.('service:host-mode-service');
-    owner.register('service:host-mode-service', StubHostModeService);
+    useHostModeService(this, StubHostModeService);
   });
 
   hooks.beforeEach(async function () {
@@ -1710,12 +1772,7 @@ module('Acceptance | host mode tests', function (hooks) {
     // capturing it out here would read the real page's origin instead.
 
     hooks.beforeEach(function (this) {
-      let owner = getOwner(this)!;
-      let ownerWithUnregister = owner as {
-        unregister?: (fullName: string) => void;
-      };
-      ownerWithUnregister.unregister?.('service:host-mode-service');
-      owner.register('service:host-mode-service', StubRoutingHostModeService);
+      useHostModeService(this, StubRoutingHostModeService);
     });
 
     test('a serve rule still renders its target card', async function (assert) {
@@ -1775,15 +1832,7 @@ module('Acceptance | host mode tests', function (hooks) {
       // transitions (it is a declared query param), so resolving a
       // realm-relative target against `hostModeOrigin` would turn every
       // redirect rule into an open redirect to a visitor-chosen origin.
-      let owner = getOwner(this)!;
-      let ownerWithUnregister = owner as {
-        unregister?: (fullName: string) => void;
-      };
-      ownerWithUnregister.unregister?.('service:host-mode-service');
-      owner.register(
-        'service:host-mode-service',
-        StubHijackedOriginHostModeService,
-      );
+      useHostModeService(this, StubHijackedOriginHostModeService);
 
       await visit('/test/tos');
 
@@ -1854,15 +1903,7 @@ module('Acceptance | host mode tests', function (hooks) {
     };
 
     hooks.beforeEach(function (this) {
-      let owner = getOwner(this)!;
-      let ownerWithUnregister = owner as {
-        unregister?: (fullName: string) => void;
-      };
-      ownerWithUnregister.unregister?.('service:host-mode-service');
-      owner.register(
-        'service:host-mode-service',
-        StubDynamicRoutingHostModeService,
-      );
+      useHostModeService(this, StubDynamicRoutingHostModeService);
       lookups = [];
       searchGate = undefined;
       searchStarted = undefined;
@@ -2026,15 +2067,7 @@ module('Acceptance | host mode tests', function (hooks) {
     });
 
     test('a malformed dynamic routes config falls back to loading the path as a card URL', async function (assert) {
-      let owner = getOwner(this)!;
-      let ownerWithUnregister = owner as {
-        unregister?: (fullName: string) => void;
-      };
-      ownerWithUnregister.unregister?.('service:host-mode-service');
-      owner.register(
-        'service:host-mode-service',
-        StubMalformedDynamicRoutingHostModeService,
-      );
+      useHostModeService(this, StubMalformedDynamicRoutingHostModeService);
 
       await visit('/test/Pet/mango');
 
@@ -2048,13 +2081,8 @@ module('Acceptance | host mode tests', function (hooks) {
       'after a full page load of a dynamically routed page',
       function (hooks) {
         hooks.beforeEach(function (this) {
-          let owner = getOwner(this)!;
-          let ownerWithUnregister = owner as {
-            unregister?: (fullName: string) => void;
-          };
-          ownerWithUnregister.unregister?.('service:host-mode-service');
-          owner.register(
-            'service:host-mode-service',
+          useHostModeService(
+            this,
             StubBootstrappedDynamicRoutingHostModeService,
           );
         });
@@ -2602,17 +2630,96 @@ module('Acceptance | host mode tests', function (hooks) {
     });
   });
 
+  module(
+    "on a host URL whose URL and path differ from the realm's",
+    function (hooks) {
+      hooks.beforeEach(function (this) {
+        useHostModeService(this, StubHostURLHostModeService);
+      });
+
+      test('the site is the host URL, and its paths are taken under it', function (assert) {
+        let hostModeService = getService('host-mode-service');
+
+        assert.strictEqual(hostModeService.siteURL, HOST_URL);
+        assert.strictEqual(
+          hostModeService.sitePath(new URL(`${HOST_URL}posts/hello?x=1#top`)),
+          'example-blog/posts/hello',
+        );
+        assert.strictEqual(
+          hostModeService.sitePath(new URL(`${HOST_URL_ORIGIN}/example-blog`)),
+          'example-blog',
+          'the site URL without its trailing slash is inside the site',
+        );
+        assert.strictEqual(
+          hostModeService.sitePath(new URL(`${HOST_URL_ORIGIN}/other-site/x`)),
+          undefined,
+          'another site on the same host is outside the site',
+        );
+        assert.strictEqual(
+          hostModeService.sitePath(new URL(`${HOST_URL_REALM_URL}posts/hello`)),
+          undefined,
+          "the realm's own URL is outside the site",
+        );
+      });
+
+      test("the routes are mounted at the host URL's path", function (assert) {
+        let hostModeService = getService('host-mode-service');
+
+        assert.deepEqual(
+          hostModeService.fixedRoutingRule('example-blog/about'),
+          { path: '/example-blog/about', id: `${HOST_URL}Page/about` },
+          'a fixed route of the realm is a fixed rule under the host path',
+        );
+        assert.strictEqual(
+          hostModeService.fixedRoutingRule('example-blog/posts/hello'),
+          null,
+          'the serve rule of the served page is left to the dynamic routes',
+        );
+      });
+
+      test("a routed link's address is taken from the host URL's routes", function (assert) {
+        let routes = getService('host-route-links').routes();
+        assert.strictEqual(
+          routes?.realmURL.href,
+          HOST_URL,
+          "the link code reads the routes of the page's config",
+        );
+        // Ids only, so only the virtual network is read.
+        let options = {
+          routes: routes!.routes,
+          realmURL: routes!.realmURL,
+          api: { virtualNetwork: new VirtualNetwork() } as CardAPIForMatching,
+        };
+        let address = (id: string) => {
+          let result = hostRouteAddress(
+            { kind: 'cards', cards: [id] },
+            options,
+          );
+          return result.ok ? result.address : result.reason;
+        };
+
+        assert.strictEqual(
+          address(`${HOST_URL}Post/hello`),
+          '/posts/hello',
+          'a card of a dynamic route',
+        );
+        assert.strictEqual(
+          address(`${HOST_URL}Page/about`),
+          '/about',
+          'the card of a fixed route',
+        );
+        assert.strictEqual(
+          address(`${HOST_URL_REALM_URL}Post/hello`),
+          'other-realm',
+          "a card on the realm's own URL is not a card of this site",
+        );
+      });
+    },
+  );
+
   module('with a custom subdomain', function (hooks) {
     hooks.beforeEach(function (this) {
-      let owner = getOwner(this)!;
-      let ownerWithUnregister = owner as {
-        unregister?: (fullName: string) => void;
-      };
-      ownerWithUnregister.unregister?.('service:host-mode-service');
-      owner.register(
-        'service:host-mode-service',
-        StubCustomSubdomainHostModeService,
-      );
+      useHostModeService(this, StubCustomSubdomainHostModeService);
     });
 
     test('visiting a card in host mode', async function (assert) {

@@ -74,11 +74,22 @@ export interface AutomationOperationDeclaration {
   operation: string;
 }
 
-// Another realm the automation's runs may read, as the card names it (a URL
-// or a prefix such as `@cardstack/catalog/`), ending in a slash. The payer
-// must be a direct writer of it (ADR 026 §1.6).
+// What a run may do in another realm its card names: read it, or read it and
+// stage writes there that commit with the run (ADR 026 §1.6). A card entry
+// without an access reads.
+export type AutomationRealmAccess = 'read' | 'write';
+export const AUTOMATION_REALM_ACCESS: readonly AutomationRealmAccess[] = [
+  'read',
+  'write',
+];
+
+// Another realm the automation's runs may reach, as the card names it (a URL
+// or a prefix such as `@cardstack/catalog/`), ending in a slash, and what the
+// runs may do there. The payer must be a direct writer of it whatever the
+// access (ADR 026 §1.6).
 export interface AutomationRealmDeclaration {
   realm: RealmIdentifier;
+  access: AutomationRealmAccess;
 }
 
 // The realms every run reads, whatever its card declares: the base and
@@ -178,6 +189,7 @@ export type AutomationProblemCode =
   | 'invalid-param'
   | 'invalid-batch-deadline'
   | 'invalid-realm'
+  | 'invalid-realm-access'
   | 'own-realm'
   | 'always-readable-realm'
   | 'duplicate-realm'
@@ -616,8 +628,8 @@ function readRealms(
         'invalid-realm',
         path,
         value === undefined
-          ? 'Every workspace the automation reads needs the workspace URL'
-          : `"${value}" is not a workspace URL; give the URL of the workspace the automation reads`,
+          ? 'Every workspace the automation reads or writes needs the workspace URL'
+          : `"${value}" is not a workspace URL; give the URL of the workspace the automation reads or writes`,
       );
       continue;
     }
@@ -629,7 +641,7 @@ function readRealms(
       report(
         'own-realm',
         path,
-        `Every run reads the automation's own workspace already; remove ${realm} from the workspaces the automation reads`,
+        `Every run reads the automation's own workspace already; remove ${realm} from the workspaces the automation reads or writes`,
       );
       continue;
     }
@@ -637,7 +649,7 @@ function readRealms(
       report(
         'always-readable-realm',
         path,
-        `Every run reads ${realm} already; remove ${realm} from the workspaces the automation reads`,
+        `Every run reads ${realm} already; remove ${realm} from the workspaces the automation reads or writes`,
       );
       continue;
     }
@@ -645,12 +657,31 @@ function readRealms(
       report(
         'duplicate-realm',
         path,
-        `The workspaces the automation reads name ${realm} more than once`,
+        `The workspaces the automation reads or writes name ${realm} more than once`,
       );
       continue;
     }
     seen.add(key);
-    realms.push({ realm });
+    // Only an entry that gives no access reads by default; any other value
+    // that isn't `read` or `write`, a non-string included, is refused.
+    let rawAccess = asRecord(item).access;
+    let access =
+      rawAccess === undefined ||
+      rawAccess === null ||
+      (typeof rawAccess === 'string' && rawAccess.trim() === '')
+        ? 'read'
+        : typeof rawAccess === 'string'
+          ? rawAccess.trim()
+          : JSON.stringify(rawAccess);
+    if (!AUTOMATION_REALM_ACCESS.includes(access as AutomationRealmAccess)) {
+      report(
+        'invalid-realm-access',
+        `realms.${index}.access`,
+        `"${access}" is not an access to ${realm}; give read or write`,
+      );
+      continue;
+    }
+    realms.push({ realm, access: access as AutomationRealmAccess });
   }
   return realms;
 }

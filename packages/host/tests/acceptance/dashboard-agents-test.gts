@@ -24,8 +24,6 @@ import {
 } from '../helpers';
 import {
   realmURL,
-  markHosted,
-  markPublishable,
   nameFromTip,
   setupDashboardTest,
 } from '../helpers/dashboard';
@@ -442,14 +440,12 @@ module('Acceptance | dashboard agents', function (hooks) {
         format: 'org.matrix.custom.html',
       });
       (getService('recent-cards-service') as any).add(`${realmURL}index`);
-      markPublishable(realmURL);
-      markHosted(realmURL);
       await click('[data-test-get-started-button]');
       await waitUntil(
         () =>
           find('[data-test-get-started-count]')
             ?.textContent?.replace(/\s+/g, ' ')
-            .trim() === '3 of 3 done',
+            .trim() === '2 of 2 done',
       );
 
       await click('[data-test-agent-describe-it]');

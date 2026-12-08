@@ -199,6 +199,10 @@ export function positionPopup(
   return { top, left, side };
 }
 
+// Sent by `inTopLayer` (`top-layer.gts`) on a panel it shows again, so
+// `anchorTo` places it before the browser paints it.
+export const SHOWN_AGAIN = 'pretui-shown-again';
+
 // Positions the popup against its anchor and keeps it placed across scroll/
 // resize (listeners live only while the popup is rendered — the modifier's
 // cleanup removes them on close). Exported as the kit's shared anchored-
@@ -233,8 +237,22 @@ export const anchorTo = modifier(
         el.style.transformOrigin = 'top left';
         el.style.transform = `scale(${settledScale})`;
       }
+      // A popover the browser hid has no box to measure. It's placed again
+      // when `inTopLayer` shows it again.
+      if (el.popover && !el.matches(':popover-open')) {
+        return;
+      }
+      // The anchor's width is measured on screen, and `min-width` applies in
+      // the panel's own CSS pixels, which a scaled ancestor and `scale`
+      // scale again, so it's divided by the scale the panel paints at.
       if (matchWidth) {
-        el.style.minWidth = `${anchor.getBoundingClientRect().width}px`;
+        let anchorWidth = anchor.getBoundingClientRect().width;
+        let minWidth = anchorWidth / paintedScale(el, anchor, settledScale);
+        // Writing an unchanged width on every scroll would force a second
+        // layout before the placement below measures the panel.
+        if (!(Math.abs(parseFloat(el.style.minWidth) - minWidth) < 0.01)) {
+          el.style.minWidth = `${minWidth}px`;
+        }
       }
       let { width, height } = settledSize(el, settledScale);
       let p = positionPopup(
@@ -250,18 +268,68 @@ export const anchorTo = modifier(
     apply();
     window.addEventListener('scroll', apply, { capture: true, passive: true });
     window.addEventListener('resize', apply);
+    el.addEventListener(SHOWN_AGAIN, apply);
     return () => {
       window.removeEventListener('scroll', apply, true);
       window.removeEventListener('resize', apply);
-      // A run that still scales sets the transform again, so a scale that
-      // returns to 1 leaves none behind to misplace the panel.
+      el.removeEventListener(SHOWN_AGAIN, apply);
+      // A run that still scales, or still matches width, sets these again,
+      // so a scale that returns to 1 leaves no transform behind to misplace
+      // the panel, and `matchWidth` turned off leaves no minimum width.
       if (scale !== undefined && scale !== 1) {
         el.style.removeProperty('transform');
         el.style.removeProperty('transform-origin');
       }
+      if (matchWidth) {
+        el.style.removeProperty('min-width');
+      }
     };
   },
 );
+
+// How many screen pixels one of the panel's CSS pixels paints as once it
+// settles: its scaled ancestors' scale times its own `scale`.
+function paintedScale(
+  el: HTMLElement,
+  anchor: HTMLElement,
+  settledScale: number,
+) {
+  let scale = settledSize(el, settledScale).width / layoutWidth(el);
+  if (scale > 0 && Number.isFinite(scale)) {
+    return scale;
+  }
+  // An empty panel has no width to measure, and one that opens from
+  // `scale: 0` paints none. In the top layer no ancestor scales it. A panel
+  // rendered in place has its anchor's scaled ancestors, so it takes the
+  // anchor's scale.
+  if (el.matches(':popover-open')) {
+    return settledScale;
+  }
+  let anchorScale = anchor.getBoundingClientRect().width / layoutWidth(anchor);
+  return (
+    (anchorScale > 0 && Number.isFinite(anchorScale) ? anchorScale : 1) *
+    settledScale
+  );
+}
+
+// The element's border-box width before any transform, unrounded, unlike
+// `offsetWidth`. An inline box's `width` is `auto`, so it takes
+// `offsetWidth`.
+function layoutWidth(el: HTMLElement) {
+  let style = getComputedStyle(el);
+  let width = parseFloat(style.width);
+  if (Number.isNaN(width)) {
+    return el.offsetWidth;
+  }
+  if (style.boxSizing !== 'border-box') {
+    width +=
+      parseFloat(style.paddingLeft) +
+      parseFloat(style.paddingRight) +
+      parseFloat(style.borderLeftWidth) +
+      parseFloat(style.borderRightWidth);
+  }
+  return width;
+}
 
 // The panel's box at the scale it settles at. A panel measured mid-way
 // through an opening transition reads smaller than it will be, and stays

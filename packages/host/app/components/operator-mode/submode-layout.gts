@@ -11,6 +11,7 @@ import { tracked } from '@glimmer/tracking';
 
 import { Badge } from '@cardstack/pretui/components/badge';
 import { ResizeHandle } from '@cardstack/pretui/components/resize-handle';
+import { bool, eq, not } from '@cardstack/pretui/helpers';
 import onClickOutside from 'ember-click-outside/modifiers/on-click-outside';
 import { restartableTask, timeout } from 'ember-concurrency';
 
@@ -18,7 +19,7 @@ import { modifier } from 'ember-modifier';
 import window from 'ember-window-mock';
 
 import { Avatar, IconButton } from '@cardstack/boxel-ui/components';
-import { bool, cn, cssVar, eq, not } from '@cardstack/boxel-ui/helpers';
+import { cn, cssVar } from '@cardstack/boxel-ui/helpers';
 
 import { BoxelIconWithText } from '@cardstack/boxel-ui/icons';
 
@@ -233,6 +234,20 @@ export default class SubmodeLayout extends Component<Signature> {
   // opens.
   private readSavedAiPanelWidthOnOpen = modifier(() => {
     this.savedAiPanelWidth = readSavedAiPanelWidth();
+  });
+
+  // The observer reports after layout, never during a render.
+  private reportAiPanelWidth = modifier((element: HTMLElement) => {
+    let observer = new ResizeObserver(() => {
+      this.aiAssistantPanelService.panelWidth = element.offsetWidth;
+    });
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      queueMicrotask(() => {
+        this.aiAssistantPanelService.panelWidth = 0;
+      });
+    };
   });
 
   // The handle reports only the widths the user sets.
@@ -650,7 +665,7 @@ export default class SubmodeLayout extends Component<Signature> {
           <div class='workspace-overlay'>
             <Dashboard
               @sections={{this.dashboardSections}}
-              @catalogRealmURL={{catalogRealmURL}}
+              @catalogRealmURL={{(catalogRealmURL)}}
             />
           </div>
         {{/if}}
@@ -719,6 +734,7 @@ export default class SubmodeLayout extends Component<Signature> {
           style={{cssVar ai-assistant-column-width=this.aiPanelWidthCss}}
           data-theme='dark'
           {{this.readSavedAiPanelWidthOnOpen}}
+          {{this.reportAiPanelWidth}}
         >
           <ResizeHandle
             class='ai-assistant-resize-handle'

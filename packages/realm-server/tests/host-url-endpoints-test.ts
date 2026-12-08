@@ -821,10 +821,10 @@ module(basename(import.meta.filename), function () {
         for (let [change, response] of Object.entries(refusals)) {
           assert.strictEqual(response.status, 403, `${change}: HTTP 403`);
           assert.true(
-            /error="insufficient_scope"/.test(
+            /error="insufficient_scope", .*scope="boxel:read boxel:write"/.test(
               response.headers['www-authenticate'] ?? '',
             ),
-            `${change}: names the missing scope`,
+            `${change}: names the held scope and the missing one: ${response.headers['www-authenticate']}`,
           );
         }
         assert.strictEqual(
