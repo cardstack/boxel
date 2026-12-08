@@ -1045,16 +1045,7 @@ export class PagePool {
       // layers): otherwise an affinity with admission waiters would
       // report `idle: true` and the manager would route to it as
       // bucket-0 even though new work would queue behind admission.
-      //
-      // An automation run's affinity holds one tab and never opens another
-      // (`#tabCapFor`), and a run keeps its tab for its whole script, so a
-      // run in the tab is enough to make the next one wait: the affinity is
-      // idle only while its tab serves nothing.
-      let idle =
-        tabsIdle &&
-        admissionIdle &&
-        (!isRunAffinityKey(affinityKey) ||
-          [...entries].every((entry) => entry.currentQueue === undefined));
+      let idle = tabsIdle && admissionIdle;
       let snapshotEntry: {
         idle: boolean;
         tabCount: number;
