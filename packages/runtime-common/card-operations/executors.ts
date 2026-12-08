@@ -17,6 +17,7 @@ import {
   isBinaryContentType,
   isJSONContentType,
 } from '../infer-content-type.ts';
+import { segmentNamesFile } from '../file-def-code-ref.ts';
 import { mergeRelationships } from '../merge-relationships.ts';
 import type { RealmPaths } from '../paths.ts';
 import { ensureTrailingSlash, type LocalPath } from '../paths.ts';
@@ -230,8 +231,16 @@ export interface CreateEntry extends EntryCommon {
   document?: BatchDocument;
   // The realm-relative directory the new card's type directory sits under.
   // Absent means the realm root, which is where a `POST` to the realm itself
-  // creates cards.
+  // creates cards. Side-loaded cards land under it too.
   directory?: string;
+  // The realm-relative path the new card is stored at, without `.json`, such
+  // as `blog/my-first-post`. It takes the place of the default path,
+  // `<directory>/<type directory>/<id>.json`, so the card has no type
+  // directory and the path is its id. The `lid` still names the card inside
+  // the batch, so other entries link to it by that. In a batch that mints its
+  // ids, only a create whose operation allows creation paths may name one
+  // (see `assertCreationPathAllowed`).
+  creationPath?: string;
 }
 
 // Replace what is stored at the target. Two targets take an update and they
@@ -2154,6 +2163,57 @@ export function stagedIdentity(
     getCardDirectoryName(adoptsFrom),
     id,
   ].join('/')}.json` as LocalPath;
+  return identityAt(intended, `a card created as "${id}"`, 'Invalid id', paths);
+}
+
+// The identity a card created at a creation path takes: the path is the card's
+// id, and its file is the path with `.json`. The path comes from the caller,
+// so it is held to what `stagedIdentity` holds an id and a directory to: each
+// segment is one plain name, which refuses an empty segment (a leading or
+// trailing `/` among them), `.`, `..` and a backslash; and the path that comes
+// back is the path that went in, which refuses a percent-encoded `..`, a `?`
+// or a `#`, and anything that resolves outside the realm. Its last segment
+// can't end in an extension the realm reads as a file's, since the card's id
+// would then name a file, and every later operation on it would be judged as
+// one. That includes `.json`: a creation path leaves it off.
+export function creationPathIdentity(
+  creationPath: string,
+  paths: RealmPaths,
+): StagedIdentity {
+  let segments = creationPath.split('/');
+  for (let segment of segments) {
+    assertPathSegment(
+      segment,
+      `segment "${segment}" of creation path "${creationPath}"`,
+      'Invalid creation path',
+    );
+  }
+  if (segmentNamesFile(segments[segments.length - 1])) {
+    throw new OperationFailure({
+      status: 400,
+      code: 'invalid-params',
+      title: 'Invalid creation path',
+      detail:
+        `creation path "${creationPath}" ends in a file's extension, so ` +
+        `the card's id would name a file; a creation path leaves off ".json"`,
+    });
+  }
+  return identityAt(
+    `${creationPath}.json` as LocalPath,
+    `a card created at "${creationPath}"`,
+    'Invalid creation path',
+    paths,
+  );
+}
+
+// The identity of the card stored at `intended`, refused where the realm
+// resolves that path to some other file.
+function identityAt(
+  intended: LocalPath,
+  what: string,
+  title: string,
+  paths: RealmPaths,
+): StagedIdentity {
   let url = paths.fileURL(intended);
   // `paths.local` throws for a URL that resolved outside the realm, which is
   // the loudest of the cases this is here to catch, so the comparison is made
@@ -2168,11 +2228,10 @@ export function stagedIdentity(
     throw new OperationFailure({
       status: 400,
       code: 'invalid-params',
-      title: 'Invalid id',
+      title,
       detail:
-        `a card created as "${id}" would be stored at ` +
-        `${resolved ?? url.href} rather than ${intended}, so the id and the ` +
-        `file would not name each other`,
+        `${what} would be stored at ${resolved ?? url.href} rather than ` +
+        `${intended}, so the id and the file would not name each other`,
     });
   }
   return { id: url.href.replace(/\.json$/, ''), path: intended };
@@ -2181,7 +2240,11 @@ export function stagedIdentity(
 // One name in a path, and nothing else. A separator would spread one card over
 // a path the caller did not ask for, and the relative names address a
 // directory rather than a card.
-function assertPathSegment(value: string, what: string): void {
+function assertPathSegment(
+  value: string,
+  what: string,
+  title = 'Invalid id',
+): void {
   if (
     value.length === 0 ||
     value === '.' ||
@@ -2191,18 +2254,48 @@ function assertPathSegment(value: string, what: string): void {
     throw new OperationFailure({
       status: 400,
       code: 'invalid-params',
-      title: 'Invalid id',
+      title,
       detail: `${what} is not a single path segment`,
     });
   }
+}
+
+// Refuses a creation path from a caller who may not read the realm, unless
+// the create they invoke allows one. Such a caller's batch mints its ids (see
+// `CommitBatchOptions.mintIds`) so that what a create answers never depends on
+// what is stored at a path of their choosing. A creation path is such a path:
+// a create there is refused when it is taken. So only a declared create that
+// accepts telling them so lets them name one (ADR 038 §1.4).
+export function assertCreationPathAllowed(
+  entry: CreateEntry,
+  { mintIds = false }: { mintIds?: boolean } = {},
+): void {
+  if (
+    entry.creationPath === undefined ||
+    !mintIds ||
+    entry.definition?.allowCreationPath
+  ) {
+    return;
+  }
+  throw new OperationFailure({
+    status: 403,
+    code: 'operation-not-permitted',
+    title: 'Operation not permitted',
+    detail:
+      `a caller who may not read the realm names the path a card is stored ` +
+      `at only through a create that allows it, and this create names ` +
+      `"${entry.creationPath}"`,
+  });
 }
 
 // The identity a create entry's card takes, whether the entry sent a document
 // or named an operation that mints the type. The `lid` index is consulted
 // first so the file a create writes and the link another entry records are
 // read from one place; an entry with no `lid` cannot be linked to, so its id
-// is minted here. With `mintIds` the id is minted whatever the entry names
-// (see `CommitBatchOptions.mintIds`).
+// is minted here. A creation path names the card's file and id whoever sends
+// it, once `assertCreationPathAllowed` has let it through. Otherwise, with
+// `mintIds` the id is minted whatever the entry names (see
+// `CommitBatchOptions.mintIds`).
 export function createIdentity(
   entry: CreateEntry,
   resource: CardResource | undefined,
@@ -2217,6 +2310,9 @@ export function createIdentity(
       return staged;
     }
   }
+  if (entry.creationPath !== undefined) {
+    return creationPathIdentity(entry.creationPath, paths);
+  }
   let type = resource?.meta?.adoptsFrom ?? entry.definition?.of;
   return lid !== undefined && mintIds
     ? mintedIdentity(type, lid, entry.directory, paths)
@@ -2225,22 +2321,44 @@ export function createIdentity(
 
 // Where a create's card will be stored, for the gate to match a grant's paths
 // against before anything is written. It is the path `createIdentity` stages:
-// the same type, id and directory go into the same path math. The file is
-// named only where the id is fixed before the batch runs, which is where the
-// create names a `lid` and the batch doesn't mint ids. Otherwise the realm
-// picks the id, so only the directory the card lands in is known.
+// the same type, id and directory, or the same creation path, go into the
+// same path math. The file is named where it is fixed before the batch runs:
+// at a creation path, and where the create names a `lid` and the batch doesn't
+// mint ids. Otherwise the realm picks the id, so only the directory the card
+// lands in is known.
 //
-// A `lid` or directory the path math refuses places the card nowhere, and
-// undefined comes back: only a grant with no path limit, in a rule with none,
-// can admit such a create, and staging it refuses it as it refuses any such
-// create.
+// A `lid`, directory or creation path the path math refuses places the card
+// nowhere, and undefined comes back: only a grant with no path limit, in a
+// rule with none, can admit such a create, and staging it refuses it as it
+// refuses any such create. So does a creation path the batch won't take from
+// its caller (see `assertCreationPathAllowed`).
 export function createLanding(
   adoptsFrom: CodeRef | undefined,
   lid: string | undefined,
   directory: string | undefined,
   paths: RealmPaths,
-  { mintIds = false }: { mintIds?: boolean } = {},
+  {
+    mintIds = false,
+    creationPath,
+    allowCreationPath = false,
+  }: {
+    mintIds?: boolean;
+    creationPath?: string;
+    allowCreationPath?: boolean;
+  } = {},
 ): CreateLanding | undefined {
+  if (creationPath !== undefined) {
+    if (mintIds && !allowCreationPath) {
+      return undefined;
+    }
+    let file: LocalPath;
+    try {
+      ({ path: file } = creationPathIdentity(creationPath, paths));
+    } catch {
+      return undefined;
+    }
+    return { directory: file.slice(0, file.lastIndexOf('/') + 1), file };
+  }
   let fixedId = mintIds ? undefined : lid;
   let path: LocalPath;
   try {

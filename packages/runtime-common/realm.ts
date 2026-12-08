@@ -421,15 +421,17 @@ import {
   loadPolicyToGate,
   newOperationScope,
   performsBuiltIn,
+  landingToGate,
+  placeCreate,
   readPlan,
   resolveGatedOperation,
   runOperation,
   scopeCallerFor,
 } from './card-operations/dispatch.ts';
 import type {
+  CreatePlacement,
   GatedOperation,
   GatedResolveOptions,
-  LandingFor,
   ReadPlan,
   RunOperationOptions,
 } from './card-operations/dispatch.ts';
@@ -448,7 +450,6 @@ import {
   pendingWriteHolds,
   pendingWriteRefusal,
   storedWriteRefusal,
-  type CreateLanding,
   grantCoversPath,
   grantsNaming,
   noteTargetRead,
@@ -464,7 +465,6 @@ import {
   type LoadedPolicy,
 } from './card-operations/gate.ts';
 import {
-  createLanding,
   namesForeignRealm,
   type AdmissionSubject,
 } from './card-operations/executors.ts';
@@ -499,6 +499,7 @@ import type { CallApiSender } from './card-operations/call-api.ts';
 import { withLocksAfterDrain } from './drain-before-locks.ts';
 import { requestDefinitionLookup } from './card-operations/request-definition-lookup.ts';
 import {
+  assertCreationPathEntry,
   assertTravelsInEnvelope,
   assertVersionableEntry,
   atEntry,
@@ -3732,6 +3733,10 @@ interface CardWriteAdmission {
   // Refuses, by throwing, a document whose side-loads a write the gate
   // admitted would stage.
   assertSideLoads(included: readonly unknown[] | undefined): void;
+  // For a create, the directory the realm placed its card in when the gate
+  // judged it, which is where the batch stages it (see `placeCreate`).
+  // Undefined where the realm placed no create, such as for an update.
+  directory?: string;
   // Refuses, by throwing, a create aimed at a directory beneath the realm's
   // root by a caller who may not read the realm. The card would land beneath
   // it, so whether the write succeeds depends on what is stored along the
@@ -9396,6 +9401,7 @@ export class Realm {
         target.kind === 'instance' && target.url !== entry.href
           ? { ...entry, href: target.url }
           : entry;
+      let placement: CreatePlacement | undefined;
       let { definition, decision } = await resolveGatedOperation(
         core,
         target,
@@ -9405,30 +9411,44 @@ export class Realm {
           // Where the entry's card lands if it creates one: a named create
           // mints the type its declaration names, and the base create the
           // type its resource adopts. An envelope create names no directory,
-          // so the card lands at the realm's root.
-          landing: (resolved) => {
+          // so the card lands at its creation path, in the directory its
+          // declaration names, or at the realm's root.
+          landing: async (resolved) => {
             let meta = canonical.data?.meta;
             let adoptsFrom =
               meta && typeof meta === 'object'
                 ? (meta as Record<string, unknown>).adoptsFrom
                 : undefined;
-            let type =
-              resolved.of ?? (isCodeRef(adoptsFrom) ? adoptsFrom : undefined);
-            return type
-              ? createLanding(
-                  type,
-                  canonical.lid,
-                  undefined,
-                  this.paths,
-                  this.#mintPosture(scope.coarseDeclined),
-                )
-              : undefined;
+            placement = await placeCreate(core, resolved, {
+              type:
+                resolved.of ?? (isCodeRef(adoptsFrom) ? adoptsFrom : undefined),
+              ...(canonical.lid === undefined ? {} : { lid: canonical.lid }),
+              ...(canonical.creationPath === undefined
+                ? {}
+                : { creationPath: canonical.creationPath }),
+              ...this.#mintPosture(scope.coarseDeclined),
+            });
+            return landingToGate(placement, scope.coarseDeclined);
           },
         },
       );
       assertTravelsInEnvelope(canonical, definition);
       assertVersionableEntry(canonical, definition);
-      return { entry: canonical, target, definition, decision, scope };
+      assertCreationPathEntry(canonical, definition);
+      let placed = placement as CreatePlacement | undefined;
+      if (placed?.refusal) {
+        throw placed.refusal;
+      }
+      return {
+        entry: canonical,
+        target,
+        definition,
+        decision,
+        scope,
+        ...(placed?.directory === undefined
+          ? {}
+          : { directory: placed.directory }),
+      };
     } catch (err: unknown) {
       throw atEntry(err, entry.position);
     }
@@ -9652,6 +9672,11 @@ export class Realm {
         transformed,
         batchEntry: {
           ...batchEntryFor(entry, definition),
+          // A create is staged in the directory the realm placed it in when
+          // the gate judged it.
+          ...(transformed.directory === undefined
+            ? {}
+            : { directory: transformed.directory }),
           ...(pending
             ? {
                 admit: (judged: AdmissionSubject | undefined) =>
@@ -16269,6 +16294,19 @@ export class Realm {
           title: 'Forbidden',
           detail: reservedWriteDestination(path) ?? reason,
         }),
+      // And a write beneath a file as the run's staging or its commit refuses
+      // it (see `#stageRunFiles` and `#realmPathClash`), by which of the two
+      // holds the file.
+      fileBeneathAFileRefusal: async (path, holder) =>
+        new OperationFailure({
+          status: 409,
+          code: 'path-clash',
+          title: 'Conflict',
+          detail:
+            (await staged(holder)) !== undefined
+              ? `This run has staged ${holder}, so ${path} can't be both a file and a directory`
+              : `The workspace holds a file at ${holder}, so ${path} would make one of them both a file and a directory`,
+        }),
       fileExists: async (path) =>
         (await staged(path)) !== undefined || (await core.fileExists(path)),
       readSourceFile: async (path) => {
@@ -19283,6 +19321,11 @@ export class Realm {
     }
     let lid =
       typeof primaryResource.lid === 'string' ? primaryResource.lid : undefined;
+    // Where the `POST` was aimed — the realm root, or a directory under it.
+    // The card's type directory is named beneath that, and the file beneath
+    // that, unless the type's own `create` names a directory for a `POST` to
+    // the root (see `placeCreate`).
+    let aimedAt = this.paths.local(new URL(request.url));
     // The gate's refusal and the batch's are answered from the one place, so a
     // card no grant admits and a card that does not exist get the same bytes
     // (see `#cardWriteRefusal`).
@@ -19294,24 +19337,20 @@ export class Realm {
         requestContext,
         () => this.#createTarget(primaryResource, requestContext),
         'create',
-        // Where the card lands: beneath the directory the `POST` was aimed at,
-        // as the batch entry below stages it, under the type a declared create
-        // mints or, for the built-in, the type the card adopts.
-        (definition, posture) =>
-          createLanding(
-            definition.of ?? primaryResource.meta?.adoptsFrom,
-            lid,
-            this.paths.local(new URL(request.url)),
-            this.paths,
-            posture,
-          ),
+        // Where the card lands, as the batch entry below stages it, under the
+        // type a declared create mints or, for the built-in, the type the
+        // card adopts.
+        (core, definition, posture) =>
+          placeCreate(core, definition, {
+            type: definition.of ?? primaryResource.meta?.adoptsFrom,
+            ...(lid === undefined ? {} : { lid }),
+            directory: aimedAt,
+            ...posture,
+          }),
       );
       admission.assertSideLoads(maybeIncluded);
-      // Where the `POST` was aimed — the realm root, or a directory under it.
-      // The card's type directory is named beneath that, and the file beneath
-      // that.
-      let directory = this.paths.local(new URL(request.url));
-      admission.assertDestination(directory);
+      admission.assertDestination(aimedAt);
+      let directory = admission.directory ?? aimedAt;
       let staged = await admission.staged(
         {
           // One entry, carrying its side-loads. A `POST` with `included` is
@@ -19327,7 +19366,7 @@ export class Realm {
         },
         { data: primaryResource as unknown as Record<string, unknown> },
       );
-      // A card this request mints lands beneath wherever it was aimed, whether
+      // A card this request mints lands where the realm placed it, whether
       // the type's own `create` or the built-in one mints it.
       let entry: BatchEntry =
         staged.op === 'create' ? { ...staged, directory } : staged;
@@ -20271,13 +20310,14 @@ export class Realm {
     // (see `#createTarget`).
     targetOf: () => OperationTarget | undefined,
     name: 'create' | 'update' | 'delete',
-    // For a create, where its card lands for the operation it resolved to,
-    // staged under the batch posture this caller writes with (see
+    // For a create, where the realm places its card for the operation it
+    // resolved to, under the batch posture this caller writes with (see
     // `#mintPosture`).
-    landing?: (
+    place?: (
+      core: OperationCore,
       definition: OperationDefinition,
       posture: { mintIds?: true },
-    ) => CreateLanding | undefined,
+    ) => Promise<CreatePlacement>,
   ): Promise<CardWriteAdmission> {
     let coarseDeclined = this.#coarseDeclined(requestContext);
     // A run resolves against the realm as it sees it, with the cards and
@@ -20292,18 +20332,31 @@ export class Realm {
       anonymousRequest: this.#anonymous.anonymousRequestFor(requestContext),
     });
     let target = targetOf();
+    let placement: CreatePlacement | undefined;
     let { definition, decision } = await this.#resolveCardWrite(
       core,
       target,
       name,
       scope,
-      landing
+      place
         ? {
-            landing: (resolved) =>
-              landing(resolved, this.#mintPosture(coarseDeclined)),
+            landing: async (resolved) => {
+              placement = await place(
+                core,
+                resolved,
+                this.#mintPosture(coarseDeclined),
+              );
+              return landingToGate(placement, coarseDeclined);
+            },
           }
         : {},
     );
+    let placed = placement as CreatePlacement | undefined;
+    if (placed?.refusal) {
+      throw placed.refusal;
+    }
+    let directory =
+      placed?.directory === undefined ? {} : { directory: placed.directory };
     // A create whose type can't be named resolves to the built-in, so an
     // override always has its target in hand.
     let override =
@@ -20374,6 +20427,7 @@ export class Realm {
         overrides,
         staged,
         batch,
+        ...directory,
         assertSideLoads,
         assertDestination,
         answer: async (response) => response,
@@ -20411,6 +20465,7 @@ export class Realm {
       overrides,
       staged,
       batch,
+      ...directory,
       assertSideLoads,
       assertDestination,
       answer: async (response) => {
@@ -20653,6 +20708,8 @@ export class Realm {
       ) {
         continue;
       }
+      const verbatim = operation;
+      let placement: CreatePlacement | undefined;
       let { definition, decision } =
         operation.kind === 'file'
           ? await resolveGatedOperation(
@@ -20670,10 +20727,24 @@ export class Realm {
               {
                 ...(loaded ? { loaded } : {}),
                 ...(operation.base === 'create'
-                  ? { landing: this.#verbatimLanding(write, operation) }
+                  ? {
+                      landing: async (resolved: OperationDefinition) => {
+                        placement = await this.#verbatimPlacement(
+                          core,
+                          write,
+                          verbatim,
+                          resolved,
+                        );
+                        return landingToGate(placement, coarseDeclined);
+                      },
+                    }
                   : {}),
               },
             );
+      let placed = placement as CreatePlacement | undefined;
+      if (placed?.refusal) {
+        throw placed.refusal;
+      }
       let pending = pendingWriteFor(
         operation.target,
         operation.base,
@@ -20705,6 +20776,11 @@ export class Realm {
             },
             caller,
           )),
+          // A declared create is staged where the realm placed it when the
+          // gate judged it.
+          ...(placed?.directory === undefined
+            ? {}
+            : { directory: placed.directory }),
           ...(left
             ? {
                 admit: (card: AdmissionSubject | undefined) =>
@@ -20942,30 +21018,33 @@ export class Realm {
   // The built-in lands exactly where it is written. A declaration is carried
   // out as an operations entry with the document as its payload (see
   // `#admitVerbatimWrites`), so its card lands where that entry stages it:
-  // under the type it mints, at the realm's root, with the realm picking the
-  // id unless the document names a local id.
-  #verbatimLanding(
+  // under the type it mints, in the directory the declaration names or at
+  // the realm's root, with the realm picking the id unless the document names
+  // a local id.
+  async #verbatimPlacement(
+    core: OperationCore,
     write: VerbatimWrite,
     operation: VerbatimOperation,
-  ): LandingFor {
-    return (definition) => {
-      if (performsBuiltIn('create', definition)) {
-        return {
+    definition: OperationDefinition,
+  ): Promise<CreatePlacement> {
+    if (performsBuiltIn('create', definition)) {
+      return {
+        landing: {
           directory: write.path.slice(0, write.path.lastIndexOf('/') + 1),
           file: write.path,
-        };
-      }
-      let lid = verbatimCardData(write.text)?.lid;
-      return createLanding(
+        },
+        directory: undefined,
+      };
+    }
+    let lid = verbatimCardData(write.text)?.lid;
+    return await placeCreate(core, definition, {
+      type:
         definition.of ??
-          (operation.target.kind === 'type'
-            ? operation.target.codeRef
-            : undefined),
-        typeof lid === 'string' ? lid : undefined,
-        undefined,
-        this.paths,
-      );
-    };
+        (operation.target.kind === 'type'
+          ? operation.target.codeRef
+          : undefined),
+      ...(typeof lid === 'string' ? { lid } : {}),
+    });
   }
 
   // The type a card document at `cardURL` adopts, resolved to an absolute

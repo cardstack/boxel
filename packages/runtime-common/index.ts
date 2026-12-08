@@ -2101,6 +2101,11 @@ export * from './card-operations/client.ts';
 // decorator that checks a label where it is written. Plain string handling,
 // reaching neither bxl nor a realm.
 export * from './card-operations/label.ts';
+// The directory a declared create stores its cards in, and the rules it is
+// held to, for the authoring decorator that checks a declaration where it is
+// written. Plain string handling over the path specifier, reaching neither bxl
+// nor a realm.
+export * from './card-operations/create-placement.ts';
 // The capability check's wire shapes and its cap, for the same reason and on
 // the same terms: a card asking `@context.canInvoke` or `@context.keyReadiness`
 // holds these and nothing
