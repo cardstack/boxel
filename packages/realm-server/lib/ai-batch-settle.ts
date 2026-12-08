@@ -37,12 +37,12 @@ const log = logger('ai-batch-settle');
 // the ones read longest ago first.
 const MAX_BATCHES_PER_PASS = 500;
 
-// How long after a batch submit was sent its record may stay open before the
-// settle job takes it for a submit cut off by a process stop. A submit waits
-// at most the outbound guard's total timeout (10 minutes) for OpenRouter's
-// answer, so a record still open well past that has no handler left to
-// close it.
-export const STOPPED_SUBMIT_GRACE_MS = 30 * 60 * 1000;
+// How long past its `answerBy` a batch submit's record may stay open before
+// the settle job takes it for a submit cut off by a process stop. The handler
+// records `answerBy` from its own outbound total timeout, so this holds
+// whatever that timeout is set to, and a handler still alive has given up
+// waiting and closed the record well before it.
+export const STOPPED_SUBMIT_GRACE_MS = 20 * 60 * 1000;
 
 // The most stopped submits one pass reports. The rest are the next pass's.
 const MAX_STOPPED_SUBMITS_PER_PASS = 100;
@@ -66,8 +66,9 @@ const MAX_STOPPED_SUBMITS_PER_PASS = 100;
 // record its batch. A submit cut off by a process stop is found from its own
 // environment's records instead: the submit handler records each submit
 // before sending it (`ai_batch_submits`), and each pass reports, with the
-// same tag, every record older than `STOPPED_SUBMIT_GRACE_MS` that the
-// handler never closed and whose batch has no row.
+// same tag, every record more than `STOPPED_SUBMIT_GRACE_MS` past the time
+// its handler would have stopped waiting that it never closed, and whose
+// batch has no row.
 //
 // `onProgress` is called after each batch, so the job can tell the queue it
 // is still making progress.
@@ -233,7 +234,7 @@ export async function settleAIBatches(
 // OpenRouter and record it.
 async function reportStoppedSubmits(dbAdapter: DBAdapter, now: Date) {
   let stopped = await claimStoppedAIBatchSubmits(dbAdapter, {
-    sentBefore: new Date(now.getTime() - STOPPED_SUBMIT_GRACE_MS),
+    answeredBefore: new Date(now.getTime() - STOPPED_SUBMIT_GRACE_MS),
     forgetBefore: new Date(now.getTime() - AI_BATCH_HOLD_SECONDS * 1000),
     limit: MAX_STOPPED_SUBMITS_PER_PASS,
   });

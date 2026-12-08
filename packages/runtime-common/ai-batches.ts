@@ -661,14 +661,17 @@ export interface AIBatchSubmit {
   estimatedUsd: number;
   // ISO time the submit was sent.
   sentAt: string;
+  // ISO time the handler stops waiting for OpenRouter's answer: its outbound
+  // total timeout from `sentAt`.
+  answerBy: string;
 }
 
 export async function recordAIBatchSubmit(
   dbAdapter: DBAdapter,
-  submit: Omit<AIBatchSubmit, 'sentAt'>,
+  submit: Omit<AIBatchSubmit, 'sentAt' | 'answerBy'> & { answerBy: Date },
 ): Promise<void> {
   await query(dbAdapter, [
-    'INSERT INTO ai_batch_submits (run_ai_reservation, run_id, acts_as, realm, automation_id, model, request_count, estimated_usd) VALUES (',
+    'INSERT INTO ai_batch_submits (run_ai_reservation, run_id, acts_as, realm, automation_id, model, request_count, estimated_usd, answer_by) VALUES (',
     param(submit.runAIReservation),
     ',',
     param(submit.runId),
@@ -684,7 +687,9 @@ export async function recordAIBatchSubmit(
     param(submit.requestCount),
     ',',
     param(submit.estimatedUsd),
-    ')',
+    ',',
+    param(submit.answerBy.toISOString()),
+    '::timestamptz)',
   ]);
 }
 
@@ -712,19 +717,19 @@ export async function recordAIBatchSubmitReported(
   ]);
 }
 
-// Claims, for reporting, each submit sent before `sentBefore` that nothing
-// has reported and whose batch has no `ai_batches` row: a submit its handler
-// never got back to. Each is stamped reported as it is claimed, so it is
+// Claims, for reporting, each submit whose handler stopped waiting before
+// `answeredBefore`, that nothing has reported, and whose batch has no
+// `ai_batches` row: a submit its handler never got back to. Each is stamped reported as it is claimed, so it is
 // returned once, even to passes that run at the same time. It first drops
 // the records it no longer needs: each one whose `ai_batches` row exists,
 // and each reported one sent before `forgetBefore`.
 export async function claimStoppedAIBatchSubmits(
   dbAdapter: DBAdapter,
   {
-    sentBefore,
+    answeredBefore,
     forgetBefore,
     limit,
-  }: { sentBefore: Date; forgetBefore: Date; limit: number },
+  }: { answeredBefore: Date; forgetBefore: Date; limit: number },
 ): Promise<AIBatchSubmit[]> {
   await query(dbAdapter, [
     'DELETE FROM ai_batch_submits s WHERE EXISTS (SELECT 1 FROM ai_batches b WHERE b.run_ai_reservation = s.run_ai_reservation)',
@@ -734,10 +739,10 @@ export async function claimStoppedAIBatchSubmits(
   ]);
   let rows = await query(dbAdapter, [
     'UPDATE ai_batch_submits SET reported_at = now() WHERE run_ai_reservation IN (',
-    'SELECT s.run_ai_reservation FROM ai_batch_submits s WHERE s.reported_at IS NULL AND s.sent_at <',
-    param(sentBefore.toISOString()),
+    'SELECT s.run_ai_reservation FROM ai_batch_submits s WHERE s.reported_at IS NULL AND s.answer_by <',
+    param(answeredBefore.toISOString()),
     '::timestamptz AND NOT EXISTS (SELECT 1 FROM ai_batches b WHERE b.run_ai_reservation = s.run_ai_reservation)',
-    'ORDER BY s.sent_at LIMIT',
+    'ORDER BY s.answer_by LIMIT',
     param(limit),
     'FOR UPDATE SKIP LOCKED) AND reported_at IS NULL RETURNING *',
   ]);
@@ -751,6 +756,7 @@ export async function claimStoppedAIBatchSubmits(
     requestCount: Number(row.request_count),
     estimatedUsd: Number(row.estimated_usd),
     sentAt: iso(row.sent_at)!,
+    answerBy: iso(row.answer_by)!,
   }));
 }
 

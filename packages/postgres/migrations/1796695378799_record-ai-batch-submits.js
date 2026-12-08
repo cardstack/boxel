@@ -4,14 +4,16 @@
 // (`run_ai_reservation`), with what an operator needs to record the batch:
 // the run, the person it acted as, its realm and automation (canonical
 // identifiers, as `ai_batches` spells them), the model, the request count and
-// the estimate. `sent_at` is when the submit was sent.
+// the estimate. `sent_at` is when the submit was sent, and `answer_by` when
+// the handler stops waiting for OpenRouter's answer (its outbound total
+// timeout from `sent_at`).
 //
 // The handler drops the row once the submit's outcome is known: OpenRouter
 // refused it, or it never left, or its batch's `ai_batches` row is written. A
 // submit whose outcome stays unknown is reported to Sentry, and the handler
 // stamps `reported_at`. A row the handler never got back to is a submit cut
 // off by a process stop: the settle job reports each row with no
-// `ai_batches` row that is older than any submit can wait, and stamps
+// `ai_batches` row whose `answer_by` has passed with a margin, and stamps
 // `reported_at` as it claims it, so it is reported once. That reads only
 // this environment's database, so a shared OpenRouter workspace raises no
 // report for another environment's batch. The settle job also drops each row
@@ -36,12 +38,13 @@ exports.up = (pgm) => {
       request_count integer NOT NULL,
       estimated_usd numeric NOT NULL,
       sent_at timestamptz NOT NULL DEFAULT now(),
+      answer_by timestamptz NOT NULL,
       reported_at timestamptz
     )
   `);
   pgm.sql(`
     CREATE INDEX IF NOT EXISTS ai_batch_submits_unreported_idx
-      ON ai_batch_submits (sent_at)
+      ON ai_batch_submits (answer_by)
       WHERE reported_at IS NULL
   `);
   pgm.sql(`

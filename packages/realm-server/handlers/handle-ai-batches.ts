@@ -45,6 +45,7 @@ import {
   sendResponseForUnprocessableEntity,
 } from '../middleware/index.ts';
 import { outboundLogContext } from '../lib/proxy-forward.ts';
+import { outboundSettings } from '../lib/outbound/client.ts';
 import { currentPricing } from '../lib/pricing.ts';
 import { checkAutomationModel } from '../lib/automation-models.ts';
 import {
@@ -336,7 +337,13 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
     // its outcome is known leaves a record the settle job reports. A submit
     // that can't be recorded isn't sent.
     try {
-      await recordAIBatchSubmit(dbAdapter, unrecorded);
+      await recordAIBatchSubmit(dbAdapter, {
+        ...unrecorded,
+        // The submit waits for OpenRouter's answer at most the outbound
+        // total timeout, so the settle job knows when no live handler can
+        // still close the record.
+        answerBy: new Date(Date.now() + outboundSettings().totalTimeoutMs),
+      });
     } catch (error) {
       await release();
       log.error(`could not record the batch submit of run ${run.id}`, error);

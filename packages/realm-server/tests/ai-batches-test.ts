@@ -67,6 +67,7 @@ import {
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 import { AllowedProxyDestinations } from '../lib/allowed-proxy-destinations.ts';
 import { mintRunToken } from '../lib/run-token.ts';
+import { outboundSettings } from '../lib/outbound/client.ts';
 import { handleSubmitAIBatch } from '../handlers/handle-ai-batches.ts';
 import { setSecretOpenFailureSink } from '../lib/secrets-at-rest/index.ts';
 import { logLinesDuring } from './helpers/log-capture.ts';
@@ -1149,8 +1150,10 @@ module(basename(import.meta.filename), function () {
       await switchOn();
       let { run, token } = await runningRun();
       submitAnswer = { status: 524, body: { error: 'A timeout occurred' } };
+      let before = Date.now();
 
       let response = await submit(token, twoRequests());
+      let after = Date.now();
 
       assert.strictEqual(
         response.status,
@@ -1169,6 +1172,19 @@ module(basename(import.meta.filename), function () {
         await submitRecords(),
         [{ reported: true }],
         'its record says it was reported, so the settle job doesn’t report it again',
+      );
+      let [{ answer_by }] = (await dbAdapter.execute(
+        'SELECT answer_by FROM ai_batch_submits',
+      )) as { answer_by: string | Date }[];
+      let timeout = outboundSettings().totalTimeoutMs;
+      let answerBy = new Date(answer_by).getTime();
+      assert.ok(
+        answerBy >= before + timeout,
+        'the record says when the submit stops waiting: the outbound total timeout from its send, no earlier',
+      );
+      assert.ok(
+        answerBy <= after + timeout,
+        'the record says when the submit stops waiting: the outbound total timeout from its send, no later',
       );
     });
 

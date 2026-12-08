@@ -785,10 +785,13 @@ stops after sending a submit and before learning its outcome, such as a
 realm-server stopped by a deploy while a submit waits on OpenRouter, sends
 no event itself. The submit handler records each submit in
 `ai_batch_submits` before sending it, and drops the record once the outcome
-is known, so the settle job finds the submit from that record: each pass
-reports every record more than 30 minutes old that no handler closed and
-whose batch has no row (`STOPPED_SUBMIT_GRACE_MS`), once, as an
-`outcome-unknown` event with the same extras plus `sentAt`.
+is known, so the settle job finds the submit from that record. The record
+holds `answer_by`, when the handler stops waiting for OpenRouter's answer
+(the realm server's outbound total timeout from the send). Each pass reports
+every record more than 20 minutes past its `answer_by`
+(`STOPPED_SUBMIT_GRACE_MS`) that no handler closed and whose batch has no
+row, once, as an `outcome-unknown` event with the same extras plus
+`sentAt`.
 
 The settle job works only from `ai_batches` rows and never reads
 OpenRouter's batch list. That list covers every batch in the workspace of

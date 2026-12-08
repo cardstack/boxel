@@ -708,24 +708,27 @@ module(basename(import.meta.filename), function (hooks) {
       requestCount: 2,
       estimatedUsd: ESTIMATED_USD,
     };
-    // A submit whose handler stopped before it learned the outcome.
+    let hourAgo = new Date(Date.now() - 3600_000);
+    // A submit whose handler stopped before it learned the outcome: it would
+    // have stopped waiting an hour ago.
     await recordAIBatchSubmit(dbAdapter, {
       ...submit,
       runAIReservation: 'reservation-stopped',
+      answerBy: hourAgo,
     });
     // A submit whose batch row was written, and whose record the handler
     // didn't get to drop.
     await recordAIBatchSubmit(dbAdapter, {
       ...submit,
       runAIReservation: recorded.runAIReservation,
+      answerBy: hourAgo,
     });
-    await dbAdapter.execute(
-      `UPDATE ai_batch_submits SET sent_at = now() - interval '1 hour'`,
-    );
-    // A submit still waiting on OpenRouter.
+    // A submit whose handler stopped waiting moments ago, within the grace,
+    // so it may still be closing its record.
     await recordAIBatchSubmit(dbAdapter, {
       ...submit,
       runAIReservation: 'reservation-in-flight',
+      answerBy: new Date(Date.now() - 60_000),
     });
 
     let sentry = startSentryCapture({ tracing: false });
@@ -769,7 +772,7 @@ module(basename(import.meta.filename), function (hooks) {
         { run_ai_reservation: 'reservation-in-flight', reported: false },
         { run_ai_reservation: 'reservation-stopped', reported: true },
       ],
-      'the record whose batch has a row is dropped, and the one in flight waits',
+      'the record whose batch has a row is dropped, and the one within the grace waits',
     );
   });
 
