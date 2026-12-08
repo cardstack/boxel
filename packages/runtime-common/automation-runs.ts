@@ -583,6 +583,46 @@ export type AutomationRunHeldCaps = Pick<
   | 'seconds'
 >;
 
+// The time a run's time limit counted, in milliseconds (`ms`). Each pass's
+// deadline counts from the pass's start, and the pass gets what the earlier
+// passes' tab time (`passesTabMs`) left of the limit, so the limit counts
+// those passes' tab time and the wall time of the pass the run is in, or
+// last ran, from its start until its script ended. That pass's time takes in
+// admission and the wait for a prerender tab. A wait for batched AI between
+// passes counts nothing, and neither does the run's commit. While the pass's
+// script is still running, `countingSince` is the pass's start and `ms`
+// leaves the pass out, so a reader adds the time since. The time is held to
+// the run's `seconds` cap when the run holds caps, since a timed-out run
+// ends a little after its deadline.
+export function automationRunTimeLimitUse(
+  run: Pick<
+    AutomationRun,
+    | 'state'
+    | 'startedAt'
+    | 'passStartedAt'
+    | 'passesTabMs'
+    | 'scriptEndedAt'
+    | 'finishedAt'
+    | 'heldCaps'
+  >,
+): { ms: number; countingSince: string | null } {
+  // A run that never waited counts from its start, as its deadline does.
+  let passStart =
+    run.passStartedAt ??
+    (run.state !== 'waiting' && run.passesTabMs === 0 ? run.startedAt : null);
+  let passEnd = run.scriptEndedAt ?? run.finishedAt;
+  if (passStart && !passEnd) {
+    return { ms: run.passesTabMs, countingSince: passStart };
+  }
+  let ms =
+    run.passesTabMs +
+    (passStart && passEnd
+      ? Math.max(0, Date.parse(passEnd) - Date.parse(passStart))
+      : 0);
+  let capMs = run.heldCaps ? run.heldCaps.seconds * 1000 : Infinity;
+  return { ms: Math.min(ms, capMs), countingSince: null };
+}
+
 // Records that `attempt` admitted the run, with the per-run caps it holds the
 // run to (`heldCaps`), in one write. The caps outlast the attempt: every call
 // the run makes is held to them (`readRunLimits`), and the automation's view

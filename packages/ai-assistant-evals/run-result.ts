@@ -51,6 +51,9 @@ export interface RunResult {
   skillFeatures: string[];
   // The evaluation's own time budget per prompt, when it sets one.
   secondsPerPrompt?: number;
+  // How many popups on Boxel's secure origin the browser blocked, when the
+  // evaluation sets `blockSecurePopups`.
+  securePopupsBlocked?: number;
   // Whether each question's covering skill was opened, when the evaluation
   // sets `expectedReads`.
   routing?: RoutingResult;
