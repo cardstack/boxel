@@ -514,11 +514,11 @@ module('grouper', (hooks) => {
       );
       let whole = groupOf(...events);
       assert.deepEqual(deadline(whole, LIMITS), {
-        at: at(87 + 60),
+        at: at(87 + 20 * 60),
         reason: 'push-timeout',
       });
       assert.strictEqual(
-        closedByClock(whole, at(87 + 59.999), LIMITS),
+        closedByClock(whole, at(87 + 20 * 60 - 0.001), LIMITS),
         undefined,
       );
     });
@@ -547,12 +547,33 @@ module('grouper', (hooks) => {
 
     test('an abandoned push closes at the push timeout after its latest write', (assert) => {
       let group = groupOf(pushEvent(0, 'P'), pushEvent(3, 'P'));
-      assert.strictEqual(closedByClock(group, at(62.999), LIMITS), undefined);
-      assert.strictEqual(closedByClock(group, at(63), LIMITS), 'push-timeout');
+      let timeout = 3 + 20 * 60;
+      assert.strictEqual(
+        closedByClock(group, at(timeout - 0.001), LIMITS),
+        undefined,
+      );
+      assert.strictEqual(
+        closedByClock(group, at(timeout), LIMITS),
+        'push-timeout',
+      );
       assert.deepEqual(
-        reasons(group, pushEvent(63, 'P'), LIMITS),
+        reasons(group, pushEvent(timeout, 'P'), LIMITS),
         { closeBefore: 'push-timeout' },
         'the push resuming after the timeout opens a further group',
+      );
+    });
+
+    test("a push's next batch, up to boxel-cli's 15-minute request timeout after its last, joins the same group", (assert) => {
+      let group = groupOf(pushEvent(0, 'P'), pushEvent(3, 'P'));
+      assert.deepEqual(
+        reasons(group, pushEvent(3 + 15 * 60, 'P'), LIMITS),
+        {},
+        'a batch 15 minutes after the last stays in the push',
+      );
+      assert.deepEqual(
+        reasons(group, event(3 + 15 * 60), LIMITS),
+        { closeBefore: 'author' },
+        "another writer's event still closes the push group at once",
       );
     });
 
@@ -723,7 +744,7 @@ module('grouper', (hooks) => {
         // timeout.
         pushEvent(200, 'Q'),
         pushEvent(203, 'Q'),
-        pushEvent(300, 'Q', { final: true }),
+        pushEvent(1500, 'Q', { final: true }),
       ];
     }
 
