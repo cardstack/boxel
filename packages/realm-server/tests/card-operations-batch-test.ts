@@ -4583,6 +4583,44 @@ module(basename(import.meta.filename), function () {
       }
     });
 
+    test('a create stored beneath a file another entry writes is refused, in either order, and nothing in the batch lands', async function (assert) {
+      let file: BatchEntry = {
+        op: 'create',
+        creationPath: 'notes',
+        document: { data: person('A file') },
+      };
+      let beneath: BatchEntry = {
+        op: 'create',
+        creationPath: 'notes.json/today',
+        document: { data: person('Beneath it') },
+      };
+      let cases: [string, BatchEntry[]][] = [
+        ['the file first', [file, beneath]],
+        ['the file beneath it first', [beneath, file]],
+        [
+          'beneath the file another entry’s local id lands at',
+          [
+            { op: 'create', lid: 'abc', document: { data: person('A file') } },
+            {
+              op: 'create',
+              creationPath: 'Person/abc.json/today',
+              document: { data: person('Beneath it') },
+            },
+          ],
+        ],
+      ];
+      for (let [label, entries] of cases) {
+        let { core, commits } = stub();
+        let failed = await refusal(core, entries);
+        assert.deepEqual(
+          failed,
+          { status: 400, code: 'invalid-params', entry: 1 },
+          `${label} is refused at the later entry`,
+        );
+        assert.strictEqual(commits.length, 0, `${label} lands nothing`);
+      }
+    });
+
     test('a creation path is held to what a card id is held to', async function (assert) {
       for (let creationPath of [
         '.',

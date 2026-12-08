@@ -2314,6 +2314,58 @@ function adoptsFromOf(content: string): CodeRef | undefined {
     : undefined;
 }
 
+// A file and a file stored beneath it can't both land, since the one path
+// would have to be a file and the directory holding the other. The realm
+// writes a batch's files one at a time, so a commit that reached the pair
+// would store the files ahead of the one that fails and leave them unindexed.
+// Refused here instead, whichever entry comes first, while the realm is still
+// untouched. Entries reach such a pair only through paths their caller names.
+function assertNoFileBeneathAFile(
+  writes: Map<LocalPath, StagedContent>,
+  appends: Map<LocalPath, string>,
+  writtenBy: Map<LocalPath, number>,
+  appendedBy: Map<LocalPath, number>,
+  positions: readonly EntryPosition[],
+): void {
+  let files = new Map<LocalPath, number>();
+  for (let path of appends.keys()) {
+    files.set(path, appendedBy.get(path)!);
+  }
+  for (let path of writes.keys()) {
+    files.set(path, writtenBy.get(path)!);
+  }
+  for (let [path, index] of files) {
+    let segments = path.split('/');
+    for (let depth = 1; depth < segments.length; depth++) {
+      let holder = segments.slice(0, depth).join('/') as LocalPath;
+      let owner = files.get(holder);
+      if (owner === undefined) {
+        continue;
+      }
+      let holderFirst = owner <= index;
+      let earlier = holderFirst
+        ? { index: owner, path: holder }
+        : { index, path };
+      let later = holderFirst
+        ? { index, path }
+        : { index: owner, path: holder };
+      throw new OperationFailure({
+        status: 400,
+        code: 'invalid-params',
+        title: 'Conflicting entries',
+        detail:
+          `entry ${positions[earlier.index]} writes ${earlier.path} and ` +
+          `entry ${positions[later.index]} writes ${later.path}; ${holder} ` +
+          `can't be both a file and the directory ${path} is stored in`,
+        meta: {
+          entry: positions[later.index],
+          conflictsWith: positions[earlier.index],
+        },
+      });
+    }
+  }
+}
+
 async function commitStaged(
   core: BatchCore,
   entries: BatchEntry[],
@@ -2477,6 +2529,7 @@ async function commitStaged(
       appends.delete(path);
     }
   }
+  assertNoFileBeneathAFile(writes, appends, writtenBy, appendedBy, positions);
   let deletes = [...deleted];
   // The file list is assembled, so the window that closes here is that
   // assembly and the refusals above it. Closed before the realm is reached
