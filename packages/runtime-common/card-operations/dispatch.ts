@@ -17,6 +17,9 @@ import {
   type OperationHistoryAccess,
 } from './read-history.ts';
 import { readAtRevisionOperation } from './read-at-revision.ts';
+import { dryRunRevertOperation } from './dry-run-revert.ts';
+import { revertHistoryOperation } from './revert-history.ts';
+import type { WriteContext } from '../realm-history.ts';
 import {
   hasTransforms,
   runInputTransform,
@@ -336,6 +339,9 @@ export interface RunOperationOptions {
   // recorded, once. It is judged as `resolveOperation` judges one, so a write
   // left to the lock and an archived realm's seal are refused here as there.
   gated?: GatedOperation;
+  // The context the request's writes carry, for an operation that commits
+  // its own batch rather than one the envelope stages: a revert.
+  writeContext?: WriteContext;
   // The metadata a response's headers are computed from, and no body: for a
   // `read` the four values the card+json headers rest on and no document, for
   // a `readSource` everything but the bytes. What a `HEAD`, or a conditional
@@ -632,6 +638,8 @@ const ALL_BASE_OPERATIONS: Readonly<Record<BaseOperation, true>> = {
   callApi: true,
   readHistory: true,
   readAtRevision: true,
+  dryRunRevert: true,
+  revertHistory: true,
 };
 
 // Keyed by kind for the lookup dispatch actually does, but built from a table
@@ -657,6 +665,8 @@ const CARRIED_BY: Readonly<Record<BaseOperation, readonly DefKind[]>> = {
   // `REALM_PATH_OPERATIONS`).
   readHistory: [],
   readAtRevision: [],
+  dryRunRevert: [],
+  revertHistory: [],
 };
 
 // The behaviors a target carries only under a name its type declares on
@@ -1833,6 +1843,15 @@ async function runBaseOperation(
         core,
         canonical,
         opts.gated?.decision,
+      );
+    case 'dryRunRevert':
+      return await dryRunRevertOperation(core, canonical, opts.gated?.decision);
+    case 'revertHistory':
+      return await revertHistoryOperation(
+        core,
+        canonical,
+        opts.gated?.decision,
+        opts.writeContext,
       );
     case 'explain':
       return await explainOperation(core, canonical);

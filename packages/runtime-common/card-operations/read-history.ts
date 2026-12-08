@@ -18,6 +18,7 @@ import {
 } from './dispatch.ts';
 import type { GateDecision } from './gate.ts';
 import { recordSafely } from './telemetry.ts';
+import type { RevertAccess } from './dry-run-revert.ts';
 import {
   OperationFailure,
   type OperationHistoryResult,
@@ -60,6 +61,9 @@ export interface OperationHistoryAccess {
   // The display names of Matrix users, looked up when they are read. A user
   // with no profile, or one the lookup can't reach, is left out.
   displayNames(users: string[]): Promise<Map<string, string>>;
+  // What a revert reads and writes besides the repo. A core without it
+  // reverts nothing, and both revert operations answer `history-unavailable`.
+  revert?: RevertAccess;
 }
 
 // The path a history operation reads, as the realm resolved its target.
@@ -230,7 +234,11 @@ export const HISTORY_READ_CHANNEL = 'boxel:history-read';
 
 export interface HistoryReadEvent {
   realm: string;
-  operation: 'readHistory' | 'readAtRevision';
+  operation:
+    | 'readHistory'
+    | 'readAtRevision'
+    | 'dryRunRevert'
+    | 'revertHistory';
   // `history`, `file`, `directory` or the refusal the reader gave, such as
   // `revision-not-found`, or `failed` for a read that threw.
   outcome: string;

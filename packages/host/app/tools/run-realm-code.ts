@@ -678,7 +678,7 @@ const MAX_INDEX_CALLS = {
 } as const;
 type LimitedIndexCall = keyof typeof MAX_INDEX_CALLS;
 
-// Calls that cannot be undone, that spend the user's credit, that change
+// Calls that delete, that spend the user's credit, that change
 // the state of a whole realm for a long time, or that fetch any URL with the
 // user's realm credentials (realm.fs.download). A script that may make one
 // names the call in its code. Such a run always waits for the user's click
@@ -688,7 +688,8 @@ type LimitedIndexCall = keyof typeof MAX_INDEX_CALLS;
 // so the panel and the click rule read the same list.
 const CLICK_REQUIRED_CALLS = {
   'realm.workspaces.delete': 'Deletes a workspace. This cannot be undone.',
-  'realm.fs.delete': 'Deletes a file. This cannot be undone.',
+  'realm.fs.delete':
+    "Deletes a file. It can be restored from the workspace's history.",
   'realm.images.generate': 'Generates images, which uses your credit.',
   'realm.index.fullReindex':
     'Indexes the whole workspace again from the start, which can take a long time.',
@@ -1894,8 +1895,8 @@ class RealmFsSession {
       case 'entries.search':
         return await this.searchEntriesFor(args[0], args[1]);
       // Deletes a file, one this run created or one that was there before
-      // the run. The run waits for the user's click, since the delete cannot
-      // be undone.
+      // the run. The run waits for the user's click, since getting the file
+      // back takes a revert from the realm's history.
       case 'fs.delete': {
         if (!this.namedCalls.has('realm.fs.delete')) {
           throw notNamedError('realm.fs.delete');
@@ -4298,8 +4299,8 @@ function failureReport(session: RealmFsSession, error: unknown): string {
   if (session.deleted.size > 0) {
     report += ` Files this run created and already deleted: ${[...session.deleted].join(', ')}`;
   }
-  // A delete of a file from before the run cannot be undone, so the
-  // model must know it happened.
+  // A delete of a file from before the run stays done until someone
+  // reverts it, so the model must know it happened.
   if (session.deletedExisting.size > 0) {
     report += ` Files that existed before this run and that it already deleted: ${[...session.deletedExisting].join(', ')}`;
   }

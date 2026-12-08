@@ -52,6 +52,7 @@ module(basename(import.meta.filename), function (hooks) {
   const auditor = '@auditor:localhost';
   const stranger = '@stranger:localhost';
   const fileAuditor = '@file-auditor:localhost';
+  const reverter = '@reverter:localhost';
   let historyRoot = mkdtempSync(join(tmpdir(), 'realm-history-grants-'));
   let testRealm: Realm;
   let request: RealmRequest;
@@ -88,6 +89,14 @@ module(basename(import.meta.filename), function (hooks) {
               {
                 operation: 'readHistory',
                 where: 'instance().title == "x"',
+              },
+              {
+                operation: 'dryRunRevert',
+                where: `actor() == "${reverter}"`,
+              },
+              {
+                operation: 'revertHistory',
+                where: `actor() == "${reverter}"`,
               },
             ],
           },
@@ -345,6 +354,73 @@ module(basename(import.meta.filename), function (hooks) {
       'file',
       'a realm writer reads the config card',
     );
+  });
+
+  async function revertEvents(): Promise<number> {
+    let [row] = await query(dbAdapter, [
+      'SELECT count(*)::int AS count FROM realm_change_events WHERE realm_id =',
+      param(realmId),
+      "::uuid AND intent->>'kind' = 'revert'",
+    ]);
+    return Number(row.count);
+  }
+
+  test('a grant of revertHistory reverts the files under its paths', async function (assert) {
+    await write('docs/a.txt', 'one\n');
+    let [target] = (await answer(auditor, 'readHistory', '/docs/')).revisions;
+    await write('docs/a.txt', 'two\n');
+
+    let preview = await answer(reverter, 'dryRunRevert', '/docs/', {
+      revision: target.id,
+    });
+    assert.deepEqual(
+      preview.plan.map(({ path }: { path: string }) => path),
+      ['docs/a.txt'],
+    );
+    let reverted = await answer(reverter, 'revertHistory', '/docs/', {
+      revision: target.id,
+      previewToken: preview.previewToken,
+    });
+    assert.strictEqual(reverted.kind, 'reverted');
+    assert.strictEqual(await revertEvents(), 1);
+
+    let nobody = await invoke(stranger, 'revertHistory', '/docs/', {
+      revision: target.id,
+      force: true,
+    });
+    assert.strictEqual(
+      nobody.status,
+      403,
+      'a caller no grant names is refused',
+    );
+  });
+
+  test('a revert that would restore the policy card is refused whole, and the restore authorizes nothing', async function (assert) {
+    await write('docs/a.txt', 'one\n');
+    let [target] = (await answer(auditor, 'readHistory', '/docs/')).revisions;
+    await write('docs/a.txt', 'two\n');
+    // The same policy, spelled differently, so a revert of the realm would
+    // write the policy card back.
+    await write('policies/main.json', JSON.stringify(policyCard, null, 2));
+
+    let preview = await invoke(reverter, 'dryRunRevert', '/', {
+      revision: target.id,
+    });
+    assert.strictEqual(preview.status, 403, 'the dry run is refused');
+    let refused = await invoke(reverter, 'revertHistory', '/', {
+      revision: target.id,
+      force: true,
+    });
+    assert.strictEqual(refused.status, 403, 'so is the revert');
+    let docs = await request
+      .get('/docs/a.txt')
+      .set('Accept', SupportedMimeType.CardSource)
+      .set(
+        'Authorization',
+        `Bearer ${createJWT(testRealm, writer, ['read', 'write', 'realm-owner'])}`,
+      );
+    assert.strictEqual(docs.text, 'two\n', 'no file in the plan changed');
+    assert.strictEqual(await revertEvents(), 0, 'nothing was journaled');
   });
 
   test('the compile leaves out grants that cannot apply, with an issue', async function (assert) {
