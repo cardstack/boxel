@@ -157,10 +157,11 @@ describe('CheckpointManager', () => {
     });
 
     it('names what a .git with no HEAD holds when git cannot read it', async () => {
-      // The state a reader finds when a repo is published before `git init`
-      // writes HEAD. The error lists the directory's entries and any init()
-      // staging directory, which tells a racing initializer apart from a
-      // repo left half-written.
+      // A `.git` with no HEAD, which init() never publishes but a repo made
+      // some other way (by hand, another boxel-cli version, a partial copy)
+      // can be. The error lists the directory's entries, showing how far that
+      // got, and any init() staging directory, one of which stays listed only
+      // when an init() was interrupted.
       let gitInternalDir = path.join(workspaceDir, '.boxel-history', '.git');
       fs.mkdirSync(path.join(gitInternalDir, 'hooks'), { recursive: true });
       fs.writeFileSync(path.join(gitInternalDir, 'description'), 'x\n');
