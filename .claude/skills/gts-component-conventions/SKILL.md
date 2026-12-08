@@ -1,6 +1,6 @@
 ---
 name: gts-component-conventions
-description: Styling and authoring conventions for `.gts` components and their CSS in the host and Pret UI packages, plus the content-tag `<template>`-detection hazards that silently break `.gts` parsing. Use whenever writing, reviewing, or refactoring a `.gts` component, a `<style scoped>` block, or a glimmer template — especially component-styling review passes ("apply these design-review notes", "clean up this component's CSS") and when a `.gts` file mysteriously fails to type-check or lints with phantom unused-import errors. Triggers on editing component markup/CSS, adding SVG icons, writing conditional class names, choosing colors or units, improving or designing a Pret UI component's API or behavior (benchmark against reference design systems), and any cascading "Cannot find name 'template'" or template-was-dropped symptom.
+description: Styling and authoring conventions for `.gts` components and their CSS in the host and Pret UI packages, plus how to diagnose a `<template>` that glint or ESLint silently fails to find in a `.gts` file. Use whenever writing, reviewing, or refactoring a `.gts` component, a `<style scoped>` block, or a glimmer template — especially component-styling review passes ("apply these design-review notes", "clean up this component's CSS") and when a `.gts` file mysteriously fails to type-check or lints with phantom unused-import errors. Triggers on editing component markup/CSS, adding SVG icons, writing conditional class names, choosing colors or units, improving or designing a Pret UI component's API or behavior (benchmark against reference design systems), and any cascading "Cannot find name 'template'" or template-was-dropped symptom.
 ---
 
 # `.gts` Component Conventions
@@ -8,7 +8,7 @@ description: Styling and authoring conventions for `.gts` components and their C
 Two things live here:
 
 1. **Design-review guidelines** (from Burcu) for component markup and CSS — apply when writing or reviewing any `.gts` component or `<style scoped>` block.
-2. **content-tag `<template>` hazards** — the parser gotchas that silently drop or mangle a template. Read part 2 the moment a `.gts` file fails to type-check or lints with phantom errors after an edit.
+2. **A missing `<template>`** — how to diagnose a template that a tool silently fails to find. Read part 2 the moment a `.gts` file fails to type-check or lints with phantom errors after an edit.
 
 Root font-size is the browser default **16px**, so `1rem === 16px`. There is no `html { font-size }` override.
 
@@ -36,7 +36,7 @@ Reserve `data-test-*` attributes for tests. The host production build strips the
 
 ### 2. Use scalable units (`rem`) instead of `px`
 
-Convert dimensional CSS values — `width`/`height`, `padding`, `margin`, `gap`, `border-radius`, `font-size`, `clip-path` offsets, positioning insets — to `rem` (divide px by 16). Prefer the existing `--boxel-sp-*`, `--boxel-font-*`, and radius tokens when one fits.
+Convert dimensional CSS values — `width`/`height`, `padding`, `margin`, `gap`, `border-radius`, `font-size`, `clip-path` offsets, positioning insets — to `rem` (divide px by 16). Prefer the existing `--boxel-sp-*`, `--boxel-font-size-*`, and radius tokens when one fits.
 
 ```css
 gap: 0.3125rem; /* was 5px */
@@ -44,32 +44,33 @@ padding: 0.1875rem 0.4375rem; /* was 3px 7px */
 font-size: 0.625rem; /* was 10px */
 ```
 
-**Leave as-is:** SVG-internal coordinates (`viewBox`, `cx`, `r`, `stroke-width`, path `d`), and JS pixel math against `getBoundingClientRect()` — those aren't CSS layout units. Hairline values stay in px, matching AGENTS.md: border widths (`1px`), focus outline widths and offsets (`2px`), `box-shadow` offsets, blurs and spreads, and `letter-spacing: 0.5px`. They should stay crisp rather than scale with font size.
+**Leave as-is:** SVG-internal coordinates (`viewBox`, `cx`, `r`, `stroke-width`, path `d`), and JS pixel math against `getBoundingClientRect()` — those aren't CSS layout units. Hairline values stay in px, matching AGENTS.md: border widths (`1px`), focus outline widths and offsets (`2px`), `box-shadow` offsets, blurs and spreads. They should stay crisp rather than scale with font size. Letter spacing is never px: themed code (Pret UI, cards, base) reads its typography role's token, such as `--boxel-body-letter-spacing`, and host app chrome uses the fixed `--boxel-lsp-*` steps.
 
 ### 3. Use semantic color tokens
 
-Reuse the token for the UI role so the color follows the active theme. Give new tokens role-based names and use semantic tokens for fallbacks. Define a shared token for a color role used across components, or a component-scoped custom property for a role local to one component. Keep raw color values and palette primitives out of component declarations.
+Read the contract token for the UI role directly, so the color follows the active theme. A contract token may fall back only to another contract token: `var(--card)` or `var(--card, var(--background))`, never `var(--card, var(--boxel-light))` or `var(--card, #fff)`. A per-instance knob the component documents may fall back to its contract token. Name a new shared token by its role, not its hue. Keep raw color values out of component declarations, and palette primitives out of themed ones (Pret UI, cards, base). Host app chrome, which no theme reaches, reads `--boxel-*` primitives where a role token would resolve wrong, such as the shades of a fixed-dark panel, hoisted into variables on the component root. A component that deliberately opts out of the theme, such as a capture keyed on file content, follows boxel-ui-guidelines' `use-boxel-design-tokens-for-theming.md`: its own prefixed variables point at the primitives, and a literal appears only for an exact value they don't carry.
 
-Pair a surface with its foreground token, such as `--background` with `--foreground` or `--card` with `--card-foreground`. Use `--primary` and `--primary-foreground` for primary UI. Use `--boxel-highlight`, `--boxel-highlight-hover`, and `--boxel-highlight-foreground` for highlight-specific styling.
+Pair a surface with its foreground token, such as `--background` with `--foreground` or `--card` with `--card-foreground`. Use `--primary` and `--primary-foreground` for primary actions and highlight fills. `--accent` and `--accent-foreground` are a separate role, not the highlight. `--boxel-highlight`, `--boxel-highlight-hover` and `--boxel-highlight-foreground` are fixed values that no theme changes, so use them only in host app chrome.
 
 | Palette primitive                               | Semantic role token             |
 | ----------------------------------------------- | ------------------------------- |
-| `--boxel-200` (muted surface / track)           | `--muted`                       |
-| `--boxel-450` / `--boxel-500` (secondary text)  | `--muted-foreground`            |
-| `--boxel-light` / `--boxel-dark` (base text/bg) | `--foreground` / `--background` |
+| `--boxel-100` (muted surface / track)           | `--muted`                       |
+| `--boxel-500` (secondary text)                  | `--muted-foreground`            |
+| `--boxel-450` (tertiary text)                   | `--subtle-foreground`           |
+| `--boxel-light` / `--boxel-dark` (base bg/text) | `--background` / `--foreground` |
 
 ```css
 /* Wrong — primitive palette, doesn't theme */
-color: var(--boxel-450);
-background-color: var(--boxel-200);
+color: var(--boxel-500);
+background-color: var(--boxel-100);
 /* Right — semantic role, themed light + dark */
 color: var(--muted-foreground);
 background-color: var(--muted);
 ```
 
-### 4. Use the `cn` helper for conditional class names
+### 4. Conditional class names: `cn` in host and card code, `data-*` state in Pret UI
 
-In Glimmer templates across Boxel packages, use `cn` to assemble conditional class names. Pass base classes as positional arguments and conditional classes as named boolean arguments. Prefer Pret UI's export where available and permitted by the package's import rules (ADR 009 §1.3).
+In host and card code, use `cn` to assemble conditional class names instead of inline `{{if}}`/`{{unless}}` inside a class string. Pass base classes as positional arguments and conditional classes as named boolean arguments. Import it from `@cardstack/boxel-ui/helpers`: Pret UI has no counterpart yet, so ADR 009 §1.3 allows the import.
 
 ```hbs
 {{! Wrong }}
@@ -81,21 +82,23 @@ In Glimmer templates across Boxel packages, use `cn` to assemble conditional cla
 
 The rewrite preserves the same class names in this example.
 
+In Pret UI, put a component's state on a `data-*` attribute (`data-state`, `data-size`, `data-kind`) and select on it in scoped CSS, such as `.pretui-btn[data-size='s']`, instead of toggling a class. Pret UI can't import boxel-ui's `cn` (ADR 009 §1.6); a change that needs a class helper there moves `cn` into `packages/pretui/helpers.gts` first. Moving an existing state class to a `data-*` attribute breaks anything that selects the old class, so update those uses in this repository in the same change, and give a use in another repository its own paired change or ticket.
+
 ### 5. SVGs: keep them separate, stroke/fill with `currentColor`
 
-- Factor SVG artwork into dedicated icon **components** (the repo convention — e.g. `selection-checkmark-icon.gts`) or `@cardstack/boxel-icons`, rather than duplicating raw `<svg>` markup. Ship compressed/optimized SVG.
-- Make the themeable parts `stroke='currentColor'` / `fill='currentColor'` so a parent can color the icon via `color:`. Parts that are intentionally a fixed brand color (e.g. a dark circle behind a themeable check) reference a token instead of a literal.
+- Use an icon from `@cardstack/boxel-icons` (e.g. `import CheckIcon from '@cardstack/boxel-icons/check'`) when one fits. Otherwise factor the SVG artwork into a dedicated icon **component**, rather than duplicating raw `<svg>` markup. Ship compressed/optimized SVG.
+- Make the themeable parts `stroke='currentColor'` / `fill='currentColor'` so a parent can color the icon via `color:`. Parts that are intentionally a fixed color (e.g. a dark circle behind a themeable check) reference a token instead of a literal: the role's contract token in themed code, a `--boxel-*` token only in host app chrome (§3).
 
 ```hbs
 {{! themeable check follows the parent's color }}
 <path d='…' stroke='currentColor' />
-{{! fixed dark disc → token, not a hex literal }}
+{{! host chrome: fixed dark disc → token, not a hex literal }}
 <circle cx='7' cy='7' r='7' fill='var(--boxel-highlight-foreground)' />
 ```
 
-### 6. Don't use the `font` shorthand
+### 6. Don't use the `font` shorthand in themed code
 
-The `font` shorthand requires (and therefore resets) `font-family`, so it drops the inherited themed family. Set the axes you actually mean — `font-weight`, `font-size`, `line-height` — and let `font-family` inherit. The bundled `--boxel-font-*` tokens (e.g. `--boxel-font-xs`) are themselves `size/line-height family` shorthands, so feeding them to `font:` is the same trap; use the split `--boxel-font-size-*` + `--boxel-line-height-*` tokens instead. Reserve `font:` for the rare case you deliberately want a non-themed family.
+The `font` shorthand requires (and therefore resets) `font-family`, so it drops the inherited themed family. In themed code (Pret UI, cards, base), set the axes you actually mean — `font-weight`, `font-size`, `line-height` — and let `font-family` inherit. The bundled `--boxel-font-*` tokens (e.g. `--boxel-font-xs`) are themselves `size/line-height family` shorthands, so feeding them to `font:` is the same trap; use the split `--boxel-font-size-*` + `--boxel-line-height-*` tokens instead. `font: inherit` is fine, since it inherits the family too.
 
 ```css
 /* Wrong — resets font-family off the themed family */
@@ -105,6 +108,8 @@ font-weight: 500;
 font-size: var(--boxel-font-size-xs);
 line-height: var(--boxel-line-height-xs);
 ```
+
+Host app chrome is the exception: no theme reaches it, so pinning the Boxel family is the point, and `font: 500 var(--boxel-font-xs)` is its house style.
 
 ### 7. Reach for an existing Pret UI component before hand-rolling
 
@@ -136,15 +141,15 @@ Worked example: the Switch review that produced this section measured the compon
 
 ---
 
-## Part 2 — content-tag `<template>` hazards
+## Part 2 — A missing `<template>`
 
-Glint and `ember-eslint-parser` use `content-tag` to parse `.gts` files. Its lexer can lose track of `<template>` tags after certain regex literals or comments. The [`.gts` gotchas in AGENTS.md](../../../AGENTS.md#gts-file-gotcha-regex-literals-can-break-content-tag) list the triggers and fixes.
+When a tool fails to find a `<template>` in a `.gts` file, its errors point away from the cause:
 
-### Recognizing it
+- glint reports cascading type errors starting with `Cannot find name 'template'` at the first `<template>` tag.
+- ESLint reports `no-unused-vars` on imports or variables that only the template uses, while type checking passes.
 
-- **Outside the template.** A troublesome regex literal can trigger cascading type errors starting with `Cannot find name 'template'` at the first `<template>` tag. Check regex edits before that tag.
-- **Inside the template.** A troublesome comment can cause the parser to drop the template body. Type checking may still pass while ESLint reports `no-unused-vars` on imports or variables the template uses. Inspect recent template and scoped-style comments before removing those references.
+No known input triggers this with the current glint, ESLint, Prettier and template-lint. Don't rewrite regex literals or template comments on a hunch: find the hunk that brings the errors back. Compare the file with the last version that parsed, reapply the changed hunks one at a time, and run `pnpm exec eslint <file>` from the package directory after each. A package whose lint config is `baseImportsOnlyConfig()` (Pret UI, experiments-realm, test-realm-cards) doesn't turn on `no-unused-vars`, so turn it on there with the repository's options (`NO_UNUSED_VARS` in `eslint/shared.mjs`):
 
-### Bisecting
-
-Compare the file with the last version that parsed and start with the regex and comment changes. If the trigger is unclear, preserve your edits and reapply the changed hunks one at a time to the last working version. From the package directory, run `pnpm exec eslint <file>` after each hunk to find where the errors return.
+```sh
+pnpm exec eslint --rule '{"@typescript-eslint/no-unused-vars": ["error", {"argsIgnorePattern": "^_", "varsIgnorePattern": "^_", "caughtErrors": "none"}]}' <file>
+```
