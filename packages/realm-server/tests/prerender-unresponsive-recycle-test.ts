@@ -307,12 +307,17 @@ module(basename(import.meta.filename), function (hooks) {
   let originalRecord = UnresponsiveTabTracker.prototype.record;
   let originalAnswersWithin = BrowserManager.prototype.answersWithin;
   let priorBudget: string | undefined;
+  // Closed here as well as in each test, so a test that times out before its
+  // own `finally` runs doesn't leave the gate's port bound for the next one.
+  let openGate: ReturnType<typeof startGate> | undefined;
 
   hooks.beforeEach(function () {
     priorBudget = process.env.RENDER_TIMEOUT_DIAGNOSTICS_BUDGET_MS;
   });
 
-  hooks.afterEach(function () {
+  hooks.afterEach(async function () {
+    await openGate?.close();
+    openGate = undefined;
     UnresponsiveTabTracker.prototype.record = originalRecord;
     BrowserManager.prototype.answersWithin = originalAnswersWithin;
     if (priorBudget === undefined) {
@@ -324,7 +329,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   test('a browser that still answers keeps running; only the wedged tab is retired', async function (assert) {
     assert.timeout(180_000);
-    let gate = startGate();
+    let gate = (openGate = startGate());
     let reports: UnresponsiveTabReport[] = [];
     let checks: Promise<boolean>[] = [];
     try {
@@ -366,7 +371,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   test('a browser that stops answering is killed under an in-flight visit, which renders on the new browser', async function (assert) {
     assert.timeout(180_000);
-    let gate = startGate();
+    let gate = (openGate = startGate());
     let reports: UnresponsiveTabReport[] = [];
     try {
       await gate.listen();
