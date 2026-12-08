@@ -9,9 +9,8 @@ import { cached } from '@glimmer/tracking';
 import { MarkdownStream } from '@cardstack/pretui/components/markdown-stream';
 import { MarkdownSurface } from '@cardstack/pretui/components/markdown-surface';
 import { Thinking } from '@cardstack/pretui/components/thinking';
+import { and, eq } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
-
-import { and, eq } from '@cardstack/boxel-ui/helpers';
 
 import { escapeHtmlOutsideCodeBlocks } from '@cardstack/runtime-common/helpers/html';
 import { markdownToHtml } from '@cardstack/runtime-common/marked-sync';
