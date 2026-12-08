@@ -10,7 +10,7 @@ import {
 
 import { getService } from '@universal-ember/test-support';
 import windowMock from 'ember-window-mock';
-import { module, test } from 'qunit';
+import { module, skip, test } from 'qunit';
 
 import {
   baseRealm,
@@ -41,6 +41,7 @@ const PLANNED = `${testRealmURL}automations/planned`;
 const DENVER = `${testRealmURL}automations/denver`;
 const TWO_ZONES = `${testRealmURL}automations/two-zones`;
 const AT_HOME = `${testRealmURL}automations/at-home`;
+const LOOKALIKE = `${testRealmURL}automations/lookalike`;
 const AUTOMATION_MODULE = rri('@cardstack/catalog/automation/automation');
 
 function trigger(kind: string, extra: Record<string, unknown> = {}) {
@@ -157,6 +158,33 @@ const atHomeJSON = {
           label: 'morning',
           expression: '30 7 * * *',
           timeZone: VIEWER_ZONE,
+        }),
+      ],
+    },
+  },
+};
+
+// A zone with another name whose clock reads January's moments as the
+// viewer's does. Undefined for a viewer zone with no such zone listed.
+const LOOKALIKE_ZONE = (
+  {
+    UTC: 'Europe/London',
+    'America/New_York': 'America/Toronto',
+  } as Record<string, string | undefined>
+)[VIEWER_ZONE];
+
+// A daily schedule in that zone.
+const lookalikeJSON = {
+  data: {
+    ...atHomeJSON.data,
+    attributes: {
+      ...atHomeJSON.data.attributes,
+      cardInfo: { name: 'Lookalike desk', summary: null },
+      triggers: [
+        trigger('cron', {
+          label: 'morning',
+          expression: '30 7 * * *',
+          timeZone: LOOKALIKE_ZONE ?? VIEWER_ZONE,
         }),
       ],
     },
@@ -387,6 +415,7 @@ module('Acceptance | automation view', function (hooks) {
         'automations/denver.json': denverJSON,
         'automations/two-zones.json': twoZonesJSON,
         'automations/at-home.json': atHomeJSON,
+        'automations/lookalike.json': lookalikeJSON,
         'automations/planned.json': {
           ...automationJSON,
           data: {
@@ -2582,7 +2611,6 @@ module('Acceptance | automation view', function (hooks) {
         triggers: [{ label: 'morning', runs: 4, nextRun, spent: false }],
       },
     };
-    let denverViewer = VIEWER_ZONE === 'America/Denver';
     let viewerNext = `Next run ${onViewerClock(nextRun, {
       UTC: 'Jan 2, 2:30 PM',
       'America/New_York': 'Jan 2, 9:30 AM',
@@ -2685,7 +2713,9 @@ module('Acceptance | automation view', function (hooks) {
       status.includes('Last run: Completed Jan 1, 2030, 7:31 AM MST'),
       `the header's last run reads in the same zone: ${status}`,
     );
-    if (!denverViewer) {
+    // Denver's offset holds all January, so a viewer whose clock reads the
+    // next run as Denver does reads the last run alike too.
+    if (denverNext) {
       assert.deepEqual(
         [
           ...document.querySelectorAll(
@@ -2863,6 +2893,43 @@ module('Acceptance | automation view', function (hooks) {
     await waitForStatus();
     assert.dom('[data-test-automation-status-local]').doesNotExist();
   });
+
+  (LOOKALIKE_ZONE ? test : skip)(
+    "a schedule in a zone whose clock reads the viewer's time shows one time",
+    async function (assert) {
+      let nextRun = '2030-01-02T14:30:00.000Z';
+      answer = {
+        status: 200,
+        attributes: {
+          ...ACTIVE,
+          nextRun,
+          lastFinishedAt: '2030-01-01T14:31:00.000Z',
+          triggers: [{ label: 'morning', runs: 4, nextRun, spent: false }],
+        },
+      };
+
+      let viewerNext = `Next run ${onViewerClock(nextRun, {
+        UTC: 'Jan 2, 2:30 PM',
+        'America/New_York': 'Jan 2, 9:30 AM',
+      })} your time`;
+      await openFormat('embedded', LOOKALIKE);
+      await waitFor('[data-test-automation-embedded-next]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-embedded-next]')
+        .hasText(
+          viewerNext,
+          'a zone with another name that reads the same time adds no second time',
+        );
+      assert.dom('[data-test-automation-embedded-next-zone]').doesNotExist();
+
+      await openFormat('fitted', LOOKALIKE);
+      await waitFor('[data-test-automation-fitted-next]', { timeout: 10000 });
+      assert.dom('[data-test-automation-fitted-next]').hasText(viewerNext);
+      assert.dom('[data-test-automation-fitted-next-zone]').doesNotExist();
+    },
+  );
 
   test('a paused automation shows no next run in the fitted and embedded views', async function (assert) {
     answer = {
