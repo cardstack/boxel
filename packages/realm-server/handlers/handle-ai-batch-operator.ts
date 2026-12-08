@@ -1,14 +1,11 @@
 import type Koa from 'koa';
 import {
-  dismissUnrecordedAIBatch,
   getAIBatch,
   getAutomationRun,
-  getUnrecordedAIBatch,
   logger,
   param,
   query,
   recordAIBatch,
-  resolveRecordedAIBatches,
   writeOffAIBatch,
   SupportedMimeType,
   CREDITS_PER_USD,
@@ -27,7 +24,12 @@ import {
   sendResponseForNotFound,
 } from '../middleware/index.ts';
 import type { CreateRoutesArgs } from '../routes.ts';
-import { MAX_AI_BATCH_DEADLINE_SECONDS } from '../lib/openrouter-batches.ts';
+import {
+  callOpenRouterBatchAPI,
+  MAX_AI_BATCH_DEADLINE_SECONDS,
+  openRouterBatchURL,
+  readOpenRouterBatch,
+} from '../lib/openrouter-batches.ts';
 
 const log = logger('ai-batch-settle');
 
@@ -179,14 +181,17 @@ export function handleWriteOffAIBatch({
   };
 }
 
-// Records a batch the settle job found in OpenRouter's list with no
-// `ai_batches` row, from the Sentry event its submit sent when its outcome was
-// unknown: the run, the estimate and the reservation it holds on the run's AI
-// spending cap. The payer, realm and automation come from the run's row, or,
-// when the row is gone with its realm, from params. The model, request count,
-// status and submit time come from what OpenRouter listed. Once recorded, the
-// settle job reads and bills the batch like any other, and the unrecorded row
-// is resolved as `recorded`.
+// Records a batch OpenRouter accepted that has no `ai_batches` row, from the
+// Sentry event its submit sent when its outcome was unknown or its row could
+// not be written: the run, the model, the request count, the estimate and the
+// reservation it holds on the run's AI spending cap. The payer, realm and
+// automation come from the run's row, or, when the row is gone with its
+// realm, from params. The batch is read from OpenRouter first, and refused
+// unless OpenRouter knows it with the event's model and request count, created
+// no earlier than the run: that guards against a mistyped id and a batch
+// matched to the wrong event. Its submit time, status and expiry come from
+// what OpenRouter answers. Once recorded, the settle job bills it like any
+// other.
 export function handleRecordAIBatch({
   dbAdapter,
 }: CreateRoutesArgs): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
@@ -210,33 +215,16 @@ export function handleRecordAIBatch({
       );
       return;
     }
-    let unrecorded = await getUnrecordedAIBatch(dbAdapter, batchId);
-    if (!unrecorded) {
-      await sendResponseForNotFound(
-        ctxt,
-        `There is no unrecorded batch ${batchId}`,
-      );
-      return;
-    }
-    if (unrecorded.resolvedAt !== null) {
-      await sendConflict(
-        ctxt,
-        `Unrecorded batch ${batchId} was resolved on ${unrecorded.resolvedAt}: ${unrecorded.resolution}`,
-      );
-      return;
-    }
     if (await getAIBatch(dbAdapter, batchId)) {
-      await resolveRecordedAIBatches(dbAdapter);
       await sendConflict(ctxt, `Batch ${batchId} already has a row`);
       return;
     }
-    let model = unrecorded.model ?? requiredParam(ctxt, 'model');
-    let requestCount =
-      unrecorded.requestCount ?? Number(requiredParam(ctxt, 'requests'));
+    let model = requiredParam(ctxt, 'model');
+    let requestCount = Number(requiredParam(ctxt, 'requests'));
     if (!model || !Number.isInteger(requestCount) || requestCount < 1) {
       await sendResponseForBadRequest(
         ctxt,
-        `OpenRouter listed no model or request count for batch ${batchId}, so model and requests params must be specified`,
+        'model and requests params must be specified: the model and the request count the Sentry event for this batch names',
       );
       return;
     }
@@ -296,7 +284,59 @@ export function handleRecordAIBatch({
       payer = { actsAs, realm, automationId };
     }
 
-    let submittedAt = unrecorded.createdAt ?? new Date();
+    let answer = await callOpenRouterBatchAPI(dbAdapter, {
+      url: openRouterBatchURL(batchId),
+      method: 'GET',
+    });
+    if (answer.kind !== 'answered') {
+      await sendResponseForError(
+        ctxt,
+        502,
+        'Bad Gateway',
+        `Could not read batch ${batchId} from OpenRouter: ${answer.kind === 'no-key' ? 'no system key covers the batches URL' : 'the call failed'}`,
+      );
+      return;
+    }
+    if (answer.status === 404) {
+      await sendResponseForNotFound(
+        ctxt,
+        `OpenRouter doesn't know batch ${batchId}`,
+      );
+      return;
+    }
+    let listed =
+      (answer.status >= 200 && answer.status < 300) || answer.status === 402
+        ? readOpenRouterBatch(answer.json)
+        : undefined;
+    if (!listed || listed.id !== batchId) {
+      await sendResponseForError(
+        ctxt,
+        502,
+        'Bad Gateway',
+        `OpenRouter answered ${answer.status} for batch ${batchId} with no batch`,
+      );
+      return;
+    }
+    let mismatches = [
+      listed.model !== null && listed.model !== model
+        ? `its model is ${listed.model}, not ${model}`
+        : undefined,
+      listed.total !== null && listed.total !== requestCount
+        ? `it holds ${listed.total} requests, not ${requestCount}`
+        : undefined,
+      run && listed.createdAt && listed.createdAt < new Date(run.createdAt)
+        ? `it was created at ${listed.createdAt.toISOString()}, before run ${runId} was`
+        : undefined,
+    ].filter((m): m is string => m !== undefined);
+    if (mismatches.length > 0) {
+      await sendResponseForBadRequest(
+        ctxt,
+        `Batch ${batchId} doesn't match this Sentry event: ${mismatches.join('; ')}`,
+      );
+      return;
+    }
+    let submittedAt = listed.createdAt ?? new Date();
+
     let batch = await recordAIBatch(dbAdapter, {
       batchId,
       runId,
@@ -311,11 +351,10 @@ export function handleRecordAIBatch({
       deadline: new Date(
         submittedAt.getTime() + MAX_AI_BATCH_DEADLINE_SECONDS * 1000,
       ),
-      expiresAt: null,
-      state: unrecorded.status ?? 'validating',
+      expiresAt: listed.expiresAt,
+      state: listed.status,
       submittedAt,
     });
-    await resolveRecordedAIBatches(dbAdapter);
     log.info(
       `operator recorded batch ${batchId} for run ${runId}, billed to ${batch.actsAs} at up to ${batch.estimatedUsd} USD once it settles`,
     );
@@ -324,57 +363,6 @@ export function handleRecordAIBatch({
       run: batch.runId,
       payer: batch.actsAs,
       estimatedUsd: batch.estimatedUsd,
-    });
-  };
-}
-
-// Resolves a batch the settle job found with no `ai_batches` row that nothing
-// should bill, with the operator's reason: most often a batch another
-// environment that shares the OpenRouter workspace submitted, which that
-// environment's own row bills.
-export function handleDismissUnrecordedAIBatch({
-  dbAdapter,
-}: CreateRoutesArgs): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
-  return async function (ctxt: Koa.Context, _next: Koa.Next) {
-    let batchId = requiredParam(ctxt, 'batch');
-    let reason = requiredParam(ctxt, 'reason');
-    if (!batchId || !reason) {
-      await sendResponseForBadRequest(
-        ctxt,
-        'batch and reason params must be specified',
-      );
-      return;
-    }
-    if (reason === 'recorded') {
-      await sendResponseForBadRequest(
-        ctxt,
-        `"recorded" is how a recorded batch resolves; give the reason it needs no bill`,
-      );
-      return;
-    }
-    let dismissed = await dismissUnrecordedAIBatch(dbAdapter, batchId, reason);
-    if (!dismissed) {
-      let unrecorded = await getUnrecordedAIBatch(dbAdapter, batchId);
-      if (!unrecorded) {
-        await sendResponseForNotFound(
-          ctxt,
-          `There is no unrecorded batch ${batchId}`,
-        );
-      } else {
-        await sendConflict(
-          ctxt,
-          `Unrecorded batch ${batchId} was resolved on ${unrecorded.resolvedAt}: ${unrecorded.resolution}`,
-        );
-      }
-      return;
-    }
-    log.info(
-      `operator dismissed unrecorded batch ${batchId}: ${dismissed.resolution}`,
-    );
-    sendJSON(ctxt, 200, {
-      batch: batchId,
-      resolvedAt: dismissed.resolvedAt,
-      resolution: dismissed.resolution,
     });
   };
 }

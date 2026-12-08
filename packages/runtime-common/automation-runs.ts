@@ -59,7 +59,10 @@ import {
   saveRunJournal,
   type RunJournalEntry,
 } from './automation-run-journal.ts';
-import type { AutomationVersionKey } from './automation-key-approval.ts';
+import {
+  recordedVersionKey,
+  type AutomationVersionKey,
+} from './automation-key-approval.ts';
 import type { DBAdapter } from './db.ts';
 import { hasPendingDecidedCommit } from './run-overlay.ts';
 import { isDirectWriter } from './db-queries/realm-permission-queries.ts';
@@ -493,7 +496,7 @@ export async function startAutomationRunAttempt(
         }
         if (started.admitted_at != null || started.version_key != null) {
           let [readmitting] = await txQuery([
-            'UPDATE automation_runs SET admitted_at = NULL, version_key = NULL, version_call_api_calls = NULL, version_operations = NULL WHERE id =',
+            'UPDATE automation_runs SET admitted_at = NULL, version_key = NULL, version_call_api_calls = NULL, version_capability_key = NULL, version_caps = NULL, version_operations = NULL WHERE id =',
             param(id),
             'RETURNING *',
           ]);
@@ -556,6 +559,11 @@ export async function recordAutomationRunVersion(
     param(version.versionKey),
     ', version_call_api_calls =',
     param(version.callApiCalls),
+    ', version_capability_key =',
+    param(version.capability?.key ?? null),
+    ', version_caps =',
+    param(version.capability ? JSON.stringify(version.capability.caps) : null),
+    '::jsonb',
     ', version_operations =',
     param(JSON.stringify(operations)),
     '::jsonb',
@@ -1269,7 +1277,7 @@ export async function keepRunJournalAndBase(
 // keeps an attempt that ran it from taking it again.
 const WAITING_RUN: Expression = [
   "state = 'waiting', pass_started_at = NULL, admitted_at = NULL, script_ended_at = NULL, passes_tab_ms = prerender_tab_ms,",
-  'version_key = NULL, version_call_api_calls = NULL, version_operations = NULL,',
+  'version_key = NULL, version_call_api_calls = NULL, version_capability_key = NULL, version_caps = NULL, version_operations = NULL,',
   'credit_hold_released_at = CASE WHEN cost_ceiling_credits IS NULL THEN credit_hold_released_at ELSE now() END',
 ];
 
@@ -1821,10 +1829,12 @@ function runFromRow(row: Record<string, PgPrimitive>): AutomationRun {
     version:
       row.version_key == null
         ? null
-        : {
-            versionKey: String(row.version_key),
-            callApiCalls: Number(row.version_call_api_calls),
-          },
+        : recordedVersionKey({
+            capabilityKey: row.version_capability_key,
+            caps: row.version_caps,
+            versionKey: row.version_key,
+            callApiCalls: row.version_call_api_calls,
+          }),
     versionOperations: jsonColumn<AutomationOperationDeclaration[]>(
       row.version_operations,
     ),

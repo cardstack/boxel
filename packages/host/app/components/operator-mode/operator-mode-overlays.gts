@@ -5,6 +5,7 @@ import { service } from '@ember/service';
 
 import Pin from '@cardstack/boxel-icons/pin';
 import PinOff from '@cardstack/boxel-icons/pin-off';
+import { or } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
 import { consume } from 'ember-provide-consume-context';
 import { velcro } from 'ember-velcro';
@@ -17,7 +18,7 @@ import {
   Menu,
 } from '@cardstack/boxel-ui/components';
 
-import { cn, or } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/boxel-ui/helpers';
 import type { MenuItemOptions } from '@cardstack/boxel-ui/helpers';
 
 import {

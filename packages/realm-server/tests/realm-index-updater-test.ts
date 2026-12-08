@@ -8,10 +8,19 @@ import {
   identityResultMapper,
   makeQueueWaiter,
   type DBAdapter,
+  type IndexChange,
   type PgPrimitive,
   type QueuePublisher,
   type Realm,
 } from '@cardstack/runtime-common';
+import {
+  indexingFanOutLane,
+  indexingWriterLane,
+} from '@cardstack/runtime-common/jobs/indexing';
+import {
+  prerenderHtmlLaneFollowing,
+  prerenderHtmlWriterLane,
+} from '@cardstack/runtime-common/jobs/prerender-html';
 
 const realmURL = 'http://127.0.0.1:4444/test/';
 
@@ -37,10 +46,19 @@ function makeStubRealm(url: string = realmURL): Realm {
 // resolves or rejects the job. Jobs are numbered in publish order from 1.
 function makeStubQueue() {
   let waiters: ReturnType<typeof makeQueueWaiter>[] = [];
+  // The lane each job was published to, in publish order.
+  let lanes: { concurrencyGroup: string | null; laneFamily?: string | null }[] =
+    [];
   let queue: QueuePublisher = {
     publish: async <TResult>(args: {
+      concurrencyGroup: string | null;
+      laneFamily?: string | null;
       mapResult?: (result: PgPrimitive) => TResult;
     }) => {
+      lanes.push({
+        concurrencyGroup: args.concurrencyGroup,
+        laneFamily: args.laneFamily,
+      });
       let deferred = new Deferred<TResult>();
       waiters.push(
         makeQueueWaiter(
@@ -53,7 +71,29 @@ function makeStubQueue() {
     },
     destroy: async () => {},
   };
-  return { queue, waiters };
+  return { queue, waiters, lanes };
+}
+
+// A definition phase the test settles by hand, recording the module changes
+// each run was handed as `<operation> <url>`.
+function makeControlledDefinitionPhase() {
+  let runs: { moduleChanges: string[]; done: Deferred<void> }[] = [];
+  let definitionPhase = (moduleChanges: IndexChange[]) => {
+    let done = new Deferred<void>();
+    runs.push({
+      moduleChanges: moduleChanges.map(
+        ({ url, operation }) => `${operation} ${url.href}`,
+      ),
+      done,
+    });
+    return done.promise;
+  };
+  return { definitionPhase, runs };
+}
+
+// Lets an enqueue that is parked on its definition phase reach that phase.
+async function settleMicrotasks() {
+  await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 async function settleMicrotasksAndUnhandledRejections() {
@@ -325,81 +365,254 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a module write that left its schema as it was is outside the write-path gate', async function (assert) {
+  test('a module pass holds the write-path gate only until its definition phase has run', async function (assert) {
     let { queue, waiters } = makeStubQueue();
+    let { definitionPhase, runs } = makeControlledDefinitionPhase();
     let updater = new RealmIndexUpdater({
       realm: makeStubRealm(),
       dbAdapter: {} as DBAdapter,
       queue,
+      definitionPhase,
     });
 
-    let { settled } = await updater.enqueueUpdate(
-      [new URL(`${realmURL}person.gts`)],
-      { modulesWithoutSchemaChange: [`${realmURL}person.gts`] },
-    );
-    settled.catch(() => {});
+    let enqueued = updater.enqueueChanges([
+      { url: new URL(`${realmURL}person.gts`), operation: 'delete' },
+      { url: new URL(`${realmURL}employee.gts`), operation: 'update' },
+      { url: new URL(`${realmURL}Person/mango.json`), operation: 'delete' },
+    ]);
+    await settleMicrotasks();
 
-    assert.notStrictEqual(
-      updater.incrementalIndexing(),
-      undefined,
-      'the pass really is in flight',
+    assert.deepEqual(
+      runs.map(({ moduleChanges }) => moduleChanges),
+      [[`delete ${realmURL}person.gts`, `update ${realmURL}employee.gts`]],
+      'the phase is handed the module changes alone, each with its operation',
     );
+    let gate = updater.incrementalIndexingAffectingStaging();
+    assert.notStrictEqual(
+      gate,
+      undefined,
+      'a staging write waits while the definitions may still be the old ones',
+    );
+    assert.strictEqual(
+      waiters.length,
+      0,
+      'the pass is published once its definition phase has run',
+    );
+
+    runs[0].done.fulfill();
+    let { settled } = await enqueued;
+    settled.catch(() => {});
+    await gate;
+
     assert.strictEqual(
       updater.incrementalIndexingAffectingStaging(),
       undefined,
-      'its dependents are re-indexed against the type a staging write already resolves',
+      'the definitions are in force, so the fan-out gates no writer',
+    );
+    assert.notStrictEqual(
+      updater.incrementalIndexing(),
+      undefined,
+      'while the pass really is still re-indexing the dependents',
     );
 
     waiters[0].rejectFromResult(serializedWorkerError);
     await updater.incrementalIndexing();
   });
 
-  test('a module the writer did not vouch for holds the gate beside one it did', async function (assert) {
+  test('a write that reads index rows waits for a module pass to settle, not just for its definition phase', async function (assert) {
     let { queue, waiters } = makeStubQueue();
+    let { definitionPhase, runs } = makeControlledDefinitionPhase();
     let updater = new RealmIndexUpdater({
       realm: makeStubRealm(),
       dbAdapter: {} as DBAdapter,
       queue,
+      definitionPhase,
     });
 
-    let { settled } = await updater.enqueueUpdate(
-      [new URL(`${realmURL}person.gts`), new URL(`${realmURL}pet.gts`)],
-      { modulesWithoutSchemaChange: [`${realmURL}person.gts`] },
-    );
-    settled.catch(() => {});
-
-    assert.notStrictEqual(
-      updater.incrementalIndexingAffectingStaging(),
+    let instanceOnly = await updater.enqueueChanges([
+      { url: new URL(`${realmURL}Person/mango.json`), operation: 'update' },
+    ]);
+    instanceOnly.settled.catch(() => {});
+    assert.strictEqual(
+      updater.incrementalIndexingAffectingIndexedValues(),
       undefined,
-      'one module whose schema may have moved is enough',
+      "an instance-only pass leaves the row it is about to rewrite to other cards' eventual consistency",
+    );
+
+    let enqueued = updater.enqueueChanges([
+      { url: new URL(`${realmURL}person.gts`), operation: 'update' },
+    ]);
+    await settleMicrotasks();
+    runs[0].done.fulfill();
+    let { settled } = await enqueued;
+    settled.catch(() => {});
+    await updater.incrementalIndexingAffectingStaging();
+
+    let gate = updater.incrementalIndexingAffectingIndexedValues();
+    assert.notStrictEqual(
+      gate,
+      undefined,
+      "the module's dependents still hold what the old module computed",
+    );
+
+    waiters[1].rejectFromResult(serializedWorkerError);
+    await gate;
+    assert.strictEqual(
+      updater.incrementalIndexingAffectingIndexedValues(),
+      undefined,
+      'the gate drains once the module pass settles',
     );
 
     waiters[0].rejectFromResult(serializedWorkerError);
     await updater.incrementalIndexing();
   });
 
-  test('a module removal holds the gate even when listed as leaving its schema', async function (assert) {
+  test('a failed definition phase leaves the pass holding the gate until it settles', async function (assert) {
     let { queue, waiters } = makeStubQueue();
+    let { definitionPhase, runs } = makeControlledDefinitionPhase();
     let updater = new RealmIndexUpdater({
       realm: makeStubRealm(),
       dbAdapter: {} as DBAdapter,
       queue,
+      definitionPhase,
     });
 
-    let { settled } = await updater.enqueueChanges(
-      [{ url: new URL(`${realmURL}person.gts`), operation: 'delete' }],
-      { modulesWithoutSchemaChange: [`${realmURL}person.gts`] },
-    );
+    let enqueued = updater.enqueueChanges([
+      { url: new URL(`${realmURL}person.gts`), operation: 'delete' },
+    ]);
+    await settleMicrotasks();
+    runs[0].done.reject(new Error('the definition cache could not be reached'));
+    let { settled } = await enqueued;
     settled.catch(() => {});
 
+    let gate = updater.incrementalIndexingAffectingStaging();
     assert.notStrictEqual(
+      gate,
+      undefined,
+      "a write waits for the pass, whose own invalidation re-establishes what the phase couldn't",
+    );
+    assert.strictEqual(waiters.length, 1, 'the pass is published all the same');
+
+    waiters[0].rejectFromResult(serializedWorkerError);
+    await gate;
+    assert.strictEqual(
       updater.incrementalIndexingAffectingStaging(),
       undefined,
-      'a module that is gone takes its schema with it',
+      'the gate drains once the pass settles',
+    );
+  });
+
+  test("a module pass that also carries the realm's config document holds the gate until it settles", async function (assert) {
+    let { queue, waiters } = makeStubQueue();
+    let { definitionPhase, runs } = makeControlledDefinitionPhase();
+    let updater = new RealmIndexUpdater({
+      realm: makeStubRealm(),
+      dbAdapter: {} as DBAdapter,
+      queue,
+      definitionPhase,
+    });
+
+    let enqueued = updater.enqueueChanges([
+      { url: new URL(`${realmURL}person.gts`), operation: 'delete' },
+      { url: new URL(`${realmURL}realm.json`), operation: 'update' },
+    ]);
+    await settleMicrotasks();
+    runs[0].done.fulfill();
+    let { settled } = await enqueued;
+    settled.catch(() => {});
+
+    let gate = updater.incrementalIndexingAffectingStaging();
+    assert.notStrictEqual(
+      gate,
+      undefined,
+      "the config document's row lands only when the whole pass commits",
     );
 
     waiters[0].rejectFromResult(serializedWorkerError);
+    await gate;
+    assert.strictEqual(
+      updater.incrementalIndexingAffectingStaging(),
+      undefined,
+      'the gate drains once the pass settles',
+    );
+  });
+
+  test("a pass over changed modules runs in the writer's fan-out lane, and other passes in the writer's own lane", async function (assert) {
+    let { queue, waiters, lanes } = makeStubQueue();
+    let { definitionPhase, runs } = makeControlledDefinitionPhase();
+    let updater = new RealmIndexUpdater({
+      realm: makeStubRealm(),
+      dbAdapter: {} as DBAdapter,
+      queue,
+      definitionPhase,
+    });
+    let writer = '@writer:localhost';
+
+    let modulePass = updater.enqueueUpdate([new URL(`${realmURL}person.gts`)], {
+      initiatedBy: writer,
+    });
+    await settleMicrotasks();
+    runs[0].done.fulfill();
+    (await modulePass).settled.catch(() => {});
+    (
+      await updater.enqueueUpdate([new URL(`${realmURL}Person/mango.json`)], {
+        initiatedBy: writer,
+      })
+    ).settled.catch(() => {});
+    (
+      await updater.enqueueUpdate([new URL(`${realmURL}realm.json`)], {
+        initiatedBy: writer,
+      })
+    ).settled.catch(() => {});
+
+    assert.deepEqual(
+      lanes,
+      [
+        {
+          concurrencyGroup: `indexing:${realmURL}#user:${writer}#fan-out`,
+          laneFamily: `indexing:${realmURL}`,
+        },
+        {
+          concurrencyGroup: `indexing:${realmURL}#user:${writer}`,
+          laneFamily: `indexing:${realmURL}`,
+        },
+        {
+          concurrencyGroup: `indexing:${realmURL}#user:${writer}`,
+          laneFamily: `indexing:${realmURL}`,
+        },
+      ],
+      "so the writer's next save does not queue behind the module's dependents",
+    );
+
+    for (let waiter of waiters) {
+      waiter.rejectFromResult(serializedWorkerError);
+    }
     await updater.incrementalIndexing();
+  });
+
+  test("the render work a fan-out spawns follows the writer's own render lane", function (assert) {
+    let writer = '@writer:localhost';
+    assert.deepEqual(
+      prerenderHtmlLaneFollowing(
+        realmURL,
+        indexingFanOutLane(realmURL, writer),
+      ),
+      prerenderHtmlWriterLane(realmURL, writer),
+      "a writer's fan-out renders where a hold on the writer's render lane covers it",
+    );
+    assert.deepEqual(
+      prerenderHtmlLaneFollowing(realmURL, indexingFanOutLane(realmURL, null)),
+      prerenderHtmlWriterLane(realmURL, null),
+      "and so does the owner's",
+    );
+    assert.deepEqual(
+      prerenderHtmlLaneFollowing(
+        realmURL,
+        indexingWriterLane(realmURL, writer),
+      ),
+      prerenderHtmlWriterLane(realmURL, writer),
+      "a writer's own pass renders in the writer's render lane",
+    );
   });
 
   test('a module removal holds the write-path gate as a module write does', async function (assert) {

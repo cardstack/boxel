@@ -3,10 +3,13 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 import type { Test, SuperTest } from 'supertest';
 import {
+  DefinitionReadScope,
   HostRoutesReadError,
   param,
+  parseSearchEntryQueryFromPayload,
   query,
   rri,
+  searchEntryWireQueryFromQuery,
 } from '@cardstack/runtime-common';
 import type {
   CachingDefinitionLookup,
@@ -296,6 +299,92 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
     function page(path: string) {
       return request.get(`${realmPath}${path}`).set('Accept', 'text/html');
     }
+
+    test('a search that takes its total from a short page reports the total a count gives', async function (assert) {
+      let posts = (size: number, number: number) =>
+        parseSearchEntryQueryFromPayload(
+          searchEntryWireQueryFromQuery(
+            {
+              filter: {
+                type: { module: rri(`${realmURL.href}site`), name: 'Post' },
+              },
+              page: { size, number },
+            },
+            { fields: ['item'] },
+          ),
+        );
+      // The realm has five posts. A page that is full, or empty past the
+      // last match, does not say how many matches there are, so its total
+      // comes from a count.
+      for (let [size, number, rows, name] of [
+        [10, 0, 5, 'a short first page'],
+        [2, 2, 1, 'a short later page'],
+        [2, 0, 2, 'a full page'],
+        [5, 0, 5, 'a full page that holds every match'],
+        [2, 5, 0, 'an empty page past the last match'],
+      ] as const) {
+        let counted = await testRealm.searchEntries(posts(size, number));
+        let fromPage = await testRealm.searchEntries(posts(size, number), {
+          totalFromShortPage: true,
+        });
+        assert.strictEqual(fromPage.data.length, rows, `${name}: its rows`);
+        assert.strictEqual(
+          counted.meta?.page?.total,
+          5,
+          `${name}: the counted total`,
+        );
+        assert.strictEqual(
+          fromPage.meta?.page?.total,
+          5,
+          `${name}: the total from the page`,
+        );
+      }
+    });
+
+    test('the searches that share a definition read scope share its reads', async function (assert) {
+      let postsWhere = (...conditions: { eq: Record<string, string> }[]) =>
+        parseSearchEntryQueryFromPayload(
+          searchEntryWireQueryFromQuery(
+            {
+              filter: {
+                on: { module: rri(`${realmURL.href}site`), name: 'Post' },
+                every: conditions,
+              },
+              page: { size: 10 },
+            },
+            { fields: ['item'] },
+          ),
+        );
+      let slug = { eq: { slug: 'hello' } };
+      let status = { eq: { status: 'published' } };
+      let definitionReadScope = new DefinitionReadScope();
+
+      let oneField = await testRealm.searchEntries(postsWhere(slug), {
+        definitionReadScope,
+      });
+      assert.strictEqual(oneField.meta?.page?.total, 2, 'one field');
+      let contexts = definitionReadScope.contexts.size;
+      let entries = definitionReadScope.entries.size;
+      assert.ok(contexts > 0, 'the search keeps lookup contexts in the scope');
+      assert.ok(entries > 0, 'the search keeps definitions in the scope');
+
+      // A second field is more definition lookups, in the same realm and
+      // modules: the scope already has what they read.
+      let twoFields = await testRealm.searchEntries(postsWhere(slug, status), {
+        definitionReadScope,
+      });
+      assert.strictEqual(twoFields.meta?.page?.total, 2, 'two fields');
+      assert.strictEqual(
+        definitionReadScope.contexts.size,
+        contexts,
+        'the second search adds no lookup context',
+      );
+      assert.strictEqual(
+        definitionReadScope.entries.size,
+        entries,
+        'the second search adds no definitions',
+      );
+    });
 
     test('a card id template serves its card', async function (assert) {
       let response = await page('people/robin');

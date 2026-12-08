@@ -311,6 +311,7 @@ export const BUNDLED_BASE_MODULES: Record<
     import('@cardstack/base/helpers/sanitized-html'),
   'helpers/set-background-image': () =>
     import('@cardstack/base/helpers/set-background-image'),
+  'host-routes-editor': () => import('@cardstack/base/host-routes-editor'),
   'href-to': () => import('@cardstack/base/href-to'),
   'html-file-def': () => import('@cardstack/base/html-file-def'),
   'html-meta-extractor': () => import('@cardstack/base/html-meta-extractor'),
@@ -390,6 +391,7 @@ export const BUNDLED_BASE_MODULES: Record<
   'realm-automations': () => import('@cardstack/base/realm-automations'),
   'realm-config': () => import('@cardstack/base/realm-config'),
   'realm-extension': () => import('@cardstack/base/realm-extension'),
+  'realm-path-browser': () => import('@cardstack/base/realm-path-browser'),
   'remix-card': () => import('@cardstack/base/remix-card'),
   'render-context': () => import('@cardstack/base/render-context'),
   'resources/command-data': () =>

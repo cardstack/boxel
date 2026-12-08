@@ -411,7 +411,7 @@ _Prerender run capacity_, which reads Loki.
 | Are batches of AI requests open, and are any past the deadline?      | _Batched AI_ row: _Open Batched AI_, _Batched AI past the deadline_; the _Unsettled Batched AI_ table, one row per batch with OpenRouter's status as last read                                                                                                                                                                                                    |
 | Do batches end before the deadline?                                  | _Batched AI completion time against deadline_: submission → OpenRouter's final status p50, p95 and max, beside the median deadline                                                                                                                                                                                                                                |
 | Did runs send a batch's requests at the normal price, and why?       | _Batched AI fallbacks_ stat; _Batched AI fallbacks to the normal price_, split into **Deadline reached** and **Batched AI failed, expired or canceled**                                                                                                                                                                                                           |
-| Does a batch stay unbilled?                                          | _Batched AI unsettled after 24 hours_, which counts the batches the "Batched AI unsettled 24 hours after submission" alert fires for; _Batched AI still to bill_ and _OpenRouter Batched AI with no record_ (the `pricing` skill's runbook)                                                                                                                       |
+| Does a batch stay unbilled?                                          | _Batched AI unsettled after 24 hours_, which counts the batches the "Batched AI unsettled 24 hours after submission" alert fires for; _Batched AI still to bill_; a submit that may have left a batch with no row is a Sentry event tagged `ai-batch-submit` (the `pricing` skill's runbook)                                                                      |
 
 The cost panels attribute charges the way step 7 does: `run`, `run_indexing`
 and `batched_ai` by the run each charge names, `ai` when a run made the
@@ -781,30 +781,9 @@ test is made with the value OpenRouter's workspace settings show:
      signing secret, store it, and run `check` again. A secret just generated
      and stored that still fails `check` means the body changes on its way in.
 
-The `capture` probe needs the same cleanup as any other probe.
-
-### Cleaning up after a probe
+### A probe batch needs no cleanup
 
 A probe batch is submitted straight to OpenRouter, so it has no `ai_batches`
-row. About 30 minutes after it is submitted, the settle job's reconcile pass
-in each environment that shares the workspace records it in
-`unrecorded_ai_batches` and raises a Sentry error titled
-`An OpenRouter batch has no ai_batches row, so nothing bills it`, tagged
-`ai-batch-id:<id>` (the `pricing` skill, _Batches the settle job reports_). The check prints the probe's id and the cleanup for it.
-Once the reconcile pass has run, dismiss it in each environment, from
-`packages/realm-server`:
-
-```bash
-GRAFANA_SECRET=<staging Grafana secret> \
-  pnpm check-ai-batch-webhook dismiss staging <batch id>...
-GRAFANA_SECRET=<production Grafana secret> \
-  pnpm check-ai-batch-webhook dismiss production <batch id>...
-```
-
-which calls `POST /_grafana-dismiss-unrecorded-ai-batch` with the reason
-`webhook signing-secret probe`. It exits non-zero unless every batch is
-dismissed or was resolved already; a `404` means the reconcile pass has not
-recorded the batch. The probe's Sentry events belong to the one issue that
-holds every unrecorded batch, so resolve that issue only once the
-_OpenRouter Batched AI with no record_ panel lists no other unresolved batch
-in that environment.
+row and no environment bills it. The settle job works only from
+`ai_batches` rows, so nothing reports it either. OpenRouter charges the
+workspace for it like any batch.

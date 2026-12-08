@@ -1,3 +1,4 @@
+import { bearerChallenge } from './lib/oauth-provider/resource.ts';
 import type {
   ChangeJournal,
   DBAdapter,
@@ -74,7 +75,6 @@ import handleRemoveJob from './handlers/handle-remove-job.ts';
 import handleAddCredit from './handlers/handle-add-credit.ts';
 import {
   handleBillAIBatch,
-  handleDismissUnrecordedAIBatch,
   handleRecordAIBatch,
   handleWriteOffAIBatch,
 } from './handlers/handle-ai-batch-operator.ts';
@@ -490,7 +490,16 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.get(
     '/_user-realms',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleFetchWorkspaceList(args),
+    handleFetchWorkspaceList({
+      ...args,
+      oauthResource: boxelApi
+        ? {
+            scopes: boxelApi.resource.scopes,
+            challenge: (options) =>
+              bearerChallenge(boxelApi.issuer, boxelApi.resource, options),
+          }
+        : undefined,
+    }),
   );
   router.patch(
     '/_user-realms',
@@ -1177,10 +1186,6 @@ export function createRoutes(args: CreateRoutesArgs) {
   registerGrafanaEndpoint(
     '/_grafana-record-ai-batch',
     handleRecordAIBatch(args),
-  );
-  registerGrafanaEndpoint(
-    '/_grafana-dismiss-unrecorded-ai-batch',
-    handleDismissUnrecordedAIBatch(args),
   );
   registerGrafanaEndpoint('/_grafana-full-reindex', handleFullReindex(args));
   registerGrafanaEndpoint(

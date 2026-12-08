@@ -380,12 +380,16 @@ module(basename(import.meta.filename), function (hooks) {
   }
 
   // Records an incremental pass over `name` that finished, `minutesAgo`,
-  // without writing its row, as a rejected or timed-out retry leaves it. Its
-  // id follows the job that wrote the failed attempt, as a retry enqueued
-  // after that write would.
-  async function retryDied(name: string, minutesAgo: number) {
+  // without writing its row. Its id follows the job that wrote the failed
+  // attempt, as a pass enqueued after that write would.
+  async function passFinished(
+    name: string,
+    minutesAgo: number,
+    status: 'resolved' | 'rejected',
+    result: Record<string, unknown> | null,
+  ) {
     await adapter.execute(
-      `INSERT INTO jobs (id, job_type, concurrency_group, args, status, timeout, finished_at)
+      `INSERT INTO jobs (id, job_type, concurrency_group, args, status, result, timeout, finished_at)
        SELECT GREATEST(
                 COALESCE((i.diagnostics ->> 'transientRenderFailureJobId')::int, 0),
                 COALESCE((SELECT MAX(id) FROM jobs), 0)
@@ -393,11 +397,35 @@ module(basename(import.meta.filename), function (hooks) {
               'incremental-index', 'indexing:' || i.realm_url,
               jsonb_build_object('realmURL', i.realm_url,
                 'changes', jsonb_build_array(jsonb_build_object('url', i.url, 'operation', 'update'))),
-              'rejected', 60, NOW() - ($2 || ' minutes')::interval
+              $3, $4::jsonb, 60, NOW() - ($2 || ' minutes')::interval
          FROM boxel_index i
         WHERE i.url = $1 AND i.type = 'file'`,
-      { bind: [url(name), String(minutesAgo)] },
+      {
+        bind: [
+          url(name),
+          String(minutesAgo),
+          status,
+          result === null ? null : JSON.stringify(result),
+        ],
+      },
     );
+  }
+
+  // A retry that was rejected or timed out before writing its row.
+  async function retryDied(name: string, minutesAgo: number) {
+    await passFinished(name, minutesAgo, 'rejected', null);
+  }
+
+  // A pass that handed its work to the pass queued behind it and stopped
+  // without rendering anything.
+  async function passHandedOff(name: string, minutesAgo: number) {
+    await passFinished(name, minutesAgo, 'resolved', { handedOffTo: 1 });
+  }
+
+  // A pass that ran to its commit, as one whose writer skipped the row would
+  // leave it.
+  async function passResolved(name: string, minutesAgo: number) {
+    await passFinished(name, minutesAgo, 'resolved', { generation: 1 });
   }
 
   for (let outcome of ['times-out', 'aborts'] as const) {
@@ -579,6 +607,29 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(await retriesDue(), [], 'the retries are spent');
   });
 
+  test('a pass that handed its work off is not a retry attempt, and one that ran to its commit is', async function (assert) {
+    await pass(logName, postName);
+    logOutcome = 'times-out';
+    await pass(logName);
+    for (let i = 0; i < TRANSIENT_RENDER_FAILURE_RETRY_CAP; i++) {
+      await passHandedOff(logName, 24 * 60);
+    }
+    assert.deepEqual(
+      await retriesDue(),
+      [url(logName)],
+      'passes that handed their work off spend none of the retries',
+    );
+
+    for (let i = 0; i < TRANSIENT_RENDER_FAILURE_RETRY_CAP; i++) {
+      await passResolved(logName, 24 * 60);
+    }
+    assert.deepEqual(
+      await retriesDue(),
+      [],
+      'passes that ran to their commit spend them',
+    );
+  });
+
   test('the hourly sweep re-indexes a legacy row’s stored timeout once', async function (assert) {
     await pass(logName, postName);
     // A timeout an earlier release stored as the log's error, with no verdict.
@@ -609,6 +660,34 @@ module(basename(import.meta.filename), function (hooks) {
       await retriesDue({ includeLegacy: true }),
       [],
       'once: after a re-index that died, it is left as it is',
+    );
+  });
+
+  test('the hourly sweep is not put off a legacy row by a pass that handed its work off', async function (assert) {
+    await pass(logName, postName);
+    await adapter.execute(
+      `UPDATE boxel_index
+          SET has_error = TRUE, error_doc = $1::jsonb, diagnostics = NULL
+        WHERE url = $2 AND type = 'file'`,
+      {
+        bind: [
+          JSON.stringify({ ...renderTimeout, renderTimeout: undefined }),
+          url(logName),
+        ],
+      },
+    );
+    await passHandedOff(logName, 60);
+    assert.deepEqual(
+      await retriesDue({ includeLegacy: true }),
+      [url(logName)],
+      'a pass that handed its work off did not re-index it',
+    );
+
+    await passResolved(logName, 60);
+    assert.deepEqual(
+      await retriesDue({ includeLegacy: true }),
+      [],
+      'a pass that ran to its commit did',
     );
   });
 
