@@ -557,6 +557,9 @@ export default class CreateFileModal extends Component<Signature> {
         color: var(--muted-foreground);
         font: var(--boxel-font-sm);
       }
+      .granted-directories + .field {
+        margin-top: var(--boxel-sp-sm);
+      }
       .skill-file-path {
         margin: var(--boxel-sp-xs) 0 0;
         color: var(--boxel-450);
