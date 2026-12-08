@@ -267,20 +267,42 @@ export class RealmClient {
   }
 
   // The realm's validated host route tree, as the realm's last index stored
-  // it: a rule in `realm.json` that failed validation is not in it.
-  async getHostRoutes(realmUrl: string): Promise<unknown[]> {
+  // it: a rule in `realm.json` that failed validation is not in it. The realm
+  // answers 503 with `retry-after` while it can't read its index, so that
+  // answer is waited out a few times before it counts as a failed read.
+  async getHostRoutes(
+    realmUrl: string,
+    { retries = 3, maxWaitMs = 30_000 } = {},
+  ): Promise<unknown[]> {
     let url = `${ensureTrailingSlash(realmUrl)}_host-routes`;
-    let response = await this.#fetch(realmUrl, url, {
-      headers: { accept: MIME.json },
-    });
-    if (!response.ok) {
-      throw new RealmResponseError(
-        response.status,
-        `GET ${url} failed: ${response.status} ${await response.text()}`,
-      );
+    for (let attempt = 0; ; attempt++) {
+      let response = await this.#fetch(realmUrl, url, {
+        headers: { accept: MIME.json },
+      });
+      if (response.status === 503 && attempt < retries) {
+        let seconds = Number(response.headers.get('retry-after'));
+        let waitMs =
+          Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 2_000;
+        await response.body?.cancel();
+        await new Promise((resolve) =>
+          setTimeout(resolve, Math.min(waitMs, maxWaitMs)),
+        );
+        continue;
+      }
+      if (!response.ok) {
+        throw new RealmResponseError(
+          response.status,
+          `GET ${url} failed: ${response.status} ${await response.text()}`,
+        );
+      }
+      let { routes } = (await response.json()) as { routes?: unknown };
+      // An answer in another shape is a failed read, never an empty tree: a
+      // judge would take that for a realm that kept no route.
+      if (!Array.isArray(routes)) {
+        throw new Error(`GET ${url} answered no routes array`);
+      }
+      return routes;
     }
-    let { routes } = (await response.json()) as { routes?: unknown };
-    return Array.isArray(routes) ? routes : [];
   }
 
   async cardExists(realmUrl: string, cardUrl: string): Promise<boolean> {

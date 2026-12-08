@@ -1158,6 +1158,43 @@ async function waitForIndexedChange(
   }
 }
 
+// Waits until the realm has indexed, with no error, at least one card whose
+// file was not in the workspace before the prompt. Returns why it gave up, if
+// it did.
+async function waitForIndexedNewCard(
+  client: RealmClient,
+  realmUrl: string,
+  pathsBefore: Set<string>,
+  timeoutMs = 60_000,
+): Promise<string | undefined> {
+  let deadline = Date.now() + timeoutMs;
+  let realm = realmPaths(realmUrl);
+  for (;;) {
+    let created = (await client.listFiles(realmUrl)).filter(
+      (path) => path.endsWith('.json') && !pathsBefore.has(path),
+    );
+    for (let path of created) {
+      try {
+        await client.getCard(
+          realmUrl,
+          realm.fileRRI(path.replace(/\.json$/, '')),
+        );
+        return undefined;
+      } catch (error) {
+        if (!(error instanceof RealmResponseError)) {
+          throw error;
+        }
+      }
+    }
+    if (Date.now() > deadline) {
+      return created.length === 0
+        ? 'the assistant created no card'
+        : `none of the ${created.length} card files the assistant created indexed without an error within ${timeoutMs / 1000}s`;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+  }
+}
+
 function skillsUsed(events: MatrixEvent[]): string[] {
   let latest = [...events]
     .filter((e) => e.type === 'app.boxel.room.skills')
@@ -1290,7 +1327,9 @@ function classify(
     );
   }
   // An evaluation judged from the workspace snapshot asks for no card on
-  // screen, so the write and the expected changes are all the runner checks.
+  // screen. `cardReasons` then holds an expected change that did not happen,
+  // or, when the evaluation names none, that no card the assistant created
+  // is indexed.
   if (
     (cardId || judgedFromSnapshot) &&
     cardReasons.length === 0 &&
@@ -1385,6 +1424,7 @@ async function runModel(
   let realmClient: RealmClient | undefined;
   let expected: ExpectedSeed[] = [];
   let seededCards: RealmResourceIdentifier[] = [];
+  let pathsBeforePrompt: Set<string> | undefined;
   let securePopupsBlocked: (() => number) | undefined;
   let step = 'start';
   let setStep = (next: string) => {
@@ -1460,6 +1500,12 @@ async function runModel(
           },
         );
       }
+    }
+    // An evaluation judged from the workspace snapshot is checked for a card
+    // the assistant created, so what is in the workspace before the prompt
+    // is noted first.
+    if (evaluation?.judgedFromSnapshot && realmClient && result.realmUrl) {
+      pathsBeforePrompt = new Set(await realmClient.listFiles(result.realmUrl));
     }
     setStep('open room');
     result.roomId = await openRoom(page);
@@ -1614,6 +1660,19 @@ async function runModel(
       ),
     );
     cardReasons.push(...indexProblems.filter((p): p is string => !!p));
+    // An evaluation judged from the workspace snapshot that names no card to
+    // change is one that asks for new work: a run that left no card the realm
+    // could index did not do it, whatever it wrote.
+    if (pathsBeforePrompt && expected.length === 0) {
+      let problem = await waitForIndexedNewCard(
+        checkClient,
+        checkRealmUrl,
+        pathsBeforePrompt,
+      );
+      if (problem) {
+        cardReasons.push(problem);
+      }
+    }
     // A conversation-only evaluation renders no card of its own, so there is
     // nothing to wait for.
     // Nor does one judged from the workspace snapshot look at the screen.

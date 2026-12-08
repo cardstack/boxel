@@ -153,7 +153,8 @@ nothing was written.
 
 An evaluation with `judgedFromSnapshot` asks for no card on screen: its
 prompts do not ask to see one, and the runner passes it on the writes and the
-expected changes alone. Judge every criterion from the workspace snapshot, and
+expected changes, or, when it expects none, on one card the assistant created
+that indexed with no error. Judge every criterion from the workspace snapshot, and
 do not count a missing card on screen against the run.
 
 The runner cannot tell whether the work was right. That is your job, per
@@ -162,8 +163,9 @@ model, from four sources:
 1. The workspace snapshot, `eval-results/<session-id>/<model>.workspace.json`
    — what the assistant left behind. **Read it before the screenshot.** It
    holds every source file under `files`, every indexed card document
-   under `cards`, and the host routes the realm validated under `hostRoutes`. This is the only source that settles a criterion about the
-   code or the data, so a criterion phrased about either is checked here and
+   under `cards`, and the host routes the realm validated under `hostRoutes`.
+   This is the only source that settles a criterion about the code or the
+   data, so a criterion phrased about either is checked here and
    nowhere else:
    - a value that must be computed is a `computeVia` field in the `.gts`, not
      a number sitting in an instance. A screenshot cannot tell those apart.

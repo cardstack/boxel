@@ -33,8 +33,9 @@ export interface WorkspaceSnapshot {
   cards: Record<string, CardDocument>;
   // The host routes the realm serves: the validated tree, in which a rule of
   // `realm.json` that failed validation is missing. `realm.json` under
-  // `files` holds what was written; this holds what the realm kept. Absent
-  // when the read failed, which `errors` then says.
+  // `files` holds what was written; this holds what the realm kept. Read once
+  // the index has caught up with `realm.json`; `errors` says when it had not,
+  // and when the read failed, in which case this is absent.
   hostRoutes?: unknown[];
   // Reads that failed, so a gap in the evidence is visible rather than silent.
   // A judge told to say when evidence is missing reads this, so only real
@@ -50,6 +51,7 @@ export interface WorkspaceSnapshot {
 export async function captureWorkspace(
   client: RealmClient,
   realmUrl: string,
+  timing?: SettleTiming,
 ): Promise<WorkspaceSnapshot> {
   let snapshot: WorkspaceSnapshot = {
     realmUrl,
@@ -105,12 +107,98 @@ export async function captureWorkspace(
   }
 
   try {
-    snapshot.hostRoutes = await client.getHostRoutes(realmUrl);
+    let { routes, problem } = await readSettledHostRoutes(
+      client,
+      realmUrl,
+      snapshot.paths.includes(REALM_CONFIG_PATH),
+      timing,
+    );
+    snapshot.hostRoutes = routes;
+    if (problem) {
+      snapshot.errors.push(problem);
+    }
   } catch (error) {
     snapshot.errors.push(`reading the host routes failed: ${message(error)}`);
   }
 
   return snapshot;
+}
+
+const REALM_CONFIG_PATH = 'realm.json';
+
+export interface SettleTiming {
+  intervalMs: number;
+  timeoutMs: number;
+}
+
+// The route tree is the one the realm's last index of `realm.json` stored,
+// and a route that matches a field is validated against its card type. A
+// read right after the assistant's last write can therefore answer the tree
+// from before that write, in which a rule the assistant just wrote is missing
+// as if it had failed validation. So the read waits until the index holds the
+// `realm.json` that is on disk, then until two reads in a row answer the same
+// tree. A wait that runs out is a gap in the evidence, said in `problem`, and
+// the last tree read is still returned.
+export async function readSettledHostRoutes(
+  client: Pick<RealmClient, 'getSource' | 'getCard' | 'getHostRoutes'>,
+  realmUrl: string,
+  hasRealmConfig: boolean,
+  { intervalMs, timeoutMs }: SettleTiming = {
+    intervalMs: 2_000,
+    timeoutMs: 60_000,
+  },
+): Promise<{ routes: unknown[]; problem?: string }> {
+  let deadline = Date.now() + timeoutMs;
+  let pause = () => new Promise((resolve) => setTimeout(resolve, intervalMs));
+  let problem: string | undefined;
+
+  if (hasRealmConfig) {
+    let realm = realmPaths(realmUrl);
+    let fileUrl = realm.fileURL(REALM_CONFIG_PATH).href;
+    let cardId = realm.fileRRI(REALM_CONFIG_PATH.replace(/\.json$/, ''));
+    for (;;) {
+      let state = 'the realm could not be asked';
+      try {
+        let { lastModified } = await client.getSource(realmUrl, fileUrl);
+        let indexed = (await client.getCard(realmUrl, cardId)).data.meta
+          .lastModified;
+        if (
+          lastModified === undefined ||
+          typeof indexed !== 'number' ||
+          indexed >= lastModified
+        ) {
+          break;
+        }
+        state = 'the index still holds the version before the last write';
+      } catch (error) {
+        if (!(error instanceof RealmResponseError)) {
+          throw error;
+        }
+        state = `the realm answers ${error.status}`;
+      }
+      if (Date.now() > deadline) {
+        problem = `the host routes may be out of date: ${REALM_CONFIG_PATH} did not index within ${timeoutMs / 1000}s (${state})`;
+        break;
+      }
+      await pause();
+    }
+  }
+
+  let routes = await client.getHostRoutes(realmUrl);
+  for (;;) {
+    await pause();
+    let next = await client.getHostRoutes(realmUrl);
+    let same = JSON.stringify(next) === JSON.stringify(routes);
+    routes = next;
+    if (same) {
+      break;
+    }
+    if (Date.now() > deadline) {
+      problem ??= `the host routes may be out of date: they still changed between two reads after ${timeoutMs / 1000}s`;
+      break;
+    }
+  }
+  return { routes, problem };
 }
 
 function message(error: unknown) {
