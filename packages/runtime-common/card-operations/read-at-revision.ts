@@ -71,6 +71,11 @@ export async function readAtRevisionOperation(
     } catch (e: unknown) {
       throw historyFailure(request, e);
     }
+    // A path named without its trailing slash names a file. Where it was a
+    // directory at the revision, it held no file of that name.
+    if (result.kind === 'directory' && !target.directory) {
+      return await answer({ kind: 'path-not-found-at-revision' });
+    }
     if (result.kind === 'directory' && visibility.grantOnly) {
       let entries = [];
       for (let entry of result.entries) {

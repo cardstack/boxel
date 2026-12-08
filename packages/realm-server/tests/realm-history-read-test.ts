@@ -379,6 +379,21 @@ module(basename(import.meta.filename), function (hooks) {
       revision: 'f'.repeat(40),
     });
     assert.strictEqual(missing.kind, 'revision-not-found');
+
+    await writeRecorded([['notes.d/inside.txt', 'inside\n']]);
+    let [dotted] = (await history('readHistory', '/notes.d/')).revisions;
+    let asFile = await history('readAtRevision', '/notes.d', {
+      revision: dotted.id,
+    });
+    assert.strictEqual(
+      asFile.kind,
+      'path-not-found-at-revision',
+      'a directory named without its trailing slash is not a file',
+    );
+    let asDirectory = await history('readAtRevision', '/notes.d/', {
+      revision: dotted.id,
+    });
+    assert.strictEqual(asDirectory.kind, 'directory');
   });
 
   test('a caller who may only read the realm is refused, and a read-only batch carries neither', async function (assert) {
