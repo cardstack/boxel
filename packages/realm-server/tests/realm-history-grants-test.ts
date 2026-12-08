@@ -254,19 +254,21 @@ module(basename(import.meta.filename), function (hooks) {
     );
 
     let outside = await invoke(auditor, 'readHistory', '/notes.txt');
+    // The auditor may not read the realm, so a path no grant admits is
+    // answered as not found, as a card no grant admits is.
     assert.strictEqual(
       outside.status,
-      403,
+      404,
       'a path outside the grant is refused',
     );
 
     let whole = await invoke(auditor, 'readHistory', '/');
-    assert.strictEqual(whole.status, 403, 'so is the whole realm');
+    assert.strictEqual(whole.status, 404, 'so is the whole realm');
 
     let nobody = await invoke(stranger, 'readHistory', '/docs/');
     assert.strictEqual(
       nobody.status,
-      403,
+      404,
       'a caller the grant does not name is refused',
     );
   });
@@ -274,9 +276,9 @@ module(basename(import.meta.filename), function (hooks) {
   test('a grant on the file prefix docs/a shows nothing from a directory docs/a', async function (assert) {
     await write('docs/a/b.md', 'inside\n');
     let inside = await invoke(fileAuditor, 'readHistory', '/docs/a/b.md');
-    assert.strictEqual(inside.status, 403, 'a file under docs/a is refused');
+    assert.strictEqual(inside.status, 404, 'a file under docs/a is refused');
     let directory = await invoke(fileAuditor, 'readHistory', '/docs/a/');
-    assert.strictEqual(directory.status, 403, 'so is the directory docs/a');
+    assert.strictEqual(directory.status, 404, 'so is the directory docs/a');
   });
 
   test('a grant on / still never shows the config card or the policy card', async function (assert) {
