@@ -2,6 +2,7 @@ import type { Readable } from 'stream';
 import type { CodeRef } from '../code-ref.ts';
 import type { JsonValue } from '../json-validation.ts';
 import type { CaptureManifest } from '../capture-spec.ts';
+import type { DeclaredDirectory } from './create-placement.ts';
 import type { RenderErrorSummary } from '../error.ts';
 import type {
   SingleCardDocument,
@@ -264,6 +265,17 @@ export interface OperationDefinition {
   // rather than a program: the coordinator resolves it by substitution, and a
   // link-typed param's value becomes a relationship.
   fill?: Record<string, OperationTemplate>;
+  // Where a named `create` stores its cards when the caller names neither a
+  // directory nor a creation path, and always for a caller who can't read the
+  // realm unless they name a creation path this create allows: a realm setting
+  // and a default (ADR 038 §1.4). The realm resolves it for each create; the
+  // card lands at `<directory>/<type directory>/<id>.json`.
+  directory?: DeclaredDirectory;
+  // Whether a caller who can't read the realm may name a creation path through
+  // this `create`. A caller who can read the realm may always name one. Such a
+  // caller learns whether a path is taken, since a create at a taken path is
+  // refused, so a declaration opts in to that (ADR 038 §1.4).
+  allowCreationPath?: true;
   // The item a named `appendContainsMany` appends, keyed by the `containsMany`
   // field it goes into — a declaration naming several fields carries one entry
   // per field. Templates for the same reason `fill` is one: an append
@@ -423,6 +435,11 @@ export type OperationLoweringIssueCode =
   // A `label` that is not a short line of plain text: empty, longer than the
   // limit, or carrying markup, a line break or another control character.
   | 'invalid-label'
+  // A create's `directory` that doesn't name a realm setting and a default
+  // directory, or whose default isn't a directory a create can store cards
+  // in, or an `allowCreationPath` that isn't a boolean. Also either key on a
+  // base other than `create`, which stores no new card.
+  | 'invalid-create-placement'
   // An `html` declaration on a base other than `read` or `query`. It withholds
   // prerendered HTML a read of the target or a query's rows are served with,
   // and no other base serves any: a write answers with the card's data, and a
