@@ -108,9 +108,11 @@ export class Prerenderer {
   // visit following a cancelled render must acquire a fresh page rather
   // than detour through the restart recovery lane.
   #browserRestartCount = 0;
-  // Decides when timeouts on unresponsive tabs call for a browser recycle
+  // Decides when timeouts on unresponsive tabs call for checking the browser
   // rather than just the tab retirements their evictions already do.
   #unresponsiveTabs = new UnresponsiveTabTracker();
+  // Set while `#recycleIfBrowserUnresponsive` waits on the browser's answer.
+  #unresponsiveCheckInFlight = false;
   // Kills a runaway renderer before it takes the task to its memory limit.
   // See renderer-memory-guard.ts.
   #memoryGuard: RendererMemoryGuard;
@@ -1226,7 +1228,33 @@ export class Prerenderer {
 
   // Reports that arrive while a restart is in flight describe tabs of the
   // browser being replaced, so they are dropped rather than counted against
-  // its successor.
+  // its successor. Reports that arrive while a check is in flight are counted
+  // but call for no second check.
+  //
+  // Not awaited by the reporter: the report comes from inside a render that
+  // still holds its tab, and a restart's `closeAll` waits for that tab.
+  #noteUnresponsiveTab(report: UnresponsiveTabReport): void {
+    if (this.#stopped || this.#restartInFlight) {
+      return;
+    }
+    let reason = this.#unresponsiveTabs.record(report);
+    if (!reason || this.#unresponsiveCheckInFlight) {
+      return;
+    }
+    this.#unresponsiveCheckInFlight = true;
+    void this.#recycleIfBrowserUnresponsive(reason)
+      .catch((e) => {
+        log.error('Failed to recycle prerender browser:', e);
+      })
+      .finally(() => {
+        this.#unresponsiveCheckInFlight = false;
+      });
+  }
+
+  // Restarts Chrome only when the browser process itself stops answering.
+  // While it answers, every tab the tracker counted is already retired by its
+  // render's eviction, and closing each one ends its renderer process, so the
+  // tabs of other realms carry on undisturbed. See unresponsive-tab-tracker.ts.
   //
   // The recycle kills Chrome before tearing the pool down. The restart path
   // closes every tab and context over CDP before closing the browser, which
@@ -1234,24 +1262,26 @@ export class Prerenderer {
   // call by call, against one that is connected and hung. Once the process
   // is gone every pending call rejects, the renders holding tabs on it fail
   // and release them, and the teardown runs through.
-  //
-  // Not awaited by the reporter: the report comes from inside a render that
-  // still holds its tab, and the restart's `closeAll` waits for that tab.
-  #noteUnresponsiveTab(report: UnresponsiveTabReport): void {
+  async #recycleIfBrowserUnresponsive(reason: string): Promise<void> {
+    let answers = await this.#browserManager.answersWithin(
+      BROWSER_RESTART_PROBE_TIMEOUT_MS,
+    );
     if (this.#stopped || this.#restartInFlight) {
       return;
     }
-    let reason = this.#unresponsiveTabs.record(report);
-    if (!reason) {
+    if (answers) {
+      log.warn(
+        `Not recycling prerender browser: ${reason}; the browser answered within ${BROWSER_RESTART_PROBE_TIMEOUT_MS}ms, so retiring those tabs ends their renderers and leaves every other tab running`,
+      );
+      this.#unresponsiveTabs.reset();
       return;
     }
+    this.#unresponsiveTabs.recordRecycle();
     log.warn(
-      `Recycling prerender browser (recycle ${this.#unresponsiveTabs.recycleCount}): ${reason}`,
+      `Recycling prerender browser (recycle ${this.#unresponsiveTabs.recycleCount}): ${reason}; the browser did not answer within ${BROWSER_RESTART_PROBE_TIMEOUT_MS}ms`,
     );
     this.#browserManager.killBrowserProcess();
-    void this.#restartBrowser().catch((e) => {
-      log.error('Failed to recycle prerender browser:', e);
-    });
+    await this.#restartBrowser();
   }
 
   async #runRestart(): Promise<void> {
