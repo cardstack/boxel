@@ -14,6 +14,7 @@ import { Chip } from '@cardstack/pretui/components/chip';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { Menu as PretMenu } from '@cardstack/pretui/components/menu';
 import { Spinner } from '@cardstack/pretui/components/spinner';
+import { eq, gt, or } from '@cardstack/pretui/helpers';
 
 import perform from 'ember-concurrency/helpers/perform';
 import ToElsewhere from 'ember-elsewhere/components/to-elsewhere';
@@ -21,7 +22,7 @@ import { modifier } from 'ember-modifier';
 import pluralize from 'pluralize';
 
 import { BoxelDropdown, Menu, RealmIcon } from '@cardstack/boxel-ui/components';
-import { cn, cssVar, eq, gt, or } from '@cardstack/boxel-ui/helpers';
+import { cn, cssVar } from '@cardstack/boxel-ui/helpers';
 import { Star, StarFilled } from '@cardstack/boxel-ui/icons';
 
 import type { RealmIdentifier } from '@cardstack/runtime-common';

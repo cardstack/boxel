@@ -9,9 +9,8 @@ import Check from '@cardstack/boxel-icons/check';
 import Plus from '@cardstack/boxel-icons/plus';
 import { Button } from '@cardstack/pretui/components/button';
 import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
+import { eq } from '@cardstack/pretui/helpers';
 import { didCancel } from 'ember-concurrency';
-
-import { eq } from '@cardstack/boxel-ui/helpers';
 
 import { logger } from '@cardstack/runtime-common';
 

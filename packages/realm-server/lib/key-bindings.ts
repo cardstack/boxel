@@ -79,11 +79,15 @@ import {
 } from './automation-key-approval-records.ts';
 import {
   confirmationOf,
+  recordedVersionKey,
   versionKeyOf,
   type AutomationVersion,
   type AutomationVersionKey,
 } from '@cardstack/runtime-common/automation-key-approval';
-import { MANUAL_RUN_TRIGGER } from '@cardstack/runtime-common/automation-declaration';
+import {
+  AUTOMATION_CAP_NAMES,
+  MANUAL_RUN_TRIGGER,
+} from '@cardstack/runtime-common/automation-declaration';
 
 // Bindings: a key owner's approval for one `callApi` operation, in one realm,
 // to send a chosen key in one of the operation's credential slots. Card code
@@ -418,9 +422,9 @@ export interface ApprovedBinding {
 // A confirmation that names an automation (`automation`) also approves that
 // automation to use each binding it writes, at the automation's version as
 // it is now (`current`). It names the version its approver was shown
-// (`expectedVersion`, as `confirmationOf` spells it, so the `callApiCalls`
-// cap is part of it), and is refused when the automation, its cap included,
-// has changed since.
+// (`expectedVersion`, as `confirmationOf` spells it, so every cap is part of
+// it), and is refused when the automation's capability or any cap has
+// changed since.
 //
 // A slot approved again with another key or share ends the automation
 // approvals its binding had (`endAutomationKeyApprovalsIn`); the automations
@@ -1278,7 +1282,7 @@ export async function runApprovalOf(
 ): Promise<RunApproval> {
   let [row] = runId
     ? await query(dbAdapter, [
-        'SELECT automation_id, trigger, version_key, version_call_api_calls FROM automation_runs WHERE id =',
+        'SELECT automation_id, trigger, version_key, version_call_api_calls, version_capability_key, version_caps FROM automation_runs WHERE id =',
         param(runId),
       ])
     : [];
@@ -1291,10 +1295,12 @@ export async function runApprovalOf(
     version:
       row.version_key == null
         ? null
-        : {
-            versionKey: String(row.version_key),
-            callApiCalls: Number(row.version_call_api_calls),
-          },
+        : recordedVersionKey({
+            capabilityKey: row.version_capability_key,
+            caps: row.version_caps,
+            versionKey: row.version_key,
+            callApiCalls: row.version_call_api_calls,
+          }),
   };
 }
 
@@ -1305,13 +1311,40 @@ function runApprovedColumn(run: RunApproval | undefined): Expression {
   if (!run?.automationId || !run.version) {
     return ['FALSE'];
   }
-  return [
-    'EXISTS (SELECT 1 FROM automation_key_approvals a WHERE a.binding_id = b.id AND a.automation_id = ',
-    param(run.automationId),
-    ' AND a.version_key = ',
+  let byVersionKey: Expression = [
+    'a.version_key = ',
     param(run.version.versionKey),
     ' AND a.call_api_calls >= ',
     param(run.version.callApiCalls),
+  ];
+  let { capability } = run.version;
+  let matches: Expression = capability
+    ? [
+        '((a.capability_key IS NOT NULL AND a.capability_key = ',
+        param(capability.key),
+        ...AUTOMATION_CAP_NAMES.flatMap((name): Expression => {
+          // A ceiling the approval leaves null or unnamed bounds nothing; a
+          // cap the run leaves unbounded fits only such a ceiling.
+          let ceiling = `(a.caps->>'${name}')`;
+          let cap = capability.caps[name];
+          return typeof cap === 'number'
+            ? [
+                ` AND (${ceiling} IS NULL OR ${ceiling}::numeric >= `,
+                param(cap),
+                ')',
+              ]
+            : [` AND ${ceiling} IS NULL`];
+        }),
+        ') OR (a.capability_key IS NULL AND ',
+        ...byVersionKey,
+        '))',
+      ]
+    : byVersionKey;
+  return [
+    'EXISTS (SELECT 1 FROM automation_key_approvals a WHERE a.binding_id = b.id AND a.automation_id = ',
+    param(run.automationId),
+    ' AND ',
+    ...matches,
     ')',
   ];
 }

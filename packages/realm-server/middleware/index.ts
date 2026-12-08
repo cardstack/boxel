@@ -34,6 +34,11 @@ import {
 } from '../lib/oauth-provider/lookup.ts';
 import { verifyOAuthTabToken } from '../lib/oauth-tab-token.ts';
 import { oauthTabTokenOf } from '@cardstack/runtime-common/oauth-tab-token';
+import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
+import {
+  requesterFromOAuthCaller,
+  requesterFromSessionClaim,
+} from '../realm-procedures/requester.ts';
 import { getPublicInstanceId, INSTANCE_ID_HEADER } from '../lib/instance-id.ts';
 import {
   verifyOperatorToken,
@@ -812,6 +817,12 @@ export function jwtMiddleware(
           return;
         }
         ctxt.state.oauthCaller = result.caller;
+        setRequester(
+          ctxt,
+          requesterFromOAuthCaller(result.caller, boxelApi.resource, {
+            purpose,
+          }),
+        );
         await next();
         return;
       }
@@ -829,6 +840,10 @@ export function jwtMiddleware(
           return;
         }
         ctxt.state.oauthCaller = result.caller;
+        setRequester(
+          ctxt,
+          requesterFromOAuthCaller(result.caller, boxelApi.resource),
+        );
         await next();
         return;
       }
@@ -857,6 +872,7 @@ export function jwtMiddleware(
         dbAdapter,
         sessionOpts,
       );
+      setRequester(ctxt, requesterFromSessionClaim(ctxt.state.token));
     } catch (e) {
       if (e instanceof AuthenticationError) {
         await sendResponseForUnauthorizedRequest(ctxt, e.message);
@@ -887,6 +903,29 @@ export function requestUser(ctxt: Koa.Context): string | undefined {
 // token rather than a session token.
 export function isOAuthRequest(ctxt: Koa.Context): boolean {
   return ctxt.state.oauthCaller !== undefined;
+}
+
+const REQUESTER_STATE = 'requester';
+
+// The requester a request's credential names, as the middleware that
+// verified it built it (`realm-procedures/requester.ts`): on a route behind
+// `jwtMiddleware` or `multiRealmAuthorization`, the one shape that says who
+// is calling. It is distinct from runtime-common's `requesterOf`, which
+// reads a realm's own request context. Throws on a route whose middleware
+// builds none, since a route that reads a requester it was never given has a
+// wiring fault, not an anonymous caller.
+export function requesterOfRequest(ctxt: Koa.Context): Requester {
+  let requester = (ctxt.state as Record<string, unknown>)[REQUESTER_STATE] as
+    | Requester
+    | undefined;
+  if (!requester) {
+    throw new Error('the request was never identified');
+  }
+  return requester;
+}
+
+export function setRequester(ctxt: Koa.Context, requester: Requester): void {
+  (ctxt.state as Record<string, unknown>)[REQUESTER_STATE] = requester;
 }
 
 // Admits a request whose `Authorization: Bearer <token>` carries `secret`,

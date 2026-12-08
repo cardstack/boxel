@@ -1437,6 +1437,13 @@ export class Batch {
     return getContentMeta(this.#dbAdapter, this.realmURL.href, localPath);
   }
 
+  // The content size recorded at write time for a file this batch prefetched,
+  // in bytes; undefined when the batch holds no recorded size for it. Answers
+  // from memory only, for callers that need an estimate before reading.
+  prefetchedContentSize(localPath: string): number | undefined {
+    return this.#fileMetaCache.get(localPath)?.contentSize;
+  }
+
   private get nodeResolvedInvalidations() {
     return (this.#nodeResolvedInvalidations ??= [...this.invalidations].map(
       (href) => trimExecutableExtension(rri(href)),
