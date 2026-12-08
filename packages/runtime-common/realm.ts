@@ -10618,7 +10618,18 @@ export class Realm {
             this.#dbAdapter,
             this.#matrixClient.serverName,
           ).for(user);
-          let namesPolicy = (await this.getRealmPolicy()) !== undefined;
+          // A realm whose config can't be read still signs its users in: the
+          // session then carries no `policy` claim, which the host reads as
+          // no policy judging them.
+          let namesPolicy = false;
+          try {
+            namesPolicy = (await this.getRealmPolicy()) !== undefined;
+          } catch (e) {
+            this.#log.warn(
+              `could not read the policy pointer of ${this.url} while minting a session for ${user}; the session says no policy judges them`,
+              e,
+            );
+          }
           return this.#adapter.createJWT(
             {
               user,
