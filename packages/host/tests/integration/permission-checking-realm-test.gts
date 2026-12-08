@@ -6,6 +6,7 @@ import { module, test } from 'qunit';
 
 import {
   CardContextName,
+  insertPermissions,
   OperationsError,
   ri,
   rri,
@@ -21,6 +22,7 @@ import InvokeCardOperationTool from '@cardstack/host/tools/invoke-card-operation
 import RunRealmCodeTool from '@cardstack/host/tools/run-realm-code';
 
 import {
+  getDbAdapter,
   provideConsumeContext,
   realmConfigCardJSON,
   setupCardLogs,
@@ -650,10 +652,8 @@ module('Integration | a realm that checks permissions', function (hooks) {
 
   test('the AI context tells a user the realm admits only through its policy that a policy judges them', async function (assert) {
     await setupSchool({ enforcePermissions: true });
-    // The host asked the school for its info during setup's renders, which
-    // the school answers as its own requests, without asking who sent them.
-    // So the host signs in to it afresh, and the school decides whether to
-    // answer: one whose policy judges the user does.
+    // The host signs in to the school afresh, so the session it holds is one
+    // the school minted for the user, which says its policy judges them.
     let realmService = getService('realm');
     realmService.removeRealm(SCHOOL);
     await realmService.reauthenticate(SCHOOL);
@@ -682,9 +682,9 @@ module('Integration | a realm that checks permissions', function (hooks) {
 
   test('the AI context names no policy for a user a realm without one does not let read', async function (assert) {
     await setupSchool({ enforcePermissions: true, policy: null });
-    // As in the test above, the host signs in to the school afresh, so the
-    // school decides whether to answer its info. A realm with no policy
-    // answers it only to a caller its permissions let read.
+    // As in the test above, the host signs in to the school afresh. A realm
+    // with no policy says none judges the user, and answers its info only to
+    // a caller its permissions let read.
     let realmService = getService('realm');
     realmService.removeRealm(SCHOOL);
     await assert.rejects(
@@ -977,6 +977,34 @@ module('Integration | a realm that checks permissions', function (hooks) {
     );
   });
 
+  test('a Realm Runner script runs for a user the realm admits only through its policy on a session that does not say so, by signing in again first', async function (assert) {
+    await setupSchool({ enforcePermissions: true });
+    // A session minted before the school put the claim on its sessions.
+    mockMatrixUtils.setRealmNamesPolicy(SCHOOL, false);
+    await signInToSchoolAfresh();
+    let realmService = getService('realm');
+    assert.false(
+      realmService.admitsOnlyThroughPolicy(ri(SCHOOL)),
+      'the session the host holds does not say a policy judges the user',
+    );
+    mockMatrixUtils.setRealmNamesPolicy(SCHOOL, true);
+
+    let [teaches] = await runInSchool(
+      `return await realm.operations.capabilities([
+  { path: 'classrooms/room-204', operation: 'rename' },
+]);`,
+    );
+    assert.deepEqual(
+      teaches,
+      { path: 'classrooms/room-204.json', operation: 'rename', allowed: true },
+      'the script runs, and the realm allows what its policy grants',
+    );
+    assert.true(
+      realmService.admitsOnlyThroughPolicy(ri(SCHOOL)),
+      'on the session the run signed in for',
+    );
+  });
+
   test('a Realm Runner script runs an operation the policy grants a user the realm admits only through it, and the realm refuses one it does not', async function (assert) {
     let adapter = await setupSchool({ enforcePermissions: true });
     await signInToSchoolAfresh();
@@ -1122,13 +1150,13 @@ return { title: card.attributes.title, source, exists };`,
     );
   });
 
-  test('neither the Realm Runner nor the AI context reads realm info as the sign of a policy once the session it came with is gone', async function (assert) {
+  test('neither the Realm Runner nor the AI context reads realm info as the sign of a policy once the session that said a policy judges the user is gone', async function (assert) {
     await setupSchool({ enforcePermissions: true });
     await signInToSchoolAfresh();
     let realmService = getService('realm');
     assert.true(
       realmService.admitsOnlyThroughPolicy(ri(SCHOOL)),
-      'while the user holds a session, the info the school answered says its policy judges them',
+      'while the user holds a session, it says the school’s policy judges them',
     );
 
     // Signing out ends the realm session and keeps the realm's info, as
@@ -1143,6 +1171,9 @@ return { title: card.attributes.title, source, exists };`,
       'but no session backs it',
     );
 
+    // The run signs in again before refusing, and the session it gets is the
+    // one that decides: here, one that no longer says a policy judges them.
+    mockMatrixUtils.setRealmNamesPolicy(SCHOOL, false);
     let toolService = getService('tool-service');
     await assert.rejects(
       new RunRealmCodeTool(toolService.toolContext).execute({
@@ -1152,7 +1183,7 @@ return { title: card.attributes.title, source, exists };`,
       }),
       (error: Error) =>
         error.message === `The current user cannot read or write ${SCHOOL}`,
-      'the run is refused before it starts',
+      'the run is refused before it starts, whatever the cached info says',
     );
 
     let operatorModeState = getService('operator-mode-state-service');
@@ -1165,6 +1196,74 @@ return { title: card.attributes.title, source, exists };`,
       undefined,
       'and the AI context claims no policy',
     );
+  });
+
+  test('neither the Realm Runner nor the AI context reads realm info cached under read as the sign of a policy, once a session without read replaces it', async function (assert) {
+    await setupSchool({
+      enforcePermissions: true,
+      readableByTestUser: true,
+      policy: null,
+    });
+    let realmService = getService('realm');
+    assert.true(
+      realmService.canRead(SCHOOL),
+      'the user can read the school, which names no policy',
+    );
+    assert.true(
+      realmService.isInfoLoaded(ri(SCHOOL)),
+      'and the host holds the info it answered them',
+    );
+
+    async function assertNoPolicyAdmits(when: string) {
+      assert.deepEqual(
+        [realmService.canRead(SCHOOL), realmService.canWrite(SCHOOL)],
+        [false, false],
+        `${when}: the session gives neither read nor write`,
+      );
+      assert.true(
+        realmService.isInfoLoaded(ri(SCHOOL)),
+        `${when}: the host still holds the info fetched under read`,
+      );
+      assert.false(
+        realmService.admitsOnlyThroughPolicy(ri(SCHOOL)),
+        `${when}: the host does not read it as a policy admitting the user`,
+      );
+      let toolService = getService('tool-service');
+      await assert.rejects(
+        new RunRealmCodeTool(toolService.toolContext).execute({
+          realm: SCHOOL,
+          roomId: '!room:example.com',
+          code: `return 'ran';`,
+        }),
+        (error: Error) =>
+          error.message === `The current user cannot read or write ${SCHOOL}`,
+        `${when}: the run is refused before it starts`,
+      );
+      let operatorModeState = getService('operator-mode-state-service');
+      operatorModeState.restore({
+        stacks: [[{ id: ROOM_204, format: 'isolated' }]],
+      });
+      let context = await operatorModeState.getSummaryForAIBot();
+      assert.strictEqual(
+        context.realmPolicy,
+        undefined,
+        `${when}: the AI context claims no policy`,
+      );
+    }
+
+    // The user loses read, and the next session is minted without it.
+    await insertPermissions(await getDbAdapter(), new URL(SCHOOL), {
+      [TEST_USER]: [],
+    });
+    mockMatrixUtils.setRealmSessionPermissions(SCHOOL, []);
+    await realmService.reauthenticate(SCHOOL);
+    await assertNoPolicyAdmits('after losing read');
+
+    // Signing out keeps the realm's info, as a switch of account does, and
+    // the session minted next gives nothing here.
+    realmService.logout();
+    await realmService.reauthenticate(SCHOOL);
+    await assertNoPolicyAdmits('after signing out and in again');
   });
 
   test('a Realm Runner script does not run for a user a realm without a policy does not let read', async function (assert) {
