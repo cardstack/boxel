@@ -1826,8 +1826,9 @@ export async function createRealm({
   skipBootIndex?: true;
   // Lists this realm in the `skipPrerenderHtmlRealms` of the worker started
   // with `withWorker`, as the worker's `--skipPrerenderHtmlRealm` flag does:
-  // index passes over the realm spawn no `prerender_html` job, so the realm
-  // gets no `prerendered_html` rows and no module pre-warm. The worker
+  // a from-scratch index of the realm spawns no `prerender_html` job, so that
+  // pass writes no `prerendered_html` rows and runs no module pre-warm. An
+  // incremental pass, such as one after a write, still spawns one. The worker
   // registers its handlers on `runner`, and a runner keeps the handlers of
   // the last worker started on it, so when several realms share one runner
   // only the last `createRealm` call's setting applies.
