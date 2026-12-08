@@ -1581,6 +1581,153 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test("a run goes to another server while its run affinity's tab is busy on the server that holds it", async function (assert) {
+      process.env.PRERENDER_MULTIPLEX = '2';
+      let { app } = buildPrerenderManagerApp();
+      let request: SuperTest<Test> = supertest(app.callback());
+      let realm = 'https://realm.example/runs-busy-tab/';
+      let body = makeRunCommandBody(realm, '@run-user:localhost');
+      let runKey = runAffinityKeyOf(body);
+
+      // Server A holds the run affinity's one tab, with a run in it, and its
+      // realm's own renders are warm and idle there. Server B is cold.
+      await request.post('/prerender-servers').send({
+        data: {
+          type: 'prerender-server',
+          attributes: {
+            capacity: 2,
+            url: serverUrlA,
+            warmedAffinities: [realmAffinityKey(realm), runKey],
+            affinityVacancy: {
+              [realmAffinityKey(realm)]: { idle: true, tabCount: 1 },
+              [runKey]: { idle: false, tabCount: 1 },
+            },
+          },
+        },
+      });
+      await request.post('/prerender-servers').send({
+        data: {
+          type: 'prerender-server',
+          attributes: { capacity: 2, url: serverUrlB },
+        },
+      });
+
+      let response = await request.post('/run-command').send(body);
+      assert.strictEqual(response.status, 201, 'command proxy ok');
+      assert.strictEqual(
+        response.headers['x-boxel-prerender-target'],
+        serverUrlB,
+        'the run goes to the server with room, not behind the busy run tab',
+      );
+      assert.strictEqual(
+        response.headers['x-boxel-prerender-affinity'],
+        runKey,
+        'the run is routed by its run affinity',
+      );
+    });
+
+    test("a run goes to the server whose run affinity's tab is idle", async function (assert) {
+      process.env.PRERENDER_MULTIPLEX = '2';
+      let { app } = buildPrerenderManagerApp();
+      let request: SuperTest<Test> = supertest(app.callback());
+      let realm = 'https://realm.example/runs-idle-tab/';
+      let body = makeRunCommandBody(realm, '@run-user:localhost');
+      let runKey = runAffinityKeyOf(body);
+
+      await request.post('/prerender-servers').send({
+        data: {
+          type: 'prerender-server',
+          attributes: { capacity: 2, url: serverUrlA },
+        },
+      });
+      await request.post('/prerender-servers').send({
+        data: {
+          type: 'prerender-server',
+          attributes: {
+            capacity: 2,
+            url: serverUrlB,
+            warmedAffinities: [runKey],
+            affinityVacancy: { [runKey]: { idle: true, tabCount: 1 } },
+          },
+        },
+      });
+
+      let response = await request.post('/run-command').send(body);
+      assert.strictEqual(
+        response.headers['x-boxel-prerender-target'],
+        serverUrlB,
+        'the run goes to the server whose run tab is free',
+      );
+    });
+
+    test('runs of one realm and identity sent together go to different servers', async function (assert) {
+      process.env.PRERENDER_MULTIPLEX = '2';
+      let { app } = buildPrerenderManagerApp();
+      let request: SuperTest<Test> = supertest(app.callback());
+      let realm = 'https://realm.example/runs-together/';
+      let body = makeRunCommandBody(realm, '@run-user:localhost');
+
+      for (let url of [serverUrlA, serverUrlB]) {
+        await request.post('/prerender-servers').send({
+          data: {
+            type: 'prerender-server',
+            attributes: { capacity: 2, url },
+          },
+        });
+      }
+      // Each server holds the runs it receives until they are released, and
+      // no heartbeat reports a run tab busy meanwhile.
+      let received: string[] = [];
+      let firstReceived = new Deferred<void>();
+      let release = new Deferred<void>();
+      let holdRun = (url: string) => async (ctxt: Koa.Context) => {
+        received.push(url);
+        firstReceived.fulfill();
+        await release.promise;
+        ctxt.status = 201;
+        ctxt.set('Content-Type', 'application/vnd.api+json');
+        ctxt.body = JSON.stringify({
+          data: {
+            type: 'command-result',
+            id: 'command',
+            attributes: { status: 'ready', cardResultString: null },
+          },
+        });
+      };
+      mockPrerenderA?.setResponder(holdRun(serverUrlA!));
+      mockPrerenderB?.setResponder(holdRun(serverUrlB!));
+
+      let first = request
+        .post('/run-command')
+        .send(body)
+        .then((r) => r);
+      await firstReceived.promise;
+      let second = request
+        .post('/run-command')
+        .send(body)
+        .then((r) => r);
+      let deadline = Date.now() + 5000;
+      while (received.length < 2 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      release.fulfill();
+      let [firstResponse, secondResponse] = await Promise.all([first, second]);
+
+      assert.strictEqual(
+        firstResponse.headers['x-boxel-prerender-target'],
+        received[0],
+        'the first run went to the server that received it first',
+      );
+      assert.notStrictEqual(
+        secondResponse.headers['x-boxel-prerender-target'],
+        received[0],
+        'the second run goes to the server with no run of theirs in flight',
+      );
+
+      let third = await request.post('/run-command').send(body);
+      assert.strictEqual(third.status, 201, 'a later run is proxied');
+    });
+
     // ---- CS-10758 warm-vacancy-first routing ----
 
     test('warm+idle beats cold+idle across servers', async function (assert) {
@@ -4196,6 +4343,34 @@ function realmAffinityKey(realm: string) {
 
 function userAffinityKey(userId: string) {
   return toAffinityKey({ affinityType: 'user', affinityValue: userId });
+}
+
+// An automation run's command: its auth is the run's token alone, for the
+// run's realm. The token is read for its claims only, never verified.
+function makeRunCommandBody(realm: string, user: string) {
+  let encode = (value: unknown) =>
+    Buffer.from(JSON.stringify(value)).toString('base64url');
+  let token = `${encode({ alg: 'HS256' })}.${encode({
+    user,
+    realm,
+    run: 'run-1',
+  })}.signature`;
+  return {
+    data: {
+      type: 'command-request',
+      attributes: {
+        affinityType: 'realm',
+        affinityValue: realm,
+        auth: JSON.stringify({ [realm]: token }),
+        command: '@cardstack/boxel-host/tools/run-automation/default',
+      },
+    },
+  };
+}
+
+function runAffinityKeyOf(body: ReturnType<typeof makeRunCommandBody>) {
+  let { affinityValue, auth } = body.data.attributes;
+  return toAffinityKey({ affinityType: 'realm', affinityValue, auth });
 }
 
 function makeModuleBody(realm: string, url: string) {

@@ -222,6 +222,21 @@ export function realmAffinityKeyOf(affinityKey: string): string {
   return sessionStart >= 0 ? affinityKey.slice(0, sessionStart) : affinityKey;
 }
 
+// The key the prerender manager routes a request by, and the key a render
+// server reports an affinity's warmth and vacancy under. A realm's or a
+// user's requests route by the bare realm or user key (`realmAffinityKeyOf`),
+// so the manager can keep them on the servers that already hold that realm's
+// modules. An automation run routes by its run affinity instead: the pool
+// holds a run affinity to one tab, which a run keeps for its whole script,
+// so a run is only as fast to start on a server as that one tab is to free.
+// The manager has to see the tab busy to send the next run of the same realm
+// and identity to a server with room.
+export function routingAffinityKeyOf(affinityKey: string): string {
+  return isRunAffinityKey(affinityKey)
+    ? affinityKey
+    : realmAffinityKeyOf(affinityKey);
+}
+
 // Whether `affinityKey` is the bare realm key `realmKey` or the affinity of
 // one of that realm's sessions.
 export function isAffinityOfRealm(

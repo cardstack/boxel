@@ -843,13 +843,14 @@ async function attemptRun(
       commandInput: { json: scriptInput },
       priority: jobInfo.priority,
       timeoutMs: remainingMs + AUTOMATION_TAB_GRACE_MS,
+      tabWaitMs: remainingMs,
     });
     tabMs = Math.max(
       0,
       Math.min(renderTabMs(result?.meta, tabStartedAt), remainingMs),
     );
     await addTabTime(ctx, runId, tabMs);
-    outcome = outcomeOf(result, redact);
+    outcome = outcomeOf(result, redact, run.actsAs);
   } catch (e: any) {
     // A call that throws carries no measure from a prerender server, and
     // may never have reached a tab (the request found no server, or every
@@ -1580,7 +1581,21 @@ function scriptTimingOf(
 function outcomeOf(
   result: RunCommandResponse,
   redact: (text: string) => string,
+  actsAs: string,
 ): AutomationScriptOutcome {
+  if (result.tabWait) {
+    // The run never got a tab, so its script never started: the outcome says
+    // what held it up, so the person can tell that a run started later gets a
+    // tab.
+    let seconds = Math.round(result.tabWait.waitedMs / 1000);
+    return {
+      state: 'error',
+      reason: 'timed-out',
+      message: result.tabWait.heldByAnotherRun
+        ? `The run waited ${seconds} s for a tab while another run in this workspace, acting as ${actsAs}, held it, and reached its time limit before its script could start. A run started after that run ends gets a tab.`
+        : `The run waited ${seconds} s for a tab while every tab of the server running it was busy, and reached its time limit before its script could start. A run started once a tab is free gets one.`,
+    };
+  }
   if (result.status === 'unusable') {
     return {
       state: 'error',

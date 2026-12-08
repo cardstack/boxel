@@ -9,6 +9,7 @@ import {
   isRunAffinityKey,
   realmAffinityKeyOf,
   renderSessionOf,
+  routingAffinityKeyOf,
   toAffinityKey,
 } from '../prerender/affinity.ts';
 import { buildCreatePrerenderAuth } from '../prerender/auth.ts';
@@ -256,8 +257,18 @@ module(basename(import.meta.filename), function (hooks) {
       );
       for (let auth of [realmAuthorityAuth, user1Auth, anonymousAuth]) {
         assert.false(isRunAffinityKey(realmKeyFor(auth)));
+        assert.strictEqual(
+          routingAffinityKeyOf(realmKeyFor(auth)),
+          REALM_KEY,
+          "another session's requests route by the realm",
+        );
       }
       assert.strictEqual(realmAffinityKeyOf(key), REALM_KEY);
+      assert.strictEqual(
+        routingAffinityKeyOf(key),
+        key,
+        'a run routes by its run affinity',
+      );
     });
 
     test('a run token beside any other session is unreadable', function (assert) {
