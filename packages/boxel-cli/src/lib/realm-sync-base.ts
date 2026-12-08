@@ -156,6 +156,10 @@ export abstract class RealmSyncBase {
   // The id every write of one push carries, so the realm's history records
   // the push as one revision. Unset for a write that is not part of a push.
   protected pushId: string | undefined;
+  // Set once a write of this run got no answer. The realm may still apply
+  // it after the request marked final, which would start the push's history
+  // a second revision, so the push then closes on the realm's timeout instead.
+  private writeMayLandLate = false;
 
   constructor(options: SyncOptions, authenticator: RealmAuthenticator) {
     this.options = options;
@@ -210,7 +214,9 @@ export abstract class RealmSyncBase {
         ? { 'X-Boxel-Realm-Events': 'none' }
         : {}),
       ...(this.pushId ? { [PUSH_ID_HEADER]: this.pushId } : {}),
-      ...(this.pushId && final ? { [PUSH_FINAL_HEADER]: 'true' } : {}),
+      ...(this.pushId && final && !this.writeMayLandLate
+        ? { [PUSH_FINAL_HEADER]: 'true' }
+        : {}),
     };
   }
 
@@ -546,16 +552,22 @@ export abstract class RealmSyncBase {
     const bytes = await fs.readFile(localPath);
     const url = this.buildFileUrl(relativePath);
 
-    const response = await this.authenticator.authedRealmFetch(url, {
-      method: 'POST',
-      headers: this.writeHeaders(
-        {
-          'Content-Type': SupportedMimeType.OctetStream,
-        },
-        final,
-      ),
-      body: bytes,
-    });
+    let response: Response;
+    try {
+      response = await this.authenticator.authedRealmFetch(url, {
+        method: 'POST',
+        headers: this.writeHeaders(
+          {
+            'Content-Type': SupportedMimeType.OctetStream,
+          },
+          final,
+        ),
+        body: bytes,
+      });
+    } catch (error) {
+      this.writeMayLandLate = true;
+      throw error;
+    }
 
     if (!response.ok) {
       await throwUploadError(response, relativePath);
@@ -840,6 +852,7 @@ export abstract class RealmSyncBase {
         this.options.confirmPolicyAudit,
       );
     } catch (err) {
+      this.writeMayLandLate = true;
       // fetch reports a timeout or a dropped connection as "fetch failed",
       // with what happened in its cause.
       const cause = err instanceof Error ? err.cause : undefined;
@@ -1012,6 +1025,7 @@ export abstract class RealmSyncBase {
         signal: AbortSignal.timeout(DELETE_TIMEOUT_MS),
       });
     } catch (error) {
+      this.writeMayLandLate = true;
       let elapsedMs = Date.now() - startedAt;
       console.error(
         `  Delete request failed after ${elapsedMs}ms: ${relativePath}`,

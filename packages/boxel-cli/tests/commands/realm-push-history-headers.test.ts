@@ -10,7 +10,7 @@ import { FakeRealm, runCommand } from '../helpers/fake-realm.ts';
 // The realm's history records a push as one revision when every write of the
 // push carries one push id, and closes that revision on the write marked
 // final. Uploads and deletes go out concurrently, so these check that the
-// mark is on the write the realm answers last.
+// mark is on a write sent once every other write was answered.
 
 const ROOT = 'https://realms.example.test/example-user/example-realm/';
 
@@ -26,6 +26,7 @@ function pushHeaders() {
     write: `${write.method} ${write.path}`,
     pushId: write.headers.get('X-Boxel-Push-Id'),
     final: write.headers.get('X-Boxel-Push-Final'),
+    othersInFlight: write.othersInFlight,
   }));
 }
 
@@ -37,6 +38,7 @@ function expectOnePush(headers: ReturnType<typeof pushHeaders>) {
     ...headers.slice(1).map(() => null),
     'true',
   ]);
+  expect(headers.at(-1)!.othersInFlight).toBe(0);
 }
 
 beforeEach(() => {
@@ -55,6 +57,7 @@ describe('realm push → push id headers', () => {
     writeLocal('a.gts', 'a\n');
     writeLocal('b.gts', 'b\n');
     writeLocal('logo.png', 'png');
+    realm.slowWriteMs = 20;
 
     const result = await runCommand(() =>
       pushCommand(localDir, ROOT, {
@@ -83,7 +86,7 @@ describe('realm push → push id headers', () => {
     writeLocal('b.gts', 'b\n');
     writeLocal('logo.png', 'png');
     writeLocal('icon.png', 'png');
-    realm.binaryUploadMs = 50;
+    realm.slowWriteMs = 50;
 
     const result = await runCommand(() =>
       pushCommand(localDir, ROOT, {
@@ -104,6 +107,7 @@ describe('realm push → push id headers', () => {
     writeLocal('logo.png', 'png');
     writeLocal('icon.png', 'png');
     writeLocal('photo.png', 'png');
+    realm.slowWriteMs = 50;
 
     const result = await runCommand(() =>
       pushCommand(localDir, ROOT, { authenticator: realm.authenticator() }),
@@ -113,6 +117,29 @@ describe('realm push → push id headers', () => {
     const headers = pushHeaders();
     expect(headers).toHaveLength(3);
     expectOnePush(headers);
+  });
+
+  it('marks no write final once a write of the push got no answer', async () => {
+    realm = new FakeRealm(ROOT, { 'stale.gts': 'old\n', 'gone.gts': 'old\n' });
+    writeLocal('a.gts', 'a\n');
+    // The realm may still apply this delete after the push's last request.
+    realm.unansweredWrites.add('gone.gts');
+
+    await runCommand(() =>
+      pushCommand(localDir, ROOT, {
+        authenticator: realm.authenticator(),
+        delete: true,
+      }),
+    );
+
+    const headers = pushHeaders();
+    expect(headers.map((write) => write.write)).toEqual([
+      'POST _atomic',
+      'DELETE gone.gts',
+      'DELETE stale.gts',
+    ]);
+    expect(new Set(headers.map((write) => write.pushId)).size).toBe(1);
+    expect(headers.map((write) => write.final)).toEqual([null, null, null]);
   });
 
   it('gives each push its own id', async () => {
@@ -149,6 +176,7 @@ describe('realm sync → push id headers', () => {
     writeLocal('a.gts', 'a2\n');
     fs.rmSync(path.join(localDir, 'b.gts'));
     fs.rmSync(path.join(localDir, 'c.gts'));
+    realm.slowWriteMs = 50;
 
     const result = await sync(localDir, ROOT, {
       authenticator: realm.authenticator(),

@@ -19,10 +19,19 @@ export class FakeRealm {
   unansweredAtomicWrites = 0;
   // Files whose body the realm answers with a 500.
   readonly unreadable = new Set<string>();
-  // How long a binary upload takes to answer.
-  binaryUploadMs = 0;
-  // Every request that writes or deletes, in the order the realm answered it.
-  readonly writes: { method: string; path: string; headers: Headers }[] = [];
+  // How long a binary upload or a DELETE takes to answer.
+  slowWriteMs = 0;
+  // Files whose binary upload or DELETE fails with a network error.
+  readonly unansweredWrites = new Set<string>();
+  // Every request that writes or deletes, in the order it arrived, with how
+  // many other writes were still in flight when it did.
+  readonly writes: {
+    method: string;
+    path: string;
+    headers: Headers;
+    othersInFlight: number;
+  }[] = [];
+  private writesInFlight = 0;
   private clock = 1000;
 
   constructor(root: string, initial: Record<string, string> = {}) {
@@ -55,24 +64,41 @@ export class FakeRealm {
 
   private async handle(url: string, init?: RequestInit): Promise<Response> {
     const method = init?.method ?? 'GET';
+    if (method === 'GET' || !url.startsWith(this.root)) {
+      return await this.answer(url, init);
+    }
+    const relativePath = this.relativePathOf(url);
+    this.writes.push({
+      method,
+      path: relativePath,
+      headers: new Headers(init?.headers),
+      othersInFlight: this.writesInFlight,
+    });
+    this.writesInFlight++;
+    try {
+      const slow =
+        method === 'DELETE' ||
+        (method === 'POST' &&
+          new Headers(init?.headers).get('Content-Type') ===
+            'application/octet-stream');
+      if (slow && this.slowWriteMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, this.slowWriteMs));
+      }
+      if (slow && this.unansweredWrites.has(relativePath)) {
+        throw new TypeError('fetch failed');
+      }
+      return await this.answer(url, init);
+    } finally {
+      this.writesInFlight--;
+    }
+  }
+
+  private async answer(url: string, init?: RequestInit): Promise<Response> {
+    const method = init?.method ?? 'GET';
     if (!url.startsWith(this.root)) {
       return new Response('not found', { status: 404 });
     }
     const relativePath = this.relativePathOf(url);
-    const binaryUpload =
-      method === 'POST' &&
-      new Headers(init?.headers).get('Content-Type') ===
-        'application/octet-stream';
-    if (binaryUpload && this.binaryUploadMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, this.binaryUploadMs));
-    }
-    if (method !== 'GET') {
-      this.writes.push({
-        method,
-        path: relativePath,
-        headers: new Headers(init?.headers),
-      });
-    }
 
     if (relativePath === '_mtimes') {
       if (this.mtimesStatus !== 200) {
