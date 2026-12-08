@@ -9,6 +9,7 @@ import {
   type PathSpecifier,
 } from '../path-specifier.ts';
 import { ANONYMOUS_ACTOR } from './anonymous-actor.ts';
+import type { AnonymousRequest } from './anonymous-request.ts';
 import {
   isBaseOperation,
   localPathFor,
@@ -98,15 +99,19 @@ const REALM_ROOT = (() => {
 
 // What a caller of `grantedPaths` asks: an operation on a type, for a caller
 // named by their user id, or `ANONYMOUS_ACTOR` for one who isn't signed in.
+// For such a caller, `anonymousRequest` is the admission their request
+// passed, which names the grants their address may be admitted through.
+// Without it, every grant that opens anything to such callers may admit them.
 export interface GrantedPathsQuestion {
   operation: string;
   type: CodeRef;
   actor: string;
+  anonymousRequest?: AnonymousRequest;
 }
 
 export async function grantedPaths(
   core: OperationCore,
-  { operation, type, actor }: GrantedPathsQuestion,
+  { operation, type, actor, anonymousRequest }: GrantedPathsQuestion,
 ): Promise<GrantedPaths> {
   if (!core.policy) {
     return NONE;
@@ -174,9 +179,14 @@ export async function grantedPaths(
   }
   let matched = await matchingGrants(policy, types, operation, core.policy);
   // A caller who isn't signed in is admitted only by a grant whose `where`
-  // names them.
+  // names them, and, as the gate admits them, only by one whose blocklist lets
+  // their address in. A grant whose rate limit they have used up stays, as
+  // the gate keeps it eligible.
   if (anonymous) {
-    matched = matched.filter(({ grant }) => opensToAnonymous(grant));
+    matched = matched.filter(
+      ({ grant }) =>
+        opensToAnonymous(grant) && (anonymousRequest?.admits(grant) ?? true),
+    );
     // Such a caller's write is made as the user its grant names, so a grant
     // whose acting user doesn't resolve to one who may write the realm admits
     // nothing. One whose acting user reads the target is left out, as a
