@@ -734,7 +734,14 @@ export default class HostModeService extends Service {
     return this.lastPublishedTimestamp(url) !== null;
   }
 
-  async updateHeadTemplate(cardURL?: string | null) {
+  // `statusPage` says the head is that of a realm's 404 or 500 page, shown
+  // in place of the page's own card. Such a page has no address to name, so
+  // the canonical link and og:url of the status page's card are left out, as
+  // the server leaves them out of the page it sends.
+  async updateHeadTemplate(
+    cardURL?: string | null,
+    opts?: { statusPage?: boolean },
+  ) {
     if (typeof document === 'undefined') {
       return;
     }
@@ -769,6 +776,17 @@ export default class HostModeService extends Service {
 
     if (requestId !== this.headUpdateRequestId) {
       return;
+    }
+
+    if (headHTML !== null && opts?.statusPage) {
+      let container = document.createElement('template');
+      container.innerHTML = headHTML;
+      for (let element of container.content.querySelectorAll(
+        'link[rel~="canonical" i], meta[property="og:url" i], meta[name="og:url" i]',
+      )) {
+        element.remove();
+      }
+      headHTML = container.innerHTML;
     }
 
     // Track whether the fetched head HTML contains a title

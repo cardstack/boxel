@@ -77,6 +77,22 @@ const SECRET_MODULE = `
   }
 `;
 
+// A card whose data is read without a failure, and whose template throws
+// when it renders.
+const THROWER_MODULE = `
+  import { CardDef, Component } from "@cardstack/base/card-api";
+  export class Thrower extends CardDef {
+    static isolated = class Isolated extends Component<typeof this> {
+      get boom() {
+        throw new Error('this template always fails');
+      }
+      <template>
+        <p>{{this.boom}}</p>
+      </template>
+    };
+  }
+`;
+
 const MEMBER_MODULE = `
   import { contains, field, CardDef, Component } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
@@ -235,6 +251,8 @@ module(basename(import.meta.filename), function (hooks) {
             'oops.json': card('./home', 'Home', {
               headline: 'Something broke here',
             }),
+            'thrower.gts': THROWER_MODULE,
+            'throws.json': card('./thrower', 'Thrower', {}),
             // A card that fails to render: its module is not in the realm.
             'broken.json': card('./no-such-module', 'Missing', {}),
           },
@@ -479,6 +497,16 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(
       hostConfig(response.text).hostErrorCard,
       `http://${OPEN_HOST}/oops`,
+    );
+  });
+
+  test("a page whose card's template throws gets the realm's error card with status 500", async function (assert) {
+    let response = await page('/throws', OPEN_HOST);
+
+    assert.strictEqual(response.status, 500, response.text.slice(0, 300));
+    assert.true(
+      response.text.includes('Something broke here'),
+      "the error card's stored markup is served",
     );
   });
 

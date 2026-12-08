@@ -519,12 +519,14 @@ export default class Card extends Route {
       stackItems.length > 0 ? stackItems[stackItems.length - 1] : primaryCardId;
     // A page whose card is not found or failed shows the realm's 404 or
     // 500 page, so the page's head, its title included, is that card's.
-    if (stackItems.length === 0 && model && isCardErrorJSONAPI(model)) {
-      headCardId =
-        this.hostModeService.statusCardId(model.status) ?? headCardId;
-    }
+    let statusCardId =
+      stackItems.length === 0 && model && isCardErrorJSONAPI(model)
+        ? this.hostModeService.statusCardId(model.status)
+        : undefined;
 
-    await this.hostModeService.updateHeadTemplate(headCardId);
+    await this.hostModeService.updateHeadTemplate(statusCardId ?? headCardId, {
+      statusPage: Boolean(statusCardId),
+    });
   }
 
   private async resolvePathToStackItem(
