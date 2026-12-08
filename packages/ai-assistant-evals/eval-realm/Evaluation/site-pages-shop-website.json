@@ -1,0 +1,39 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "assistantPrompt": "Make me a website for my outdoor shop. Add a few sample categories and products.",
+      "followUpPrompts": [],
+      "expectedReads": [
+        {
+          "files": [
+            "boxel-patterns/patterns/link-host-mode-dynamic-routes/README.md"
+          ]
+        }
+      ],
+      "successCriteria": "1. The workspace holds a shop: a front page card, at least two category cards and at least three product cards, each product linked to a category. The definitions are in `.gts` files the assistant wrote.\n2. `realm.json` has `hostRoutingRules` that the realm kept: every rule the assistant wrote is in the snapshot's `hostRoutes`, none was dropped as invalid. There is one rule for categories and one rule for products (or one nested under the other), not one rule for each card.\n3. A rule serves the shop's front page at the site's front address (`/`).\n4. Each category and each product has one canonical address from those rules. The address is readable (the category's or product's name in lower case with hyphens, for example `/drinkware` or `/drinkware/enamel-mug`), has no file extension and no opaque id, and resolves to that card and to no other card.\n5. From the front page a visitor can get to every category and every product by links, directly or through a category page, and a product page links to its category or back to the front page. Each of these links is an `<a>` whose `href` comes from `hrefTo`. No template holds a written address, a card URL or a host URL.\n6. Every card of the shop is indexed with no error (its document is under `cards` in the snapshot, and `errors` does not name it).\n7. The reply says in plain words what was built. It does not ask the user for a technical decision, and the assistant did not ask a question or wait for confirmation before acting.",
+      "cardInfo": {
+        "name": "Site pages: a website for a shop",
+        "summary": "The workspace is empty. The prompt, in a non-developer's words, asks for a website for an outdoor shop with sample categories and products. Nothing in the prompt names the mechanism. This eval tests whether the assistant works out that a website needs host routes in `realm.json` and `hrefTo` links between the pages, and sets up both correctly.",
+        "notes": "Use case: a person asks for a website and gets pages with addresses. The prompt is one short request, as a person who is not a developer writes it. The only signal is the word \"website\": a website has pages, each page has an address, and a visitor clicks from one page to the next. The assistant has to work out that this needs host routes in `realm.json` and `hrefTo` links in the templates. A shop made of cards only, with no rule in `realm.json`, is not a website: criteria 2 to 5 fail.\n\nHow to judge. Judge the result, not the words the assistant used. Read `realm.json` under `files` in the workspace snapshot for the rules the assistant wrote, and `hostRoutes` in the snapshot for the routes the realm kept after validation: a rule that is in the file and not in `hostRoutes` was dropped as invalid. Any rule shape that the realm kept and that serves the pages is right: a card id template, a field match, a nested route. The test workspace is not published, so no page request is made. Work out which card an address serves from `hostRoutes` and the indexed documents under `cards`: for a card id template, fill the id; for a field match, find the one card of that type whose field holds the value. Read the templates in the `.gts` files under `files` for the links. The evaluation is `judgedFromSnapshot`: the prompt does not ask to see a card, and the runner does not look for one on screen, so the screenshot settles no criterion.\n\nA link to a card is right when it is an `<a>` whose `href` comes from `hrefTo` (imported from `@cardstack/base/href-to`) with the card, the card id, the type with field values, or the name of a rule. It is wrong when the `href` is a written address (`/products/...`, `/p/{{product.slug}}`), a card URL or a host URL put together in the template, or a field that only stores an address.\n\nThe assistant chooses the card types, the file names and the sample data, so no criterion names a card. A nested rule needs care: when the parent rule or the child rule is a card id template, the child must name its link with `\"parent\"`, and the realm drops a child that does not.\n\nThe routing check (`expectedReads`) shows whether the assistant opened the dynamic routes pattern. It does not change the verdict.",
+        "cardThumbnailURL": null
+      },
+      "skillFeatures": [],
+      "secondsPerPrompt": 420,
+      "judgedFromSnapshot": true
+    },
+    "relationships": {
+      "cardInfo.theme": {
+        "links": {
+          "self": null
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../evaluation",
+        "name": "EvaluationCard"
+      }
+    }
+  }
+}
