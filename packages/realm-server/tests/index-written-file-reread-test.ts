@@ -143,9 +143,9 @@ module(basename(import.meta.filename), function () {
 
     async function fileRow(name: string) {
       let [row] = (await adapter.execute(
-        `SELECT is_deleted FROM boxel_index WHERE url = $1 AND type = 'file'`,
+        `SELECT is_deleted, diagnostics FROM boxel_index WHERE url = $1 AND type = 'file'`,
         { bind: [url(name)] },
-      )) as { is_deleted: boolean | null }[];
+      )) as { is_deleted: boolean | null; diagnostics: Record<string, any> }[];
       return row;
     }
 
@@ -179,6 +179,23 @@ module(basename(import.meta.filename), function () {
         readsOf('notes.txt'),
         3,
         'the visit read the file again once it read as missing',
+      );
+      let read = row?.diagnostics?.indexVisitClientMs?.read;
+      let readSteps = row?.diagnostics?.indexVisitReadMs ?? {};
+      assert.ok(
+        readSteps.reread >= 5,
+        `the re-read span covers the re-read and its delay, got ${JSON.stringify(readSteps)}`,
+      );
+      let serialReadSpans =
+        readSteps.fileRead +
+        readSteps.reread +
+        readSteps.createdAt +
+        readSteps.parse +
+        (readSteps.contentMeta ?? 0) +
+        readSteps.prep;
+      assert.ok(
+        serialReadSpans <= read,
+        `the read's serial spans (${serialReadSpans}) fit inside read (${read})`,
       );
     });
 

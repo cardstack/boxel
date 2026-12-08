@@ -374,6 +374,7 @@ export const testRealmInfo = {
   publishable: null,
   lastPublishedAt: null,
   includePrerenderedDefaultRealmIndex: null,
+  realmExtensionModules: null,
   anonymousRateLimitDefault: { requests: 300, windowSeconds: 60 },
 };
 

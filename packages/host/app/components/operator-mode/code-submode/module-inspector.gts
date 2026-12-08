@@ -10,6 +10,7 @@ import { tracked } from '@glimmer/tracking';
 import Eye from '@cardstack/boxel-icons/eye';
 import FileCog from '@cardstack/boxel-icons/file-cog';
 import Schema from '@cardstack/boxel-icons/schema';
+import { eq } from '@cardstack/pretui/helpers';
 
 import { task } from 'ember-concurrency';
 import Modifier from 'ember-modifier';
@@ -20,7 +21,6 @@ import window from 'ember-window-mock';
 import { TrackedObject } from 'tracked-built-ins';
 
 import { LoadingIndicator } from '@cardstack/boxel-ui/components';
-import { eq } from '@cardstack/boxel-ui/helpers';
 
 import type {
   CodeRef,

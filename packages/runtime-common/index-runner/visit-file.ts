@@ -13,11 +13,13 @@ import {
   type Diagnostics,
   type FileRenderResponse,
   type IndexVisitClientTimings,
+  type IndexVisitReadTimings,
   type JobInfo,
   type LocalPath,
   type LooseCardResource,
   type Prerenderer,
   type Reader,
+  type ReadFileTimings,
   type RealmPaths,
   type RenderResponse,
   type RenderRouteOptions,
@@ -164,6 +166,14 @@ export async function renderFileForIndexing({
   }
   let start = Date.now();
   logDebug(`${jobIdentity(jobInfo)} begin visit of file ${url.href}`);
+  // The spans of the pre-render read, each measured around its own work so
+  // their sum against `readMs` tests the split (see IndexVisitReadTimings).
+  let readSteps: IndexVisitReadTimings = {};
+  // A zero-delay timer set as the read begins fires once the event loop is
+  // free; how late it fires is the lag the read started under.
+  let loopLagTimer = setTimeout(() => {
+    readSteps.loopLag = Date.now() - start;
+  }, 0);
 
   let localPath: string;
   try {
@@ -175,31 +185,64 @@ export async function renderFileForIndexing({
     return undefined;
   }
 
-  let readFile = readServedFile(reader, [
-    url,
-    new URL(encodeURI(localPath), url),
-  ]);
+  let fetchTimings: ReadFileTimings = {
+    requests: 0,
+    headersMs: 0,
+    bodyMs: 0,
+    metadataMs: 0,
+  };
+  let readFile = readServedFile(
+    reader,
+    [url, new URL(encodeURI(localPath), url)],
+    fetchTimings,
+  );
+  // The first read is timed on its own; anything after it is the re-reads
+  // through a stale view of a just-written file.
+  let firstReadEnd: number | undefined;
+  let firstReadFound = false;
+  let timedRead = async () => {
+    if (firstReadEnd !== undefined) {
+      return await readFile();
+    }
+    let readStart = Date.now();
+    let read = await readFile();
+    firstReadEnd = Date.now();
+    firstReadFound = read.file !== undefined;
+    readSteps.fileRead = firstReadEnd - readStart;
+    readSteps.fetchHeaders = fetchTimings.headersMs;
+    readSteps.fetchBody = fetchTimings.bodyMs;
+    readSteps.fetchMetadata = fetchTimings.metadataMs;
+    readSteps.fetches = fetchTimings.requests;
+    return read;
+  };
   let fileRef = writtenFileRereads
-    ? await writtenFileRereads.readVisitedFile(readFile, {
+    ? await writtenFileRereads.readVisitedFile(timedRead, {
         recordedCreatedAt: () => batch.recordedCreatedAt(localPath),
         label: `${jobIdentity(jobInfo)} ${url.href}`,
         ifMissing: 'indexing it as removed',
         log: { info: logInfo, warn: logWarn },
       })
-    : (await readFile()).file;
+    : (await timedRead()).file;
+  if (firstReadEnd !== undefined && !firstReadFound) {
+    readSteps.reread = Date.now() - firstReadEnd;
+  }
   if (!fileRef) {
+    clearTimeout(loopLagTimer);
     let error = new CardError(`missing file ${url.href}`, { status: 404 });
     error.deps = [url.href];
     throw error;
   }
 
   let { content, lastModified } = fileRef;
+  let createdAtStart = Date.now();
   let resourceCreatedAt = await batch.ensureFileCreatedAt(localPath);
+  readSteps.createdAt = Date.now() - createdAtStart;
   let isModule = hasExecutableExtension(url.href);
 
   // Determine which passes are needed based on the file kind.
   let resource: unknown;
   let parsedCardResource: LooseCardResource | undefined;
+  let parseStart = Date.now();
   if (url.href.endsWith('.json')) {
     try {
       let { data } = JSON.parse(content);
@@ -213,6 +256,7 @@ export async function renderFileForIndexing({
       parsedCardResource = resource as LooseCardResource;
     }
   }
+  readSteps.parse = Date.now() - parseStart;
 
   let needCardRender = Boolean(parsedCardResource);
   let needFileExtract = true; // every file gets a file entry
@@ -251,6 +295,7 @@ export async function renderFileForIndexing({
   // prerenderer's own buffered read.
   let fileContentHash: string | undefined;
   let fileContentSize: number | undefined;
+  let contentMetaStart = Date.now();
   if (needFileExtract) {
     let { contentHash, contentSize } = await batch.getContentMeta(localPath);
     if (contentHash !== undefined && contentSize !== undefined) {
@@ -258,6 +303,9 @@ export async function renderFileForIndexing({
       fileContentSize = contentSize;
     }
   }
+
+  let prepStart = Date.now();
+  readSteps.contentMeta = prepStart - contentMetaStart;
 
   // The bytes read above, carried into the visit so the render's card branch
   // builds its model from them instead of fetching the instance's source for
@@ -321,7 +369,10 @@ export async function renderFileForIndexing({
   // post-render bookkeeping are measured separately and persisted on the row's
   // diagnostics so the index job's between-render wall is attributable per row
   // (see IndexVisitClientTimings).
-  let readMs = Date.now() - start;
+  let readEnd = Date.now();
+  readSteps.prep = readEnd - prepStart;
+  clearTimeout(loopLagTimer);
+  let readMs = readEnd - start;
   let renderStart = Date.now();
   let indexResponse: RenderVisitResponse;
   try {
@@ -413,6 +464,7 @@ export async function renderFileForIndexing({
       read: readMs,
       renderRpc: Math.max(0, renderClientMs - serverRenderMs),
     },
+    readSteps,
   );
 
   logDebug(
@@ -540,17 +592,28 @@ export async function routeIndexVisitResult(
 function attachIndexVisitClientTimings(
   diagnostics: Diagnostics | undefined,
   timings: IndexVisitClientTimings,
+  readSteps: IndexVisitReadTimings,
 ): Diagnostics | undefined {
   let measured = Object.entries(timings).filter(([, v]) => v !== undefined);
-  if (measured.length === 0) {
+  let measuredReadSteps = Object.entries(readSteps).filter(
+    ([, v]) => v !== undefined,
+  );
+  if (measured.length === 0 && measuredReadSteps.length === 0) {
     return diagnostics;
   }
   return {
     ...(diagnostics ?? {}),
-    indexVisitClientMs: {
-      ...(diagnostics?.indexVisitClientMs ?? {}),
-      ...Object.fromEntries(measured),
-    },
+    ...(measured.length > 0
+      ? {
+          indexVisitClientMs: {
+            ...(diagnostics?.indexVisitClientMs ?? {}),
+            ...Object.fromEntries(measured),
+          },
+        }
+      : {}),
+    ...(measuredReadSteps.length > 0
+      ? { indexVisitReadMs: Object.fromEntries(measuredReadSteps) }
+      : {}),
   };
 }
 
