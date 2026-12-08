@@ -8,9 +8,31 @@ import type { RequestContext } from './index.ts';
 import { RealmPaths, logger } from './index.ts';
 import { isTransientDefinitionLookupError } from './definition-lookup.ts';
 import { isDefinitionNotReadyError } from './search-bounds.ts';
+import type { Requester } from './realm-procedures/requester.ts';
 
-export class AuthenticationError extends Error {}
-export class AuthorizationError extends Error {}
+// Whom a refusal thrown during admission refused, when the request context
+// cannot say. A run is recorded on the context only once it is admitted, so
+// a run-token call refused after its token decoded carries the run the token
+// names here, and `refusalOf` keeps it (`realm-procedures/clearance.ts`).
+export interface RefusedIdentity {
+  requester: Requester;
+  // Whom the call would have acted as.
+  effectiveUser?: string;
+}
+export class AuthenticationError extends Error {
+  refused?: RefusedIdentity;
+  constructor(message?: string, refused?: RefusedIdentity) {
+    super(message);
+    this.refused = refused;
+  }
+}
+export class AuthorizationError extends Error {
+  refused?: RefusedIdentity;
+  constructor(message?: string, refused?: RefusedIdentity) {
+    super(message);
+    this.refused = refused;
+  }
+}
 // The realm's ACL declining a caller, as distinct from a credential that could
 // not be accepted at all. A request with no credentials the ACL would honor
 // and a caller whose permissions fall short are the two decisions a realm's

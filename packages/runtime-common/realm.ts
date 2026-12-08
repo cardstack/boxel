@@ -602,6 +602,7 @@ import type {
   AnonymousRouteOptions,
   CoarseRefusal,
   Method,
+  RefusedIdentity,
   Route,
   RouteDescription,
 } from './router.ts';
@@ -618,7 +619,11 @@ import {
   isCoarseRefusal,
   routedPath,
 } from './router.ts';
-import { oauthRequester, refusalOf } from './realm-procedures/clearance.ts';
+import {
+  oauthRequester,
+  refusalOf,
+  runRequester,
+} from './realm-procedures/clearance.ts';
 import type { Refusal, RefusalReason } from './realm-procedures/refusal.ts';
 import { httpResponseFor } from './realm-procedures/http.ts';
 import { parseQuery } from './query.ts';
@@ -1205,6 +1210,23 @@ function isDuringPrerenderRequest(request: Request): boolean {
 // because the realm's own logger (auth-failure and capture-token warnings)
 // bypasses that middleware. A no-op when no such param is present.
 const LOGGED_URL_TOKEN_PARAMS = [CAPTURE_URL_TOKEN_PARAM, 'access_token'];
+// Whom a run-token refusal refused: the run the token names, acting as its
+// person, and the automation card once the run's row is read.
+function runRefusedIdentity(
+  context: RunTokenContext,
+  run?: { automationId: RealmResourceIdentifier },
+): RefusedIdentity {
+  return {
+    requester: runRequester({
+      runId: context.runId,
+      attempt: context.attempt,
+      actsAs: context.actsAs,
+      ...(run ? { automationId: run.automationId } : {}),
+    }),
+    effectiveUser: context.actsAs,
+  };
+}
+
 function maskLoggedURL(urlString: string): string {
   try {
     let url = new URL(urlString);
@@ -14441,12 +14463,16 @@ export class Realm {
     requiredPermission: RequiredPermission,
   ): Promise<AutomationRunCall> {
     let described = `${request.method} ${maskLoggedURL(request.url)}`;
+    // Whom a refusal refuses: nobody until the token decodes, then the run
+    // it names, and its automation card once the run's row is read. The
+    // context records the run only once it is admitted.
+    let refused: RefusedIdentity | undefined;
     let refuse = (
       why: string,
       message: string = AuthenticationErrorMessages.TokenInvalid,
     ): never => {
       this.#log.warn(`run-token call ${described} refused: ${why}`);
-      throw new AuthenticationError(message);
+      throw new AuthenticationError(message, refused);
     };
     let runToken = runTokenOf(request.headers.get('Authorization'));
     if (!runToken) {
@@ -14471,6 +14497,7 @@ export class Realm {
     if (!context) {
       return refuse('the token does not name a run');
     }
+    refused = runRefusedIdentity(context);
     if (context.applyOnly) {
       if (
         await isSessionRevoked(this.#dbAdapter, context.actsAs, context.iat)
@@ -14480,7 +14507,9 @@ export class Realm {
           AuthenticationErrorMessages.SessionRevoked,
         );
       }
-      return await this.#admitRunCommitApply(request, context, refuse);
+      return await this.#admitRunCommitApply(request, context, refuse, {
+        withRow: (run) => (refused = runRefusedIdentity(context, run)),
+      });
     }
     let realmURL = this.#sameRealmSpelling(this.url);
     let ownRealm =
@@ -14516,6 +14545,7 @@ export class Realm {
       );
       throw new AuthorizationError(
         'An automation run may only read this realm',
+        refused,
       );
     }
     if (context.actsAs === this.#matrixClientUserId) {
@@ -14529,6 +14559,7 @@ export class Realm {
       );
       throw new AuthorizationError(
         'An automation run may not administer a realm',
+        refused,
       );
     }
     // Each is one indexed row read, and none depends on another's answer, so
@@ -14563,6 +14594,9 @@ export class Realm {
         `the sessions of ${context.actsAs}, whom run ${context.runId} acts as, were revoked after the token was minted`,
         AuthenticationErrorMessages.SessionRevoked,
       );
+    }
+    if (call.run) {
+      refused = runRefusedIdentity(context, call.run);
     }
     if (!call.ok) {
       return refuse(
@@ -14599,6 +14633,7 @@ export class Realm {
       }
       throw new RunActsAsNoDirectWriter(
         "The person this run acts as is not a direct writer of the automation's workspace, so the run may not continue",
+        refused,
       );
     }
     // A realm the card names is reached only while the run's identity
@@ -14611,6 +14646,7 @@ export class Realm {
       );
       throw new AuthorizationError(
         'The person this automation run acts as is not a realm administrator of this workspace',
+        refused,
       );
     }
     return {
@@ -14635,6 +14671,13 @@ export class Realm {
     request: Request,
     context: RunTokenContext,
     refuse: (why: string, message?: string) => never,
+    // Told the run's row once it is read, so a refusal after that names the
+    // automation card too.
+    identity: {
+      withRow: (run: {
+        automationId: RealmResourceIdentifier;
+      }) => RefusedIdentity;
+    },
   ): Promise<AutomationRunCall> {
     let described = `${request.method} ${maskLoggedURL(request.url)}`;
     if (
@@ -14659,6 +14702,7 @@ export class Realm {
       );
     }
     let run = await getAutomationRun(this.#dbAdapter, context.runId);
+    let refused = run ? identity.withRow(run) : undefined;
     if (
       !run ||
       this.#sameRealmSpelling(run.realm) !==
@@ -14696,6 +14740,7 @@ export class Realm {
       );
       throw new AuthorizationError(
         'The person this automation run acts as is not a realm administrator of this workspace, so the run’s commit waits',
+        refused,
       );
     }
     return {

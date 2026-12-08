@@ -10,7 +10,10 @@ import type {
   RequestContext,
   RequiredPermission,
 } from '../realm.ts';
+import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
 import {
+  AuthenticationError,
+  AuthorizationError,
   CoarseAuthenticationRequired,
   isCoarseRefusal,
   type ArchivedRealmError,
@@ -23,7 +26,7 @@ import {
   type Refusal,
   type RefusalKind,
 } from './refusal.ts';
-import type { Requester, UserRequester } from './requester.ts';
+import type { Requester, RunRequester, UserRequester } from './requester.ts';
 
 // What a call asks for: the permission the realm's permission check tests.
 export type Level = RequiredPermission;
@@ -101,15 +104,41 @@ export function refusalOf(
   if (kind === undefined || reason === undefined) {
     return undefined;
   }
+  // A refusal thrown before the context learned whom it was refusing says so
+  // itself (`RefusedIdentity`); otherwise the context does.
+  let refused =
+    error instanceof AuthenticationError || error instanceof AuthorizationError
+      ? error.refused
+      : undefined;
+  let effectiveUser = refused
+    ? refused.effectiveUser
+    : context.authenticatedUser;
   return {
     refusal: true,
     kind,
     reason,
-    requester: requesterOf(context),
-    ...(context.authenticatedUser
-      ? { effectiveUser: context.authenticatedUser }
-      : {}),
+    requester: refused ? refused.requester : requesterOf(context),
+    ...(effectiveUser ? { effectiveUser } : {}),
     message: (error as Error).message,
+  };
+}
+
+// The requester a run-token call is, from what the realm knows of the run:
+// the token's fields, and the automation card once the run's row is read.
+export function runRequester(run: {
+  runId: string;
+  attempt: number;
+  actsAs: string;
+  automationId?: RealmResourceIdentifier;
+}): RunRequester {
+  return {
+    kind: 'run',
+    bearer: run.actsAs,
+    run: {
+      id: run.runId,
+      attempt: run.attempt,
+      ...(run.automationId ? { automationId: run.automationId } : {}),
+    },
   };
 }
 
@@ -130,15 +159,7 @@ export function requesterOf(context: RequestContext): Requester {
   }
   let run = context.automationRun;
   if (run) {
-    return {
-      kind: 'run',
-      bearer: run.actsAs,
-      run: {
-        id: run.runId,
-        attempt: run.attempt,
-        automationId: run.automationId,
-      },
-    };
+    return runRequester(run);
   }
   let oauth = context.oauthCaller;
   if (oauth) {

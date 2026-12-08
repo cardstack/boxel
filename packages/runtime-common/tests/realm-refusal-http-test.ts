@@ -1,6 +1,7 @@
 import type { SharedTests } from '../helpers/index.ts';
 import type { RealmPermissions } from '../index.ts';
 import type { Realm, RequestContext } from '../realm.ts';
+import { rri } from '../realm-identifiers.ts';
 import { refusalOf } from '../realm-procedures/clearance.ts';
 import {
   httpResponseFor,
@@ -507,6 +508,63 @@ const tests = Object.freeze({
     assert.strictEqual(refused?.kind, 'final');
     assert.deepEqual(refused?.reason, { code: 'not-a-direct-writer' });
     assert.strictEqual(refused?.message, 'the run may not continue');
+  },
+
+  'a run refused at admission is still the run its token names': async (
+    assert,
+  ) => {
+    // The pipeline records a run on the context only once it is admitted, so
+    // a refusal thrown while admitting it carries the run itself.
+    let run = {
+      kind: 'run' as const,
+      bearer: WRITER,
+      run: {
+        id: 'run-1',
+        attempt: 2,
+        automationId: rri(`${REALM}Automation/nightly`),
+      },
+    };
+    let ended = refusalOf(
+      context(),
+      'write',
+      new RunActsAsNoDirectWriter('the run may not continue', {
+        requester: run,
+        effectiveUser: WRITER,
+      }),
+    );
+    assert.deepEqual(ended, {
+      refusal: true,
+      kind: 'final',
+      reason: { code: 'not-a-direct-writer' },
+      requester: run,
+      effectiveUser: WRITER,
+      message: 'the run may not continue',
+    });
+    // Before the run's row is read, the token names the run and its person
+    // but not the automation card.
+    let { automationId: _card, ...fromToken } = run.run;
+    let notRunning = refusalOf(
+      context(),
+      'read',
+      new AuthenticationError('The automation run is not running', {
+        requester: { ...run, run: fromToken },
+        effectiveUser: WRITER,
+      }),
+    );
+    assert.deepEqual(notRunning?.requester, { ...run, run: fromToken });
+    assert.strictEqual(notRunning?.effectiveUser, WRITER);
+    assert.strictEqual(notRunning?.kind, 'final');
+    // The identity the refusal carries wins over the context's.
+    let elsewhere = refusalOf(
+      context({ authenticatedUser: READER }),
+      'write',
+      new AuthorizationError('An automation run may only read this realm', {
+        requester: run,
+        effectiveUser: WRITER,
+      }),
+    );
+    assert.deepEqual(elsewhere?.requester, run);
+    assert.strictEqual(elsewhere?.effectiveUser, WRITER);
   },
 } as SharedTests<{}>);
 
