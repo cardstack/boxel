@@ -162,25 +162,32 @@ module(basename(import.meta.filename), function (hooks) {
       }
     }) as PgAdapter['execute'];
     let start = process.hrtime.bigint();
-    let reached: string[];
+    let visited: string[];
+    let renderOnly: string[];
     try {
       await batch.invalidate(
         (Array.isArray(changed) ? changed : [changed]).map(
           (path) => new URL(path, testRealm),
         ),
       );
-      reached = [...batch.invalidations, ...batch.renderOnlyInvalidations];
+      visited = [...batch.invalidations];
+      renderOnly = [...batch.renderOnlyInvalidations];
     } finally {
       adapter.execute = execute;
     }
     let ms = Number(process.hrtime.bigint() - start) / 1e6;
+    let reached = [...visited, ...renderOnly];
     if (process.env.INVALIDATION_COST_LOG) {
       console.log(
         `invalidation-cost ${label} split=${splitPrerenderHtml} reached=${reached.length} statements=${statements} ms=${ms.toFixed(1)}\n  ${slowest.join('\n  ')}`,
       );
     }
+    let paths = (urls: string[]) =>
+      new Set(urls.map((url) => url.slice(testRealm.length)));
     return {
-      reached: new Set(reached.map((url) => url.slice(testRealm.length))),
+      reached: paths(reached),
+      visited: paths(visited),
+      renderOnly: paths(renderOnly),
       statements,
     };
   }
@@ -342,11 +349,10 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   // A deeper realm registered under this one gives the rows beneath it a
-  // spelling of its own, which spelling them by this realm's prefix gets
-  // wrong. The virtual network's answer for the reached nodes disagrees, so
-  // the walk goes node by node, which reaches every dependent, including
-  // those stored under the deeper prefix.
-  test('a realm with a deeper prefix registered under it walks node by node', async function (assert) {
+  // spelling of its own. The virtual network spells every node the walk
+  // matches, so the walk is one query here too and reaches the dependents
+  // stored under the deeper prefix.
+  test('a realm with a deeper prefix registered under it reaches its dependents in one query', async function (assert) {
     virtualNetwork.addRealmMapping('@fanout-test/realm/', testRealm);
     virtualNetwork.addRealmMapping('@fanout-test/nested/', `${testRealm}mid/`);
     let entries = [{ path: 'hub.json', deps: [] as string[] }];
@@ -375,9 +381,46 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(reached.size, 26, `split=${split}: hub, mids, leaves`);
       assert.ok(reached.has('leaf/4-3.json'));
       assert.ok(
-        statements > ONE_QUERY_STATEMENTS,
-        `split=${split}: node by node (${statements} statements)`,
+        statements <= ONE_QUERY_STATEMENTS,
+        `split=${split}: one query (${statements} statements)`,
       );
     }
+  });
+
+  // A dependent found only through its rendered HTML is a render edge. On the
+  // split path the pass re-renders it without visiting it; on the fused path
+  // the pass renders inline, so it visits it.
+  test('a prefixed realm keeps a render-only dependent out of the index visit on the split path', async function (assert) {
+    virtualNetwork.addRealmMapping('@fanout-test/realm/', testRealm);
+    await seed([
+      { path: 'hub.json', deps: [] },
+      { path: 'indexed.json', deps: ['hub.json'] },
+      { path: 'rendered.json', deps: ['hub.json'] },
+      { path: 'below-rendered.json', deps: ['rendered.json'] },
+    ]);
+    await adapter.execute(`UPDATE boxel_index SET deps = '[]' WHERE url = $1`, {
+      bind: [`${testRealm}rendered.json`],
+    });
+    let split = await measure('prefixed-render-edge', 'hub.json', true);
+    assert.deepEqual(
+      [...split.visited].sort(),
+      ['hub.json', 'indexed.json'],
+      'split: the index visit holds only what index edges reach',
+    );
+    assert.deepEqual(
+      [...split.renderOnly].sort(),
+      ['below-rendered.json', 'rendered.json'],
+      'split: the render edge and what lies past it are render-only',
+    );
+    assert.ok(
+      split.statements <= ONE_QUERY_STATEMENTS,
+      `split: one query (${split.statements} statements)`,
+    );
+    let fused = await measure('prefixed-render-edge', 'hub.json', false);
+    assert.deepEqual(
+      [...fused.visited].sort(),
+      ['below-rendered.json', 'hub.json', 'indexed.json', 'rendered.json'],
+      'fused: the index visit follows render edges too',
+    );
   });
 });
