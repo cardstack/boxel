@@ -16,12 +16,19 @@ export PATH
 # finds the scan before it commits. Each names the realm by the --path and
 # --username it is mounted with below. A realm added to or dropped from the
 # rsync, or whose --username changes, changes here too:
-# tests/deploy-scan-realms-test.ts fails until it does. Once a scan fails, the
-# rest are skipped, so a database that doesn't answer holds up the realm
-# server once at most.
+# tests/deploy-scan-realms-test.ts fails until it does. Each scan may take up
+# to 30 s. Once one finds the database unreadable (exit 3), the rest are
+# skipped, so a database that doesn't answer holds up the realm server once;
+# one that answers slowly can still take up to that long for each scan.
+SKIP_DEPLOY_SCANS=
 scan_deployed_realm() {
-  if [ -z "$SKIP_DEPLOY_SCANS" ]; then
-    sh "$SCRIPTS_DIR/scan-deployed-realms.sh" stack.cards "$1" || SKIP_DEPLOY_SCANS=1
+  if [ -n "$SKIP_DEPLOY_SCANS" ]; then
+    echo "[start-staging] skipping the scan of $1, since an earlier scan found the database unreadable" >&2
+  else
+    sh "$SCRIPTS_DIR/scan-deployed-realms.sh" stack.cards "$1"
+    if [ $? -eq 3 ]; then
+      SKIP_DEPLOY_SCANS=1
+    fi
   fi
 }
 pnpm setup:base-in-deployment

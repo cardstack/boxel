@@ -15,10 +15,11 @@
 # rsyncs and mounts. The deployed commit is $BOXEL_COMMIT, which the image is
 # built with, or else the checkout's HEAD.
 #
-# History must never hold up the realm server. A failed append is logged and
-# the script exits 1, which the start scripts take as a sign to skip the
-# scans after it, rather than wait out the database again for each; they
-# carry on starting the realm server either way.
+# History must never hold up the realm server. A failure is logged and the
+# script exits with scan.ts's code: 1 when the append failed for this realm,
+# and 3 when the database couldn't be read at all, which the start scripts take
+# as a sign to skip the scans after it rather than wait out the database again
+# for each. They carry on starting the realm server either way.
 
 SCRIPTS_DIR="$(cd "$(dirname "$0")" && pwd)"
 MATRIX_SERVER_NAME="$1"
@@ -41,11 +42,13 @@ if [ -z "$COMMIT" ]; then
   echo "[scan-deployed-realms] the deployed commit is unknown, so the scan event for $REALM names none" >&2
 fi
 
-if ! NODE_NO_WARNINGS=1 node "$SCRIPTS_DIR/../../realm-historian/scripts/scan.ts" \
+NODE_NO_WARNINGS=1 node "$SCRIPTS_DIR/../../realm-historian/scripts/scan.ts" \
   --matrixServerName="$MATRIX_SERVER_NAME" \
   --source='cardstack/boxel' \
   --commit="$COMMIT" \
-  --realm="$REALM"; then
+  --realm="$REALM"
+STATUS=$?
+if [ "$STATUS" -ne 0 ]; then
   echo "[scan-deployed-realms] appending the scan event for $REALM failed, so realm history may record this deploy's changes as unattributed" >&2
-  exit 1
+  exit "$STATUS"
 fi

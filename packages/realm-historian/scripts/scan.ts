@@ -19,9 +19,11 @@
 // none for a realm whose recording is off, nor for a published realm. A
 // directory with no bootstrap realm registered at it, such as a realm
 // deployed for the first time, gets none either. The script exits 0 when it
-// handled every realm, whether or not each got an event, and 1 when an append
-// failed or the database didn't answer in time. The start scripts log that
-// and carry on, so history never holds up the realm server.
+// handled every realm, whether or not each got an event, 1 when an append
+// failed for some realm, and 3 when the realm registry couldn't be read or the
+// database didn't answer in time, which fails every realm alike. The start
+// scripts log a failure and carry on, so history never holds up the realm
+// server, and after a 3 they skip the scans still to come.
 
 import '../setup-logger.ts';
 import { resolve } from 'node:path';
@@ -41,6 +43,10 @@ const log = logger('realm-historian:scan');
 // How long the script may take in all before it gives up, so a database that
 // never answers can't hold up the deploy that runs it.
 const TIMEOUT_MS = 30_000;
+
+// The exit code when the database couldn't be read at all, as opposed to an
+// append that failed for one realm.
+const DATABASE_UNAVAILABLE = 3;
 
 interface ScannedRealm {
   directory: string;
@@ -92,13 +98,14 @@ let commit = args.commit || undefined;
 
 setTimeout(() => {
   log.error(`gave up after ${TIMEOUT_MS} ms waiting for the database`);
-  process.exit(1);
+  process.exit(DATABASE_UNAVAILABLE);
 }, TIMEOUT_MS).unref();
 
 let db = new PgAdapter();
 let querier: Querier = (expression: Expression) => query(db, expression);
 let journal = new PostgresChangeJournal();
 let failed = false;
+let unavailable = false;
 
 try {
   for (let { directory, botUsername } of realms) {
@@ -143,9 +150,9 @@ try {
     }
   }
 } catch (error: unknown) {
-  failed = true;
+  unavailable = true;
   log.error('could not read the realm registry', error);
 } finally {
   await db.close();
 }
-process.exit(failed ? 1 : 0);
+process.exit(unavailable ? DATABASE_UNAVAILABLE : failed ? 1 : 0);
