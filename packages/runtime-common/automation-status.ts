@@ -105,8 +105,10 @@ export type AutomationLastRun = RunMilestones;
 
 // The automation's run in progress, with the milestones its script has
 // reported so far (`readCurrentRunMilestones`): a run that is running, whose
-// milestone the card shows as running, or one waiting for batched AI, whose
-// milestone the card shows as waiting.
+// milestone the card shows as running, one waiting for batched AI, whose
+// milestone the card shows as waiting, or one whose wait is over and whose
+// next pass is queued (`pending`), whose milestone the card shows as going
+// on.
 export type AutomationCurrentRun = RunMilestones;
 
 // What the automation's last ended run used of each per-run cap, read from
