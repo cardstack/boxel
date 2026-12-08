@@ -839,9 +839,13 @@ export async function stageUpdate(
     let mergedRelationships = mergeRelationships(
       primary.relationships,
       patch.relationships,
+      patch.attributes,
     );
     if (mergedRelationships && Object.keys(mergedRelationships).length !== 0) {
       primary.relationships = mergedRelationships;
+    } else {
+      // The patch shortened an array past the only links the card had.
+      delete primary.relationships;
     }
   }
 
