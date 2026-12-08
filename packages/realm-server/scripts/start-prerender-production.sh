@@ -33,7 +33,7 @@ TASK_MEMORY_MB=$(node -e '
           return;
         }
       } catch {}
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 1000));
     }
   })();
 ' 2>/dev/null)
