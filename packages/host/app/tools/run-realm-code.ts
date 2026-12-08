@@ -851,6 +851,54 @@ const REQUIRES_READ: Record<RealmRunnerCallMethod, boolean> = {
   'console.error': false,
 };
 
+// The calls a table marks, as a script names them: realm.<namespace>.* where
+// the table marks every method of a namespace that has several,
+// realm.<method> otherwise.
+function callsMarkedIn(table: Record<RealmRunnerCallMethod, boolean>) {
+  let methods = Object.keys(table) as RealmRunnerCallMethod[];
+  let names: string[] = [];
+  for (let method of methods.filter((m) => table[m])) {
+    let namespace = method.split('.')[0];
+    let siblings = methods.filter((m) => m.startsWith(`${namespace}.`));
+    let name =
+      siblings.length > 1 && siblings.every((m) => table[m])
+        ? `realm.${namespace}.*`
+        : `realm.${method}`;
+    if (!names.includes(name)) {
+      names.push(name);
+    }
+  }
+  return names.length < 2
+    ? names.join('')
+    : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+// The runner's own refusals, told to the assistant from the tables that make
+// them, so the description can't drift from what a run refuses (ADR 022
+// §1.4, §1.8). The same words for every user: which access this user has is
+// in the AI context, since a tool definition that changes bills the whole
+// conversation again (ADR 022 §2). A table that marks nothing leaves its
+// clause out.
+const REFUSED_CLAUSES = [
+  [
+    callsMarkedIn(REQUIRES_WRITE),
+    'without direct write access to the workspace',
+  ],
+  [callsMarkedIn(REQUIRES_READ), 'without direct read access'],
+]
+  .filter(([calls]) => calls)
+  .map(([calls, access]) => `${calls} ${access}`);
+const RUNNER_REFUSALS =
+  (REFUSED_CLAUSES.length
+    ? `The run refuses some calls before they start: ` +
+      `${REFUSED_CLAUSES.join(', and ')} (the context says which access ` +
+      `the user has in the workspace they're viewing). `
+    : '') +
+  `The realm decides every other call on this workspace's cards and files ` +
+  `by the user's permissions and its policy; for a user it admits only ` +
+  `through its policy, it serves only ` +
+  `what the policy grants and answers anything else as not found.`;
+
 // Runs one search in the run's realm and answers with the entry document.
 type SearchCards = (
   query: SearchEntryWireQuery,
@@ -3170,7 +3218,7 @@ class RealmFsSession {
             ? `Index the file with realm.index.invalidate('${path}'), then ` +
               `read the card again. Do not edit the card to make the ` +
               `workspace index it`
-            : `You can only read this workspace, so tell the user that ` +
+            : `You can't write this workspace directly, so tell the user that ` +
               `${path} needs indexing again by someone who can write to it`)
         );
       case 'not-found':
@@ -4568,7 +4616,8 @@ export default class RunRealmCodeTool extends HostBaseTool<
     'can change the skills and model of this room with room.*, can read ' +
     "the user's plan, credit balance and this room's spend with " +
     'room.credits(), and can ' +
-    'refresh the index of the workspace with realm.index.*. ' +
+    'refresh the index of the workspace with realm.index.* where the user ' +
+    'can write. ' +
     'realm.cards.get answers the card itself, and realm.cards.search ' +
     'answers { cards, total, truncated } with each card the same: ' +
     `${FOUND_CARD_SHAPE}, where path is its file, type is { module, ` +
@@ -4584,14 +4633,10 @@ export default class RunRealmCodeTool extends HostBaseTool<
     `program, read the realm.transform section of ${SKILLS_REALM_PREFIX}source-code-editing/SKILL.md. ` +
     'A card that ' +
     'realm.cards.get reports as not indexed while the workspace is not ' +
-    'indexing will not index by waiting: run ' +
+    'indexing will not index by waiting: where the user can write, run ' +
     "realm.index.invalidate('<card path>.json') and read it again, and " +
-    "never edit a card's data to make the workspace index it. In a workspace " +
-    'the user can only read, reads work and each write is refused, except ' +
-    'realm.operations, which the realm allows when its policy grants the ' +
-    'operation. In one whose realm admits the user only through its ' +
-    'policy, the realm serves only what the policy grants, answers ' +
-    'anything else as not found, and lists no folder. To learn whether the realm would allow the user an ' +
+    "never edit a card's data to make the workspace index it. " +
+    `${RUNNER_REFUSALS} To learn whether the realm would allow the user an ` +
     'operation now, without running it, ask with ' +
     'realm.operations.capabilities([{ path, operation }, { type: { module, ' +
     'name }, operation }]) (a type for a create; module is a URL, a prefix ' +
