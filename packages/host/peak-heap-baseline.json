@@ -1,20 +1,6 @@
 {
   "main": [
     {
-      "run": 46739109326,
-      "at": "2026-12-01T20:33:50Z",
-      "peakMb": 423,
-      "highestShardMb": 834,
-      "shards": 16
-    },
-    {
-      "run": 46773339145,
-      "at": "2026-12-01T23:49:20Z",
-      "peakMb": 429,
-      "highestShardMb": 863,
-      "shards": 16
-    },
-    {
       "run": 46784795136,
       "at": "2026-12-02T01:08:31Z",
       "peakMb": 414,
@@ -278,6 +264,20 @@
       "at": "2026-12-08T05:43:08Z",
       "peakMb": 369,
       "highestShardMb": 812,
+      "shards": 16
+    },
+    {
+      "run": 48006129945,
+      "at": "2026-12-08T06:54:36Z",
+      "peakMb": 394,
+      "highestShardMb": 808,
+      "shards": 16
+    },
+    {
+      "run": 48019943774,
+      "at": "2026-12-08T08:28:45Z",
+      "peakMb": 339,
+      "highestShardMb": 808,
       "shards": 16
     }
   ]
