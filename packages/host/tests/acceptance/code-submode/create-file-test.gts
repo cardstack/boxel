@@ -1608,6 +1608,34 @@ export class TestCard extends Animal {
           [testRealmURL2]: ['read', 'write'],
           [testRealmURL]: ['read'],
         });
+        // The test realms judge no request by permissions, so they would tell
+        // a user who may only read one that a create is granted everywhere. A
+        // deployed realm with no policy grants such a user no create, so the
+        // realm answers its path questions here as a deployed one would.
+        getService('network').mount(
+          async (req: Request) => {
+            if (
+              req.method !== 'POST' ||
+              req.url !== `${testRealmURL}_capabilities`
+            ) {
+              return null;
+            }
+            let { grantedPaths = [] } = (await req.json()) as {
+              grantedPaths?: { operation: string }[];
+            };
+            return new Response(
+              JSON.stringify({
+                checks: [],
+                grantedPaths: grantedPaths.map((question) => ({
+                  ...question,
+                  paths: 'none',
+                })),
+              }),
+              { headers: { 'content-type': 'application/json' } },
+            );
+          },
+          { prepend: true },
+        );
       });
 
       test('read only realm is not present in realm drop down when creating card definition', async function (assert) {
