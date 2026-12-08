@@ -910,6 +910,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         },
         'administering',
       );
+      // Revocation is read in the same round trip as the run's row, but it
+      // refuses before the row's identity is recorded, so this refusal names
+      // the run and not its card, like the ones above it.
       await expect(
         assert,
         clear(

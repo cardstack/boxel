@@ -41,7 +41,10 @@ Clear MUST return an `Outcome` (`realm-procedures/clearance.ts`): a
 MUST name the requester it refused and the user the call acted as. A refusal
 SHOULD have a reason of its own. A check that still words its refusal as a
 response MUST carry that response inside a `Refusal` whose reason is `http`
-(`wordedRefusal`), with the kind the decision had.
+(`wordedRefusal`), with the kind the decision had. A refusal's kind
+records the decision the check made (`unauthenticated`, `insufficient` or
+`final`), which the mapper and the refusal matrix read; it does not say
+whether a later check could still admit the call, since none can.
 
 ### 1.3. Nothing after Clear decides again
 
