@@ -137,6 +137,23 @@ const log = logger('pg-adapter');
 // another transaction and is expected to succeed when run again.
 const RETRYABLE_TRANSACTION_SQLSTATES = new Set(['40P01', '40001']);
 
+// COMMIT, or its synonym END, with or without WORK / TRANSACTION.
+const COMMIT_STATEMENT = /^\s*(COMMIT|END)\b(\s+(WORK|TRANSACTION))?\s*;?\s*$/i;
+
+// Thrown for a COMMIT that Postgres answered with ROLLBACK, the way it ends a
+// transaction an earlier failed statement left aborted. It carries
+// in_failed_sql_transaction, the SQLSTATE of any other statement sent to that
+// transaction, so it reads like the error the COMMIT would have raised and is
+// not retried as a lost race.
+class CommitRolledBackError extends Error {
+  code = '25P02';
+  constructor() {
+    super(
+      'COMMIT was answered with ROLLBACK: the transaction had been aborted by an earlier error, and none of its writes were saved',
+    );
+  }
+}
+
 // One line per file-write lock acquisition. Separate from `pg-adapter`'s own
 // channel because it is operational signal rather than adapter diagnostics,
 // and it answers the question request latency cannot: a write that took a
@@ -1716,7 +1733,14 @@ export class PgAdapter implements DBAdapter {
     let query = async (expression: Expression) => {
       let sql = expressionToSql(this.kind, expression);
       log.debug('search: %s trace: %j', sql.text, sql.values);
-      let { rows } = await client.query(sql);
+      let { rows, command } = await client.query(sql);
+      // Postgres answers the COMMIT of a transaction a failed statement left
+      // aborted with ROLLBACK rather than an error, so a caller that caught
+      // that statement's error would otherwise see its discarded writes as
+      // committed.
+      if (command === 'ROLLBACK' && COMMIT_STATEMENT.test(sql.text)) {
+        throw new CommitRolledBackError();
+      }
       return rows;
     };
     try {

@@ -72,6 +72,36 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('rejects when a caught statement error left the transaction aborted, and runs it once', async function (assert) {
+      let runs = 0;
+      let rejection: unknown;
+      try {
+        await dbAdapter.withTransaction(async (q) => {
+          runs++;
+          await q([`UPDATE tx_test SET v = 1 WHERE k = 'a'`]);
+          try {
+            await q([`INSERT INTO tx_test (k, v) VALUES ('a', 2)`]);
+          } catch {
+            // swallowed, so the transaction reaches COMMIT aborted
+          }
+          return 'done';
+        });
+      } catch (err) {
+        rejection = err;
+      }
+      assert.strictEqual(
+        (rejection as { code?: string } | undefined)?.code,
+        '25P02',
+        'the COMMIT Postgres answered with ROLLBACK rejects',
+      );
+      assert.strictEqual(runs, 1, 'an aborted transaction is not retried');
+      assert.deepEqual(
+        await values(),
+        { a: 0, b: 0 },
+        'nothing the transaction ran was saved',
+      );
+    });
+
     test('rolls back and re-runs the transaction Postgres aborts to break a deadlock', async function (assert) {
       assert.timeout(30_000);
       // Two transactions each lock one row, then wait for the other's row.
