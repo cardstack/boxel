@@ -2320,13 +2320,21 @@ function adoptsFromOf(content: string): CodeRef | undefined {
 // would store the files ahead of the one that fails and leave them unindexed.
 // Refused here instead, whichever entry comes first, while the realm is still
 // untouched. Entries reach such a pair only through paths their caller names.
-function assertNoFileBeneathAFile(
+//
+// The file above can also be one already stored rather than one the batch
+// writes, and is refused the same way. That holds even when an entry removes
+// it: the realm writes a batch's files before it removes any, so the stored
+// file is still there when the one beneath it is written. `fileExists` is true
+// of a directory too, which is what every other ancestor is, so a stored
+// ancestor counts only when it reads as a file.
+async function assertNoFileBeneathAFile(
+  core: BatchCore,
   writes: Map<LocalPath, StagedContent>,
   appends: Map<LocalPath, string>,
   writtenBy: Map<LocalPath, number>,
   appendedBy: Map<LocalPath, number>,
   positions: readonly EntryPosition[],
-): void {
+): Promise<void> {
   let files = new Map<LocalPath, number>();
   for (let path of appends.keys()) {
     files.set(path, appendedBy.get(path)!);
@@ -2361,6 +2369,32 @@ function assertNoFileBeneathAFile(
           entry: positions[later.index],
           conflictsWith: positions[earlier.index],
         },
+      });
+    }
+  }
+  let storedFile = new Map<LocalPath, Promise<boolean>>();
+  for (let [path, index] of files) {
+    let segments = path.split('/');
+    for (let depth = 1; depth < segments.length; depth++) {
+      let holder = segments.slice(0, depth).join('/') as LocalPath;
+      let isFile = storedFile.get(holder);
+      if (!isFile) {
+        isFile = (async () =>
+          (await core.fileExists(holder)) &&
+          (await core.readSourceFile(holder)) !== undefined)();
+        storedFile.set(holder, isFile);
+      }
+      if (!(await isFile)) {
+        continue;
+      }
+      throw new OperationFailure({
+        status: 400,
+        code: 'invalid-params',
+        title: 'Conflicting entries',
+        detail:
+          `entry ${positions[index]} writes ${path}, but ${holder} is a ` +
+          `stored file, so it can't be the directory ${path} is stored in`,
+        meta: { entry: positions[index] },
       });
     }
   }
@@ -2529,7 +2563,14 @@ async function commitStaged(
       appends.delete(path);
     }
   }
-  assertNoFileBeneathAFile(writes, appends, writtenBy, appendedBy, positions);
+  await assertNoFileBeneathAFile(
+    core,
+    writes,
+    appends,
+    writtenBy,
+    appendedBy,
+    positions,
+  );
   let deletes = [...deleted];
   // The file list is assembled, so the window that closes here is that
   // assembly and the refusals above it. Closed before the realm is reached

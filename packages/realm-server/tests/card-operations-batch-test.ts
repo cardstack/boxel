@@ -4621,6 +4621,54 @@ module(basename(import.meta.filename), function () {
       }
     });
 
+    test('a create stored beneath a file the realm already holds is refused, and nothing in the batch lands', async function (assert) {
+      let notes = JSON.stringify({ data: person('A stored file') });
+      let beneath: BatchEntry = {
+        op: 'create',
+        creationPath: 'notes.json/today',
+        document: { data: person('Beneath it') },
+      };
+      let cases: [string, BatchEntry[], number][] = [
+        ['alone', [beneath], 0],
+        [
+          'after a create that would otherwise land',
+          [
+            { op: 'create', lid: 'abc', document: { data: person('Lands') } },
+            beneath,
+          ],
+          1,
+        ],
+        [
+          'after an entry that removes the stored file',
+          [{ op: 'delete', href: `${REALM}notes` }, beneath],
+          1,
+        ],
+      ];
+      for (let [label, entries, entry] of cases) {
+        let { core, commits } = stub({ stored: { 'notes.json': notes } });
+        let failed = await refusal(core, entries);
+        assert.deepEqual(
+          failed,
+          { status: 400, code: 'invalid-params', entry },
+          `${label}, it is refused`,
+        );
+        assert.strictEqual(commits.length, 0, `${label}, nothing lands`);
+      }
+      let { core, commits } = stub({ stored: { 'blog/old.json': notes } });
+      assert.strictEqual(
+        await refusal(core, [
+          {
+            op: 'create',
+            creationPath: 'blog/today',
+            document: { data: person('Beside it') },
+          },
+        ]),
+        undefined,
+        'a stored directory above a create is no obstacle',
+      );
+      assert.strictEqual(commits.length, 1);
+    });
+
     test('a creation path is held to what a card id is held to', async function (assert) {
       for (let creationPath of [
         '.',
