@@ -785,8 +785,8 @@ export class ToggleMatrix extends Component<ToggleMatrixSignature> {
           --pretui-tm-on: var(--destructive-foreground);
         }
         .pretui-tm[data-tone='attention'] {
-          --pretui-tm-tone: var(--pretui-attention, var(--boxel-fuschia));
-          --pretui-tm-on: var(--pretui-on-attention, var(--background));
+          --pretui-tm-tone: var(--attention);
+          --pretui-tm-on: var(--attention-foreground);
         }
         .pretui-tm[data-disabled='true'] {
           opacity: 0.55;

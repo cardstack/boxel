@@ -203,8 +203,8 @@ export class CtaBand extends Component<CtaBandSignature> {
           --pretui-tone-on: var(--destructive-foreground);
         }
         .pretui-cta[data-tone='attention'] {
-          --pretui-tone: var(--pretui-attention, var(--boxel-fuschia));
-          --pretui-tone-on: var(--pretui-on-attention, var(--background));
+          --pretui-tone: var(--attention);
+          --pretui-tone-on: var(--attention-foreground);
         }
 
         /* ── Axis 2: the recipes. Written once, reading the two

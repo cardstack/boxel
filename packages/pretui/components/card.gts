@@ -353,8 +353,8 @@ export class Card extends Component<CardSignature> {
           --pretui-tone-on: var(--destructive-foreground);
         }
         .pretui-card[data-tone='attention'] {
-          --pretui-tone: var(--pretui-attention, var(--boxel-fuschia));
-          --pretui-tone-on: var(--pretui-on-attention, var(--background));
+          --pretui-tone: var(--attention);
+          --pretui-tone-on: var(--attention-foreground);
         }
         /* appearance — the five canonical recipes, reading the tone channel. */
         .pretui-card[data-appearance='outlined'] {
