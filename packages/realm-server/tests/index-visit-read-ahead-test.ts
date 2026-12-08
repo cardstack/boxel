@@ -38,14 +38,20 @@ module(basename(import.meta.filename), function (hooks) {
   // A realm whose files can change or disappear while a pass runs. Each file
   // carries a version, served as its last-modified time, so a row says which
   // bytes its visit read. `readOrder` lists every file read, in the order the
-  // reads began.
-  function realm(files: Record<string, { version: number; size?: number }>) {
+  // reads began. A read of a file named in `failing` throws.
+  function realm(
+    files: Record<string, { version: number; size?: number }>,
+    { failing = [] }: { failing?: string[] } = {},
+  ) {
     let current = new Map(Object.entries(files));
     let readOrder: string[] = [];
     let reader: Reader = {
       async readFile(fileURL: URL, opts) {
         let name = nameOf(fileURL.href);
         readOrder.push(name);
+        if (failing.includes(name)) {
+          throw new Error(`the realm failed to read ${name}`);
+        }
         let file = current.get(name);
         if (!file) {
           opts?.onNoFile?.(404);
@@ -79,10 +85,21 @@ module(basename(import.meta.filename), function (hooks) {
   // The record the realm keeps of each file it holds, which it removes when
   // it removes the file.
   async function realmRecords(...names: string[]) {
+    await realmRecordsOfSize(undefined, ...names);
+  }
+
+  // The same records, each with the content size the realm recorded when it
+  // wrote the file.
+  async function realmRecordsOfSize(
+    size: number | undefined,
+    ...names: string[]
+  ) {
     for (let name of names) {
       await adapter.execute(
-        `INSERT INTO realm_file_meta (realm_url, file_path, created_at) VALUES ($1, $2, $3)`,
-        { bind: [testRealm, name, Math.floor(Date.now() / 1000)] },
+        `INSERT INTO realm_file_meta (realm_url, file_path, created_at, content_size) VALUES ($1, $2, $3, $4)`,
+        {
+          bind: [testRealm, name, Math.floor(Date.now() / 1000), size ?? null],
+        },
       );
     }
   }
@@ -185,10 +202,11 @@ module(basename(import.meta.filename), function (hooks) {
 
   async function fileRow(name: string) {
     let [row] = (await adapter.execute(
-      `SELECT is_deleted, last_modified, diagnostics FROM boxel_index WHERE url = $1 AND type = 'file'`,
+      `SELECT is_deleted, has_error, last_modified, diagnostics FROM boxel_index WHERE url = $1 AND type = 'file'`,
       { bind: [url(name)] },
     )) as {
       is_deleted: boolean | null;
+      has_error: boolean | null;
       last_modified: string | null;
       diagnostics: Record<string, any> | null;
     }[];
@@ -296,7 +314,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('stops reading ahead while the reads it holds reach the content cap', async function (assert) {
+  test('stops reading ahead while the reads it holds reach the content cap, for files with no recorded size', async function (assert) {
     let names = ['a.txt', 'b.txt', 'c.txt', 'd.txt', 'e.txt', 'f.txt'];
     await realmRecords(...names);
     let files = realm(
@@ -330,6 +348,79 @@ module(basename(import.meta.filename), function (hooks) {
       names.length,
       'every file is still read',
     );
+  });
+
+  test('counts the recorded size of a read still in flight against the content cap', async function (assert) {
+    let names = ['a.txt', 'b.txt', 'c.txt', 'd.txt', 'e.txt', 'f.txt'];
+    await realmRecordsOfSize(100, ...names);
+    let files = realm(
+      Object.fromEntries(names.map((n) => [n, { version: 1, size: 100 }])),
+    );
+    let readsAtVisit: number[] = [];
+    let { prerenderer } = recordingPrerenderer(async () => {
+      readsAtVisit.push(files.readOrder.length);
+      await settle();
+    });
+
+    await incremental(
+      runner(files.reader, prerenderer, {
+        visitReadAhead: 4,
+        visitReadAheadChars: 250,
+      }),
+      names.map((name) => ({ name })),
+    );
+
+    // The window opens with every read in flight. Counting each one's
+    // recorded size, the reads for a.txt, b.txt and c.txt reach the cap, and
+    // a.txt's visit claiming its read makes room for d.txt. Counting only
+    // finished reads, the window would open four wide and reach e.txt.
+    assert.strictEqual(
+      furthestReadAtEachVisit(names, files.readOrder, readsAtVisit)[0],
+      3,
+      'the first visit renders with reads begun only up to d.txt',
+    );
+    assert.strictEqual(
+      new Set(files.readOrder).size,
+      names.length,
+      'every file is still read',
+    );
+  });
+
+  test('a file whose read ahead throws gets a file-error row, and the rest of the pass indexes', async function (assert) {
+    let names = ['a.txt', 'b.txt', 'c.txt', 'd.txt'];
+    await realmRecords(...names);
+    let files = realm(
+      Object.fromEntries(names.map((n) => [n, { version: 1 }])),
+      { failing: ['c.txt'] },
+    );
+    let readsAtVisit: number[] = [];
+    let { prerenderer, visits } = recordingPrerenderer(async () => {
+      readsAtVisit.push(files.readOrder.length);
+    });
+
+    await incremental(
+      runner(files.reader, prerenderer, { visitReadAhead: 4 }),
+      names.map((name) => ({ name })),
+    );
+
+    assert.true(
+      furthestReadAtEachVisit(names, files.readOrder, readsAtVisit)[0] >=
+        names.indexOf('c.txt'),
+      'precondition: c.txt was read ahead of the first visit',
+    );
+    assert.deepEqual(
+      visits.map(({ name }) => name),
+      ['a.txt', 'b.txt', 'd.txt'],
+      'the files that read render, and the one whose read threw does not',
+    );
+    let c = await fileRow('c.txt');
+    assert.true(Boolean(c?.has_error), 'c.txt has a file-error row');
+    for (let name of ['a.txt', 'b.txt', 'd.txt']) {
+      let row = await fileRow(name);
+      assert.ok(row, `${name} has an index row`);
+      assert.false(Boolean(row?.has_error), `${name} has no error`);
+      assert.false(Boolean(row?.is_deleted), `${name} is not removed`);
+    }
   });
 
   test('a file a peer changes after it was read ahead is indexed with its new bytes', async function (assert) {

@@ -150,10 +150,15 @@ const REMOVAL_READ_CONCURRENCY = 8;
 // load on it; its job is to cover a read's round-trip latency, not to fan out.
 // 0 turns read-ahead off: each visit reads its file as it starts.
 const DEFAULT_VISIT_READ_AHEAD = 6;
-// The window also stops growing once the reads it holds unclaimed reach this
-// many characters of file content, so a realm of multi-megabyte files holds a
-// bounded amount in memory. A read already in flight finishes regardless, and
-// the read for the visit about to render is never held back.
+// The window also stops starting reads once the reads it holds, in flight or
+// finished and unclaimed, reach this many characters of file content, so a
+// realm of multi-megabyte files holds a bounded amount in memory. A read in
+// flight counts the size the realm recorded for the file when it was written
+// (in bytes, never fewer than the characters it reads as), and its actual
+// length once it finishes. A file with no recorded size counts nothing until
+// its read finishes. The window always starts at least one read, so the
+// content it holds stays under this cap plus one file, and the cap is never
+// what holds back the read for the visit about to render.
 const DEFAULT_VISIT_READ_AHEAD_CHARS = 32 * 1024 * 1024;
 
 function nonNegativeIntFromEnv(name: string, fallback: number): number {
@@ -1294,11 +1299,15 @@ export class IndexRunner {
     let renders = new Map<number, Promise<VisitRenderOutcome>>();
     let idleTimeouts: string[] = [];
     // Reads started ahead and not yet claimed by a render, and the content
-    // the finished ones hold.
+    // each holds: its recorded size while in flight, its length once read.
     let reads = new Map<number, Promise<VisitReadOutcome>>();
     let readChars = new Map<number, number>();
     let heldChars = 0;
     let readCursor = 0;
+    let recordedSize = (url: URL) =>
+      this.#realmPaths.inRealm(url)
+        ? (this.batch.prefetchedContentSize(this.#realmPaths.local(url)) ?? 0)
+        : 0;
     let readAhead = () => {
       while (
         readCursor < n &&
@@ -1309,12 +1318,15 @@ export class IndexRunner {
         if (renders.has(j) || skipReason(invalidations[j])) {
           continue;
         }
+        let reserved = recordedSize(invalidations[j]);
         let read = this.#readVisit(invalidations[j], { ahead: true });
         reads.set(j, read);
+        readChars.set(j, reserved);
+        heldChars += reserved;
         void read.then((outcome) => {
           if (reads.get(j) === read) {
             readChars.set(j, outcome.chars);
-            heldChars += outcome.chars;
+            heldChars += outcome.chars - reserved;
           }
         });
       }

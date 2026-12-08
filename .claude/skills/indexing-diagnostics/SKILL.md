@@ -2147,7 +2147,7 @@ The meta route reports its own phases. `metaModelMs` is the hook from entry to r
 
 ### The read, from the worker's side
 
-The visit loop reads files ahead of the visit rendering: a window of `INDEX_VISIT_READ_AHEAD` visits (default 6, `0` turns it off), which stops growing while the reads it holds unclaimed reach `INDEX_VISIT_READ_AHEAD_CHARS` of content (default 32 MiB). So the read mostly runs while earlier visits render, and two walls describe it:
+The visit loop reads files ahead of the visit rendering: a window of `INDEX_VISIT_READ_AHEAD` visits (default 6, `0` turns it off), which stops starting reads while the reads it holds unclaimed, in flight or finished, reach `INDEX_VISIT_READ_AHEAD_CHARS` characters of content (default 33,554,432). A read in flight counts the file's size recorded at write time, and its length once it finishes. So the read mostly runs while earlier visits render, and two walls describe it:
 
 - `indexVisitReadMs.readStage` is the read's own wall, from its first request to its last lookup. `readAhead` is how long before the visit asked for the read it had started, and `readWait` is how long the visit then waited on it.
 - `indexVisitClientMs.read` is the visit's critical-path wall: from asking for its read to sending the render request, which is `readWait` plus `prep` (building the render options). On a pass where read-ahead keeps up, `readWait` is 0 and `read` is roughly `prep`.
