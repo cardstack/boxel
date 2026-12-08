@@ -56,6 +56,7 @@ import {
   renderHTML,
   renderIcon,
   renderMeta,
+  type MetaStepRecord,
   renderTypes,
   type RenderCapture,
   type CaptureOptions,
@@ -66,6 +67,7 @@ import {
   waitForFunctionUntil,
   withTimeout,
   transitionTo,
+  transitionToStartingStep,
   buildCommandRunnerURL,
   buildInvalidModuleResponseError,
   buildInvalidFileExtractResponseError,
@@ -1659,6 +1661,27 @@ export class RenderRunner {
       > = (diagnostics.indexRoutesMs ??= {});
       (indexRoutesMs[rendering] ??= {})[route] = ms;
     };
+    // The `render.meta` step's sub-step breakdown, recorded beside its
+    // `indexRoutesMs.card.meta` bucket. The record is filled as each sub-step
+    // completes and written out once the step ends, so a step that failed
+    // part-way reports the sub-steps it finished.
+    let newMetaStepRecord = (): MetaStepRecord => ({ stepMs: {} });
+    let recordMetaStep = (record: MetaStepRecord) => {
+      if (Object.keys(record.stepMs).length === 0) {
+        return;
+      }
+      let meta = (response.meta ??= {});
+      let diagnostics = (meta.diagnostics ??= {});
+      // Copied: a step abandoned at its timeout keeps running in the page
+      // and would otherwise keep writing into the response.
+      diagnostics.metaStepMs = { ...record.stepMs };
+      if (record.payloadBytes !== undefined) {
+        diagnostics.metaPayloadBytes = record.payloadBytes;
+      }
+      if (record.settle) {
+        diagnostics.metaSettle = record.settle;
+      }
+    };
 
     let threw = false;
     try {
@@ -2128,21 +2151,30 @@ export class RenderRunner {
           // captured markup, skipping the icon route. On a fused index pass
           // this one transition also returns the file row's extract inside
           // the payload.
+          let metaStep = newMetaStepRecord();
           let metaResult = await runTimedStep<FusedIndexMeta>(
             'visit card render.meta',
             async () => {
-              await transitionTo(
+              let transitionStart = performance.now();
+              await transitionToStartingStep(
                 page,
                 'render.meta',
                 url,
                 nonce,
                 serializedOptions,
               );
-              return await renderMeta(page, captureOptions);
+              metaStep.stepMs.transition = Math.round(
+                performance.now() - transitionStart,
+              );
+              return await renderMeta(page, captureOptions, {
+                startsStep: false,
+                record: metaStep,
+              });
             },
             undefined,
             'meta',
           );
+          recordMetaStep(metaStep);
           if (metaResult !== undefined) {
             // Split the extract off before `meta` is spread into
             // `cardResponse` below — the card row's payload must never
@@ -2400,12 +2432,14 @@ export class RenderRunner {
         // marked the linksTo / linksToMany fields they read as "used"; the
         // index visit ran meta as its entry instead.
         if (!cardShortCircuit && runIndexSteps && runHtmlSteps) {
+          let metaStep = newMetaStepRecord();
           let finalMetaResult = await runTimedStep<PrerenderMeta>(
             'visit card render.meta',
-            () => renderMeta(page, captureOptions),
+            () => renderMeta(page, captureOptions, { record: metaStep }),
             undefined,
             'meta',
           );
+          recordMetaStep(metaStep);
           if (finalMetaResult !== undefined) {
             meta = finalMetaResult;
           }

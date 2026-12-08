@@ -3,6 +3,7 @@ import {
   CHROME_NO_SANDBOX_ARGS,
   chromeSandboxEnabled,
 } from '@cardstack/runtime-common/chrome-sandbox';
+import { isHttpsLoopback } from '@cardstack/runtime-common/is-https-loopback';
 import { promises as fs } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
@@ -10,7 +11,6 @@ import puppeteer, { type Browser, type LaunchOptions } from 'puppeteer';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 
-import { isHttpsLoopback } from '../lib/is-https-loopback.ts';
 import {
   v8ProfEnabled,
   v8ProfJsFlags,

@@ -40,6 +40,7 @@ import {
   type BuildModelStagesMs,
   type ModuleEvaluation,
   type StoreSettleWait,
+  type RenderSettleReport,
 } from '@cardstack/runtime-common';
 import { Deferred } from '@cardstack/runtime-common/deferred';
 import {
@@ -446,15 +447,20 @@ export default class RenderRoute extends Route<Model> {
         recentQueryLoads: storeService.recentQueryLoads?.() ?? [],
       };
     };
-    (globalThis as any).__waitForRenderLoadStability = async () => {
+    // Resolves with the loop's settle report, which the prerender server
+    // records on the step it settled; undefined when an auth error ended the
+    // wait.
+    (globalThis as any).__waitForRenderLoadStability = async (): Promise<
+      RenderSettleReport | undefined
+    > => {
       try {
-        await this.#authGuard.race(() =>
+        return await this.#authGuard.race(() =>
           this.#waitForRenderLoadStability(this.#normalizeCardId(id)),
         );
       } catch (error) {
         if (this.#authGuard.isAuthError(error)) {
           this.#processRenderError(error);
-          return;
+          return undefined;
         }
         throw error;
       }
@@ -1448,7 +1454,9 @@ export default class RenderRoute extends Route<Model> {
     });
   }
 
-  async #waitForRenderLoadStability(cardId: string): Promise<void> {
+  async #waitForRenderLoadStability(
+    cardId: string,
+  ): Promise<RenderSettleReport> {
     (globalThis as any).__boxelSetRenderStage?.('waiting-stability');
     let settleStartMs = nowMs();
     let stablePasses = 0;
@@ -1498,6 +1506,12 @@ export default class RenderRoute extends Route<Model> {
         `waitForRenderLoadStability hit max passes cardId=${cardId} stablePasses=${stablePasses} requiredStablePasses=${READY_SETTLE_REQUIRED_STABLE_PASSES} totalMs=${formatMs(totalSettleMs)}`,
       );
     }
+    return {
+      passes: passesCompleted,
+      storeLoadMs: roundMs(storeLoadWaitMs),
+      frameWaitMs: roundMs(frameWaitMs),
+      totalMs: roundMs(totalSettleMs),
+    };
   }
 
   async #waitForNextRenderFrame(): Promise<void> {

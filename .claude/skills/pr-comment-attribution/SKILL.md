@@ -1,23 +1,23 @@
 ---
 name: pr-comment-attribution
-description: Prefix every PR comment the agent posts with the literal "[Claude Code 🤖]" marker so reviewers can tell the agent's replies apart from the account owner's own. Use whenever posting a PR review-thread reply, an inline review comment, or a top-level issue comment on a PR — via gh pr comment, gh api .../comments, or the GitHub MCP comment tools.
+description: Identify the agent that wrote a GitHub PR comment with an attribution prefix. Use when posting a review summary, inline comment, thread reply, or top-level PR comment.
 ---
 
 # PR Comment Attribution
 
-The agent posts PR comments under the human account owner's GitHub identity. Without a marker, reviewers cannot tell an agent-authored reply from one the account owner wrote themselves. Every comment the agent posts therefore **begins with the literal prefix**:
+Every PR comment begins with the prefix for the agent that wrote it. This identifies the author when the comment appears under a human GitHub account.
 
-```
-[Claude Code 🤖]
-```
+- Codex uses `[Codex 🤖]`.
+- Claude Code uses `[Claude Code 🤖]`.
+- Other agents use their known agent name followed by ` 🤖` in brackets. Use `[AI agent 🤖]` when the agent name is unavailable.
 
-Exactly that — square brackets, the words `Claude Code`, a space, the robot emoji. Same capitalization and spacing every time.
+Choose the prefix from the current session's identity.
 
 ## Where it applies
 
 Every PR comment the agent posts, with no exceptions:
 
-- **Per-thread inline replies** on review comments
+- **Inline review comments and thread replies**
 - **Top-level issue comments** on a PR
 - **Review-summary bodies**
 
@@ -31,11 +31,10 @@ Every PR comment the agent posts, with no exceptions:
 ## Example
 
 ```
-[Claude Code 🤖] Good catch — fixed in abc1234. The endpoint now validates
-the token before reading the body, so the unauthenticated path can't reach
-the parser.
+[Codex 🤖] Fixed in abc1234. The endpoint validates the token before reading
+the body.
 ```
 
 ## Self-check
 
-Before sending any PR comment: does the body start with `[Claude Code 🤖]`? If not, prepend it. The prefix leads the comment — it is the first thing in the body, not buried mid-paragraph.
+Before sending, verify that the first text in the body is the prefix for the agent that wrote it.

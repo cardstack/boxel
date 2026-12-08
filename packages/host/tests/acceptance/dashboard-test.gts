@@ -863,6 +863,26 @@ module('Acceptance | dashboard', function (hooks) {
       assert.dom('[data-test-dashboard]').exists('the dashboard stays open');
     }
 
+    // With nothing left open, the current realm falls back to the workspace
+    // last opened, which must not be the one just removed.
+    async function assertRemovedWorkspaceIsNotCurrent(assert: Assert) {
+      await waitUntil(
+        () =>
+          operatorModeState().getOpenCardIds().length === 0 &&
+          operatorModeState().state.codePath === null,
+        { timeout: 5000, timeoutMessage: 'the removed workspace is left' },
+      );
+      let state = operatorModeState();
+      assert.strictEqual(state.state.submode, 'interact');
+      assert.strictEqual(state.openRealmURL, undefined, 'no realm is open');
+      assert.notStrictEqual(state.realmURL, removedRealmURL);
+      assert.notStrictEqual(
+        state.getWritableRealmURL()?.href,
+        removedRealmURL,
+        'it is not the writable realm',
+      );
+    }
+
     test('Catalogs stays after Workspaces once fewer than three workspaces are left', async function (assert) {
       await visitOperatorMode({
         workspaceChooserOpened: true,
@@ -920,20 +940,22 @@ module('Acceptance | dashboard', function (hooks) {
       await assertLeftRemovedWorkspace(assert);
     });
 
-    test('deleting it in code mode clears the stacks and the code path', async function (assert) {
+    test('deleting it in code mode clears the stacks, the code path and the current realm', async function (assert) {
       await visitCodeModeInRemovedWorkspace(assert);
 
       await deleteRemovedWorkspace();
 
       await assertLeftRemovedWorkspace(assert);
+      await assertRemovedWorkspaceIsNotCurrent(assert);
     });
 
-    test('archiving it in code mode clears the stacks and the code path', async function (assert) {
+    test('archiving it in code mode clears the stacks, the code path and the current realm', async function (assert) {
       await visitCodeModeInRemovedWorkspace(assert);
 
       await archiveRemovedWorkspace();
 
       await assertLeftRemovedWorkspace(assert);
+      await assertRemovedWorkspaceIsNotCurrent(assert);
     });
 
     test('deleting it clears the stacks when it is the current realm', async function (assert) {
@@ -1084,6 +1106,79 @@ module('Acceptance | dashboard', function (hooks) {
       assert.false(
         operatorModeState().workspaceChooserOpened,
         'the dashboard stays closed',
+      );
+    });
+
+    test('deleting it after opening it from the dashboard leaves no current realm', async function (assert) {
+      await visitOperatorMode({ workspaceChooserOpened: true });
+      await operatorModeState().openWorkspace(removedRealmURL);
+      operatorModeState().openWorkspaceChooser();
+      await settled();
+      assert.strictEqual(operatorModeState().realmURL, removedRealmURL);
+
+      await deleteRemovedWorkspace();
+
+      await assertRemovedWorkspaceIsNotCurrent(assert);
+    });
+
+    test('deleting it after opening its published copy leaves no current realm', async function (assert) {
+      const publishedCopyURL = 'http://test-realm/testuser/published-copy/';
+      await setupAcceptanceTestRealm({
+        realmURL: publishedCopyURL,
+        mockMatrixUtils,
+        permissions: { '*': ['read'] },
+        contents: workspaceContents('Published Copy'),
+      });
+      await visitOperatorMode({ workspaceChooserOpened: true });
+      // Deleting a workspace deletes its published copies with it.
+      markHosted(removedRealmURL, { [publishedCopyURL]: String(Date.now()) });
+      await operatorModeState().openWorkspace(publishedCopyURL);
+      // With nothing else open, the copy is current as the one last opened.
+      operatorModeState().clearStacks();
+      await operatorModeState().updateCodePath(null);
+      operatorModeState().openWorkspaceChooser();
+      await settled();
+      assert.strictEqual(operatorModeState().realmURL, publishedCopyURL);
+
+      await deleteRemovedWorkspace();
+
+      await waitUntil(() => operatorModeState().openRealmURL === undefined, {
+        timeout: 5000,
+        timeoutMessage: 'no realm is open',
+      });
+      let state = operatorModeState();
+      assert.strictEqual(state.state.submode, 'interact');
+      assert.notStrictEqual(state.realmURL, publishedCopyURL);
+    });
+
+    test('deleting it off screen after opening it from the dashboard leaves no current realm', async function (assert) {
+      await visitOperatorMode({ workspaceChooserOpened: true });
+      await operatorModeState().openWorkspace(removedRealmURL);
+      // As switching from code mode back to interact mode does.
+      await operatorModeState().updateCodePath(null);
+      // As opening a card from the dashboard's catalog shelf does.
+      operatorModeState().openCardInInteractMode(`${keptRealmURL}Person/1`);
+      operatorModeState().openWorkspaceChooser();
+      await settled();
+      assert.strictEqual(operatorModeState().realmURL, keptRealmURL);
+
+      await deleteRemovedWorkspace();
+      await settled();
+      assert.deepEqual(
+        operatorModeState().getOpenCardIds(),
+        [`${keptRealmURL}Person/1`],
+        'the other workspace’s card stays open',
+      );
+
+      operatorModeState().clearStacks();
+      await settled();
+      let state = operatorModeState();
+      assert.strictEqual(state.openRealmURL, undefined, 'no realm is open');
+      assert.notStrictEqual(state.realmURL, removedRealmURL);
+      assert.notStrictEqual(
+        state.getWritableRealmURL()?.href,
+        removedRealmURL,
+        'it is not the writable realm',
       );
     });
   });
