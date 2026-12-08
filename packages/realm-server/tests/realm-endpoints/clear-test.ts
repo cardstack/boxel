@@ -214,7 +214,7 @@ function seen(cleared: Cleared): Seen {
   };
 }
 
-module(basename(import.meta.filename), function (hooks) {
+module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
   setupCatalogTestSubset(hooks);
   let matrix = setupMatrixServer(hooks, import.meta.filename);
   let started: MatrixServer;
