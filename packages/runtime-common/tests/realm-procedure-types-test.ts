@@ -580,6 +580,7 @@ const tests = Object.freeze({
     let refusal: Refusal = {
       refusal: true,
       kind: kind!,
+      reason: { code: 'forbidden' },
       requester: clearance.requester,
       effectiveUser: clearance.effectiveUser,
       message: 'no',
@@ -599,6 +600,23 @@ const tests = Object.freeze({
   ) => {
     assert.false(isRefusal({ kind: 'user', bearer: WRITER }));
     assert.false(isRefusal({ kind: 'final', message: 'no' }));
+    assert.false(
+      isRefusal({
+        kind: 'final',
+        requester: { kind: 'anonymous' },
+        message: 'no',
+      }),
+      'a refusal names its reason',
+    );
+    assert.false(
+      isRefusal({
+        kind: 'final',
+        reason: { code: 'no-such-reason' },
+        requester: { kind: 'anonymous' },
+        message: 'no',
+      }),
+      'a reason is one of the known codes',
+    );
     assert.false(isRefusal(null));
     assert.false(isRefusal('final'));
     assert.false(
@@ -617,6 +635,7 @@ const tests = Object.freeze({
       isRefusal({
         refusal: true,
         kind: 'final',
+        reason: { code: 'archived' },
         requester: { kind: 'anonymous' },
         message: 'no',
       }),
