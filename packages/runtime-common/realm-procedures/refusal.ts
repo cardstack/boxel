@@ -10,17 +10,17 @@ import {
 import type { Level } from './clearance.ts';
 import type { Requester } from './requester.ts';
 
-// The three kinds of refusal clearance makes, which decide what may still
-// happen after it:
-// - `unauthenticated`: nobody signed in. The realm's anonymous admission may
-//   still admit the call, where the realm's policy opens what it asks for to
-//   callers who aren't signed in.
-// - `insufficient`: a known user whose permission fell short. The realm's
-//   policy may still judge them by who they are.
-// - `final`: nothing may override it. An OAuth caller's ceiling, a
-//   delegated or diagnostic session asked to write, a run the run's row
-//   refuses, a revoked session, administration, and an archived realm's seal
-//   are all final.
+// The three kinds of refusal clearance makes. A kind records which decision
+// the check made (ADR 056 §1.2), which the HTTP mapper and the refusal matrix
+// read. Nothing runs after a refusal Clear returns, so a kind never says what
+// may still admit the call.
+// - `unauthenticated`: nobody signed in, or a credential the realm could not
+//   accept, where one it accepts might have been admitted.
+// - `insufficient`: a known user whose permission fell short.
+// - `final`: a refusal no credential or grant could have changed. An OAuth
+//   caller's ceiling, a delegated or diagnostic session asked to write, a run
+//   the run's row refuses, a revoked session, administration, and an archived
+//   realm's seal are all final.
 export const REFUSAL_KINDS = [
   'unauthenticated',
   'insufficient',

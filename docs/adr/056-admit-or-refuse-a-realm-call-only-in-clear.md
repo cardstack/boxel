@@ -71,11 +71,10 @@ throwing a class and some by returning a finished response, with the route
 and the handler call in between. Whether a given call would be refused, and
 by which check first, could only be read by following that method end to
 end, and could only be tested through HTTP. The connector (`/mcp`) needs the
-same decision without an HTTP request, and later work adds checks (the
-ceiling as one function) and re-asks (asking the clearance again) that need
-one known place to go. One method with one return type is that place. A
-refusal as a value is what a test can assert the caller of, and what an
-in-process caller can act on; the bytes stay the HTTP mapper's (ADR 055
+same decision without an HTTP request, and each check or re-ask added to the
+realm needs one known place to go. One method with one return type is that
+place. A refusal as a value is what a test can assert the caller of, and what
+an in-process caller can act on; the bytes stay the HTTP mapper's (ADR 055
 §1.4).
 
 The order is fixed because it is observable: which refusal a caller gets when
