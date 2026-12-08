@@ -777,13 +777,25 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('explain refuses such a caller an operation that reads the caller at a path where nothing is stored', async function (assert) {
-    for (let [label, realm, policy] of [
-      ['a grant that opens it to them', CIVIC, CIVIC_POLICY],
-      ['a realm anyone may write', COMMONS, COMMONS_POLICY],
+    for (let [label, realm, policy, name, operation] of [
+      [
+        'a subtype that redeclares an opened operation to read the caller',
+        CIVIC,
+        CIVIC_POLICY,
+        'LocalPetition',
+        'sign',
+      ],
+      [
+        'a realm anyone may write',
+        COMMONS,
+        COMMONS_POLICY,
+        'Petition',
+        'claim',
+      ],
     ]) {
-      let explained = await explain(realm, 'claim', policy, {
+      let explained = await explain(realm, operation, policy, {
         unstored: {
-          type: type(realm, 'Petition'),
+          type: type(realm, name),
           path: 'petitions/nowhere.json',
         },
       });
