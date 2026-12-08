@@ -530,6 +530,84 @@ module('Integration | a realm that checks permissions', function (hooks) {
     );
   });
 
+  test('the AI context says which paths each grant applies under, as its rule’s paths and its own narrow it', async function (assert) {
+    await setupSchool({
+      enforcePermissions: true,
+      readableByTestUser: true,
+      policy: {
+        data: {
+          ...classroomPolicy.data,
+          attributes: {
+            cardInfo: { name: 'Classrooms' },
+            rules: [
+              {
+                targetType: {
+                  module: `${DEFINITIONS}classroom`,
+                  name: 'Classroom',
+                },
+                paths: ['classrooms/', 'labs/chem/'],
+                grants: [
+                  { operation: 'read' },
+                  // A prefix inside the rule's is kept, one outside is not.
+                  {
+                    operation: 'rename',
+                    where: TEACHES,
+                    paths: ['classrooms/west/', 'gym/'],
+                  },
+                  // A prefix around the rule's keeps the rule's.
+                  { operation: 'archive', paths: ['labs/'] },
+                  // The realm's root is no path limit, so the rule's apply.
+                  { operation: 'inspect', paths: ['/', 'gym/'] },
+                  // Shares no path with its rule's, so it never applies.
+                  { operation: 'publish', paths: ['news/'] },
+                  // The realm can't read `..`, so it leaves the grant out.
+                  { operation: 'close', paths: ['classrooms/../'] },
+                ],
+              },
+              {
+                targetType: {
+                  module: `${DEFINITIONS}classroom`,
+                  name: 'Classroom',
+                },
+                // An invalid rule path leaves the rule and its grants out.
+                paths: ['a//b/'],
+                grants: [{ operation: 'reopen' }],
+              },
+            ],
+          },
+        },
+      },
+    });
+
+    let operatorModeState = getService('operator-mode-state-service');
+    operatorModeState.restore({
+      stacks: [[{ id: ROOM_204, format: 'isolated' }]],
+    });
+    let context = await operatorModeState.getSummaryForAIBot();
+    assert.deepEqual(
+      context.realmPolicy?.rules,
+      [
+        {
+          targetType: {
+            module: rri(`${DEFINITIONS}classroom`),
+            name: 'Classroom',
+          },
+          grants: [
+            { operation: 'read', paths: ['classrooms/', 'labs/chem/'] },
+            {
+              operation: 'rename',
+              where: TEACHES,
+              paths: ['classrooms/west/'],
+            },
+            { operation: 'archive', paths: ['labs/chem/'] },
+            { operation: 'inspect', paths: ['classrooms/', 'labs/chem/'] },
+          ],
+        },
+      ],
+      'each grant lists the paths under both its rule’s and its own, and the grants and rules that never apply are left out',
+    );
+  });
+
   test('the AI context names a policy whose rules are too large to carry, without them', async function (assert) {
     // About 24 KB of grants, past what the context may carry with them.
     let grants = Array.from({ length: 400 }, () => ({
