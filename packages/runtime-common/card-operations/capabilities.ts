@@ -34,6 +34,7 @@ import { principalQueryScope, type SearchPrincipal } from './policy-query.ts';
 import {
   OperationFailure,
   isOperationFailure,
+  isRealmPathOperation,
   travelsAsWrite,
   type OperationErrorCode,
   type OperationDefinition,
@@ -270,7 +271,7 @@ async function decide(
     };
   };
   try {
-    let target = targetFor(core, check.target);
+    let target = targetFor(core, check.target, check.operation);
     // A write the realm declines outright is judged and told as a
     // non-reader's, whatever the ACL says of this caller's reads. An
     // operation that does not resolve travels as a read would, and is told
@@ -421,7 +422,7 @@ async function signInReadiness(
   }
   let definition = await resolveOperation(
     core,
-    targetFor(core, check.target),
+    targetFor(core, check.target, check.operation),
     check.operation,
     scope.derive({ coarseDeclined: 'none' }),
   );
@@ -500,13 +501,22 @@ async function searchDecision(
 // The target as resolution reads it. An instance is canonicalized first, the
 // same way and in the same place an envelope entry is, so a trailing slash or
 // a query string names the card it hangs off here exactly as it does on the
-// call this check is asked ahead of.
+// call this check is asked ahead of. A history operation reads a path, so the
+// realm's root stays the root and a directory keeps its trailing slash, as
+// the envelope keeps them.
 function targetFor(
   core: OperationCore,
   target: string | ResolvedCodeRef,
+  operation: string,
 ): OperationTarget {
   return typeof target === 'string'
-    ? canonicalizeTarget(core, { kind: 'instance', url: target })
+    ? canonicalizeTarget(
+        core,
+        { kind: 'instance', url: target },
+        isRealmPathOperation(operation)
+          ? { rootNamesIndexCard: false, keepsDirectory: true }
+          : {},
+      )
     : { kind: 'type', codeRef: target, realm: core.realmURL };
 }
 

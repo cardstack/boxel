@@ -403,6 +403,27 @@ module(basename(import.meta.filename), function (hooks) {
     );
   }
 
+  test('a capability check judges a history operation on the path the call would read', async function (assert) {
+    await write('docs/a.txt', 'one\n');
+    let response = await request
+      .post('/_capabilities')
+      .set('Accept', SupportedMimeType.JSON)
+      .set('Content-Type', SupportedMimeType.JSON)
+      .set('Authorization', `Bearer ${createJWT(testRealm, auditor, [])}`)
+      .send({
+        checks: [
+          { target: `${realmURL.href}docs/`, operation: 'readHistory' },
+          { target: `${realmURL.href}notes.txt`, operation: 'readHistory' },
+        ],
+      });
+    assert.strictEqual(response.status, 200);
+    assert.deepEqual(
+      response.body.checks.map(({ allowed }: { allowed: boolean }) => allowed),
+      [true, false],
+      'a directory the grant covers is allowed, as invoking it is',
+    );
+  });
+
   test('every policy card stays hidden, one the pointer never named and one since deleted included', async function (assert) {
     await write('docs/a.txt', 'one\n');
     await write('docs/draft-policy.json', JSON.stringify(policyCard));

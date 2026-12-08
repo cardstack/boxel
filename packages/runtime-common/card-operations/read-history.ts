@@ -120,7 +120,9 @@ export class HistoryVisibility {
     contentAt?: ContentAt,
   ) {
     this.#core = core;
-    this.#grantOnly = decision !== undefined && decision.kind !== 'coarse';
+    // An absent decision is judged as a grant's, so a caller that forgets to
+    // pass one is shown less, never more.
+    this.#grantOnly = decision?.kind !== 'coarse';
     this.#contentAt = contentAt;
   }
 
