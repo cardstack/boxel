@@ -545,7 +545,7 @@ module(basename(import.meta.filename), function (hooks) {
     });
     assert.strictEqual(
       nobody.status,
-      403,
+      404,
       'a caller no grant names is refused',
     );
   });
@@ -558,15 +558,17 @@ module(basename(import.meta.filename), function (hooks) {
     // write the policy card back.
     await write('policies/main.json', JSON.stringify(policyCard, null, 2));
 
+    // The reverter may not read the realm, so each refusal is answered as
+    // not found.
     let preview = await invoke(reverter, 'dryRunRevert', '/', {
       revision: target.id,
     });
-    assert.strictEqual(preview.status, 403, 'the dry run is refused');
+    assert.strictEqual(preview.status, 404, 'the dry run is refused');
     let refused = await invoke(reverter, 'revertHistory', '/', {
       revision: target.id,
       force: true,
     });
-    assert.strictEqual(refused.status, 403, 'so is the revert');
+    assert.strictEqual(refused.status, 404, 'so is the revert');
     let docs = await request
       .get('/docs/a.txt')
       .set('Accept', SupportedMimeType.CardSource)
