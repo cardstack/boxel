@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { scopedCSS } from 'glimmer-scoped-css/rollup';
 
 import { bundledBaseScopedCSS } from './lib/bundled-base-scoped-css.mjs';
+import { canonicalImportQuery } from './lib/canonical-import-query.mjs';
 import { boxelUIChecksumPlugin } from './lib/build/boxel-ui-checksum-plugin.mjs';
 import { versionStableShellReferencesPlugin } from './lib/build/version-stable-shell-references.mjs';
 import { glimmerMotionSource } from '../glimmer-motion/scripts/source-resolution.mjs';
@@ -369,6 +370,7 @@ export default defineConfig(({ mode }) => ({
     classicEmberSupport(),
     ember(),
     quietOptimizedDepSourcemapWarnings(),
+    canonicalImportQuery(),
     // extra plugins here
     babel({
       babelHelpers: 'runtime',
