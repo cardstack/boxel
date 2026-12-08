@@ -1707,6 +1707,35 @@ module(
         .doesNotExist();
     });
 
+    test('removing a status page removes every rule that names it, and keeps the focus', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([
+        { path: '404', card: './Pet/mango' },
+        { path: '/docs', redirectTo: '/a' },
+        { path: '404', card: './Pet/gone' },
+      ]);
+      let storedRules = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules;
+      };
+
+      await click(
+        '[data-test-status-page="404"] [data-test-status-page-remove]',
+      );
+      await waitForAsync(async () => (await storedRules()).length === 1);
+      assert.deepEqual(await storedRules(), [
+        { path: '/docs', redirectTo: '/a' },
+      ]);
+      await waitUntil(
+        () =>
+          document.activeElement ===
+          document.querySelector(
+            '[data-test-status-page="404"] [data-test-status-page-choose]',
+          ),
+      );
+      assert.ok(true, 'the focus is on the button that is left');
+    });
+
     test('a status page rule shows in its field, not as a route', async function (assert) {
       let { adapter } = await renderRealmConfigEdit([
         { path: '404', card: './Pet/mango' },

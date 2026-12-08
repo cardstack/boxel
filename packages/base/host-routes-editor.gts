@@ -61,6 +61,7 @@ import {
   parseCardIdPattern,
   parseRedirectTargetTemplate,
   parseRoutePathPattern,
+  RealmPaths,
   redirectTargetHasParam,
   REDIRECT_STATUS_CODES,
   DEFAULT_REDIRECT_STATUS,
@@ -136,7 +137,7 @@ const KIND_DESCRIPTIONS: Record<RouteKind, string> = {
 // A top-level rule whose path is one of these names a status page, not an
 // address: its `card` is the id of the card the site shows with that
 // status. A real address starts with `/`, so neither can be one. The editor
-// shows these rules as the fields of `StatusPages`, never as routes.
+// shows these rules as `StatusPageField`s, never as routes.
 type StatusPagePath = '404' | '500';
 
 const STATUS_PAGES: {
@@ -1434,7 +1435,7 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
       return undefined;
     }
     try {
-      return new URL(this.cardId, realmURL).href.replace(/\.json$/, '');
+      return resolveRRIReference(this.cardId, realmURL).replace(/\.json$/, '');
     } catch {
       return undefined;
     }
@@ -1458,8 +1459,18 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
     this.chooseTask.perform();
   }
 
-  @action private remove() {
+  // "Remove" is shown only while the page has a card, so it goes away with
+  // the card. The focus moves to the button that is left.
+  @action private remove(event: Event) {
+    let field = (event.currentTarget as Element | null)?.closest(
+      '[data-status-page]',
+    );
     this.args.onChange();
+    schedule('afterRender', () => {
+      field
+        ?.querySelector<HTMLButtonElement>('[data-status-page-choose]')
+        ?.focus();
+    });
   }
 
   // The same chooser a route's card has, locked to this realm: a status
@@ -1470,17 +1481,23 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
       { filter: { type: baseCardRef } },
       { consumingRealm: realm, lockConsumingRealm: realm != null },
     );
-    if (!cardId || !realm || !cardId.startsWith(realm.href)) {
+    if (!cardId || !realm) {
       return;
     }
-    this.args.onChange(
-      `./${cardId.slice(realm.href.length).replace(/\.json$/, '')}`,
-    );
+    let paths = new RealmPaths(realm);
+    if (!paths.inRealm(rri(cardId))) {
+      return;
+    }
+    this.args.onChange(`./${paths.local(rri(cardId)).replace(/\.json$/, '')}`);
   });
 
   <template>
     <PermissionsConsumer as |permissions|>
-      <div class='status-page' data-test-status-page={{@page.status}}>
+      <div
+        class='status-page'
+        data-status-page
+        data-test-status-page={{@page.status}}
+      >
         <span class='form-label' id='{{this.guid}}-label'>{{@page.label}}</span>
         <div class='form-value'>
           <div
@@ -1510,6 +1527,7 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
                   @icon={{unless @rule PlusIcon}}
                   @busy={{this.chooseTask.isRunning}}
                   {{on 'click' this.choose}}
+                  data-status-page-choose
                   data-test-status-page-choose
                 >
                   {{if @rule 'Change card' 'Choose card'}}
@@ -4514,8 +4532,8 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                         <Input
                           @value={{segment.text}}
                           @onInput={{fn this.setSegmentText index}}
-                          placeholder='posts'
-                          disabled={{this.readOnly}}
+                          @placeholder='posts'
+                          @disabled={{this.readOnly}}
                           aria-label='Fixed text in the address'
                           class='address-text'
                           {{ignoredByPasswordManagers}}
@@ -4653,8 +4671,8 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                   @controlId='{{this.guid}}-redirect'
                   @value={{this.redirectToValue}}
                   @onInput={{this.setRedirectTo}}
-                  placeholder='/about or https://example.com/page'
-                  disabled={{this.readOnly}}
+                  @placeholder='/about or https://example.com/page'
+                  @disabled={{this.readOnly}}
                   @invalid={{if this.redirectWarning true false}}
                   @describedBy='{{this.guid}}-redirect-note'
                   {{on 'change' this.commitRedirectTo}}
@@ -4720,7 +4738,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                   <Textarea
                     @value={{this.whereText}}
                     @onInput={{this.setWhereText}}
-                    disabled={{this.readOnly}}
+                    @disabled={{this.readOnly}}
                     @invalid={{this.whereInvalid}}
                     @describedBy='{{this.guid}}-where-note'
                     aria-label='Filter as JSON'
@@ -4807,8 +4825,8 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                           }}
                           @value={{condition.value}}
                           @onInput={{fn this.setConditionValue index}}
-                          placeholder='Value'
-                          disabled={{this.conditionsLocked}}
+                          @placeholder='Value'
+                          @disabled={{this.conditionsLocked}}
                           aria-label='Value'
                           {{ignoredByPasswordManagers}}
                           data-test-filter-value={{index}}
@@ -4973,7 +4991,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                 @controlId='{{this.guid}}-name'
                 @value={{this.nameValue}}
                 @onInput={{this.setName}}
-                disabled={{this.readOnly}}
+                @disabled={{this.readOnly}}
                 @invalid={{if this.nameProblem true false}}
                 @describedBy='{{this.guid}}-name-note'
                 {{ignoredByPasswordManagers}}
