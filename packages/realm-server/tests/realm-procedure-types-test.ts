@@ -30,11 +30,19 @@ module(basename(import.meta.filename), function () {
       await runSharedTest(realmProcedureTypesTests, assert, {});
     });
 
+    test("a diagnostic session scoped to its card's realm is bound to that realm", async function (assert) {
+      await runSharedTest(realmProcedureTypesTests, assert, {});
+    });
+
     test('a session the public path verified carries its issue time', async function (assert) {
       await runSharedTest(realmProcedureTypesTests, assert, {});
     });
 
     test('a delegated session the public path verified is bound to its realm', async function (assert) {
+      await runSharedTest(realmProcedureTypesTests, assert, {});
+    });
+
+    test('a delegated session is bound to its realm, spelled with a trailing slash', async function (assert) {
       await runSharedTest(realmProcedureTypesTests, assert, {});
     });
 

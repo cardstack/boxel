@@ -210,6 +210,7 @@ import {
   diagnosticSessionSecret,
   presentsAsDiagnosticSession,
   type DiagnosticSessionClaim,
+  type DiagnosticSessionScope,
 } from './diagnostic-session.ts';
 import {
   acceptedRenderSessionClaim,
@@ -601,6 +602,7 @@ import { TRANSPILE_VERSION, transpileJS } from './transpile.ts';
 import { moduleSchemaChanged } from './module-schema-change.ts';
 import { recordModuleCompile } from './module-compile-stats.ts';
 import type {
+  AnonymousRouteOptions,
   CoarseRefusal,
   Method,
   Route,
@@ -857,6 +859,100 @@ function assignRealmConfig(
   realmInfo.config = structuredClone(config) as Record<string, JsonValue>;
 }
 
+// The RealmConfig card's `realmExtensionModules`, as data. Each entry that is
+// a code ref keeps its name and has its module resolved against the card to
+// its canonical RRI, so the host can load it from any page. An entry that is
+// not a code ref, or whose module doesn't resolve to an absolute identifier, is
+// dropped with a warning, and the realm server never loads what remains (ADR
+// 050). A realm that lists none gets null rather than no key, so the host's
+// refresh, which assigns onto the info it holds, drops a list the realm no
+// longer has.
+function assignRealmExtensionModules(
+  realmInfo: RealmInfo,
+  value: unknown,
+  relativeTo: RealmResourceIdentifier,
+  virtualNetwork: VirtualNetwork,
+  log: { warn: (message: string) => void },
+): void {
+  realmInfo.realmExtensionModules = null;
+  if (value == null) {
+    return;
+  }
+  if (!Array.isArray(value)) {
+    log.warn(
+      `ignoring the RealmConfig card's \`realmExtensionModules\`, which is ${typeof value} rather than a list of code refs`,
+    );
+    return;
+  }
+  let refs: ResolvedCodeRef[] = [];
+  for (let entry of value as unknown[]) {
+    let module = (entry as Partial<ResolvedCodeRef> | null)?.module;
+    let name = (entry as Partial<ResolvedCodeRef> | null)?.name;
+    if (
+      typeof module !== 'string' ||
+      !module ||
+      typeof name !== 'string' ||
+      !name
+    ) {
+      log.warn(
+        `ignoring an entry of the RealmConfig card's \`realmExtensionModules\` that is not a code ref: ${JSON.stringify(entry)}`,
+      );
+      continue;
+    }
+    let absolute = codeRefWithAbsoluteIdentifier(
+      { module: rri(module), name },
+      relativeTo,
+      undefined,
+    );
+    let canonical = isResolvedCodeRef(absolute)
+      ? canonicalExtensionModule(absolute.module, virtualNetwork)
+      : undefined;
+    if (!canonical) {
+      log.warn(
+        `ignoring an entry of the RealmConfig card's \`realmExtensionModules\` whose module does not resolve to an absolute identifier: ${JSON.stringify(entry)}`,
+      );
+      continue;
+    }
+    let ref: ResolvedCodeRef = { module: canonical, name };
+    // Listed twice, an extension would add its items twice. `./x` and
+    // `./x.gts` load the same module, so they count as one.
+    if (
+      refs.some(
+        (r) =>
+          r.name === ref.name &&
+          trimExecutableExtension(r.module) ===
+            trimExecutableExtension(ref.module),
+      )
+    ) {
+      continue;
+    }
+    refs.push(ref);
+  }
+  if (refs.length > 0) {
+    realmInfo.realmExtensionModules = refs;
+  }
+}
+
+// A resolved extension module in canonical RRI form (ADR 002 §1.3): an
+// http(s) URL, normalized, or its prefix form in a prefix-mapped realm.
+// Undefined for anything the virtual network can't resolve to one, such as an
+// unregistered prefix.
+function canonicalExtensionModule(
+  module: RealmResourceIdentifier,
+  virtualNetwork: VirtualNetwork,
+): RealmResourceIdentifier | undefined {
+  let url: URL;
+  try {
+    url = virtualNetwork.toURL(module);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return undefined;
+  }
+  return virtualNetwork.unresolveURL(url.href);
+}
+
 // Which card holds the realm's policy, as the RealmConfig card at `realm.json`
 // names it. Applied by the file overlay alone, which is authoritative for the
 // pointer (the index overlay says why), and like `config` called only where
@@ -1042,6 +1138,11 @@ export type RealmInfo = {
   // without this, through `RenderRouteOptions.prerenderDefaultIndex`.
   // Optional to avoid forcing every RealmInfo fixture to update.
   includePrerenderedDefaultRealmIndex?: boolean | null;
+  // The RealmConfig card's `realmExtensionModules`, with each module resolved
+  // to an absolute RRI. The host loads them; the realm server only reads them
+  // as data (ADR 050). Null when the realm lists none. Optional to avoid
+  // forcing every RealmInfo fixture to update.
+  realmExtensionModules?: ResolvedCodeRef[] | null;
 };
 
 // Counts behind a favorite workspace tile's Cards / Files / Definitions row.
@@ -3421,12 +3522,14 @@ export type RequestContext = {
   // there as someone that realm would itself accept.
   principal?: string;
   // Set when the request's session is a diagnostic session
-  // (`TokenClaims.diagnostic`). Its `authenticatedUser` is the realm owner it
-  // reads as, which the session is good for only within its own requests,
-  // its scope and its fifteen minutes. So anything that would carry that
-  // identity past the request — a capture drawn as its reader, a signed
-  // capture URL — treats the caller as no one.
-  diagnosticSession?: true;
+  // (`TokenClaims.diagnostic`): its scope, and the realm of the card it was
+  // minted for, which bounds a `realm`-scoped session. Its
+  // `authenticatedUser` is the realm owner it reads as, which the session is
+  // good for only within its own requests, its scope and its fifteen
+  // minutes. So anything that would carry that identity past the request — a
+  // capture drawn as its reader, a signed capture URL — treats the caller as
+  // no one.
+  diagnosticSession?: { scope: DiagnosticSessionScope; realm: string };
   // Set by `Realm.handleAutomation` for a call carrying a run token that the
   // run's row admitted: the run, the attempt that owns it, and the person it
   // acts as. Every permission check of the call is that person's, and a
@@ -3500,6 +3603,10 @@ interface RequestDispatch {
   // the request's path alone (a capture, a hashed stylesheet, a reserved or
   // partially written path) has none, and no OAuth token reaches it.
   route?: { method: string; mimeType: string; path: string };
+  // The entry of `Realm.routeDescriptions` this dispatch is, where `route`
+  // doesn't name it: the hashed stylesheet serve, which dispatches on its path
+  // and so has no route for an OAuth token's scopes to match.
+  described?: { method: string; mimeType: string; path: string };
   coarseReadOnly?: boolean;
   appliesArchivedSeal?: boolean;
   // The dispatch admits a verified user the ACL refused in a realm with no
@@ -3545,7 +3652,16 @@ export type DispatchDescription =
       grantableBytes: boolean;
       operationalEndpoint: boolean;
       aclOnly: boolean;
+      takesRunWrites: boolean;
+      anonymous?: AnonymousRouteOptions;
     };
+
+// The hashed stylesheet serve as `Realm.routeDescriptions` lists it.
+const SCOPED_CSS_SERVE = {
+  method: 'GET' as const,
+  mimeType: '*' as const,
+  path: `/${SCOPED_CSS_SERVING_PREFIX}*` as const,
+};
 
 type CoarseAdmission = (
   request: Request,
@@ -4696,7 +4812,7 @@ export class Realm {
         mimeType !== SupportedMimeType.CardJson
       ) {
         let discovery = async () => {
-          let requestContext = await this.createRequestContext('read');
+          let requestContext = await this.createRequestContext();
           return this.realmIdentityResponse(requestContext);
         };
         this.#router
@@ -4719,7 +4835,7 @@ export class Realm {
     // reporting that the realm has no card there. Registered first, since the
     // catch-all below would otherwise claim it.
     this.#router.head('/_search', SupportedMimeType.CardJson, async () => {
-      let requestContext = await this.createRequestContext('read');
+      let requestContext = await this.createRequestContext();
       return this.realmIdentityResponse(requestContext);
     });
     this.#router.head(
@@ -10822,9 +10938,7 @@ export class Realm {
       requiredPermission = 'write';
     }
 
-    let requestContext = await this.createRequestContext(requiredPermission, {
-      asksBothLanes: localPath === CAPABILITIES_PATH,
-    });
+    let requestContext = await this.createRequestContext();
     if (isLocal) {
       requestContext.realmInternal = true;
     }
@@ -11135,6 +11249,7 @@ export class Realm {
       return {
         ...APPLIES_ARCHIVED_SEAL,
         anonymous: ANONYMOUS_STYLESHEET,
+        described: SCOPED_CSS_SERVE,
         handle: () => this.serveHashedScopedCSS(request, requestContext),
       };
     }
@@ -11637,9 +11752,7 @@ export class Realm {
     return [
       ...this.#router.routes(),
       {
-        method: 'GET' as const,
-        mimeType: '*' as const,
-        path: `/${SCOPED_CSS_SERVING_PREFIX}*` as const,
+        ...SCOPED_CSS_SERVE,
         consumesCoarseOutcome: true,
         coarseReadOnly: false,
         appliesArchivedSeal: true,
@@ -11647,6 +11760,8 @@ export class Realm {
         grantableBytes: false,
         operationalEndpoint: false,
         aclOnly: false,
+        takesRunWrites: false,
+        anonymous: ANONYMOUS_STYLESHEET,
       },
       ...ROUTER_METHODS.map((method) => ({
         method,
@@ -11659,8 +11774,25 @@ export class Realm {
         grantableBytes: method === 'GET' || method === 'HEAD',
         operationalEndpoint: false,
         aclOnly: false,
+        takesRunWrites: false,
       })),
     ];
+  }
+
+  // Which entry of `routeDescriptions()` would answer `request`, without
+  // running it, so a check can confirm a request reaches the route it means
+  // to. Undefined for a dispatch on the request's path that the list leaves
+  // out (a capture, a reserved or partially written path), and for a request
+  // the realm redirects or reads as another method before it dispatches.
+  async routeFor(
+    request: Request,
+  ): Promise<{ method: string; mimeType: string; path: string } | undefined> {
+    let dispatch = this.#routeRequest(
+      request,
+      this.paths.local(new URL(request.url)),
+      await this.createRequestContext(),
+    );
+    return dispatch.route ?? dispatch.described;
   }
 
   // Requests for the root of the realm without a trailing slash aren't
@@ -15223,7 +15355,10 @@ export class Realm {
       throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
     }
     requestContext.authenticatedUser = token.user;
-    requestContext.diagnosticSession = true;
+    requestContext.diagnosticSession = {
+      scope: claim.scope,
+      realm: claim.realm,
+    };
     if (token.realmAuthority) {
       requestContext.realmAuthority = true;
     }
@@ -25110,6 +25245,7 @@ export class Realm {
       publishable: metadata.publishable,
       lastPublishedAt,
       includePrerenderedDefaultRealmIndex: null,
+      realmExtensionModules: null,
       anonymousRateLimitDefault: { ...this.#platformAnonymousRateLimit },
     };
 
@@ -25127,6 +25263,9 @@ export class Realm {
     // /index's prerendered head HTML carries the wrong og:title.
     let realmConfigCardURL = new URL(
       this.paths.fileURL('realm.json').href.replace(/\.json$/, ''),
+    );
+    let realmConfigCardId = rri(
+      this.#virtualNetwork.unresolveURL(realmConfigCardURL.href),
     );
     try {
       let cardFilePath: LocalPath = this.paths.local(
@@ -25165,6 +25304,15 @@ export class Realm {
         }
         if ('config' in attrs) {
           assignRealmConfig(realmInfo, attrs.config, this.#log);
+        }
+        if ('realmExtensionModules' in attrs) {
+          assignRealmExtensionModules(
+            realmInfo,
+            attrs.realmExtensionModules,
+            realmConfigCardId,
+            this.#virtualNetwork,
+            this.#log,
+          );
         }
         if ('policy' in attrs) {
           assignRealmPolicy(
@@ -25213,6 +25361,15 @@ export class Realm {
         }
         if ('config' in attrs) {
           assignRealmConfig(realmInfo, attrs.config, this.#log);
+        }
+        if ('realmExtensionModules' in attrs) {
+          assignRealmExtensionModules(
+            realmInfo,
+            attrs.realmExtensionModules,
+            realmConfigCardId,
+            this.#virtualNetwork,
+            this.#log,
+          );
         }
         // `policy` is not overlaid from here. The file overlay above is the
         // only one that reads it, so the file on disk is authoritative for the
@@ -25952,38 +26109,25 @@ export class Realm {
     })(automation);
   }
 
-  // CS-11126: no memoization. `realm_permissions` is indexed by
-  // realm_url and a permissions PATCH from a peer replica must take
-  // effect here without a restart, so every read-path callsite fetches
-  // fresh. For requests, this is one extra indexed SELECT; for
-  // world-readable reads `createRequestContext` derives the flag from
-  // the same single fetch rather than calling this helper plus a
-  // second fetch.
-  private async createRequestContext(
-    requiredPermission: RequiredPermission,
-    // Whether this request will go on to ask the ACL about a permission other
-    // than the one it is judged by. The world-readable shortcut below answers a
-    // read from `*` alone and leaves the realm's own map out, which is
-    // everything a read needs and not enough for a route that also asks whether
-    // the caller may write: read from `*` alone, a realm writer on a public
-    // realm reads as someone who may not write.
-    { asksBothLanes = false }: { asksBothLanes?: boolean } = {},
-  ): Promise<RequestContext> {
-    let fetched = await fetchRealmPermissions(
-      this.#dbAdapter,
-      new URL(this.url),
-    );
-    let isWorldReadable = fetched['*']?.includes('read') ?? false;
-    let permissions: RealmPermissions =
-      requiredPermission === 'read' && isWorldReadable && !asksBothLanes
-        ? {
-            [this.#matrixClientUserId]: ['assume-user'],
-            '*': ['read'],
-          }
-        : {
-            [this.#matrixClientUserId]: ['assume-user'],
-            ...fetched,
-          };
+  // No memoization. `realm_user_permissions` is indexed by realm_url and a
+  // permissions PATCH from a peer replica must take effect here without a
+  // restart, so every request fetches the rows fresh: one indexed SELECT.
+  //
+  // Every request carries the realm's full rows, whatever it is judged by. A
+  // read of a realm anyone may read needs only the `*` row to be answered,
+  // but a route may go on to ask the ACL about a write on the same request
+  // (`_capabilities` does), and from `*` alone a realm writer on a public
+  // realm reads as someone who may not write. The rows are fetched whole
+  // either way. A session's or an anonymous read of a public realm is
+  // answered from the `*` row and resolves nobody's own rows, so it costs
+  // nothing more; a run, OAuth or capture-URL token's read resolves its
+  // user's rows, and on a realm that also has a `users` row that is one
+  // account lookup, for the same answer.
+  private async createRequestContext(): Promise<RequestContext> {
+    let permissions: RealmPermissions = {
+      [this.#matrixClientUserId]: ['assume-user'],
+      ...(await fetchRealmPermissions(this.#dbAdapter, new URL(this.url))),
+    };
 
     return {
       realm: this,

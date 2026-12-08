@@ -554,6 +554,11 @@ module(basename(import.meta.filename), function () {
         (cold.meta?.diagnostics?.moduleEvaluationCount ?? 0) > 0,
         `and rebuilds the graph the reset discarded, got: ${JSON.stringify(cold.meta?.diagnostics?.moduleEvaluationCount)}`,
       );
+      assert.strictEqual(
+        cold.meta?.diagnostics?.moduleReEvaluationCount,
+        0,
+        `each of which is the card's first evaluation on this page, got: ${JSON.stringify(cold.meta?.diagnostics?.moduleReEvaluationCount)}`,
+      );
 
       let warm = await visit('epoch-1');
       assert.true(warm.pool.reused, 'the second visit reuses that page');
@@ -567,6 +572,11 @@ module(basename(import.meta.filename), function () {
         0,
         `so the graph the first visit evaluated is still there, got: ${JSON.stringify(warm.meta?.diagnostics?.moduleEvaluationCount)}`,
       );
+      assert.strictEqual(
+        warm.meta?.diagnostics?.moduleReEvaluationCount,
+        0,
+        `and nothing is evaluated again, got: ${JSON.stringify(warm.meta?.diagnostics?.moduleReEvaluationCount)}`,
+      );
 
       let changed = await visit('epoch-2');
       assert.true(changed.pool.reused, 'the third visit reuses it too');
@@ -578,6 +588,75 @@ module(basename(import.meta.filename), function () {
       assert.ok(
         (changed.meta?.diagnostics?.moduleEvaluationCount ?? 0) > 0,
         `and evaluates the graph again, got: ${JSON.stringify(changed.meta?.diagnostics?.moduleEvaluationCount)}`,
+      );
+      assert.ok(
+        (changed.meta?.diagnostics?.moduleReEvaluationCount ?? 0) > 0,
+        `which counts as evaluating again, since an earlier loader on this page had evaluated it, got: ${JSON.stringify(changed.meta?.diagnostics?.moduleReEvaluationCount)}`,
+      );
+    });
+
+    test('a card visit names a loader replacement that happened between its visits', async function (assert) {
+      // The render route is not the only thing on a tab that replaces the
+      // loader. The module route synchronizes to the realm's loader epoch
+      // under a key of its own, so a module render that moves that key
+      // replaces the loader between two card visits whose own epoch never
+      // changed. The next card visit names the replacement and what made it,
+      // so whatever the visit evaluates reads as the cost of a replacement
+      // made elsewhere rather than as a warm tab that evaluated a graph for
+      // no reason. How much it evaluates depends on what the module render
+      // already evaluated again in the new loader, so only the naming is
+      // asserted here.
+      //
+      // Settles the refill for the same reason as the test above.
+      await prerenderer.warmStandbys();
+      const cardURL = `${realmURL}1`;
+      let visit = () =>
+        prerenderCard(prerenderer, {
+          affinityType: 'realm',
+          affinityValue: realmURL,
+          realm: realmURL,
+          url: cardURL,
+          auth: auth(),
+          renderOptions: { loaderEpoch: 'epoch-1' },
+        });
+
+      await visit();
+      let warm = await visit();
+      assert.strictEqual(
+        warm.meta?.diagnostics?.loaderResetReason,
+        undefined,
+        `a second visit at the same epoch names no reset, got: ${JSON.stringify(warm.meta?.diagnostics?.loaderResetReason)}`,
+      );
+
+      let moduleRender = await prerenderer.prerenderModule({
+        affinityType: 'realm',
+        affinityValue: realmURL,
+        realm: realmURL,
+        url: `${realmURL}person.gts`,
+        auth: auth(),
+        renderOptions: { loaderEpoch: 'module-epoch-1' },
+      });
+      assert.strictEqual(
+        moduleRender.pool.pageId,
+        warm.pool.pageId,
+        'the module render runs on the same page',
+      );
+
+      let after = await visit();
+      assert.strictEqual(
+        after.pool.pageId,
+        warm.pool.pageId,
+        'and so does the next card visit',
+      );
+      assert.strictEqual(
+        after.meta?.diagnostics?.loaderResetReason,
+        'betweenVisits',
+        `the card visit names the replacement it did not make, got: ${JSON.stringify(after.meta?.diagnostics?.loaderResetReason)}`,
+      );
+      assert.strictEqual(
+        after.meta?.diagnostics?.loaderReplacedBy,
+        'module-route loader epoch changed',
+        `and what made it, got: ${JSON.stringify(after.meta?.diagnostics?.loaderReplacedBy)}`,
       );
     });
 
@@ -627,6 +706,10 @@ module(basename(import.meta.filename), function () {
       assert.ok(
         (epochCarrying.meta?.diagnostics?.moduleEvaluationCount ?? 0) > 0,
         `and pays to rebuild it, got: ${JSON.stringify(epochCarrying.meta?.diagnostics?.moduleEvaluationCount)}`,
+      );
+      assert.ok(
+        (epochCarrying.meta?.diagnostics?.moduleReEvaluationCount ?? 0) > 0,
+        `by evaluating again what the warming visit evaluated, got: ${JSON.stringify(epochCarrying.meta?.diagnostics?.moduleReEvaluationCount)}`,
       );
     });
 

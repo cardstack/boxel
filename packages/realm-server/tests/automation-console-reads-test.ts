@@ -36,7 +36,10 @@ import {
 } from '@cardstack/runtime-common/ai-batches';
 import { saveRunJournal } from '@cardstack/runtime-common/automation-run-journal';
 import {
+  addAutomationRunTabTime,
+  finishAutomationRun,
   previewFilesKeptUntil,
+  recordAutomationRunScriptEnded,
   returnAutomationRunToWaiting,
   startAutomationRunAttempt,
   waitAutomationRun,
@@ -394,6 +397,86 @@ module(basename(import.meta.filename), function (hooks) {
         refusedReport.body.data.attributes.heldCaps,
         null,
         'a run refused before admission has none',
+      );
+    });
+
+    test('a run’s report gives the time its time limit counted, which leaves out a wait for batched AI and the commit', async function (assert) {
+      let run = await newRun(OWNER);
+      let timings = async () => {
+        let response = await get(AUTOMATION_RUN_REPORT_PATH, WRITER, {
+          run: run.id,
+        });
+        assert.strictEqual(response.status, 200, response.text);
+        return response.body.data.attributes.timings;
+      };
+
+      // The first pass runs its script for 40 seconds of tab time, which
+      // its attempt records before the run waits on the pass's batch.
+      await startAutomationRunAttempt(dbAdapter, run.id, 1);
+      await addAutomationRunTabTime(dbAdapter, run.id, 40_000);
+      await waitOn(run, 1, 'batch-tab-time', { requestCount: 1 });
+      let waiting = await timings();
+      assert.strictEqual(
+        waiting.countedMs,
+        40_000,
+        'the first pass’s tab time',
+      );
+      assert.strictEqual(
+        waiting.countingSince,
+        null,
+        'a waiting run has no pass running',
+      );
+
+      // The batch is answered an hour later, and the next pass starts.
+      await setRun(run.id, `started_at = now() - interval '1 hour'`);
+      await nextPass(run.id, 2);
+      let running = await timings();
+      assert.strictEqual(
+        running.countedMs,
+        40_000,
+        'while a pass’s script runs, the tab time of the passes before it',
+      );
+      assert.strictEqual(
+        typeof running.countingSince,
+        'string',
+        'and when the running pass started, which its time counts from',
+      );
+      assert.true(
+        Date.parse(running.countingSince) >
+          Date.parse(running.startedAt) + 30 * 60 * 1000,
+        'the running pass started long after the run did',
+      );
+
+      // The second pass's script ends 20 seconds after the pass started,
+      // and the run commits.
+      await setRun(run.id, `pass_started_at = now() - interval '20 seconds'`);
+      await recordAutomationRunScriptEnded(dbAdapter, run.id, 2);
+      let committing = await timings();
+      assert.strictEqual(
+        committing.countingSince,
+        null,
+        'the clock stops when the script ends',
+      );
+      assert.true(
+        committing.countedMs >= 60_000,
+        `the passes before and the pass until its script ended: ${committing.countedMs}`,
+      );
+      assert.true(
+        committing.countedMs < 62_000,
+        `and nothing after the script ended: ${committing.countedMs}`,
+      );
+
+      await finishAutomationRun(dbAdapter, run.id, 2, { state: 'complete' });
+      let ended = await timings();
+      assert.strictEqual(
+        ended.countedMs,
+        committing.countedMs,
+        'an ended run counts neither the hour it waited nor its commit',
+      );
+      assert.strictEqual(ended.countingSince, null);
+      assert.true(
+        ended.runMs >= 60 * 60 * 1000,
+        'the run’s time from start to finish still takes in the wait',
       );
     });
 

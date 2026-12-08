@@ -1,8 +1,9 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
+import { eq, or } from '@cardstack/pretui/helpers';
+
 import { CardContainer, CardHeader } from '@cardstack/boxel-ui/components';
 import type { MenuItem } from '@cardstack/boxel-ui/helpers';
-import { eq, or } from '@cardstack/boxel-ui/helpers';
 
 import {
   cardTypeDisplayName,

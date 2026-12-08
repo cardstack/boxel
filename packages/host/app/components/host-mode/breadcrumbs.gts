@@ -3,9 +3,8 @@ import { action } from '@ember/object';
 
 import Component from '@glimmer/component';
 
+import { not } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
-
-import { not } from '@cardstack/boxel-ui/helpers';
 
 import HostModeBreadcrumbItem from './breadcrumb-item';
 

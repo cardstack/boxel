@@ -3,9 +3,8 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { cached } from '@glimmer/tracking';
 
+import { eq } from '@cardstack/pretui/helpers';
 import pluralize from 'pluralize';
-
-import { eq } from '@cardstack/boxel-ui/helpers';
 
 import type {
   Filter,

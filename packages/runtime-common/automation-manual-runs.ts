@@ -33,6 +33,7 @@ import {
   type RunMilestones,
 } from './automation-run-milestones.ts';
 import {
+  automationRunTimeLimitUse,
   getAutomationRun,
   insertOrFindAutomationRun,
   previewFilesKeptUntil,
@@ -230,10 +231,21 @@ export interface AutomationRunTimings {
   finishedAt: string | null;
   // ms waiting in the queue, from enqueue to the first start.
   queuedMs: number | null;
-  // ms from the first start to the finish.
+  // ms from the first start to the finish, which takes in any wait for
+  // batched AI between the run's passes.
   runMs: number | null;
   // ms from claiming the commit to the batch landing.
   commitMs: number | null;
+  // ms the run's time limit (its `seconds` cap) counted: the earlier passes'
+  // tab time, and the time from the start of the pass the run is in, or last
+  // ran, until its script ended (`automationRunTimeLimitUse`). A wait for
+  // batched AI between passes doesn't count, and neither does the commit.
+  // While a pass's script runs, this leaves the pass out, and the pass
+  // counts from `countingSince` on.
+  countedMs: number;
+  // When the pass whose script is running started. Null unless a pass's
+  // script is running.
+  countingSince: string | null;
 }
 
 export interface AutomationRunCost {
@@ -688,6 +700,7 @@ export async function readAutomationPreviewFile(
 function timingsOf(run: AutomationRun): AutomationRunTimings {
   let between = (from: string | null, to: string | null) =>
     from && to ? Date.parse(to) - Date.parse(from) : null;
+  let timeLimitUse = automationRunTimeLimitUse(run);
   return {
     createdAt: run.createdAt,
     startedAt: run.startedAt,
@@ -697,6 +710,8 @@ function timingsOf(run: AutomationRun): AutomationRunTimings {
     queuedMs: between(run.createdAt, run.startedAt),
     runMs: between(run.startedAt, run.finishedAt),
     commitMs: between(run.commitStartedAt, run.committedAt),
+    countedMs: timeLimitUse.ms,
+    countingSince: timeLimitUse.countingSince,
   };
 }
 
