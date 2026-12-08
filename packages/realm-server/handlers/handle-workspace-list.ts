@@ -37,8 +37,12 @@ export function handleFetchWorkspaceList(
   deps: ListWorkspacesHost,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
+    // Read before `answer`, whose 503 is for a Matrix server or database that
+    // can't be read: a route wired without the middleware that identifies the
+    // caller is a wiring fault, and throws as one.
+    let requester = requesterOfRequest(ctxt);
     await answer(ctxt, 'workspace list', async (user) => {
-      let list = await listWorkspaces({}, requesterOfRequest(ctxt), deps);
+      let list = await listWorkspaces({}, requester, deps);
       if (list === undefined || isRefusal(list)) {
         return list;
       }
