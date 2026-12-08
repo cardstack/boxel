@@ -2103,9 +2103,18 @@ module(basename(import.meta.filename), function () {
               ? [diagnostics.loaderResetReason]
               : [],
           );
+        // Summed over every row of the pass: a lost graph is paid on whichever
+        // row first renders against it, which can be `hassan.json`'s, since
+        // the PetPerson it adopts from imports `pet.gts` too.
+        let reEvaluationsOf = (pass: Pass) =>
+          pass.rows.reduce(
+            (sum, { diagnostics }) =>
+              sum + (diagnostics?.moduleReEvaluationCount ?? 0),
+            0,
+          );
         // What a failure needs to say about each pass: the resets its rows
-        // named and who made them, what `ringo.json` evaluated and how much of
-        // that was evaluated again, and whether the pool handed it a warm tab.
+        // named and who made them, which rows evaluated a module again, what
+        // `ringo.json` evaluated, and whether the pool handed it a warm tab.
         let describePasses = (passes: Pass[]) =>
           JSON.stringify(
             passes.map((pass, index) => ({
@@ -2116,6 +2125,15 @@ module(basename(import.meta.filename), function () {
                   url,
                   loaderResetReason: diagnostics.loaderResetReason,
                   loaderReplacedBy: diagnostics.loaderReplacedBy ?? null,
+                })),
+              reEvaluations: pass.rows
+                .filter(
+                  ({ diagnostics }) =>
+                    (diagnostics?.moduleReEvaluationCount ?? 0) > 0,
+                )
+                .map(({ url, diagnostics }) => ({
+                  url,
+                  moduleReEvaluationCount: diagnostics.moduleReEvaluationCount,
                 })),
               moduleEvaluationCount: pass.ringo?.moduleEvaluationCount ?? null,
               moduleReEvaluationCount:
@@ -2160,19 +2178,31 @@ module(basename(import.meta.filename), function () {
         // which keeps an epoch of its own: a module render that lands on a
         // page before that page has synchronized it replaces the loader on
         // its first sync, and the next card visit names that replacement.
-        // An invalidation set holding no executable is the condition under
-        // which a pass may record nothing else: not `loaderEpoch` or
+        // Only that replacer is accepted; any other replacement between two
+        // visits of a pass that changed no module is a graph lost for no
+        // reason. An invalidation set holding no executable is the condition
+        // under which a pass may record nothing else: not `loaderEpoch` or
         // `clearCache`, which the pass would have asked for.
-        let pageFirstReasons = ['firstEpoch', 'betweenVisits'];
+        let moduleRouteEpochSync = 'module-route loader epoch changed';
         for (let [index, pass] of passes.entries()) {
           assert.ok(
             pass.rows.some(({ url }) => url === `${testRealm}ringo.json`),
             `pass ${index + 1}'s rows are read by the pass id on ringo.json's own row; passes: ${describePasses(passes)}`,
           );
-          for (let reason of reasonsOf(pass)) {
-            assert.ok(
-              pageFirstReasons.includes(reason),
-              `pass ${index + 1} holds no executable in its invalidation set, so nothing the pass did can have cleared the loader, got: ${reason}; passes: ${describePasses(passes)}`,
+          for (let { url, diagnostics } of pass.rows) {
+            let reason = diagnostics?.loaderResetReason;
+            if (reason === undefined || reason === 'firstEpoch') {
+              continue;
+            }
+            assert.strictEqual(
+              reason,
+              'betweenVisits',
+              `pass ${index + 1} holds no executable in its invalidation set, so nothing the pass did can have cleared the loader, on ${url}; passes: ${describePasses(passes)}`,
+            );
+            assert.strictEqual(
+              diagnostics.loaderReplacedBy,
+              moduleRouteEpochSync,
+              `and a replacement between its visits can only be a page's first module-route synchronization, on ${url}; passes: ${describePasses(passes)}`,
             );
           }
         }
@@ -2184,7 +2214,7 @@ module(basename(import.meta.filename), function () {
         );
         for (let pass of warmPasses) {
           assert.strictEqual(
-            pass.ringo?.moduleReEvaluationCount,
+            reEvaluationsOf(pass),
             0,
             `a pass on a tab synchronized to this realm's epoch evaluates no module again; passes: ${describePasses(passes)}`,
           );
@@ -2219,20 +2249,13 @@ module(basename(import.meta.filename), function () {
           `a pass carrying an executable drops the graph, so the card that adopts from it re-evaluates, got: ${JSON.stringify(modulePass.ringo?.moduleEvaluationCount)}; pass: ${describePasses([modulePass])}`,
         );
         // And the re-evaluation counter sees it, so the warm passes' zeros
-        // above are a reading rather than a counter that never counts. The
-        // first row of the pass to render against the rebuilt graph pays for
-        // it, which may be `hassan.json` rather than `ringo.json`, so the
-        // pass's rows are summed. A pass that landed on a newly opened page
-        // evaluates everything for the first time and has nothing to count
-        // again, which its `firstEpoch` says.
+        // above are a reading rather than a counter that never counts. Summed
+        // over the pass's rows for the same reason as there. A pass that
+        // landed on a newly opened page evaluates everything for the first
+        // time and has nothing to count again, which its `firstEpoch` says.
         if (!reasonsOf(modulePass).includes('firstEpoch')) {
-          let reEvaluations = modulePass.rows.reduce(
-            (sum, { diagnostics }) =>
-              sum + (diagnostics?.moduleReEvaluationCount ?? 0),
-            0,
-          );
           assert.ok(
-            reEvaluations > 0,
+            reEvaluationsOf(modulePass) > 0,
             `a pass that drops the graph on a page that had evaluated it counts the evaluations again; pass: ${describePasses([modulePass])}`,
           );
         }
