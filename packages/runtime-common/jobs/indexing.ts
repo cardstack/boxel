@@ -19,7 +19,12 @@ import { systemInitiatedPriority, userInitiatedPriority } from '../queue.ts';
 import { Deferred } from '../deferred.ts';
 import { parseSpawningIndexPasses } from './prerender-html.ts';
 import { parseRunIndexing, type RunIndexing } from '../run-indexing.ts';
-import { laneFamilyPredicate, writerLane, type Lane } from './lane-family.ts';
+import {
+  fanOutLane,
+  laneFamilyPredicate,
+  writerLane,
+  type Lane,
+} from './lane-family.ts';
 import { v4 as uuidv4 } from '@lukeed/uuid';
 import { isObjectLike } from 'lodash-es';
 
@@ -60,6 +65,26 @@ export function indexingWriterLane(
   initiatedBy: string | null | undefined,
 ): Lane {
   return writerLane(indexingConcurrencyGroup(realmURL), initiatedBy);
+}
+
+// The lane an incremental pass that changed an executable module runs in: the
+// writer's fan-out lane of the realm's index family. Such a pass re-indexes
+// every card that depends on the module, which in a large realm runs for many
+// minutes, while nothing the writer saves next needs it to finish — the
+// changed definitions are already in force once the pass's definition phase
+// has run (see `RealmIndexUpdater.enqueueChanges`). In the writer's own lane
+// the writer's next save would queue behind the whole fan-out; here it runs
+// beside it, and the two reconcile when they commit, as two writers' passes
+// do. It runs beside it only while the family has a writer slot free: a
+// fan-out holds one of the family's writer slots
+// (`MAX_CONCURRENT_WRITER_LANES_PER_FAMILY`) for its whole run, so with as
+// many fan-outs in flight as there are slots, every writer-lane pass in the
+// realm queues behind one.
+export function indexingFanOutLane(
+  realmURL: string,
+  initiatedBy: string | null | undefined,
+): Lane {
+  return fanOutLane(indexingConcurrencyGroup(realmURL), initiatedBy);
 }
 
 // The priority a system-initiated index of `realmURL` is enqueued at.
@@ -767,6 +792,8 @@ export interface IncrementalIndexEnqueueArgs {
   deferPrerenderHtml?: boolean;
   carriedPrerenderHtmlChanges?: IncrementalChange[];
   readsOwnWrite?: boolean;
+  // See IncrementalArgs.announcesOwnWrite.
+  announcesOwnWrite?: boolean;
   // See IncrementalArgs.runIndexing.
   runIndexing?: RunIndexing | null;
 }
@@ -803,6 +830,8 @@ export function makeIncrementalArgsWithCallerMetadata(
     deferPrerenderHtml: args.deferPrerenderHtml === true,
     carriedPrerenderHtmlChanges: args.carriedPrerenderHtmlChanges ?? [],
     readsOwnWrite: args.readsOwnWrite === true,
+    announcesOwnWrite: args.announcesOwnWrite === true,
+    receivedHandOff: false,
     realmEvents: caller?.realmEvents !== false,
     runIndexing: args.runIndexing ?? null,
   };

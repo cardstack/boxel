@@ -503,6 +503,23 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     // realm's URL, and `translateAtHostURLs` translates the response back.
     let hostURL = requestHostURL(ctxt);
 
+    // The request's route lookups, one set per realm, so the searches the
+    // request makes share their definition reads.
+    let routeLookups = new Map<
+      Realm,
+      ReturnType<typeof visitorHostRouteLookups>
+    >();
+    let lookupsFor = (realm: Realm) => {
+      let lookups = routeLookups.get(realm);
+      if (!lookups) {
+        lookups = visitorHostRouteLookups({
+          realm,
+          visitorHeaders: ctxt.req.headers,
+        });
+        routeLookups.set(realm, lookups);
+      }
+      return lookups;
+    };
     // The request's resolution through its realm's dynamic host routes, run
     // at most once: the generic-Accept gate below may need it before the
     // page is built.
@@ -512,10 +529,7 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
         requestURL,
         realm,
         routes,
-        visitorHostRouteLookups({
-          realm,
-          visitorHeaders: ctxt.req.headers,
-        }),
+        lookupsFor(realm),
       ));
     // Whether `url` is a card's own path, or names a file of the realm, as
     // this request may learn it. On a host URL, the index and the realm's
@@ -930,10 +944,7 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
           routes: hostRoutes,
           cardHref: resolution.cardHref,
           servedPathname: resolved.canonicalPathname,
-          lookups: visitorHostRouteLookups({
-            realm: routedRealm,
-            visitorHeaders: ctxt.req.headers,
-          }),
+          lookups: lookupsFor(routedRealm),
         });
         if (target) {
           ctxt.redirect(target.href);
@@ -1011,10 +1022,7 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     ) {
       let ownCardURL = new URL(cardURL.pathname, cardURL);
       let isOwnCardPath = () => isCardPath(ownCardURL);
-      let lookups = visitorHostRouteLookups({
-        realm: routedRealm,
-        visitorHeaders: ctxt.req.headers,
-      });
+      let lookups = lookupsFor(routedRealm);
       let target = await canonicalRedirectTarget({
         from: 'card path',
         requestURL,

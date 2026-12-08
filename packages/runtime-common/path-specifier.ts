@@ -254,6 +254,18 @@ export function pathPrefixesOverlap(a: PathPrefix, b: PathPrefix): boolean {
 }
 
 /**
+ * Whether every path under `inner` falls under `outer`: `blog/` contains
+ * `blog/drafts/` and `blog/post-1.json`, and contains itself. A file prefix
+ * contains only itself.
+ */
+export function pathPrefixContains(
+  outer: PathPrefix,
+  inner: PathPrefix,
+): boolean {
+  return prefixCovers(outer, inner);
+}
+
+/**
  * Whether some path matches both specifiers: whether any prefix of one
  * overlaps any prefix of the other. A specifier with no prefixes has no path
  * limit, so it overlaps every specifier.

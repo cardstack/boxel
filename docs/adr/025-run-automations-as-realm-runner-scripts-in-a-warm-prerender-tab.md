@@ -30,8 +30,12 @@ An automation's script MUST run in QuickJS, in a tab of the host app on the
 prerender server. It MUST NOT run in a Node process of the realm server, the
 worker or the prerender server, in any form (`node:vm`, `isolated-vm`, a
 worker thread). The sandbox rules of ADR 022 §1.2 and §1.3 apply to it, with
-one change: a run's writes don't act at once, but land together after the
-script finishes (§1.4).
+two changes: a run's writes don't act at once, but land together after the
+script finishes (§1.4); and besides its script, workspace URL and time limit,
+a run gets its automation context as `realm.current.automation`: the card's
+URL, the trigger that started the run and when it was scheduled, the last
+successful run, the card's params, a webhook's payload, whether the run is a
+dry run, and the caps it is held to.
 
 A script MUST reach anything outside QuickJS only through the methods of the
 automation surface (§1.4). Its `console` methods MUST be surface methods that

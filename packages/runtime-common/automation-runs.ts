@@ -59,7 +59,10 @@ import {
   saveRunJournal,
   type RunJournalEntry,
 } from './automation-run-journal.ts';
-import type { AutomationVersionKey } from './automation-key-approval.ts';
+import {
+  recordedVersionKey,
+  type AutomationVersionKey,
+} from './automation-key-approval.ts';
 import type { DBAdapter } from './db.ts';
 import { hasPendingDecidedCommit } from './run-overlay.ts';
 import { isDirectWriter } from './db-queries/realm-permission-queries.ts';
@@ -134,6 +137,10 @@ export interface AutomationRun extends AutomationRunCounts {
   // The per-run caps the attempt that admitted the run held it to; they stay
   // once the run has ended. Null for a run no attempt admitted.
   heldCaps: AutomationRunHeldCaps | null;
+  // The daily and monthly credit caps the run's first pass told its script,
+  // which every later pass of a run that waited on a batch tells its script
+  // too. Null for a run no attempt admitted.
+  scriptCreditCaps: AutomationRunScriptCreditCaps | null;
   state: AutomationRunState;
   // For an error, a code such as `script-error`. A run canceled by a pause no
   // person asked for carries that pause's reason here instead.
@@ -493,7 +500,7 @@ export async function startAutomationRunAttempt(
         }
         if (started.admitted_at != null || started.version_key != null) {
           let [readmitting] = await txQuery([
-            'UPDATE automation_runs SET admitted_at = NULL, version_key = NULL, version_call_api_calls = NULL, version_operations = NULL WHERE id =',
+            'UPDATE automation_runs SET admitted_at = NULL, version_key = NULL, version_call_api_calls = NULL, version_capability_key = NULL, version_caps = NULL, version_operations = NULL WHERE id =',
             param(id),
             'RETURNING *',
           ]);
@@ -556,6 +563,11 @@ export async function recordAutomationRunVersion(
     param(version.versionKey),
     ', version_call_api_calls =',
     param(version.callApiCalls),
+    ', version_capability_key =',
+    param(version.capability?.key ?? null),
+    ', version_caps =',
+    param(version.capability ? JSON.stringify(version.capability.caps) : null),
+    '::jsonb',
     ', version_operations =',
     param(JSON.stringify(operations)),
     '::jsonb',
@@ -573,6 +585,13 @@ export type AutomationRunHeldCaps = Pick<
   | 'aiCredits'
   | 'writes'
   | 'seconds'
+>;
+
+// The daily and monthly credit caps a run's script is told: the ones
+// admission held its first pass to, null where none holds.
+export type AutomationRunScriptCreditCaps = Pick<
+  AutomationCaps,
+  'dailyCredits' | 'monthlyCredits'
 >;
 
 // The time a run's time limit counted, in milliseconds (`ms`). Each pass's
@@ -620,12 +639,15 @@ export function automationRunTimeLimitUse(
 // the run makes is held to them (`readRunLimits`), and the automation's view
 // reads them back once the run has ended. With `null`, the run has none
 // recorded, and its calls are held to the card's caps lowered to the caps
-// snapshot. Refused unless the run is running and `attempt` owns it.
+// snapshot. Refused unless the run is running and `attempt` owns it. The
+// credit caps the attempt told the run's script (`scriptCreditCaps`) are
+// recorded with them, for a later pass to tell its script the same.
 export async function recordAutomationRunAdmitted(
   dbAdapter: DBAdapter,
   id: string,
   attempt: number,
   heldCaps: AutomationRunHeldCaps | null,
+  scriptCreditCaps?: AutomationRunScriptCreditCaps,
 ): Promise<AutomationRun | undefined> {
   return await updateOwned(dbAdapter, id, attempt, [
     'admitted_at = now()',
@@ -633,11 +655,12 @@ export async function recordAutomationRunAdmitted(
       ? [
           ', held_caps =',
           param(
-            JSON.stringify(
-              Object.fromEntries(
+            JSON.stringify({
+              ...Object.fromEntries(
                 HELD_CAP_NAMES.map((name) => [name, heldCaps[name]]),
               ),
-            ),
+              ...(scriptCreditCaps ? { scriptCreditCaps } : {}),
+            }),
           ),
           '::jsonb',
         ]
@@ -1269,7 +1292,7 @@ export async function keepRunJournalAndBase(
 // keeps an attempt that ran it from taking it again.
 const WAITING_RUN: Expression = [
   "state = 'waiting', pass_started_at = NULL, admitted_at = NULL, script_ended_at = NULL, passes_tab_ms = prerender_tab_ms,",
-  'version_key = NULL, version_call_api_calls = NULL, version_operations = NULL,',
+  'version_key = NULL, version_call_api_calls = NULL, version_capability_key = NULL, version_caps = NULL, version_operations = NULL,',
   'credit_hold_released_at = CASE WHEN cost_ceiling_credits IS NULL THEN credit_hold_released_at ELSE now() END',
 ];
 
@@ -1821,14 +1844,17 @@ function runFromRow(row: Record<string, PgPrimitive>): AutomationRun {
     version:
       row.version_key == null
         ? null
-        : {
-            versionKey: String(row.version_key),
-            callApiCalls: Number(row.version_call_api_calls),
-          },
+        : recordedVersionKey({
+            capabilityKey: row.version_capability_key,
+            caps: row.version_caps,
+            versionKey: row.version_key,
+            callApiCalls: row.version_call_api_calls,
+          }),
     versionOperations: jsonColumn<AutomationOperationDeclaration[]>(
       row.version_operations,
     ),
     heldCaps: heldCapsFromColumn(row.held_caps),
+    scriptCreditCaps: scriptCreditCapsFromColumn(row.held_caps),
     state: row.state as AutomationRunState,
     errorReason: (row.error_reason as string | null) ?? null,
     errorMessage: (row.error_message as string | null) ?? null,
@@ -1880,6 +1906,27 @@ export function heldCapsFromColumn(
     held[name] = cap;
   }
   return held;
+}
+
+// The credit caps a run's `held_caps` column records its script was told, or
+// null when it records none or either isn't a number or null.
+export function scriptCreditCapsFromColumn(
+  value: PgPrimitive | undefined,
+): AutomationRunScriptCreditCaps | null {
+  let caps = jsonColumn<unknown>(value);
+  if (!caps || typeof caps !== 'object' || Array.isArray(caps)) {
+    return null;
+  }
+  let recorded = (caps as Record<string, unknown>).scriptCreditCaps;
+  if (!recorded || typeof recorded !== 'object' || Array.isArray(recorded)) {
+    return null;
+  }
+  let isCap = (cap: unknown): cap is number | null =>
+    cap === null || (typeof cap === 'number' && Number.isFinite(cap));
+  let { dailyCredits, monthlyCredits } = recorded as Record<string, unknown>;
+  return isCap(dailyCredits) && isCap(monthlyCredits)
+    ? { dailyCredits, monthlyCredits }
+    : null;
 }
 
 const HELD_CAP_NAMES: readonly (keyof AutomationRunHeldCaps)[] = [

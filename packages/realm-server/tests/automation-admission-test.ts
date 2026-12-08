@@ -1675,6 +1675,117 @@ module(basename(import.meta.filename), function (hooks) {
     assert.true(reports.includes(run.id), 'the wait is reported');
   });
 
+  test('a later pass is held to the caps its first pass was admitted with, and tells its script those, when the card’s caps are lowered while the run waits', async function (assert) {
+    await switchOn(BATCHED);
+    let waiting = await waitOnBatch(
+      await newRun(BATCHED, { trigger: 'nightly' }),
+    );
+    let firstCaps = waiting.heldCaps;
+    assert.strictEqual(firstCaps?.responseBytes, SPENDING_CAPS.responseBytes);
+
+    // The card's response size cap is lowered while the run waits on its
+    // batch, which doesn't pause the automation.
+    await realm.write(
+      `${BATCHED}.json`,
+      automationCard(BATCHED, {
+        caps: { ...SPENDING_CAPS, responseBytes: 1024 },
+        batchedAI: true,
+      })[`${BATCHED}.json`],
+    );
+    await realm.indexing();
+
+    let calls: RunCommandArgs[] = [];
+    let result = await attempt(await pendAgain(waiting), {
+      calls,
+      reservationId: 8,
+      answer: completes,
+    });
+
+    assert.strictEqual(result.state, 'complete', JSON.stringify(result));
+    assert.strictEqual(
+      inputOf(calls).replayFrom,
+      waiting.startedAt,
+      'a later pass',
+    );
+    assert.strictEqual(
+      inputOf(calls).automation.caps.responseBytes,
+      SPENDING_CAPS.responseBytes,
+      'the replay’s script gets the caps its first pass got, so it takes the same path',
+    );
+    assert.deepEqual(
+      (await getAutomationRun(dbAdapter, waiting.id))?.heldCaps,
+      firstCaps,
+      'the run stays held to the caps it was first admitted with',
+    );
+  });
+
+  test('a later pass tells its script the credit caps its first pass did, when the card’s credit cap is lowered while the run waits', async function (assert) {
+    await switchOn(BATCHED);
+    let first: RunCommandArgs[] = [];
+    let run = await newRun(BATCHED, { trigger: 'nightly' });
+    let result = await attempt(run, {
+      calls: first,
+      reservationId: 7,
+      answer: sendsBatch(run, 7),
+    });
+    assert.strictEqual(result.state, 'waiting', JSON.stringify(result));
+    let told = {
+      dailyCredits: null,
+      monthlyCredits: SPENDING_CAPS.monthlyCredits,
+    };
+    let { dailyCredits, monthlyCredits } = inputOf(first).automation.caps;
+    assert.deepEqual(
+      { dailyCredits, monthlyCredits },
+      told,
+      'the first pass’s script is told the card’s credit caps',
+    );
+    let waiting = (await getAutomationRun(dbAdapter, run.id))!;
+    assert.deepEqual(
+      waiting.scriptCreditCaps,
+      told,
+      'and the run records them',
+    );
+    await query(dbAdapter, [
+      "UPDATE ai_batches SET state = 'completed' WHERE run_id =",
+      param(run.id),
+    ]);
+
+    // The card's monthly credit cap is lowered while the run waits on its
+    // batch, which doesn't pause the automation.
+    await realm.write(
+      `${BATCHED}.json`,
+      automationCard(BATCHED, {
+        caps: { ...SPENDING_CAPS, monthlyCredits: 1_500 },
+        batchedAI: true,
+      })[`${BATCHED}.json`],
+    );
+    await realm.indexing();
+
+    let later: RunCommandArgs[] = [];
+    result = await attempt(await pendAgain(waiting), {
+      calls: later,
+      reservationId: 8,
+      answer: completes,
+    });
+    assert.strictEqual(result.state, 'complete', JSON.stringify(result));
+    assert.strictEqual(
+      inputOf(later).replayFrom,
+      waiting.startedAt,
+      'a later pass',
+    );
+    ({ dailyCredits, monthlyCredits } = inputOf(later).automation.caps);
+    assert.deepEqual(
+      { dailyCredits, monthlyCredits },
+      told,
+      'the replay’s script is told the credit caps its first pass was, so it takes the same path',
+    );
+    assert.deepEqual(
+      (await getAutomationRun(dbAdapter, run.id))?.scriptCreditCaps,
+      told,
+      'the run keeps them recorded',
+    );
+  });
+
   test('a later pass replays the run from its first start, and one whose tab doesn’t replay it puts the run back to waiting with its base as it was', async function (assert) {
     await switchOn(BATCHED);
     let run = await pendAgain(
@@ -2921,6 +3032,57 @@ module(basename(import.meta.filename), function (hooks) {
       let next = await newRun(DAILY, { trigger: 'nightly' });
       result = await attempt(next, { checks: spending({ now: tomorrow }) });
       assert.strictEqual(result.state, 'complete');
+    });
+
+    test('a run is held to the card’s credit cap when it is below the one its payer agreed to', async function (assert) {
+      let now = Date.UTC(2026, 10, 16, 12) / 1000;
+      await switchOn(DAILY);
+      // The payer agreed to a higher daily cap than the card now sets, as
+      // after the card lowers its cap without a resume.
+      await query(dbAdapter, [
+        `UPDATE automations SET caps_snapshot = caps_snapshot || jsonb_build_object('dailyCredits', 5000) WHERE automation_id =`,
+        param(automationId(DAILY)),
+      ]);
+      await fund(OWNER, 10_000);
+      await charge(OWNER, 600, now - 60, {
+        kind: 'run',
+        realm: ri(realm.url),
+        runId: (await newRun(DAILY, { trigger: 'nightly' })).id,
+        pricingVersion: testPricing().version,
+      });
+
+      let capped = await newRun(DAILY, { trigger: 'nightly' });
+      let result = await attempt(capped, { checks: spending({ now }) });
+      assert.strictEqual(
+        result.reason,
+        'daily-credit-cap-reached',
+        'the card’s 600-credit cap holds, not the 5,000 agreed to',
+      );
+    });
+
+    test('a scheduled run’s script is told each credit cap admission holds it to, the lower of the card’s and the one its payer agreed to', async function (assert) {
+      let now = Date.UTC(2026, 10, 16, 12) / 1000;
+      await switchOn(DAILY);
+      // The payer agreed to a higher daily cap than the card sets, and a
+      // lower monthly one.
+      await query(dbAdapter, [
+        `UPDATE automations SET caps_snapshot = caps_snapshot || jsonb_build_object('dailyCredits', 5000, 'monthlyCredits', 1500) WHERE automation_id =`,
+        param(automationId(DAILY)),
+      ]);
+      await fund(OWNER, 10_000);
+
+      let calls: RunCommandArgs[] = [];
+      let result = await attempt(await newRun(DAILY, { trigger: 'nightly' }), {
+        calls,
+        checks: spending({ now }),
+      });
+      assert.strictEqual(result.state, 'complete');
+      let { dailyCredits, monthlyCredits } = inputOf(calls).automation.caps;
+      assert.deepEqual(
+        { dailyCredits, monthlyCredits },
+        { dailyCredits: 600, monthlyCredits: 1500 },
+        'the card’s 600-credit daily cap and the agreed 1,500-credit monthly one',
+      );
     });
 
     test('a daily limit of 0 credits says no run starts, without promising the next day', async function (assert) {
