@@ -12,7 +12,9 @@ import type { OperationErrorCode } from './types.ts';
 // on.
 // ============================================================================
 
-// The most pairs one request may carry. A fixed part of the contract rather
+// The most questions one request may carry: its `checks` pairs and its
+// `grantedPaths` questions together. A request over it is refused whole with a
+// 400. A fixed part of the contract rather
 // than a deployment knob, because an uncapped check is an enumeration
 // primitive and a caller has to be able to know where the boundary is.
 //
@@ -101,8 +103,14 @@ export interface CapabilityAnswer {
 
 // One question about paths: under which paths may this caller invoke this
 // operation on cards of this type? The host asks it about a path the caller
-// chooses, such as the directory a create lands in or the path a history
-// read reads.
+// chooses, such as where a create lands or the path a history read reads.
+//
+// The paths are the ones the gate matches (ADR 038 §1.4): for a create, where
+// the card lands, not the directory the create is aimed at. A create aimed at
+// `D` lands at `D/<type directory>/<id>.json`, so a grant on `Post/` comes
+// back as `Post/`, which admits a create of a `Post` aimed at the root, and a
+// grant on one file comes back as that file. A client offering directories to
+// aim a create at derives them from these with the type's directory.
 //
 // Counted with the request's pairs against `CAPABILITY_CHECK_CAP`.
 export interface GrantedPathsCheck {
@@ -117,6 +125,11 @@ export interface GrantedPathsCheck {
 // a path: a directory ends in `/`, and a file doesn't. A grant whose `where`
 // reads the card it judges is in none of them, so a pair asked about one
 // target in `checks` stays the final answer for that target.
+//
+// A create from a caller whose writes the realm declines outright, such as
+// one who isn't signed in, answers `'none'`: the realm picks where their card
+// lands, so no path is theirs to choose, and their `checks` pair for the type
+// says whether they may create it at all.
 //
 // Answered only to a caller whose permissions let them read the realm, who
 // can already see every directory it holds. A response to anyone else carries

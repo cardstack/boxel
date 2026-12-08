@@ -634,7 +634,7 @@ export function parseGrantedPathsChecks(
 
 // Under which paths the caller may invoke each operation on each type, in the
 // order asked, or undefined for a caller whose permissions don't let them read
-// the realm, who is told nothing about its paths (spec D14). A reader who
+// the realm, who is told nothing about its paths (ADR 038 §1.7). A reader who
 // reads only through the policy's grants is such a caller: they may see only
 // part of the realm, and a list could name directories they can't otherwise
 // see.
@@ -689,6 +689,11 @@ async function pathsFor(
   } catch {
     return 'none';
   }
+  // An operation that reads `actor()` has no actor to read for a caller who
+  // isn't signed in, so the realm refuses it to them wherever it would run.
+  if (who.caller.kind !== 'user' && needsActor(definition)) {
+    return 'none';
+  }
   let write = travelsAsWrite(definition.base);
   let declined =
     who.coarseDeclined === 'writes' || who.writesDeclinedOutright === true;
@@ -698,10 +703,19 @@ async function pathsFor(
   if (who.writesRefused) {
     return 'none';
   }
+  // A create from a caller whose writes the realm declines outright is
+  // committed as a non-reader's, whose card the realm places itself: it
+  // lands only at the root, beneath its type's directory, whatever a grant
+  // names. So no path is theirs to choose, and their `checks` pair for the
+  // type says whether they may create it there.
+  if (who.writesDeclinedOutright && definition.base === 'create') {
+    return 'none';
+  }
   let answer = await grantedPaths(core, {
     operation,
     type,
     actor: who.caller.kind === 'user' ? who.caller.actor : ANONYMOUS_ACTOR,
+    anonymousRequest: who.anonymousRequest,
   });
   return answer.kind === 'prefixes'
     ? answer.prefixes.map((prefix) => prefix.path)

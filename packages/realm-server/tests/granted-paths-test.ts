@@ -14,6 +14,7 @@ import {
   type ResolvedCodeRef,
 } from '@cardstack/runtime-common';
 import {
+  AnonymousRequest,
   grantedPaths,
   grantedPathsAdmit,
   listGrantedPaths,
@@ -88,7 +89,13 @@ function definitionOf(
 }
 
 const DEFINITIONS = new Map<string, Definition>([
-  [key(POST), definitionOf(POST)],
+  [
+    key(POST),
+    definitionOf(POST, {
+      // Reads `actor()`.
+      whoami: { base: 'read', deterministic: true, readsActor: true },
+    }),
+  ],
   [key(NOTE), definitionOf(NOTE)],
   [key(FEATURE), definitionOf(FEATURE)],
   [
@@ -796,6 +803,83 @@ module(basename(import.meta.filename), function () {
 
     test('a caller who may not read the realm is told nothing', async function (assert) {
       assert.strictEqual(await list({ coarseDeclined: 'all' }), undefined);
+    });
+
+    // A visitor to a realm anyone may read, whose policy opens writes to such
+    // callers, is answered as their `checks` pairs are.
+    test('a caller who isn’t signed in is listed no paths the realm refuses them', async function (assert) {
+      const ANON = 'actor() == "anonymous"';
+      let policy = await compile([
+        {
+          grants: [
+            {
+              operation: 'create',
+              paths: ['blog/'],
+              where: ANON,
+              actingUser: '"@writer:localhost"',
+            },
+            {
+              operation: 'update',
+              paths: ['a/'],
+              where: ANON,
+              actingUser: '"@writer:localhost"',
+            },
+            {
+              operation: 'update',
+              paths: ['b/'],
+              where: ANON,
+              actingUser: '"@other-writer:localhost"',
+            },
+            { operation: 'whoami', where: ANON },
+          ],
+        },
+      ]);
+      let [, allowedUpdate] = policy.rules[0].grants;
+      // Their address may be admitted only through the `a/` grant, as a
+      // blocklist on the `b/` one would leave it.
+      let anonymousRequest = new AnonymousRequest(
+        async () => ({ failure: 'no-write' }),
+        [
+          {
+            id: allowedUpdate.anonymous!.id,
+            path: allowedUpdate.path,
+            limit: {
+              requests: 10,
+              windowSeconds: 60,
+              requestsFrom: 'platform',
+              windowSecondsFrom: 'platform',
+            },
+          },
+        ],
+      );
+      let answers = await listGrantedPaths(
+        stubCore(policy, {
+          writers: ['@writer:localhost', '@other-writer:localhost'],
+        }),
+        ['create', 'update', 'whoami', 'read'].map((operation) => ({
+          type: POST,
+          operation,
+        })),
+        {
+          caller: { kind: 'anonymous' },
+          anonymousRequest,
+          searchPrincipal: undefined,
+          coarseDeclined: 'writes',
+          writesDeclinedOutright: true,
+        },
+      );
+      assert.deepEqual(
+        answers?.map(({ operation, paths }) => [operation, paths]),
+        [
+          // The realm places their card at its root whatever the grant names.
+          ['create', 'none'],
+          // Only the grant their address may be admitted through.
+          ['update', ['a/']],
+          // It reads `actor()`, which they have none of.
+          ['whoami', 'none'],
+          ['read', 'every'],
+        ],
+      );
     });
   });
 });

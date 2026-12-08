@@ -9583,6 +9583,7 @@ export class Realm {
         allowed: answers.filter((a) => a.allowed && !a.conditional).length,
         conditional: answers.filter((a) => a.conditional).length,
         denied: answers.filter((a) => !a.allowed).length,
+        pathQuestions: pathQuestions.length,
         totalMs: Date.now() - started,
       } satisfies CapabilityCheckEvent);
       return this.#capabilitiesResponse(
