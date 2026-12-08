@@ -490,7 +490,12 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.get(
     '/_user-realms',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleFetchWorkspaceList(args),
+    // Without the provider no OAuth token reaches the route, so the
+    // procedure has no scope to name.
+    handleFetchWorkspaceList({
+      ...args,
+      oauthScopes: boxelApi?.resource.scopes ?? [],
+    }),
   );
   router.patch(
     '/_user-realms',

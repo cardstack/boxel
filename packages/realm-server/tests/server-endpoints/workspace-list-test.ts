@@ -40,10 +40,17 @@ import {
   setWorkspaceListOf,
   workspaceListOf,
 } from '../helpers/workspace-list.ts';
+import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import { createJWT as createRealmServerJWT } from '../../utils/jwt.ts';
 import { realmURLFor } from '../../handlers/create-realm.ts';
 import { readWorkspaceList } from '../../lib/workspace-list.ts';
-import { oauthIssuer } from '../../lib/oauth-provider/registry.ts';
+import {
+  boxelApiResource,
+  buildRegistry,
+  oauthIssuer,
+} from '../../lib/oauth-provider/registry.ts';
+import { requesterFromOAuthCaller } from '../../realm-procedures/requester.ts';
+import { listWorkspaces } from '../../realm-procedures/procedures/list-workspaces.ts';
 import type { RealmHttpServer as Server } from '../../server.ts';
 import { testRealmURL } from './helpers.ts';
 
@@ -396,6 +403,79 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           { url: realm('archived-own'), archived: true },
         ],
         'only the realms the caller can open, in list order, archived ones only for a caller who can write them',
+      );
+    });
+
+    test('a Boxel API caller gets the same answer through GET /_user-realms and through listWorkspaces', async function (assert) {
+      let user = await registerListUser('list-same');
+      let base = `${testRealmURL.origin}/same-${uuidv4()}`;
+      let realm = (name: string) => `${base}/${name}/`;
+      let grant = (name: string, permissions: RealmPermissions) =>
+        insertPermissions(context.dbAdapter, new URL(realm(name)), {
+          [`@someone-else-${uuidv4()}:localhost`]: [
+            'read',
+            'write',
+            'realm-owner',
+          ],
+          ...permissions,
+        });
+      await grant('own', { [user.userId]: ['read', 'write', 'realm-owner'] });
+      await grant('shared', { [user.userId]: ['read'] });
+      await grant('revoked', {});
+      await setWorkspaceListOf(user, [
+        realm('shared'),
+        realm('revoked'),
+        realm('own'),
+        OTHER_WORKSPACE,
+      ]);
+      let token = await boxelApiToken(
+        context.dbAdapter,
+        user.userId,
+        BOXEL_API,
+        'boxel:read',
+      );
+
+      let response = await read(context.server, '/_user-realms', token);
+      assert.strictEqual(response.status, 200, response.text);
+
+      // The requester the server builds for that token, and the host the
+      // route's adapter hands the procedure.
+      let resource = boxelApiResource(
+        buildRegistry(testRealmURL.origin),
+        testRealmURL.origin,
+      );
+      let requester = requesterFromOAuthCaller(
+        {
+          user: user.userId,
+          userId: 'unused',
+          grantId: 'unused',
+          clientId: 'boxel-cli',
+          scopes: ['boxel:read'],
+          grantCreatedAt: Math.floor(Date.now() / 1000),
+        },
+        resource,
+      );
+      let list = await listWorkspaces({}, requester, {
+        dbAdapter: context.dbAdapter,
+        matrixClient: new MatrixClient({
+          matrixURL,
+          serverName: 'localhost',
+          username: 'unused',
+          seed: realmSecretSeed,
+        }),
+        oauthScopes: resource.scopes,
+      });
+      if (list === undefined || isRefusal(list)) {
+        throw new Error(`no list in process: ${JSON.stringify(list)}`);
+      }
+      assert.deepEqual(response.body.data.attributes.realms, list.realms);
+      assert.deepEqual(
+        response.body.data.attributes.reachableRealms,
+        list.reachableRealms.map(({ url, archived }) => ({ url, archived })),
+      );
+      assert.deepEqual(
+        list.reachableRealms.map(({ url }) => url),
+        [realm('shared'), realm('own')],
       );
     });
 

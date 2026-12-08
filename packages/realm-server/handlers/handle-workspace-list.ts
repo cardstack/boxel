@@ -1,14 +1,14 @@
 import type Koa from 'koa';
 import * as Sentry from '@sentry/node';
+import { logger, SupportedMimeType } from '@cardstack/runtime-common';
 import {
-  fetchReachableRealms,
-  logger,
-  SupportedMimeType,
-} from '@cardstack/runtime-common';
-import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
+  isRefusal,
+  type Refusal,
+} from '@cardstack/runtime-common/realm-procedures/refusal';
 import {
   fetchRequestFromContext,
   requestUser,
+  requesterOfRequest,
   sendResponseForBadRequest,
   sendResponseForError,
   sendResponseForNotFound,
@@ -18,40 +18,40 @@ import {
 import {
   editWorkspaceList,
   readDisplayName,
-  readWorkspaceList,
   type WorkspaceListDeps,
 } from '../lib/workspace-list.ts';
+import {
+  listWorkspaces,
+  type ListWorkspacesHost,
+} from '../realm-procedures/procedures/list-workspaces.ts';
 
 const log = logger('realm-server');
 
-// `GET /_user-realms`: the caller's workspace list (`app.boxel.realms`), for
-// a caller that holds no Matrix token of its own. Only ever the caller's: the
-// user comes from the request's token, and nothing in the request names one.
-//
-// `realms` is the list as the account stores it. `reachableRealms` is the
-// part of it the caller can still open on this realm server, each marked
-// archived or not (`fetchReachableRealms`): not the realms whose permission
-// was revoked, that were deleted, or that another realm server serves. It is
-// what a caller that can't ask `_realm-auth`, and whose token reaches only
-// this server, lists as the user's workspaces.
+// `GET /_user-realms`: the caller's workspace list, for a caller that holds
+// no Matrix token of its own. The adapter over `listWorkspaces`, which says
+// what the list is: this only takes the requester the middleware built and
+// words the answer. Each reachable realm is answered as its URL and whether
+// it is archived, which is what released clients read; what the caller may
+// do there stays with the procedure's in-process callers.
 export function handleFetchWorkspaceList(
-  deps: WorkspaceListDeps,
+  deps: ListWorkspacesHost,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
     await answer(ctxt, 'workspace list', async (user) => {
-      let realms = await readWorkspaceList(deps, user);
-      if (realms === undefined) {
-        return undefined;
+      let list = await listWorkspaces({}, requesterOfRequest(ctxt), deps);
+      if (list === undefined || isRefusal(list)) {
+        return list;
       }
-      let reachableRealms = await fetchReachableRealms(deps.dbAdapter, {
-        userId: user,
-        realmURLs: [...new Set(realms.map(ensureTrailingSlash))],
-        matrixServerName: deps.matrixClient.serverName,
-      });
       return {
         type: 'user-realms',
         id: user,
-        attributes: { realms, reachableRealms },
+        attributes: {
+          realms: list.realms,
+          reachableRealms: list.reachableRealms.map(({ url, archived }) => ({
+            url,
+            archived,
+          })),
+        },
       };
     });
   };
@@ -187,20 +187,23 @@ export function handleFetchDisplayName(
   };
 }
 
-// Answers with what `read` finds for the caller: 404 when this server keeps
-// no account for them, and 503 when the Matrix server or the database can't
-// be read, never an empty answer that a caller could take for the real one.
+// Answers with what `read` finds for the caller: 401 with its message when
+// it refuses them, 404 when this server keeps no account for them, and 503
+// when the Matrix server or the database can't be read, never an empty
+// answer that a caller could take for the real one.
 async function answer(
   ctxt: Koa.Context,
   what: string,
-  read: (user: string) => Promise<Record<string, unknown> | undefined>,
+  read: (
+    user: string,
+  ) => Promise<Record<string, unknown> | undefined | Refusal>,
 ) {
   let user = requestUser(ctxt);
   if (!user) {
     await sendResponseForUnauthorizedRequest(ctxt, 'a token is required');
     return;
   }
-  let data: Record<string, unknown> | undefined;
+  let data: Record<string, unknown> | undefined | Refusal;
   try {
     data = await read(user);
   } catch (e: any) {
@@ -212,6 +215,10 @@ async function answer(
       'Service Unavailable',
       `Your ${what} could not be read. Try again.`,
     );
+    return;
+  }
+  if (isRefusal(data)) {
+    await sendResponseForUnauthorizedRequest(ctxt, data.message);
     return;
   }
   if (!data) {
