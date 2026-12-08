@@ -67,7 +67,7 @@ import {
 } from './error.ts';
 import type { CaptureManifest } from './capture-spec.ts';
 import type { DBAdapter } from './db.ts';
-import { parsePathSpecifier } from './path-specifier.ts';
+import { parsePathSpecifier, pathLimitOf } from './path-specifier.ts';
 import { RealmPaths } from './paths.ts';
 import {
   coerceTypes,
@@ -3090,13 +3090,11 @@ function pathsCondition(paths: string[], realmURL: URL): CardExpression {
   if (!parsed.ok) {
     throw new InvalidQueryError(parsed.errors[0].message);
   }
-  let { prefixes } = parsed.specifier;
-  if (
-    prefixes.length === 0 ||
-    prefixes.some((prefix) => prefix.segments.length === 0)
-  ) {
+  let limit = pathLimitOf(parsed.specifier);
+  if (!limit) {
     return ['true'];
   }
+  let { prefixes } = limit;
   let realm = new RealmPaths(realmURL);
   return any(
     prefixes.map((prefix): CardExpression => {

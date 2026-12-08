@@ -632,6 +632,27 @@ module('Integration | realm policy', function (hooks) {
         'Remove grant 1 (read)',
         'each remove button names the grant it removes',
       );
+    // Every path editor names its controls alike ("Path prefix 1"), so each
+    // sits in a group named for the rule or the grant it edits.
+    assert
+      .dom(
+        `${ruleEditor(0)} [role="group"][aria-label="Rule paths"] [data-test-path-specifier-edit]`,
+      )
+      .exists("the rule's path editor is in a group named for the rule");
+    assert
+      .dom(
+        `${ruleEditor(1)} [data-test-policy-rule-grant="0"] > [role="group"]`,
+      )
+      .hasAttribute(
+        'aria-label',
+        'Grant 1 (read)',
+        'each grant is a group named by its position and operation',
+      );
+    assert
+      .dom(
+        `${ruleEditor(1)} [data-test-policy-rule-grant="0"] > [role="group"] [data-test-field="paths"] [data-test-path-specifier-edit]`,
+      )
+      .exists("and holds the grant's path editor");
 
     let studentPredicate = '.studentIds | any(. == actor())';
     await fillIn(

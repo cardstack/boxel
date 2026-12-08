@@ -1757,6 +1757,12 @@ async function setupTestRealm({
   await worker.run();
   await realm.start();
   if (enforcePermissions) {
+    if (mockMatrixUtils.loggedInAs) {
+      mockMatrixUtils.setRealmNamesPolicy(
+        realmURL,
+        (await realm.getRealmPolicy()) !== undefined,
+      );
+    }
     await settleRealmRenders();
   }
   if (startMatrix) {

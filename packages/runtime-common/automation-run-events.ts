@@ -38,16 +38,24 @@ export type ReportRunChange = (runId: string) => Promise<void>;
 // (`scriptEndedAt`, or for a row without it the commit's claim), and an
 // attempt that takes the run over from another clears the admission (unless
 // the commit was claimed), so the row tells the three apart. A run waiting on
-// a batch is in its script, which its next pass picks up (ADR 030 §1.2).
+// a batch is in its script, which its next pass picks up (ADR 030 §1.2), and
+// so is a run that has waited on a batch (`overlayBaseAttempt` is set) with
+// its next pass queued.
 export function automationRunStep(
   run: Pick<
     AutomationRun,
-    'startedAt' | 'admittedAt' | 'scriptEndedAt' | 'commitStartedAt'
-  > & {
-    state?: AutomationRun['state'];
-  },
+    | 'state'
+    | 'startedAt'
+    | 'admittedAt'
+    | 'scriptEndedAt'
+    | 'commitStartedAt'
+    | 'overlayBaseAttempt'
+  >,
 ): AutomationRunStep | null {
-  if (run.state === 'waiting') {
+  if (
+    run.state === 'waiting' ||
+    (run.state === 'pending' && run.overlayBaseAttempt !== null)
+  ) {
     return 'script';
   }
   if (run.scriptEndedAt || run.commitStartedAt) {

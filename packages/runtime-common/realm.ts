@@ -471,7 +471,9 @@ import {
 } from './card-operations/executors.ts';
 import {
   checkCapabilities,
+  listGrantedPaths,
   parseCapabilityChecks,
+  parseGrantedPathsChecks,
   type CapabilityCaller,
 } from './card-operations/capabilities.ts';
 import {
@@ -1522,10 +1524,9 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 // grant admits them to shows (see `realmInfo`). The policy's own pointer is
 // kept out of it. Since it runs nothing a grant admits, an archived realm
 // answers such a caller as it does while active, so the answer does not say
-// the realm is archived (see `APPLIES_ARCHIVED_SEAL`). The host reads info a
-// realm answered a caller its permissions don't let read as the sign that its
-// policy judges them, and runs the assistant's scripts for such a caller
-// (ADR 022 §1.8), so a change to whom `_info` answers changes that too.
+// the realm is archived (see `APPLIES_ARCHIVED_SEAL`). The host tells that
+// a policy judges such a caller from the `policy` claim on their session (see
+// `TokenClaims`), not from whether `_info` answered them.
 //
 // The automation routes a card's view, its editor and the realm config read
 // consume it too, and resolve no operation either:
@@ -2991,6 +2992,15 @@ export interface TokenClaims {
   // signed under its own key and accepted only by `Realm.handleAutomation`,
   // which checks it against the run's row on every call.
   run?: RunTokenClaim;
+  // Set on a session a realm's own session route mints when the realm names a
+  // policy, so its policy judges the holder wherever their permissions fall
+  // short. The host reads it, with the permissions beside it, to tell that
+  // only the policy admits a user whose permissions give them neither read nor
+  // write (ADR 022 §1.8). It lives and dies with the session, so it is never
+  // read from a previous session or account. It is fixed when the session is
+  // minted: a change to the realm's policy pointer shows on the holder's next
+  // session. Verification ignores it.
+  policy?: true;
 }
 
 export interface AdapterWriteResult {
@@ -9739,6 +9749,7 @@ export class Realm {
         });
       }
       let checks = parseCapabilityChecks(body);
+      let pathQuestions = parseGrantedPathsChecks(body, checks.length);
       // A caller admitted without a session is counted for every pair before
       // any is checked: each one loads its target and runs its grants as a
       // read would.
@@ -9753,17 +9764,22 @@ export class Realm {
       let { actor } = this.#callerOf(request, requestContext);
       let lanes = await this.#capabilityLanes(request, requestContext);
       let { coarseDeclined } = lanes;
+      let who: CapabilityCaller = {
+        caller: scopeCallerFor(actor),
+        searchPrincipal: this.#searchPrincipal(requestContext),
+        anonymousRequest: this.#anonymous.anonymousRequestFor(requestContext),
+        ...this.#callApiAnonymous(requestContext),
+        ...lanes,
+      };
       let { answers, admitsAny } = await checkCapabilities(
         this.operationCore,
         checks,
-        {
-          caller: scopeCallerFor(actor),
-          searchPrincipal: this.#searchPrincipal(requestContext),
-          anonymousRequest: this.#anonymous.anonymousRequestFor(requestContext),
-          ...this.#callApiAnonymous(requestContext),
-          ...lanes,
-        },
+        who,
       );
+      let pathAnswers =
+        pathQuestions.length > 0
+          ? await listGrantedPaths(this.operationCore, pathQuestions, who)
+          : undefined;
       // An archived realm answers a caller it reaches only through its policy
       // with its seal where the gate admits them to one of the pairs, and
       // with the answers themselves where it admits them to none, as it does
@@ -9786,10 +9802,14 @@ export class Realm {
         allowed: answers.filter((a) => a.allowed && !a.conditional).length,
         conditional: answers.filter((a) => a.conditional).length,
         denied: answers.filter((a) => !a.allowed).length,
+        pathQuestions: pathQuestions.length,
         totalMs: Date.now() - started,
       } satisfies CapabilityCheckEvent);
       return this.#capabilitiesResponse(
-        { checks: answers },
+        {
+          checks: answers,
+          ...(pathAnswers ? { grantedPaths: pathAnswers } : {}),
+        },
         200,
         requestContext,
       );
@@ -10971,6 +10991,18 @@ export class Realm {
             this.#dbAdapter,
             this.#matrixClient.serverName,
           ).for(user);
+          // A realm whose config can't be read still signs its users in: the
+          // session then carries no `policy` claim, which the host reads as
+          // no policy judging them.
+          let namesPolicy = false;
+          try {
+            namesPolicy = (await this.getRealmPolicy()) !== undefined;
+          } catch (e) {
+            this.#log.warn(
+              `could not read the policy pointer of ${this.url} while minting a session for ${user}; the session says no policy judges them`,
+              e,
+            );
+          }
           return this.#adapter.createJWT(
             {
               user,
@@ -10978,6 +11010,7 @@ export class Realm {
               permissions: userPermissions,
               realm: this.url,
               realmServerURL: this.#realmServerURL,
+              ...(namesPolicy ? { policy: true as const } : {}),
             },
             SESSION_TOKEN_TTL,
             this.#realmSecretSeed,
@@ -14613,6 +14646,38 @@ export class Realm {
         throw new AuthenticationError(
           AuthenticationErrorMessages.PermissionMismatch,
         );
+      }
+
+      // The `policy` claim tells the host that a policy judges a user the
+      // session gives neither read nor write. A session minted before the
+      // realm dropped its policy would keep saying so for its whole life, so
+      // the realm refuses it like a stale permission, and the host signs in
+      // again. A session without the claim stands: the host signs in again
+      // before it refuses anything on that session's word. A realm that
+      // can't read its pointer judges no session by it.
+      if (
+        token.policy === true &&
+        !didAssumeUser &&
+        !userPermissions.includes('read') &&
+        !userPermissions.includes('write')
+      ) {
+        let namesPolicy = true;
+        try {
+          namesPolicy = (await this.getRealmPolicy()) !== undefined;
+        } catch (e) {
+          this.#log.warn(
+            `could not read the policy pointer of ${this.url} while checking the session of ${user}; not checking its policy claim`,
+            e,
+          );
+        }
+        if (!namesPolicy) {
+          warnRefusal(
+            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), the session for user ${user} says a policy judges them, but the realm names no policy`,
+          );
+          throw new AuthenticationError(
+            AuthenticationErrorMessages.PermissionMismatch,
+          );
+        }
       }
 
       if (
