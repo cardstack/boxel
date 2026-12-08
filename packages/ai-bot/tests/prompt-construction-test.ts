@@ -431,6 +431,45 @@ Current date and time: 2025-06-11T11:43:00.533Z
         ),
         'and that a create runs on its type where no card of it exists',
       );
+      assert.false(
+        context.includes('A create limited to paths'),
+        'no create is limited to paths, so where a create lands goes unsaid',
+      );
+    });
+
+    test('says where a create limited to paths has to store its card', async () => {
+      let policy: RealmPolicyForContext = {
+        card: POLICY,
+        rules: [
+          {
+            targetType: { module: LIBRARY, name: 'Book' },
+            grants: [
+              { operation: 'create', paths: ['donations/'] },
+              { operation: 'update', paths: ['loans/'] },
+            ],
+          },
+        ],
+      };
+
+      let reader = await contextFor(policy);
+      assert.true(
+        reader.includes(
+          "invoke-card-operation and realm.operations.invoke store the new card in a directory named for its type at the workspace's root, such as BlogPost/, so when none of the paths covers that directory, create the card by writing its .json under one of them with realm.fs.",
+        ),
+        'a user who can read the workspace is sent to realm.fs to store it under the paths',
+      );
+
+      let outsider = await contextFor(policy, { canRead: false });
+      assert.true(
+        outsider.includes(
+          'such a create succeeds only when one of its paths covers that directory.',
+        ),
+        'a user who may not read it is told the create works only where the paths cover its type directory',
+      );
+      assert.false(
+        outsider.includes('writing its .json under one of them with realm.fs'),
+        'and is not sent to a write the realm would refuse them',
+      );
     });
 
     test('says its policy may grant operations when the policy card could not be read', async () => {

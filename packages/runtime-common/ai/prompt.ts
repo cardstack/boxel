@@ -3629,9 +3629,23 @@ function readOnlyWorkspaceNote(
       .join('; ');
     note += ` - ${humanReadable(targetType)}: ${granted}\n`;
   }
-  note += `In a condition, actor() is the user${user ? ` (${user})` : ''}, and a path that starts with "." reads a field of the card. ${OFFER_GRANTED_OPERATIONS} ${CHECK_GRANTED_OPERATIONS} ${POLICY_GRANTED_WRITES}${reads} Any other change to this workspace is refused.\n`;
+  let pathLimitedCreate = policy.rules.some(({ grants }) =>
+    grants.some(
+      ({ operation, paths }) => operation === 'create' && paths?.length,
+    ),
+  )
+    ? ` ${canRead ? PATH_LIMITED_CREATES_FOR_READER : PATH_LIMITED_CREATES}`
+    : '';
+  note += `In a condition, actor() is the user${user ? ` (${user})` : ''}, and a path that starts with "." reads a field of the card. ${OFFER_GRANTED_OPERATIONS} ${CHECK_GRANTED_OPERATIONS} ${POLICY_GRANTED_WRITES}${reads}${pathLimitedCreate} Any other change to this workspace is refused.\n`;
   return note;
 }
+
+// Where a create's card lands decides whether a grant limited to paths admits
+// it. Neither tool sends a path for a create, so the realm stores the card in
+// its type's directory at the workspace's root. Only a user who can read the
+// workspace may name the path, by writing the card's .json with realm.fs.
+const PATH_LIMITED_CREATES = `A create limited to paths is allowed only for a card stored under one of them, and the realm stores a card the user creates in a directory named for its type at the workspace's root, such as BlogPost/, so such a create succeeds only when one of its paths covers that directory.`;
+const PATH_LIMITED_CREATES_FOR_READER = `A create limited to paths is allowed only for a card stored under one of them. invoke-card-operation and realm.operations.invoke store the new card in a directory named for its type at the workspace's root, such as BlogPost/, so when none of the paths covers that directory, create the card by writing its .json under one of them with realm.fs.`;
 
 // Both tools reach an operation through a card, or through its type alone,
 // named the way a policy names it, so a granted create runs in a workspace
