@@ -1002,6 +1002,154 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test("an index visit's meta step and file read carry measured sub-step spans", async function (assert) {
+      let [diagRow] = (await testDbAdapter.execute(
+        `SELECT diagnostics FROM boxel_index WHERE realm_url = $1 AND url = $2 AND type = 'instance'`,
+        { bind: [realm.url, `${testRealm}bad-link.json`] },
+      )) as { diagnostics: Record<string, any> | null }[];
+      let diagnostics = diagRow?.diagnostics ?? {};
+      // Each span is rounded to a whole millisecond on its own, so a sum of
+      // n spans can drift up to n/2 ms past the total measured around them.
+      let roundingSlack = (spans: number) => Math.ceil(spans / 2);
+      let sum = (values: unknown[]) =>
+        values.reduce<number>(
+          (total, v) => total + (typeof v === 'number' ? v : 0),
+          0,
+        );
+
+      // The runner's sub-steps of the `render.meta` step: each is measured
+      // around its own span, so together they fit inside the step's bucket.
+      let metaStepMs = diagnostics.metaStepMs ?? {};
+      for (let step of [
+        'transition',
+        'transition2',
+        'routeWait',
+        'settle',
+        'captureWait',
+        'captureRead',
+        'parse',
+      ]) {
+        assert.strictEqual(
+          typeof metaStepMs[step],
+          'number',
+          `diagnostics.metaStepMs.${step} persists on boxel_index, got: ${JSON.stringify(metaStepMs[step])}`,
+        );
+      }
+      let metaBucket = diagnostics.indexRoutesMs?.card?.meta;
+      assert.strictEqual(typeof metaBucket, 'number', 'the meta bucket exists');
+      let stepSpans = Object.values(metaStepMs);
+      assert.ok(
+        sum(stepSpans) <= metaBucket + roundingSlack(stepSpans.length),
+        `the meta step's sub-steps (${JSON.stringify(metaStepMs)}) fit inside its bucket (${metaBucket})`,
+      );
+      assert.ok(
+        diagnostics.metaPayloadBytes > 0,
+        `diagnostics.metaPayloadBytes measures the captured payload, got: ${JSON.stringify(diagnostics.metaPayloadBytes)}`,
+      );
+      for (let field of ['passes', 'storeLoadMs', 'frameWaitMs', 'totalMs']) {
+        assert.strictEqual(
+          typeof diagnostics.metaSettle?.[field],
+          'number',
+          `diagnostics.metaSettle.${field} carries the page's settle report, got: ${JSON.stringify(diagnostics.metaSettle)}`,
+        );
+      }
+
+      // The meta route's own phases fit inside its model hook's wall-clock.
+      for (let field of [
+        'metaModelMs',
+        'routerToModelMs',
+        'depsUnionMs',
+        'depsUnresolveMs',
+        'depsCount',
+        'typesMs',
+        'brokenLinksMs',
+      ]) {
+        assert.strictEqual(
+          typeof diagnostics[field],
+          'number',
+          `diagnostics.${field} persists on boxel_index, got: ${JSON.stringify(diagnostics[field])}`,
+        );
+      }
+      let hookPhases = [
+        diagnostics.cardApiLoadMs,
+        diagnostics.readySettleMs,
+        diagnostics.searchableLoadMs,
+        diagnostics.searchDocMs,
+        diagnostics.searchDocSettleMs,
+        diagnostics.depsUnionMs,
+        diagnostics.serializeMs,
+        diagnostics.typesMs,
+        diagnostics.brokenLinksMs,
+        diagnostics.depsUnresolveMs,
+        diagnostics.fileExtractMs,
+      ];
+      assert.ok(
+        sum(hookPhases) <=
+          diagnostics.metaModelMs + roundingSlack(hookPhases.length),
+        `the meta hook's phases (${sum(hookPhases)}) fit inside metaModelMs (${diagnostics.metaModelMs})`,
+      );
+      // The router's share and the hook both run between the step's first
+      // transition request and the route wait ending.
+      assert.ok(
+        diagnostics.routerToModelMs + diagnostics.metaModelMs <=
+          metaStepMs.transition +
+            metaStepMs.transition2 +
+            metaStepMs.routeWait +
+            roundingSlack(5),
+        `the router (${diagnostics.routerToModelMs}) and the meta hook (${diagnostics.metaModelMs}) run inside the transitions and route wait (${JSON.stringify(metaStepMs)})`,
+      );
+      assert.ok(
+        diagnostics.depsCount > 0,
+        'depsCount counts the dependency list',
+      );
+
+      // The indexer's file read, split into its serial spans.
+      let read = diagnostics.indexVisitClientMs?.read;
+      let readSteps = diagnostics.indexVisitReadMs ?? {};
+      for (let step of [
+        'fileRead',
+        'fetchHeaders',
+        'fetchBody',
+        'fetchMetadata',
+        'fetches',
+        'createdAt',
+        'parse',
+        'contentMeta',
+        'prep',
+      ]) {
+        assert.strictEqual(
+          typeof readSteps[step],
+          'number',
+          `diagnostics.indexVisitReadMs.${step} persists on boxel_index, got: ${JSON.stringify(readSteps[step])}`,
+        );
+      }
+      assert.strictEqual(
+        readSteps.reread,
+        undefined,
+        'a file served on the first read has no re-read span',
+      );
+      assert.ok(readSteps.fetches >= 1, 'the read made at least one request');
+      assert.ok(
+        readSteps.fetchHeaders +
+          readSteps.fetchBody +
+          readSteps.fetchMetadata <=
+          readSteps.fileRead,
+        `the read's HTTP spans (${JSON.stringify(readSteps)}) fit inside fileRead`,
+      );
+      let serialReadSpans = [
+        readSteps.fileRead,
+        readSteps.reread,
+        readSteps.createdAt,
+        readSteps.parse,
+        readSteps.contentMeta,
+        readSteps.prep,
+      ];
+      assert.ok(
+        sum(serialReadSpans) <= read,
+        `the read's serial spans (${JSON.stringify(readSteps)}) fit inside indexVisitClientMs.read (${read})`,
+      );
+    });
+
     // Note this particular test should only be a server test as the nature of
     // the TestAdapter in the host tests will trigger the linked card to be
     // already loaded when in fact in the real world it is not.
