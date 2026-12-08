@@ -1762,6 +1762,7 @@ export async function createRealm({
   transpilerIdentity,
   fullIndexOnStartup,
   skipBootIndex,
+  skipPrerenderHtml,
   mediaCacheAdapter,
   captureSyncWaitMs,
   readIndexDrainBudgetMs,
@@ -1810,6 +1811,11 @@ export async function createRealm({
   // the realm-server test stack, which starts it with
   // `REALM_SERVER_SKIP_BOOT_INDEX=true`.
   skipBootIndex?: true;
+  // Lists this realm in its worker's `skipPrerenderHtmlRealms`, as the
+  // worker's `--skipPrerenderHtmlRealm` flag does: index passes over the realm
+  // spawn no `prerender_html` job, so the realm's index rows carry no
+  // prerendered HTML. Only meaningful with `withWorker`.
+  skipPrerenderHtml?: true;
   // Forwarded to the Realm constructor's `published` option. Production sets
   // it from the realm's registry row; a test realm has none to read it from.
   published?: true;
@@ -1890,6 +1896,7 @@ export async function createRealm({
       automationAdmissionChecks: testAutomationAdmissionChecks,
       mediaCacheAdapter,
       meteredCharges: meteredChargesFor(dbAdapter, testPricing),
+      ...(skipPrerenderHtml ? { skipPrerenderHtmlRealms: [realmURL] } : {}),
     });
   }
   let matrixClient = new MatrixClient({
@@ -3695,12 +3702,31 @@ export async function withIndexProgressHeartbeat<T>(
       let rows = await dbAdapter.execute(
         `SELECT realm_url, COUNT(*)::int AS rows FROM boxel_index GROUP BY realm_url ORDER BY realm_url`,
       );
-      let jobs = await dbAdapter.execute(
-        `SELECT COUNT(*)::int AS count FROM jobs WHERE status = 'unfulfilled'`,
-      );
+      // Each unfulfilled job by type, age, and whether a worker holds it, so
+      // a slow phase names the job it is waiting on: a job nobody has
+      // reserved is queued behind something, a reserved one is running.
+      let jobs = (await dbAdapter.execute(
+        `SELECT j.id, j.job_type,
+           EXTRACT(EPOCH FROM (now() - j.created_at))::int AS age_s,
+           EXISTS (
+             SELECT 1 FROM job_reservations r
+             WHERE r.job_id = j.id AND r.completed_at IS NULL
+           ) AS reserved
+         FROM jobs j WHERE j.status = 'unfulfilled' ORDER BY j.id`,
+      )) as {
+        id: number;
+        job_type: string;
+        age_s: number;
+        reserved: boolean;
+      }[];
       detail = ` boxel_index=[${rows
         .map((r) => `${r.realm_url}:${r.rows}`)
-        .join(', ')}] unfulfilled_jobs=${jobs[0]?.count ?? '?'}`;
+        .join(', ')}] unfulfilled_jobs=${jobs.length} [${jobs
+        .map(
+          (j) =>
+            `${j.job_type}#${j.id} ${j.reserved ? 'running' : 'queued'} ${j.age_s}s`,
+        )
+        .join(', ')}]`;
     } catch (e) {
       detail = ` (progress query failed: ${(e as Error).message})`;
     }
@@ -3845,9 +3871,16 @@ async function buildBaseRealmTemplate(
       testCreatePrerenderAuth,
     );
 
+    // The template holds base's index and definitions, not its prerendered
+    // HTML. A from-scratch index of base spawns a whole-realm `prerender_html`
+    // job that renders every base file through the single in-process
+    // prerender tab. It takes longer than the index itself, varies most under
+    // load, and the snapshot would wait for it to drain. Nothing that clones
+    // this template reads base's HTML.
     ({ realm: base } = await createRealm({
       definitionLookup,
       withWorker: true,
+      skipPrerenderHtml: true,
       prerenderer,
       dir: basePath,
       realmURL: baseRealm.url,
@@ -3886,13 +3919,27 @@ async function buildBaseRealmTemplate(
       prerenderer,
     });
     httpServer = server.listen(baseRealmTemplateBuilderPort);
+    let phaseStartedAt = Date.now();
+    let logPhase = (phase: string) => {
+      let now = Date.now();
+      console.log(
+        `[base-template-build] ${phase} took ${now - phaseStartedAt}ms`,
+      );
+      phaseStartedAt = now;
+    };
     await withIndexProgressHeartbeat(
       'base-realm template build (base.start)',
       dbAdapter,
       () => base!.start(),
     );
+    logPhase('base.start');
 
-    await waitForQueueIdle(builderDatabaseName);
+    await withIndexProgressHeartbeat(
+      'base-realm template build (queue drain)',
+      dbAdapter,
+      () => waitForQueueIdle(builderDatabaseName),
+    );
+    logPhase('queue drain');
 
     await closeServer(httpServer);
     httpServer = undefined;
@@ -3905,8 +3952,10 @@ async function buildBaseRealmTemplate(
     runner = undefined;
     await dbAdapter.close();
     dbAdapter = undefined;
+    logPhase('teardown');
 
     await createTemplateSnapshot(builderDatabaseName, templateDatabaseName);
+    logPhase('snapshot');
   } finally {
     if (httpServer) {
       try {

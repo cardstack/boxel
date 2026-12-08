@@ -1784,7 +1784,19 @@ module(basename(import.meta.filename), function () {
     });
 
     setupDB(hooks, {
-      templateDatabase: () => baseRealmTemplateDatabase,
+      // QUnit times out each hook on its own and then runs the next one, so a
+      // template build that overran its `before` hook arrives here with no
+      // template. Cloning the plain migrated database instead would index
+      // base from scratch inside this hook and fail with a second, misleading
+      // timeout; name the cause instead.
+      templateDatabase: () => {
+        if (!baseRealmTemplateDatabase) {
+          throw new Error(
+            'the base-realm template database was not built; see the failure of this module’s `before` hook',
+          );
+        }
+        return baseRealmTemplateDatabase;
+      },
       beforeEach: async (_dbAdapter, publisher, runner) => {
         dbAdapter = _dbAdapter;
         let localBaseRealmURL = new URL('http://127.0.0.1:4446/base/');
