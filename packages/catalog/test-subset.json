@@ -76,6 +76,7 @@
       "realm-policy-capture-authority-test",
       "realm-policy-card-write-test",
       "realm-policy-verbatim-write-test",
+      "realm-history-grants-test",
       "realm-policy-chain-types-test",
       "realm-policy-compile-test",
       "realm-policy-config-standing-test",
