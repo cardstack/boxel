@@ -5801,12 +5801,24 @@ export class Batch {
   // unnests their dependencies, and follows the edges in the database. That
   // read is most of what the walk costs, so walks answered together share it.
   //
-  // A node matches a dependency stored under either of its spellings, as in
-  // the probe walk. The virtual network spells every node (ADR 002 §1.2):
-  // the realm's nodes are read first, and each one's URL and prefix form are
-  // bound as `spellings`, keyed to the node, so the query only looks up
-  // strings. An edge is a dependency that is one of those spellings, recorded
-  // against its node.
+  // Why the walk needs the virtual network at all: the two ends of an edge are
+  // stored in different forms. A row's `deps` hold identifiers, written in
+  // RRI form, so a dependency on a module of this realm reads
+  // `@scope/realm/module`. A row's own keys, `url` and `file_alias`, are
+  // served URLs (ADR 002 §1.1 lists index-row keys as URLs, not identifiers).
+  // Each step of the walk takes a row it reached and looks for the rows whose
+  // `deps` name it, so it has to turn that row's URL into the RRI its
+  // dependents stored. A realm with no prefix has no second form, which is
+  // why the probe walk needs none of this. Rows carry no RRI column to join
+  // on, and a dependency may also be stored under the URL, so a node matches
+  // either spelling, as in the probe walk.
+  //
+  // Only the virtual network may convert between the forms (ADR 002 §1.2),
+  // and it can't run inside SQL, so the conversion happens before the query:
+  // the realm's nodes are read first, the virtual network spells each one,
+  // and each node's URL and prefix form are bound as `spellings`, keyed to
+  // the node. The query then only looks up strings. An edge is a dependency
+  // that is one of those spellings, recorded against its node.
   async #walkRealmEdgesInOneQuery(
     seeds: string[],
     followRenderEdges: boolean[],
