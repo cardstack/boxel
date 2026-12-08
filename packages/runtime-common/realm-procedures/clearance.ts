@@ -11,14 +11,23 @@ import type {
   RequestContext,
   RequiredPermission,
 } from '../realm.ts';
+import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
 import {
+  AuthenticationError,
+  AuthorizationError,
   CoarseAuthenticationRequired,
   isCoarseRefusal,
   type ArchivedRealmError,
   type CoarseRefusal,
 } from '../router.ts';
-import { coarseRefusalKindOf, type RefusalKind } from './refusal.ts';
-import type { Requester } from './requester.ts';
+import {
+  coarseRefusalKindOf,
+  reasonOfThrown,
+  refusalKindOf,
+  type Refusal,
+  type RefusalKind,
+} from './refusal.ts';
+import type { Requester, RunRequester, UserRequester } from './requester.ts';
 
 // What a call asks for: the permission the realm's permission check tests.
 export type Level = RequiredPermission;
@@ -77,6 +86,63 @@ export interface Clearance {
   gateInputs: GateInputs;
 }
 
+// What Clear produces for a call: the clearance it grants, or its refusal.
+// Tell them apart with `isRefusal`.
+export type Outcome = Clearance | Refusal;
+
+// The refusal a request context describes, for a refusal the realm's
+// pipeline threw as a class while judging a call at `level`: the thrown
+// class's kind and reason, with the requester and effective user the context
+// recorded, so the value names the caller the decision was about (rule E).
+// Undefined for an error that is no refusal, which the caller rethrows.
+export function refusalOf(
+  context: RequestContext,
+  level: Level,
+  error: unknown,
+): Refusal | undefined {
+  let kind = refusalKindOf(error, level);
+  let reason = reasonOfThrown(error);
+  if (kind === undefined || reason === undefined) {
+    return undefined;
+  }
+  // A refusal thrown before the context learned whom it was refusing says so
+  // itself (`RefusedIdentity`); otherwise the context does.
+  let refused =
+    error instanceof AuthenticationError || error instanceof AuthorizationError
+      ? error.refused
+      : undefined;
+  let effectiveUser = refused
+    ? refused.effectiveUser
+    : context.authenticatedUser;
+  return {
+    refusal: true,
+    kind,
+    reason,
+    requester: refused ? refused.requester : requesterOf(context),
+    ...(effectiveUser ? { effectiveUser } : {}),
+    message: (error as Error).message,
+  };
+}
+
+// The requester a run-token call is, from what the realm knows of the run:
+// the token's fields, and the automation card once the run's row is read.
+export function runRequester(run: {
+  runId: string;
+  attempt: number;
+  actsAs: string;
+  automationId?: RealmResourceIdentifier;
+}): RunRequester {
+  return {
+    kind: 'run',
+    bearer: run.actsAs,
+    run: {
+      id: run.runId,
+      attempt: run.attempt,
+      ...(run.automationId ? { automationId: run.automationId } : {}),
+    },
+  };
+}
+
 // The requester a request context describes. The context records identity
 // as the permission check learned it, in several optional fields; this reads
 // them in one fixed order, the most specific marker first.
@@ -94,30 +160,11 @@ export function requesterOf(context: RequestContext): Requester {
   }
   let run = context.automationRun;
   if (run) {
-    return {
-      kind: 'run',
-      bearer: run.actsAs,
-      run: {
-        id: run.runId,
-        attempt: run.attempt,
-        automationId: run.automationId,
-      },
-    };
+    return runRequester(run);
   }
   let oauth = context.oauthCaller;
   if (oauth) {
-    return {
-      kind: 'user',
-      bearer: oauth.user,
-      via: oauth.tabPurpose ? 'tab' : 'oauth',
-      oauth: { clientId: oauth.clientId, scopes: oauth.scopes },
-      limits: {
-        ...(oauth.permissionCeiling
-          ? { ceiling: oauth.permissionCeiling }
-          : {}),
-        ...(oauth.tabPurpose ? { tabPurpose: oauth.tabPurpose } : {}),
-      },
-    };
+    return oauthRequester(oauth);
   }
   let realmAuthority = context.realmAuthority
     ? { realmAuthority: true as const }
@@ -172,6 +219,27 @@ export function requesterOf(context: RequestContext): Requester {
     return { kind: 'anonymous', ...(address ? { address } : {}) };
   }
   return { kind: 'unidentified' };
+}
+
+// The requester an OAuth caller is, whether the realm admitted the caller
+// (and recorded it on the request context) or refused it after the lookup:
+// the user via its token or a tab's, with the client, and the limits the
+// token itself sets.
+export function oauthRequester(
+  caller: NonNullable<RequestContext['oauthCaller']>,
+): UserRequester {
+  return {
+    kind: 'user',
+    bearer: caller.user,
+    via: caller.tabPurpose ? 'tab' : 'oauth',
+    oauth: { clientId: caller.clientId, scopes: caller.scopes },
+    limits: {
+      ...(caller.permissionCeiling
+        ? { ceiling: caller.permissionCeiling }
+        : {}),
+      ...(caller.tabPurpose ? { tabPurpose: caller.tabPurpose } : {}),
+    },
+  };
 }
 
 // The clearance a request context describes, for a call at `level`: a typed

@@ -8,9 +8,31 @@ import type { RequestContext } from './index.ts';
 import { RealmPaths, logger } from './index.ts';
 import { isTransientDefinitionLookupError } from './definition-lookup.ts';
 import { isDefinitionNotReadyError } from './search-bounds.ts';
+import type { Requester } from './realm-procedures/requester.ts';
 
-export class AuthenticationError extends Error {}
-export class AuthorizationError extends Error {}
+// Whom a refusal thrown during admission refused, when the request context
+// cannot say. A run is recorded on the context only once it is admitted, so
+// a run-token call refused after its token decoded carries the run the token
+// names here, and `refusalOf` keeps it (`realm-procedures/clearance.ts`).
+export interface RefusedIdentity {
+  requester: Requester;
+  // Whom the call would have acted as.
+  effectiveUser?: string;
+}
+export class AuthenticationError extends Error {
+  refused?: RefusedIdentity;
+  constructor(message?: string, refused?: RefusedIdentity) {
+    super(message);
+    this.refused = refused;
+  }
+}
+export class AuthorizationError extends Error {
+  refused?: RefusedIdentity;
+  constructor(message?: string, refused?: RefusedIdentity) {
+    super(message);
+    this.refused = refused;
+  }
+}
 // The realm's ACL declining a caller, as distinct from a credential that could
 // not be accepted at all. A request with no credentials the ACL would honor
 // and a caller whose permissions fall short are the two decisions a realm's
@@ -33,6 +55,12 @@ export function isCoarseRefusal(error: unknown): error is CoarseRefusal {
 // (sealed) realm. Surfaced as a 403 carrying an "archived" marker so the
 // client can render the sealed state rather than a generic forbidden error.
 export class ArchivedRealmError extends Error {}
+// A run-token call refused because the person the run acts as is not a direct
+// writer of the run's realm. It answers 403 with the `not-a-direct-writer`
+// code the commit's own check answers. The refusal also ends the run with that
+// reason (`endAutomationRunNotADirectWriter`), so the run's row says why it
+// ended whether the refused call was the commit or one the script made.
+export class RunActsAsNoDirectWriter extends AuthorizationError {}
 // A `const` object (rather than a TS `enum`) so the declaration is
 // erasable and runs under Node's native `--experimental-strip-types`.
 export const AuthenticationErrorMessages = {
