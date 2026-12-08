@@ -60,6 +60,7 @@ import {
   startAutomationRunAttempt,
   waitAutomationRun,
   type AutomationRun,
+  type AutomationRunScriptCreditCaps,
   type AutomationRunOutcome,
 } from '../automation-runs.ts';
 import type { DBAdapter } from '../db.ts';
@@ -710,11 +711,35 @@ async function attemptRun(
       operationsAdmitted,
     );
   }
+  // The credit caps the script is told: the ones admission holds the run
+  // to, each the lower of the card's and the payer's agreed one
+  // (`lowerCreditCap`), and none for a run by hand. A later pass of a run
+  // that waited on a batch tells its script the ones its first pass did, so
+  // the replay takes the same path (ADR 030 §1.6), while admission holds the
+  // pass to the card's as they are now.
+  let scriptCreditCaps: AutomationRunScriptCreditCaps =
+    waited && run.scriptCreditCaps
+      ? run.scriptCreditCaps
+      : agreed
+        ? {
+            dailyCredits: lowerCreditCap(
+              caps.dailyCredits,
+              agreed.dailyCredits,
+            ),
+            monthlyCredits: lowerCreditCap(
+              caps.monthlyCredits,
+              agreed.monthlyCredits,
+            ),
+          }
+        : { dailyCredits: null, monthlyCredits: null };
   if (
-    !(await recordAutomationRunAdmitted(dbAdapter, runId, attempt, {
-      ...caps,
-      seconds: runLimitSeconds,
-    }))
+    !(await recordAutomationRunAdmitted(
+      dbAdapter,
+      runId,
+      attempt,
+      { ...caps, seconds: runLimitSeconds },
+      scriptCreditCaps,
+    ))
   ) {
     log.info(`${tag} left alone: another attempt owns the run, or it ended`);
     return { state: 'left', reason: 'superseded' };
@@ -795,21 +820,7 @@ async function attemptRun(
       caps: {
         ...caps,
         seconds: runLimitSeconds,
-        // The credit caps the run is held to, the ones admission enforces: a
-        // scheduled run's are the lower of the card's and the payer's agreed
-        // ones (`lowerCreditCap`), and a run by hand is held to none.
-        ...(agreed
-          ? {
-              dailyCredits: lowerCreditCap(
-                caps.dailyCredits,
-                agreed.dailyCredits,
-              ),
-              monthlyCredits: lowerCreditCap(
-                caps.monthlyCredits,
-                agreed.monthlyCredits,
-              ),
-            }
-          : { dailyCredits: null, monthlyCredits: null }),
+        ...scriptCreditCaps,
       },
     },
     secondsCap: remainingMs / 1000,

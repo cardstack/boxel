@@ -155,11 +155,13 @@ export interface AutomationScriptInput extends JSONTypes.Object {
     // The limits the run is held to: the card's per-run caps as the run's
     // first admission read them, which every later pass keeps, with
     // `seconds` the run's whole time limit, at most `MAX_RUN_SECONDS`, and
-    // the daily and monthly credit caps admission holds the run to, each the
-    // lower of the card's and the payer's agreed one (`lowerCreditCap`), both
-    // null for a run started by hand, which no credit cap holds. A run that
-    // has waited on a batch has spent part of its time already; `secondsCap`
-    // and `endsAt` are what this pass has.
+    // the daily and monthly credit caps admission held the run's first pass
+    // to, each the lower of the card's and the payer's agreed one
+    // (`lowerCreditCap`), both null for a run started by hand, which no
+    // credit cap holds. A later pass is told the first pass's credit caps
+    // too, though admission holds it to the card's as they are then. A run
+    // that has waited on a batch has spent part of its time already;
+    // `secondsCap` and `endsAt` are what this pass has.
     // A mapped copy of `AutomationCaps`, which a JSON object type takes where
     // the interface itself has no index signature.
     caps: { [Cap in keyof AutomationCaps]: AutomationCaps[Cap] };

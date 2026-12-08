@@ -1503,11 +1503,14 @@ card's as the run's first admission read them (`limits.caps` in
 them from the run's `held_caps`, not the card, so a card edited while the run
 waits changes later runs and not this one, and the replay's script gets the
 caps the first pass's did and takes the same path. `dailyCredits` and
-`monthlyCredits` are the ones admission holds a trigger's run to: each the
-lower of the card's and the one the payer agreed to (`capsSnapshot`), through
-`lowerCreditCap`, so a card that lowers a cap tells its script the lower one,
-`null` where neither is set; a run by hand (Preview, Run now) is held to neither, so both are
-`null`. `seconds` is the run's whole time
+`monthlyCredits` are the ones admission holds a trigger's run's first pass
+to: each the lower of the card's and the one the payer agreed to
+(`capsSnapshot`), through `lowerCreditCap`, so a card that lowers a cap tells
+its script the lower one, `null` where neither is set; a run by hand (Preview,
+Run now) is held to neither, so both are `null`. The run records them in
+`held_caps` (`scriptCreditCaps`), and a later pass tells its script those, so
+the replay takes the same path, though its admission holds it to the card's
+credit caps as they are then. `seconds` is the run's whole time
 limit, never more than `MAX_RUN_SECONDS`; a later pass of a run that waited on
 a batch gets only what its earlier passes left of it (_The time limit_, below).
 

@@ -638,7 +638,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test("a trigger's run tells its script the credit caps the payer agreed to, not the card's", async function (assert) {
+  test("a trigger's run tells its script the payer's agreed credit caps where they are below the card's", async function (assert) {
     let automationId = rri(`${realm.url}${TEST_AUTOMATION_PATH}`);
     await query(dbAdapter, [
       'INSERT INTO automations (automation_id, realm, payer, state, caps_snapshot, trigger_runs, scheduled_since) VALUES (',
@@ -659,8 +659,16 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.strictEqual(calls.length, 1, 'the script ran');
     let { caps } = calls[0].input.automation;
-    assert.strictEqual(caps.dailyCredits, 7);
-    assert.strictEqual(caps.monthlyCredits, 70);
+    assert.strictEqual(
+      caps.dailyCredits,
+      7,
+      'the agreed daily cap, where the card sets none',
+    );
+    assert.strictEqual(
+      caps.monthlyCredits,
+      70,
+      "the agreed monthly cap, below the card's",
+    );
     assert.strictEqual(
       caps.seconds,
       300,

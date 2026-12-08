@@ -1719,6 +1719,73 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('a later pass tells its script the credit caps its first pass did, when the card’s credit cap is lowered while the run waits', async function (assert) {
+    await switchOn(BATCHED);
+    let first: RunCommandArgs[] = [];
+    let run = await newRun(BATCHED, { trigger: 'nightly' });
+    let result = await attempt(run, {
+      calls: first,
+      reservationId: 7,
+      answer: sendsBatch(run, 7),
+    });
+    assert.strictEqual(result.state, 'waiting', JSON.stringify(result));
+    let told = {
+      dailyCredits: null,
+      monthlyCredits: SPENDING_CAPS.monthlyCredits,
+    };
+    let { dailyCredits, monthlyCredits } = inputOf(first).automation.caps;
+    assert.deepEqual(
+      { dailyCredits, monthlyCredits },
+      told,
+      'the first pass’s script is told the card’s credit caps',
+    );
+    let waiting = (await getAutomationRun(dbAdapter, run.id))!;
+    assert.deepEqual(
+      waiting.scriptCreditCaps,
+      told,
+      'and the run records them',
+    );
+    await query(dbAdapter, [
+      "UPDATE ai_batches SET state = 'completed' WHERE run_id =",
+      param(run.id),
+    ]);
+
+    // The card's monthly credit cap is lowered while the run waits on its
+    // batch, which doesn't pause the automation.
+    await realm.write(
+      `${BATCHED}.json`,
+      automationCard(BATCHED, {
+        caps: { ...SPENDING_CAPS, monthlyCredits: 1_500 },
+        batchedAI: true,
+      })[`${BATCHED}.json`],
+    );
+    await realm.indexing();
+
+    let later: RunCommandArgs[] = [];
+    result = await attempt(await pendAgain(waiting), {
+      calls: later,
+      reservationId: 8,
+      answer: completes,
+    });
+    assert.strictEqual(result.state, 'complete', JSON.stringify(result));
+    assert.strictEqual(
+      inputOf(later).replayFrom,
+      waiting.startedAt,
+      'a later pass',
+    );
+    ({ dailyCredits, monthlyCredits } = inputOf(later).automation.caps);
+    assert.deepEqual(
+      { dailyCredits, monthlyCredits },
+      told,
+      'the replay’s script is told the credit caps its first pass was, so it takes the same path',
+    );
+    assert.deepEqual(
+      (await getAutomationRun(dbAdapter, run.id))?.scriptCreditCaps,
+      told,
+      'the run keeps them recorded',
+    );
+  });
+
   test('a later pass replays the run from its first start, and one whose tab doesn’t replay it puts the run back to waiting with its base as it was', async function (assert) {
     await switchOn(BATCHED);
     let run = await pendAgain(
