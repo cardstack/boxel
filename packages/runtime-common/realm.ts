@@ -599,6 +599,7 @@ import { TRANSPILE_VERSION, transpileJS } from './transpile.ts';
 import { moduleSchemaChanged } from './module-schema-change.ts';
 import { recordModuleCompile } from './module-compile-stats.ts';
 import type {
+  AnonymousRouteOptions,
   CoarseRefusal,
   Method,
   Route,
@@ -3496,6 +3497,10 @@ interface RequestDispatch {
   // the request's path alone (a capture, a hashed stylesheet, a reserved or
   // partially written path) has none, and no OAuth token reaches it.
   route?: { method: string; mimeType: string; path: string };
+  // The entry of `Realm.routeDescriptions` this dispatch is, where `route`
+  // doesn't name it: the hashed stylesheet serve, which dispatches on its path
+  // and so has no route for an OAuth token's scopes to match.
+  described?: { method: string; mimeType: string; path: string };
   coarseReadOnly?: boolean;
   appliesArchivedSeal?: boolean;
   // The dispatch admits a verified user the ACL refused in a realm with no
@@ -3541,7 +3546,16 @@ export type DispatchDescription =
       grantableBytes: boolean;
       operationalEndpoint: boolean;
       aclOnly: boolean;
+      takesRunWrites: boolean;
+      anonymous?: AnonymousRouteOptions;
     };
+
+// The hashed stylesheet serve as `Realm.routeDescriptions` lists it.
+const SCOPED_CSS_SERVE = {
+  method: 'GET' as const,
+  mimeType: '*' as const,
+  path: `/${SCOPED_CSS_SERVING_PREFIX}*` as const,
+};
 
 type CoarseAdmission = (
   request: Request,
@@ -11081,6 +11095,7 @@ export class Realm {
       return {
         ...APPLIES_ARCHIVED_SEAL,
         anonymous: ANONYMOUS_STYLESHEET,
+        described: SCOPED_CSS_SERVE,
         handle: () => this.serveHashedScopedCSS(request, requestContext),
       };
     }
@@ -11583,9 +11598,7 @@ export class Realm {
     return [
       ...this.#router.routes(),
       {
-        method: 'GET' as const,
-        mimeType: '*' as const,
-        path: `/${SCOPED_CSS_SERVING_PREFIX}*` as const,
+        ...SCOPED_CSS_SERVE,
         consumesCoarseOutcome: true,
         coarseReadOnly: false,
         appliesArchivedSeal: true,
@@ -11593,6 +11606,8 @@ export class Realm {
         grantableBytes: false,
         operationalEndpoint: false,
         aclOnly: false,
+        takesRunWrites: false,
+        anonymous: ANONYMOUS_STYLESHEET,
       },
       ...ROUTER_METHODS.map((method) => ({
         method,
@@ -11605,8 +11620,25 @@ export class Realm {
         grantableBytes: method === 'GET' || method === 'HEAD',
         operationalEndpoint: false,
         aclOnly: false,
+        takesRunWrites: false,
       })),
     ];
+  }
+
+  // Which entry of `routeDescriptions()` would answer `request`, without
+  // running it, so a check can confirm a request reaches the route it means
+  // to. Undefined for a dispatch on the request's path that the list leaves
+  // out (a capture, a reserved or partially written path), and for a request
+  // the realm redirects or reads as another method before it dispatches.
+  async routeFor(
+    request: Request,
+  ): Promise<{ method: string; mimeType: string; path: string } | undefined> {
+    let dispatch = this.#routeRequest(
+      request,
+      this.paths.local(new URL(request.url)),
+      await this.createRequestContext('read'),
+    );
+    return dispatch.route ?? dispatch.described;
   }
 
   // Requests for the root of the realm without a trailing slash aren't
