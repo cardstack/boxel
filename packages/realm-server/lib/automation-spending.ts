@@ -23,6 +23,7 @@ import {
   type RealmResourceIdentifier,
 } from '@cardstack/runtime-common';
 import type { AutomationRow } from '@cardstack/runtime-common/automations';
+import { lowerCreditCap } from '@cardstack/runtime-common/automation-run-limits';
 import {
   automationCreditsSince,
   boxelCreditsText,
@@ -247,18 +248,6 @@ async function spendingRefusal(
 // AI requests only when the snapshot turned on `batchedAI` (the batch path
 // refuses a submit otherwise) and it isn't a Preview (the batch path refuses
 // a Preview's submit too).
-// The lower of two credit caps, where null (or a cap the snapshot doesn't
-// name) is no limit.
-export function lowerCreditCap(
-  card: number | null | undefined,
-  agreed: number | null | undefined,
-): number | null {
-  let caps = [card, agreed].filter(
-    (cap): cap is number => typeof cap === 'number',
-  );
-  return caps.length === 0 ? null : Math.min(...caps);
-}
-
 function ceilingCaps(
   run: AutomationRun,
   caps: AutomationCaps,
