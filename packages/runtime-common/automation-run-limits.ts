@@ -202,8 +202,9 @@ function withinSnapshot(
 
 // The daily or monthly credit cap a scheduled run is held to: the lower of
 // the card's and the one its payer agreed to (the caps snapshot), where null,
-// or a cap the snapshot doesn't name, is no limit. Admission enforces it, and
-// a run's script is told it.
+// or a cap the snapshot doesn't name, is no limit. Admission enforces it
+// (`buildAdmitSpending`), so anything that tells a run its credit caps uses it
+// too.
 export function lowerCreditCap(
   card: number | null | undefined,
   agreed: number | null | undefined,
