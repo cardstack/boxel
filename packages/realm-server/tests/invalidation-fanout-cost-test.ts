@@ -295,9 +295,9 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   // A realm named by a registered prefix stores its dependencies in prefix
-  // form, which only the virtual network can spell, so its walk goes node by
-  // node and must still reach every dependent.
-  test('a realm named by a prefix reaches its prefix-form dependents', async function (assert) {
+  // form. The one-query walk spells the realm's own rows in that form, so the
+  // prefixed realm's walk is one query and reaches every dependent.
+  test('a realm named by a prefix reaches its prefix-form dependents in one query', async function (assert) {
     virtualNetwork.addRealmMapping('@fanout-test/realm/', testRealm);
     let entries = [{ path: 'hub.json', deps: [] as string[] }];
     for (let i = 0; i < 5; i++) {
@@ -309,13 +309,23 @@ module(basename(import.meta.filename), function (hooks) {
     await seed(entries);
     let [stored] = (await adapter.execute(
       `SELECT deps FROM boxel_index WHERE url = $1`,
-      { bind: [`${testRealm}mid/0.json`] },
+      { bind: [`${testRealm}leaf/0-0.json`] },
     )) as { deps: string[] }[];
     assert.deepEqual(
       stored?.deps,
-      ['@fanout-test/realm/hub.json'],
-      'the dependency is stored in prefix form',
+      ['@fanout-test/realm/mid/0.json'],
+      'a dependency on a card the walk reaches is stored in prefix form',
     );
+    // A dependency may also be stored under the realm's URL, so the walk
+    // follows edges in either spelling.
+    for (let table of ['boxel_index', 'prerendered_html']) {
+      await adapter.execute(`UPDATE ${table} SET deps = $1 WHERE url = $2`, {
+        bind: [
+          JSON.stringify([`${testRealm}mid/4.json`]),
+          `${testRealm}leaf/4-3.json`,
+        ],
+      });
+    }
     for (let split of [false, true]) {
       let { reached, statements } = await measure(
         'prefixed-realm',
@@ -323,6 +333,47 @@ module(basename(import.meta.filename), function (hooks) {
         split,
       );
       assert.strictEqual(reached.size, 26, `split=${split}: hub, mids, leaves`);
+      assert.ok(reached.has('leaf/4-3.json'));
+      assert.ok(
+        statements <= ONE_QUERY_STATEMENTS,
+        `split=${split}: one query (${statements} statements)`,
+      );
+    }
+  });
+
+  // A deeper realm registered under this one gives the rows beneath it a
+  // spelling of its own, which spelling them by this realm's prefix gets
+  // wrong. The virtual network's answer for the reached nodes disagrees, so
+  // the walk goes node by node, which reaches every dependent, including
+  // those stored under the deeper prefix.
+  test('a realm with a deeper prefix registered under it walks node by node', async function (assert) {
+    virtualNetwork.addRealmMapping('@fanout-test/realm/', testRealm);
+    virtualNetwork.addRealmMapping('@fanout-test/nested/', `${testRealm}mid/`);
+    let entries = [{ path: 'hub.json', deps: [] as string[] }];
+    for (let i = 0; i < 5; i++) {
+      entries.push({ path: `mid/${i}.json`, deps: ['hub.json'] });
+      for (let j = 0; j < 4; j++) {
+        entries.push({ path: `leaf/${i}-${j}.json`, deps: [`mid/${i}.json`] });
+      }
+    }
+    await seed(entries);
+    let [stored] = (await adapter.execute(
+      `SELECT deps FROM boxel_index WHERE url = $1`,
+      { bind: [`${testRealm}leaf/0-0.json`] },
+    )) as { deps: string[] }[];
+    assert.deepEqual(
+      stored?.deps,
+      ['@fanout-test/nested/0.json'],
+      'the dependency is stored under the deeper prefix',
+    );
+    for (let split of [false, true]) {
+      let { reached, statements } = await measure(
+        'nested-prefix',
+        'hub.json',
+        split,
+      );
+      assert.strictEqual(reached.size, 26, `split=${split}: hub, mids, leaves`);
+      assert.ok(reached.has('leaf/4-3.json'));
       assert.ok(
         statements > ONE_QUERY_STATEMENTS,
         `split=${split}: node by node (${statements} statements)`,

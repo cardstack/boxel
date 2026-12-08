@@ -553,6 +553,19 @@ interface FanOutWalk {
   stopsAtPass: boolean;
 }
 
+// The node a dependent row `row` is recursed through, as SQL over that row's
+// `url`, `file_alias` and `type`: what `invalidationTraversalAlias` answers.
+// Spelled from `executableExtensions`, with its `.d.ts` exception, so it
+// agrees with the `hasExecutableExtension` the node-by-node walk uses.
+function nextNodeSQL(row: string): string {
+  let executable = executableExtensions
+    .map((extension) => extension.slice(1))
+    .join('|');
+  return `CASE WHEN ${row}.type = 'instance' THEN ${row}.url
+      WHEN ${row}.file_alias IS NOT NULL AND ${row}.url ~ '\\.(${executable})$' AND ${row}.url !~ '\\.d\\.ts$' THEN ${row}.file_alias
+      ELSE ${row}.url END`;
+}
+
 export interface BatchDoneResult extends PendingCleanupResult {
   totalIndexEntries: number;
   // How many times the swap's transaction ran: 1 unless a deadlock or
@@ -5618,17 +5631,26 @@ export class Batch {
 
   // The union of `calculateInvalidations` over `seeds`. On Postgres the whole
   // closure is one recursive query, so a change that reaches N cards costs
-  // one statement per walk rather than three or four per card.
+  // one statement per walk rather than three or four per card, and the
+  // worker holds only the dependents' URLs rather than every node's scan.
   async #dependentsOf(seeds: string[], walk: FanOutWalk): Promise<string[]> {
     if (seeds.length === 0) {
       return [];
     }
     if (this.#dbAdapter.kind === 'pg') {
-      let walked = await this.#walkDependentsInOneQuery(
-        seeds,
-        walk.followRenderEdges,
-        walk.stopsAtPass ? this.nodeResolvedInvalidations : [],
-      );
+      let stopAt = walk.stopsAtPass ? this.nodeResolvedInvalidations : [];
+      let walked =
+        this.#prefixSpelling(this.realmURL.href) === null
+          ? await this.#walkDependentsInOneQuery(
+              seeds,
+              walk.followRenderEdges,
+              stopAt,
+            )
+          : await this.#walkRealmEdgesInOneQuery(
+              seeds,
+              walk.followRenderEdges,
+              stopAt,
+            );
       if (walked) {
         return walked;
       }
@@ -5657,7 +5679,8 @@ export class Batch {
   // (ADR 002 §1.2), so the query can't spell a node it reaches itself. Each
   // seed carries the spelling the virtual network gives it. Every other node
   // is a row of this realm, so the query runs only for a realm with no
-  // registered prefix, where those rows have no second spelling; a node the
+  // registered prefix, where those rows have no second spelling (a realm with
+  // one takes `#walkRealmEdgesInOneQuery`); a node the
   // virtual network spells all the same (a URL mapping) is caught afterwards.
   // Either way it answers `undefined`, and the caller walks node by node.
   async #walkDependentsInOneQuery(
@@ -5707,15 +5730,7 @@ export class Batch {
         sources.push(containing('boxel_index', 'relationship_deps'));
       }
     }
-    // A node is what `invalidationTraversalAlias` recurses through.
-    // Spelled from `executableExtensions`, with its `.d.ts` exception, so it
-    // agrees with the `hasExecutableExtension` the node-by-node walk uses.
-    let executable = executableExtensions
-      .map((extension) => extension.slice(1))
-      .join('|');
-    let nextNode = `CASE WHEN e.type = 'instance' THEN e.url
-      WHEN e.file_alias IS NOT NULL AND e.url ~ '\\.(${executable})$' AND e.url !~ '\\.d\\.ts$' THEN e.file_alias
-      ELSE e.url END`;
+    let nextNode = nextNodeSQL('e');
     // The walk's rows are (node, spelling, url): the node to recurse through,
     // its second spelling, and the dependent that led to it. UNION drops a
     // row the walk has already produced, which ends it on a cycle.
@@ -5742,6 +5757,121 @@ export class Batch {
     let urls = new Set<string>();
     for (let { node, url } of rows) {
       if (this.#prefixSpelling(node) !== null) {
+        return undefined;
+      }
+      urls.add(url);
+    }
+    return [...urls];
+  }
+
+  // The same walk as `calculateInvalidations`, for a realm with a registered
+  // prefix, as one recursive query over the realm's own dependency edges.
+  //
+  // Such a realm's dependencies are stored in prefix form, and every realm
+  // that uses one of its modules or cards names it in that same form. A GIN
+  // probe for a prefix-form dependency therefore fetches the matching rows of
+  // every realm, and rechecks each by reading its `deps`, only to discard all
+  // but this realm's. The walk instead reads the realm's own rows once,
+  // unnests the dependencies that name the realm, and follows those edges in
+  // the database.
+  //
+  // An edge is kept in URL form: a dependency spelled under the realm's
+  // prefix is rewritten to the realm's URL followed by the rest of it, the
+  // textual form a prefix mapping has. A node then matches an edge on its URL
+  // alone, as the probe walk matches it on either of its spellings. The
+  // virtual network stays the authority on spelling (ADR 002 §1.2): every seed
+  // and every node the walk reached is checked against its answer, and a node
+  // it spells otherwise (a deeper realm registered under this one, a URL
+  // mapping) makes the query answer `undefined`, so the caller walks node by
+  // node.
+  async #walkRealmEdgesInOneQuery(
+    seeds: string[],
+    followRenderEdges: boolean,
+    // Nodes the walk does not cross (see `FanOutWalk.stopsAtPass`).
+    stopAt: string[],
+  ): Promise<string[] | undefined> {
+    let realm = this.realmURL.href;
+    let prefix = this.#prefixSpelling(realm);
+    if (prefix === null) {
+      return undefined;
+    }
+    let spelledByPrefix = (node: string) =>
+      this.#prefixSpelling(node) ===
+      (node.startsWith(realm) ? prefix + node.slice(realm.length) : null);
+    if (!seeds.every(spelledByPrefix)) {
+      return undefined;
+    }
+    let notDeleted = 'AND (i.is_deleted = false OR i.is_deleted IS NULL)';
+    let sources: Expression[] = [
+      [
+        'SELECT i.url, i.file_alias, i.type, i.deps AS deps FROM boxel_index_pending i WHERE i.realm_url =',
+        param(realm),
+        'AND i.staging_id =',
+        param(this.#stagingId),
+      ],
+      [
+        'SELECT i.url, i.file_alias, i.type, i.deps FROM boxel_index i WHERE i.realm_url =',
+        param(realm),
+        notDeleted,
+      ],
+    ];
+    if (followRenderEdges) {
+      sources.push([
+        'SELECT i.url, i.file_alias, i.type, i.deps FROM prerendered_html i WHERE i.realm_url =',
+        param(realm),
+      ]);
+      if (this.#splitPrerenderHtml) {
+        sources.push([
+          'SELECT i.url, i.file_alias, i.type, i.relationship_deps FROM boxel_index i WHERE i.realm_url =',
+          param(realm),
+          notDeleted,
+        ]);
+      }
+    }
+    // `edges` holds (dep, url, node): a dependency of this realm in URL form,
+    // the row that depends on it, and the node that row is recursed through.
+    // The walk's rows are (node, url) as in the probe walk, and UNION drops a
+    // row the walk has already produced, which ends it on a cycle.
+    let rows = (await this.#query([
+      'WITH RECURSIVE resolved AS (SELECT CAST(',
+      param(JSON.stringify(stopAt)),
+      'AS jsonb) AS nodes),',
+      'edges AS MATERIALIZED (SELECT CASE WHEN left(d.dep, length(CAST(',
+      param(prefix),
+      'AS text))) =',
+      param(prefix),
+      'THEN',
+      param(realm),
+      '|| substr(d.dep, length(CAST(',
+      param(prefix),
+      'AS text)) + 1) ELSE d.dep END AS dep, e.url,',
+      nextNodeSQL('e'),
+      'AS node FROM (',
+      ...sources.flatMap((source, index) =>
+        index === 0 ? source : ['UNION ALL', ...source],
+      ),
+      ') e CROSS JOIN LATERAL jsonb_array_elements_text(e.deps) d(dep)',
+      'WHERE left(d.dep, length(CAST(',
+      param(prefix),
+      'AS text))) =',
+      param(prefix),
+      'OR left(d.dep, length(CAST(',
+      param(realm),
+      'AS text))) =',
+      param(realm),
+      '),',
+      'walk(node, url) AS (',
+      'SELECT s, NULL::text FROM jsonb_array_elements_text(CAST(',
+      param(JSON.stringify(seeds)),
+      'AS jsonb)) s',
+      'UNION',
+      'SELECT e.node, e.url FROM walk w CROSS JOIN resolved JOIN edges e ON e.dep = w.node',
+      'WHERE NOT (resolved.nodes ? w.node)',
+      ') SELECT DISTINCT node, url FROM walk WHERE url IS NOT NULL',
+    ] as Expression)) as { node: string; url: string }[];
+    let urls = new Set<string>();
+    for (let { node, url } of rows) {
+      if (!spelledByPrefix(node)) {
         return undefined;
       }
       urls.add(url);
