@@ -1,3 +1,4 @@
+import { bearerChallenge } from '../../lib/oauth-provider/resource.ts';
 import { randomBytes } from 'node:crypto';
 import { v4 as uuidv4 } from 'uuid';
 import type { PgAdapter } from '@cardstack/postgres';
@@ -116,10 +117,14 @@ export function listWorkspacesHost(
   dbAdapter: DBAdapter,
   issuer: string,
 ): ListWorkspacesHost {
+  let resource = boxelApiResource(buildRegistry(issuer), issuer);
   return {
     dbAdapter,
     matrixClient: testMatrixClient(),
-    oauthScopes: boxelApiResource(buildRegistry(issuer), issuer).scopes,
+    oauthResource: {
+      scopes: resource.scopes,
+      challenge: (options) => bearerChallenge(issuer, resource, options),
+    },
   };
 }
 

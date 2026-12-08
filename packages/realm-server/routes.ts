@@ -1,3 +1,4 @@
+import { bearerChallenge } from './lib/oauth-provider/resource.ts';
 import type {
   ChangeJournal,
   DBAdapter,
@@ -490,11 +491,15 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.get(
     '/_user-realms',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    // Without the provider no OAuth token reaches the route, so the
-    // procedure has no scope to name.
     handleFetchWorkspaceList({
       ...args,
-      oauthScopes: boxelApi?.resource.scopes ?? [],
+      oauthResource: boxelApi
+        ? {
+            scopes: boxelApi.resource.scopes,
+            challenge: (options) =>
+              bearerChallenge(boxelApi.issuer, boxelApi.resource, options),
+          }
+        : undefined,
     }),
   );
   router.patch(

@@ -7,11 +7,14 @@
 // The list is the user's own, and only ever the requester's: nothing in the
 // input names a user. `realms` is the list as the account stores it
 // (`app.boxel.realms`, in Matrix). `reachableRealms` is the part of it the
-// caller can still open on this realm server, in list order, each marked
-// archived or not and with what the caller may do there
-// (`fetchReachableRealms`, capped by the caller's ceiling): not the realms
+// user can still open on this realm server, in list order, each marked
+// archived or not and with what this caller may do there
+// (`fetchReachableRealms`, held to the caller's ceiling): not the realms
 // whose permission was revoked, that were deleted, that are published copies,
-// or that another realm server serves. Nothing is cached, so a permission
+// or that another realm server serves. A realm the caller's own credential
+// can't use is still listed, since the route lists it, with what the caller
+// may do there, which may be nothing: a caller that wants only the realms its
+// credential can use reads `actions`. Nothing is cached, so a permission
 // removed between two calls is gone on the second.
 //
 // What the credential itself limits is refused here, as `jwtMiddleware`
@@ -32,7 +35,7 @@ import { AuthenticationErrorMessages } from '@cardstack/runtime-common/router';
 import {
   realmPermissionScopes,
   stepUpScopes,
-  type OAuthScope,
+  type RealmOAuthResource,
 } from '@cardstack/runtime-common/oauth-route-admission';
 import type { OperationDescriptor } from '@cardstack/runtime-common/realm-procedures/procedure';
 import {
@@ -45,10 +48,12 @@ import type { ServerProcedure } from '../procedure.ts';
 export type ListWorkspacesInput = Record<string, never>;
 
 export interface ListWorkspacesHost extends WorkspaceListDeps {
-  // The scopes of the OAuth resource the caller's token is for, which a
-  // ceiling refusal names the step-up scopes from (ADR 021 §1.3): the Boxel
-  // API's on the route, the connector's own at `/mcp`.
-  oauthScopes: readonly OAuthScope[];
+  // The OAuth resource the caller's token is for, where there is one: its
+  // scopes, which a ceiling refusal names the step-up scopes from (ADR 021
+  // §1.3), and the challenge the adapter words that refusal with. The Boxel
+  // API's on the route, the connector's own at `/mcp`. Undefined without the
+  // provider, when no OAuth token reaches the procedure.
+  oauthResource?: Pick<RealmOAuthResource, 'scopes' | 'challenge'>;
 }
 
 export interface WorkspaceList {
@@ -106,7 +111,7 @@ export const listWorkspaces: ServerProcedure<
         scope: stepUpScopes(
           requester.oauth.scopes,
           realmPermissionScopes(
-            host.oauthScopes,
+            host.oauthResource?.scopes ?? [],
             listWorkspacesDescriptor.level,
           ),
         ),

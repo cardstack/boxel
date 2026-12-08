@@ -4,6 +4,7 @@ import { basename, join } from 'path';
 import fsExtra from 'fs-extra';
 import { dirSync } from 'tmp';
 import { v4 as uuidv4 } from 'uuid';
+import Koa from 'koa';
 import supertest from 'supertest';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
@@ -48,6 +49,9 @@ import {
   oauthIssuer,
 } from '../../lib/oauth-provider/registry.ts';
 import { requesterFromOAuthCaller } from '../../realm-procedures/requester.ts';
+import { setRequester } from '../../middleware/index.ts';
+import { handleFetchWorkspaceList } from '../../handlers/handle-workspace-list.ts';
+import { bearerChallenge } from '../../lib/oauth-provider/resource.ts';
 import { listWorkspaces } from '../../realm-procedures/procedures/list-workspaces.ts';
 import type { RealmHttpServer as Server } from '../../server.ts';
 import { testRealmURL } from './helpers.ts';
@@ -452,6 +456,56 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       assert.deepEqual(
         list.reachableRealms.map(({ url }) => url),
         [realm('shared'), realm('own')],
+      );
+    });
+
+    test('the adapter answers a ceiling refusal as the Boxel API’s own 403 insufficient_scope', async function (assert) {
+      // No request reaches this through the route: `jwtMiddleware` admits an
+      // OAuth token only on a route its scope maps, which gives it a ceiling.
+      // So the adapter is mounted alone, behind a stand-in for the middleware
+      // that identifies a caller whose scopes read no realm.
+      let user = await registerListUser('list-no-scope');
+      let resource = boxelApiResource(
+        buildRegistry(testRealmURL.origin),
+        testRealmURL.origin,
+      );
+      let requester = requesterFromOAuthCaller(
+        {
+          user: user.userId,
+          userId: 'unused',
+          grantId: 'unused',
+          clientId: 'boxel-cli',
+          scopes: ['boxel:spend-credit'],
+          grantCreatedAt: Math.floor(Date.now() / 1000),
+        },
+        resource,
+      );
+      let app = new Koa();
+      app.use(async (ctxt, next) => {
+        ctxt.state.token = { user: user.userId };
+        setRequester(ctxt, requester);
+        await next();
+      });
+      app.use(
+        handleFetchWorkspaceList(
+          listWorkspacesHost(context.dbAdapter, testRealmURL.origin),
+        ),
+      );
+
+      let response = await supertest(app.callback()).get('/_user-realms');
+      assert.strictEqual(response.status, 403, response.text);
+      let scope = ['boxel:spend-credit', 'boxel:read', 'boxel:write'];
+      assert.deepEqual(response.body, {
+        error: 'insufficient_scope',
+        scope: scope.join(' '),
+      });
+      assert.strictEqual(
+        response.headers['www-authenticate'],
+        bearerChallenge(testRealmURL.origin, resource, {
+          error: 'insufficient_scope',
+          scope,
+        }),
+        'the challenge the Boxel API’s admission would give',
       );
     });
 

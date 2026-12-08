@@ -1,6 +1,7 @@
 import type Koa from 'koa';
 import * as Sentry from '@sentry/node';
 import { logger, SupportedMimeType } from '@cardstack/runtime-common';
+import type { ChallengeWording } from '@cardstack/runtime-common/realm-procedures/http';
 import {
   isRefusal,
   type Refusal,
@@ -41,23 +42,28 @@ export function handleFetchWorkspaceList(
     // can't be read: a route wired without the middleware that identifies the
     // caller is a wiring fault, and throws as one.
     let requester = requesterOfRequest(ctxt);
-    await answer(ctxt, 'workspace list', async (user) => {
-      let list = await listWorkspaces({}, requester, deps);
-      if (list === undefined || isRefusal(list)) {
-        return list;
-      }
-      return {
-        type: 'user-realms',
-        id: user,
-        attributes: {
-          realms: list.realms,
-          reachableRealms: list.reachableRealms.map(({ url, archived }) => ({
-            url,
-            archived,
-          })),
-        },
-      };
-    });
+    await answer(
+      ctxt,
+      'workspace list',
+      async (user) => {
+        let list = await listWorkspaces({}, requester, deps);
+        if (list === undefined || isRefusal(list)) {
+          return list;
+        }
+        return {
+          type: 'user-realms',
+          id: user,
+          attributes: {
+            realms: list.realms,
+            reachableRealms: list.reachableRealms.map(({ url, archived }) => ({
+              url,
+              archived,
+            })),
+          },
+        };
+      },
+      deps.oauthResource?.challenge,
+    );
   };
 }
 
@@ -191,8 +197,8 @@ export function handleFetchDisplayName(
   };
 }
 
-// Answers with what `read` finds for the caller: 401 with its message when
-// it refuses them, 404 when this server keeps no account for them, and 503
+// Answers with what `read` finds for the caller: a refusal as the refusal
+// is worded (below), 404 when this server keeps no account for them, and 503
 // when the Matrix server or the database can't be read, never an empty
 // answer that a caller could take for the real one.
 async function answer(
@@ -201,6 +207,7 @@ async function answer(
   read: (
     user: string,
   ) => Promise<Record<string, unknown> | undefined | Refusal>,
+  challenge?: ChallengeWording,
 ) {
   let user = requestUser(ctxt);
   if (!user) {
@@ -221,12 +228,28 @@ async function answer(
     );
     return;
   }
-  // A refusal the procedure makes. None reaches here through the route:
-  // `jwtMiddleware` admits only a user, and only an OAuth token whose scope
-  // maps the route, which is one with a realm permission and so a ceiling.
-  // Were one to, it is worded as the refusal of a caller the route can't
-  // identify, not as the realm's OAuth challenge.
+  // A refusal the procedure makes. An OAuth caller refused at its ceiling
+  // is answered as the Boxel API's own admission answers one (`403
+  // insufficient_scope`, the challenge and the body naming the step-up
+  // scopes), so the adapter words every refusal the procedure can make,
+  // whether or not the route's middleware lets one through today. Any other
+  // refusal is a 401 with the refusal's message.
   if (isRefusal(data)) {
+    if (data.reason.code === 'ceiling-exceeded') {
+      if (!challenge) {
+        throw new Error(
+          'a ceiling refusal needs the OAuth resource to word its challenge',
+        );
+      }
+      let { scope } = data.reason;
+      ctxt.status = 403;
+      ctxt.set(
+        'WWW-Authenticate',
+        challenge({ error: 'insufficient_scope', scope }),
+      );
+      ctxt.body = { error: 'insufficient_scope', scope: scope.join(' ') };
+      return;
+    }
     await sendResponseForUnauthorizedRequest(ctxt, data.message);
     return;
   }
