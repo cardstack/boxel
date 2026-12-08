@@ -547,6 +547,10 @@ interface FanOutWalk {
   references: Map<string, Promise<ReferencingItem[]>>;
   followRenderEdges: boolean;
   visited: Set<string>;
+  // Whether the walk stops at what the pass already visits. A fan-out that
+  // grows the pass does, since everything past such a node is already in the
+  // pass; `reach` does not, since it asks what a change reaches on its own.
+  stopsAtPass: boolean;
 }
 
 export interface BatchDoneResult extends PendingCleanupResult {
@@ -5044,6 +5048,37 @@ export class Batch {
     await this.#fanOut(urls);
   }
 
+  // The URLs a pass invalidating `urls` would visit, read from the index as
+  // this batch sees it: its own staged rows, and the committed rows for
+  // everything it has not staged. The same walk `invalidate()` runs for the
+  // pass's index visit, but it stages nothing and stops at nothing this pass
+  // already visits, so it answers what another pass over `urls` would do
+  // rather than what it would add to this one.
+  async reach(urls: URL[]): Promise<Set<string>> {
+    await this.ready;
+    let walk: FanOutWalk = {
+      references: new Map(),
+      followRenderEdges: !this.#splitPrerenderHtml,
+      visited: new Set(),
+      stopsAtPass: false,
+    };
+    let reached = new Set<string>();
+    let aliases: string[] = [];
+    for (let seedsOfURL of await this.#invalidationSeedsFor(urls)) {
+      for (let seed of seedsOfURL) {
+        reached.add(seed);
+        let alias = trimExecutableExtension(rri(seed));
+        if (alias) {
+          aliases.push(alias);
+        }
+      }
+    }
+    for (let dependent of await this.#dependentsOf(aliases, walk)) {
+      reached.add(dependent);
+    }
+    return reached;
+  }
+
   // Adds `urls` to the pass as render-only dependents, with every renderer
   // that reaches them through render or index edges, leaving out what the
   // pass already visits. Their rows are stamped at commit and their HTML is
@@ -5053,6 +5088,7 @@ export class Batch {
       references: new Map(),
       followRenderEdges: true,
       visited: new Set(),
+      stopsAtPass: true,
     };
     for (let renderer of [...urls, ...(await this.#dependentsOf(urls, walk))]) {
       if (!this.#invalidations.has(renderer)) {
@@ -5082,12 +5118,14 @@ export class Batch {
       references: new Map(),
       followRenderEdges: !this.#splitPrerenderHtml,
       visited: new Set(),
+      stopsAtPass: true,
     };
     let renderFanOut: FanOutWalk | undefined = this.#splitPrerenderHtml
       ? {
           references: fanOut.references,
           followRenderEdges: true,
           visited: new Set(),
+          stopsAtPass: true,
         }
       : undefined;
     let invalidations = new Set<string>();
@@ -5547,7 +5585,8 @@ export class Batch {
   ): Promise<string[]> {
     if (
       walk.visited.has(resolvedPath) ||
-      this.nodeResolvedInvalidations.includes(rri(resolvedPath))
+      (walk.stopsAtPass &&
+        this.nodeResolvedInvalidations.includes(rri(resolvedPath)))
     ) {
       return [];
     }
@@ -5588,6 +5627,7 @@ export class Batch {
       let walked = await this.#walkDependentsInOneQuery(
         seeds,
         walk.followRenderEdges,
+        walk.stopsAtPass ? this.nodeResolvedInvalidations : [],
       );
       if (walked) {
         return walked;
@@ -5623,6 +5663,8 @@ export class Batch {
   async #walkDependentsInOneQuery(
     seeds: string[],
     followRenderEdges: boolean,
+    // Nodes the walk does not cross (see `FanOutWalk.stopsAtPass`).
+    stopAt: string[],
   ): Promise<string[] | undefined> {
     let realm = this.realmURL.href;
     if (this.#prefixSpelling(realm) !== null) {
@@ -5679,7 +5721,7 @@ export class Batch {
     // row the walk has already produced, which ends it on a cycle.
     let rows = (await this.#query([
       'WITH RECURSIVE resolved AS (SELECT CAST(',
-      param(JSON.stringify(this.nodeResolvedInvalidations)),
+      param(JSON.stringify(stopAt)),
       'AS jsonb) AS nodes),',
       'walk(node, spelling, url) AS (',
       'SELECT s->>0, s->>1, NULL::text FROM jsonb_array_elements(CAST(',

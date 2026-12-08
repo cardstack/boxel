@@ -67,6 +67,10 @@ import {
 import type { IndexingProgressEvent } from './worker.ts';
 import { progressLaneOf } from './jobs/queue-claim.ts';
 import { throwIfJobReleased } from './queue.ts';
+import {
+  PassHandedOff,
+  type PassHandoff,
+} from './index-runner/pass-handoff.ts';
 import { IndexRunnerDependencyManager } from './index-runner/dependency-resolver.ts';
 import { resolveModuleCacheContext } from './index-runner/prewarm-modules.ts';
 import {
@@ -293,6 +297,8 @@ export class IndexRunner {
   ) => IncrementalArgs;
   // See the constructor's `aroundPeerRevisit`.
   #aroundPeerRevisit?: <T>(revisit: () => Promise<T>) => Promise<T>;
+  // See the constructor's `handoff`.
+  #handoff?: PassHandoff;
   // URLs this pass's commit validation added to its invalidation set, in the
   // order the rounds added them. Reported with the pass's invalidations, so
   // the event announcing the pass names them too.
@@ -360,6 +366,7 @@ export class IndexRunner {
     onInvalidationsReady,
     followUpJobArgs,
     aroundPeerRevisit,
+    handoff,
     prerenderer,
     auth,
     fetch,
@@ -414,6 +421,11 @@ export class IndexRunner {
     // Wraps each commit-validation round that re-visits what a peer's commit
     // left stale, so the caller can tell that work apart from the pass's own.
     aroundPeerRevisit?<T>(revisit: () => Promise<T>): Promise<T>;
+    // Lets an incremental pass hand its work to the queued pass behind it in
+    // its lane and stop without committing (see `PassHandoff`). The pass
+    // stops at the first visit boundary after the handoff, throwing
+    // `PassHandedOff`.
+    handoff?: PassHandoff;
   }) {
     this.#indexWriter = indexWriter;
     this.#realmPaths = new RealmPaths(realmURL, virtualNetwork);
@@ -436,6 +448,7 @@ export class IndexRunner {
     this.#onInvalidationsReady = onInvalidationsReady;
     this.#followUpJobArgs = followUpJobArgs;
     this.#aroundPeerRevisit = aroundPeerRevisit;
+    this.#handoff = handoff;
     this.#prerenderer = prerenderer;
     this.#auth = auth;
     this.#fetch = fetch;
@@ -842,6 +855,12 @@ export class IndexRunner {
       }
       let resumedRows = current.batch.resumedRows;
       let resumedSkipped = 0;
+      current.#handoff?.watch({
+        visits: () => current.batch.invalidations,
+        remaining: () => totalFiles - filesCompleted,
+        reach: async (urls) =>
+          await current.batch.reach(urls.map((url) => new URL(url))),
+      });
       let loopStart = Date.now();
       await current.#runVisitLoop(invalidations, {
         skipReason: (url) => {
@@ -877,6 +896,7 @@ export class IndexRunner {
             filesCompleted,
             totalFiles,
           });
+          current.#throwIfHandedOff();
         },
       });
       if (resumedSkipped > 0) {
@@ -885,6 +905,11 @@ export class IndexRunner {
         );
       }
       visitLoopMs = Date.now() - loopStart;
+
+      // No handoff starts once the commit does, so the pass either commits
+      // or hands off, never both.
+      await current.#handoff?.stop();
+      current.#throwIfHandedOff();
 
       let finalizeStart = Date.now();
       let { totalIndexEntries, ...commit } = await current.batch.done({
@@ -919,6 +944,7 @@ export class IndexRunner {
       current.#notifyRenderAgainAtCommit();
       current.stats.totalIndexEntries = totalIndexEntries;
     } finally {
+      await current.#handoff?.stop();
       current.#onProgress?.({
         type: 'indexing-finished',
         realmURL: current.realmURL.href,
@@ -968,6 +994,16 @@ export class IndexRunner {
         ...(swapCommit ?? {}),
       },
     };
+  }
+
+  // Ends the pass at a visit boundary once its work was handed to a queued
+  // pass. Thrown past the visit loop's per-file error handling, like a
+  // released job, so nothing is recorded for the files it did not reach.
+  #throwIfHandedOff() {
+    let toJobId = this.#handoff?.handedOffTo;
+    if (toJobId !== undefined) {
+      throw new PassHandedOff(toJobId);
+    }
   }
 
   // Which of `removals` have a file on disk again, read through the realm a

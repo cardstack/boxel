@@ -5369,10 +5369,13 @@ export class Realm {
       // Whether this caller reads the index for these urls once the pass
       // lands. Absent for the callers that await a pass without reading one —
       // the file watcher announcing a change made elsewhere, a removal
-      // answering 204 — which is what lets those attach to a pass already
-      // running instead of adding one to the realm's serial lane. See
-      // `IncrementalArgs.readsOwnWrite`.
+      // answering 204. See `IncrementalArgs.readsOwnWrite`.
       readsOwnWrite?: boolean;
+      // Whether this caller changed the files it names. A caller with neither
+      // this nor `readsOwnWrite` — the file watcher, a reindex — may attach to
+      // a pass already running instead of adding one to the realm's serial
+      // lane. See `IncrementalArgs.announcesOwnWrite`.
+      announcesOwnWrite?: boolean;
       // Recorded on this caller's entry in the job, for whichever caller
       // announces the pass if it turns out to be shared.
       clientAuthored?: string[];
@@ -5420,6 +5423,7 @@ export class Realm {
         ? { carriedPrerenderHtmlChanges: opts.carriedPrerenderHtmlChanges }
         : {}),
       ...(opts?.readsOwnWrite ? { readsOwnWrite: true } : {}),
+      ...(opts?.announcesOwnWrite ? { announcesOwnWrite: true } : {}),
       ...(opts?.modulesWithoutSchemaChange?.length
         ? { modulesWithoutSchemaChange: opts.modulesWithoutSchemaChange }
         : {}),
@@ -5521,6 +5525,8 @@ export class Realm {
     let sharedPass: SharedIndexPass | undefined;
     let touchedByPass = changes.map(({ url }) => url.href);
     let { settled } = await this.#realmIndexUpdater.enqueueChanges(changes, {
+      // Every caller of this form has just written or removed these files.
+      announcesOwnWrite: true,
       clientRequestId: opts?.clientRequestId ?? null,
       ...(opts?.clientAuthored ? { clientAuthored: opts.clientAuthored } : {}),
       announcesPass: opts.broadcastRealmEvents !== false,
@@ -7135,6 +7141,7 @@ export class Realm {
         // The write answers from the index once this lands, so it cannot be
         // settled by a pass that read the file before these bytes did.
         readsOwnWrite: true,
+        announcesOwnWrite: true,
         ...(stageCursor ? { stageCursor } : {}),
         ...(opts?.deferPrerenderHtml ? { deferPrerenderHtml: true } : {}),
         // Handed over either way: a pass that renders folds this into the job
@@ -10035,6 +10042,7 @@ export class Realm {
           {
             initiatedBy: options?.initiatingUser ?? null,
             broadcastRealmEvents,
+            announcesOwnWrite: true,
           },
         );
       this.broadcastIncrementalInvalidationEvent(invalidations, {
@@ -10136,6 +10144,7 @@ export class Realm {
     let { invalidations, generation, invalidatedTypes, sharedPass } =
       await this.updateIndexAndCollectInvalidations(
         urls.map((url) => ({ url, operation: 'delete' as const })),
+        { announcesOwnWrite: true },
       );
     this.broadcastIncrementalInvalidationEvent(invalidations, {
       generation,
@@ -25138,6 +25147,8 @@ export class Realm {
       deferPrerenderHtml: false,
       carriedPrerenderHtmlChanges: [],
       readsOwnWrite: false,
+      announcesOwnWrite: false,
+      receivedHandOff: false,
       realmEvents: true,
       runIndexing: null,
     };

@@ -114,6 +114,10 @@ export interface IncrementalIndexOptions {
   // file watcher announcing a change somebody else made, a reindex answering
   // 204 — are the ones the in-flight join exists to serve.
   readsOwnWrite?: boolean;
+  // See IncrementalArgs. Set by a caller that changed the files it names, and
+  // left unset by one announcing a change already on disk — the file watcher,
+  // a reindex.
+  announcesOwnWrite?: boolean;
   // The modules in this change set whose write left their schema as it was,
   // by the writer's reading of the source before and after (see
   // `moduleSchemaChanged`). Such a module does not put the pass in the
@@ -641,6 +645,7 @@ export class RealmIndexUpdater {
           ? { carriedPrerenderHtmlChanges: opts.carriedPrerenderHtmlChanges }
           : {}),
         ...(opts?.readsOwnWrite ? { readsOwnWrite: true } : {}),
+        ...(opts?.announcesOwnWrite ? { announcesOwnWrite: true } : {}),
         ...(opts?.runIndexing ? { runIndexing: opts.runIndexing } : {}),
       };
       let clientRequestId = opts?.clientRequestId ?? null;
@@ -778,6 +783,7 @@ export class RealmIndexUpdater {
       | 'carriedPrerenderHtmlChanges'
       | 'onDeferredPrerenderHtml'
       | 'readsOwnWrite'
+      | 'announcesOwnWrite'
       | 'modulesWithoutSchemaChange'
       | 'runIndexing'
     >,
