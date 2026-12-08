@@ -458,6 +458,7 @@ import {
   policyGateStats,
   policyPredicatePreparations,
   policyTargetReads,
+  namesPolicyCard,
   policyUnavailable,
   settleForSearch,
   type PolicyGateStats,
@@ -10258,7 +10259,7 @@ export class Realm {
         // realm, or none, whose settings this realm doesn't hold.
         compilePolicyCard: async (card) => {
           let { realmSettings, ...env } = this.#policyCompileEnvironment();
-          let governs = (await this.getRealmPolicy())?.card === card.href;
+          let governs = await namesPolicyCard(this.operationCore.policy!, card);
           return compilePolicyCard(
             card.href,
             governs ? { ...env, realmSettings } : env,

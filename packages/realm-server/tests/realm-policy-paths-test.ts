@@ -516,16 +516,21 @@ module(basename(import.meta.filename), function (hooks) {
 
   // What the policy card reports of itself when the IT admin asks it to
   // validate.
-  async function validation(): Promise<PolicyValidation> {
+  // Or, given Education's config card, what it reports of the policy its
+  // pointer names when Education's admin asks.
+  async function validation(
+    card: string = POLICY_CARD,
+  ): Promise<PolicyValidation> {
+    let ofConfig = card.startsWith(EDUCATION);
     let response = await request
-      .post(`${path(ORG)}_operations`)
+      .post(`${path(ofConfig ? EDUCATION : ORG)}_operations`)
       .set('X-HTTP-Method-Override', 'QUERY')
       .set('Accept', SupportedMimeType.BoxelOperations)
       .set('Content-Type', SupportedMimeType.BoxelOperations)
-      .set('Authorization', AUTH.itAdmin())
+      .set('Authorization', ofConfig ? AUTH.admin() : AUTH.itAdmin())
       .send(
         JSON.stringify({
-          'boxel:operations': [invoke('validate', { href: POLICY_CARD })],
+          'boxel:operations': [invoke('validate', { href: card })],
         }),
       );
     if (response.status !== 200) {
@@ -951,6 +956,13 @@ module(basename(import.meta.filename), function (hooks) {
         await missing(),
         ['rules[0].grants[0].paths'],
         'moving it back records the issue again',
+      );
+      assert.deepEqual(
+        (await validation(`${EDUCATION}realm`)).issues
+          .filter(({ code }) => code === 'grant-misses-declared-directory')
+          .map(({ path }) => path),
+        ['rules[0].grants[0].paths'],
+        'a validate of Education’s config card judges the policy by Education’s settings',
       );
     });
 
