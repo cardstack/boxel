@@ -1181,14 +1181,33 @@ return { title: card.attributes.title, source, exists };`,
     let { description } = new RunRealmCodeTool(
       getService('tool-service').toolContext,
     );
-    let match = description.match(
-      /The run refuses some calls before they start: (.+?) without direct write access to the workspace, and (.+?) without direct read access/,
-    );
-    if (!match) {
-      throw new Error(`the description names no refused calls: ${description}`);
+    // The description leaves out the clause of a table that marks nothing,
+    // so each clause is read on its own and a missing one names no calls.
+    // A sentence that is there but doesn't parse throws, so a rewording
+    // fails rather than naming no calls.
+    let refusals = description.match(
+      /The run refuses some calls before they start: (.+?) \(the context says/,
+    )?.[1];
+    if (!refusals && description.includes('before they start')) {
+      throw new Error(`the refused calls don't parse: ${description}`);
+    }
+    let parts = refusals ? refusals.split(', and ') : [];
+    let clause = (access: string) =>
+      parts
+        .map(
+          (part) =>
+            part.match(
+              new RegExp(`^(.+) without direct ${access} access`),
+            )?.[1],
+        )
+        .find((names) => names) ?? '';
+    for (let part of parts) {
+      if (!/ without direct (write|read) access/.test(part)) {
+        throw new Error(`a refusal clause doesn't parse: ${part}`);
+      }
     }
     let calls = (names: string) =>
-      names.split(/, | and /).flatMap((name) =>
+      (names ? names.split(/, | and /) : []).flatMap((name) =>
         methodsNamed(name).map((method) => {
           let script = CALL_BY_METHOD[method];
           if (!script) {
@@ -1199,7 +1218,7 @@ return { title: card.attributes.title, source, exists };`,
           return script;
         }),
       );
-    return { write: calls(match[1]), read: calls(match[2]) };
+    return { write: calls(clause('write')), read: calls(clause('read')) };
   }
 
   // Makes each call in its own try, so one refusal doesn't stop the rest, and

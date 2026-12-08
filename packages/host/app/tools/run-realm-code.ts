@@ -894,8 +894,9 @@ const RUNNER_REFUSALS =
       `${REFUSED_CLAUSES.join(', and ')} (the context says which access ` +
       `the user has in the workspace they're viewing). `
     : '') +
-  `The realm decides every other call by the user's permissions and its ` +
-  `policy; for a user it admits only through its policy, it serves only ` +
+  `The realm decides every other call on this workspace's cards and files ` +
+  `by the user's permissions and its policy; for a user it admits only ` +
+  `through its policy, it serves only ` +
   `what the policy grants and answers anything else as not found.`;
 
 // Runs one search in the run's realm and answers with the entry document.
