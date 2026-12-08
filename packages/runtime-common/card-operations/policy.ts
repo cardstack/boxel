@@ -52,6 +52,7 @@ import {
 import {
   ANONYMOUS_ELIGIBLE_OPERATIONS,
   isDefinitionFreeBaseOperation,
+  isRealmPathOperation,
   isWrite,
   linkStrategyOf,
   readLinkStrategyOf,
@@ -1563,6 +1564,21 @@ async function compileDocument(
         issue(outcome.code, `${grantPath}.where`, outcome.problem);
         continue;
       }
+      // A path has nothing for a condition to read: a history operation's
+      // grant is judged on the caller, the realm's settings and the policy
+      // card alone.
+      if (
+        outcome &&
+        isRealmPathOperation(granted.base) &&
+        !readsNothingOfTheCard(outcome.body)
+      ) {
+        issue(
+          'path-grant-reads-target',
+          `${grantPath}.where`,
+          `\`${operation}\` reads a path in the realm, which has no fields for \`where\` to read, so this grant is left out.\n\nA condition on it can use only \`actor()\`, \`realmConfig()\` and \`policy()\`.`,
+        );
+        continue;
+      }
       // Only a grant whose `where` names the caller who isn't signed in admits
       // one, so a grant written for signed-in callers never starts admitting
       // anyone, whatever its `where` would say for one.
@@ -2176,7 +2192,10 @@ function grantedOperation(
         declared.callApi?.slots.some(({ key }) => key !== 'userKey') ?? false,
     };
   }
-  return carriesBuiltIn(definition.type, name)
+  let carried = isRealmPathOperation(name)
+    ? namesRealmPath(definition)
+    : carriesBuiltIn(definition.type, name);
+  return carried
     ? {
         base: name as BaseOperation,
         nonGrantable: false,
@@ -2186,6 +2205,21 @@ function grantedOperation(
         sendsSharedKey: false,
       }
     : undefined;
+}
+
+// Whether a definition is `RealmPath`'s, the one type that carries the
+// history operations. A rule names it by a ref the compile resolved, which
+// spells the base realm either by its prefix or by its URL.
+const REALM_PATH_MODULE =
+  /(?:^@cardstack\/base\/|\/base\/)realm-path(?:\.gts)?$/;
+
+function namesRealmPath(definition: Definition): boolean {
+  let { codeRef } = definition;
+  return (
+    isResolvedCodeRef(codeRef) &&
+    codeRef.name === 'RealmPath' &&
+    REALM_PATH_MODULE.test(codeRef.module)
+  );
 }
 
 // Whether an operation is a `callApi` every credential slot of which takes a

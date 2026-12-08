@@ -1,0 +1,364 @@
+import QUnit from 'qunit';
+const { module, test } = QUnit;
+import { basename, join } from 'path';
+import { mkdtempSync } from 'fs';
+import { rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import type { Test, SuperTest } from 'supertest';
+import type { PgAdapter } from '@cardstack/postgres';
+import { PostgresChangeJournal } from '@cardstack/postgres';
+import {
+  param,
+  query,
+  rri,
+  SupportedMimeType,
+  type Realm,
+} from '@cardstack/runtime-common';
+import { Historian } from '@cardstack/realm-historian/src/historian';
+import { Heartbeat } from '@cardstack/realm-historian/src/health';
+import { DEFAULT_GROUPING_LIMITS } from '@cardstack/realm-historian/src/grouper';
+import { GitRealmHistoryReader } from '@cardstack/realm-historian/src/reader';
+import {
+  createJWT,
+  realmConfigCardJSON,
+  setupPermissionedRealmCached,
+  testRealmURLFor,
+  waitUntil,
+  withRealmPath,
+  type RealmRequest,
+} from './helpers/index.ts';
+import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
+
+// A realm's policy grants its history operations by naming `RealmPath`,
+// narrowed by paths. A caller admitted only through such a grant sees the
+// history under the grant's paths, and never the realm's config card or its
+// policy card, even under a grant on `/`.
+
+const WAIT = { timeout: 20_000, interval: 50 };
+const OPERATIONS = SupportedMimeType.BoxelOperations;
+const REALM_POLICY = {
+  module: rri('@cardstack/catalog/realm-policy/realm-policy'),
+  name: 'RealmPolicy',
+};
+const REALM_PATH = {
+  module: rri('@cardstack/base/realm-path'),
+  name: 'RealmPath',
+};
+const CARD_DEF = { module: rri('@cardstack/base/card-api'), name: 'CardDef' };
+
+module(basename(import.meta.filename), function (hooks) {
+  const realmURL = testRealmURLFor('test/');
+  const writer = '@writer:localhost';
+  const auditor = '@auditor:localhost';
+  const stranger = '@stranger:localhost';
+  const fileAuditor = '@file-auditor:localhost';
+  let historyRoot = mkdtempSync(join(tmpdir(), 'realm-history-grants-'));
+  let testRealm: Realm;
+  let request: RealmRequest;
+  let dbAdapter: PgAdapter;
+  let realmsRoot: string;
+  let realmId: string;
+  let historian: Historian | undefined;
+
+  const policyCard = {
+    data: {
+      type: 'card',
+      attributes: {
+        rules: [
+          {
+            targetType: REALM_PATH,
+            grants: [
+              {
+                operation: 'readHistory',
+                paths: ['docs/'],
+                where: `actor() == "${auditor}"`,
+              },
+              {
+                operation: 'readAtRevision',
+                where: `actor() == "${auditor}"`,
+              },
+              // A file prefix: `docs/a` the file, never a directory of
+              // that name.
+              {
+                operation: 'readHistory',
+                paths: ['docs/a'],
+                where: `actor() == "${fileAuditor}"`,
+              },
+              // Reads the target, which a path doesn't have: left out.
+              {
+                operation: 'readHistory',
+                where: 'instance().title == "x"',
+              },
+            ],
+          },
+          // Not a type that carries history: left out.
+          { targetType: CARD_DEF, grants: [{ operation: 'readHistory' }] },
+        ],
+      },
+      meta: { adoptsFrom: REALM_POLICY },
+    },
+  };
+
+  setupCatalogTestSubset(hooks);
+  setupPermissionedRealmCached(hooks, {
+    realmURL,
+    permissions: { [writer]: ['read', 'write', 'realm-owner'] },
+    fileSystem: {
+      'realm.json': realmConfigCardJSON({
+        name: 'History',
+        policy: `${realmURL.href}policies/main`,
+      }),
+      'policies/main.json': JSON.stringify(policyCard),
+    },
+    history: {
+      journal: new PostgresChangeJournal(),
+      reader: new GitRealmHistoryReader({ historyRoot }),
+    },
+    onRealmSetup(args: {
+      testRealm: Realm;
+      request: SuperTest<Test>;
+      dbAdapter: PgAdapter;
+      dir: { name: string };
+    }) {
+      testRealm = args.testRealm;
+      request = withRealmPath(args.request, realmURL);
+      dbAdapter = args.dbAdapter;
+      realmsRoot = join(args.dir.name, 'realm_server_1');
+    },
+  });
+
+  hooks.beforeEach(async function () {
+    await rm(historyRoot, { recursive: true, force: true });
+    await query(dbAdapter, [
+      'INSERT INTO realm_registry (url, kind, disk_id, owner_username, pinned) VALUES (',
+      param(realmURL.href),
+      ", 'source', 'test', '@writer:localhost', false) ON CONFLICT (url) DO NOTHING",
+    ]);
+    let [row] = await query(dbAdapter, [
+      'SELECT id::text AS id FROM realm_registry WHERE url =',
+      param(realmURL.href),
+    ]);
+    realmId = row.id as string;
+    await query(dbAdapter, [
+      'INSERT INTO realm_history_state (realm_id, enabled) VALUES (',
+      param(realmId),
+      '::uuid, true) ON CONFLICT (realm_id) DO UPDATE SET enabled = true',
+    ]);
+    historian = new Historian({
+      db: dbAdapter,
+      historyRoot,
+      realmsRoot,
+      heartbeat: new Heartbeat(),
+      pollMs: 50,
+      lease: {
+        shardCount: 1,
+        taskCount: 1,
+        renewMs: 200,
+        expiryMs: 5000,
+        holder: 'realm-history-grants-test',
+      },
+      recording: {
+        limits: {
+          ...DEFAULT_GROUPING_LIMITS,
+          quietPeriodMs: 50,
+          maxAgeMs: 200,
+        },
+        clockGraceMs: 0,
+      },
+    });
+    historian.run().catch(() => {});
+  });
+
+  hooks.afterEach(async function () {
+    await historian?.stop();
+    historian = undefined;
+  });
+
+  hooks.after(async function () {
+    await rm(historyRoot, { recursive: true, force: true });
+  });
+
+  async function recorded() {
+    let [last] = await query(dbAdapter, [
+      'SELECT max(seq) AS seq FROM realm_change_events WHERE realm_id =',
+      param(realmId),
+      '::uuid',
+    ]);
+    await waitUntil(async () => {
+      let [state] = await query(dbAdapter, [
+        'SELECT cursor_seq FROM realm_history_state WHERE realm_id =',
+        param(realmId),
+        '::uuid',
+      ]);
+      return Number(state?.cursor_seq ?? 0) >= Number(last?.seq ?? 0);
+    }, WAIT);
+  }
+
+  async function write(path: string, content: string) {
+    let response = await request
+      .post(`/${path}`)
+      .set('Accept', SupportedMimeType.CardSource)
+      .set('Content-Type', 'text/plain;charset=UTF-8')
+      .set(
+        'Authorization',
+        `Bearer ${createJWT(testRealm, writer, ['read', 'write', 'realm-owner'])}`,
+      )
+      .send(content);
+    if (response.status !== 204) {
+      throw new Error(`writing ${path} answered ${response.status}`);
+    }
+    await recorded();
+  }
+
+  function invoke(
+    user: string,
+    name: string,
+    href: string,
+    data: Record<string, unknown> = {},
+  ) {
+    return request
+      .post('/_operations')
+      .set('Accept', OPERATIONS)
+      .set('Content-Type', OPERATIONS)
+      .set('Authorization', `Bearer ${createJWT(testRealm, user, [])}`)
+      .send(
+        JSON.stringify({
+          'boxel:operations': [
+            { op: 'invoke', 'boxel:name': name, href, data },
+          ],
+        }),
+      );
+  }
+
+  async function answer(
+    user: string,
+    name: string,
+    href: string,
+    data: Record<string, unknown> = {},
+  ): Promise<Record<string, any>> {
+    let response = await invoke(user, name, href, data);
+    if (response.status !== 200) {
+      throw new Error(`${name} answered ${response.status}: ${response.text}`);
+    }
+    return response.body['atomic:results'][0];
+  }
+
+  test('a grant on RealmPath admits the history operations under its paths', async function (assert) {
+    await write('docs/a.txt', 'one\n');
+    await write('notes.txt', 'private\n');
+
+    let docs = await answer(auditor, 'readHistory', '/docs/');
+    assert.deepEqual(
+      docs.revisions.map((r: { message: string }) => r.message.split('\n')[0]),
+      ['Add docs/a.txt'],
+    );
+
+    let outside = await invoke(auditor, 'readHistory', '/notes.txt');
+    assert.strictEqual(
+      outside.status,
+      403,
+      'a path outside the grant is refused',
+    );
+
+    let whole = await invoke(auditor, 'readHistory', '/');
+    assert.strictEqual(whole.status, 403, 'so is the whole realm');
+
+    let nobody = await invoke(stranger, 'readHistory', '/docs/');
+    assert.strictEqual(
+      nobody.status,
+      403,
+      'a caller the grant does not name is refused',
+    );
+  });
+
+  test('a grant on the file prefix docs/a shows nothing from a directory docs/a', async function (assert) {
+    await write('docs/a/b.md', 'inside\n');
+    let inside = await invoke(fileAuditor, 'readHistory', '/docs/a/b.md');
+    assert.strictEqual(inside.status, 403, 'a file under docs/a is refused');
+    let directory = await invoke(fileAuditor, 'readHistory', '/docs/a/');
+    assert.strictEqual(directory.status, 403, 'so is the directory docs/a');
+  });
+
+  test('a grant on / still never shows the config card or the policy card', async function (assert) {
+    await write('docs/a.txt', 'one\n');
+    let [revision] = (await answer(auditor, 'readHistory', '/docs/')).revisions;
+
+    let config = await answer(auditor, 'readAtRevision', '/realm.json', {
+      revision: revision.id,
+    });
+    assert.strictEqual(config.kind, 'path-not-found-at-revision');
+    assert.strictEqual(config.content, undefined, 'no content is answered');
+
+    let policy = await answer(
+      auditor,
+      'readAtRevision',
+      '/policies/main.json',
+      {
+        revision: revision.id,
+      },
+    );
+    assert.strictEqual(policy.kind, 'path-not-found-at-revision');
+
+    let root = await answer(auditor, 'readAtRevision', '/', {
+      revision: revision.id,
+    });
+    assert.strictEqual(root.kind, 'directory');
+    let names = root.entries.map((entry: { name: string }) => entry.name);
+    assert.false(
+      names.includes('realm.json'),
+      `realm.json is left out: ${names}`,
+    );
+    assert.true(names.includes('docs'), 'the rest is listed');
+
+    let policies = await answer(auditor, 'readAtRevision', '/policies/', {
+      revision: revision.id,
+    });
+    assert.false(
+      policies.entries.some(
+        (entry: { name: string }) => entry.name === 'main.json',
+      ),
+      'the policy card is left out of its directory',
+    );
+
+    let ownerView = await request
+      .post('/_operations')
+      .set('Accept', OPERATIONS)
+      .set('Content-Type', OPERATIONS)
+      .set(
+        'Authorization',
+        `Bearer ${createJWT(testRealm, writer, ['read', 'write', 'realm-owner'])}`,
+      )
+      .send(
+        JSON.stringify({
+          'boxel:operations': [
+            {
+              op: 'invoke',
+              'boxel:name': 'readAtRevision',
+              href: '/realm.json',
+              data: { revision: revision.id },
+            },
+          ],
+        }),
+      );
+    assert.strictEqual(
+      ownerView.body['atomic:results'][0].kind,
+      'file',
+      'a realm writer reads the config card',
+    );
+  });
+
+  test('the compile leaves out grants that cannot apply, with an issue', async function (assert) {
+    let policy = await testRealm.getCompiledPolicy();
+    let codes = (policy?.issues ?? []).map(
+      ({ code, path }) => `${code} ${path}`,
+    );
+    assert.true(
+      codes.includes('path-grant-reads-target rules[0].grants[3].where'),
+      `a RealmPath grant reading the target is left out: ${codes}`,
+    );
+    assert.true(
+      codes.includes('unknown-operation rules[1].grants[0].operation'),
+      `a CardDef rule can't grant readHistory: ${codes}`,
+    );
+  });
+});
