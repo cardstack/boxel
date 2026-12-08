@@ -585,7 +585,9 @@ export interface ReachableRealm {
   url: string;
   archived: boolean;
   // What the user may do there: the permissions the realm enforces for them
-  // (`effectiveRealmPermissions`), or, in an archived realm, their own row's.
+  // (`effectiveRealmPermissions`), or, in an archived realm, their own row's,
+  // which apply once it is restored. The user's, not a credential's: a
+  // caller whose credential caps them holds them to its ceiling itself.
   actions: RealmAction[];
 }
 

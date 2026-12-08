@@ -249,24 +249,85 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     assert.strictEqual(outcome, undefined);
   });
 
-  test('an OAuth caller is answered as a session is', async function (assert) {
+  test('an OAuth caller is answered as a session is, with each realm’s actions held to its ceiling', async function (assert) {
     let user = await registerListUser('proc-oauth');
     let { realm, grant } = realmsOf(db, `${SERVER}oauth-${uuidv4()}`);
     await grant('own', { [user.userId]: ['read', 'write', 'realm-owner'] });
-    await setWorkspaceListOf(user, [realm('own'), OTHER_WORKSPACE]);
-
-    let list = await listed({
+    await grant('shared', { [user.userId]: ['read'] });
+    await setWorkspaceListOf(user, [
+      realm('own'),
+      realm('shared'),
+      OTHER_WORKSPACE,
+    ]);
+    let oauth = (
+      scopes: string[],
+      ceiling: 'read' | 'write',
+    ): UserRequester => ({
       kind: 'user',
       bearer: user.userId,
       via: 'oauth',
       issuedAt: ISSUED_AT,
-      oauth: { clientId: 'boxel-cli', scopes: ['boxel:read'] },
-      limits: { ceiling: 'read' },
+      oauth: { clientId: 'boxel-cli', scopes },
+      limits: { ceiling },
     });
-    assert.deepEqual(list, await listed(sessionOf(user)));
+
+    let session = await listed(sessionOf(user));
+    let reader = await listed(oauth(['boxel:read'], 'read'));
+    let writer = await listed(oauth(['boxel:read', 'boxel:write'], 'write'));
+    for (let list of [reader, writer]) {
+      assert.deepEqual(list.realms, session.realms);
+      assert.deepEqual(
+        list.reachableRealms.map(({ url, archived }) => ({ url, archived })),
+        session.reachableRealms.map(({ url, archived }) => ({
+          url,
+          archived,
+        })),
+        'the same realms are reachable',
+      );
+    }
     assert.deepEqual(
-      list.reachableRealms.map(({ url }) => url),
+      session.reachableRealms.map(({ actions }) => actions),
+      [['read', 'write', 'realm-owner'], ['read']],
+    );
+    assert.deepEqual(
+      reader.reachableRealms.map(({ actions }) => actions),
+      [['read'], ['read']],
+      'a read ceiling reads only',
+    );
+    assert.deepEqual(
+      writer.reachableRealms.map(({ actions }) => actions),
+      [['read', 'write'], ['read']],
+      'a write ceiling never administers',
+    );
+  });
+
+  test('refuses a delegated session and a credential bound to one realm, as the route does', async function (assert) {
+    let user = await registerListUser('proc-bound');
+    let { realm, grant } = realmsOf(db, `${SERVER}bound-${uuidv4()}`);
+    await grant('own', { [user.userId]: ['read', 'write', 'realm-owner'] });
+    await setWorkspaceListOf(user, [realm('own')]);
+
+    let delegated = await refused({
+      ...sessionOf(user),
+      via: 'delegated',
+      limits: { boundRealm: realm('own') },
+    });
+    let diagnostic = await refused({
+      ...sessionOf(user),
+      via: 'diagnostic',
+      limits: { boundRealm: realm('own') },
+    });
+    for (let refusal of [delegated, diagnostic]) {
+      assert.strictEqual(refusal.kind, 'final');
+      assert.deepEqual(refusal.reason, { code: 'authentication-required' });
+      assert.strictEqual(refusal.message, 'Token invalid');
+      assert.strictEqual(refusal.effectiveUser, user.userId);
+    }
+    let unbound = await listed({ ...sessionOf(user), via: 'diagnostic' });
+    assert.deepEqual(
+      unbound.reachableRealms.map(({ url }) => url),
       [realm('own')],
+      'a diagnostic session with no bound lists as a session does',
     );
   });
 

@@ -5,9 +5,11 @@ import type { Requester } from '@cardstack/runtime-common/realm-procedures/reque
 // (`runtime-common/realm-procedures/procedure.ts`) is a realm route's, with
 // two differences. It takes the `Requester` the route's middleware built
 // rather than a `Clearance`, since the realm server has no clearance step
-// yet: whatever the realm server's clearance will decide, the procedure
-// decides for now, at its own boundary (an OAuth caller's ceiling first; its
-// refusal is final). And it takes the collaborators it works with as its
+// yet: what the credential itself limits (an OAuth caller's ceiling, a
+// delegated session, a credential bound to one realm) the procedure refuses
+// at its own boundary, as the route's middleware refuses it; whether the
+// credential is revoked is settled where it is verified, before the
+// requester is built. And it takes the collaborators it works with as its
 // last argument, a host, as `authorizeRealms` does, so it is a free function
 // a test calls with no server mounted.
 //
