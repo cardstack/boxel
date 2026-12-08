@@ -643,6 +643,117 @@ export async function writeOffAIBatch(
   return row ? batchFromRow(row) : undefined;
 }
 
+// A batch submit in flight to OpenRouter: an `ai_batch_submits` row. The
+// submit handler writes it before it sends the submit, and drops it once the
+// outcome is known. One the handler never got back to is a submit cut off by
+// a process stop, which may have left a batch the platform pays for with no
+// `ai_batches` row; the settle job reports it (`claimStoppedAIBatchSubmits`).
+export interface AIBatchSubmit {
+  // The reservation the batch takes on its run's AI spending cap, which the
+  // batch's `ai_batches` row names once it is written.
+  runAIReservation: string;
+  runId: string;
+  actsAs: string;
+  realm: RealmIdentifier;
+  automationId: RealmResourceIdentifier;
+  model: string;
+  requestCount: number;
+  estimatedUsd: number;
+  // ISO time the submit was sent.
+  sentAt: string;
+}
+
+export async function recordAIBatchSubmit(
+  dbAdapter: DBAdapter,
+  submit: Omit<AIBatchSubmit, 'sentAt'>,
+): Promise<void> {
+  await query(dbAdapter, [
+    'INSERT INTO ai_batch_submits (run_ai_reservation, run_id, acts_as, realm, automation_id, model, request_count, estimated_usd) VALUES (',
+    param(submit.runAIReservation),
+    ',',
+    param(submit.runId),
+    ',',
+    param(submit.actsAs),
+    ',',
+    param(submit.realm),
+    ',',
+    param(submit.automationId),
+    ',',
+    param(submit.model),
+    ',',
+    param(submit.requestCount),
+    ',',
+    param(submit.estimatedUsd),
+    ')',
+  ]);
+}
+
+// Drops the record of a submit whose outcome is known: OpenRouter refused
+// it, it never left, or its batch's `ai_batches` row is written.
+export async function dropAIBatchSubmit(
+  dbAdapter: DBAdapter,
+  runAIReservation: string,
+): Promise<void> {
+  await query(dbAdapter, [
+    'DELETE FROM ai_batch_submits WHERE run_ai_reservation =',
+    param(runAIReservation),
+  ]);
+}
+
+// Records that a submit whose outcome is unknown was reported to Sentry, so
+// the settle job doesn't report it again.
+export async function recordAIBatchSubmitReported(
+  dbAdapter: DBAdapter,
+  runAIReservation: string,
+): Promise<void> {
+  await query(dbAdapter, [
+    'UPDATE ai_batch_submits SET reported_at = COALESCE(reported_at, now()) WHERE run_ai_reservation =',
+    param(runAIReservation),
+  ]);
+}
+
+// Claims, for reporting, each submit sent before `sentBefore` that nothing
+// has reported and whose batch has no `ai_batches` row: a submit its handler
+// never got back to. Each is stamped reported as it is claimed, so it is
+// returned once, even to passes that run at the same time. It first drops
+// the records it no longer needs: each one whose `ai_batches` row exists,
+// and each reported one sent before `forgetBefore`.
+export async function claimStoppedAIBatchSubmits(
+  dbAdapter: DBAdapter,
+  {
+    sentBefore,
+    forgetBefore,
+    limit,
+  }: { sentBefore: Date; forgetBefore: Date; limit: number },
+): Promise<AIBatchSubmit[]> {
+  await query(dbAdapter, [
+    'DELETE FROM ai_batch_submits s WHERE EXISTS (SELECT 1 FROM ai_batches b WHERE b.run_ai_reservation = s.run_ai_reservation)',
+    'OR (s.reported_at IS NOT NULL AND s.sent_at <',
+    param(forgetBefore.toISOString()),
+    '::timestamptz)',
+  ]);
+  let rows = await query(dbAdapter, [
+    'UPDATE ai_batch_submits SET reported_at = now() WHERE run_ai_reservation IN (',
+    'SELECT s.run_ai_reservation FROM ai_batch_submits s WHERE s.reported_at IS NULL AND s.sent_at <',
+    param(sentBefore.toISOString()),
+    '::timestamptz AND NOT EXISTS (SELECT 1 FROM ai_batches b WHERE b.run_ai_reservation = s.run_ai_reservation)',
+    'ORDER BY s.sent_at LIMIT',
+    param(limit),
+    'FOR UPDATE SKIP LOCKED) AND reported_at IS NULL RETURNING *',
+  ]);
+  return rows.map((row) => ({
+    runAIReservation: String(row.run_ai_reservation),
+    runId: String(row.run_id),
+    actsAs: String(row.acts_as),
+    realm: row.realm as RealmIdentifier,
+    automationId: row.automation_id as RealmResourceIdentifier,
+    model: String(row.model),
+    requestCount: Number(row.request_count),
+    estimatedUsd: Number(row.estimated_usd),
+    sentAt: iso(row.sent_at)!,
+  }));
+}
+
 function finalStatesList() {
   return AI_BATCH_FINAL_STATES.flatMap((state, index) =>
     index === 0 ? [param(state)] : [',', param(state)],

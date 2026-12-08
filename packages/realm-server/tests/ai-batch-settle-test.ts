@@ -10,6 +10,7 @@ import {
   insertPermissions,
   listUnsettledAIBatches,
   recordAIBatch,
+  recordAIBatchSubmit,
   reserveAutomationRunAICredits,
   ri,
   rri,
@@ -688,6 +689,87 @@ module(basename(import.meta.filename), function (hooks) {
     assert.notOk(
       await getAIBatch(dbAdapter, 'batch_elsewhere'),
       'the listed batch gets no row',
+    );
+  });
+
+  test('a submit cut off by a process stop is reported once, with what an operator needs to record its batch', async function (assert) {
+    let run = await submittedBatch();
+    let [recorded] = await listUnsettledAIBatches(dbAdapter, { limit: 1 });
+    batchAnswers.set('batch_123', {
+      status: 200,
+      body: openRouterBatch('batch_123', { status: 'in_progress' }),
+    });
+    let submit = {
+      runId: run.id,
+      actsAs: PAYER,
+      realm: REALM,
+      automationId: AUTOMATION,
+      model: MODEL,
+      requestCount: 2,
+      estimatedUsd: ESTIMATED_USD,
+    };
+    // A submit whose handler stopped before it learned the outcome.
+    await recordAIBatchSubmit(dbAdapter, {
+      ...submit,
+      runAIReservation: 'reservation-stopped',
+    });
+    // A submit whose batch row was written, and whose record the handler
+    // didn't get to drop.
+    await recordAIBatchSubmit(dbAdapter, {
+      ...submit,
+      runAIReservation: recorded.runAIReservation,
+    });
+    await dbAdapter.execute(
+      `UPDATE ai_batch_submits SET sent_at = now() - interval '1 hour'`,
+    );
+    // A submit still waiting on OpenRouter.
+    await recordAIBatchSubmit(dbAdapter, {
+      ...submit,
+      runAIReservation: 'reservation-in-flight',
+    });
+
+    let sentry = startSentryCapture({ tracing: false });
+    let first: SentryEvent[];
+    let second: SentryEvent[];
+    try {
+      await settleAIBatches(dbAdapter);
+      first = await sentry.flushedEvents();
+      sentry.envelopes.length = 0;
+      await settleAIBatches(dbAdapter);
+      second = await sentry.flushedEvents();
+    } finally {
+      await sentry.stop();
+    }
+
+    assert.strictEqual(first.length, 1, 'one submit is reported');
+    let [event] = first;
+    assert.deepEqual(event.tags, { 'ai-batch-submit': 'outcome-unknown' });
+    let extra = event.extra as Record<string, unknown>;
+    assert.deepEqual(
+      {
+        runId: extra.runId,
+        actsAs: extra.actsAs,
+        realm: extra.realm,
+        automationId: extra.automationId,
+        model: extra.model,
+        requestCount: extra.requestCount,
+        estimatedUsd: extra.estimatedUsd,
+        runAIReservation: extra.runAIReservation,
+      },
+      { ...submit, runAIReservation: 'reservation-stopped' },
+      'the report carries what the record lever takes',
+    );
+    assert.deepEqual(second, [], 'the next pass doesn’t report it again');
+    let left = (await dbAdapter.execute(
+      `SELECT run_ai_reservation, reported_at IS NOT NULL AS reported FROM ai_batch_submits ORDER BY run_ai_reservation`,
+    )) as { run_ai_reservation: string; reported: boolean }[];
+    assert.deepEqual(
+      left,
+      [
+        { run_ai_reservation: 'reservation-in-flight', reported: false },
+        { run_ai_reservation: 'reservation-stopped', reported: true },
+      ],
+      'the record whose batch has a row is dropped, and the one in flight waits',
     );
   });
 

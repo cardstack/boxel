@@ -176,6 +176,8 @@ module(basename(import.meta.filename), function () {
     let sent: { url: string; method: string; body: string; auth: string }[];
     let fetchStub: sinon.SinonStub;
     let submitAnswer: { status: number; body: unknown } | 'network-error';
+    // How many submit records the realm server held as each submit was sent.
+    let submitRecordsAtSend: number[];
     let statusAnswer: { status: number; body: unknown };
     // Answers for the next status reads, in order, before `statusAnswer`.
     let statusQueue: { status: number; body: unknown }[];
@@ -263,6 +265,7 @@ module(basename(import.meta.filename), function () {
         await insertAutomationModels(dbAdapter, [MODEL]);
 
         sent = [];
+        submitRecordsAtSend = [];
         statusQueue = [];
         submitAnswer = {
           status: 202,
@@ -318,6 +321,9 @@ module(basename(import.meta.filename), function () {
                 body,
                 auth: headers.get('authorization') ?? '',
               });
+              if (method === 'POST') {
+                submitRecordsAtSend.push((await submitRecords()).length);
+              }
               let answer =
                 method === 'POST'
                   ? submitAnswer
@@ -480,6 +486,14 @@ module(basename(import.meta.filename), function () {
       };
     }
 
+    // The realm server's records of batch submits in flight, and whether each
+    // was reported to Sentry.
+    async function submitRecords() {
+      return (await dbAdapter.execute(
+        'SELECT reported_at IS NOT NULL AS reported FROM ai_batch_submits',
+      )) as { reported: boolean }[];
+    }
+
     async function payerCredits(): Promise<number> {
       let user = await getUserByMatrixUserId(dbAdapter, PAYER);
       return await sumUpCreditsLedger(dbAdapter, { userId: user!.id });
@@ -594,6 +608,16 @@ module(basename(import.meta.filename), function () {
         `SELECT COUNT(*) AS count FROM credits_ledger WHERE batch_id = 'batch_123'`,
       );
       assert.strictEqual(Number(count), 0, 'no ledger entry names it');
+      assert.deepEqual(
+        submitRecordsAtSend,
+        [1],
+        'the submit was recorded before it was sent',
+      );
+      assert.deepEqual(
+        await submitRecords(),
+        [],
+        'its record is dropped once the batch’s row is written',
+      );
     });
 
     test('a model with no batch listing is estimated at its listed price', async function (assert) {
@@ -1114,6 +1138,11 @@ module(basename(import.meta.filename), function () {
         (await getAutomationRun(dbAdapter, run.id))!.aiCreditsReserved,
         0,
       );
+      assert.deepEqual(
+        await submitRecords(),
+        [],
+        'a refused submit leaves no record',
+      );
     });
 
     test('a 5xx answer to a submit is an unknown outcome: the reservation stays held', async function (assert) {
@@ -1136,9 +1165,14 @@ module(basename(import.meta.filename), function () {
         (await getAutomationRun(dbAdapter, run.id))!.aiCreditsReserved > 0,
         'the reservation stays held, since a batch may exist',
       );
+      assert.deepEqual(
+        await submitRecords(),
+        [{ reported: true }],
+        'its record says it was reported, so the settle job doesn’t report it again',
+      );
     });
 
-    test('a submit whose outcome is unknown keeps its reservation and records nothing', async function (assert) {
+    test('a submit whose outcome is unknown keeps its reservation, records no batch, and marks its submit reported', async function (assert) {
       await switchOn();
       let { run, token } = await runningRun();
       submitAnswer = 'network-error';
@@ -1150,10 +1184,15 @@ module(basename(import.meta.filename), function () {
       let [{ count }] = await dbAdapter.execute(
         'SELECT COUNT(*) AS count FROM ai_batches',
       );
-      assert.strictEqual(Number(count), 0, 'nothing is recorded');
+      assert.strictEqual(Number(count), 0, 'no batch is recorded');
       assert.ok(
         (await getAutomationRun(dbAdapter, run.id))!.aiCreditsReserved > 0,
         'the reservation stays held, since a batch may exist',
+      );
+      assert.deepEqual(
+        await submitRecords(),
+        [{ reported: true }],
+        'its record says it was reported, so the settle job doesn’t report it again',
       );
     });
 

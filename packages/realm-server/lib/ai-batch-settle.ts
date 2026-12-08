@@ -1,4 +1,6 @@
 import {
+  AI_BATCH_HOLD_SECONDS,
+  claimStoppedAIBatchSubmits,
   isFinalAIBatchState,
   listUnsettledAIBatches,
   listWaitingOpenAIBatches,
@@ -8,6 +10,7 @@ import {
   recordAIBatchState,
   recordAIBatchWaitingCheck,
   type AIBatch,
+  type AIBatchSubmit,
   type AIBatchSettlement,
   type AIBatchSettlementResult,
   type AIBatchWaitingCheckResult,
@@ -34,6 +37,16 @@ const log = logger('ai-batch-settle');
 // the ones read longest ago first.
 const MAX_BATCHES_PER_PASS = 500;
 
+// How long after a batch submit was sent its record may stay open before the
+// settle job takes it for a submit cut off by a process stop. A submit waits
+// at most the outbound guard's total timeout (10 minutes) for OpenRouter's
+// answer, so a record still open well past that has no handler left to
+// close it.
+export const STOPPED_SUBMIT_GRACE_MS = 30 * 60 * 1000;
+
+// The most stopped submits one pass reports. The rest are the next pass's.
+const MAX_STOPPED_SUBMITS_PER_PASS = 100;
+
 // The batch settle job (ADR 030 §1.4). Each pass reads every unsettled batch
 // from OpenRouter, records its status, and settles each one that has ended.
 // Settling bills the batch once, to the person its run acted as, at the cost
@@ -50,8 +63,11 @@ const MAX_BATCHES_PER_PASS = 500;
 // submitted it, so a listed batch with no row here is taken to be another
 // environment's. A submit whose outcome is unknown is reported to Sentry when
 // it happens (the `ai-batch-submit` tag), with what an operator needs to
-// record its batch. A process that stops after sending a submit and before
-// inserting its row reports nothing, and nothing finds that batch.
+// record its batch. A submit cut off by a process stop is found from its own
+// environment's records instead: the submit handler records each submit
+// before sending it (`ai_batch_submits`), and each pass reports, with the
+// same tag, every record older than `STOPPED_SUBMIT_GRACE_MS` that the
+// handler never closed and whose batch has no row.
 //
 // `onProgress` is called after each batch, so the job can tell the queue it
 // is still making progress.
@@ -172,9 +188,11 @@ async function checkWaitingAIBatch(
 export async function settleAIBatches(
   dbAdapter: DBAdapter,
   {
+    now = new Date(),
     onProgress = () => {},
     pricing = currentPricing,
   }: {
+    now?: Date;
     onProgress?: () => void;
     pricing?: () => Pricing | undefined;
   } = {},
@@ -184,6 +202,12 @@ export async function settleAIBatches(
     open: 0,
     failed: 0,
   };
+  try {
+    await reportStoppedSubmits(dbAdapter, now);
+  } catch (error) {
+    log.error('could not look for batch submits cut off by a stop:', error);
+    Sentry.captureException(error);
+  }
   let pricingVersion = pricing()?.version;
   let batches = await listUnsettledAIBatches(dbAdapter, {
     limit: MAX_BATCHES_PER_PASS,
@@ -200,6 +224,42 @@ export async function settleAIBatches(
     onProgress();
   }
   return result;
+}
+
+// Reports each batch submit cut off by a process stop: the submit was sent,
+// and the handler never learned its outcome, so a batch may exist that the
+// platform pays for and nothing bills. Each is reported once, as an
+// `outcome-unknown` submit, with what an operator needs to find the batch in
+// OpenRouter and record it.
+async function reportStoppedSubmits(dbAdapter: DBAdapter, now: Date) {
+  let stopped = await claimStoppedAIBatchSubmits(dbAdapter, {
+    sentBefore: new Date(now.getTime() - STOPPED_SUBMIT_GRACE_MS),
+    forgetBefore: new Date(now.getTime() - AI_BATCH_HOLD_SECONDS * 1000),
+    limit: MAX_STOPPED_SUBMITS_PER_PASS,
+  });
+  for (let submit of stopped) {
+    reportStoppedSubmit(submit);
+  }
+}
+
+function reportStoppedSubmit(submit: AIBatchSubmit) {
+  let message = `batch submit outcome unknown for run ${submit.runId} (acting as ${submit.actsAs}, ${submit.requestCount} requests to ${submit.model}, estimated at ${submit.estimatedUsd} USD): the realm server stopped before it learned the outcome of the submit it sent at ${submit.sentAt}, so OpenRouter may have accepted a batch that nothing records`;
+  log.error(message);
+  Sentry.captureMessage(message, {
+    level: 'error',
+    tags: { 'ai-batch-submit': 'outcome-unknown' },
+    extra: {
+      runId: submit.runId,
+      actsAs: submit.actsAs,
+      realm: submit.realm,
+      automationId: submit.automationId,
+      model: submit.model,
+      requestCount: submit.requestCount,
+      estimatedUsd: submit.estimatedUsd,
+      runAIReservation: submit.runAIReservation,
+      sentAt: submit.sentAt,
+    },
+  });
 }
 
 async function settleAIBatch(

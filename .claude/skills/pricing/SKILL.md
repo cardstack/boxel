@@ -781,10 +781,14 @@ automation, model, request count, estimate and reservation in the event's
 extras (`runId`, `actsAs`, `realm`, `automationId`, `model`,
 `requestCount`, `estimatedUsd`, `runAIReservation`) and the tag
 `ai-batch-submit` (`outcome-unknown` or `not-recorded`). A process that
-stops after sending a submit and before inserting its row, such as a
+stops after sending a submit and before learning its outcome, such as a
 realm-server stopped by a deploy while a submit waits on OpenRouter, sends
-no event, and nothing finds that batch: the platform pays for it and nothing
-bills it (ADR 030's remediation file lists the gap).
+no event itself. The submit handler records each submit in
+`ai_batch_submits` before sending it, and drops the record once the outcome
+is known, so the settle job finds the submit from that record: each pass
+reports every record more than 30 minutes old that no handler closed and
+whose batch has no row (`STOPPED_SUBMIT_GRACE_MS`), once, as an
+`outcome-unknown` event with the same extras plus `sentAt`.
 
 The settle job works only from `ai_batches` rows and never reads
 OpenRouter's batch list. That list covers every batch in the workspace of
@@ -792,8 +796,8 @@ the key that asks, whichever key submitted it, with no field saying which
 environment submitted it, and staging and production share one OpenRouter
 workspace. So a batch OpenRouter lists with no row here is taken to be
 another environment's, and nothing reports it. A batch this environment may
-have submitted with no row is found from its submit's Sentry event, when the
-submit lived to send one (_Batches the settle job reports_):
+have submitted with no row is found from its submit's Sentry event
+(_Batches the settle job reports_):
 
 ```sql
 -- Batches still unsettled a day after submission.
@@ -878,8 +882,9 @@ shortfall is the charge's `unpaid_credits` in `credit_charge_costs`.
 **Find it.** Every report of a submit that may have reached OpenRouter with
 no row carries the Sentry tag `ai-batch-submit`: `outcome-unknown` (the
 submit timed out, its answer couldn't be read, OpenRouter answered with a
-5xx, or OpenRouter accepted it and named no batch), or `not-recorded`
-(OpenRouter named the batch and the insert failed). Search
+5xx, OpenRouter accepted it and named no batch, or the settle job found a
+submit whose process stopped before it learned the outcome), or
+`not-recorded` (OpenRouter named the batch and the insert failed). Search
 `ai-batch-submit:*` in the environment's realm-server project. Each event's
 extras hold the run, identity, realm, automation, model, request count,
 estimate and reservation (`runId`, `actsAs`, `realm`, `automationId`,
@@ -899,6 +904,15 @@ environment has a row for the batch before recording it:
 SELECT batch_id, run_id, acts_as, settled_at, billed_usd
 FROM ai_batches WHERE batch_id = '<batch id>';
 ```
+
+The other environment's own `outcome-unknown` batch has no row anywhere
+either, and can share the model and request count and fall in the same
+window. Nothing in OpenRouter's batch object tells the two apart (it
+returns no callback URL), and recording the wrong one bills this
+environment's payer for the other environment's batch. So before recording
+an `outcome-unknown` batch, search `ai-batch-submit:outcome-unknown` in the
+other environment's realm-server project around the same time. When it has
+an event with the same model and request count, ask before recording.
 
 No matching batch means OpenRouter never accepted the submit, and nothing
 needs recording; the reservation the submit held stays held on the run.
