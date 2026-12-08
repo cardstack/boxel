@@ -4,6 +4,7 @@ import { basename } from 'path';
 import type { SuperTest, Test } from 'supertest';
 import {
   Batch,
+  CachingDefinitionLookup,
   Deferred,
   IndexWriter,
   Worker,
@@ -321,6 +322,65 @@ module(basename(import.meta.filename), function () {
         204,
         'the module write succeeded',
       );
+    });
+
+    test("a save after the write path failed to drop the module's definitions still stores the module's new field", async function (assert) {
+      assert.timeout(240_000);
+      let moduleHref = new URL('student.gts', realmURL).href;
+      let originalInvalidate = CachingDefinitionLookup.prototype.invalidate;
+      let failedOnce = false;
+      CachingDefinitionLookup.prototype.invalidate = async function (
+        this: CachingDefinitionLookup,
+        moduleURL: string,
+      ) {
+        if (!failedOnce && moduleURL === moduleHref) {
+          failedOnce = true;
+          throw new Error('the definition cache could not be reached');
+        }
+        return await originalInvalidate.call(this, moduleURL);
+      };
+      try {
+        let { lane, changed } = await startHeldModuleChange(
+          writeModule(studentWithGradeGts),
+        );
+        assert.true(
+          failedOnce,
+          "the write path's drop of the module's definitions failed",
+        );
+
+        let saved = await withinBudget(
+          saveAs(
+            AUTHOR,
+            'patch',
+            '/student-1',
+            studentDoc({ name: 'Mango', grade: 'A' }, realmURL.href),
+          ),
+        );
+        assert.strictEqual(
+          saved?.status,
+          200,
+          `the author's save succeeded while the module's pass was held: ${saved?.text}`,
+        );
+        assert.deepEqual(
+          await storedFields('/student-1.json'),
+          { name: 'Mango', grade: 'A' },
+          "the pass's definition phase dropped the stale definition, so the new field was stored",
+        );
+        assert.deepEqual(
+          (await fanOutJobsIn(dbAdapter, lane)).map(({ status }) => status),
+          ['unfulfilled'],
+          "the module's dependents were still waiting to be re-indexed",
+        );
+
+        hold!.release();
+        assert.strictEqual(
+          (await changed).status,
+          204,
+          'the module write succeeded',
+        );
+      } finally {
+        CachingDefinitionLookup.prototype.invalidate = originalInvalidate;
+      }
     });
 
     test("another writer's save does not wait for the fan-out either", async function (assert) {

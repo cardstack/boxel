@@ -143,14 +143,13 @@ type IncrementalPass = PendingPass & {
   stagingHold?: Deferred<void>;
 };
 
-// What a pass that removes modules runs over them before anything else, so
-// that a staging write no longer resolves their definitions. A module whose
-// bytes changed has had this done as they landed, and never reaches it.
-// Settles once that holds everywhere a staging write could look; rejects when
-// it could not be established, in which case the pass holds the write-path
-// gate until it settles, as the pass's own invalidation then re-establishes
-// it.
-export type DefinitionPhase = (moduleURLs: URL[]) => Promise<void>;
+// What a pass over changed modules runs before anything else, handed the
+// pass's module changes, so that a staging write resolves no definition the
+// changes have made stale. Settles once that holds everywhere a staging write
+// could look; rejects when it could not be established, in which case the
+// pass holds the write-path gate until it settles, as the pass's own
+// invalidation then re-establishes it.
+export type DefinitionPhase = (moduleChanges: IndexChange[]) => Promise<void>;
 
 export class RealmIndexUpdater {
   #realm: Realm;
@@ -437,13 +436,14 @@ export class RealmIndexUpdater {
   //     the new source — and not the re-indexing of the cards that depend on
   //     the module, which writes only rows a staging write never reads. A
   //     module's new bytes have that done as they land, by the realm's
-  //     write path or its file watcher, before the pass is enqueued; a
-  //     module removed through the realm has it done by the pass's
-  //     definition phase. The pass holds this gate until that phase has run,
+  //     write path or its file watcher, before the pass is enqueued; what
+  //     they could not do, and a module removed through the realm, the
+  //     pass's definition phase does (see `Realm.#runDefinitionPhase`). The
+  //     pass holds this gate until that phase has run,
   //     and no longer, however many dependents it goes on to re-index. The
   //     definitions are dropped in shared tables, so afterwards a lookup on
   //     any replica re-derives, from that replica's view of the module's
-  //     bytes (see `Realm.#runDefinitionPhase` for the peer that has not
+  //     bytes (see `Realm.#dropDefinitions` for the peer that has not
   //     yet seen the change). The gate itself tracks only this process's
   //     passes: a write on a peer replica does not wait on it;
   //   - the realm's config document, whose indexed row overlays — and wins
@@ -489,31 +489,28 @@ export class RealmIndexUpdater {
     }
   }
 
-  // Runs a module pass's definition phase over the modules it removes, and
-  // ends the pass's hold on the write-path gate once it has, unless the pass
-  // also carries the realm's config document, whose row only the whole pass
-  // commits. A pass that removes no module has nothing left to drop, and
-  // releases its hold at once. A phase that fails leaves the hold to the
-  // pass's settling: the pass's own invalidation runs before it settles, and
-  // re-establishes what the phase could not. Without a definition phase to
-  // run at all, every module pass holds until it settles.
+  // Runs a module pass's definition phase and ends the pass's hold on the
+  // write-path gate once it has, unless the pass also carries the realm's
+  // config document, whose row only the whole pass commits. A phase that
+  // fails leaves the hold to the pass's settling: the pass's own invalidation
+  // runs before it settles, and re-establishes what the phase could not.
+  // Without a definition phase to run at all, every module pass holds until
+  // it settles.
   async #runDefinitionPhase(
     pass: IncrementalPass,
-    moduleURLs: URL[],
+    moduleChanges: IndexChange[],
     { holdsUntilSettled }: { holdsUntilSettled: boolean },
   ): Promise<void> {
     if (!this.#definitionPhase) {
       return;
     }
-    if (moduleURLs.length > 0) {
-      try {
-        await this.#definitionPhase(moduleURLs);
-      } catch (err: any) {
-        this.#log.warn(
-          `the definition phase for ${moduleURLs.map((url) => url.href).join(', ')} in ${this.realmURL.href} failed, so its pass holds other writers until it settles: ${err?.message ?? String(err)}`,
-        );
-        return;
-      }
+    try {
+      await this.#definitionPhase(moduleChanges);
+    } catch (err: any) {
+      this.#log.warn(
+        `the definition phase for ${moduleChanges.map(({ url }) => url.href).join(', ')} in ${this.realmURL.href} failed, so its pass holds other writers until it settles: ${err?.message ?? String(err)}`,
+      );
+      return;
     }
     if (!holdsUntilSettled) {
       this.#releaseStagingHold(pass);
@@ -674,20 +671,10 @@ export class RealmIndexUpdater {
   ): Promise<{ settled: Promise<void> }> {
     let indexingDeferred = new Deferred<void>();
     // A removal counts the same as a write: a module that is gone changes
-    // what resolves just as surely as one whose bytes moved. Only removals
-    // reach the definition phase, though: whoever lands a module's new bytes
-    // — the realm's write path, or its file watcher for an edit made outside
-    // it — drops the module's definitions as they land, before the pass is
-    // enqueued, while a removal through the realm drops none.
-    let changedModules = changes
-      .filter(({ url }) => hasExecutableExtension(url.href))
-      .map(({ url }) => url);
-    let removedModules = changes
-      .filter(
-        ({ url, operation }) =>
-          operation === 'delete' && hasExecutableExtension(url.href),
-      )
-      .map(({ url }) => url);
+    // what resolves just as surely as one whose bytes moved.
+    let changedModules = changes.filter(({ url }) =>
+      hasExecutableExtension(url.href),
+    );
     let changesRealmConfig = changes.some(({ url }) =>
       this.#isRealmConfigDocument(url),
     );
@@ -705,7 +692,7 @@ export class RealmIndexUpdater {
     // stage while it runs waits for it.
     this.#incrementalIndexingDeferreds.set(indexingDeferred, pendingPass);
     if (changedModules.length > 0) {
-      await this.#runDefinitionPhase(pendingPass, removedModules, {
+      await this.#runDefinitionPhase(pendingPass, changedModules, {
         holdsUntilSettled: changesRealmConfig,
       });
     }

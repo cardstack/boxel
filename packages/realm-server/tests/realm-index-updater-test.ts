@@ -8,6 +8,7 @@ import {
   identityResultMapper,
   makeQueueWaiter,
   type DBAdapter,
+  type IndexChange,
   type PgPrimitive,
   type QueuePublisher,
   type Realm,
@@ -73,13 +74,18 @@ function makeStubQueue() {
   return { queue, waiters, lanes };
 }
 
-// A definition phase the test settles by hand, recording the modules each run
-// was handed.
+// A definition phase the test settles by hand, recording the module changes
+// each run was handed as `<operation> <url>`.
 function makeControlledDefinitionPhase() {
-  let runs: { moduleURLs: string[]; done: Deferred<void> }[] = [];
-  let definitionPhase = (moduleURLs: URL[]) => {
+  let runs: { moduleChanges: string[]; done: Deferred<void> }[] = [];
+  let definitionPhase = (moduleChanges: IndexChange[]) => {
     let done = new Deferred<void>();
-    runs.push({ moduleURLs: moduleURLs.map((url) => url.href), done });
+    runs.push({
+      moduleChanges: moduleChanges.map(
+        ({ url, operation }) => `${operation} ${url.href}`,
+      ),
+      done,
+    });
     return done.promise;
   };
   return { definitionPhase, runs };
@@ -359,43 +365,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a pass that writes a module leaves the write-path gate at once, since its definitions were dropped as the bytes landed', async function (assert) {
-    let { queue, waiters } = makeStubQueue();
-    let { definitionPhase, runs } = makeControlledDefinitionPhase();
-    let updater = new RealmIndexUpdater({
-      realm: makeStubRealm(),
-      dbAdapter: {} as DBAdapter,
-      queue,
-      definitionPhase,
-    });
-
-    let { settled } = await updater.enqueueUpdate([
-      new URL(`${realmURL}person.gts`),
-      new URL(`${realmURL}Person/mango.json`),
-    ]);
-    settled.catch(() => {});
-
-    assert.strictEqual(
-      runs.length,
-      0,
-      'the definition phase is left to the removals it exists for',
-    );
-    assert.strictEqual(
-      updater.incrementalIndexingAffectingStaging(),
-      undefined,
-      'so the fan-out gates no writer',
-    );
-    assert.notStrictEqual(
-      updater.incrementalIndexing(),
-      undefined,
-      'while the pass really is still re-indexing the dependents',
-    );
-
-    waiters[0].rejectFromResult(serializedWorkerError);
-    await updater.incrementalIndexing();
-  });
-
-  test('a module removal holds the write-path gate only until its definition phase has run', async function (assert) {
+  test('a module pass holds the write-path gate only until its definition phase has run', async function (assert) {
     let { queue, waiters } = makeStubQueue();
     let { definitionPhase, runs } = makeControlledDefinitionPhase();
     let updater = new RealmIndexUpdater({
@@ -413,14 +383,15 @@ module(basename(import.meta.filename), function (hooks) {
     await settleMicrotasks();
 
     assert.deepEqual(
-      runs.map(({ moduleURLs }) => moduleURLs),
-      [[`${realmURL}person.gts`]],
-      'the phase is handed the removed modules alone: a module that is gone takes its definitions with it',
+      runs.map(({ moduleChanges }) => moduleChanges),
+      [[`delete ${realmURL}person.gts`, `update ${realmURL}employee.gts`]],
+      'the phase is handed the module changes alone, each with its operation',
     );
+    let gate = updater.incrementalIndexingAffectingStaging();
     assert.notStrictEqual(
-      updater.incrementalIndexingAffectingStaging(),
+      gate,
       undefined,
-      'and a staging write waits until they are dropped',
+      'a staging write waits while the definitions may still be the old ones',
     );
     assert.strictEqual(
       waiters.length,
@@ -431,10 +402,17 @@ module(basename(import.meta.filename), function (hooks) {
     runs[0].done.fulfill();
     let { settled } = await enqueued;
     settled.catch(() => {});
+    await gate;
+
     assert.strictEqual(
       updater.incrementalIndexingAffectingStaging(),
       undefined,
-      'released once the phase has run',
+      'the definitions are in force, so the fan-out gates no writer',
+    );
+    assert.notStrictEqual(
+      updater.incrementalIndexing(),
+      undefined,
+      'while the pass really is still re-indexing the dependents',
     );
 
     waiters[0].rejectFromResult(serializedWorkerError);
@@ -513,7 +491,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   test("a pass over changed modules runs in the writer's fan-out lane, and other passes in the writer's own lane", async function (assert) {
     let { queue, waiters, lanes } = makeStubQueue();
-    let { definitionPhase } = makeControlledDefinitionPhase();
+    let { definitionPhase, runs } = makeControlledDefinitionPhase();
     let updater = new RealmIndexUpdater({
       realm: makeStubRealm(),
       dbAdapter: {} as DBAdapter,
@@ -522,11 +500,12 @@ module(basename(import.meta.filename), function (hooks) {
     });
     let writer = '@writer:localhost';
 
-    (
-      await updater.enqueueUpdate([new URL(`${realmURL}person.gts`)], {
-        initiatedBy: writer,
-      })
-    ).settled.catch(() => {});
+    let modulePass = updater.enqueueUpdate([new URL(`${realmURL}person.gts`)], {
+      initiatedBy: writer,
+    });
+    await settleMicrotasks();
+    runs[0].done.fulfill();
+    (await modulePass).settled.catch(() => {});
     (
       await updater.enqueueUpdate([new URL(`${realmURL}Person/mango.json`)], {
         initiatedBy: writer,
