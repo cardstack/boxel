@@ -245,6 +245,10 @@ export interface BatchCore {
     codeRef: CodeRef,
     relativeTo: URL,
   ): Promise<Definition | undefined>;
+  lookupAdoptionChain(
+    codeRef: CodeRef,
+    relativeTo: URL,
+  ): Promise<string[] | undefined>;
   // The realm's own settings, as `realmConfig()` answers with them. A realm
   // that declares none answers with an empty map, which is what tells a
   // program naming a setting that this realm has none.
@@ -775,6 +779,7 @@ async function stageBatch(
           storedLink: core.storedLink,
           resolvedLink: core.resolvedLink,
           lookupDefinition: core.lookupDefinition,
+          lookupAdoptionChain: core.lookupAdoptionChain,
         });
       return entry.admit
         ? stageAdmitted(entry, entry.admit, position, stage, () =>

@@ -10330,7 +10330,6 @@ export class Realm {
           return {
             pristine: row.instance,
             searchDoc: row.searchDoc ?? undefined,
-            ...(row.types ? { types: row.types } : {}),
           };
         },
         commitUnlocked: (batch, options) =>
@@ -10366,6 +10365,20 @@ export class Realm {
             return undefined;
           }
           return await this.#requestDefinitionLookup.lookupDefinition(absolute);
+        },
+        lookupAdoptionChain: async (codeRef, relativeTo) => {
+          let absolute = codeRefWithAbsoluteIdentifier(
+            codeRef,
+            relativeTo,
+            undefined,
+            this.#virtualNetwork,
+          );
+          if (!isResolvedCodeRef(absolute)) {
+            return undefined;
+          }
+          return (
+            await this.#requestDefinitionLookup.lookupDefinitionEntry(absolute)
+          ).types;
         },
         // The same parse every card response reads its realm info from, minus
         // the half that response carries. An executor never opens the realm's

@@ -53,6 +53,9 @@ const HOTFIX_EVENT = {
   module: `${REALM}event-log`,
   name: 'HotfixEvent',
 } as CodeRef;
+const CONTACT = { module: `${REALM}contact`, name: 'Contact' } as CodeRef;
+// Person extends Contact, as the definition cache records Person's chain.
+const PERSON_CHAIN = [`${REALM}person/Person`, `${REALM}contact/Contact`];
 
 interface Commit {
   writes: Record<string, string>;
@@ -107,6 +110,9 @@ interface StubOptions {
   ignored?: string[];
   // The definition-cache entry a code ref resolves to, keyed by its name.
   definitions?: Record<string, Definition>;
+  // The adoption chain the definition cache records beside a type, keyed by
+  // its name, each type spelled as the stub's `codeRefKey` spells it.
+  chains?: Record<string, string[]>;
   // What `serializeCard` does to a resource on its way to storage. The default
   // is the identity, which keeps a test's expected bytes readable; a test that
   // cares about a serializer refusal supplies its own.
@@ -158,6 +164,7 @@ function stub(opts: StubOptions = {}): Stub {
   let {
     stored = {},
     definitions = {},
+    chains = {},
     serialize = (doc: any) => doc,
     settings = {},
   } = opts;
@@ -350,6 +357,9 @@ function stub(opts: StubOptions = {}): Stub {
     },
     async lookupDefinition(codeRef) {
       return 'name' in codeRef ? definitions[codeRef.name] : undefined;
+    },
+    async lookupAdoptionChain(codeRef) {
+      return 'name' in codeRef ? chains[codeRef.name] : undefined;
     },
     async realmConfig() {
       calls.push('settings');
@@ -999,6 +1009,7 @@ module(basename(import.meta.filename), function () {
         stored: {
           'person-1.json': cardFile({ firstName: 'Original' }, PERSON),
         },
+        chains: { Person: PERSON_CHAIN },
       });
       let failed = await refusal(core, [
         {
@@ -1016,6 +1027,40 @@ module(basename(import.meta.filename), function () {
 
       assert.strictEqual(failed?.status, 400, 'the type change is refused');
       assert.strictEqual(commits.length, 0, 'nothing is committed');
+    });
+    test('a patch may name a type the card extends, and the card keeps its own', async function (assert) {
+      let { core, commits } = stub({
+        stored: {
+          'person-1.json': cardFile({ firstName: 'Original' }, PERSON),
+        },
+        chains: { Person: PERSON_CHAIN },
+      });
+      await commitBatch(
+        core,
+        [
+          {
+            op: 'update',
+            href: `${REALM}person-1`,
+            document: {
+              data: {
+                type: 'card',
+                attributes: { firstName: 'Patched' },
+                meta: { adoptsFrom: CONTACT },
+              },
+            },
+          },
+        ],
+        {},
+      );
+
+      assert.strictEqual(commits.length, 1, 'the patch is committed');
+      let { data } = JSON.parse(commits[0].writes['person-1.json']);
+      assert.strictEqual(data.attributes.firstName, 'Patched');
+      assert.deepEqual(
+        data.meta.adoptsFrom,
+        PERSON,
+        'the card is still a Person',
+      );
     });
     test('realm-managed keys in a patch never reach the file', async function (assert) {
       let { core, commits } = stub({

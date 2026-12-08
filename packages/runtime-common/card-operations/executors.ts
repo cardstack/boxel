@@ -154,9 +154,6 @@ export interface IndexedCardValues {
   // `search_doc`: the card's searchable fields, with each `searchable` link's
   // target expanded in place.
   searchDoc: Record<string, unknown> | undefined;
-  // `types`: the card's adoption chain, its own type first, keyed as
-  // `codeRefKey` keys a type.
-  types?: string[];
 }
 
 // A stored file read in bounded pieces rather than whole: its byte length, and
@@ -493,6 +490,13 @@ export interface StagingContext {
     codeRef: CodeRef,
     relativeTo: URL,
   ): Promise<Definition | undefined>;
+  // The adoption chain the definition cache records beside a type's
+  // definition, the type itself first, keyed as `codeRefKey` keys a type.
+  // Undefined when the type cannot be resolved.
+  lookupAdoptionChain(
+    codeRef: CodeRef,
+    relativeTo: URL,
+  ): Promise<string[] | undefined>;
 }
 
 // ---------------------------------------------------------------------------
@@ -670,9 +674,11 @@ async function primaryCreateResource(
 // ---------------------------------------------------------------------------
 
 // Whether a patch's type describes the stored card: the card's own type, or
-// one the card's adoption chain on its index row records it extending. A
-// patch naming one it extends is given the card's own type, so the merge
-// keeps the card what it is.
+// one the definition cache records that type extending. A patch naming one it
+// extends is given the card's own type, so the merge keeps the card what it
+// is. The chain is read for the stored type rather than off the card's index
+// row, so a card staged earlier in the same run, or one whose row is stale,
+// is judged by what its file says it is.
 async function patchNamesStoredType(
   patch: CardResource,
   original: CardResource,
@@ -684,7 +690,7 @@ async function patchNamesStoredType(
   if (sentKey === ctx.codeRefKey(stored, url)) {
     return true;
   }
-  let chain = (await ctx.indexedCardValues(url))?.types;
+  let chain = await ctx.lookupAdoptionChain(stored, url);
   if (!chain?.includes(sentKey)) {
     return false;
   }
