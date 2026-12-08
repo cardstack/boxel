@@ -171,7 +171,7 @@ export async function checkCapabilities(
   });
   let distinct = new Map<string, CapabilityCheck>();
   let keys = checks.map((check) => {
-    let key = `${check.operation}\u0000${targetKey(check.target)}\u0000${check.readiness ? 'readiness' : ''}`;
+    let key = `${check.operation}\u0000${targetKey(check.target)}\u0000${check.readiness ? 'readiness' : ''}\u0000${check.directory ?? ''}\u0000${check.creationPath ?? ''}`;
     if (!distinct.has(key)) {
       distinct.set(key, check);
     }
@@ -201,6 +201,7 @@ export async function checkCapabilities(
       ...decided.get(keys[index])!.answer,
       operation: check.operation,
       target: check.target,
+      ...aimOf(check),
     })),
     admitted: checks.map((_check, index) => decided.get(keys[index])!.admitted),
     admitsAny: [...decided.values()].some(({ admitted }) => admitted),
@@ -296,7 +297,15 @@ async function decide(
         target,
         check.operation,
         trace ? pairScope.derive({ trace }) : pairScope,
-        { landing: rootLanding(core, target) },
+        {
+          // Where the create the pair asks about would land: where it is
+          // aimed, judged as the create itself would be, with the realm
+          // choosing the card's id for a caller who may not read it.
+          landing: rootLanding(core, target, {
+            ...aimOf(check),
+            ...(who.coarseDeclined === 'all' ? { mintIds: true } : {}),
+          }),
+        },
       );
     } catch (e: unknown) {
       if (trace?.refusal !== 'query-lane') {
@@ -549,11 +558,28 @@ export function parseCapabilityChecks(body: unknown): CapabilityCheck[] {
   return checks.map((check, index) => parseCheck(check, index));
 }
 
+// Where a pair aims the create it asks about, as the pair names it.
+function aimOf({
+  directory,
+  creationPath,
+}: Pick<CapabilityCheck, 'directory' | 'creationPath'>): Pick<
+  CapabilityCheck,
+  'directory' | 'creationPath'
+> {
+  return {
+    ...(directory === undefined ? {} : { directory }),
+    ...(creationPath === undefined ? {} : { creationPath }),
+  };
+}
+
 function parseCheck(check: unknown, index: number): CapabilityCheck {
-  let { target, operation, readiness } = (check ?? {}) as {
+  let { target, operation, readiness, directory, creationPath } = (check ??
+    {}) as {
     target?: unknown;
     operation?: unknown;
     readiness?: unknown;
+    directory?: unknown;
+    creationPath?: unknown;
   };
   if (typeof operation !== 'string' || !operation) {
     throw invalidCapabilityRequest(
@@ -566,7 +592,33 @@ function parseCheck(check: unknown, index: number): CapabilityCheck {
     );
   }
   let asks = readiness === true ? { readiness: true as const } : {};
+  for (let [name, value] of [
+    ['directory', directory],
+    ['creationPath', creationPath],
+  ] as const) {
+    if (value !== undefined && typeof value !== 'string') {
+      throw invalidCapabilityRequest(
+        `pair ${index} names a ${name} that isn't a string`,
+      );
+    }
+  }
+  if (directory !== undefined && creationPath !== undefined) {
+    throw invalidCapabilityRequest(
+      `pair ${index} names both a directory and a creationPath; a create is ` +
+        `aimed at one or the other`,
+    );
+  }
+  let aim = aimOf({
+    directory: directory as string | undefined,
+    creationPath: creationPath as string | undefined,
+  });
   if (typeof target === 'string' && target) {
+    if (Object.keys(aim).length > 0) {
+      throw invalidCapabilityRequest(
+        `pair ${index} aims a stored card somewhere; only a pair about a type ` +
+          `names a directory or a creationPath`,
+      );
+    }
     return { target, operation, ...asks };
   }
   let { module, name } = (target ?? {}) as { module?: unknown; name?: unknown };
@@ -576,7 +628,12 @@ function parseCheck(check: unknown, index: number): CapabilityCheck {
     typeof name === 'string' &&
     name
   ) {
-    return { target: { module: rri(module), name }, operation, ...asks };
+    return {
+      target: { module: rri(module), name },
+      operation,
+      ...asks,
+      ...aim,
+    };
   }
   throw invalidCapabilityRequest(
     `pair ${index} names no target; a target is a card's URL or a type's ` +
