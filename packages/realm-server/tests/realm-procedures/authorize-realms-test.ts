@@ -149,6 +149,16 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
         `not refused: readable ${outcome.readable.join(', ')}; scoped ${outcome.scoped.join(', ')}`,
       );
     }
+    // The reason is what the HTTP mapper answers from, and the middleware
+    // answers an insufficient refusal with 403 and every other with 401, so
+    // the two must agree.
+    let expectedCode =
+      outcome.kind === 'insufficient' ? 'forbidden' : 'authentication-required';
+    if (outcome.reason.code !== expectedCode) {
+      throw new Error(
+        `refusal ${outcome.kind} carries reason ${outcome.reason.code}, not ${expectedCode}`,
+      );
+    }
     return outcome;
   }
 
