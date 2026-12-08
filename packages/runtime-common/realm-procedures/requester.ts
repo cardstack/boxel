@@ -82,7 +82,10 @@ export interface RunRequester {
   run: {
     id: string;
     attempt: number;
-    automationId: RealmResourceIdentifier;
+    // The automation card the run belongs to, from the run's row. Unset on a
+    // refusal made before the row is read: the token names the run and whom
+    // it acts as, but not its card.
+    automationId?: RealmResourceIdentifier;
   };
 }
 
