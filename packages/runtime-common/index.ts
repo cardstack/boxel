@@ -1817,10 +1817,10 @@ export type RunCommandResponse = {
   status: 'ready' | 'error' | 'unusable';
   cardResultString?: string | null;
   error?: string | null;
-  // Set on an automation run's command that never got a tab: its time limit
-  // passed while it waited. `heldByAnotherRun` says whether another run of
-  // the same realm and identity held the run's tab the whole time, or the
-  // prerender server had no tab free.
+  // Set on a command that got no tab within its `tabWaitMs`, and so never
+  // ran. `heldByAnotherRun` is true for an automation run whose tab another
+  // run of the same realm and identity held, and false when the prerender
+  // server had no tab free for the command.
   tabWait?: { waitedMs: number; heldByAnotherRun: boolean };
   // Server-observed timing meta — same channel as the visit /
   // module responses. Unused by most callers (command results

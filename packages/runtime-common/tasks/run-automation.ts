@@ -1585,15 +1585,19 @@ function outcomeOf(
 ): AutomationScriptOutcome {
   if (result.tabWait) {
     // The run never got a tab, so its script never started: the outcome says
-    // what held it up, so the person can tell that a run started later gets a
-    // tab.
+    // what held the run up, so the person can tell that a run started later
+    // gets a tab.
     let seconds = Math.round(result.tabWait.waitedMs / 1000);
+    let heldUpBy = result.tabWait.heldByAnotherRun
+      ? `another run in this workspace, acting as ${actsAs}, held the tab`
+      : 'every tab Boxel could give the run was busy';
+    let retry = result.tabWait.heldByAnotherRun
+      ? 'A run started after the other run ends gets a tab.'
+      : 'A run started once a tab is free gets a tab.';
     return {
       state: 'error',
       reason: 'timed-out',
-      message: result.tabWait.heldByAnotherRun
-        ? `The run waited ${seconds} s for a tab while another run in this workspace, acting as ${actsAs}, held it, and reached its time limit before its script could start. A run started after that run ends gets a tab.`
-        : `The run waited ${seconds} s for a tab while every tab of the server running it was busy, and reached its time limit before its script could start. A run started once a tab is free gets one.`,
+      message: `The run waited ${seconds} s for a tab while ${heldUpBy}. The run's time limit passed before the run's script could start. ${retry}`,
     };
   }
   if (result.status === 'unusable') {

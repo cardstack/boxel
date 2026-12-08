@@ -534,7 +534,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(after?.errorReason, 'timed-out');
     assert.strictEqual(
       after?.errorMessage,
-      `The run waited 120 s for a tab while another run in this workspace, acting as ${OWNER}, held it, and reached its time limit before its script could start. A run started after that run ends gets a tab.`,
+      `The run waited 120 s for a tab while another run in this workspace, acting as ${OWNER}, held the tab. The run's time limit passed before the run's script could start. A run started after the other run ends gets a tab.`,
     );
     assert.strictEqual(after?.prerenderTabMs, 0, 'the run held no tab time');
   });
