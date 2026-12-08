@@ -21,12 +21,15 @@ Agents trained on shadcn will type `<Toaster />` and `toast('Saved')`; the secon
 @label?            — the region's accessible name (default 'Notifications')
 @dismissLabel?     — the dismiss control's name (default 'Dismiss')
 @hotkey?           — F6 moves focus into the region and back out (default true)
+<:detail as |item|> — extra content under the title and message (a short list of Chips); yields the toast item
 <:toast as |item|> — render the toast body yourself; the chrome stays the host's
 ```
 
 **`ToastStore.show({ title, message?, tone?, duration?, dismissible?, actionLabel?, onAction?, onDismiss?, id? })`** returns the id. Ids come from a counter, so they are reproducible. Showing with an id that already exists replaces that toast in place — a "Saving…" becomes a "Saved" without the stack jumping. `store.dismiss(id)` and `store.clear()` remove, firing each toast's own `onDismiss`. The controlled half exists because a host that can only be told a toast left is not a host a parent controls; `@toasts` wins when both are given.
 
 **The clock is state, and the life bar draws it.** Each toast with a duration has a countdown, and the region advances every countdown on screen in tenth-of-a-second ticks of one timer, which runs only while a life bar is rendered and is cleared when the last one goes. The toast is removed when its countdown reaches zero — whether or not anything animates. Pausing (hover, focus within, a hidden tab) means the ticks leave the countdown alone, so no elapsed time is ever measured against a wall clock or re-armed; the bar, which renders the countdown, stands still with it, and lands on empty as the toast leaves. Where no stylesheet loads the bar is invisible and the toast still leaves on time. A tick is a tenth of a second of the page running, not of wall time, so the countdown errs long, never short: a busy main thread holds it, and a hidden tab's throttled timers slow it, so with `@pauseWhenHidden={{false}}` a toast in a hidden tab outlasts its duration. What it costs is an exit animation — removal is immediate and the survivors reflow with a transition. The duration is seconds, not milliseconds, and is clamped to 600.
+
+**A short list of items goes in `<:detail>`.** The block yields the toast item and renders inside the toast's own live region, after the title and message, in a wrapping row. Draw `Chip`s in it; one block serves every toast, so branch on `item.id`. The caller owns the cap: show about three chips and end a longer list with a `+N more` chip. A same-id `show` swaps the chips in place without the toast re-entering. A screen reader reads the title, then the chips in order, so keep each label meaningful on its own.
 
 **The cap is a queue, not a clip.** The first `@limit` toasts to arrive are the ones on screen; a toast already shown stays until it is dismissed, so a new arrival never pushes a running toast out. Toasts past the cap are not rendered, so their clock has not started, and the region shows how many are waiting. A `show` with an existing id replaces that toast and restarts its clock.
 
@@ -38,7 +41,7 @@ Agents trained on shadcn will type `<Toaster />` and `toast('Saved')`; the secon
 
 Where this is better: the cap is honest and announced; pause is a genuine pause with no clock to drift; a keyboard user can reach a toast at all (F6, and back out with F6); focus never strands on dismissal; and severity picks the live-region politeness instead of every toast interrupting equally.
 
-Where it is thinner, plainly: **no exit animation** and **no swipe to dismiss**. **No `toast.promise`** — show once, then show again with the same id and a new title. **No module-level `toast()`** by design; every consumer instantiates a store. **No rich per-toast icon slot** in the default body — `<:toast>` replaces the whole body, not one part of it. **One live region per toast rather than one shared, persistent region** (Web Awesome's shape), which is the weaker architecture for announcements; see Accessibility.
+Where it is thinner, plainly: **no exit animation** and **no swipe to dismiss**. **No `toast.promise`** — show once, then show again with the same id and a new title. **No module-level `toast()`** by design; every consumer instantiates a store. **No icon slot** in the default body — `<:detail>` adds content under the text and `<:toast>` replaces the whole body, but neither places an icon. **One live region per toast rather than one shared, persistent region** (Web Awesome's shape), which is the weaker architecture for announcements; see Accessibility.
 
 ## Accessibility
 

@@ -338,6 +338,10 @@ export interface ToasterSignature {
     /** render-prop escape hatch: draw the toast body yourself. The chrome —
      * region, roles, clock, dismiss, focus handling — stays ours. */
     toast: [ToastItem];
+    /** extra content under the title and message, for a short list of chips.
+     * It sits inside the toast's own live region, after the title, so a
+     * screen reader still hears the title first. */
+    detail: [ToastItem];
   };
   Element: HTMLElement;
 }
@@ -715,9 +719,12 @@ export class Toaster extends Component<ToasterSignature> {
               {{yield item to='toast'}}
             {{else}}
               <div class='pretui-toast-text'>
-                <span class='pretui-toast-title'>{{item.title}}</span>
+                <span class='pretui-toast-title' data-test-pretui-toast-title>{{item.title}}</span>
                 {{#if item.message}}
                   <span class='pretui-toast-msg'>{{item.message}}</span>
+                {{/if}}
+                {{#if (has-block 'detail')}}
+                  <div class='pretui-toast-detail' data-test-pretui-toast-detail>{{yield item to='detail'}}</div>
                 {{/if}}
               </div>
             {{/if}}
@@ -867,6 +874,13 @@ export class Toaster extends Component<ToasterSignature> {
           color: var(--muted-foreground);
           font-size: var(--text-ui-sm, 11.5px);
           line-height: 1.5;
+        }
+        .pretui-toast-detail {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: var(--boxel-sp-3xs);
+          margin-block-start: var(--boxel-sp-3xs);
         }
         .pretui-toast-do {
           flex: none;

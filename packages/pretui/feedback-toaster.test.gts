@@ -25,7 +25,9 @@ import { module, test } from 'qunit';
 import { render, click, focus, settled, triggerEvent, triggerKeyEvent, waitUntil } from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { DEMOS_TOASTER } from './components/toaster.usage';
+import { eq } from './helpers';
 import { tracked } from '@glimmer/tracking';
+import { Chip } from './components/chip';
 import { Toaster, ToastStore, queuedCount, resolveToastPlacement, toastLive, toastRole, visibleToasts } from './components/toaster';
 import type { ToastItem } from './components/toaster';
 
@@ -263,6 +265,32 @@ module('Pretui | toaster | render', function (hooks) {
     await settled();
     assert.dom('[data-test-pretui-toast-item="save"]').includesText('Saved');
     assert.strictEqual(remaining(), 1, 'the replacement counts down from full, not from the old remainder');
+  });
+
+  test('a detail block draws chips after the title, and a same-id replace updates them in place', async function (assert) {
+    let store = new ToastStore();
+    await render(
+      <template>
+        <Toaster @store={{store}}>
+          <:detail as |item|>
+            {{#if (eq item.id 'waiting')}}
+              <Chip @label={{item.message}} />
+            {{/if}}
+          </:detail>
+        </Toaster>
+      </template>,
+    );
+    store.show({ id: 'waiting', title: 'Not in the shop yet', message: 'A', duration: 0 });
+    await settled();
+    let node = document.querySelector('[data-test-pretui-toast-item="waiting"]') as HTMLElement;
+    assert.dom('[data-test-pretui-toast-detail]', node).includesText('A');
+    let text = node.querySelector('[data-test-pretui-toast-detail]')!.parentElement as HTMLElement;
+    assert.dom('[data-test-pretui-toast-title]', text).hasText('Not in the shop yet');
+    assert.strictEqual(text.firstElementChild, text.querySelector('[data-test-pretui-toast-title]'), 'the title comes first in the live region');
+    store.show({ id: 'waiting', title: 'Not in the shop yet', message: 'B', duration: 0 });
+    await settled();
+    assert.strictEqual(document.querySelector('[data-test-pretui-toast-item="waiting"]'), node, 'the toast element is reused, so it does not pop again');
+    assert.dom('[data-test-pretui-toast-detail]', node).includesText('B');
   });
 
   test('the life bar starts full and a sticky toast has none', async function (assert) {

@@ -8,8 +8,10 @@
 import GlimmerComponent from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
+import { eq } from '../helpers';
 import { FreestyleUsage } from './freestyle-usage';
 import { Button } from './button';
+import { Chip } from './chip';
 import { Toaster, ToastStore } from './toaster';
 import type { ToastPlacement, ToastTone } from './toaster';
 
@@ -105,6 +107,15 @@ class ToasterState extends GlimmerComponent {
     });
   };
 
+  pushWaiting = () => {
+    this.toasts.show({
+      id: 'waiting',
+      title: 'Not in the shop yet',
+      tone: 'warning',
+      duration: 0,
+    });
+  };
+
   pushFive = () => {
     for (let i = 0; i < 5; i++) {
       let receipt = this.next();
@@ -137,6 +148,9 @@ class ToasterUsage extends ToasterState {
           <Button @tone='neutral' @appearance='outlined' {{on 'click' this.pushUndo}}>
             With an action
           </Button>
+          <Button @tone='neutral' @appearance='outlined' {{on 'click' this.pushWaiting}}>
+            With chips
+          </Button>
           <Button @tone='neutral' @appearance='outlined' {{on 'click' this.pushSticky}}>
             Sticky
           </Button>
@@ -160,7 +174,15 @@ class ToasterUsage extends ToasterState {
           @limit={{this.limit}}
           @duration={{this.seconds}}
           @pauseOnHover={{this.pauseOnHover}}
-        />
+        >
+          <:detail as |item|>
+            {{#if (eq item.id 'waiting')}}
+              <Chip @tone='warning'>Room name 8×4 hidden</Chip>
+              <Chip @tone='success'>Exit 6×3 shown</Chip>
+              <Chip>+3 more</Chip>
+            {{/if}}
+          </:detail>
+        </Toaster>
       </:example>
       <:api as |Args|>
         <Args.Base
@@ -209,6 +231,11 @@ class ToasterUsage extends ToasterState {
         <Args.Base
           @name='label / dismissLabel / hotkey'
           @description='The region name announced to assistive tech, the dismiss control name, and whether F6 cycles focus into the region. F6 is the platform key for moving between panes and it is the only way a keyboard reader reaches a toast at all before it ages out.'
+          @hideControls={{true}}
+        />
+        <Args.Yield
+          @name='detail'
+          @description='Extra content under the title and message, for a short list of Chips. It yields the toast item, so one block serves every toast: branch on item.id. It sits inside the toast live region after the title, so a screen reader hears the title first, and chips wrap onto further lines. Keep the list short (about three chips) and end a longer one with a "+N more" Chip; the caller owns the cap. A same-id show swaps the chips without the toast re-entering.'
           @hideControls={{true}}
         />
         <Args.Yield
