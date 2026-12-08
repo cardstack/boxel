@@ -14312,6 +14312,38 @@ export class Realm {
         );
       }
 
+      // The `policy` claim tells the host that a policy judges a user the
+      // session gives neither read nor write. A session minted before the
+      // realm dropped its policy would keep saying so for its whole life, so
+      // the realm refuses it like a stale permission, and the host signs in
+      // again. A session without the claim stands: the host signs in again
+      // before it refuses anything on that session's word. A realm that
+      // can't read its pointer judges no session by it.
+      if (
+        token.policy === true &&
+        !didAssumeUser &&
+        !userPermissions.includes('read') &&
+        !userPermissions.includes('write')
+      ) {
+        let namesPolicy = true;
+        try {
+          namesPolicy = (await this.getRealmPolicy()) !== undefined;
+        } catch (e) {
+          this.#log.warn(
+            `could not read the policy pointer of ${this.url} while checking the session of ${user}; not checking its policy claim`,
+            e,
+          );
+        }
+        if (!namesPolicy) {
+          warnRefusal(
+            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), the session for user ${user} says a policy judges them, but the realm names no policy`,
+          );
+          throw new AuthenticationError(
+            AuthenticationErrorMessages.PermissionMismatch,
+          );
+        }
+      }
+
       if (
         !(requiredPermission === 'administer'
           ? isRealmAdministrator(

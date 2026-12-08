@@ -5,7 +5,13 @@ import { basename } from 'path';
 import { randomBytes } from 'crypto';
 import jsonwebtoken from 'jsonwebtoken';
 import type { Realm } from '@cardstack/runtime-common';
-import { getOrCreateUser } from '@cardstack/runtime-common';
+import {
+  getOrCreateUser,
+  insertPermissions,
+  upsertSessionRoom,
+} from '@cardstack/runtime-common';
+import { AuthenticationErrorMessages } from '@cardstack/runtime-common/router';
+import { createJWT as createRealmServerJWT } from '../../utils/jwt.ts';
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
@@ -205,6 +211,98 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       };
       assert.deepEqual(claims.permissions, [], 'with no permissions');
       assert.true(claims.policy, 'saying the realm’s policy judges them');
+    });
+
+    test('the realm server’s sign-in says so too, for a realm whose permissions give its holder neither read nor write', async function (assert) {
+      let userId = `@realm-auth-${randomBytes(6).toString('hex')}:localhost`;
+      await getOrCreateUser(dbAdapter, userId);
+      await upsertSessionRoom(dbAdapter, userId, '!realm-auth-room:localhost');
+      await insertPermissions(dbAdapter, new URL(testRealmHref), {
+        [userId]: ['realm-owner'],
+      });
+
+      let response = await request
+        .post('/_realm-auth')
+        .set('Accept', 'application/json')
+        .set('Content-Type', 'application/json')
+        .set(
+          'Authorization',
+          `Bearer ${createRealmServerJWT(
+            { user: userId, sessionRoom: '!realm-auth-room:localhost' },
+            realmSecretSeed,
+          )}`,
+        )
+        .send('{}');
+
+      assert.strictEqual(response.status, 200, 'the sessions are minted');
+      let claims = jsonwebtoken.decode(response.body[testRealmHref]) as {
+        permissions: string[];
+        policy?: true;
+      };
+      assert.deepEqual(claims.permissions, ['realm-owner'], 'from its row');
+      assert.true(claims.policy, 'saying the realm’s policy judges them');
+    });
+  });
+
+  // A session keeps its claims for its whole life, so one that says a policy
+  // judges its holder must stop working once the realm names none, or the
+  // host would keep offering the user what only the dropped policy granted.
+  module('realm session from a realm that names no policy', function (hooks) {
+    let testRealm: Realm;
+    let request: SuperTest<Test>;
+
+    setupPermissionedRealmCached(hooks, {
+      fixture: 'blank',
+      permissions: {},
+      onRealmSetup(args: { testRealm: Realm; request: SuperTest<Test> }) {
+        testRealm = args.testRealm;
+        request = args.request;
+      },
+    });
+
+    function sessionFor(user: string, claims: { policy?: true }) {
+      return testRealm.createJWT(
+        {
+          user,
+          realm: testRealm.url,
+          permissions: [],
+          sessionRoom: `test-session-room-for-${user}`,
+          realmServerURL: testRealm.realmServerURL,
+          ...claims,
+        },
+        '1h',
+      );
+    }
+
+    test('refuses a session saying a policy judges its holder, as a stale session', async function (assert) {
+      let response = await request
+        .get('/_permissions')
+        .set('Accept', 'application/vnd.api+json')
+        .set(
+          'Authorization',
+          `Bearer ${sessionFor('@stale-policy:localhost', { policy: true })}`,
+        );
+
+      assert.strictEqual(response.status, 401, 'the session is refused');
+      assert.true(
+        response.text.includes(AuthenticationErrorMessages.PermissionMismatch),
+        'as a session that no longer matches the realm',
+      );
+    });
+
+    test('judges the same session without the claim by its permissions alone', async function (assert) {
+      let response = await request
+        .get('/_permissions')
+        .set('Accept', 'application/vnd.api+json')
+        .set(
+          'Authorization',
+          `Bearer ${sessionFor('@stale-policy:localhost', {})}`,
+        );
+
+      assert.false(
+        response.text.includes(AuthenticationErrorMessages.PermissionMismatch),
+        `the session matches the realm (status ${response.status})`,
+      );
     });
   });
 });

@@ -899,6 +899,34 @@ module('Integration | a realm that checks permissions', function (hooks) {
     );
   });
 
+  test('a Realm Runner script runs for a user the realm admits only through its policy on a session that does not say so, by signing in again first', async function (assert) {
+    await setupSchool({ enforcePermissions: true });
+    // A session minted before the school put the claim on its sessions.
+    mockMatrixUtils.setRealmNamesPolicy(SCHOOL, false);
+    await signInToSchoolAfresh();
+    let realmService = getService('realm');
+    assert.false(
+      realmService.admitsOnlyThroughPolicy(ri(SCHOOL)),
+      'the session the host holds does not say a policy judges the user',
+    );
+    mockMatrixUtils.setRealmNamesPolicy(SCHOOL, true);
+
+    let [teaches] = await runInSchool(
+      `return await realm.operations.capabilities([
+  { path: 'classrooms/room-204', operation: 'rename' },
+]);`,
+    );
+    assert.deepEqual(
+      teaches,
+      { path: 'classrooms/room-204.json', operation: 'rename', allowed: true },
+      'the script runs, and the realm allows what its policy grants',
+    );
+    assert.true(
+      realmService.admitsOnlyThroughPolicy(ri(SCHOOL)),
+      'on the session the run signed in for',
+    );
+  });
+
   test('a Realm Runner script runs an operation the policy grants a user the realm admits only through it, and the realm refuses one it does not', async function (assert) {
     let adapter = await setupSchool({ enforcePermissions: true });
     await signInToSchoolAfresh();
@@ -1065,6 +1093,9 @@ return { title: card.attributes.title, source, exists };`,
       'but no session backs it',
     );
 
+    // The run signs in again before refusing, and the session it gets is the
+    // one that decides: here, one that no longer says a policy judges them.
+    mockMatrixUtils.setRealmNamesPolicy(SCHOOL, false);
     let toolService = getService('tool-service');
     await assert.rejects(
       new RunRealmCodeTool(toolService.toolContext).execute({
@@ -1074,7 +1105,7 @@ return { title: card.attributes.title, source, exists };`,
       }),
       (error: Error) =>
         error.message === `The current user cannot read or write ${SCHOOL}`,
-      'the run is refused before it starts',
+      'the run is refused before it starts, whatever the cached info says',
     );
 
     let operatorModeState = getService('operator-mode-state-service');

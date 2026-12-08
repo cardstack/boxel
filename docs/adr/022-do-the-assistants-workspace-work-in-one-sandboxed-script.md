@@ -165,7 +165,10 @@ knows such a user by their session with the realm: a realm that names a
 policy says so on each session it mints (the `policy` claim,
 `packages/runtime-common/realm.ts`), and the session's permissions give them
 neither read nor write. The host does not infer it from the realm's info,
-which it caches across sessions and accounts. The runner's own refusals only say
+which it caches across sessions and accounts. A claim fixed at mint time can
+go stale. So the realm refuses a session without read or write that claims a
+policy once it names none, and the runner signs in again before it refuses a
+user whose session says nothing of a policy. The runner's own refusals only say
 early what the realm will answer. One the realm would not make leaves the
 runner, not the realm, deciding (§1.4), so the tables follow the realm's
 routes. The AI context and the gate are kept together (§1.8) because they
