@@ -4,6 +4,7 @@ import { service } from '@ember/service';
 import { Command, type ToolContext } from '@cardstack/runtime-common';
 
 import type LoaderService from '../services/loader-service';
+import type ToolService from '../services/tool-service';
 import type { CardDefConstructor } from '@cardstack/base/card-api';
 import type * as BaseToolModule from '@cardstack/base/command';
 
@@ -36,6 +37,33 @@ export default abstract class HostBaseTool<
   }
 
   @service declare protected loaderService: LoaderService;
+
+  // The AI assistant's tool call this run answers, which the tool service
+  // sets when it runs the tool for a room. A tool that writes marks its
+  // writes with it, so the realm records them as the assistant's.
+  aiToolCall?: { roomId: string; toolCallId: string };
+
+  // Marks a write this run sends as the assistant's when the run answers a
+  // tool call, and answers the client request id to send it with:
+  // `clientRequestId`, which keeps the meaning its prefix has for the index
+  // event, or a `bot-patch:` id for a write that names none. Undefined when
+  // the run answers no tool call, for the write to go out as it would.
+  protected aiWriteClientRequestId(
+    action: string,
+    clientRequestId?: string,
+  ): string | undefined {
+    if (!this.aiToolCall) {
+      return undefined;
+    }
+    let toolService = getOwner(this)!.lookup(
+      'service:tool-service',
+    ) as ToolService;
+    return toolService.aiAssistantWriteClientRequestId({
+      action,
+      ...this.aiToolCall,
+      clientRequestId,
+    });
+  }
 
   // A tool that must always wait for the user's click before it runs, even
   // in a mode that otherwise runs tools without approval, sets this to true.

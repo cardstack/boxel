@@ -66,6 +66,7 @@ import type { ScriptAsk } from '../tools/run-realm-code';
 import type { EntrySummary } from '../tools/search-entries';
 import type LoaderService from './loader-service';
 import type MessageService from './message-service';
+import type NetworkService from './network';
 import type OperatorModeStateService from './operator-mode-state-service';
 import type RealmServerService from './realm-server';
 import type SessionService from './session';
@@ -365,6 +366,7 @@ export default class ToolService extends Service {
   @service declare private loaderService: LoaderService;
   @service declare private matrixService: MatrixService;
   @service declare private messageService: MessageService;
+  @service declare private network: NetworkService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private realm: Realm;
   @service declare private realmServer: RealmServerService;
@@ -618,25 +620,54 @@ export default class ToolService extends Service {
     return clientRequestId;
   }
 
+  // The client request id for a write the host applies for the AI assistant.
+  // The write goes out marked as the assistant's, with the room, the model
+  // the room uses and the tool call, so the realm's history records how it
+  // was made. Its author is still the signed-in user.
+  aiAssistantWriteClientRequestId({
+    action,
+    roomId,
+    toolCallId,
+    clientRequestId = this.registerAiAssistantClientRequestId(action, roomId),
+  }: {
+    action: string;
+    roomId: string;
+    toolCallId?: string;
+    clientRequestId?: string;
+  }): string {
+    let agent = this.matrixService.getRoomData(roomId)?.activeLLM;
+    this.network.markAiWrite(clientRequestId, {
+      room: roomId,
+      ...(agent ? { agent } : {}),
+      ...(toolCallId ? { toolCall: toolCallId } : {}),
+    });
+    return clientRequestId;
+  }
+
   // One write request can save several files: each file then takes the same
   // `clientRequestId`, so the request's index event settles every one.
   trackAiAssistantCardRequest({
     action,
     roomId,
     fileUrl,
+    toolCallId,
     clientRequestId: sharedClientRequestId,
   }: {
     action: string;
     roomId: string;
     fileUrl: string;
+    toolCallId?: string;
     clientRequestId?: string;
   }): string | undefined {
     if (!action || !roomId || !fileUrl) {
       return;
     }
-    let clientRequestId =
-      sharedClientRequestId ??
-      this.registerAiAssistantClientRequestId(action, roomId);
+    let clientRequestId = this.aiAssistantWriteClientRequestId({
+      action,
+      roomId,
+      toolCallId,
+      clientRequestId: sharedClientRequestId,
+    });
     // We only track invalidations for card instances and card definitions
     if (!fileUrl.endsWith('.gts') && !fileUrl.endsWith('.json')) {
       return clientRequestId;
@@ -1634,6 +1665,12 @@ export default class ToolService extends Service {
             if (answer !== undefined) {
               attributes = { ...attributes, answer };
             }
+            if (toolToRun instanceof HostBaseTool && commandRequestId) {
+              toolToRun.aiToolCall = {
+                roomId: command.message.roomId,
+                toolCallId: commandRequestId,
+              };
+            }
             if (
               (toolToRun.constructor as { bindsToInvokingRoom?: boolean })
                 .bindsToInvokingRoom
@@ -1721,6 +1758,7 @@ export default class ToolService extends Service {
               action: 'patch-instance',
               roomId: command.message.roomId,
               fileUrl: `${cardId}.json`,
+              toolCallId: commandRequestId,
             });
 
             await this.store.patch(

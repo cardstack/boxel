@@ -546,6 +546,10 @@ export interface OperationsOptions {
   // default, in which case the realm waits for the write's own pass — for a
   // few seconds at most, past which it answers as if this were set.
   skipIndexWait?: boolean;
+  // The id a write is sent with, which the realm stamps on the index event
+  // it produces. A host that sends writes for someone else, such as the AI
+  // assistant, names the write by it. Each write mints its own otherwise.
+  clientRequestId?: string;
 }
 
 export interface OperationsEnvironment {
@@ -718,14 +722,17 @@ async function invokeOne(
   }
   let optimistic = optimisticCandidate(subject, info, name, entry);
   let skipIndexWait = isWrite(info.base) && env.options?.skipIndexWait;
+  let clientRequestId =
+    travelsAsWrite(info.base) && env.options?.clientRequestId;
   let answer = await env.transport.send(
     realmURL,
     travelsAsWrite(info.base) ? 'POST' : 'QUERY',
     { 'boxel:operations': [entry] },
-    optimistic || skipIndexWait
+    optimistic || skipIndexWait || clientRequestId
       ? {
           ...(optimistic ? { optimistic } : {}),
           ...(skipIndexWait ? { skipIndexWait: true } : {}),
+          ...(clientRequestId ? { clientRequestId } : {}),
         }
       : undefined,
   );
@@ -1434,16 +1441,18 @@ async function sendBatch(
   // because the caller asked for its answer in a shape nothing can read.
   let projection = projectionOf(root.batch, returned, 'an atomic() builder');
   let skipIndexWait = root.writes && env.options?.skipIndexWait;
+  let clientRequestId = root.writes && env.options?.clientRequestId;
   let answer = await env.transport.send(
     root.batch.realmURL,
     root.writes ? 'POST' : 'QUERY',
     { 'boxel:operations': root.members.map((member) => member.wire) },
-    root.batch.adopted.length || skipIndexWait
+    root.batch.adopted.length || skipIndexWait || clientRequestId
       ? {
           ...(root.batch.adopted.length
             ? { adopted: [...root.batch.adopted] }
             : {}),
           ...(skipIndexWait ? { skipIndexWait: true } : {}),
+          ...(clientRequestId ? { clientRequestId } : {}),
         }
       : undefined,
   );

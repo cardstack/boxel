@@ -475,12 +475,21 @@ export default class CardService extends Service {
     return await this.saveSource(to, content, 'copy');
   }
 
-  async deleteSource(id: RealmResourceIdentifier | URL) {
+  async deleteSource(
+    id: RealmResourceIdentifier | URL,
+    opts?: { clientRequestId?: string },
+  ) {
     let url = this.toURL(id);
+    if (opts?.clientRequestId) {
+      this.clientRequestIds.add(opts.clientRequestId);
+    }
     let response = await this.network.authedFetch(url, {
       method: 'DELETE',
       headers: {
         Accept: 'application/vnd.card+source',
+        ...(opts?.clientRequestId
+          ? { 'X-Boxel-Client-Request-Id': opts.clientRequestId }
+          : {}),
       },
     });
 

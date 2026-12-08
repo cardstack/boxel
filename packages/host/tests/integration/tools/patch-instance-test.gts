@@ -17,6 +17,7 @@ import {
   localId,
   type SingleCardDocument,
 } from '@cardstack/runtime-common';
+import { APP_BOXEL_ACTIVE_LLM } from '@cardstack/runtime-common/matrix-constants';
 import type { RealmIndexQueryEngine } from '@cardstack/runtime-common/realm-index-query-engine';
 
 import type ToolService from '@cardstack/host/services/tool-service';
@@ -34,6 +35,7 @@ import {
   withCachedRealmSetup,
 } from '../../helpers';
 import { setupMockMatrix } from '../../helpers/mock-matrix';
+import { recordWrites } from '../../helpers/record-writes';
 import { setupRenderingTest } from '../../helpers/setup';
 
 module('Integration | tools | patch-instance', function (hooks) {
@@ -42,7 +44,11 @@ module('Integration | tools | patch-instance', function (hooks) {
   setupLocalIndexing(hooks);
   setupOnSave(hooks);
   const saveWaitTimeoutMs = 5000;
-  let mockMatrixUtils = setupMockMatrix(hooks, { autostart: true });
+  let mockMatrixUtils = setupMockMatrix(hooks, {
+    loggedInAs: '@testuser:localhost',
+    activeRealms: [testRealmURL],
+    autostart: true,
+  });
   let toolService: ToolService;
   let PersonDef: typeof CardDef;
   let indexQuery: RealmIndexQueryEngine;
@@ -580,6 +586,108 @@ module('Integration | tools | patch-instance', function (hooks) {
         bestFriend: { links: { self: `./queenzy` } },
       },
       'the relationships are correct',
+    );
+  });
+
+  test<TestContextWithSave>('marks each patch the AI assistant applies with its room, model and tool call', async function (assert) {
+    await getService('matrix-service').ready;
+    let roomId = mockMatrixUtils.createAndJoinRoom({
+      sender: '@testuser:localhost',
+      name: 'history-room',
+    });
+    mockMatrixUtils.setRoomState(
+      roomId,
+      APP_BOXEL_ACTIVE_LLM,
+      { model: 'anthropic/claude-sonnet-4.5' },
+      '',
+    );
+    await waitUntil(
+      () =>
+        getService('matrix-service').getRoomData(roomId)?.activeLLM ===
+        'anthropic/claude-sonnet-4.5',
+      { timeout: 5000 },
+    );
+    // A host writes to realms it knows, as it holds a session only for those.
+    assert.strictEqual(
+      await getService('realm').findRealmURLOf(`${testRealmURL}Person/hassan`),
+      testRealmURL,
+      'the host knows the realm it writes to',
+    );
+    let recorded = recordWrites();
+    let saved = new Set<string>();
+    this.onSave((url) => saved.add(url.href));
+    try {
+      // Two tool calls of one turn, each patching its own card.
+      for (let [name, toolCallId] of [
+        ['hassan', 'call-1'],
+        ['jade', 'call-2'],
+      ]) {
+        let tool = new PatchCardInstanceTool(toolService.toolContext, {
+          cardType: PersonDef,
+        });
+        tool.aiToolCall = { roomId, toolCallId: toolCallId! };
+        await tool.execute({
+          cardId: `${testRealmURL}Person/${name}`,
+          patch: { attributes: { name: `${name}!` } },
+          roomId,
+        });
+      }
+      await waitUntil(() => saved.size === 2, { timeout: saveWaitTimeoutMs });
+    } finally {
+      recorded.stop();
+    }
+    assert.deepEqual(recorded.writeHeadersOf(`${testRealmURL}Person/hassan`), {
+      channel: 'ai-assistant',
+      agent: 'anthropic/claude-sonnet-4.5',
+      room: roomId,
+      toolCall: 'call-1',
+    });
+    assert.deepEqual(recorded.writeHeadersOf(`${testRealmURL}Person/jade`), {
+      channel: 'ai-assistant',
+      agent: 'anthropic/claude-sonnet-4.5',
+      room: roomId,
+      toolCall: 'call-2',
+    });
+  });
+
+  test<TestContextWithSave>('marks a write made in the app as the host write, and sends no write headers outside a realm', async function (assert) {
+    // A host writes to realms it knows, as it holds a session only for those.
+    assert.strictEqual(
+      await getService('realm').findRealmURLOf(`${testRealmURL}Person/hassan`),
+      testRealmURL,
+      'the host knows the realm it writes to',
+    );
+    let recorded = recordWrites();
+    let saved = false;
+    this.onSave(() => (saved = true));
+    try {
+      let tool = new PatchCardInstanceTool(toolService.toolContext, {
+        cardType: PersonDef,
+      });
+      await tool.execute({
+        cardId: `${testRealmURL}Person/hassan`,
+        patch: { attributes: { name: 'Paper' } },
+      });
+      await waitUntil(() => saved, { timeout: saveWaitTimeoutMs });
+      await getService('network').authedFetch(
+        'http://localhost:8008/_matrix/client/v3/rooms/r/send/m.room.message/1',
+        { method: 'PUT', body: '{}' },
+      );
+    } finally {
+      recorded.stop();
+    }
+    assert.strictEqual(
+      recorded.writeHeadersOf(`${testRealmURL}Person/hassan`).channel,
+      'host',
+    );
+    let matrix = recorded.writes.find((w) => w.url.includes('/_matrix/'));
+    assert.ok(matrix, 'the Matrix request was sent');
+    assert.deepEqual(
+      [...matrix!.headers.keys()].filter((key) =>
+        key.startsWith('x-boxel-write'),
+      ),
+      [],
+      'the Matrix request carries no write headers',
     );
   });
 });
