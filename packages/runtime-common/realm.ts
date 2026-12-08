@@ -14842,7 +14842,9 @@ export class Realm {
     // the token's scopes only narrow what its user may do (ADR 021 §1.5),
     // and neither the realm's policy nor its anonymous admission is asked
     // about a token the realm refused, on a public realm as on any other. A
-    // refusal after the lookup keeps the caller it refused.
+    // refusal after the lookup keeps the caller it refused. The message is
+    // the value's, for whatever reads the refusal in process: the response
+    // words every OAuth reason from its code alone.
     let refuse = (
       reason: RefusalReason,
       message: string,
