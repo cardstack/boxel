@@ -1,3 +1,5 @@
+import type { AutomationCaps } from '@cardstack/runtime-common/automation-declaration';
+
 // The guest's `realm.*`, `room.*` and `console.*` calls leave the sandbox as
 // `call` messages. The host does the work and answers with `callResult`; the
 // value is JSON-encoded so it crosses into QuickJS as one string. Which of
@@ -84,6 +86,10 @@ export interface AutomationRunContext {
   webhookPayload?: unknown;
   // True for a Preview: the run's writes are shown and then discarded.
   dryRun: boolean;
+  // The limits the run is held to, by the names the automation card gives
+  // its caps. `seconds` is the run's whole time limit; a run that has waited
+  // on a batch has spent part of it in its earlier passes.
+  caps: AutomationCaps;
 }
 
 export type RealmRunnerCallHandler = (
