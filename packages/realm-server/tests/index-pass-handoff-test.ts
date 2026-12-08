@@ -93,7 +93,8 @@ function cardDoc(module: string, name: string, attributes: object) {
 
 // The test prerenderer, able to hold one index pass partway through its
 // visits. Once armed, the first queue job to make an index visit is the held
-// job: its first visit runs, and its second waits until the test releases it.
+// job, or the job `armFor` names: its first visit runs, and its second waits
+// until the test releases it.
 class HoldingPrerenderer implements Prerenderer {
   #inner: Promise<Prerenderer> | undefined;
   #armed = false;
@@ -112,6 +113,17 @@ class HoldingPrerenderer implements Prerenderer {
     this.#holding = new Deferred<number>();
     this.#gate = new Deferred<void>();
     this.indexVisits.clear();
+    return this.#holding.promise;
+  }
+
+  // Releases the job held now, and holds the job `jobId` next, keeping the
+  // visit counts so far.
+  armFor(jobId: number): Promise<number> {
+    this.#gate.fulfill();
+    this.#armed = true;
+    this.#heldJob = String(jobId);
+    this.#holding = new Deferred<number>();
+    this.#gate = new Deferred<void>();
     return this.#holding.promise;
   }
 
@@ -159,7 +171,11 @@ interface JobRow {
   id: number;
   status: string;
   concurrency_group: string;
-  args: { changes: { url: string }[]; coalescedCallers: unknown[] };
+  args: {
+    changes: { url: string }[];
+    coalescedCallers: unknown[];
+    receivedHandOff?: boolean;
+  };
   result: Record<string, unknown> | null;
 }
 
@@ -352,11 +368,17 @@ module(basename(import.meta.filename), function () {
     module('with two workers', function (hooks) {
       let runner: PgQueueRunner | undefined;
       let comparisons: HandoffComparison[] = [];
+      // The jobs whose passes watched their lane for a pass to hand off to.
+      let watching: number[] = [];
 
       hooks.beforeEach(async function () {
         enableIndexPassHandoff(true);
         comparisons = [];
-        observeIndexPassHandoffs((comparison) => comparisons.push(comparison));
+        watching = [];
+        observeIndexPassHandoffs({
+          watching: (jobId) => watching.push(jobId),
+          compared: (comparison) => comparisons.push(comparison),
+        });
         runner = new PgQueueRunner({
           adapter: dbAdapter,
           workerId: 'index-pass-handoff-worker-2',
@@ -615,6 +637,173 @@ module(basename(import.meta.filename), function () {
             versions[`person-${n}.json`],
             'L1 v2',
             `person-${n} is indexed against the written module`,
+          );
+        }
+      });
+
+      test('a pass that received a handoff runs to its commit when another save queues behind it', async function (assert) {
+        assert.timeout(240_000);
+        let holding = prerenderer.arm();
+        let firstWrite = write('/person.gts', personGts('v2'));
+        let firstJobId = await holding;
+
+        let secondWrite = write('/person.gts', personGts('v3'));
+        let second = await waitUntil(
+          async () => await queuedBehind(dbAdapter, firstJobId),
+          {
+            timeout: 30_000,
+            timeoutMessage: 'the second save queued a pass behind the first',
+          },
+        );
+        let secondJobId = second!.id;
+        await waitUntil(
+          async () =>
+            (await jobRow(dbAdapter, secondJobId)).args.receivedHandOff ===
+            true,
+          {
+            timeout: 30_000,
+            timeoutMessage: 'the first pass handed its work to the second',
+          },
+        );
+
+        // The second pass can't start until the first ends, so it is held
+        // once the first is released.
+        await prerenderer.armFor(secondJobId);
+
+        let thirdWrite = write('/person.gts', personGts('v4'));
+        let third = await waitUntil(
+          async () => await queuedBehind(dbAdapter, secondJobId),
+          {
+            timeout: 30_000,
+            timeoutMessage: 'the third save queued a pass behind the second',
+          },
+        );
+        let thirdJobId = third!.id;
+
+        // A pass starts watching before its first visit, and the second pass
+        // has made two.
+        assert.true(
+          watching.includes(firstJobId),
+          'the first pass watched its lane',
+        );
+        assert.false(
+          watching.includes(secondJobId),
+          'the pass that received the handoff does not watch for another',
+        );
+        prerenderer.release();
+
+        let responses = await Promise.all([
+          firstWrite,
+          secondWrite,
+          thirdWrite,
+        ]);
+        for (let [n, response] of responses.entries()) {
+          assert.true(
+            succeeded(response.status),
+            `save ${n + 1} succeeded: ${response.status} ${response.text}`,
+          );
+        }
+        await realm.incrementalIndexing();
+
+        let secondRow = await jobRow(dbAdapter, secondJobId);
+        assert.strictEqual(
+          secondRow.result?.handedOffTo,
+          undefined,
+          'the pass that received the handoff did not hand off again',
+        );
+        assert.strictEqual(
+          typeof secondRow.result?.generation,
+          'number',
+          'it ran to its commit',
+        );
+        assert.false(
+          comparisons.some(({ fromJobId }) => fromJobId === secondJobId),
+          'it never compared itself with the pass behind it',
+        );
+        let thirdRow = await jobRow(dbAdapter, thirdJobId);
+        assert.strictEqual(
+          typeof thirdRow.result?.generation,
+          'number',
+          'the third pass ran to its commit after it',
+        );
+        let versions = await personVersions(dbAdapter, realmURL);
+        for (let n = 1; n <= PERSON_COUNT; n++) {
+          assert.strictEqual(
+            versions[`person-${n}.json`],
+            'L1 v4',
+            `person-${n} is indexed against the newest code`,
+          );
+        }
+      });
+
+      test('with handoffs switched off, a running pass runs to its commit and the queued pass runs after it', async function (assert) {
+        assert.timeout(240_000);
+        enableIndexPassHandoff(false);
+        let generationBefore = await currentGeneration(dbAdapter, realmURL);
+        let holding = prerenderer.arm();
+        let firstWrite = write('/person.gts', personGts('v2'));
+        let runningJobId = await holding;
+
+        let secondWrite = write('/person.gts', personGts('v3'));
+        let queued = await waitUntil(
+          async () => await queuedBehind(dbAdapter, runningJobId),
+          {
+            timeout: 30_000,
+            timeoutMessage: 'the second save queued a pass behind the first',
+          },
+        );
+        let queuedJobId = queued!.id;
+        let ownCallers = queued!.args.coalescedCallers.length;
+
+        // A pass starts watching before its first visit, and the held pass
+        // has made two.
+        assert.deepEqual(watching, [], 'no pass watches its lane');
+        prerenderer.release();
+
+        let [first, second] = await Promise.all([firstWrite, secondWrite]);
+        assert.true(
+          succeeded(first.status),
+          `the first save succeeded: ${first.status} ${first.text}`,
+        );
+        assert.true(
+          succeeded(second.status),
+          `the second save succeeded: ${second.status} ${second.text}`,
+        );
+        await realm.incrementalIndexing();
+
+        let running = await jobRow(dbAdapter, runningJobId);
+        assert.strictEqual(
+          running.result?.handedOffTo,
+          undefined,
+          'the running pass did not hand off',
+        );
+        assert.strictEqual(
+          typeof running.result?.generation,
+          'number',
+          'the running pass ran to its commit',
+        );
+        let taken = await jobRow(dbAdapter, queuedJobId);
+        assert.strictEqual(
+          typeof taken.result?.generation,
+          'number',
+          'the queued pass ran to its commit after it',
+        );
+        assert.strictEqual(
+          taken.args.coalescedCallers.length,
+          ownCallers,
+          'the queued pass carries only its own callers',
+        );
+        assert.strictEqual(
+          await commitsAfter(dbAdapter, realmURL, generationBefore),
+          2,
+          'both passes committed',
+        );
+        let versions = await personVersions(dbAdapter, realmURL);
+        for (let n = 1; n <= PERSON_COUNT; n++) {
+          assert.strictEqual(
+            versions[`person-${n}.json`],
+            'L1 v3',
+            `person-${n} is indexed against the newest code`,
           );
         }
       });

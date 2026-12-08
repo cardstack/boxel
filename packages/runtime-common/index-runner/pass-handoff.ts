@@ -48,15 +48,22 @@ export interface HandoffComparison {
   handedOff: boolean;
 }
 
-// Told of every comparison a running pass completes, so a caller can know a
-// pass looked at the queued pass and kept its work, rather than wait and
-// infer it. A check that fails before deciding reports nothing.
-let comparisonObserver: ((comparison: HandoffComparison) => void) | undefined;
+// Told when a pass starts watching its lane, and of every comparison a
+// running pass completes, so a caller can know what a pass did rather than
+// wait and infer it. A pass starts watching before its first visit, so one
+// that has made a visit without reporting `watching` never hands off. A check
+// that fails before deciding reports no comparison.
+export interface HandoffObserver {
+  watching?(jobId: number): void;
+  compared?(comparison: HandoffComparison): void;
+}
+
+let observer: HandoffObserver | undefined;
 
 export function observeIndexPassHandoffs(
-  observer: ((comparison: HandoffComparison) => void) | undefined,
+  handoffObserver: HandoffObserver | undefined,
 ): void {
-  comparisonObserver = observer;
+  observer = handoffObserver;
 }
 
 // How often a running pass looks for a queued pass to hand its work to. One
@@ -222,6 +229,7 @@ export class PassHandoff {
     if (this.#loop || this.#stopped) {
       return;
     }
+    observer?.watching?.(this.#jobInfo.jobId);
     this.#loop = this.#run(pass);
   }
 
@@ -284,7 +292,7 @@ export class PassHandoff {
         `${jobIdentity(this.#jobInfo)} handed its work to job ${queued.id} with ${remaining} of ${visits.length} visits left, which that job's pass of ${this.#compared.reach.size} visits re-runs; stopping without committing`,
       );
     }
-    comparisonObserver?.({
+    observer?.compared?.({
       fromJobId: this.#jobInfo.jobId,
       toJobId: queued.id,
       handedOff,
