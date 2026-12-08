@@ -18417,7 +18417,10 @@ export class Realm {
   // without a failure has had this done there, and is left alone.
   //
   // A failure here propagates, so the pass holds the gate until it settles,
-  // and the modules stay recorded for the next pass that covers them.
+  // and the modules stay recorded for the next pass that covers them. The
+  // records are cleared before the drop rather than after it: a write whose
+  // own drop fails while this one runs records its module again, and that
+  // record has to survive this drop's success.
   async #runDefinitionPhase(moduleChanges: IndexChange[]): Promise<void> {
     let modules = moduleChanges
       .filter(
@@ -18429,9 +18432,16 @@ export class Realm {
     if (modules.length === 0) {
       return;
     }
-    await this.#dropDefinitions(modules);
     for (let url of modules) {
       this.#modulesWithStaleDefinitions.delete(url.href);
+    }
+    try {
+      await this.#dropDefinitions(modules);
+    } catch (err) {
+      for (let url of modules) {
+        this.#modulesWithStaleDefinitions.add(url.href);
+      }
+      throw err;
     }
   }
 
@@ -18452,6 +18462,8 @@ export class Realm {
   // pass's `onFailed` in `enqueueIndexUpdateAndCollectInvalidations`). Best-effort like the
   // write path's drop: a failure is recorded, so the next pass over the
   // module drops them in its definition phase, rather than failing the hook.
+  // The records are cleared before the drop, for the reason
+  // `#runDefinitionPhase` gives.
   async #dropDefinitionsAfterFailedPass(changes: IndexChange[]): Promise<void> {
     let modules = changes
       .filter(({ url }) => hasExecutableExtension(url.href))
@@ -18459,11 +18471,11 @@ export class Realm {
     if (modules.length === 0) {
       return;
     }
+    for (let url of modules) {
+      this.#modulesWithStaleDefinitions.delete(url.href);
+    }
     try {
       await this.#dropDefinitions(modules);
-      for (let url of modules) {
-        this.#modulesWithStaleDefinitions.delete(url.href);
-      }
     } catch (err) {
       for (let url of modules) {
         this.#modulesWithStaleDefinitions.add(url.href);
