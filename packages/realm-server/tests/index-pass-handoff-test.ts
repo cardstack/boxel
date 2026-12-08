@@ -81,6 +81,17 @@ const petGts = `
   }
 `;
 
+// The same card with a field the first version does not declare.
+const petWithBreedGts = `
+  import { contains, field, CardDef } from "@cardstack/base/card-api";
+  import StringField from "@cardstack/base/string";
+
+  export class Pet extends CardDef {
+    @field name = contains(StringField);
+    @field breed = contains(StringField);
+  }
+`;
+
 function cardDoc(module: string, name: string, attributes: object) {
   return JSON.stringify({
     data: {
@@ -556,16 +567,18 @@ module(basename(import.meta.filename), function () {
         let moduleWrite = write('/person.gts', personGts('v2'));
         let runningJobId = await holding;
 
-        let petWrite = write(
-          '/pet-1.json',
-          cardDoc(`${realmURL.href}pet`, 'Pet', { name: 'Pickle' }),
-        );
+        // A pass queues behind a module pass only when it is the same
+        // writer's pass over changed modules too: a save of a card runs in the
+        // writer's own lane, beside the module pass rather than behind it. So
+        // the unrelated pass here is a save of pet.gts, whose dependents
+        // share no card with person.gts's.
+        let petWrite = write('/pet.gts', petWithBreedGts);
         let queued = await waitUntil(
           async () => await queuedBehind(dbAdapter, runningJobId),
           {
             timeout: 30_000,
             timeoutMessage:
-              'the pet write queued a pass behind the module pass',
+              'the pet module write queued a pass behind the person module pass',
           },
         );
         let queuedJobId = queued!.id;
