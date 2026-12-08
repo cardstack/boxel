@@ -222,15 +222,22 @@ export class RoutingRuleField extends FieldDef {
   // is gone from the file, not kept from the stored route. A route's card
   // link is the exception: links are keyed by the route's position, and the
   // realm keeps a stored link the patch leaves out (see
-  // `mergeRelationships`). So a route with no card keeps its
-  // `"self": null` link, which clears a link another route left at its
-  // position. Child routes come through this hook too, so the whole tree is
-  // compact.
+  // `mergeRelationships`). So every route names its link, and a route with
+  // no card names it as `"self": null`, which clears a link another route
+  // left at its position. The default serialization leaves out a link that
+  // was never set, so it is added here. Child routes come through this hook
+  // too, so the whole tree is compact and every route in it names its link.
   static [serialize](
     ...args: Parameters<(typeof FieldDef)[typeof serialize]>
   ): any {
     let resource = super[serialize](...args);
     compactRoutingRule(resource?.attributes);
+    if (resource && !resource.relationships?.instance) {
+      resource.relationships = {
+        ...resource.relationships,
+        instance: { links: { self: null } },
+      };
+    }
     return resource;
   }
 }
