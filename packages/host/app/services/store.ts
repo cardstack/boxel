@@ -3718,7 +3718,7 @@ export default class StoreService extends Service implements StoreInterface {
     // A code-change flush landing *during* the re-fetch below writes fresh
     // records against the new loader, so the invalidation still to come for
     // that write finds them.
-    this.loaderService.resetLoader();
+    this.loaderService.resetLoader({ reason: 'store rebuild for code change' });
     this.#resetIdentityInPlace();
     let cardsReloaded: number | undefined;
     try {

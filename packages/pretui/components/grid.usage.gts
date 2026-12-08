@@ -3,6 +3,7 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { FreestyleUsage } from './freestyle-usage';
 import { Grid } from './grid';
+// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
 import type { FittedFormatId } from '@cardstack/boxel-ui/helpers';
 
 // ── Grid ← grid-container/usage.gts ──────────────────────────────────────

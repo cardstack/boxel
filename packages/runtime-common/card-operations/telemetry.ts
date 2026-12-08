@@ -182,6 +182,9 @@ export interface CapabilityCheckEvent {
   allowed: number;
   conditional: number;
   denied: number;
+  // How many `grantedPaths` questions the request asked. `totalMs` includes
+  // answering them.
+  pathQuestions: number;
   totalMs: number;
 }
 

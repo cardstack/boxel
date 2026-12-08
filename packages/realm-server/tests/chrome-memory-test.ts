@@ -228,19 +228,19 @@ module(basename(import.meta.filename), function (hooks) {
   test("reads the container's memory limit, falling back to the machine's", async function (assert) {
     let machine = 16 * 1024 * MB;
     assert.deepEqual(
-      await readMemoryLimitMB(cgroupRoot, machine),
+      await readMemoryLimitMB(cgroupRoot, { machineMemoryBytes: machine }),
       { limitMB: 16 * 1024, source: 'machine' },
       'no limit file: the machine memory',
     );
     await writeFile(join(cgroupRoot, 'memory.max'), 'max\n');
     assert.deepEqual(
-      await readMemoryLimitMB(cgroupRoot, machine),
+      await readMemoryLimitMB(cgroupRoot, { machineMemoryBytes: machine }),
       { limitMB: 16 * 1024, source: 'machine' },
       'an unlimited v2 cgroup: the machine memory',
     );
     await writeFile(join(cgroupRoot, 'memory.max'), `${8 * 1024 * MB}\n`);
     assert.deepEqual(
-      await readMemoryLimitMB(cgroupRoot, machine),
+      await readMemoryLimitMB(cgroupRoot, { machineMemoryBytes: machine }),
       { limitMB: 8 * 1024, source: 'cgroup' },
       'a v2 limit below the machine memory',
     );
@@ -251,7 +251,7 @@ module(basename(import.meta.filename), function (hooks) {
       '9223372036854771712\n',
     );
     assert.deepEqual(
-      await readMemoryLimitMB(cgroupRoot, machine),
+      await readMemoryLimitMB(cgroupRoot, { machineMemoryBytes: machine }),
       { limitMB: 16 * 1024, source: 'machine' },
       'an unlimited v1 cgroup, written as a huge number: the machine memory',
     );
@@ -260,9 +260,58 @@ module(basename(import.meta.filename), function (hooks) {
       `${4 * 1024 * MB}\n`,
     );
     assert.deepEqual(
-      await readMemoryLimitMB(cgroupRoot, machine),
+      await readMemoryLimitMB(cgroupRoot, { machineMemoryBytes: machine }),
       { limitMB: 4 * 1024, source: 'cgroup' },
       'a v1 limit',
+    );
+  });
+  test("prefers the task's memory to the machine's when the cgroup is unlimited", async function (assert) {
+    // A task sized at 16 GiB, on a machine that reports more.
+    let machine = 19_740 * MB;
+    let task = 16_384;
+    await writeFile(join(cgroupRoot, 'memory.max'), 'max\n');
+    let limit = await readMemoryLimitMB(cgroupRoot, {
+      machineMemoryBytes: machine,
+      taskMemoryMB: task,
+    });
+    assert.deepEqual(
+      limit,
+      { limitMB: 16_384, source: 'task' },
+      'the task memory, not the machine memory',
+    );
+    assert.strictEqual(
+      Math.round(limit.limitMB * 0.75),
+      12_288,
+      'the guard acts at three quarters of the task, about 12 GB',
+    );
+
+    await writeFile(join(cgroupRoot, 'memory.max'), `${8 * 1024 * MB}\n`);
+    assert.deepEqual(
+      await readMemoryLimitMB(cgroupRoot, {
+        machineMemoryBytes: machine,
+        taskMemoryMB: task,
+      }),
+      { limitMB: 8 * 1024, source: 'cgroup' },
+      'a container limit below the task memory wins',
+    );
+
+    await rm(join(cgroupRoot, 'memory.max'));
+    assert.deepEqual(
+      await readMemoryLimitMB(cgroupRoot, {
+        machineMemoryBytes: 8 * 1024 * MB,
+        taskMemoryMB: task,
+      }),
+      { limitMB: 8 * 1024, source: 'machine' },
+      'a machine smaller than the task memory bounds it',
+    );
+
+    assert.deepEqual(
+      await readMemoryLimitMB(cgroupRoot, {
+        machineMemoryBytes: machine,
+        taskMemoryMB: 0,
+      }),
+      { limitMB: 19_740, source: 'machine' },
+      'a task memory of zero is no limit',
     );
   });
 });

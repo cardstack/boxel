@@ -33,7 +33,11 @@ import {
 } from '../automation-run-command.ts';
 import type { ReportAutomationChange } from '../automation-change-events.ts';
 import type { ReportRunChange } from '../automation-run-events.ts';
-import { readRunLimits, readRunDeclaration } from '../automation-run-limits.ts';
+import {
+  lowerCreditCap,
+  readRunLimits,
+  readRunDeclaration,
+} from '../automation-run-limits.ts';
 import { getAutomation, pauseAfterRepeatedFailures } from '../automations.ts';
 import { JOB_LOST_REASON } from '../automation-reconcile.ts';
 import { logRunPlatformLine } from '../automation-run-log.ts';
@@ -56,6 +60,7 @@ import {
   startAutomationRunAttempt,
   waitAutomationRun,
   type AutomationRun,
+  type AutomationRunScriptCreditCaps,
   type AutomationRunOutcome,
 } from '../automation-runs.ts';
 import type { DBAdapter } from '../db.ts';
@@ -457,8 +462,18 @@ async function attemptRun(
   }
 
   let realmURL = ensureTrailingSlash(ctx.virtualNetwork.toURLHref(run.realm));
+  // A later pass of a run that waited on a batch (ADR 030 §1.2).
+  let waited = run.overlayBaseAttempt !== null;
   let [limits, declaration] = await Promise.all([
-    readRunLimits({ ...ctx, automationId: run.automationId }),
+    // A later pass is held to the caps its first pass was admitted with, as
+    // every call the run makes is: a card edited while the run waits changes
+    // later runs and not this one, and the replay's script gets the caps the
+    // first pass's did, so it takes the same path (ADR 030 §1.6).
+    readRunLimits({
+      ...ctx,
+      automationId: run.automationId,
+      ...(waited ? { runId } : {}),
+    }),
     readRunDeclaration({ ...ctx, automationId: run.automationId }),
   ]);
   if (!limits.ok || !declaration.ok) {
@@ -473,8 +488,6 @@ async function attemptRun(
   // a trigger's, even when the card no longer names its trigger.
   let kind: AdmittedRunKind =
     input.triggerKind === 'manual' ? 'manual' : 'trigger';
-  // A later pass of a run that waited on a batch (ADR 030 §1.2).
-  let waited = run.overlayBaseAttempt !== null;
   let admission = {
     dbAdapter,
     virtualNetwork: ctx.virtualNetwork,
@@ -698,11 +711,35 @@ async function attemptRun(
       operationsAdmitted,
     );
   }
+  // The credit caps the script is told: the ones admission holds the run
+  // to, each the lower of the card's and the payer's agreed one
+  // (`lowerCreditCap`), and none for a run by hand. A later pass of a run
+  // that waited on a batch tells its script the ones its first pass did, so
+  // the replay takes the same path (ADR 030 §1.6), while admission holds the
+  // pass to the card's as they are now.
+  let scriptCreditCaps: AutomationRunScriptCreditCaps =
+    waited && run.scriptCreditCaps
+      ? run.scriptCreditCaps
+      : agreed
+        ? {
+            dailyCredits: lowerCreditCap(
+              caps.dailyCredits,
+              agreed.dailyCredits,
+            ),
+            monthlyCredits: lowerCreditCap(
+              caps.monthlyCredits,
+              agreed.monthlyCredits,
+            ),
+          }
+        : { dailyCredits: null, monthlyCredits: null };
   if (
-    !(await recordAutomationRunAdmitted(dbAdapter, runId, attempt, {
-      ...caps,
-      seconds: runLimitSeconds,
-    }))
+    !(await recordAutomationRunAdmitted(
+      dbAdapter,
+      runId,
+      attempt,
+      { ...caps, seconds: runLimitSeconds },
+      scriptCreditCaps,
+    ))
   ) {
     log.info(`${tag} left alone: another attempt owns the run, or it ended`);
     return { state: 'left', reason: 'superseded' };
@@ -780,6 +817,11 @@ async function attemptRun(
         ? { webhookPayload: input.webhookPayload }
         : {}),
       dryRun,
+      caps: {
+        ...caps,
+        seconds: runLimitSeconds,
+        ...scriptCreditCaps,
+      },
     },
     secondsCap: remainingMs / 1000,
     endsAt: new Date(deadline).toISOString(),
@@ -801,13 +843,14 @@ async function attemptRun(
       commandInput: { json: scriptInput },
       priority: jobInfo.priority,
       timeoutMs: remainingMs + AUTOMATION_TAB_GRACE_MS,
+      tabWaitMs: remainingMs,
     });
     tabMs = Math.max(
       0,
       Math.min(renderTabMs(result?.meta, tabStartedAt), remainingMs),
     );
     await addTabTime(ctx, runId, tabMs);
-    outcome = outcomeOf(result, redact);
+    outcome = outcomeOf(result, redact, run.actsAs);
   } catch (e: any) {
     // A call that throws carries no measure from a prerender server, and
     // may never have reached a tab (the request found no server, or every
@@ -1501,6 +1544,9 @@ function scriptEvent(
     ...(diagnostics?.tabReused !== undefined
       ? { tabReused: diagnostics.tabReused }
       : {}),
+    ...(result?.tabWait
+      ? { tabWaitHeldByAnotherRun: result.tabWait.heldByAnotherRun }
+      : {}),
     tabMs,
     ...(result?.meta?.requestId
       ? { prerenderRequestId: result.meta.requestId }
@@ -1538,7 +1584,26 @@ function scriptTimingOf(
 function outcomeOf(
   result: RunCommandResponse,
   redact: (text: string) => string,
+  actsAs: string,
 ): AutomationScriptOutcome {
+  if (result.tabWait) {
+    // The run never got a tab, so its script never ran. It fails as
+    // `run-failed`, a failure of the platform's that doesn't count toward the
+    // streak that pauses the automation, and the message says what held the
+    // run up, so the person can tell that a run started later gets a tab.
+    let seconds = Math.round(result.tabWait.waitedMs / 1000);
+    let heldUpBy = result.tabWait.heldByAnotherRun
+      ? `another run in this workspace, acting as ${actsAs}, held the tab`
+      : 'Boxel had no tab free for the run';
+    let retry = result.tabWait.heldByAnotherRun
+      ? 'A run started after the other run ends gets a tab.'
+      : 'A run started once a tab is free gets a tab.';
+    return {
+      state: 'error',
+      reason: 'run-failed',
+      message: `The run waited ${seconds} s for a tab while ${heldUpBy}. The run's time limit passed before the run's script could start. ${retry}`,
+    };
+  }
   if (result.status === 'unusable') {
     return {
       state: 'error',

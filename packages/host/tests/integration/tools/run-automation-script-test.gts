@@ -96,6 +96,16 @@ const CONTEXT: AutomationRunContext = {
   params: { since: '2026-01-01' },
   webhookPayload: { event: 'invoice.paid', id: 'evt_1' },
   dryRun: false,
+  caps: {
+    callApiCalls: 20,
+    responseBytes: 5_000_000,
+    resolveCalls: 10,
+    aiCredits: 50,
+    writes: 100,
+    seconds: 280,
+    dailyCredits: 30,
+    monthlyCredits: null,
+  },
 };
 
 // A script that lists every method the guest can see, as dotted names, and

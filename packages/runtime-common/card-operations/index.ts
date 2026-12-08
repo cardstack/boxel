@@ -40,12 +40,19 @@ export {
   policyGateStats,
   policyPredicatePreparations,
 } from './gate.ts';
-export { checkCapabilities, parseCapabilityChecks } from './capabilities.ts';
+export {
+  checkCapabilities,
+  listGrantedPaths,
+  parseCapabilityChecks,
+  parseGrantedPathsChecks,
+} from './capabilities.ts';
 export type { CapabilityCaller } from './capabilities.ts';
 export { CAPABILITY_CHECK_CAP } from './capability-wire.ts';
 export type {
   CapabilityAnswer,
   CapabilityCheck,
+  GrantedPathsAnswer,
+  GrantedPathsCheck,
   KeyReadiness,
 } from './capability-wire.ts';
 export {
@@ -56,6 +63,8 @@ export {
   searchPrincipal,
 } from './policy-query.ts';
 export type { PolicyQueryScope, SearchPrincipal } from './policy-query.ts';
+export { grantedPaths, grantedPathsAdmit } from './granted-paths.ts';
+export type { GrantedPaths, GrantedPathsQuestion } from './granted-paths.ts';
 export type {
   GateDecision,
   GrantedDecision,

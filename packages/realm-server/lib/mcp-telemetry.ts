@@ -10,6 +10,7 @@
 
 import { logger } from '@cardstack/runtime-common';
 import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';
+import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
 import type {
   McpCaller,
   McpToolCallRecord,
@@ -22,10 +23,12 @@ export const MCP_CHANNEL = 'boxel:mcp';
 
 const log = logger(MCP_CHANNEL);
 
-// The caller the realm server hands the MCP server: the scopes it reads, and
-// the verified OAuth caller this telemetry names.
+// The caller the realm server hands the MCP server: the scopes it reads, the
+// verified OAuth caller this telemetry names, and the requester that caller
+// is.
 export interface RealmServerMcpCaller extends McpCaller {
   oauthCaller: OAuthCaller;
+  requester: Requester;
 }
 
 export interface McpToolCallEvent extends McpToolCallRecord {

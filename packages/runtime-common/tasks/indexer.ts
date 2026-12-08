@@ -12,7 +12,9 @@ import {
   type RealmPermissions,
 } from '../index.ts';
 import {
+  handedOffResult,
   systemInitiatedPriority,
+  type HandedOffResult,
   type QueueCoalesceCandidate,
   type QueueCoalesceContext,
   type QueueCoalesceDecision,
@@ -20,6 +22,7 @@ import {
 } from '../queue.ts';
 import { SupportedMimeType } from '../supported-mime-type.ts';
 import { IndexRunner } from '../index-runner.ts';
+import { PassHandedOff, PassHandoff } from '../index-runner/pass-handoff.ts';
 import {
   INCREMENTAL_INDEX_JOB_TIMEOUT_SEC,
   prerenderSpawnedPriority,
@@ -132,6 +135,20 @@ export interface IncrementalArgs extends WorkerArgs {
   // `chooseIncrementalCoalesceDecision`. Non-optional for the same reason
   // `deferPrerenderHtml` is.
   readsOwnWrite: boolean;
+  // Whether the caller that published this changed the files it names — wrote
+  // new bytes to them or removed them — rather than announcing a change that
+  // was already on disk, as the file watcher does. A pass already running may
+  // have read those files before the change, so such a publish is never
+  // settled by joining one; it queues a pass of its own, and the running pass
+  // hands its work to that pass (see `PassHandoff`). Read only by the coalesce
+  // handler. Non-optional for the same reason `deferPrerenderHtml` is.
+  announcesOwnWrite: boolean;
+  // Whether a running pass handed its work to this one (see `PassHandoff`).
+  // Such a pass runs to its commit rather than handing its work on again: a
+  // caller moved to it then waits for at most this pass, instead of for a
+  // chain of passes that never commit while saves keep arriving. Set only by
+  // a handoff; non-optional for the same reason `deferPrerenderHtml` is.
+  receivedHandOff: boolean;
   // Whether anything this pass does is announced to the realm's subscribers
   // on behalf of the writes behind it: the `prerender_html` event of the
   // render job it spawns, and its own `incremental` event when no publisher
@@ -341,6 +358,8 @@ function parseIncrementalArgsForCoalesce(
     deferPrerenderHtml,
     carriedPrerenderHtmlChanges,
     readsOwnWrite,
+    announcesOwnWrite,
+    receivedHandOff,
     realmEvents,
     runIndexing,
   } = args;
@@ -367,6 +386,8 @@ function parseIncrementalArgsForCoalesce(
       ? (carriedPrerenderHtmlChanges as IncrementalChange[])
       : [],
     readsOwnWrite: readsOwnWrite === true,
+    announcesOwnWrite: announcesOwnWrite === true,
+    receivedHandOff: receivedHandOff === true,
     realmEvents: realmEvents !== false,
     runIndexing: parseRunIndexing(runIndexing),
   };
@@ -454,6 +475,17 @@ function chooseIncrementalCoalesceDecision(
           // enough to make that true of the merged job.
           readsOwnWrite:
             existingArgs.readsOwnWrite || incomingArgs.readsOwnWrite,
+          // OR, for the same reason: one caller that changed the files is
+          // enough to keep the merged job from being settled by a pass that
+          // read them first.
+          announcesOwnWrite:
+            existingArgs.announcesOwnWrite || incomingArgs.announcesOwnWrite,
+          // Kept once set, and set by the handoff that merges a running pass
+          // into this one.
+          receivedHandOff:
+            context.handOff === true ||
+            existingArgs.receivedHandOff ||
+            incomingArgs.receivedHandOff,
           // OR, because one write that announces is enough for the pass to
           // announce what it does.
           realmEvents: existingArgs.realmEvents || incomingArgs.realmEvents,
@@ -481,8 +513,19 @@ function chooseIncrementalCoalesceDecision(
   // next one behind it merges into that pending job rather than into the
   // running one — which is what keeps a burst of saves to one card at the two
   // passes read-your-writes actually costs, rather than one per save.
+  //
+  // A publish that changed the files itself is in the same position whether
+  // or not its caller reads the index afterwards: settling it with the
+  // running pass would leave the index built from bytes that pass read before
+  // the change, with no pass behind it to correct that. So it inserts too,
+  // and the running pass stops and hands its work to the inserted one rather
+  // than finishing against code the change has replaced.
   let incomingArgs = parseIncrementalArgsForCoalesce(incoming.args);
-  if (incomingArgs && !incomingArgs.readsOwnWrite) {
+  if (
+    incomingArgs &&
+    !incomingArgs.readsOwnWrite &&
+    !incomingArgs.announcesOwnWrite
+  ) {
     for (let candidate of inFlightCandidates) {
       if (candidate.jobType !== incoming.jobType) {
         continue;
@@ -685,6 +728,8 @@ function followUpIncrementalArgs(
     deferPrerenderHtml: false,
     carriedPrerenderHtmlChanges: [],
     readsOwnWrite: false,
+    announcesOwnWrite: false,
+    receivedHandOff: false,
     realmEvents,
     runIndexing: null,
   });
@@ -892,7 +937,10 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
     };
   };
 
-const incrementalIndex: Task<IncrementalArgs, IncrementalResult> = ({
+const incrementalIndex: Task<
+  IncrementalArgs,
+  IncrementalResult | HandedOffResult
+> = ({
   log,
   reportStatus,
   reportProgress,
@@ -981,6 +1029,15 @@ const incrementalIndex: Task<IncrementalArgs, IncrementalResult> = ({
 
     let _fetch = await getAuthedFetch(args);
     let reader = getReader(_fetch, realmURL);
+    // A pass indexing an automation run's commit is charged for its own work
+    // (see `RunIndexing`), so it runs to its end rather than handing that work
+    // to another pass.
+    // A pass that received another pass's work runs to its commit too (see
+    // `IncrementalArgs.receivedHandOff`).
+    let handoff =
+      runIndexing || args.receivedHandOff
+        ? undefined
+        : PassHandoff.for({ dbAdapter, queuePublisher, jobInfo, log });
     let currentRun = new IndexRunner({
       realmURL: new URL(realmURL),
       reader,
@@ -991,6 +1048,7 @@ const incrementalIndex: Task<IncrementalArgs, IncrementalResult> = ({
       jobPriority: jobInfo?.priority,
       reportStatus,
       onProgress: reportProgress,
+      ...(handoff ? { handoff } : {}),
       // See fromScratchIndex — same fire-and-forget early enqueue.
       onInvalidationsReady: ({
         changes: htmlChanges,
@@ -1052,6 +1110,24 @@ const incrementalIndex: Task<IncrementalArgs, IncrementalResult> = ({
       ignoreData: args.ignoreData,
       realmOwnerUserId: userId,
     });
+    let pass: IncrementalResult;
+    try {
+      pass = await IndexRunner.incremental(currentRun, {
+        changes: changes.map(({ operation, url }) => ({
+          operation,
+          url: new URL(url),
+        })),
+      });
+    } catch (err) {
+      if (!(err instanceof PassHandedOff)) {
+        throw err;
+      }
+      // The queued pass carries this job's changes and callers now, and its
+      // result is what they settle with. Nothing of this pass was committed,
+      // so there is nothing to announce or sync from it.
+      reportStatus(jobInfo, 'finish');
+      return handedOffResult(err.toJobId);
+    }
     let {
       stats,
       invalidations,
@@ -1060,12 +1136,7 @@ const incrementalIndex: Task<IncrementalArgs, IncrementalResult> = ({
       generation,
       baseGeneration,
       phaseTimings,
-    } = await IndexRunner.incremental(currentRun, {
-      changes: changes.map(({ operation, url }) => ({
-        operation,
-        url: new URL(url),
-      })),
-    });
+    } = pass;
 
     log.debug(
       `${jobIdentity(jobInfo)} completed incremental indexing for ${changes
