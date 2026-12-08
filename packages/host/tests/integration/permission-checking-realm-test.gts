@@ -16,6 +16,7 @@ import { isCardErrorJSONAPI } from '@cardstack/runtime-common/error';
 import type { Loader } from '@cardstack/runtime-common/loader';
 
 import OperatorMode from '@cardstack/host/components/operator-mode/container';
+import { METHOD_REACH } from '@cardstack/host/lib/realm-runner/surfaces';
 import type CapabilitiesService from '@cardstack/host/services/capabilities';
 import InvokeCardOperationTool from '@cardstack/host/tools/invoke-card-operation';
 import RunRealmCodeTool from '@cardstack/host/tools/run-realm-code';
@@ -1044,21 +1045,28 @@ return { title: card.attributes.title, source, exists };`,
     );
   });
 
-  // A script that makes each call the run-realm-code description names, by
-  // the name it gives. A name missing here fails the test below, so a call
-  // added to the description gets a script before the test passes.
-  const CALLS_BY_DESCRIBED_NAME: Record<string, string[]> = {
-    'realm.images.generate': [
-      `realm.images.generate({ prompt: 'a cat', path: 'cat.png' })`,
-    ],
-    'realm.index.*': [
-      `realm.index.invalidate('classrooms/room-204.json')`,
-      `realm.index.reindex()`,
-      `realm.index.fullReindex()`,
-      `realm.index.cancelJob()`,
-    ],
-    'realm.fs.list': [`realm.fs.list('')`],
+  // A script that makes each call the run-realm-code description can name,
+  // by its method. A method missing here fails the tests below, so a call
+  // the description comes to name gets a script before they pass.
+  const CALL_BY_METHOD: Record<string, string> = {
+    'images.generate': `realm.images.generate({ prompt: 'a cat', path: 'cat.png' })`,
+    'index.invalidate': `realm.index.invalidate('classrooms/room-204.json')`,
+    'index.reindex': `realm.index.reindex()`,
+    'index.fullReindex': `realm.index.fullReindex()`,
+    'index.cancelJob': `realm.index.cancelJob()`,
+    'fs.list': `realm.fs.list('')`,
   };
+
+  // The methods a name in the description stands for: realm.<namespace>.*
+  // is each method of the namespace the runner has.
+  function methodsNamed(name: string): string[] {
+    let named = name.slice('realm.'.length);
+    return named.endsWith('.*')
+      ? Object.keys(METHOD_REACH).filter((method) =>
+          method.startsWith(named.slice(0, -1)),
+        )
+      : [named];
+  }
 
   // The calls the run-realm-code description says the run refuses without
   // direct write access, and without direct read access, each as the calls
@@ -1074,15 +1082,17 @@ return { title: card.attributes.title, source, exists };`,
       throw new Error(`the description names no refused calls: ${description}`);
     }
     let calls = (names: string) =>
-      names.split(/, | and /).flatMap((name) => {
-        let scripts = CALLS_BY_DESCRIBED_NAME[name];
-        if (!scripts) {
-          throw new Error(
-            `no script makes ${name}, which the description names`,
-          );
-        }
-        return scripts;
-      });
+      names.split(/, | and /).flatMap((name) =>
+        methodsNamed(name).map((method) => {
+          let script = CALL_BY_METHOD[method];
+          if (!script) {
+            throw new Error(
+              `no script makes realm.${method}, which the description names as ${name}`,
+            );
+          }
+          return script;
+        }),
+      );
     return { write: calls(match[1]), read: calls(match[2]) };
   }
 

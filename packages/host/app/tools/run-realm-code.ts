@@ -877,15 +877,26 @@ function callsMarkedIn(table: Record<RealmRunnerCallMethod, boolean>) {
 // them, so the description can't drift from what a run refuses (ADR 022
 // §1.4, §1.8). The same words for every user: which access this user has is
 // in the AI context, since a tool definition that changes bills the whole
-// conversation again (ADR 022 §2).
+// conversation again (ADR 022 §2). A table that marks nothing leaves its
+// clause out.
+const REFUSED_CLAUSES = [
+  [
+    callsMarkedIn(REQUIRES_WRITE),
+    'without direct write access to the workspace',
+  ],
+  [callsMarkedIn(REQUIRES_READ), 'without direct read access'],
+]
+  .filter(([calls]) => calls)
+  .map(([calls, access]) => `${calls} ${access}`);
 const RUNNER_REFUSALS =
-  `The run refuses some calls before they start: ` +
-  `${callsMarkedIn(REQUIRES_WRITE)} without direct write access to the ` +
-  `workspace, and ${callsMarkedIn(REQUIRES_READ)} without direct read ` +
-  `access (the context says when the user lacks either). The realm decides ` +
-  `every other call by the user's permissions and its policy; for a user it ` +
-  `admits only through its policy, it serves only what the policy grants ` +
-  `and answers anything else as not found.`;
+  (REFUSED_CLAUSES.length
+    ? `The run refuses some calls before they start: ` +
+      `${REFUSED_CLAUSES.join(', and ')} (the context says which access ` +
+      `the user has in the workspace they're viewing). `
+    : '') +
+  `The realm decides every other call by the user's permissions and its ` +
+  `policy; for a user it admits only through its policy, it serves only ` +
+  `what the policy grants and answers anything else as not found.`;
 
 // Runs one search in the run's realm and answers with the entry document.
 type SearchCards = (
@@ -4604,7 +4615,8 @@ export default class RunRealmCodeTool extends HostBaseTool<
     'can change the skills and model of this room with room.*, can read ' +
     "the user's plan, credit balance and this room's spend with " +
     'room.credits(), and can ' +
-    'refresh the index of the workspace with realm.index.*. ' +
+    'refresh the index of the workspace with realm.index.* where the user ' +
+    'can write. ' +
     'realm.cards.get answers the card itself, and realm.cards.search ' +
     'answers { cards, total, truncated } with each card the same: ' +
     `${FOUND_CARD_SHAPE}, where path is its file, type is { module, ` +
