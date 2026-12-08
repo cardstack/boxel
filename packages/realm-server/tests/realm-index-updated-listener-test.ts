@@ -25,6 +25,28 @@ function makeFakeRealm(url: string, onClear: () => void): Realm {
   } as unknown as Realm;
 }
 
+// A database holding only `crash_recovery_sentinels`, which a test empties to
+// stand in for a crash.
+function fakeSentinelDb() {
+  let sentinels = new Set<string>();
+  let dbAdapter = {
+    execute: async (sql: string, opts?: { bind?: unknown[] }) => {
+      let id = String(opts?.bind?.[0]);
+      if (sql.startsWith('SELECT')) {
+        return sentinels.has(id) ? [{ found: 1 }] : [];
+      }
+      if (sql.startsWith('INSERT')) {
+        sentinels.add(id);
+      } else if (sql.startsWith('DELETE')) {
+        sentinels.delete(id);
+      }
+      return [];
+    },
+    subscribe: async () => ({ unsubscribe: async () => {} }),
+  } as unknown as PgAdapter;
+  return { sentinels, dbAdapter };
+}
+
 // A database whose crash-recovery sentinel is always there, so a reconnect
 // finds no lost index.
 const noCrashAdapter = {
@@ -75,6 +97,79 @@ module(basename(import.meta.filename), function () {
         ['http://x.test/a/', 'http://x.test/b/'],
         'clearRealmIndexCaches called once for each mounted realm',
       );
+    });
+
+    test('after a crash, a reconnect retries only the realms whose rebuild failed to queue', async function (assert) {
+      // A sentinel table that a crash has emptied.
+      let { sentinels, dbAdapter } = fakeSentinelDb();
+      let queued: string[] = [];
+      let failuresLeft = 1;
+      let realms = ['http://x.test/flaky/', 'http://x.test/fine/'].map(
+        (url) =>
+          ({
+            url,
+            clearRealmIndexCaches() {},
+            async rebuildLostIndex() {
+              if (url.endsWith('/flaky/') && failuresLeft-- > 0) {
+                throw new Error('could not queue');
+              }
+              queued.push(url);
+            },
+          }) as unknown as Realm,
+      );
+      let listener = new RealmIndexUpdatedListener({
+        dbAdapter,
+        lookupMountedRealm: (url) => realms.find((r) => r.url === url),
+        listMountedRealms: () => realms,
+        isRealmRegistered: async () => true,
+      });
+      try {
+        await listener.handleReconnect();
+        assert.deepEqual(queued, ['http://x.test/fine/'], 'the first try');
+        assert.strictEqual(sentinels.size, 1, 'the sentinel is written again');
+
+        await listener.handleReconnect();
+        assert.deepEqual(
+          queued,
+          ['http://x.test/fine/', 'http://x.test/flaky/'],
+          'the retry queues only the realm that failed',
+        );
+
+        await listener.handleReconnect();
+        assert.strictEqual(
+          queued.length,
+          2,
+          'a later reconnect queues nothing',
+        );
+      } finally {
+        await listener.shutDown();
+      }
+    });
+
+    test('start catches a crash between arming and subscribing', async function (assert) {
+      let { sentinels, dbAdapter } = fakeSentinelDb();
+      let queued: string[] = [];
+      let realm = {
+        url: 'http://x.test/a/',
+        clearRealmIndexCaches() {},
+        async rebuildLostIndex() {
+          queued.push('http://x.test/a/');
+        },
+      } as unknown as Realm;
+      let listener = new RealmIndexUpdatedListener({
+        dbAdapter,
+        lookupMountedRealm: () => realm,
+        listMountedRealms: () => [realm],
+        isRealmRegistered: async () => true,
+      });
+      await listener.armCrashDetection();
+      sentinels.clear();
+      try {
+        await listener.start();
+        assert.deepEqual(queued, ['http://x.test/a/']);
+      } finally {
+        await listener.shutDown();
+      }
     });
 
     test('handleNotification forwards to the mounted realm', function (assert) {

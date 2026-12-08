@@ -600,6 +600,8 @@ export class RealmIndexUpdater {
       awaitedByPublish?: boolean;
       // See `fromScratchAnnounces`.
       realmEvents?: boolean;
+      // A pass that starts after this call, never one already running.
+      freshPass?: boolean;
     },
   ): {
     published: Promise<Job<FromScratchResult>>;
@@ -625,6 +627,7 @@ export class RealmIndexUpdater {
           clearLastModified: opts?.clearLastModified,
           awaitedByPublish: opts?.awaitedByPublish,
           realmEvents: opts?.realmEvents,
+          freshPass: opts?.freshPass,
         },
       );
       pendingPass.jobId = job.id;

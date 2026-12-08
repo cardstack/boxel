@@ -6,8 +6,8 @@
 // connection comes back knows the index was emptied, which no write can hide
 // (a write recreates a realm's `realm_generations` row, not this one).
 //
-// A realm server deletes its row when it shuts down. `created_at` is epoch
-// milliseconds.
+// A realm server deletes its row when it shuts down. A process killed before
+// it could leaves its row until the next crash empties the table.
 //
 // The table is server-only, and excluded from the SQLite schema dump.
 
@@ -16,8 +16,7 @@ exports.shorthands = undefined;
 exports.up = (pgm) => {
   pgm.sql(`
     CREATE UNLOGGED TABLE crash_recovery_sentinels (
-      process_id varchar PRIMARY KEY,
-      created_at bigint NOT NULL
+      process_id varchar PRIMARY KEY
     )
   `);
 };

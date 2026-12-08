@@ -10815,9 +10815,12 @@ export class Realm {
     this.#log.warn(
       `Realm ${this.url} lost its index in a database crash; indexing it from scratch`,
     );
+    // Fresh: a pass that was running during the crash lost the rows it had
+    // staged (the pending tables are unlogged too), so it must not stand in
+    // for this one, which queues behind it instead and commits last.
     let { published, completed } = this.#realmIndexUpdater.publishFullIndex(
       this.#fromScratchIndexPriority,
-      { realmEvents: true },
+      { realmEvents: true, freshPass: true },
     );
     completed.then(
       () => {
