@@ -792,6 +792,8 @@ export interface IncrementalIndexEnqueueArgs {
   deferPrerenderHtml?: boolean;
   carriedPrerenderHtmlChanges?: IncrementalChange[];
   readsOwnWrite?: boolean;
+  // See IncrementalArgs.announcesOwnWrite.
+  announcesOwnWrite?: boolean;
   // See IncrementalArgs.runIndexing.
   runIndexing?: RunIndexing | null;
 }
@@ -828,6 +830,8 @@ export function makeIncrementalArgsWithCallerMetadata(
     deferPrerenderHtml: args.deferPrerenderHtml === true,
     carriedPrerenderHtmlChanges: args.carriedPrerenderHtmlChanges ?? [],
     readsOwnWrite: args.readsOwnWrite === true,
+    announcesOwnWrite: args.announcesOwnWrite === true,
+    receivedHandOff: false,
     realmEvents: caller?.realmEvents !== false,
     runIndexing: args.runIndexing ?? null,
   };

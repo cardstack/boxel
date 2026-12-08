@@ -74,7 +74,6 @@ import handleRemoveJob from './handlers/handle-remove-job.ts';
 import handleAddCredit from './handlers/handle-add-credit.ts';
 import {
   handleBillAIBatch,
-  handleDismissUnrecordedAIBatch,
   handleRecordAIBatch,
   handleWriteOffAIBatch,
 } from './handlers/handle-ai-batch-operator.ts';
@@ -1177,10 +1176,6 @@ export function createRoutes(args: CreateRoutesArgs) {
   registerGrafanaEndpoint(
     '/_grafana-record-ai-batch',
     handleRecordAIBatch(args),
-  );
-  registerGrafanaEndpoint(
-    '/_grafana-dismiss-unrecorded-ai-batch',
-    handleDismissUnrecordedAIBatch(args),
   );
   registerGrafanaEndpoint('/_grafana-full-reindex', handleFullReindex(args));
   registerGrafanaEndpoint(
