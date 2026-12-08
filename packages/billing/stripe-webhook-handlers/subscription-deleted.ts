@@ -1,4 +1,4 @@
-import type { DBAdapter } from '@cardstack/runtime-common';
+import type { DBAdapter, Querier } from '@cardstack/runtime-common';
 import { reportError } from '@cardstack/runtime-common';
 import type { StripeSubscriptionDeletedWebhookEvent } from './index.ts';
 import {
@@ -12,8 +12,6 @@ import {
   getPlanByMonthlyPrice,
 } from '../billing-queries.ts';
 
-import type { PgAdapter } from '@cardstack/postgres';
-import { TransactionManager } from '@cardstack/postgres';
 import { getStripe } from './stripe.ts';
 
 export async function handleSubscriptionDeleted(
@@ -24,13 +22,11 @@ export async function handleSubscriptionDeleted(
   // it will be applied at the end of the billing period, not immediately. This means we can safely expire
   // all the plan allowance credits for the subscription that is being canceled (deleted).
 
-  let txManager = new TransactionManager(dbAdapter as PgAdapter);
-
-  await txManager.withTransaction(async () => {
-    await insertStripeEvent(dbAdapter, event);
+  await dbAdapter.withTransaction(async (txQuery) => {
+    await insertStripeEvent(txQuery, event);
 
     let subscription = await getSubscriptionByStripeSubscriptionId(
-      dbAdapter,
+      txQuery,
       event.data.object.id,
     );
 
@@ -45,13 +41,13 @@ export async function handleSubscriptionDeleted(
         ? 'canceled'
         : 'expired';
 
-    await updateSubscription(dbAdapter, subscription.id, {
+    await updateSubscription(txQuery, subscription.id, {
       status: newStatus,
       endedAt: event.data.object.canceled_at,
     });
 
     let currentSubscriptionCycle = await getMostRecentSubscriptionCycle(
-      dbAdapter,
+      txQuery,
       subscription.id,
     );
 
@@ -61,12 +57,12 @@ export async function handleSubscriptionDeleted(
       );
     }
 
-    let creditsToExpire = await sumUpCreditsLedger(dbAdapter, {
+    let creditsToExpire = await sumUpCreditsLedger(txQuery, {
       creditType: ['plan_allowance', 'plan_allowance_used'],
       subscriptionCycleId: currentSubscriptionCycle.id,
     });
 
-    await addToCreditsLedger(dbAdapter, {
+    await addToCreditsLedger(txQuery, {
       userId: subscription.userId,
       creditAmount: -creditsToExpire,
       creditType: 'plan_allowance_expired',
@@ -75,19 +71,19 @@ export async function handleSubscriptionDeleted(
 
     // This happens when the payment method fails for a couple of times and then Stripe subscription gets expired.
     if (newStatus === 'expired') {
-      await subscribeUserToFreePlan(dbAdapter, event.data.object.customer);
+      await subscribeUserToFreePlan(txQuery, event.data.object.customer);
     }
 
-    await markStripeEventAsProcessed(dbAdapter, event.id);
+    await markStripeEventAsProcessed(txQuery, event.id);
   });
 }
 
 async function subscribeUserToFreePlan(
-  dbAdapter: DBAdapter,
+  txQuery: Querier,
   stripeCustomerId: string,
 ) {
   let stripe = getStripe();
-  let freePlan = await getPlanByMonthlyPrice(dbAdapter, 0);
+  let freePlan = await getPlanByMonthlyPrice(txQuery, 0);
   if (!freePlan) {
     throw new Error('Free plan is not found');
   }
