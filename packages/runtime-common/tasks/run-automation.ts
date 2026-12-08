@@ -33,7 +33,11 @@ import {
 } from '../automation-run-command.ts';
 import type { ReportAutomationChange } from '../automation-change-events.ts';
 import type { ReportRunChange } from '../automation-run-events.ts';
-import { readRunLimits, readRunDeclaration } from '../automation-run-limits.ts';
+import {
+  lowerCreditCap,
+  readRunLimits,
+  readRunDeclaration,
+} from '../automation-run-limits.ts';
 import { getAutomation, pauseAfterRepeatedFailures } from '../automations.ts';
 import { JOB_LOST_REASON } from '../automation-reconcile.ts';
 import { logRunPlatformLine } from '../automation-run-log.ts';
@@ -791,12 +795,19 @@ async function attemptRun(
       caps: {
         ...caps,
         seconds: runLimitSeconds,
-        // The credit caps the run is held to, which are the ones the payer
-        // agreed to rather than the card's: a run by hand is held to none.
+        // The credit caps the run is held to, the ones admission enforces: a
+        // scheduled run's are the lower of the card's and the payer's agreed
+        // ones (`lowerCreditCap`), and a run by hand is held to none.
         ...(agreed
           ? {
-              dailyCredits: agreed.dailyCredits ?? null,
-              monthlyCredits: agreed.monthlyCredits ?? null,
+              dailyCredits: lowerCreditCap(
+                caps.dailyCredits,
+                agreed.dailyCredits,
+              ),
+              monthlyCredits: lowerCreditCap(
+                caps.monthlyCredits,
+                agreed.monthlyCredits,
+              ),
             }
           : { dailyCredits: null, monthlyCredits: null }),
       },

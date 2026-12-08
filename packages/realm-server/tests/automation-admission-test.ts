@@ -2993,6 +2993,31 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('a scheduled run’s script is told each credit cap admission holds it to, the lower of the card’s and the one its payer agreed to', async function (assert) {
+      let now = Date.UTC(2026, 10, 16, 12) / 1000;
+      await switchOn(DAILY);
+      // The payer agreed to a higher daily cap than the card sets, and a
+      // lower monthly one.
+      await query(dbAdapter, [
+        `UPDATE automations SET caps_snapshot = caps_snapshot || jsonb_build_object('dailyCredits', 5000, 'monthlyCredits', 1500) WHERE automation_id =`,
+        param(automationId(DAILY)),
+      ]);
+      await fund(OWNER, 10_000);
+
+      let calls: RunCommandArgs[] = [];
+      let result = await attempt(await newRun(DAILY, { trigger: 'nightly' }), {
+        calls,
+        checks: spending({ now }),
+      });
+      assert.strictEqual(result.state, 'complete');
+      let { dailyCredits, monthlyCredits } = inputOf(calls).automation.caps;
+      assert.deepEqual(
+        { dailyCredits, monthlyCredits },
+        { dailyCredits: 600, monthlyCredits: 1500 },
+        'the card’s 600-credit daily cap and the agreed 1,500-credit monthly one',
+      );
+    });
+
     test('a daily limit of 0 credits says no run starts, without promising the next day', async function (assert) {
       let now = Date.UTC(2026, 10, 16, 12) / 1000;
       await switchOn(NO_DAILY_CREDITS);
