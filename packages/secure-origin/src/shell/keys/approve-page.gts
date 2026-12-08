@@ -266,7 +266,8 @@ class Approve extends Component<{ Args: ApproveArgs }> {
                 </span>
               {{/if}}
               Boxel asks again if someone changes the automation’s script,
-              triggers, params or operations.
+              params, operations or webhooks, or raises one of the automation’s
+              limits.
               {{#if this.done.ownKey}}
                 <span
                   class='done-audience'
@@ -402,8 +403,10 @@ class Approve extends Component<{ Args: ApproveArgs }> {
                 The automation calls other services with keys you own. Approve
                 the calls below once, and Boxel makes the calls exactly as shown
                 on every scheduled run of the automation. If someone changes the
-                automation’s script, triggers, params or operations, Boxel asks
-                you to approve the calls again before the next run.
+                automation’s script, params, operations or webhooks, or raises
+                one of the automation’s limits, Boxel asks you to approve the
+                calls again before the next run. A change to the schedule
+                doesn’t ask again.
               </span>
             {{else if @review}}
               This card changed these calls since you approved them. Boxel won’t

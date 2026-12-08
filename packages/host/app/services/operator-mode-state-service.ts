@@ -15,6 +15,7 @@ import { TrackedArray, TrackedMap, TrackedObject } from 'tracked-built-ins';
 
 import type {
   CodeRef,
+  RealmIdentifier,
   RealmResourceIdentifier,
 } from '@cardstack/runtime-common';
 import {
@@ -31,12 +32,17 @@ import {
   localId as localIdSymbol,
   logger,
   Deferred,
+  ensureTrailingSlash,
   SupportedMimeType,
   internalKeyFor,
   realmURL as realmURLSymbol,
   realmPolicyCardNamed,
   trimJsonExtension,
   MAX_MATRIX_EVENT_CONTENT_BYTES,
+  parsePathSpecifier,
+  pathLimitOf,
+  pathPrefixesOverlap,
+  type PathPrefix,
 } from '@cardstack/runtime-common';
 
 import type { Submode } from '@cardstack/host/components/submode-switcher';
@@ -110,15 +116,61 @@ type RealmPolicyCard = CardDef & {
   rules?:
     | ({
         targetType?: CodeRef | null;
+        paths?: string[] | null;
         grants?:
           | ({
               operation?: string | null;
               where?: { source: string } | null;
+              paths?: string[] | null;
             } | null)[]
           | null;
       } | null)[]
     | null;
 };
+
+// A rule's or a grant's `paths` as the policy compile reads them: undefined
+// for no path limit (absent, empty, or naming the realm's root), and
+// `'invalid'` for a value holding a prefix the realm can't read, which leaves
+// the whole rule or grant out of the compiled policy (ADR 038 §1.2).
+function pathLimit(
+  value: string[] | null | undefined,
+): PathPrefix[] | undefined | 'invalid' {
+  if (value == null) {
+    return undefined;
+  }
+  let parsed = parsePathSpecifier(value);
+  if (!parsed.ok) {
+    return 'invalid';
+  }
+  let limit = pathLimitOf(parsed.specifier);
+  return limit ? [...limit.prefixes] : undefined;
+}
+
+// The prefixes, as written, a grant admits targets under: those under both its
+// rule's paths and its own (ADR 038 §1.1). Two prefixes share paths only
+// where one contains the other, and then they share exactly the inner one,
+// the one with more segments. Undefined for no path limit, and `'none'` for a
+// grant whose paths share none with its rule's, or that the realm leaves out.
+function pathsUnderBoth(
+  rule: PathPrefix[] | undefined,
+  grant: PathPrefix[] | undefined | 'invalid',
+): string[] | undefined | 'none' {
+  if (grant === 'invalid') {
+    return 'none';
+  }
+  if (!rule || !grant) {
+    return (rule ?? grant)?.map((prefix) => prefix.source);
+  }
+  let inner = new Set<string>();
+  for (let a of rule) {
+    for (let b of grant) {
+      if (pathPrefixesOverlap(a, b)) {
+        inner.add(a.segments.length >= b.segments.length ? a.source : b.source);
+      }
+    }
+  }
+  return inner.size > 0 ? [...inner] : 'none';
+}
 
 export interface CreateListingModalPayload {
   codeRef: CodeRef;
@@ -1711,6 +1763,32 @@ export default class OperatorModeStateService extends Service {
     this.schedulePersist();
   }
 
+  // Leaves a workspace that was removed while on screen, for the dashboard,
+  // in interact mode as opening a workspace does. With nothing open, the
+  // current realm falls back to the workspace last opened, so that is
+  // forgotten too. It is cleared first: `openRealmURL` doesn't track it, and
+  // recomputes only when the stacks, code path or submode change.
+  async leaveRemovedWorkspace() {
+    this.cachedRealmURL = null;
+    this.clearStacks();
+    await this.updateCodePath(null);
+    this.updateSubmode(Submodes.Interact);
+    this.openWorkspaceChooser();
+  }
+
+  // Forgets a removed workspace as the one last opened, whether or not it was
+  // on screen, so the current realm can't fall back to it once nothing else
+  // is open. Off screen, `openRealmURL` reads another source and reads this
+  // again on its next recompute.
+  forgetRemovedWorkspace(realmIdentifier: RealmIdentifier) {
+    let removedHref = ensureTrailingSlash(
+      this.network.virtualNetwork.toURL(realmIdentifier).href,
+    );
+    if (this.cachedRealmURL?.href === removedHref) {
+      this.cachedRealmURL = null;
+    }
+  }
+
   closeWorkspaceChooser() {
     this._state.workspaceChooserOpened = false;
     this.schedulePersist();
@@ -1974,16 +2052,26 @@ export default class OperatorModeStateService extends Service {
       if (!isResolvedCodeRef(targetType)) {
         continue;
       }
-      let grants = (policyRule.grants ?? []).flatMap((grant) =>
-        grant?.operation
-          ? [
-              {
-                operation: grant.operation,
-                ...(grant.where?.source ? { where: grant.where.source } : {}),
-              },
-            ]
-          : [],
-      );
+      let rulePaths = pathLimit(policyRule.paths);
+      if (rulePaths === 'invalid') {
+        continue;
+      }
+      let grants = (policyRule.grants ?? []).flatMap((grant) => {
+        if (!grant?.operation) {
+          return [];
+        }
+        let paths = pathsUnderBoth(rulePaths, pathLimit(grant.paths));
+        if (paths === 'none') {
+          return [];
+        }
+        return [
+          {
+            operation: grant.operation,
+            ...(grant.where?.source ? { where: grant.where.source } : {}),
+            ...(paths ? { paths } : {}),
+          },
+        ];
+      });
       if (grants.length > 0) {
         policyRules.push({ targetType, grants });
       }

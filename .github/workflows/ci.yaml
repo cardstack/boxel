@@ -752,15 +752,8 @@ jobs:
       - name: Build Boxel CLI
         run: pnpm build
         working-directory: packages/boxel-cli
-      # The browser revision must match the CLI's own @playwright/test pin,
-      # so install through the CLI's playwright binary.
-      - name: Install Chromium
-        # Headless shell only, with no apt step, for the reasons the Pret UI
-        # job's "Install Chromium" step gives. The ceiling bounds the download
-        # from Playwright's CDN so a wedged one fails the job.
-        timeout-minutes: 5
-        run: pnpm exec playwright install --only-shell chromium
-        working-directory: packages/boxel-cli
+      # This commit's `boxel test` runs in the runner's installed Chrome, so
+      # the job downloads no Playwright browser.
       - name: Run tests
         run: node ../boxel-cli/bin/boxel.js test realm
         working-directory: packages/choreo-gallery
@@ -1828,13 +1821,9 @@ jobs:
         run: pnpm build
         working-directory: packages/boxel-cli
       # The unit suite drives a real browser: local-mode `boxel test` runs the
-      # host's compiled test bundle in chromium, so `tests/local-mode.test.ts`
-      # launches one. Chromium only — `loadChromium` is the sole browser this
-      # package launches, and firefox/webkit would pull system libraries this
-      # job has no other use for.
-      - name: Install Playwright Browsers
-        run: pnpm exec playwright install chromium
-        working-directory: packages/boxel-cli
+      # host's compiled test bundle in the runner's installed Chrome, so the
+      # job downloads no Playwright browser. `tests/lib/installed-chrome.test.ts`
+      # fails if the runner has no Chrome.
       - name: Run unit tests
         run: pnpm test:unit
         working-directory: packages/boxel-cli

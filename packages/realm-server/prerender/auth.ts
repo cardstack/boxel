@@ -21,12 +21,9 @@ const log = logger('prerenderer');
 //
 // With `realmAuthority`, each token is a render session
 // (`runtime-common/render-session.ts`): read-only, signed under its own key,
-// and good for as long as the longest job that renders under it. Until
-// `mintsRenderSessions` is on, it is instead the realm-authority session
-// realms took before render sessions existed: an ordinary session for the
-// user that also carries `realmAuthority`. Without `realmAuthority`, each is
-// an ordinary session for the user, as the realm's own sign-in would hand
-// them.
+// and good for as long as the longest job that renders under it. Without
+// `realmAuthority`, each is an ordinary session for the user, as the realm's
+// own sign-in would hand them.
 //
 // A realm whose URL cannot be determined gets no token and a warning. The
 // permission map includes every public realm, so one unmapped id (a stale
@@ -39,10 +36,8 @@ export function buildCreatePrerenderAuth(
   {
     renderSessionLifetimeSeconds:
       lifetimeSeconds = renderSessionLifetimeSeconds,
-    mintRenderSessions = mintsRenderSessions,
   }: {
     renderSessionLifetimeSeconds?: () => number;
-    mintRenderSessions?: () => boolean;
   } = {},
 ) {
   let normalizedServerURL = realmServerURL
@@ -92,7 +87,7 @@ export function buildCreatePrerenderAuth(
       };
       if (!opts?.realmAuthority) {
         sessions[realmURL] = createJWT(claims, '1d', secretSeed);
-      } else if (mintRenderSessions()) {
+      } else {
         sessions[realmURL] = createJWT(
           {
             ...claims,
@@ -101,12 +96,6 @@ export function buildCreatePrerenderAuth(
           },
           lifetimeSeconds(),
           renderSessionSecret(secretSeed),
-        );
-      } else {
-        sessions[realmURL] = createJWT(
-          { ...claims, realmAuthority: true },
-          '1d',
-          secretSeed,
         );
       }
     }
@@ -123,13 +112,4 @@ export function renderSessionLifetimeSeconds(): number {
     Math.max(FROM_SCRATCH_JOB_TIMEOUT_SEC, INCREMENTAL_INDEX_JOB_TIMEOUT_SEC) +
     5 * 60
   );
-}
-
-// Whether a realm's own renders hold render sessions. A deployment rolls the
-// worker, which mints most of them, before the realm server, so render
-// sessions are minted only once every realm server in it can verify one:
-// until then a realm server that predates them would refuse every render.
-// Off unless `BOXEL_MINT_RENDER_SESSIONS` is `true`; read at each mint.
-export function mintsRenderSessions(): boolean {
-  return process.env.BOXEL_MINT_RENDER_SESSIONS === 'true';
 }

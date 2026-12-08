@@ -180,7 +180,7 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/accordion.gts",
-          "sha256": "13454533b9fe8cb6159acb5bc7d93e39d6b84c5e4ea7e024f1a47d77e85bd8af",
+          "sha256": "3e8b3a90eef32915dbad19964f83f8954cfd2c32273614958ef168b5a550d656",
           "size": 701
         },
         {
@@ -809,7 +809,7 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/input.gts",
-          "sha256": "dabb9c9d8e69f2cb62f7e1eaeffd0c6c667413b9340b394b3a71b20f7a78cc89",
+          "sha256": "4ccbbe378bffae9b522a563a5132ffd8024c812b23cbfc48bd93c59940316eea",
           "size": 2914
         },
         {
@@ -2115,7 +2115,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 658031,
+      "bytes": 658764,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -2348,7 +2348,7 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/input-group.gts",
-          "sha256": "eb40ed2673102ed8ecb2f5df0b4d88ebf73f50c8717aa528d0211d5fdc360951",
+          "sha256": "b65db2aa5cb4d37fadb3941d624e0c20ab06d2cf2b3f0cc534765abee02c821e",
           "size": 3866
         },
         {
@@ -2384,7 +2384,7 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/select.gts",
-          "sha256": "6bdf2da3b29c304e11d6eb8f6f0809a64a2745423eb760413f8385fa4f9808d9",
+          "sha256": "c5880b909d80467c0ba00429cbd400cb946c4e4863a8a0a34830d48b2d38cf78",
           "size": 9549
         },
         {
@@ -2402,7 +2402,7 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/textarea.gts",
-          "sha256": "8aa70b293ab1c31b652ba9681ec085c3436c45307a7529474900cac35c535283",
+          "sha256": "508de3ba8b964ab8829678785d95352417d2435bd56ec5de70e9ee47b7fa6a20",
           "size": 2297
         },
         {
@@ -2444,8 +2444,8 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "internal/overlay.gts",
-          "sha256": "7a654f94256fa7cd1f846174902c9601f815ee9b0357ec1ddce0024fe516dea5",
-          "size": 3532
+          "sha256": "079bc6953eb6708594c9caaefeb8837ab29a1ef147f9d5c02c2faa8c62cf8033",
+          "size": 4484
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -2683,7 +2683,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/approve-page.gts",
-          "size": 49672
+          "size": 49840
         },
         {
           "package": "@cardstack/secure-origin",

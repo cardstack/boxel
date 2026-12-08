@@ -3,6 +3,7 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 import {
   CachingDefinitionLookup,
+  DefinitionReadScope,
   IndexQueryEngine,
   isFilterRefersToNonexistentTypeError,
   isTransientDefinitionLookupError,
@@ -2265,6 +2266,84 @@ module(basename(import.meta.filename), function () {
         rA.status,
         'fulfilled',
         'A re-runs its discarded populate and resolves too',
+      );
+    });
+
+    test('in one read scope, a lookup that starts after an invalidation does not join a populate that started before it', async function (assert) {
+      // A read scope keeps the read of a module for its later lookups. A
+      // populate that started before an invalidation is discarded, and its
+      // empty answer reads as a module with no definition. Lookup B below
+      // starts after the invalidation, so it has to read the module itself.
+      await dbAdapter.execute('DELETE FROM modules');
+
+      let moduleURL = `${realmURL}read-scope-invalidation.gts`;
+      let calls = 0;
+      let releaseGate!: () => void;
+      let gate = new Promise<void>((resolve) => {
+        releaseGate = resolve;
+      });
+
+      let prerenderer: Prerenderer = {
+        async prerenderVisit() {
+          throw new Error('Not implemented in mock');
+        },
+        async runCommand() {
+          throw new Error('Not implemented in mock');
+        },
+        async prerenderModule(args: ModulePrerenderArgs) {
+          calls++;
+          if (calls === 1) {
+            await gate;
+          }
+          return buildModuleResponse(args.url, 'ReadScopeInvalidation', []);
+        },
+      };
+
+      let lookup = new CachingDefinitionLookup(
+        dbAdapter,
+        prerenderer,
+        virtualNetwork,
+        testCreatePrerenderAuth,
+      );
+      lookup.registerRealm({
+        url: realmURL,
+        async getRealmOwnerUserId() {
+          return testUserId;
+        },
+        async visibility() {
+          return 'private';
+        },
+      });
+      let readScope = new DefinitionReadScope();
+      let codeRef = { module: rri(moduleURL), name: 'ReadScopeInvalidation' };
+
+      let pA = lookup.lookupDefinition(codeRef, { readScope });
+      pA.catch(() => {});
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.strictEqual(calls, 1, 'A started the only populate so far');
+
+      lookup.bumpModuleGeneration(realmURL, moduleURL);
+
+      let pB = lookup.lookupDefinition(codeRef, { readScope });
+      pB.catch(() => {});
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.strictEqual(
+        calls,
+        2,
+        "B started its own populate, not A's in the read scope",
+      );
+
+      releaseGate();
+      let [rA, rB] = await Promise.allSettled([pA, pB]);
+      assert.strictEqual(
+        rB.status,
+        'fulfilled',
+        'B resolves rather than reporting a readable module as a nonexistent type',
+      );
+      assert.strictEqual(
+        rA.status,
+        'fulfilled',
+        'A reads the module again after its populate is discarded',
       );
     });
 

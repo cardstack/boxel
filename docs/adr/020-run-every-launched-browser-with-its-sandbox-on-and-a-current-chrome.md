@@ -8,6 +8,8 @@ scope:
   - packages/realm-server/tests/**
   - packages/realm-test-harness/**
   - packages/runtime-common/chrome-sandbox.ts
+  - packages/runtime-common/installed-chrome.ts
+  - packages/runtime-common/is-https-loopback.ts
   - packages/boxel-cli/src/**
   - packages/boxel-cli/package.json
   - packages/software-factory/**
@@ -94,7 +96,7 @@ A launch MAY relax certificate validation, with `--ignore-certificate-errors`
 or Playwright's `ignoreHTTPSErrors`, only for a loopback origin. It MUST gate
 that relaxation on the origin being loopback, or on a hostname the same launch
 maps to loopback (for example with `--host-resolver-rules`).
-`packages/realm-server/lib/is-https-loopback.ts` is the pattern.
+`packages/runtime-common/is-https-loopback.ts` is the pattern.
 
 ### 1.6. New code
 

@@ -255,17 +255,17 @@ packages/observability/scripts/tail-logs.sh --env staging --service worker \
 The `boxel:automation-runs` channel has one line per boundary. All timestamps
 are ISO; every duration is in ms.
 
-| `kind`       | Written by                                            | Carries                                                                                                                                                                                                                                                                                                                                                                                                               |
-| ------------ | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enqueued`   | worker (the tick); realm-server (Preview, Run now)    | `realm`, `trigger`, `triggerKind`, `dryRun`, `scheduledAt`, `enqueuedAt`, `scheduleLagMs` (how late the enqueue was)                                                                                                                                                                                                                                                                                                  |
-| `claimed`    | worker                                                | `claimedAt`, `queueWaitMs` (enqueue → claim, by the database clock), `lane`, `priority`                                                                                                                                                                                                                                                                                                                               |
-| `admitted`   | worker                                                | `admitted`, `reason` (a refusal's code), `at`, `admissionMs` (claim → answer)                                                                                                                                                                                                                                                                                                                                         |
-| `script`     | worker                                                | `tabRequestedAt`, `tabAnsweredAt` (the worker's clock), `scriptStartedAt`, `scriptEndedAt` (the tab's clock), `scriptMs`, `tabLaunchMs` (the prerender server's own measure from the call's arrival, transit excluded), `tabQueueMs`, `tabStartupMs`, `tabReused`, `tabMs` (what compute is charged on), `prerenderRequestId`, `tabJsHeapUsedMB`, `tabJsHeapTotalMB`, `tabDomMB`, `tabBuffersMB`, `outcome`, `reason` |
-| `commit`     | worker                                                | `outcome` (`committed`, `refused`, `failed`), `code`, `status`, `commitSentAt`, `answeredAt`, `ms`, `tries`                                                                                                                                                                                                                                                                                                           |
-| `finished`   | whoever ended the run                                 | `state` (as the run ended; see below), `lateCommit`, `errorReason`, `canceledBy`, every row timestamp, `totalMs` (created → finished), `runMs` (started → finished), `prerenderTabMs`, `callApiCalls`, `callApiResponseBytes`, `resolveCalls`, `writes`, `aiCreditsSpent`                                                                                                                                             |
-| `index-pass` | worker (the last index or render job)                 | `indexJob`, `completedAt`, `workerProcessSeconds`, `prerenderTabSeconds`                                                                                                                                                                                                                                                                                                                                              |
-| `charged`    | worker                                                | `chargeKind` (`run`, `run_indexing`), `result` (`charged`, `already-charged`, `nothing-to-charge`, `no-payer`, `no-prices`), `credits`, the usage it priced                                                                                                                                                                                                                                                           |
-| `capacity`   | prerender server, every 30 s while it holds a run tab | `runTabs`, `runningRuns`, `queuedRuns`, `totalTabs`, `maxTabs`                                                                                                                                                                                                                                                                                                                                                        |
+| `kind`       | Written by                                            | Carries                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------ | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `enqueued`   | worker (the tick); realm-server (Preview, Run now)    | `realm`, `trigger`, `triggerKind`, `dryRun`, `scheduledAt`, `enqueuedAt`, `scheduleLagMs` (how late the enqueue was)                                                                                                                                                                                                                                                                                                                                                                                   |
+| `claimed`    | worker                                                | `claimedAt`, `queueWaitMs` (enqueue → claim, by the database clock), `lane`, `priority`                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `admitted`   | worker                                                | `admitted`, `reason` (a refusal's code), `at`, `admissionMs` (claim → answer)                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `script`     | worker                                                | `tabRequestedAt`, `tabAnsweredAt` (the worker's clock), `scriptStartedAt`, `scriptEndedAt` (the tab's clock), `scriptMs`, `tabLaunchMs` (the prerender server's own measure from the call's arrival, transit excluded), `tabQueueMs`, `tabStartupMs`, `tabReused`, `tabWaitHeldByAnotherRun` (only on a run that got no tab before its time limit), `tabMs` (what compute is charged on), `prerenderRequestId`, `tabJsHeapUsedMB`, `tabJsHeapTotalMB`, `tabDomMB`, `tabBuffersMB`, `outcome`, `reason` |
+| `commit`     | worker                                                | `outcome` (`committed`, `refused`, `failed`), `code`, `status`, `commitSentAt`, `answeredAt`, `ms`, `tries`                                                                                                                                                                                                                                                                                                                                                                                            |
+| `finished`   | whoever ended the run                                 | `state` (as the run ended; see below), `lateCommit`, `errorReason`, `canceledBy`, every row timestamp, `totalMs` (created → finished), `runMs` (started → finished), `prerenderTabMs`, `callApiCalls`, `callApiResponseBytes`, `resolveCalls`, `writes`, `aiCreditsSpent`                                                                                                                                                                                                                              |
+| `index-pass` | worker (the last index or render job)                 | `indexJob`, `completedAt`, `workerProcessSeconds`, `prerenderTabSeconds`                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `charged`    | worker                                                | `chargeKind` (`run`, `run_indexing`), `result` (`charged`, `already-charged`, `nothing-to-charge`, `no-payer`, `no-prices`), `credits`, the usage it priced                                                                                                                                                                                                                                                                                                                                            |
+| `capacity`   | prerender server, every 30 s while it holds a run tab | `runTabs`, `runningRuns`, `queuedRuns`, `totalTabs`, `maxTabs`                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 One run, every boundary:
 
@@ -301,6 +301,12 @@ Reading the gaps:
   affinity's tab, which another run of the same realm and identity held. With
   `tabStartupMs` large: a cold tab. Follow `prerenderRequestId` into the
   prerender server's lines for the call.
+- `script.tabWaitHeldByAnotherRun` present: the run got no tab before its time
+  limit and its script never started. The run fails as `run-failed` with "The
+  run waited N s for a tab while …". `true` means another run of the same realm
+  and identity held its tab (the wait is in `tabQueueMs`); `false` means the
+  prerender server had no tab free (`tabQueueMs` is 0, and `tabLaunchMs` is the
+  whole wait).
 - `scriptStartedAt` minus `tabRequestedAt` much larger than `tabLaunchMs`: the
   time went to the call's transit to the prerender server and the tab's setup
   before the script, not to waiting for a tab. The two clocks differ, so read
@@ -411,7 +417,7 @@ _Prerender run capacity_, which reads Loki.
 | Are batches of AI requests open, and are any past the deadline?      | _Batched AI_ row: _Open Batched AI_, _Batched AI past the deadline_; the _Unsettled Batched AI_ table, one row per batch with OpenRouter's status as last read                                                                                                                                                                                                    |
 | Do batches end before the deadline?                                  | _Batched AI completion time against deadline_: submission → OpenRouter's final status p50, p95 and max, beside the median deadline                                                                                                                                                                                                                                |
 | Did runs send a batch's requests at the normal price, and why?       | _Batched AI fallbacks_ stat; _Batched AI fallbacks to the normal price_, split into **Deadline reached** and **Batched AI failed, expired or canceled**                                                                                                                                                                                                           |
-| Does a batch stay unbilled?                                          | _Batched AI unsettled after 24 hours_, which counts the batches the "Batched AI unsettled 24 hours after submission" alert fires for; _Batched AI still to bill_ and _OpenRouter Batched AI with no record_ (the `pricing` skill's runbook)                                                                                                                       |
+| Does a batch stay unbilled?                                          | _Batched AI unsettled after 24 hours_, which counts the batches the "Batched AI unsettled 24 hours after submission" alert fires for; _Batched AI still to bill_; a submit that may have left a batch with no row is a Sentry event tagged `ai-batch-submit` (the `pricing` skill's runbook)                                                                      |
 
 The cost panels attribute charges the way step 7 does: `run`, `run_indexing`
 and `batched_ai` by the run each charge names, `ai` when a run made the
@@ -781,30 +787,9 @@ test is made with the value OpenRouter's workspace settings show:
      signing secret, store it, and run `check` again. A secret just generated
      and stored that still fails `check` means the body changes on its way in.
 
-The `capture` probe needs the same cleanup as any other probe.
-
-### Cleaning up after a probe
+### A probe batch needs no cleanup
 
 A probe batch is submitted straight to OpenRouter, so it has no `ai_batches`
-row. About 30 minutes after it is submitted, the settle job's reconcile pass
-in each environment that shares the workspace records it in
-`unrecorded_ai_batches` and raises a Sentry error titled
-`An OpenRouter batch has no ai_batches row, so nothing bills it`, tagged
-`ai-batch-id:<id>` (the `pricing` skill, _Batches the settle job reports_). The check prints the probe's id and the cleanup for it.
-Once the reconcile pass has run, dismiss it in each environment, from
-`packages/realm-server`:
-
-```bash
-GRAFANA_SECRET=<staging Grafana secret> \
-  pnpm check-ai-batch-webhook dismiss staging <batch id>...
-GRAFANA_SECRET=<production Grafana secret> \
-  pnpm check-ai-batch-webhook dismiss production <batch id>...
-```
-
-which calls `POST /_grafana-dismiss-unrecorded-ai-batch` with the reason
-`webhook signing-secret probe`. It exits non-zero unless every batch is
-dismissed or was resolved already; a `404` means the reconcile pass has not
-recorded the batch. The probe's Sentry events belong to the one issue that
-holds every unrecorded batch, so resolve that issue only once the
-_OpenRouter Batched AI with no record_ panel lists no other unresolved batch
-in that environment.
+row and no environment bills it. The settle job works only from
+`ai_batches` rows, so nothing reports it either. OpenRouter charges the
+workspace for it like any batch.

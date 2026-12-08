@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -47,12 +47,94 @@ describe('CheckpointManager', () => {
       expect(secondCheckpoints.length).toBe(firstCheckpoints.length);
     });
 
+    it('publishes .git only once it holds a commit', async () => {
+      // A reader decides a history exists from `.git` alone, so `.git` must
+      // never be visible half-written: `git init` creates the directory
+      // before it writes HEAD, and a reader landing in between gets
+      // "not a git repository". Watch for `.git` while init() runs and, the
+      // moment it appears, resolve HEAD synchronously. The synchronous probe
+      // also stalls this process's event loop, so an init() that published
+      // `.git` early could not reach its bootstrap commit before the probe
+      // reads HEAD.
+      let gitDir = path.join(workspaceDir, '.boxel-history');
+      let initDone = false;
+      let initPromise = cm.init().finally(() => {
+        initDone = true;
+      });
+      let probe: { status: number | null; stderr: string } | undefined;
+      while (!initDone) {
+        if (fs.existsSync(path.join(gitDir, '.git'))) {
+          let result = spawnSync(
+            'git',
+            ['rev-parse', '--verify', '--quiet', 'HEAD'],
+            { cwd: gitDir, encoding: 'utf8' },
+          );
+          probe = { status: result.status, stderr: result.stderr.trim() };
+          break;
+        }
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      await initPromise;
+
+      // `probe` is undefined only when init() finished before a single
+      // sample saw `.git`, which leaves nothing to assert about the window.
+      if (probe) {
+        expect(probe).toEqual({ status: 0, stderr: '' });
+      }
+      expect(await cm.getCheckpoints()).toEqual([]);
+    });
+
+    it('lets concurrent init() calls share one history', async () => {
+      let other = new CheckpointManager(workspaceDir);
+      await Promise.all([cm.init(), other.init(), cm.init()]);
+
+      expect(await cm.isInitialized()).toBe(true);
+      expect(await cm.getCheckpoints()).toEqual([]);
+      let log = execFileSync('git', ['log', '--format=%s'], {
+        cwd: path.join(workspaceDir, '.boxel-history'),
+        encoding: 'utf8',
+      });
+      expect(log.trim().split('\n')).toEqual([
+        '[init] Initialize checkpoint history',
+      ]);
+      // No staging directory is left behind in the workspace.
+      expect(
+        fs
+          .readdirSync(workspaceDir)
+          .filter((entry) => entry.startsWith('.boxel-history-init-')),
+      ).toEqual([]);
+    });
+
+    it('removes staging dirs an interrupted init() left, but not a fresh one', async () => {
+      // A staging dir outlives its init() only when the process dies mid-
+      // build. It holds a complete repo, so left alone it would sit in the
+      // workspace for good. One younger than any build takes may belong to a
+      // concurrent init() and stays.
+      let stale = path.join(workspaceDir, '.boxel-history-init-stale');
+      let fresh = path.join(workspaceDir, '.boxel-history-init-fresh');
+      for (let dir of [stale, fresh]) {
+        execFileSync('git', ['init', '-q', dir]);
+      }
+      let anHourAgo = new Date(Date.now() - 60 * 60 * 1000);
+      fs.utimesSync(stale, anHourAgo, anHourAgo);
+
+      writeFile(workspaceDir, 'a.gts', 'a');
+      await cm.createCheckpoint('manual', [{ file: 'a.gts', status: 'added' }]);
+
+      expect(fs.existsSync(stale)).toBe(false);
+      expect(fs.existsSync(fresh)).toBe(true);
+
+      // The sweep also runs once the history exists.
+      fs.utimesSync(fresh, anHourAgo, anHourAgo);
+      writeFile(workspaceDir, 'b.gts', 'b');
+      await cm.createCheckpoint('manual', [{ file: 'b.gts', status: 'added' }]);
+      expect(fs.existsSync(fresh)).toBe(false);
+    });
+
     it('reads no checkpoints from a repo whose HEAD is unborn', async () => {
-      // `init()` runs `git init` and then several more git commands before
-      // its bootstrap commit, so a reader can find `.git` in place with no
-      // commit behind it — the state a concurrent `realm watch` flush passes
-      // through. Reconstruct it directly, since the window is too short to
-      // catch reliably.
+      // init() never publishes `.git` without a commit, but a history repo
+      // created some other way — `git init` by hand, or another boxel-cli
+      // version — can sit in that state. Reconstruct it directly.
       let gitDir = path.join(workspaceDir, '.boxel-history');
       fs.mkdirSync(gitDir, { recursive: true });
       execFileSync('git', ['init'], { cwd: gitDir, stdio: 'ignore' });
@@ -72,6 +154,21 @@ describe('CheckpointManager', () => {
 
       expect(await cm.isInitialized()).toBe(true);
       await expect(cm.getCheckpoints()).rejects.toThrow(/invalid gitfile/);
+    });
+
+    it('names what a .git with no HEAD holds when git cannot read it', async () => {
+      // A `.git` with no HEAD, which init() never publishes but a repo made
+      // some other way (by hand, another boxel-cli version, a partial copy)
+      // can be. The error lists the directory's entries, showing how far that
+      // got, and any init() staging directory, one of which stays listed only
+      // when an init() was interrupted.
+      let gitInternalDir = path.join(workspaceDir, '.boxel-history', '.git');
+      fs.mkdirSync(path.join(gitInternalDir, 'hooks'), { recursive: true });
+      fs.writeFileSync(path.join(gitInternalDir, 'description'), 'x\n');
+
+      await expect(cm.getCheckpoints()).rejects.toThrow(
+        /not a git repository[\s\S]*\.git holds \[description, hooks\]; init staging dirs: \[\]/,
+      );
     });
   });
 

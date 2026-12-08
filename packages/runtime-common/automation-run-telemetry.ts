@@ -118,6 +118,11 @@ export interface AutomationRunScriptEvent extends AutomationRunIds {
   tabQueueMs?: number;
   tabStartupMs?: number;
   tabReused?: boolean;
+  // Set on a call that got no tab before the run's time limit: true when
+  // another run of the same realm and identity held the run's tab, and false
+  // when the prerender server had no tab free. Only a wait behind another run
+  // counts in `tabQueueMs`.
+  tabWaitHeldByAnotherRun?: boolean;
   // The tab time added to the run (what its compute charge prices).
   tabMs: number;
   // The prerender request's correlation id, which the prerender server's

@@ -1636,6 +1636,10 @@ export class AuthedFetchInput extends CardDef {
   @field url = contains(StringField);
   @field method = contains(StringField);
   @field acceptHeader = contains(StringField);
+  // The request's body, sent as given, and its media type. A request with no
+  // body sends no `Content-Type`.
+  @field body = contains(StringField);
+  @field contentType = contains(StringField);
 }
 
 export class AuthedFetchResult extends CardDef {
