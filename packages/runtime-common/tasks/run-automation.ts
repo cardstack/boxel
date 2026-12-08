@@ -457,8 +457,18 @@ async function attemptRun(
   }
 
   let realmURL = ensureTrailingSlash(ctx.virtualNetwork.toURLHref(run.realm));
+  // A later pass of a run that waited on a batch (ADR 030 §1.2).
+  let waited = run.overlayBaseAttempt !== null;
   let [limits, declaration] = await Promise.all([
-    readRunLimits({ ...ctx, automationId: run.automationId }),
+    // A later pass is held to the caps its first pass was admitted with, as
+    // every call the run makes is: a card edited while the run waits changes
+    // later runs and not this one, and the replay's script gets the caps the
+    // first pass's did, so it takes the same path (ADR 030 §1.6).
+    readRunLimits({
+      ...ctx,
+      automationId: run.automationId,
+      ...(waited ? { runId } : {}),
+    }),
     readRunDeclaration({ ...ctx, automationId: run.automationId }),
   ]);
   if (!limits.ok || !declaration.ok) {
@@ -473,8 +483,6 @@ async function attemptRun(
   // a trigger's, even when the card no longer names its trigger.
   let kind: AdmittedRunKind =
     input.triggerKind === 'manual' ? 'manual' : 'trigger';
-  // A later pass of a run that waited on a batch (ADR 030 §1.2).
-  let waited = run.overlayBaseAttempt !== null;
   let admission = {
     dbAdapter,
     virtualNetwork: ctx.virtualNetwork,
@@ -780,6 +788,18 @@ async function attemptRun(
         ? { webhookPayload: input.webhookPayload }
         : {}),
       dryRun,
+      caps: {
+        ...caps,
+        seconds: runLimitSeconds,
+        // The credit caps the run is held to, which are the ones the payer
+        // agreed to rather than the card's: a run by hand is held to none.
+        ...(agreed
+          ? {
+              dailyCredits: agreed.dailyCredits ?? null,
+              monthlyCredits: agreed.monthlyCredits ?? null,
+            }
+          : { dailyCredits: null, monthlyCredits: null }),
+      },
     },
     secondsCap: remainingMs / 1000,
     endsAt: new Date(deadline).toISOString(),

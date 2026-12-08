@@ -1,3 +1,4 @@
+import { bearerChallenge } from './lib/oauth-provider/resource.ts';
 import type {
   ChangeJournal,
   DBAdapter,
@@ -489,7 +490,16 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.get(
     '/_user-realms',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleFetchWorkspaceList(args),
+    handleFetchWorkspaceList({
+      ...args,
+      oauthResource: boxelApi
+        ? {
+            scopes: boxelApi.resource.scopes,
+            challenge: (options) =>
+              bearerChallenge(boxelApi.issuer, boxelApi.resource, options),
+          }
+        : undefined,
+    }),
   );
   router.patch(
     '/_user-realms',

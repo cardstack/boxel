@@ -421,15 +421,17 @@ import {
   loadPolicyToGate,
   newOperationScope,
   performsBuiltIn,
+  landingToGate,
+  placeCreate,
   readPlan,
   resolveGatedOperation,
   runOperation,
   scopeCallerFor,
 } from './card-operations/dispatch.ts';
 import type {
+  CreatePlacement,
   GatedOperation,
   GatedResolveOptions,
-  LandingFor,
   ReadPlan,
   RunOperationOptions,
 } from './card-operations/dispatch.ts';
@@ -448,7 +450,6 @@ import {
   pendingWriteHolds,
   pendingWriteRefusal,
   storedWriteRefusal,
-  type CreateLanding,
   grantCoversPath,
   grantsNaming,
   noteTargetRead,
@@ -464,7 +465,6 @@ import {
   type LoadedPolicy,
 } from './card-operations/gate.ts';
 import {
-  createLanding,
   namesForeignRealm,
   type AdmissionSubject,
 } from './card-operations/executors.ts';
@@ -499,6 +499,7 @@ import type { CallApiSender } from './card-operations/call-api.ts';
 import { withLocksAfterDrain } from './drain-before-locks.ts';
 import { requestDefinitionLookup } from './card-operations/request-definition-lookup.ts';
 import {
+  assertCreationPathEntry,
   assertTravelsInEnvelope,
   assertVersionableEntry,
   atEntry,
@@ -599,7 +600,6 @@ import {
   type TextFileRef,
 } from './stream.ts';
 import { TRANSPILE_VERSION, transpileJS } from './transpile.ts';
-import { moduleSchemaChanged } from './module-schema-change.ts';
 import { recordModuleCompile } from './module-compile-stats.ts';
 import type {
   AnonymousRouteOptions,
@@ -3150,10 +3150,10 @@ export interface WriteOptions {
   // callers depend on).
   //
   // Note: in a mixed-batch `writeMany` call where a module is followed by
-  // an instance, the *intermediate* index flush that fileSerialization
-  // depends on is still awaited inline regardless of this flag — without
-  // it, the next instance's serialization would fail. This flag governs
-  // only the final indexing await. `/_atomic` does write mixed batches and
+  // an instance, the *intermediate* index flush ahead of the instance's
+  // serialization is still awaited inline regardless of this flag (see the
+  // flush in `_batchWriteUnlocked`). This flag governs only the final
+  // indexing await. `/_atomic` does write mixed batches and
   // so does reach that intermediate flush; the per-file `+source` POST and
   // the JSON-API card handlers do not, writing a single file and instances
   // respectively.
@@ -3165,9 +3165,9 @@ export interface WriteOptions {
   // covers it until that broadcast is sent. Absent, the wait is unbounded.
   // Ignored when `waitForIndex` is false, which does not wait at all.
   //
-  // Only the write's own final pass is bounded. The drain ahead of staging and
-  // a mixed batch's module flush are what the write's serialization resolves
-  // against, so a write cannot proceed without them.
+  // Only the write's own final pass is bounded. The drain ahead of staging
+  // (which waits for a module pass only until its definition phase has run)
+  // and a mixed batch's module flush are awaited in full.
   indexWaitBudgetMs?: number;
   // When false, the commit broadcasts none of its realm events — the
   // initiation, the file `update` and the `incremental` index event — while
@@ -3797,6 +3797,10 @@ interface CardWriteAdmission {
   // Refuses, by throwing, a document whose side-loads a write the gate
   // admitted would stage.
   assertSideLoads(included: readonly unknown[] | undefined): void;
+  // For a create, the directory the realm placed its card in when the gate
+  // judged it, which is where the batch stages it (see `placeCreate`).
+  // Undefined where the realm placed no create, such as for an update.
+  directory?: string;
   // Refuses, by throwing, a create aimed at a directory beneath the realm's
   // root by a caller who may not read the realm. The card would land beneath
   // it, so whether the write succeeds depends on what is stored along the
@@ -3992,6 +3996,13 @@ export class Realm {
   #skipBootIndex = false;
   #fromScratchIndexPriority = systemInitiatedPriority;
   #definitionLookup: DefinitionLookup;
+  // Modules whose new bytes landed while dropping their cached definitions,
+  // or minting the loader epoch ahead of that, failed. Both steps are
+  // best-effort where the bytes land, so a module recorded here may still be
+  // resolved against its previous definition; the definition phase of the
+  // pass that covers it drops it again before that pass leaves the
+  // write-path gate (see `#runDefinitionPhase`).
+  #modulesWithStaleDefinitions = new Set<string>();
   #callApiRunMeters = new WeakMap<RequestContext, CallApiRunMeter>();
   // The definition lookup an operation reads through: a cache miss renders at
   // user priority, ahead of background re-index work, and a render that does
@@ -4480,6 +4491,8 @@ export class Realm {
       realm: this,
       dbAdapter,
       queue,
+      definitionPhase: (moduleChanges) =>
+        this.#runDefinitionPhase(moduleChanges),
     });
     this.#realmIndexUpdater.onIgnoreRulesChanged = (opts) =>
       this.#reindexForIgnoreRules(opts);
@@ -5314,6 +5327,15 @@ export class Realm {
     return this.#realmIndexUpdater.incrementalIndexingAffectingStaging();
   }
 
+  // The write path's gate for a batch that also reads index rows — one with a
+  // program transform, whose computed and linked values come off the card's
+  // row. It waits for passes over changed modules until they settle, since a
+  // dependent's row describes the old module until then. See
+  // `RealmIndexUpdater.incrementalIndexingAffectingIndexedValues`.
+  incrementalIndexingAffectingIndexedValues(): Promise<void> | undefined {
+    return this.#realmIndexUpdater.incrementalIndexingAffectingIndexedValues();
+  }
+
   private startReindex(opts?: {
     clearLastModified?: boolean;
     priority?: number;
@@ -5510,8 +5532,6 @@ export class Realm {
       // `WriteOptions.broadcastRealmEvents`): it announces neither this pass
       // nor anything the pass spawns.
       broadcastRealmEvents?: boolean;
-      // See `IncrementalIndexOptions.modulesWithoutSchemaChange`.
-      modulesWithoutSchemaChange?: string[];
       // See `IncrementalIndexOptions.runIndexing`.
       runIndexing?: RunIndexing | null;
       // See `IncrementalIndexOptions.derivedHandled`.
@@ -5551,9 +5571,6 @@ export class Realm {
         : {}),
       ...(opts?.readsOwnWrite ? { readsOwnWrite: true } : {}),
       ...(opts?.announcesOwnWrite ? { announcesOwnWrite: true } : {}),
-      ...(opts?.modulesWithoutSchemaChange?.length
-        ? { modulesWithoutSchemaChange: opts.modulesWithoutSchemaChange }
-        : {}),
       ...(opts?.runIndexing ? { runIndexing: opts.runIndexing } : {}),
       ...(opts?.derivedHandled ? { derivedHandled: true } : {}),
       ...(opts?.derivedRowsRight
@@ -5633,8 +5650,6 @@ export class Realm {
       // Invalidation sets earlier passes of this same write deferred, folded
       // into the prerender_html job this pass spawns.
       carriedPrerenderHtmlChanges?: IncrementalChange[];
-      // See `IncrementalIndexOptions.modulesWithoutSchemaChange`.
-      modulesWithoutSchemaChange?: string[];
       // See `IncrementalIndexOptions.runIndexing`.
       runIndexing?: RunIndexing | null;
       // See `IncrementalIndexOptions.readsOwnWrite`.
@@ -5675,9 +5690,6 @@ export class Realm {
       ...(opts?.carriedPrerenderHtmlChanges?.length
         ? { carriedPrerenderHtmlChanges: opts.carriedPrerenderHtmlChanges }
         : {}),
-      ...(opts?.modulesWithoutSchemaChange?.length
-        ? { modulesWithoutSchemaChange: opts.modulesWithoutSchemaChange }
-        : {}),
       ...(opts?.runIndexing ? { runIndexing: opts.runIndexing } : {}),
       ...(opts?.readsOwnWrite ? { readsOwnWrite: true } : {}),
       ...(opts?.derivedHandled ? { derivedHandled: true } : {}),
@@ -5713,6 +5725,14 @@ export class Realm {
         // than after the next successful swap. Broadcasting is safe when
         // nothing landed: subscribers re-fetch and find the rows unchanged.
         await this.clearRealmIndexCachesAndBroadcast();
+        // The success path drops the changed modules' definitions in
+        // `onInvalidation`; a failed pass (a fan-out that outruns its job
+        // timeout, say) would otherwise drop none. Writers wait on this pass
+        // only until its definition phase, and that phase leaves alone the
+        // modules whose drop has already happened, so this is the backstop
+        // for a replica that derived an old definition after that drop, and
+        // for a phase that failed — which holds the gate until this has run.
+        await this.#dropDefinitionsAfterFailedPass(changes);
         this.broadcastIncrementalInvalidationEvent(
           changes.map(({ url }) => url.href.replace(/\.json$/, '')),
           {
@@ -6009,6 +6029,15 @@ export class Realm {
       }
     }
 
+    // A pass over modules holds the write-path gate no longer than its
+    // definition phase, which drops definitions only for the modules it
+    // removes or whose earlier drop failed. These modules' bytes may have
+    // changed without the write path or the file watcher seeing it, so their
+    // definitions are dropped here first.
+    let modules = urls.filter((url) => hasExecutableExtension(url.href));
+    if (modules.length > 0) {
+      await this.#dropDefinitions(modules);
+    }
     let { invalidations, generation, invalidatedTypes, sharedPass } =
       await this.updateIndexAndCollectInvalidations(
         urls.map((url) => ({ url, operation: 'update' as const })),
@@ -6719,35 +6748,6 @@ export class Realm {
     return result;
   }
 
-  // Whether writing `content` over the module at `path` leaves the module's
-  // schema as it was, read off the stored source before the write replaces it
-  // (see `moduleSchemaChanged`). False when the stored source cannot be read,
-  // which leaves the module's pass in the write-path gate, as for a module
-  // whose source nobody read.
-  async #writeLeavesModuleSchema(
-    url: URL,
-    path: LocalPath,
-    exists: boolean,
-    content: string | Uint8Array,
-  ): Promise<boolean> {
-    try {
-      let before = exists
-        ? (await readFileAsText(path, (p) => this.#adapter.openFile(p)))
-            ?.content
-        : undefined;
-      let after =
-        typeof content === 'string'
-          ? content
-          : new TextDecoder().decode(content);
-      return !(await moduleSchemaChanged({ url: url.href, before, after }));
-    } catch (err: unknown) {
-      this.#log.warn(
-        `could not compare the schema of ${url.href} before and after its write, so its index pass holds other writers: ${stringifyErrorForLog(err)}`,
-      );
-      return false;
-    }
-  }
-
   // Each card document a write re-serializes (see `cardResourcesIn`),
   // serialized against its type before the first of them is written. A card
   // whose type the realm can't load refuses the write (see
@@ -7298,10 +7298,6 @@ export class Realm {
     // the broadcast can tell whether any of them is left for this write to
     // announce.
     let passes: (SharedIndexPass | undefined)[] = [];
-    // The modules this batch rewrote without changing their schema, which
-    // every pass it runs hands to the index updater so those modules do not
-    // hold other writers at the write-path gate.
-    let modulesWithoutSchemaChange = new Set<string>();
     let performIndex = async (
       changes: IndexChange[],
       opts?: { deferPrerenderHtml?: boolean },
@@ -7331,7 +7327,6 @@ export class Realm {
         // Handed over either way: a pass that renders folds this into the job
         // it spawns, and a pass that defers folds it into the set it returns.
         carriedPrerenderHtmlChanges: carriedPrerenderHtmlChanges(),
-        modulesWithoutSchemaChange: [...modulesWithoutSchemaChange],
         runIndexing,
       });
       // A deferring pass returns the set it declined to render, already
@@ -7418,10 +7413,17 @@ export class Realm {
 
         // Flush any modules written so far in this batch to the index
         // before the batch's cards are serialized or its first instance is
-        // written. fileSerialization calls lookupDefinition, which needs the
-        // modules a card's type comes from to be indexed; without this, a card
-        // whose type is one of the batch's own modules throws
-        // FilterRefersToNonexistentTypeError.
+        // written. The flush awaits the modules' whole index pass, its
+        // re-indexing of their dependents included, while the batch holds its
+        // write locks. That is more than the serialization resolves:
+        // fileSerialization reaches the type through lookupDefinition, which
+        // reads no index row, and the write path dropped each module's cached
+        // definition as its bytes landed — what a module pass's definition
+        // phase does, and all a save outside a batch waits for (see
+        // `RealmIndexUpdater.incrementalIndexingAffectingStaging`). A card
+        // after a module in the batch is serialized behind the flush all the
+        // same, so this is the one save path that still waits out a module's
+        // fan-out.
         // TODO: we could be more precise here and keep track of what
         // modules the instances depend on and only flush when an instance
         // depends on a module that is part of this operation.
@@ -7620,14 +7622,6 @@ export class Realm {
             contentHash,
           });
         }
-        // Read before the write replaces the bytes it compares against.
-        if (
-          currentWriteType === 'module' &&
-          !isStagedFile(content) &&
-          (await this.#writeLeavesModuleSchema(url, path, !isNewFile, content))
-        ) {
-          modulesWithoutSchemaChange.add(url.href);
-        }
         announceIndexing(url);
         await this.trackOwnWrite(path);
         let { lastModified } = isStagedFile(content)
@@ -7711,16 +7705,18 @@ export class Realm {
               // module in it renderable off a warm tab.
               mintedLoaderEpoch = true;
             } catch (err: unknown) {
+              this.#modulesWithStaleDefinitions.add(url.href);
               this.#log.error(
-                `failed to mint a loader epoch for ${this.url} after writing ${url.href}; a prerender tab holding the pre-write module may re-derive its previous schema: ${stringifyErrorForLog(err)}`,
+                `failed to mint a loader epoch for ${this.url} after writing ${url.href}; its index pass's definition phase drops its definitions again before other writes stage: ${stringifyErrorForLog(err)}`,
               );
             }
           }
           try {
             await this.#definitionLookup.invalidate(url.href);
           } catch (err: unknown) {
+            this.#modulesWithStaleDefinitions.add(url.href);
             this.#log.error(
-              `failed to invalidate the definition cache for ${url.href}; a stale cached definition may drop unknown attributes from instances serialized before indexing lands: ${stringifyErrorForLog(err)}`,
+              `failed to invalidate the definition cache for ${url.href}; its index pass's definition phase drops its definitions again before other writes stage: ${stringifyErrorForLog(err)}`,
             );
           }
         }
@@ -8084,7 +8080,6 @@ export class Realm {
             ...derivedHandled(changes),
             requestActor,
             ...(carried.length ? { carriedPrerenderHtmlChanges: carried } : {}),
-            modulesWithoutSchemaChange: [...modulesWithoutSchemaChange],
             runIndexing: carriedRunIndexing,
             // Route the post-worker broadcast through onSettled so it runs
             // INSIDE the indexing deferred lifecycle. Without this, the
@@ -9814,6 +9809,7 @@ export class Realm {
         target.kind === 'instance' && target.url !== entry.href
           ? { ...entry, href: target.url }
           : entry;
+      let placement: CreatePlacement | undefined;
       let { definition, decision } = await resolveGatedOperation(
         core,
         target,
@@ -9823,30 +9819,44 @@ export class Realm {
           // Where the entry's card lands if it creates one: a named create
           // mints the type its declaration names, and the base create the
           // type its resource adopts. An envelope create names no directory,
-          // so the card lands at the realm's root.
-          landing: (resolved) => {
+          // so the card lands at its creation path, in the directory its
+          // declaration names, or at the realm's root.
+          landing: async (resolved) => {
             let meta = canonical.data?.meta;
             let adoptsFrom =
               meta && typeof meta === 'object'
                 ? (meta as Record<string, unknown>).adoptsFrom
                 : undefined;
-            let type =
-              resolved.of ?? (isCodeRef(adoptsFrom) ? adoptsFrom : undefined);
-            return type
-              ? createLanding(
-                  type,
-                  canonical.lid,
-                  undefined,
-                  this.paths,
-                  this.#mintPosture(scope.coarseDeclined),
-                )
-              : undefined;
+            placement = await placeCreate(core, resolved, {
+              type:
+                resolved.of ?? (isCodeRef(adoptsFrom) ? adoptsFrom : undefined),
+              ...(canonical.lid === undefined ? {} : { lid: canonical.lid }),
+              ...(canonical.creationPath === undefined
+                ? {}
+                : { creationPath: canonical.creationPath }),
+              ...this.#mintPosture(scope.coarseDeclined),
+            });
+            return landingToGate(placement, scope.coarseDeclined);
           },
         },
       );
       assertTravelsInEnvelope(canonical, definition);
       assertVersionableEntry(canonical, definition);
-      return { entry: canonical, target, definition, decision, scope };
+      assertCreationPathEntry(canonical, definition);
+      let placed = placement as CreatePlacement | undefined;
+      if (placed?.refusal) {
+        throw placed.refusal;
+      }
+      return {
+        entry: canonical,
+        target,
+        definition,
+        decision,
+        scope,
+        ...(placed?.directory === undefined
+          ? {}
+          : { directory: placed.directory }),
+      };
     } catch (err: unknown) {
       throw atEntry(err, entry.position);
     }
@@ -10070,6 +10080,11 @@ export class Realm {
         transformed,
         batchEntry: {
           ...batchEntryFor(entry, definition),
+          // A create is staged in the directory the realm placed it in when
+          // the gate judged it.
+          ...(transformed.directory === undefined
+            ? {}
+            : { directory: transformed.directory }),
           ...(pending
             ? {
                 admit: (judged: AdmissionSubject | undefined) =>
@@ -11047,7 +11062,10 @@ export class Realm {
             writeSizeType(localPath, content),
             localPath,
           ),
-        drainIndexing: () => this.incrementalIndexingAffectingStaging(),
+        drainIndexing: (opts) =>
+          opts?.readsIndexedValues
+            ? this.incrementalIndexingAffectingIndexedValues()
+            : this.incrementalIndexingAffectingStaging(),
         isIgnored: (url) => this.isIgnored(url),
         // Narrowed to the two documents a program reads values from, each
         // handed over whole. An error row is reported as no row: it describes
@@ -16736,6 +16754,19 @@ export class Realm {
           title: 'Forbidden',
           detail: reservedWriteDestination(path) ?? reason,
         }),
+      // And a write beneath a file as the run's staging or its commit refuses
+      // it (see `#stageRunFiles` and `#realmPathClash`), by which of the two
+      // holds the file.
+      fileBeneathAFileRefusal: async (path, holder) =>
+        new OperationFailure({
+          status: 409,
+          code: 'path-clash',
+          title: 'Conflict',
+          detail:
+            (await staged(holder)) !== undefined
+              ? `This run has staged ${holder}, so ${path} can't be both a file and a directory`
+              : `The workspace holds a file at ${holder}, so ${path} would make one of them both a file and a directory`,
+        }),
       fileExists: async (path) =>
         (await staged(path)) !== undefined || (await core.fileExists(path)),
       readSourceFile: async (path) => {
@@ -19086,6 +19117,94 @@ export class Realm {
     return this.cloneFileRefWithContent(ref, text);
   }
 
+  // The definition phase of an index pass over changed modules (see
+  // `RealmIndexUpdater.incrementalIndexingAffectingStaging`): what a staging
+  // write must not resolve once the pass leaves the write-path gate, dropped
+  // for the modules nothing else has dropped it for. Those are the modules
+  // the pass removes, since the removal path drops no definitions of its
+  // own, and the modules whose drop where their new bytes landed failed. A
+  // module whose bytes landed through the write path or the file watcher
+  // without a failure has had this done there, and is left alone.
+  //
+  // A failure here propagates, so the pass holds the gate until it settles,
+  // and the modules stay recorded for the next pass that covers them. The
+  // records are cleared before the drop rather than after it: a write whose
+  // own drop fails while this one runs records its module again, and that
+  // record has to survive this drop's success.
+  async #runDefinitionPhase(moduleChanges: IndexChange[]): Promise<void> {
+    let modules = moduleChanges
+      .filter(
+        ({ url, operation }) =>
+          operation === 'delete' ||
+          this.#modulesWithStaleDefinitions.has(url.href),
+      )
+      .map(({ url }) => url);
+    if (modules.length === 0) {
+      return;
+    }
+    for (let url of modules) {
+      this.#modulesWithStaleDefinitions.delete(url.href);
+    }
+    try {
+      await this.#dropDefinitions(modules);
+    } catch (err) {
+      for (let url of modules) {
+        this.#modulesWithStaleDefinitions.add(url.href);
+      }
+      throw err;
+    }
+  }
+
+  // Drops what a staging write resolves for `modules`: a fresh loader epoch
+  // first, so a prerender tab that evaluated a module before it changed stops
+  // serving that copy, and only then the cached definitions of the modules
+  // and of every module built on them, so the next lookup re-derives each
+  // from the current source — the order, and the reason for it, the write
+  // path gives where it drops a written module's definition. Both land in
+  // shared tables, so once this returns a lookup on any replica misses and
+  // re-derives. What it re-derives from is that replica's view of the
+  // module's bytes: a peer that has not yet applied the change's file
+  // notification, which is best-effort and applied asynchronously, can still
+  // derive and cache the old definition. Nothing here waits on peers; the
+  // pass's own drop when it settles — in `onInvalidation` when it succeeds,
+  // `onFailed` when it does not — is the backstop.
+  // Drops the definitions of the modules a failed index pass changed (see the
+  // pass's `onFailed` in `enqueueIndexUpdateAndCollectInvalidations`). Best-effort like the
+  // write path's drop: a failure is recorded, so the next pass over the
+  // module drops them in its definition phase, rather than failing the hook.
+  // The records are cleared before the drop, for the reason
+  // `#runDefinitionPhase` gives.
+  async #dropDefinitionsAfterFailedPass(changes: IndexChange[]): Promise<void> {
+    let modules = changes
+      .filter(({ url }) => hasExecutableExtension(url.href))
+      .map(({ url }) => url);
+    if (modules.length === 0) {
+      return;
+    }
+    for (let url of modules) {
+      this.#modulesWithStaleDefinitions.delete(url.href);
+    }
+    try {
+      await this.#dropDefinitions(modules);
+    } catch (err) {
+      for (let url of modules) {
+        this.#modulesWithStaleDefinitions.add(url.href);
+      }
+      this.#log.warn(
+        `could not drop the definitions of ${modules
+          .map((url) => url.href)
+          .join(
+            ', ',
+          )} after their index pass failed; the next index pass over them drops them before other writes stage: ${stringifyErrorForLog(err)}`,
+      );
+    }
+  }
+
+  async #dropDefinitions(modules: URL[]): Promise<void> {
+    await mintRealmLoaderEpoch(this.#dbAdapter, this.url);
+    await this.handleExecutableInvalidations(modules);
+  }
+
   private async handleExecutableInvalidations(
     invalidatedURLs: URL[],
   ): Promise<void> {
@@ -19750,6 +19869,11 @@ export class Realm {
     }
     let lid =
       typeof primaryResource.lid === 'string' ? primaryResource.lid : undefined;
+    // Where the `POST` was aimed — the realm root, or a directory under it.
+    // The card's type directory is named beneath that, and the file beneath
+    // that, unless the type's own `create` names a directory for a `POST` to
+    // the root (see `placeCreate`).
+    let aimedAt = this.paths.local(new URL(request.url));
     // The gate's refusal and the batch's are answered from the one place, so a
     // card no grant admits and a card that does not exist get the same bytes
     // (see `#cardWriteRefusal`).
@@ -19761,24 +19885,20 @@ export class Realm {
         requestContext,
         () => this.#createTarget(primaryResource, requestContext),
         'create',
-        // Where the card lands: beneath the directory the `POST` was aimed at,
-        // as the batch entry below stages it, under the type a declared create
-        // mints or, for the built-in, the type the card adopts.
-        (definition, posture) =>
-          createLanding(
-            definition.of ?? primaryResource.meta?.adoptsFrom,
-            lid,
-            this.paths.local(new URL(request.url)),
-            this.paths,
-            posture,
-          ),
+        // Where the card lands, as the batch entry below stages it, under the
+        // type a declared create mints or, for the built-in, the type the
+        // card adopts.
+        (core, definition, posture) =>
+          placeCreate(core, definition, {
+            type: definition.of ?? primaryResource.meta?.adoptsFrom,
+            ...(lid === undefined ? {} : { lid }),
+            directory: aimedAt,
+            ...posture,
+          }),
       );
       admission.assertSideLoads(maybeIncluded);
-      // Where the `POST` was aimed — the realm root, or a directory under it.
-      // The card's type directory is named beneath that, and the file beneath
-      // that.
-      let directory = this.paths.local(new URL(request.url));
-      admission.assertDestination(directory);
+      admission.assertDestination(aimedAt);
+      let directory = admission.directory ?? aimedAt;
       let staged = await admission.staged(
         {
           // One entry, carrying its side-loads. A `POST` with `included` is
@@ -19794,7 +19914,7 @@ export class Realm {
         },
         { data: primaryResource as unknown as Record<string, unknown> },
       );
-      // A card this request mints lands beneath wherever it was aimed, whether
+      // A card this request mints lands where the realm placed it, whether
       // the type's own `create` or the built-in one mints it.
       let entry: BatchEntry =
         staged.op === 'create' ? { ...staged, directory } : staged;
@@ -20738,13 +20858,14 @@ export class Realm {
     // (see `#createTarget`).
     targetOf: () => OperationTarget | undefined,
     name: 'create' | 'update' | 'delete',
-    // For a create, where its card lands for the operation it resolved to,
-    // staged under the batch posture this caller writes with (see
+    // For a create, where the realm places its card for the operation it
+    // resolved to, under the batch posture this caller writes with (see
     // `#mintPosture`).
-    landing?: (
+    place?: (
+      core: OperationCore,
       definition: OperationDefinition,
       posture: { mintIds?: true },
-    ) => CreateLanding | undefined,
+    ) => Promise<CreatePlacement>,
   ): Promise<CardWriteAdmission> {
     let coarseDeclined = this.#coarseDeclined(requestContext);
     // A run resolves against the realm as it sees it, with the cards and
@@ -20759,18 +20880,31 @@ export class Realm {
       anonymousRequest: this.#anonymous.anonymousRequestFor(requestContext),
     });
     let target = targetOf();
+    let placement: CreatePlacement | undefined;
     let { definition, decision } = await this.#resolveCardWrite(
       core,
       target,
       name,
       scope,
-      landing
+      place
         ? {
-            landing: (resolved) =>
-              landing(resolved, this.#mintPosture(coarseDeclined)),
+            landing: async (resolved) => {
+              placement = await place(
+                core,
+                resolved,
+                this.#mintPosture(coarseDeclined),
+              );
+              return landingToGate(placement, coarseDeclined);
+            },
           }
         : {},
     );
+    let placed = placement as CreatePlacement | undefined;
+    if (placed?.refusal) {
+      throw placed.refusal;
+    }
+    let directory =
+      placed?.directory === undefined ? {} : { directory: placed.directory };
     // A create whose type can't be named resolves to the built-in, so an
     // override always has its target in hand.
     let override =
@@ -20841,6 +20975,7 @@ export class Realm {
         overrides,
         staged,
         batch,
+        ...directory,
         assertSideLoads,
         assertDestination,
         answer: async (response) => response,
@@ -20878,6 +21013,7 @@ export class Realm {
       overrides,
       staged,
       batch,
+      ...directory,
       assertSideLoads,
       assertDestination,
       answer: async (response) => {
@@ -21120,6 +21256,8 @@ export class Realm {
       ) {
         continue;
       }
+      const verbatim = operation;
+      let placement: CreatePlacement | undefined;
       let { definition, decision } =
         operation.kind === 'file'
           ? await resolveGatedOperation(
@@ -21137,10 +21275,24 @@ export class Realm {
               {
                 ...(loaded ? { loaded } : {}),
                 ...(operation.base === 'create'
-                  ? { landing: this.#verbatimLanding(write, operation) }
+                  ? {
+                      landing: async (resolved: OperationDefinition) => {
+                        placement = await this.#verbatimPlacement(
+                          core,
+                          write,
+                          verbatim,
+                          resolved,
+                        );
+                        return landingToGate(placement, coarseDeclined);
+                      },
+                    }
                   : {}),
               },
             );
+      let placed = placement as CreatePlacement | undefined;
+      if (placed?.refusal) {
+        throw placed.refusal;
+      }
       let pending = pendingWriteFor(
         operation.target,
         operation.base,
@@ -21172,6 +21324,11 @@ export class Realm {
             },
             caller,
           )),
+          // A declared create is staged where the realm placed it when the
+          // gate judged it.
+          ...(placed?.directory === undefined
+            ? {}
+            : { directory: placed.directory }),
           ...(left
             ? {
                 admit: (card: AdmissionSubject | undefined) =>
@@ -21409,30 +21566,33 @@ export class Realm {
   // The built-in lands exactly where it is written. A declaration is carried
   // out as an operations entry with the document as its payload (see
   // `#admitVerbatimWrites`), so its card lands where that entry stages it:
-  // under the type it mints, at the realm's root, with the realm picking the
-  // id unless the document names a local id.
-  #verbatimLanding(
+  // under the type it mints, in the directory the declaration names or at
+  // the realm's root, with the realm picking the id unless the document names
+  // a local id.
+  async #verbatimPlacement(
+    core: OperationCore,
     write: VerbatimWrite,
     operation: VerbatimOperation,
-  ): LandingFor {
-    return (definition) => {
-      if (performsBuiltIn('create', definition)) {
-        return {
+    definition: OperationDefinition,
+  ): Promise<CreatePlacement> {
+    if (performsBuiltIn('create', definition)) {
+      return {
+        landing: {
           directory: write.path.slice(0, write.path.lastIndexOf('/') + 1),
           file: write.path,
-        };
-      }
-      let lid = verbatimCardData(write.text)?.lid;
-      return createLanding(
+        },
+        directory: undefined,
+      };
+    }
+    let lid = verbatimCardData(write.text)?.lid;
+    return await placeCreate(core, definition, {
+      type:
         definition.of ??
-          (operation.target.kind === 'type'
-            ? operation.target.codeRef
-            : undefined),
-        typeof lid === 'string' ? lid : undefined,
-        undefined,
-        this.paths,
-      );
-    };
+        (operation.target.kind === 'type'
+          ? operation.target.codeRef
+          : undefined),
+      ...(typeof lid === 'string' ? { lid } : {}),
+    });
   }
 
   // The type a card document at `cardURL` adopts, resolved to an absolute
@@ -26937,8 +27097,9 @@ export class Realm {
         try {
           await mintRealmLoaderEpoch(this.#dbAdapter, this.url);
         } catch (err: unknown) {
+          this.#modulesWithStaleDefinitions.add(tracked.url.href);
           this.#log.error(
-            `failed to mint a loader epoch for ${this.url} after an external edit to ${tracked.url.href}; a prerender tab holding the pre-edit module may keep rendering its previous schema: ${stringifyErrorForLog(err)}`,
+            `failed to mint a loader epoch for ${this.url} after an external edit to ${tracked.url.href}; its index pass's definition phase drops its definitions again before other writes stage: ${stringifyErrorForLog(err)}`,
           );
         }
         await this.#definitionLookup.invalidate(tracked.url.href);

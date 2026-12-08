@@ -632,6 +632,45 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('a transform waits for module passes to settle before it reads the index, and an update does not', async function (assert) {
+      // A module change re-renders its dependents in a pass that can run long
+      // after the module's definitions are dropped, and until it does a
+      // dependent's row holds what the old module computed. An update stages
+      // against definitions alone, so it waits only for those; a transform
+      // reads the row, so it asks for the whole pass.
+      let { core } = stub(openReport());
+      let drains: (boolean | undefined)[] = [];
+      core.drainIndexing = (opts) => {
+        drains.push(opts?.readsIndexedValues);
+        return undefined;
+      };
+      async function drainsOf(entry: BatchEntry) {
+        drains = [];
+        await commitBatch(core, [entry]);
+        return [...new Set(drains)];
+      }
+
+      assert.deepEqual(
+        await drainsOf({
+          op: 'update',
+          href: `${REALM}report-1`,
+          document: JSON.parse(report({ status: 'triaged' })),
+        }),
+        [undefined],
+        'the update asked only for the passes that move what it stages against',
+      );
+      assert.deepEqual(
+        await drainsOf({
+          op: 'transform',
+          name: 'escalate',
+          href: `${REALM}report-1`,
+          definition: transformOperation('.status="escalated";'),
+        }),
+        [true],
+        'the transform asked for passes over changed modules to settle',
+      );
+    });
+
     test('a link written in a relative spelling is held to existing', async function (assert) {
       // `./ghost` is not a URL, but the serializer resolves it against the file
       // that holds it — landing it inside this realm. Deciding what it names
