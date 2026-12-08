@@ -817,6 +817,7 @@ import {
 } from './job-utils.ts';
 import {
   admitsRoute,
+  exceedsCeiling,
   isOAuthAccessTokenShaped,
   realmPermissionCeiling,
   realmPermissionScopes,
@@ -15459,11 +15460,7 @@ export class Realm {
         oauthCaller,
       );
     }
-    if (
-      requiredPermission === 'administer' ||
-      !permissionCeiling ||
-      (requiredPermission === 'write' && permissionCeiling !== 'write')
-    ) {
+    if (exceedsCeiling(permissionCeiling, requiredPermission)) {
       let message = `requires ${requiredPermission}, scopes allow ${permissionCeiling ?? 'nothing'}`;
       this.#log.info(`OAuth token refused for ${described}: ${message}`);
       this.#oauthRefused(oauth, caller, 'insufficient-scope');
@@ -15576,8 +15573,9 @@ export class Realm {
   // caller's user, with that user's effective permissions, read fresh, as a
   // session's user is. Its grant was checked by the lookup, against the
   // user's OAuth cutoff, so `isSessionRevoked` is never asked about it (ADR
-  // 021 §1.9). A probe for more than its scopes allow is refused outright,
-  // so no policy can admit it either.
+  // 021 §1.9). The ceiling its scopes set was decided by Clear before the
+  // ACL is asked (`exceedsCeiling`, ADR 056 §1.4), and a re-ask reads that
+  // record (`#permissionProbe`), so this asks only the ACL.
   async #checkOAuthCallerPermission(
     request: Request,
     requestContext: RequestContext,
@@ -15586,14 +15584,10 @@ export class Realm {
     warnRefusal: (message: string) => void,
   ): Promise<void> {
     let described = `${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')})`;
-    if (
-      requiredPermission === 'administer' ||
-      !caller.permissionCeiling ||
-      (requiredPermission === 'write' && caller.permissionCeiling !== 'write')
-    ) {
-      warnRefusal(
-        `auth failed for ${described}, OAuth client ${caller.clientId} for user ${caller.user} asked for ${requiredPermission}, which its scopes don't allow`,
-      );
+    if (requiredPermission === 'administer') {
+      // Not reached: Clear's ceiling refuses administering before the ACL is
+      // asked, and no re-ask asks for it. Kept so the ACL is asked only the
+      // levels it answers.
       throw new AuthorizationError(
         'This OAuth token does not allow this action',
       );
@@ -22013,6 +22007,19 @@ export class Realm {
     requestContext: RequestContext,
     action: 'read' | 'write',
   ): Promise<{ allowed: true } | { allowed: false; refusal: unknown }> {
+    // An OAuth caller's ceiling is Clear's decision (ADR 056 §1.4), recorded
+    // on the context when Clear admitted the call at its own level. A re-ask
+    // for more reads that record: it is refused outright, as a refusal the
+    // policy never judges, so a read-only token is never told it may write.
+    let { oauthCaller } = requestContext;
+    if (oauthCaller && exceedsCeiling(oauthCaller.permissionCeiling, action)) {
+      return {
+        allowed: false,
+        refusal: new AuthorizationError(
+          'This OAuth token does not allow this action',
+        ),
+      };
+    }
     try {
       await this.checkPermission(request, requestContext, action, {
         probe: true,
