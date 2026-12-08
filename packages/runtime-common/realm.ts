@@ -623,11 +623,20 @@ import {
   routedPath,
 } from './router.ts';
 import {
+  clearanceOf,
   oauthRequester,
   refusalOf,
   runRequester,
+  wordedRefusal,
+  type Clearance,
 } from './realm-procedures/clearance.ts';
-import type { Refusal, RefusalReason } from './realm-procedures/refusal.ts';
+import {
+  coarseRefusalKindOf,
+  isRefusal,
+  refusalKindOf,
+  type Refusal,
+  type RefusalReason,
+} from './realm-procedures/refusal.ts';
 import { httpResponseFor } from './realm-procedures/http.ts';
 import { parseQuery } from './query.ts';
 import type { Readable } from 'stream';
@@ -3615,7 +3624,7 @@ export type RequestContext = {
 
 // What answers a request once it is routed: the answer itself, not yet run,
 // and whether it consumes the realm ACL's recorded outcome.
-interface RequestDispatch {
+export interface RequestDispatch {
   consumesCoarseOutcome: boolean;
   // The route that answers, as its router registered it, which an OAuth
   // token's scopes are matched against (ADR 021 §1.3): a router route, or the
@@ -3653,6 +3662,31 @@ interface RequestDispatch {
   // `RouteOptions.takesRunWrites`).
   takesRunWrites?: boolean;
   handle: () => Promise<ResponseWithNodeStream>;
+}
+
+// What Clear answers for a call (`Realm.clear`). Both carry the level the
+// call was judged at and the context the pipeline filled while judging it,
+// which the route reads as it always has. A cleared call carries the
+// dispatch that answers it. A refused call carries its refusal as a value,
+// and the dispatch only if the call was routed before it was refused.
+export type Cleared =
+  | {
+      outcome: Clearance;
+      dispatch: RequestDispatch;
+      level: RequiredPermission;
+      requestContext: RequestContext;
+    }
+  | {
+      outcome: Refusal;
+      dispatch?: RequestDispatch;
+      level: RequiredPermission;
+      requestContext: RequestContext;
+    };
+
+export function isRefused(
+  cleared: Cleared,
+): cleared is Extract<Cleared, { outcome: Refusal }> {
+  return isRefusal(cleared.outcome);
 }
 
 // A route as `Realm.routeDescriptions` lists it: a router route, the hashed
@@ -8286,7 +8320,7 @@ export class Realm {
           return;
         }
 
-        // Same reservation `internalHandle` enforces for direct writes,
+        // Same reservation `Realm.clear` enforces for direct writes,
         // read from the one place it is stated.
         let reserved = reservedWriteDestination(localPath);
         if (reserved) {
@@ -10941,10 +10975,59 @@ export class Realm {
       request.headers.delete('X-HTTP-Method-Override');
     }
 
+    let cleared = await this.clear(request, { isLocal, automation });
+    let { requestContext, level } = cleared;
+    if (isRefused(cleared)) {
+      // Answered through the one mapper, so a refusal's bytes are the same
+      // whether Clear decided it or a procedure returned it (ADR 055 §1.4).
+      // An OAuth refusal is worded with this resource's own challenge.
+      let oauth = this.#oauth;
+      return httpResponseFor(cleared.outcome, {
+        requestContext,
+        ...(oauth ? { challenge: (options) => oauth.challenge(options) } : {}),
+      });
+    }
+    try {
+      return await this.#anonymous.charge(
+        request,
+        requestContext,
+        await cleared.dispatch.handle(),
+      );
+    } catch (e) {
+      // A refusal a handler threw as one of the refusal classes is answered
+      // as the value it is, through the same mapper. Anything else is no
+      // refusal and goes on up.
+      let refusal = refusalOf(requestContext, level, e);
+      if (!refusal) {
+        throw e;
+      }
+      return httpResponseFor(refusal, { requestContext });
+    }
+  }
+
+  // Clear: the one place the realm admits or refuses a call (ADR 056 §1.1).
+  // It derives the level the call asks for from its method and path, routes
+  // it, and runs every check in the order the pipeline has always run them:
+  // run admission as one unit; OAuth admission (lookup, route map, scope,
+  // ceiling, assume-user); the run-write gate; the capture-URL token or the
+  // ACL, whose decision is recorded; the archived seal; policy and anonymous
+  // admission for a caller the ACL declined; a non-reader's `HEAD`; the
+  // index being available; and the anonymous budget. It answers with the
+  // clearance the call runs under and the dispatch that answers it, or with
+  // a refusal as a value, never a response (ADR 056 §1.2). The context it
+  // fills is what the route reads, as it always has.
+  //
+  // `isLocal` is a realm-internal dispatch, which the ACL does not judge and
+  // no credential reaches. `automation` is a call carrying a run token
+  // (`handleAutomation`), admitted as the run or refused.
+  async clear(
+    request: Request,
+    { isLocal, automation = false }: { isLocal: boolean; automation?: boolean },
+  ): Promise<Cleared> {
     let localPath = this.paths.local(new URL(request.url));
-    let requiredPermission: RequiredPermission = 'read';
+    let level: RequiredPermission = 'read';
     if (localPath === '_permissions') {
-      requiredPermission = 'administer';
+      level = 'administer';
     } else if (localPath === CAPABILITIES_PATH) {
       // A `POST` because it carries a body, and the body is a list of
       // questions. It writes nothing, so deriving its permission from the
@@ -10953,49 +11036,53 @@ export class Realm {
       // the check unaskable in a realm with no policy, where every answer is
       // the ACL's own and there is nothing to hide. Both lanes are settled
       // inside the handler, which probes write for itself.
-      requiredPermission = 'read';
+      level = 'read';
     } else if (['PUT', 'PATCH', 'POST', 'DELETE'].includes(request.method)) {
-      requiredPermission = 'write';
+      level = 'write';
     }
 
     let requestContext = await this.createRequestContext();
     if (isLocal) {
       requestContext.realmInternal = true;
     }
+    let dispatch: RequestDispatch | undefined;
+    let refused = (outcome: Refusal): Cleared => ({
+      outcome,
+      level,
+      requestContext,
+      ...(dispatch ? { dispatch } : {}),
+    });
 
     try {
       if (automation) {
-        requestContext.automationRun = await this.#admitRunCall(
-          request,
-          requiredPermission,
-        );
+        requestContext.automationRun = await this.#admitRunCall(request, level);
       }
-      let dispatch = this.#routeRequest(request, localPath, requestContext);
+      dispatch = this.#routeRequest(request, localPath, requestContext);
       if (!isLocal && !automation) {
         let oauthRefusal = await this.#admitOAuthToken(
           request,
           requestContext,
           dispatch,
-          requiredPermission,
+          level,
         );
         if (oauthRefusal) {
-          return oauthRefusal;
+          return refused(oauthRefusal);
         }
       }
       // A run's writes are staged, never written to the realm while it runs
       // (ADR 027 §1.2), so a run's write reaches only a route that stages
       // it, or one that answers why it can't (a card or file removal). Any
       // other route that would change the realm refuses the run here.
-      if (
-        requestContext.automationRun &&
-        requiredPermission === 'write' &&
-        !dispatch.takesRunWrites
-      ) {
+      let run = requestContext.automationRun;
+      if (run && level === 'write' && !dispatch.takesRunWrites) {
         this.#log.warn(
-          `run-token call ${request.method} ${maskLoggedURL(request.url)} refused: run ${requestContext.automationRun.runId} wrote through a route that doesn't stage its writes`,
+          `run-token call ${request.method} ${maskLoggedURL(request.url)} refused: run ${run.runId} wrote through a route that doesn't stage its writes`,
         );
+        // Refused before the permission check records whom the run acts as,
+        // so the refusal names the run and that person itself (rule E).
         throw new AuthorizationError(
           "An automation run's writes are staged until the run commits them together, and this route doesn't stage its write",
+          { requester: runRequester(run), effectiveUser: run.actsAs },
         );
       }
       if (!isLocal) {
@@ -11020,7 +11107,7 @@ export class Realm {
           await this.#recordCoarsePermission(
             request,
             requestContext,
-            requiredPermission,
+            level,
             dispatch,
           );
         }
@@ -11054,11 +11141,14 @@ export class Realm {
         // rather than by the route: a route that would answer this caller with
         // a read a grant admits would then run that read in a sealed realm.
         if (requestContext.coarseAllowed && (await this.#isSealed(dispatch))) {
-          if (
-            request.method === 'HEAD' &&
-            !(await this.#readProbe(request, requestContext)).allowed
-          ) {
-            return this.realmIdentityResponse(requestContext);
+          if (request.method === 'HEAD') {
+            let discovery = await this.#headForNonReader(
+              request,
+              requestContext,
+            );
+            if (discovery) {
+              return refused(discovery);
+            }
           }
           throw new ArchivedRealmError(`Realm ${this.url} is archived`);
         }
@@ -11071,7 +11161,7 @@ export class Realm {
       if (requestContext.coarseAllowed === false) {
         if (
           !dispatch.consumesCoarseOutcome ||
-          requiredPermission === 'administer' ||
+          level === 'administer' ||
           !(await this.#admitsDespiteCoarseRefusal(
             request,
             requestContext,
@@ -11081,11 +11171,11 @@ export class Realm {
           let answer = await this.#refusalUnderPolicy(
             request,
             dispatch,
-            requiredPermission,
+            level,
             requestContext,
           );
           if (answer) {
-            return answer;
+            return refused(answer);
           }
           throw (
             requestContext.coarseRefusal ??
@@ -11115,43 +11205,55 @@ export class Realm {
       if (!isLocal && request.method === 'HEAD' && dispatch.coarseReadOnly) {
         let answer = await this.#headForNonReader(request, requestContext);
         if (answer) {
-          return answer;
+          return refused(answer);
         }
       }
       if (!this.#realmIndexQueryEngine) {
-        return systemError({
-          requestContext,
-          message: 'search index is not available',
-        });
+        let message = 'search index is not available';
+        return refused(
+          wordedRefusal(
+            requestContext,
+            'final',
+            systemError({ requestContext, message }),
+            message,
+          ),
+        );
       }
       // A caller admitted without a session whose address has no budget left
       // is answered before the request runs (see `AnonymousAdmission.callerFor`).
       let turnedAway = this.#anonymous.turnedAway(requestContext);
       if (turnedAway) {
-        return turnedAway;
+        return refused(
+          wordedRefusal(
+            requestContext,
+            'unauthenticated',
+            turnedAway,
+            `the caller was admitted without a session, and its address is turned away: ${requestContext.anonymousCaller?.turnedAway?.kind}`,
+          ),
+        );
       }
-      return await this.#anonymous.charge(
-        request,
+      return {
+        outcome: clearanceOf(requestContext, level),
+        dispatch,
+        level,
         requestContext,
-        await dispatch.handle(),
-      );
+      };
     } catch (e) {
-      // A refusal the pipeline or a handler threw as one of the refusal
-      // classes is answered as the value it is, through the one mapper, so
-      // its bytes are the same whether it was thrown here or returned by a
-      // procedure (ADR 055 §1.4). Anything else is no refusal and goes on up.
-      let refusal = refusalOf(requestContext, requiredPermission, e);
+      // A refusal a check threw as one of the refusal classes is the value
+      // it is (rule E: it names the caller the decision was about). Anything
+      // else is no refusal and goes on up.
+      let refusal = refusalOf(requestContext, level, e);
       if (!refusal) {
         throw e;
       }
-      return httpResponseFor(refusal, { requestContext });
+      return refused(refusal);
     }
   }
 
   // Picks what answers an external or internal request, without running it.
   // Every answer the realm gives past its authorization check is chosen here,
   // so each one says whether it consumes the ACL's recorded outcome and the
-  // terminal assertion in `internalHandle` sees all of them.
+  // terminal assertion in `Realm.clear` sees all of them.
   #routeRequest(
     request: Request,
     localPath: LocalPath,
@@ -11413,7 +11515,7 @@ export class Realm {
 
   // The realm ACL's decision on an external request, recorded on the request
   // context. The decision is the one `checkPermission` makes; an ACL refusal
-  // is kept to be answered after routing (see `internalHandle`), while a
+  // is kept to be answered after routing (see `Realm.clear`), while a
   // credential the realm cannot accept is still refused here. `dispatch` is
   // what will answer the request, which decides whether it needs credentials
   // at all.
@@ -11576,12 +11678,15 @@ export class Realm {
   //   route, is told nothing is there. That is what such a caller is told of
   //   a card no grant admits, and of a card that does not exist, so the
   //   routes no grant reaches say no more than the ones a grant might.
+  //
+  // The answer is the ACL's refusal, with the kind it has at this level,
+  // carried as the response the policy words it with.
   async #refusalUnderPolicy(
     request: Request,
     dispatch: RequestDispatch,
     requiredPermission: RequiredPermission,
     requestContext: RequestContext,
-  ): Promise<Response | undefined> {
+  ): Promise<Refusal | undefined> {
     let refusal = requestContext.coarseRefusal;
     let unauthenticated =
       refusal instanceof CoarseAuthenticationRequired &&
@@ -11592,15 +11697,20 @@ export class Realm {
       requiredPermission === 'read';
     if (
       requiredPermission === 'administer' ||
+      !refusal ||
       !(unauthenticated || unreadable) ||
       (await this.getRealmPolicy()) === undefined
     ) {
       return undefined;
     }
-    if (!unauthenticated) {
-      return notFound(request, requestContext);
-    }
-    return this.#authenticationRequired(requestContext);
+    return wordedRefusal(
+      requestContext,
+      coarseRefusalKindOf(refusal, requiredPermission),
+      unauthenticated
+        ? this.#authenticationRequired(requestContext)
+        : notFound(request, requestContext),
+      refusal.message,
+    );
   }
 
   // What a realm with a policy tells a request that authenticated nobody and
@@ -11629,15 +11739,24 @@ export class Realm {
   // a caller is given the discovery answer instead, as a `HEAD` of a card they
   // may not read is, so the route says nothing about the path. That answer
   // carries the realm-identity headers, which are all a client discovering
-  // the realm before it holds credentials reads.
+  // the realm before it holds credentials reads. The refusal is the read
+  // probe's, with its kind, carried as that answer.
   async #headForNonReader(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response | undefined> {
+  ): Promise<Refusal | undefined> {
     let probe = await this.#readProbe(request, requestContext);
-    return probe.allowed
-      ? undefined
-      : this.realmIdentityResponse(requestContext);
+    if (probe.allowed) {
+      return undefined;
+    }
+    return wordedRefusal(
+      requestContext,
+      refusalKindOf(probe.refusal, 'read') ?? 'final',
+      this.realmIdentityResponse(requestContext),
+      probe.refusal instanceof Error
+        ? probe.refusal.message
+        : 'the caller may not read the realm',
+    );
   }
 
   // What a byte route tells a caller the realm ACL would not let read the
@@ -13114,7 +13233,7 @@ export class Realm {
   // the only public reference — MediaCache hashes surface solely as ETags —
   // so a re-capture changes what the URL serves, never the URL itself.
   //
-  // Beyond realm read (enforced by internalHandle before dispatch), the
+  // Beyond realm read (enforced by `Realm.clear` before dispatch), the
   // captured instance or file must be live: this gives per-instance ACLs a
   // place to land, and captures of a deleted source stop serving the moment
   // its index tombstone appears, ahead of GC reclaiming their artifacts. The
@@ -13139,7 +13258,7 @@ export class Realm {
     );
     let searchParams = new URL(request.url).searchParams;
     // The capture-URL token is an authorization credential, not addressing —
-    // verified upstream in internalHandle. Dropped here so it reaches neither
+    // verified upstream in `Realm.clear`. Dropped here so it reaches neither
     // the `name=` exclusivity check nor the capture-spec parse (which refuses
     // unknown params by name), and so it can never enter the ledger identity.
     searchParams.delete(CAPTURE_URL_TOKEN_PARAM);
@@ -14980,43 +15099,38 @@ export class Realm {
   // realm also gets rather than falling back to an anonymous read; one whose
   // scopes don't reach the route or the permission it needs, `403
   // insufficient_scope`. Undefined when the request carries no OAuth token,
-  // or carries one that was admitted.
+  // or carries one that was admitted; otherwise the refusal as a value,
+  // which Clear answers with, and which the pipeline words through the one
+  // mapper with this resource's own challenge.
   async #admitOAuthToken(
     request: Request,
     requestContext: RequestContext,
     dispatch: RequestDispatch,
     requiredPermission: RequiredPermission,
-  ): Promise<Response | undefined> {
+  ): Promise<Refusal | undefined> {
     let oauth = this.#oauth;
     if (!oauth) {
       return undefined;
     }
-    // The refusal as a value, answered through the one mapper, which words
-    // the challenge with this resource's own. Every OAuth refusal is final:
-    // the token's scopes only narrow what its user may do (ADR 021 §1.5),
-    // and neither the realm's policy nor its anonymous admission is asked
-    // about a token the realm refused, on a public realm as on any other. A
-    // refusal after the lookup keeps the caller it refused. The message is
-    // the value's, for whatever reads the refusal in process: the response
-    // words every OAuth reason from its code alone.
+    // Every OAuth refusal is final: the token's scopes only narrow what its
+    // user may do (ADR 021 §1.5), and neither the realm's policy nor its
+    // anonymous admission is asked about a token the realm refused, on a
+    // public realm as on any other. A refusal after the lookup keeps the
+    // caller it refused. The message is the value's, for whatever reads the
+    // refusal in process: the response words every OAuth reason from its
+    // code alone.
     let refuse = (
       reason: RefusalReason,
       message: string,
       caller?: NonNullable<RequestContext['oauthCaller']>,
-    ): Response => {
-      let refusal: Refusal = {
-        refusal: true,
-        kind: 'final',
-        reason,
-        requester: caller ? oauthRequester(caller) : { kind: 'unidentified' },
-        ...(caller ? { effectiveUser: caller.user } : {}),
-        message,
-      };
-      return httpResponseFor(refusal, {
-        requestContext,
-        challenge: (options) => oauth.challenge(options),
-      });
-    };
+    ): Refusal => ({
+      refusal: true,
+      kind: 'final',
+      reason,
+      requester: caller ? oauthRequester(caller) : { kind: 'unidentified' },
+      ...(caller ? { effectiveUser: caller.user } : {}),
+      message,
+    });
     let notInHeader = () => {
       this.#log.info(
         `OAuth token refused for ${request.method} ${maskLoggedURL(request.url)}: not in the header`,
