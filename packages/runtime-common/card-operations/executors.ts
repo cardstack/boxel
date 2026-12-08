@@ -1958,7 +1958,11 @@ async function gatherOverlays(
       // A clean row means the indexer rendered this card, so every computed
       // field holds whatever it computed to — including nothing, which is a
       // value rather than an absence. Only the row's absence makes one
-      // unavailable.
+      // unavailable. That holds only for a row rendered under the card's
+      // current module: one rendered under the old module looks the same,
+      // which is why a batch holding a transform drains every pass over
+      // changed modules to its end before it stages (see the coordinator's
+      // `drainIndexing`).
       if (!row) {
         unavailable.push({
           path: field,
