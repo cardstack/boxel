@@ -125,6 +125,7 @@ export async function authorizeRealms(
         return {
           refusal: true,
           kind: 'unauthenticated',
+          reason: { code: 'authentication-required' },
           requester,
           message: `Authorization required for realms: ${realmsRequiringAuth.join(', ')}`,
         };
@@ -143,6 +144,7 @@ export async function authorizeRealms(
       return {
         refusal: true,
         kind: 'final',
+        reason: { code: 'authentication-required' },
         requester,
         effectiveUser: bearer,
         message: AuthenticationErrorMessages.TokenInvalid,
@@ -185,6 +187,7 @@ export async function authorizeRealms(
       return {
         refusal: true,
         kind: 'final',
+        reason: { code: 'authentication-required' },
         requester,
         effectiveUser: bearer,
         message: AuthenticationErrorMessages.PermissionMismatch,
@@ -194,6 +197,7 @@ export async function authorizeRealms(
       return {
         refusal: true,
         kind: 'insufficient',
+        reason: { code: 'forbidden' },
         requester,
         effectiveUser: bearer,
         message: `Insufficient permissions to read realms: ${unauthorizedRealms.join(
@@ -209,6 +213,7 @@ export async function authorizeRealms(
     return {
       refusal: true,
       kind: 'final',
+      reason: { code: 'authentication-required' },
       requester,
       message: AuthenticationErrorMessages.TokenInvalid,
     };
