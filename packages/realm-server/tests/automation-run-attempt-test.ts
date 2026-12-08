@@ -504,7 +504,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.ok(after?.errorMessage?.includes('[REDACTED]'));
   });
 
-  test('a run gives its tab call what is left of its time limit to wait for a tab, and one that never gets a tab ends as timed out saying why', async function (assert) {
+  test('a run gives its tab call what is left of its time limit to wait for a tab, and one that never gets a tab fails as a platform failure, saying why', async function (assert) {
     let run = await newRun();
     let calls: TabCall[] = [];
     await attempt(
@@ -531,7 +531,11 @@ module(basename(import.meta.filename), function (hooks) {
       'and runs no longer than that plus the grace',
     );
     let after = await getAutomationRun(dbAdapter, run.id);
-    assert.strictEqual(after?.errorReason, 'timed-out');
+    assert.strictEqual(
+      after?.errorReason,
+      'run-failed',
+      "a run that never got a tab doesn't count toward pausing the automation",
+    );
     assert.strictEqual(
       after?.errorMessage,
       `The run waited 120 s for a tab while another run in this workspace, acting as ${OWNER}, held the tab. The run's time limit passed before the run's script could start. A run started after the other run ends gets a tab.`,

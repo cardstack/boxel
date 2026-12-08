@@ -1584,19 +1584,20 @@ function outcomeOf(
   actsAs: string,
 ): AutomationScriptOutcome {
   if (result.tabWait) {
-    // The run never got a tab, so its script never started: the outcome says
-    // what held the run up, so the person can tell that a run started later
-    // gets a tab.
+    // The run never got a tab, so its script never ran. It fails as
+    // `run-failed`, a failure of the platform's that doesn't count toward the
+    // streak that pauses the automation, and the message says what held the
+    // run up, so the person can tell that a run started later gets a tab.
     let seconds = Math.round(result.tabWait.waitedMs / 1000);
     let heldUpBy = result.tabWait.heldByAnotherRun
       ? `another run in this workspace, acting as ${actsAs}, held the tab`
-      : 'every tab Boxel could give the run was busy';
+      : 'Boxel had no tab free for the run';
     let retry = result.tabWait.heldByAnotherRun
       ? 'A run started after the other run ends gets a tab.'
       : 'A run started once a tab is free gets a tab.';
     return {
       state: 'error',
-      reason: 'timed-out',
+      reason: 'run-failed',
       message: `The run waited ${seconds} s for a tab while ${heldUpBy}. The run's time limit passed before the run's script could start. ${retry}`,
     };
   }

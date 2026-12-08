@@ -95,6 +95,7 @@ export class TabQueue {
                 state: 'queued',
                 reason:
                   typeof signal.reason === 'string' ? signal.reason : undefined,
+                waitedForTabHolder: true,
               }),
             );
           };

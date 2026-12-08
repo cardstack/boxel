@@ -657,7 +657,7 @@ export class RenderRunner {
         !signal?.aborted
       ) {
         return this.#commandWaitedOutItsTabWait({
-          isRun,
+          heldByAnotherRun: isRun && e.waitedForTabHolder,
           affinityKey,
           affinityType,
           affinityValue,
@@ -974,27 +974,26 @@ export class RenderRunner {
     }
   }
 
-  // The answer of a command that waited out its `tabWaitMs` without a tab. A
-  // run affinity holds at most one tab, so when the pool holds a run's tab,
-  // another run of the same realm and identity was in it; otherwise every
-  // tab the server could give the command was busy.
+  // The answer of a command that waited out its `tabWaitMs` without a tab.
+  // `heldByAnotherRun` is true for a run that was queued behind the holder of
+  // its affinity's tab: a run affinity has one tab, so the holder was another
+  // run of the same realm and identity. A command that waited for anything
+  // else (a render slot, a fresh tab, file admission) had no tab free.
   #commandWaitedOutItsTabWait({
-    isRun,
+    heldByAnotherRun,
     affinityKey,
     affinityType,
     affinityValue,
     command,
     waitedMs,
   }: {
-    isRun: boolean;
+    heldByAnotherRun: boolean;
     affinityKey: string;
     affinityType: AffinityType;
     affinityValue: string;
     command: string;
     waitedMs: number;
   }): { response: RunCommandResponse; timings: Timings; pool: PoolInfo } {
-    let heldByAnotherRun =
-      isRun && this.#pagePool.getWarmAffinities().includes(affinityKey);
     log.warn(
       `command ${command} got no tab within its tabWaitMs: waited ${waitedMs}ms affinity=${affinityKey} heldByAnotherRun=${heldByAnotherRun}`,
     );
@@ -1003,7 +1002,7 @@ export class RenderRunner {
         status: 'error',
         error: heldByAnotherRun
           ? `waited ${waitedMs} ms for a tab while another run of the same realm and identity held it`
-          : `waited ${waitedMs} ms for a tab while every tab the prerender server could give it was busy`,
+          : `waited ${waitedMs} ms for a tab while the prerender server had no tab free for it`,
         tabWait: { waitedMs, heldByAnotherRun },
       },
       timings: {

@@ -1724,8 +1724,101 @@ module(basename(import.meta.filename), function () {
         'the second run goes to the server with no run of theirs in flight',
       );
 
-      let third = await request.post('/run-command').send(body);
-      assert.strictEqual(third.status, 201, 'a later run is proxied');
+      // Both runs are answered, so neither counts as in flight any more. The
+      // server that received the first run reports its run tab idle, and a
+      // third server with no run tab joins: a run still counted on the first
+      // server would make it busy and send the next run to the third.
+      let mockPrerenderC = makeMockPrerender();
+      let serverUrlC = `http://127.0.0.1:${(mockPrerenderC.server.address() as any).port}`;
+      try {
+        let runKey = runAffinityKeyOf(body);
+        await request.post('/prerender-servers').send({
+          data: {
+            type: 'prerender-server',
+            attributes: {
+              capacity: 2,
+              url: received[0],
+              warmedAffinities: [runKey],
+              affinityVacancy: { [runKey]: { idle: true, tabCount: 1 } },
+            },
+          },
+        });
+        await request.post('/prerender-servers').send({
+          data: {
+            type: 'prerender-server',
+            attributes: { capacity: 2, url: serverUrlC },
+          },
+        });
+        let third = await request.post('/run-command').send(body);
+        assert.strictEqual(third.status, 201, 'a later run is proxied');
+        assert.strictEqual(
+          third.headers['x-boxel-prerender-target'],
+          received[0],
+          'an answered run no longer counts against its server',
+        );
+      } finally {
+        await mockPrerenderC.stop();
+      }
+    });
+
+    test('a run whose request to a server fails no longer counts against that server', async function (assert) {
+      process.env.PRERENDER_MULTIPLEX = '2';
+      let { app } = buildPrerenderManagerApp();
+      let request: SuperTest<Test> = supertest(app.callback());
+      let realm = 'https://realm.example/runs-failed-request/';
+      let body = makeRunCommandBody(realm, '@run-user:localhost');
+      let runKey = runAffinityKeyOf(body);
+      let runTabIdleOnA = async () =>
+        await request.post('/prerender-servers').send({
+          data: {
+            type: 'prerender-server',
+            attributes: {
+              capacity: 2,
+              url: serverUrlA,
+              warmedAffinities: [runKey],
+              affinityVacancy: { [runKey]: { idle: true, tabCount: 1 } },
+            },
+          },
+        });
+
+      // Server A holds the run affinity's idle tab, and server B is cold. A
+      // drops the first request's connection.
+      await runTabIdleOnA();
+      await request.post('/prerender-servers').send({
+        data: {
+          type: 'prerender-server',
+          attributes: { capacity: 2, url: serverUrlB },
+        },
+      });
+      let dropped = 0;
+      mockPrerenderA?.setResponder(async (ctxt) => {
+        dropped++;
+        ctxt.req.socket.destroy();
+      });
+      await request.post('/run-command').send(body);
+      assert.strictEqual(dropped, 1, 'server A dropped the first run');
+
+      // A answers again, and reports its run tab idle. A run still counted
+      // against A would make it busy and send the next run to B.
+      mockPrerenderA?.setResponder(async (ctxt) => {
+        ctxt.status = 201;
+        ctxt.set('Content-Type', 'application/vnd.api+json');
+        ctxt.body = JSON.stringify({
+          data: {
+            type: 'command-result',
+            id: 'command',
+            attributes: { status: 'ready', cardResultString: null },
+          },
+        });
+      });
+      await runTabIdleOnA();
+      let second = await request.post('/run-command').send(body);
+      assert.strictEqual(second.status, 201, 'the second run is proxied');
+      assert.strictEqual(
+        second.headers['x-boxel-prerender-target'],
+        serverUrlA,
+        'the failed request no longer counts against server A',
+      );
     });
 
     // ---- CS-10758 warm-vacancy-first routing ----
