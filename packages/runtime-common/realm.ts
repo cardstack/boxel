@@ -210,6 +210,7 @@ import {
   diagnosticSessionSecret,
   presentsAsDiagnosticSession,
   type DiagnosticSessionClaim,
+  type DiagnosticSessionScope,
 } from './diagnostic-session.ts';
 import {
   acceptedRenderSessionClaim,
@@ -344,11 +345,13 @@ import {
   CardError,
   isCardError,
   responseWithError,
+  serializableError,
   formattedError,
   stringifyErrorForLog,
   unsupportedMediaType,
   TRANSIENT_RENDER_FAILURE_RETRY_CAP,
   transientRenderRetriesExhausted,
+  type ErrorEntry,
   type RenderErrorSummary,
   type SerializedError,
 } from './error.ts';
@@ -754,9 +757,16 @@ import type {
 import { filterAtomicOperations } from './atomic-document.ts';
 import {
   isFilterRefersToNonexistentTypeError,
+  isTransientDefinitionLookupError,
   type DefinitionLookup,
+  type FilterRefersToNonexistentTypeError,
   type PopulateCoordinator,
 } from './definition-lookup.ts';
+import {
+  DEFINITION_NOT_READY_CODE,
+  DEFINITION_NOT_READY_TITLE,
+  DEFINITION_RETRY_AFTER_SECONDS,
+} from './definition-not-ready.ts';
 import {
   fetchSessionRoom,
   upsertSessionRoom,
@@ -2749,6 +2759,100 @@ function policyShareAuditRefusal(audit: PolicyShareAudit): CardError {
   return error;
 }
 
+// The card documents among a write's files, by path: each file whose content
+// is JSON holding a card resource as its `data`.
+function cardResourcesIn(
+  files: [LocalPath, WriteContent][],
+): Map<LocalPath, LooseCardResource> {
+  let cards = new Map<LocalPath, LooseCardResource>();
+  for (let [path, content] of files) {
+    if (typeof content !== 'string') {
+      continue;
+    }
+    let doc: { data?: unknown } | null;
+    try {
+      doc = JSON.parse(content);
+    } catch {
+      continue;
+    }
+    if (isCardResource(doc?.data)) {
+      cards.set(path, doc.data);
+    }
+  }
+  return cards;
+}
+
+// The refusal an atomic write answers with when the card it would store at
+// `url` uses a type the realm can't load, or undefined when serializing the
+// card failed for any other reason, which each caller handles in its own way
+// (see `#serializeBatchCards`). A lookup that failed for a
+// reason saying nothing about whether the type exists (its module's render
+// timed out, or its server was unavailable) is refused as retryable, the way
+// every other request refuses one. Both name the card the way the atomic
+// write's other refusals name a file, so a client can tell which one it was.
+//
+// `modulesWritten` is set when the batch's modules were written ahead of its
+// cards (see `#commitBatchUnlockedInner`), so the refusal says what it left.
+function cardSerializationRefusal(
+  url: URL,
+  err: unknown,
+  modulesWritten: boolean,
+): CardError | undefined {
+  let left = modulesWritten
+    ? ` The batch's modules were written; none of its cards were.`
+    : '';
+  if (isTransientDefinitionLookupError(err)) {
+    let error = new CardError(
+      `Resource ${url.href} uses ${err.codeRef.name} from "${err.codeRef.module}", whose definition could not be read just now; retry shortly.${left}`,
+      { status: 503, title: DEFINITION_NOT_READY_TITLE },
+    );
+    error.meta = {
+      code: DEFINITION_NOT_READY_CODE,
+      retryAfterSeconds: DEFINITION_RETRY_AFTER_SECONDS,
+    };
+    return error;
+  }
+  if (isFilterRefersToNonexistentTypeError(err)) {
+    let reason = definitionLookupFailure(err);
+    return new CardError(
+      `Resource ${url.href} uses ${err.codeRef.name} from "${err.codeRef.module}", which this realm can't load${reason ? `: ${reason}` : ''}.${left}`,
+      { status: 422, title: 'Invalid card document' },
+    );
+  }
+  return undefined;
+}
+
+// What a failed definition lookup says went wrong, read off the cause it
+// carries: a sentence of its own, or the error its module's render recorded.
+function definitionLookupFailure(
+  err: FilterRefersToNonexistentTypeError,
+): string | undefined {
+  let cause: unknown = (err as { cause?: unknown }).cause;
+  let text =
+    typeof cause === 'string'
+      ? cause
+      : cause instanceof Error
+        ? cause.message
+        : (cause as Partial<ErrorEntry> | undefined)?.error?.message;
+  return typeof text === 'string'
+    ? text.trim().replace(/\.$/, '') || undefined
+    : undefined;
+}
+
+// A `CardError` the atomic write raised, answered with its message as the
+// JSON:API `detail` as well: `detail` is where a client reads what went wrong,
+// and where `boxel` finds the file a refusal names.
+function atomicWriteErrorResponse(
+  error: CardError,
+  requestContext: RequestContext,
+): Response {
+  return responseWithError(
+    { ...serializableError(error), detail: error.message },
+    error,
+    requestContext,
+  );
+}
+
 // Which ceiling a write is held to. A card's `.json` and a description of one
 // are both cards; everything else is a file. Read once here so what a batch is
 // held to before it commits is what the commit applies.
@@ -3417,12 +3521,14 @@ export type RequestContext = {
   // there as someone that realm would itself accept.
   principal?: string;
   // Set when the request's session is a diagnostic session
-  // (`TokenClaims.diagnostic`). Its `authenticatedUser` is the realm owner it
-  // reads as, which the session is good for only within its own requests,
-  // its scope and its fifteen minutes. So anything that would carry that
-  // identity past the request — a capture drawn as its reader, a signed
-  // capture URL — treats the caller as no one.
-  diagnosticSession?: true;
+  // (`TokenClaims.diagnostic`): its scope, and the realm of the card it was
+  // minted for, which bounds a `realm`-scoped session. Its
+  // `authenticatedUser` is the realm owner it reads as, which the session is
+  // good for only within its own requests, its scope and its fifteen
+  // minutes. So anything that would carry that identity past the request — a
+  // capture drawn as its reader, a signed capture URL — treats the caller as
+  // no one.
+  diagnosticSession?: { scope: DiagnosticSessionScope; realm: string };
   // Set by `Realm.handleAutomation` for a call carrying a run token that the
   // run's row admitted: the run, the attempt that owns it, and the person it
   // acts as. Every permission check of the call is that person's, and a
@@ -6440,6 +6546,36 @@ export class Realm {
     return result;
   }
 
+  // Each card document a write re-serializes (see `cardResourcesIn`),
+  // serialized against its type before the first of them is written. A card
+  // whose type the realm can't load refuses the write (see
+  // `cardSerializationRefusal`). A card that fails to serialize for any other
+  // reason is left out of the result, and is stored as it was sent.
+  async #serializeBatchCards(
+    cards: Map<LocalPath, LooseCardResource>,
+    modulesWritten: boolean,
+  ): Promise<Map<LocalPath, LooseSingleCardDocument>> {
+    let serialized = new Map<LocalPath, LooseSingleCardDocument>();
+    for (let [path, resource] of cards) {
+      let url = this.paths.fileURL(path);
+      try {
+        serialized.set(
+          path,
+          await this.fileSerialization(
+            { data: merge(resource, { meta: { realmURL: this.url } }) },
+            url,
+          ),
+        );
+      } catch (err: unknown) {
+        let refusal = cardSerializationRefusal(url, err, modulesWritten);
+        if (refusal) {
+          throw refusal;
+        }
+      }
+    }
+    return serialized;
+  }
+
   // The audit of a write that may change a policy in force, refusing it when
   // the policy it puts in force opens shares to people who aren't signed in
   // and the write doesn't carry the confirmation of that list. Undefined where
@@ -7001,6 +7137,18 @@ export class Realm {
       return aIsModule ? -1 : 1;
     });
 
+    // The card documents this write re-serializes against their types before
+    // storing them, and, once `#serializeBatchCards` has run, what each one
+    // serializes to. They are serialized together when the loop below reaches
+    // the first file that isn't a module, so a card the realm can't store
+    // refuses the write before any of its cards is written, and before
+    // anything at all is written when it writes no module. A write's modules
+    // go first because a card's type can be one of them.
+    let cardsToSerialize = options?.serializeFile
+      ? cardResourcesIn(orderedFiles)
+      : new Map<LocalPath, LooseCardResource>();
+    let serializedCards: Map<LocalPath, LooseSingleCardDocument> | undefined;
+
     let deleteURLs: URL[] = [];
     // The paths the append leg changed, whose recorded size is the file's
     // length after the append rather than the length of the bytes added.
@@ -7013,6 +7161,57 @@ export class Realm {
     try {
       for (let [path, content] of orderedFiles) {
         let url = this.paths.fileURL(path);
+        let currentWriteType: 'module' | 'instance' | undefined =
+          hasExecutableExtension(path)
+            ? 'module'
+            : typeof content === 'string' &&
+                path.endsWith('.json') &&
+                isCardDocumentString(content)
+              ? 'instance'
+              : undefined;
+        let serializesCards =
+          serializedCards === undefined &&
+          cardsToSerialize.size > 0 &&
+          currentWriteType !== 'module';
+
+        // Flush any modules written so far in this batch to the index
+        // before the batch's cards are serialized or its first instance is
+        // written. The flush awaits the modules' whole index pass, its
+        // re-indexing of their dependents included, while the batch holds its
+        // write locks. That is more than the serialization resolves:
+        // fileSerialization reaches the type through lookupDefinition, which
+        // reads no index row, and the write path dropped each module's cached
+        // definition as its bytes landed — what a module pass's definition
+        // phase does, and all a save outside a batch waits for (see
+        // `RealmIndexUpdater.incrementalIndexingAffectingStaging`). A card
+        // after a module in the batch is serialized behind the flush all the
+        // same, so this is the one save path that still waits out a module's
+        // fan-out.
+        // TODO: we could be more precise here and keep track of what
+        // modules the instances depend on and only flush when an instance
+        // depends on a module that is part of this operation.
+        if (
+          lastWriteType === 'module' &&
+          (currentWriteType === 'instance' || serializesCards)
+        ) {
+          // The bytes written so far belong to this batch's durable write, not
+          // to the index pass about to run. Closed here so each pass's files
+          // are reported ahead of the queue insert that follows them, the same
+          // order the single-pass case reports them in.
+          stageCursor?.mark('persist');
+          await performIndex(asUpdates(urls), { deferPrerenderHtml: true });
+          urls = [];
+          // The modules written so far are indexed now, so nothing written
+          // before the next module owes another flush.
+          lastWriteType = undefined;
+        }
+        if (serializesCards) {
+          serializedCards = await this.#serializeBatchCards(
+            cardsToSerialize,
+            addedFiles.length + updatedFiles.length > 0,
+          );
+        }
+
         if (isSplicedSource(content)) {
           // A splice edits a stored card, so it neither needs a module flushed
           // to the index ahead of it — nothing about it is serialized — nor
@@ -7026,63 +7225,13 @@ export class Realm {
           urls.push(url);
           continue;
         }
-        let currentWriteType: 'module' | 'instance' | undefined =
-          hasExecutableExtension(path)
-            ? 'module'
-            : typeof content === 'string' &&
-                path.endsWith('.json') &&
-                isCardDocumentString(content)
-              ? 'instance'
-              : undefined;
-
-        // Flush any modules written so far in this batch to the index
-        // BEFORE we serialize the next instance. The flush awaits the
-        // modules' whole index pass, its re-indexing of their dependents
-        // included, while the batch holds its write locks. That is more than
-        // the serialization resolves: fileSerialization reaches the type
-        // through lookupDefinition, which reads no index row, and the write
-        // path dropped each module's cached definition as its bytes landed —
-        // what a module pass's definition phase does, and all a save outside
-        // a batch waits for (see
-        // `RealmIndexUpdater.incrementalIndexingAffectingStaging`). An
-        // instance after a module in the batch is serialized behind the
-        // flush all the same, so this is the one save path that still waits
-        // out a module's fan-out.
-        // TODO: we could be more precise here and keep track of what
-        // modules the instances depend on and only flush when an instance
-        // depends on a module that is part of this operation.
-        if (lastWriteType === 'module' && currentWriteType === 'instance') {
-          // The bytes written so far belong to this batch's durable write, not
-          // to the index pass about to run. Closed here so each pass's files
-          // are reported ahead of the queue insert that follows them, the same
-          // order the single-pass case reports them in.
-          stageCursor?.mark('persist');
-          await performIndex(asUpdates(urls), { deferPrerenderHtml: true });
-          urls = [];
-        }
 
         // The document this write stores, when the write re-serializes a card.
         // The unchanged-file check below compares a stored card with it by
         // JSON value rather than by bytes.
-        let serializedCard: LooseSingleCardDocument | undefined;
-        if (typeof content === 'string') {
-          try {
-            let doc = JSON.parse(content);
-            if (isCardResource(doc.data) && options?.serializeFile) {
-              serializedCard = await this.fileSerialization(
-                { data: merge(doc.data, { meta: { realmURL: this.url } }) },
-                url,
-              );
-              content = JSON.stringify(serializedCard, null, 2);
-            }
-          } catch (e: any) {
-            if (
-              e.message?.includes?.('not found') ||
-              isFilterRefersToNonexistentTypeError(e)
-            ) {
-              throw e;
-            }
-          }
+        let serializedCard = serializedCards?.get(path);
+        if (serializedCard) {
+          content = JSON.stringify(serializedCard, null, 2);
         }
         let sizeType: 'card' | 'file' =
           typeof content === 'string' ? writeSizeTypeOf(path, content) : 'file';
@@ -8400,11 +8549,14 @@ export class Realm {
             // on the POST URL. The query-param path is intended for
             // one-shot CLI / agent flows where Matrix subscription is
             // impractical and a search poll-loop would race indexing
-            // latency. In a mixed module+instance batch the in-loop
-            // intermediate flush in _batchWriteUnlocked at the
-            // `lastWriteType === 'module' && currentWriteType ===
-            // 'instance'` gate is always awaited, so an instance is
-            // serialized after its module's pass has settled.
+            // latency. Mixed module+instance batches are still
+            // serialized correctly: the batch's modules are written and
+            // flushed to the index before any of its cards is serialized,
+            // and that flush is always awaited, so a card's
+            // fileSerialization sees its module already indexed.
+            //
+            // A card whose type can't be loaded refuses the batch with a
+            // `CardError` that names it, raised before any card is written.
             writeResults = await this._batchWriteUnlocked(files, {
               clientRequestId: request.headers.get('X-Boxel-Client-Request-Id'),
               serializeFile: true,
@@ -8420,7 +8572,7 @@ export class Realm {
             });
           } catch (e: any) {
             if (e instanceof CardError) {
-              return responseWithError(e, requestContext);
+              return atomicWriteErrorResponse(e, requestContext);
             }
             // Log the underlying exception before returning 500 —
             // otherwise callers only see "Write Error" and the original
@@ -8549,14 +8701,19 @@ export class Realm {
         let content = isModuleResource(resource)
           ? (resource.attributes?.content ?? '')
           : JSON.stringify({ data: resource }, null, 2);
+        let fileURL = this.paths.fileURL(path);
+        let serialized: string | undefined;
+        try {
+          serialized = await this.#serializedCardDocument(content, fileURL);
+        } catch (err: unknown) {
+          // Nothing is staged yet, so a card whose type can't be loaded
+          // refuses the batch with nothing written.
+          throw cardSerializationRefusal(fileURL, err, false) ?? err;
+        }
         entries.push({
           op: 'update',
-          href: this.paths.fileURL(path).href,
-          content:
-            (await this.#serializedCardDocument(
-              content,
-              this.paths.fileURL(path),
-            )) ?? content,
+          href: fileURL.href,
+          content: serialized ?? content,
           rawSource: true,
         });
       }
@@ -8603,7 +8760,7 @@ export class Realm {
       }
     } catch (e: any) {
       if (e instanceof CardError) {
-        return responseWithError(e, requestContext);
+        return atomicWriteErrorResponse(e, requestContext);
       }
       throw e;
     }
@@ -15191,7 +15348,10 @@ export class Realm {
       throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
     }
     requestContext.authenticatedUser = token.user;
-    requestContext.diagnosticSession = true;
+    requestContext.diagnosticSession = {
+      scope: claim.scope,
+      realm: claim.realm,
+    };
     if (token.realmAuthority) {
       requestContext.realmAuthority = true;
     }

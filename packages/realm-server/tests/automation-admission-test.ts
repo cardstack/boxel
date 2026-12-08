@@ -2923,6 +2923,32 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(result.state, 'complete');
     });
 
+    test('a run is held to the card’s credit cap when it is below the one its payer agreed to', async function (assert) {
+      let now = Date.UTC(2026, 10, 16, 12) / 1000;
+      await switchOn(DAILY);
+      // The payer agreed to a higher daily cap than the card now sets, as
+      // after the card lowers its cap without a resume.
+      await query(dbAdapter, [
+        `UPDATE automations SET caps_snapshot = caps_snapshot || jsonb_build_object('dailyCredits', 5000) WHERE automation_id =`,
+        param(automationId(DAILY)),
+      ]);
+      await fund(OWNER, 10_000);
+      await charge(OWNER, 600, now - 60, {
+        kind: 'run',
+        realm: ri(realm.url),
+        runId: (await newRun(DAILY, { trigger: 'nightly' })).id,
+        pricingVersion: testPricing().version,
+      });
+
+      let capped = await newRun(DAILY, { trigger: 'nightly' });
+      let result = await attempt(capped, { checks: spending({ now }) });
+      assert.strictEqual(
+        result.reason,
+        'daily-credit-cap-reached',
+        'the card’s 600-credit cap holds, not the 5,000 agreed to',
+      );
+    });
+
     test('a daily limit of 0 credits says no run starts, without promising the next day', async function (assert) {
       let now = Date.UTC(2026, 10, 16, 12) / 1000;
       await switchOn(NO_DAILY_CREDITS);

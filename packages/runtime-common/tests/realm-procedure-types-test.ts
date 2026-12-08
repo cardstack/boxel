@@ -184,7 +184,10 @@ const tests = Object.freeze({
 
   'a diagnostic session is a user via diagnostic': async (assert) => {
     let requester = requesterOf(
-      context({ authenticatedUser: WRITER, diagnosticSession: true }),
+      context({
+        authenticatedUser: WRITER,
+        diagnosticSession: { scope: 'owner-read-set', realm: REALM },
+      }),
     );
     assert.deepEqual(requester, {
       kind: 'user',
@@ -193,6 +196,44 @@ const tests = Object.freeze({
       limits: {},
     });
   },
+
+  "a diagnostic session scoped to its card's realm is bound to that realm":
+    async (assert) => {
+      let requester = requesterOf(
+        context({
+          authenticatedUser: WRITER,
+          diagnosticSession: { scope: 'realm', realm: REALM.slice(0, -1) },
+        }),
+      );
+      assert.deepEqual(requester, {
+        kind: 'user',
+        bearer: WRITER,
+        via: 'diagnostic',
+        limits: { boundRealm: REALM },
+      });
+    },
+
+  'a delegated session is bound to its realm, spelled with a trailing slash':
+    async (assert) => {
+      let requester = requesterOf(
+        context({
+          authenticatedUser: WRITER,
+          unvouchedSession: {
+            user: WRITER,
+            iat: 1_700_000_000,
+            delegated: true,
+            realm: REALM.slice(0, -1),
+          },
+        }),
+      );
+      assert.deepEqual(requester, {
+        kind: 'user',
+        bearer: WRITER,
+        via: 'delegated',
+        issuedAt: 1_700_000_000,
+        limits: { boundRealm: REALM },
+      });
+    },
 
   'a session the public path verified carries its issue time': async (
     assert,
@@ -323,7 +364,7 @@ const tests = Object.freeze({
       realmInternal: true,
       automationRun: run,
       oauthCaller: oauth,
-      diagnosticSession: true,
+      diagnosticSession: { scope: 'owner-read-set', realm: REALM },
       unvouchedSession: unvouched,
       authenticatedUser: READER,
       principal: READER,
