@@ -2,12 +2,15 @@ import { service } from '@ember/service';
 
 import {
   hasExecutableExtension,
+  hostRoutesReadURL,
   isCardDocumentString,
   isCardErrorJSONAPI,
+  realmConfigCardURL,
   rri,
   SupportedMimeType,
   X_BOXEL_LINK_SHAPE_HEADER,
   type CardErrorJSONAPI,
+  type HostRouteWarning,
   type RenderErrorSummary,
   type RenderResponse,
 } from '@cardstack/runtime-common';
@@ -294,6 +297,9 @@ export default class CheckCorrectnessTool extends HostBaseTool<
             plan.cardId,
             plan.cardSource,
           ));
+          warnings = warnings.concat(
+            await this.collectHostRouteWarnings(plan.cardId),
+          );
         }
       } catch (error) {
         errors = [checkFailure(target, error)];
@@ -441,6 +447,62 @@ export default class CheckCorrectnessTool extends HostBaseTool<
       return response.status === 404 ? 'not-found' : 'found';
     } catch {
       return 'found';
+    }
+  }
+
+  // A realm's config card (its realm.json) holds the realm's routing rules.
+  // The realm validates them when it indexes the card, and drops a rule it
+  // can't serve without failing the write, so the card loads cleanly while
+  // an address the rule was meant to give does not exist. For that card the
+  // check reads the validation's warnings from the realm's routes endpoint,
+  // which answers with the tree the write's index pass stored. They are
+  // warnings, not errors: a rule can be dropped for a reason the edit didn't
+  // cause, such as a type whose definition couldn't be read. A read that
+  // fails says nothing about the rules.
+  private async collectHostRouteWarnings(cardId: string): Promise<string[]> {
+    let url: string;
+    try {
+      let { virtualNetwork } = this.network;
+      let cardURL = virtualNetwork.toURL(cardId);
+      let realm = this.realm.realmOf(cardURL);
+      if (!realm) {
+        return [];
+      }
+      let realmURL = virtualNetwork.toURL(realm);
+      if (realmConfigCardURL(realmURL).href !== cardURL.href) {
+        return [];
+      }
+      url = hostRoutesReadURL(realmURL);
+    } catch {
+      return [];
+    }
+    try {
+      let response = await this.network.authedFetch(url, {
+        headers: { Accept: SupportedMimeType.JSON },
+      });
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        console.warn(
+          `CheckCorrectnessTool: reading the route warnings of ${cardId} failed (${response.status})`,
+        );
+        return [];
+      }
+      let body = (await response.json()) as { warnings?: unknown };
+      let warnings = Array.isArray(body?.warnings)
+        ? (body.warnings as HostRouteWarning[])
+        : [];
+      return warnings.map(
+        ({ code, path, message, dropped }) =>
+          `${cardId}: routing rule ${JSON.stringify(path)} ${
+            dropped ? 'was dropped, so the realm does not serve it' : 'is kept'
+          } (${code}): ${message}`,
+      );
+    } catch (error) {
+      console.warn(
+        `CheckCorrectnessTool: reading the route warnings of ${cardId} threw`,
+        error,
+      );
+      return [];
     }
   }
 

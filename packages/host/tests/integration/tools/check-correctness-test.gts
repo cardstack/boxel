@@ -1534,6 +1534,96 @@ module('Integration | tools | check-correctness', function (hooks) {
     }
   });
 
+  // Writes realm.json with the routing rules and runs the correctness check
+  // against it, as the check that follows the assistant's write does.
+  async function checkRealmConfig(hostRoutingRules: Record<string, unknown>[]) {
+    let toolService = getService('tool-service') as {
+      toolContext: CommandContext;
+    };
+    let command = new CheckCorrectnessTool(toolService.toolContext);
+    let roomId = '!room:example.com';
+    let runRealmCodeCommand = new RunRealmCodeTool(toolService.toolContext);
+    await runRealmCodeCommand.execute({
+      realm: testRealmURL,
+      roomId,
+      code: writeTextScript(
+        'realm.json',
+        JSON.stringify(
+          {
+            data: {
+              type: 'card',
+              attributes: {
+                cardInfo: { name: 'Routed Realm' },
+                hostRoutingRules,
+              },
+              meta: {
+                adoptsFrom: {
+                  module: '@cardstack/base/realm-config',
+                  name: 'RealmConfig',
+                },
+              },
+            },
+          },
+          null,
+          2,
+        ),
+      ),
+    });
+    return command.execute({
+      targetType: 'file',
+      targetRef: `${testRealmURL}realm.json`,
+      roomId,
+    });
+  }
+
+  test('warns about a routing rule the realm dropped', async function (assert) {
+    // The nested rule is under a card id rule and names no `parent` link.
+    let result = await checkRealmConfig([
+      {
+        path: '/pets/:id',
+        name: 'pet',
+        card: './Pet/:id',
+        routes: [
+          {
+            path: '/tickets/:status',
+            name: 'ticket',
+            type: { module: './ticket', name: 'Ticket' },
+            match: { status: ':status' },
+          },
+        ],
+      },
+    ]);
+
+    assert.true(result.correct, 'a dropped rule does not fail the check');
+    assert.deepEqual(result.errors, [], 'no errors are reported');
+    let { warnings } = await testRealm.getHostRoutes();
+    let dropped = warnings.find(
+      (warning) => warning.code === 'invalid-parent-link',
+    );
+    assert.ok(dropped?.dropped, 'the realm dropped the nested rule');
+    assert.deepEqual(
+      result.warnings,
+      [
+        `${testRealmURL}realm: routing rule ${JSON.stringify(
+          dropped?.path,
+        )} was dropped, so the realm does not serve it (invalid-parent-link): ${
+          dropped?.message
+        }`,
+      ],
+      "the warning gives the code, the rule's path and the message",
+    );
+  });
+
+  test('a realm config whose routing rules are all served passes with no warnings', async function (assert) {
+    let result = await checkRealmConfig([
+      { path: '/pets/:id', name: 'pet', card: './Pet/:id' },
+    ]);
+
+    assert.true(result.correct, 'the realm config is correct');
+    assert.deepEqual(result.errors, [], 'no errors are reported');
+    assert.deepEqual(result.warnings, [], 'no warnings are reported');
+  });
+
   // Writes Ticket/t1.json (when overrides are given) and runs the correctness
   // check against it through the inferred-card file path.
   async function checkTicket(overrides?: Parameters<typeof ticketDocument>[0]) {

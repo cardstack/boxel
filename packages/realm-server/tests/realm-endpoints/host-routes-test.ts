@@ -153,10 +153,15 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       );
       assert.deepEqual(
         Object.keys(response.body),
-        ['routes'],
-        'the answer holds the routes and nothing else',
+        ['routes', 'warnings'],
+        'the answer holds the routes and the warnings, and nothing else',
       );
-      let { routes } = await testRealm.getHostRoutes();
+      let { routes, warnings } = await testRealm.getHostRoutes();
+      assert.deepEqual(
+        response.body.warnings,
+        JSON.parse(JSON.stringify(warnings)),
+        'the warnings are exactly the ones the realm validated with',
+      );
       assert.deepEqual(
         response.body.routes,
         JSON.parse(JSON.stringify(routes)),
@@ -302,7 +307,11 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         .set('Accept', SupportedMimeType.JSON);
 
       assert.strictEqual(response.status, 200, 'HTTP 200 status');
-      assert.deepEqual(response.body, { routes: [] }, 'no routes');
+      assert.deepEqual(
+        response.body,
+        { routes: [], warnings: [] },
+        'no routes and no warnings',
+      );
     });
   });
 });

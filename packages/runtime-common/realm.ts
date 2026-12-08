@@ -23628,8 +23628,10 @@ export class Realm {
   // whose type read may pass. In both cases a read starts an index of
   // realm.json that stores the whole tree. The commit that stores a tree
   // with other routes than the one before it has the stored HTML that read
-  // the routes rendered again (`Batch.renderAgainAtCommit`). The validation's warnings
-  // are for the server's log, not for a reader.
+  // the routes rendered again (`Batch.renderAgainAtCommit`). The answer also holds the validation's
+  // warnings, one for every route dropped or in doubt, so whoever wrote the
+  // routes can be told which of them the realm doesn't serve. A reader that
+  // only resolves paths ignores them.
   //
   // When the index can't be read, this answers 503 with `Retry-After`, as a
   // page does, never an empty tree: a reader would take that for a realm
@@ -23639,12 +23641,13 @@ export class Realm {
     requestContext: RequestContext,
   ): Promise<Response> {
     let routes: HostRoutesValidation['routes'];
+    let warnings: HostRoutesValidation['warnings'];
     try {
       // A render stores the addresses it works out from this answer. The
       // kept tree is dropped when this process hears of an index swap, which
       // can be after the swap's HTML job starts to render, so a render reads
       // the index.
-      ({ routes } = isDuringPrerenderRequest(request)
+      ({ routes, warnings } = isDuringPrerenderRequest(request)
         ? await this.#readHostRoutes()
         : await this.getHostRoutes());
     } catch (e) {
@@ -23666,7 +23669,7 @@ export class Realm {
       });
     }
     return createResponse({
-      body: JSON.stringify({ routes }),
+      body: JSON.stringify({ routes, warnings }),
       init: {
         headers: {
           'content-type': SupportedMimeType.JSON,
