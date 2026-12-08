@@ -1592,10 +1592,10 @@ try {
         {
           call: 'realm.fs.delete',
           reason:
-            "Deletes a file. It can be restored from the workspace's history.",
+            "Deletes a file. If the workspace's history is recorded, it can be restored from there.",
         },
       ],
-      'the approval panel says a deleted file can be restored',
+      'the approval panel says a deleted file can be restored only where history is recorded',
     );
   });
 
