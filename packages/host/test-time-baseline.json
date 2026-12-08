@@ -1,15 +1,6 @@
 {
   "main": [
     {
-      "run": 46663089684,
-      "at": "2026-12-01T14:03:39Z",
-      "minutes": 200.1,
-      "slowestShard": 13.6,
-      "shards": 16,
-      "runsOn": true,
-      "indexCache": false
-    },
-    {
       "run": 46690191374,
       "at": "2026-12-01T16:21:34Z",
       "minutes": 202.8,
@@ -359,36 +350,18 @@
       "shards": 16,
       "runsOn": true,
       "indexCache": false
-    }
-  ],
-  "pullRequest": [
-    {
-      "run": 46991149228,
-      "at": "2026-12-02T23:04:18Z",
-      "minutes": 253.1,
-      "slowestShard": 20.1,
-      "shards": 16,
-      "runsOn": true,
-      "indexCache": true
     },
     {
-      "run": 46992207028,
-      "at": "2026-12-02T23:11:02Z",
-      "minutes": 239.8,
-      "slowestShard": 18.5,
-      "shards": 16,
-      "runsOn": true,
-      "indexCache": true
-    },
-    {
-      "run": 46996397988,
-      "at": "2026-12-02T23:38:08Z",
-      "minutes": 277.7,
-      "slowestShard": 21.7,
+      "run": 47976940380,
+      "at": "2026-12-08T03:12:15Z",
+      "minutes": 201.6,
+      "slowestShard": 19.1,
       "shards": 16,
       "runsOn": true,
       "indexCache": false
-    },
+    }
+  ],
+  "pullRequest": [
     {
       "run": 46998483201,
       "at": "2026-12-02T23:52:20Z",
@@ -3006,6 +2979,33 @@
       "at": "2026-12-07T23:16:59Z",
       "minutes": 232.4,
       "slowestShard": 24.3,
+      "shards": 16,
+      "runsOn": true,
+      "indexCache": false
+    },
+    {
+      "run": 47967581266,
+      "at": "2026-12-08T02:02:44Z",
+      "minutes": 271.1,
+      "slowestShard": 24.5,
+      "shards": 16,
+      "runsOn": false,
+      "indexCache": false
+    },
+    {
+      "run": 47968827476,
+      "at": "2026-12-08T02:11:51Z",
+      "minutes": 288.7,
+      "slowestShard": 23.7,
+      "shards": 16,
+      "runsOn": true,
+      "indexCache": false
+    },
+    {
+      "run": 47974277589,
+      "at": "2026-12-08T02:52:10Z",
+      "minutes": 235.2,
+      "slowestShard": 20.4,
       "shards": 16,
       "runsOn": true,
       "indexCache": false
