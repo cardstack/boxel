@@ -97,44 +97,87 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test('rolls back and re-runs the transaction Postgres aborts to break a deadlock', async function (assert) {
-      assert.timeout(30_000);
-      // Two transactions each lock one row, then wait for the other's row.
-      // Postgres detects the cycle and aborts one of them with 40P01; that one
-      // is rolled back and run again, and then succeeds once the other has
-      // committed. The barriers are resolved by the first attempt, so a re-run
-      // takes both locks without waiting on them.
-      let aLocked = new Deferred<void>();
-      let bLocked = new Deferred<void>();
-      let runs = { first: 0, second: 0 };
-
-      let first = dbAdapter.withTransaction(async (q) => {
-        runs.first++;
-        await q([`UPDATE tx_test SET v = v + 1 WHERE k =`, param('a')]);
-        aLocked.fulfill();
-        await bLocked.promise;
-        await q([`UPDATE tx_test SET v = v + 1 WHERE k =`, param('b')]);
+    test('commits a transaction whose savepoint undid a failed statement', async function (assert) {
+      await dbAdapter.withTransaction(async (q) => {
+        await q([`UPDATE tx_test SET v = 1 WHERE k = 'b'`]);
+        await q(['SAVEPOINT before_insert']);
+        try {
+          await q([`INSERT INTO tx_test (k, v) VALUES ('a', 2)`]);
+        } catch {
+          await q(['ROLLBACK TO SAVEPOINT before_insert']);
+        }
       });
-      let second = dbAdapter.withTransaction(async (q) => {
-        runs.second++;
-        await q([`UPDATE tx_test SET v = v + 10 WHERE k =`, param('b')]);
-        bLocked.fulfill();
-        await aLocked.promise;
-        await q([`UPDATE tx_test SET v = v + 10 WHERE k =`, param('a')]);
-      });
-      await Promise.all([first, second]);
-
-      assert.strictEqual(
-        runs.first + runs.second,
-        3,
-        `exactly one of the two ran again (first ran ${runs.first}, second ran ${runs.second})`,
-      );
       assert.deepEqual(
         await values(),
-        { a: 11, b: 11 },
-        'each transaction applied its writes exactly once',
+        { a: 0, b: 1 },
+        'the write outside the savepoint was saved',
       );
     });
+
+    test('an explicit ROLLBACK through the querier resolves', async function (assert) {
+      await dbAdapter.withConnection(async (q) => {
+        await q(['BEGIN']);
+        await q([`UPDATE tx_test SET v = 1 WHERE k = 'a'`]);
+        await q(['ROLLBACK']);
+      });
+      assert.deepEqual(await values(), { a: 0, b: 0 });
+    });
+
+    for (let swallowed of [false, true]) {
+      test(`rolls back and re-runs the transaction Postgres aborts to break a deadlock${swallowed ? ', when the callback caught the deadlock' : ''}`, async function (assert) {
+        assert.timeout(30_000);
+        // Two transactions each lock one row, then wait for the other's row.
+        // Postgres detects the cycle and aborts one of them with 40P01; that
+        // one is rolled back and run again, and then succeeds once the other
+        // has committed. The barriers are resolved by the first attempt, so a
+        // re-run takes both locks without waiting on them. A callback that
+        // catches the deadlock reaches COMMIT with its transaction aborted,
+        // and is re-run the same way.
+        let aLocked = new Deferred<void>();
+        let bLocked = new Deferred<void>();
+        let runs = { first: 0, second: 0 };
+        let update = async (run: () => Promise<unknown>) => {
+          try {
+            await run();
+          } catch (err) {
+            if (!swallowed) {
+              throw err;
+            }
+          }
+        };
+
+        let first = dbAdapter.withTransaction(async (q) => {
+          runs.first++;
+          await q([`UPDATE tx_test SET v = v + 1 WHERE k =`, param('a')]);
+          aLocked.fulfill();
+          await bLocked.promise;
+          await update(() =>
+            q([`UPDATE tx_test SET v = v + 1 WHERE k =`, param('b')]),
+          );
+        });
+        let second = dbAdapter.withTransaction(async (q) => {
+          runs.second++;
+          await q([`UPDATE tx_test SET v = v + 10 WHERE k =`, param('b')]);
+          bLocked.fulfill();
+          await aLocked.promise;
+          await update(() =>
+            q([`UPDATE tx_test SET v = v + 10 WHERE k =`, param('a')]),
+          );
+        });
+        await Promise.all([first, second]);
+
+        assert.strictEqual(
+          runs.first + runs.second,
+          3,
+          `exactly one of the two ran again (first ran ${runs.first}, second ran ${runs.second})`,
+        );
+        assert.deepEqual(
+          await values(),
+          { a: 11, b: 11 },
+          'each transaction applied its writes exactly once',
+        );
+      });
+    }
   });
 
   // The scheduler counts a turn from its grant to its release, so a checkout

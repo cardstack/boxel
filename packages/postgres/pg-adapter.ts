@@ -1699,7 +1699,13 @@ export class PgAdapter implements DBAdapter {
           return result;
         });
       } catch (err: unknown) {
-        let code = (err as { code?: unknown })?.code;
+        // A lost race the callback caught still aborted the transaction, and
+        // surfaces at COMMIT with the race as its cause.
+        let code = (
+          (err instanceof CommitRolledBackError ? err.cause : err) as {
+            code?: unknown;
+          }
+        )?.code;
         if (
           attempt >= maxAttempts ||
           typeof code !== 'string' ||
