@@ -297,9 +297,14 @@ export default class CheckCorrectnessTool extends HostBaseTool<
             plan.cardId,
             plan.cardSource,
           ));
-          warnings = warnings.concat(
-            await this.collectHostRouteWarnings(plan.cardId),
-          );
+          // A realm config card with an error keeps the routes of the last
+          // pass that rendered it, so their warnings are not about this
+          // write.
+          if (errors.length === 0) {
+            warnings = warnings.concat(
+              await this.collectHostRouteWarnings(plan.cardId),
+            );
+          }
         }
       } catch (error) {
         errors = [checkFailure(target, error)];
