@@ -385,7 +385,6 @@ module(basename(import.meta.filename), function (hooks) {
     function trackerAt(clock: { now: number }) {
       return new UnresponsiveTabTracker({
         realmThreshold: 3,
-        attachThreshold: 2,
         windowMs: 1000,
         minRecycleIntervalMs: 5000,
         now: () => clock.now,
@@ -466,36 +465,35 @@ module(basename(import.meta.filename), function (hooks) {
       }
     });
 
-    test('one timed-out attach is not enough; one in a second realm within the window calls for a check', function (assert) {
+    test('a single timed-out attach calls for a check', function (assert) {
       let clock = { now: 0 };
       let tracker = trackerAt(clock);
-      assert.strictEqual(
-        tracker.record({ affinityKey: 'A', browserUnresponsive: true }),
-        null,
-        'a single timed-out attach does not call for a check',
-      );
-      clock.now = 500;
       let reason = tracker.record({
-        affinityKey: 'B',
+        affinityKey: REALM_SESSIONS[0],
         browserUnresponsive: true,
       });
-      assert.ok(reason, 'a second realm does');
+      assert.ok(reason, 'one timed-out attach is enough');
       assert.ok(reason?.includes('CDP session attach'), `says why: ${reason}`);
     });
 
-    test('timed-out attaches in one realm never call for a check, across its sessions', function (assert) {
+    test('a timed-out attach inside the interval after a recycle calls for no check', function (assert) {
       let clock = { now: 0 };
       let tracker = trackerAt(clock);
-      for (let i = 0; i < 3; i++) {
-        for (let affinityKey of REALM_SESSIONS) {
-          clock.now += 10;
-          assert.strictEqual(
-            tracker.record({ affinityKey, browserUnresponsive: true }),
-            null,
-            `timed-out attach ${i + 1} on ${affinityKey}`,
-          );
-        }
-      }
+      assert.ok(
+        tracker.record({ affinityKey: 'A', browserUnresponsive: true }),
+      );
+      tracker.recordRecycle();
+      clock.now = 2000;
+      assert.strictEqual(
+        tracker.record({ affinityKey: 'B', browserUnresponsive: true }),
+        null,
+        'suppressed within the interval',
+      );
+      clock.now = 5500;
+      assert.ok(
+        tracker.record({ affinityKey: 'C', browserUnresponsive: true }),
+        'one after the interval calls for a check',
+      );
     });
 
     test('checks are suppressed for the minimum interval after a recycle', function (assert) {

@@ -17,10 +17,9 @@
 // single card look like several unrelated failures. A user affinity counts as
 // its own realm. Two signals point past the tab:
 //
-//   * CDP session attaches timing out in distinct realms within the window.
-//     The attach is the browser's to answer, but whether Chrome ever holds it
-//     for an unresponsive renderer isn't pinned down, so one realm's
-//     timed-out attaches are not enough on their own, however many there are.
+//   * A CDP session attach timing out. The attach is the browser process's
+//     to answer: attaching to a tab whose renderer card code is pegging
+//     returns in about a millisecond, so one timed-out attach is enough.
 //   * Tabs of several distinct realms going unresponsive within the window.
 //     Unrelated realms wedging together can point at the browser rather than
 //     at any one card.
@@ -47,7 +46,7 @@
 import { realmAffinityKeyOf } from './affinity.ts';
 
 export const DEFAULT_UNRESPONSIVE_REALM_THRESHOLD = 3;
-export const DEFAULT_ATTACH_TIMEOUT_THRESHOLD = 2;
+export const DEFAULT_ATTACH_TIMEOUT_THRESHOLD = 1;
 export const DEFAULT_UNRESPONSIVE_WINDOW_MS = 5 * 60_000;
 export const DEFAULT_MIN_RECYCLE_INTERVAL_MS = 15 * 60_000;
 
