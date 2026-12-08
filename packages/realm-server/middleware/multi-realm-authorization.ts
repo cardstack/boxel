@@ -8,10 +8,7 @@ import type {
 import {
   acceptedDiagnosticClaim,
   acceptedRenderSessionClaim,
-  archivedRealmURLs,
   DIAGNOSTIC_SESSION_LOG_CHANNEL,
-  ensureTrailingSlash,
-  fetchUserPermissions,
   isSessionRevoked,
   logger,
   MAX_REALMS_PER_SEARCH_REQUEST,
@@ -24,7 +21,6 @@ import {
   query,
   SearchRequestError,
   separatedByCommas,
-  userExists,
   type Expression,
 } from '@cardstack/runtime-common';
 import {
@@ -34,12 +30,22 @@ import {
 import {
   isNamedQueryPayload,
   searchInvocation,
-  searchPrincipal,
   type SearchPrincipal,
 } from '@cardstack/runtime-common/card-operations';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
-import { isUserOfMatrixServer } from '@cardstack/runtime-common/matrix-server-name';
+import type { OAuthTabPurpose } from '@cardstack/runtime-common/oauth-tab-token';
+import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
+import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { RealmRegistryReconciler } from '../lib/realm-registry-reconciler.ts';
+import {
+  authorizeRealms,
+  type UnreadableRealms,
+} from '../realm-procedures/authorize-realms.ts';
+import {
+  anonymousRequester,
+  requesterFromOAuthCaller,
+  requesterFromSessionClaim,
+} from '../realm-procedures/requester.ts';
 import { mayNameRealmPolicy } from '../lib/realm-policy-pointer.ts';
 import { resolveRealmsForFederatedRequest } from '../lib/realm-routing.ts';
 import {
@@ -60,18 +66,14 @@ import {
   retrieveDiagnosticSessionClaim,
   retrieveRenderSessionClaim,
   retrieveTokenClaim,
-  type RealmServerTokenClaim,
 } from '../utils/jwt.ts';
-import {
-  buildReadableRealms,
-  getPublishedRealmURLs,
-} from '../utils/realm-readability.ts';
 import {
   fetchRequestFromContext,
   sendResponseForBadRequest,
   sendResponseForForbiddenRequest,
   sendResponseForNotFound,
   sendResponseForUnauthorizedRequest,
+  setRequester,
 } from '../middleware/index.ts';
 
 export type MultiRealmAuthorizationState = {
@@ -143,7 +145,7 @@ export function multiRealmAuthorization(
     // candidate, for an endpoint where a realm's policy can admit a caller its
     // ACL did not, so that each realm answers for itself rather than any one
     // of them answering for the rest.
-    unreadableRealms?: 'refuse' | 'carry';
+    unreadableRealms?: UnreadableRealms;
   } = {},
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function (ctxt: Koa.Context, next: Koa.Next) {
@@ -223,6 +225,7 @@ export function multiRealmAuthorization(
     // principal. The body was read above, so only the query string is looked
     // through for a token sent outside the header.
     let oauthCaller: OAuthCaller | undefined;
+    let tabPurpose: OAuthTabPurpose | undefined;
     if (boxelApi) {
       let presented = await presentedCredential(ctxt, { readFormBody: false });
       if (
@@ -261,7 +264,7 @@ export function multiRealmAuthorization(
           refuseOAuthToken(ctxt, boxelApi);
           return;
         }
-        let { grantId, user, scopes } = verified.context;
+        let { grantId, user, scopes, purpose } = verified.context;
         let result = await resolveOAuthGrant(
           boxelApi.dbAdapter,
           { grantId, user, scopes },
@@ -275,88 +278,41 @@ export function multiRealmAuthorization(
           return;
         }
         oauthCaller = result.caller;
+        tabPurpose = purpose;
       }
     }
 
-    let publishedRealmURLs = await getPublishedRealmURLs(dbAdapter, realmList);
-
-    let readableRealms = new Set<string>();
-    let principal: SearchPrincipal | undefined;
-    let anonymousCallers: Map<string, AnonymousCaller> | undefined;
+    // The request is identified once, as the requester its verified
+    // credential names, and then cleared for the realms it names by
+    // `authorizeRealms`. This middleware verifies each credential and
+    // answers whatever it refuses; a builder never refuses, and the clearance
+    // judges only a verified credential or none.
+    let requester: Requester;
     let authorization = ctxt.req.headers['authorization'];
-    if (!authorization && !oauthCaller) {
-      let publicPermissions = await fetchUserPermissions(dbAdapter, {
-        userId: '*',
-        onlyOwnRealms: false,
-      });
-      readableRealms = buildReadableRealms(
-        publicPermissions,
-        publishedRealmURLs,
+    if (oauthCaller) {
+      // An OAuth caller's user is the one its grant is for. Its grant's
+      // revocation was checked by the lookup, against the user's OAuth
+      // cutoff, never `isSessionRevoked` (ADR 021 §1.9).
+      requester = requesterFromOAuthCaller(
+        oauthCaller,
+        boxelApi!.resource,
+        tabPurpose ? { purpose: tabPurpose } : undefined,
       );
-
-      // Authentication comes before authorization, and a request that named
-      // nobody is told to say who it is rather than answered for nobody. A
-      // policy grants by who is asking, so such a request is judged only by
-      // the grants that opt in to callers who aren't signed in. On an endpoint
-      // that carries the realms a caller can't read, each such realm whose
-      // policy opens `query` to these callers, and that doesn't refuse the
-      // caller's address, is searched through its policy, and the rest
-      // contribute no rows, as they would for a signed-in caller. A named
-      // query is granted by its own name, which no grant opens to these
-      // callers. A request no realm admits is refused, which is why this
-      // refuses where an authenticated caller without permission does not.
-      let realmsRequiringAuth = realmList.filter(
-        (realmURL) => !readableRealms.has(realmURL),
-      );
-      if (realmsRequiringAuth.length > 0) {
-        let payload = (ctxt.state as Record<string, unknown>)[
-          SEARCH_REQUEST_PAYLOAD_STATE
-        ];
-        anonymousCallers =
-          unreadableRealms === 'carry' && opensToAnonymousSearch(payload)
-            ? await admitAnonymousSearch(
-                await notArchived(dbAdapter, realmsRequiringAuth),
-                request,
-                { reconciler, realmsRootPath, virtualNetwork },
-              )
-            : new Map();
-        if (anonymousCallers.size === 0) {
-          await sendResponseForUnauthorizedRequest(
-            ctxt,
-            `Authorization required for realms: ${realmsRequiringAuth.join(', ')}`,
-          );
-          return;
-        }
-      }
+    } else if (!authorization) {
+      requester = anonymousRequester();
     } else {
-      let token: Pick<
-        RealmServerTokenClaim,
-        | 'user'
-        | 'delegated'
-        | 'realm'
-        | 'diagnostic'
-        | 'renderSession'
-        | 'realmAuthority'
-      >;
+      let session: ReturnType<typeof retrieveTokenClaim>;
       try {
-        // An OAuth caller's user is the one its grant is for. Its grant's
-        // revocation was checked by the lookup, against the user's OAuth
-        // cutoff, never `isSessionRevoked` (ADR 021 §1.9).
-        if (oauthCaller) {
-          token = { user: oauthCaller.user };
-        } else {
-          let presented = authorization!.replace('Bearer ', '');
-          let session = presentsAsDiagnosticSession(presented)
-            ? retrieveDiagnosticSessionClaim(authorization!, realmSecretSeed)
-            : presentsAsRenderSession(presented)
-              ? retrieveRenderSessionClaim(authorization!, realmSecretSeed)
-              : retrieveTokenClaim(authorization!, realmSecretSeed);
-          if (await isSessionRevoked(dbAdapter, session.user, session.iat)) {
-            throw new AuthenticationError(
-              AuthenticationErrorMessages.SessionRevoked,
-            );
-          }
-          token = session;
+        let presented = authorization.replace('Bearer ', '');
+        session = presentsAsDiagnosticSession(presented)
+          ? retrieveDiagnosticSessionClaim(authorization, realmSecretSeed)
+          : presentsAsRenderSession(presented)
+            ? retrieveRenderSessionClaim(authorization, realmSecretSeed)
+            : retrieveTokenClaim(authorization, realmSecretSeed);
+        if (await isSessionRevoked(dbAdapter, session.user, session.iat)) {
+          throw new AuthenticationError(
+            AuthenticationErrorMessages.SessionRevoked,
+          );
         }
       } catch (e) {
         if (e instanceof AuthenticationError) {
@@ -366,32 +322,14 @@ export function multiRealmAuthorization(
         throw e;
       }
 
-      // A delegated session reads one realm on its user's behalf, and
-      // authenticates here for that realm alone: naming any other realm refuses
-      // the request as a token that does not belong there, whatever the user
-      // may read in it. The realm refuses such a token the same way wherever
-      // it asks for one. A realm anyone may read answers the request without
-      // asking for a token, and this refuses it all the same, since a
-      // delegated session has no business outside its realm.
-      if (token.delegated) {
-        let boundRealm = token.realm ? ensureTrailingSlash(token.realm) : '';
-        if (realmList.some((realmURL) => realmURL !== boundRealm)) {
-          await sendResponseForUnauthorizedRequest(
-            ctxt,
-            AuthenticationErrorMessages.TokenInvalid,
-          );
-          return;
-        }
-      }
-
       // A diagnostic session scoped to its card's realm authenticates here only
       // for a request that names that realm alone. One scoped to the owner's
       // read set authenticates as the owner, and the realms the owner can't
-      // read are judged below as they are for any of the owner's sessions.
-      // Each use is logged on the diagnostic channel with the mint it came
-      // from.
-      if (token.diagnostic) {
-        let claim = acceptedDiagnosticClaim(token, realmList);
+      // read are judged by the clearance as they are for any of the owner's
+      // sessions. Each use is logged on the diagnostic channel with the mint
+      // it came from.
+      if (session.diagnostic) {
+        let claim = acceptedDiagnosticClaim(session, realmList);
         if (!claim) {
           await sendResponseForUnauthorizedRequest(
             ctxt,
@@ -400,14 +338,14 @@ export function multiRealmAuthorization(
           return;
         }
         diagnosticLog.info(
-          `diagnostic session ${claim.id} read ${ctxt.method} ${ctxt.path} for realms ${realmList.join(', ')} as ${token.user}; minted for card ${claim.card}, operator note: ${JSON.stringify(claim.note)}`,
+          `diagnostic session ${claim.id} read ${ctxt.method} ${ctxt.path} for realms ${realmList.join(', ')} as ${session.user}; minted for card ${claim.card}, operator note: ${JSON.stringify(claim.note)}`,
         );
       }
 
       // A render session reads as its user in any realm that user may read,
-      // which is what is judged below; a malformed one authenticates no one.
-      // Every endpoint here only reads.
-      if (token.renderSession && !acceptedRenderSessionClaim(token)) {
+      // which is what the clearance judges; a malformed one authenticates no
+      // one. Every endpoint here only reads.
+      if (session.renderSession && !acceptedRenderSessionClaim(session)) {
         await sendResponseForUnauthorizedRequest(
           ctxt,
           AuthenticationErrorMessages.TokenInvalid,
@@ -416,98 +354,61 @@ export function multiRealmAuthorization(
       }
 
       // Only the session's own claim makes a request a realm-authority
-      // principal. A render tab marks every request it sends, but what it
+      // requester. A render tab marks every request it sends, but what it
       // renders is not always the realm's: a capture a user asks for, or a
       // command, renders on that user's ordinary session and is scoped as
       // them.
-      principal = searchPrincipal(token.user, token.realmAuthority);
-      let permissionsForAllRealms = await fetchUserPermissions(dbAdapter, {
-        userId: token.user,
-        onlyOwnRealms: false,
-        includePublicRealms: true,
-      });
-      readableRealms = buildReadableRealms(
-        permissionsForAllRealms,
-        publishedRealmURLs,
-      );
+      requester = requesterFromSessionClaim(session);
+    }
 
-      // The readability above is built from the caller's own rows and, for a
-      // realm they have no row of their own on, its `*` grant. A realm judges a
-      // caller by the union of their row, its `*` grant, and its `users` grant
-      // for any caller of the paired homeserver with a Boxel account, so each
-      // realm still unreadable is judged here by the grants it shares with
-      // callers, as the realm judges it.
-      let unauthorizedRealms = realmList.filter(
-        (realmURL) => !readableRealms.has(realmURL),
-      );
-      for (let realmURL of await realmsReadableThroughSharedGrants(
+    // A caller who isn't signed in can be admitted by a realm's policy only
+    // where the endpoint carries the realms the caller can't read, and only
+    // to a search some grant could open to such callers: an ad-hoc search
+    // naming a type, since a named query is granted by its own name, which
+    // no grant opens to them.
+    let payload = (ctxt.state as Record<string, unknown>)[
+      SEARCH_REQUEST_PAYLOAD_STATE
+    ];
+    let admitAnonymous =
+      unreadableRealms === 'carry' && opensToAnonymousSearch(payload)
+        ? (urls: string[]) =>
+            admitAnonymousSearch(urls, request, {
+              reconciler,
+              realmsRootPath,
+              virtualNetwork,
+            })
+        : undefined;
+    let cleared = await authorizeRealms(
+      requester,
+      realmList,
+      {
         dbAdapter,
-        matrixClient,
-        unauthorizedRealms,
-        principal,
-      )) {
-        readableRealms.add(realmURL);
-      }
-      unauthorizedRealms = unauthorizedRealms.filter(
-        (realmURL) => !readableRealms.has(realmURL),
-      );
-      // A delegated session is never a policy's to admit. Its user reads the
-      // realm it is bound to outright, or the session is refused, as the realm
-      // refuses a delegated session whose user no longer reads it, so no realm
-      // is ever carried as a grant candidate for it.
-      if (token.delegated && unauthorizedRealms.length > 0) {
-        await sendResponseForUnauthorizedRequest(
-          ctxt,
-          AuthenticationErrorMessages.PermissionMismatch,
-        );
-        return;
-      }
-      if (unreadableRealms === 'refuse' && unauthorizedRealms.length > 0) {
-        await sendResponseForForbiddenRequest(
-          ctxt,
-          `Insufficient permissions to read realms: ${unauthorizedRealms.join(
-            ', ',
-          )}`,
-        );
-        return;
-      }
-    }
-
-    // A realm the caller may not read is carried forward rather than refused.
-    // Its rows are then whatever its own policy grants this caller, which is
-    // commonly none — and a realm contributing no rows does not refuse the
-    // realms alongside it. A verified caller therefore never has one realm's
-    // permissions decide the answer for another's.
-    //
-    // An archived realm is not one of them. Archiving a realm is what takes
-    // every caller's permission on it away, so it is unreadable to everyone,
-    // and it stays sealed whatever its policy says: nothing is served from an
-    // archived realm to anyone.
-    //
-    // Nor is any realm a realm-authority principal cannot read. That
-    // principal is a render, and what a render produces is served to every
-    // viewer, so it reads what the realm ACL grants it and nothing more: no
-    // policy is asked about it, and a realm it cannot read contributes no rows
-    // to it, as an archived realm contributes none to anyone.
-    let readable = realmList.filter((realmURL) => readableRealms.has(realmURL));
-    let unreadable = realmList.filter(
-      (realmURL) => !readableRealms.has(realmURL),
+        matrixServerName: matrixClient.serverName,
+        ...(admitAnonymous ? { admitAnonymous } : {}),
+      },
+      { unreadableRealms },
     );
-    let grantCandidates: string[] = [];
-    if (principal?.kind !== 'realm-authority') {
-      let archived = await archivedRealmURLs(dbAdapter, unreadable);
-      grantCandidates = unreadable.filter(
-        (realmURL) =>
-          !archived.has(realmURL) &&
-          (!anonymousCallers || anonymousCallers.has(realmURL)),
-      );
+    if (isRefusal(cleared)) {
+      // A refusal of a known user whose permission fell short is forbidden;
+      // every other refusal asks the caller to authenticate.
+      if (cleared.kind === 'insufficient') {
+        await sendResponseForForbiddenRequest(ctxt, cleared.message);
+      } else {
+        await sendResponseForUnauthorizedRequest(ctxt, cleared.message);
+      }
+      return;
     }
 
+    setRequester(ctxt, requester);
     (ctxt.state as Record<string, unknown>)[MULTI_REALM_AUTH_STATE] = {
-      realmList: readable,
-      grantCandidates,
-      ...(principal === undefined ? {} : { principal }),
-      ...(anonymousCallers ? { anonymousCallers } : {}),
+      realmList: cleared.readable,
+      grantCandidates: cleared.scoped,
+      ...(cleared.principal === undefined
+        ? {}
+        : { principal: cleared.principal }),
+      ...(cleared.anonymousCallers
+        ? { anonymousCallers: cleared.anonymousCallers }
+        : {}),
       ...(oauthCaller ? { oauthCaller: true as const } : {}),
     } satisfies MultiRealmAuthorizationState;
 
@@ -525,16 +426,6 @@ function opensToAnonymousSearch(payload: unknown): boolean {
     (searchInvocation(payload as Parameters<typeof searchInvocation>[0])?.types
       .length ?? 0) > 0
   );
-}
-
-// The realms among `urls` that are not archived. An archived realm is
-// sealed and serves no rows to anyone, so it is never asked to admit anyone.
-async function notArchived(
-  dbAdapter: DBAdapter,
-  urls: string[],
-): Promise<string[]> {
-  let archived = await archivedRealmURLs(dbAdapter, urls);
-  return urls.filter((url) => !archived.has(url));
 }
 
 // The realms among `urls` that admit a request that authenticated nobody to a
@@ -584,61 +475,6 @@ async function admitAnonymousSearch(
     }),
   );
   return admitted;
-}
-
-// The realms among `urls` that let `principal` read them through a grant they
-// share with callers rather than through a row of the caller's own: their `*`
-// grant, which lets anyone read, or their `users` grant, which lets any caller
-// of the paired homeserver with a Boxel account read, judged as
-// `effectiveRealmPermissions` judges it (ADR 004 §1.4).
-//
-// The `users` grant is a user's alone. A realm-authority principal is a render,
-// and what it renders is served to every viewer, signed in or not, so it reads
-// only what the realm's ACL grants it by name or grants everyone.
-//
-// The user's account is looked up in the realm server's `users` table (see
-// `accountCheck`), and only when one of the realms carries a `users` grant,
-// once however many do, so a search naming none costs no query. A session
-// alone is not taken as proof of an account: a token signed with the realm
-// secret seed can name any user, and the realm judges the same token by the
-// same table. An archived realm is sealed, and lets no one read it.
-async function realmsReadableThroughSharedGrants(
-  dbAdapter: DBAdapter,
-  matrixClient: MatrixClient,
-  urls: string[],
-  principal: SearchPrincipal | undefined,
-): Promise<string[]> {
-  if (urls.length === 0) {
-    return [];
-  }
-  let rows = (await query(dbAdapter, [
-    `SELECT realm_url, username FROM realm_user_permissions
-     WHERE username IN ('*', 'users') AND read = true
-     AND realm_url NOT IN (SELECT url FROM realm_metadata WHERE archived_at IS NOT NULL)
-     AND realm_url IN (`,
-    ...separatedByCommas(urls.map((url) => [param(url)])),
-    ')',
-  ] as Expression)) as { realm_url: string; username: string }[];
-  let readable = new Set(
-    rows
-      .filter(({ username }) => username === '*')
-      .map(({ realm_url }) => ensureTrailingSlash(realm_url)),
-  );
-  let readableToUsers = rows
-    .filter(({ username }) => username === 'users')
-    .map(({ realm_url }) => ensureTrailingSlash(realm_url))
-    .filter((realmURL) => !readable.has(realmURL));
-  if (
-    readableToUsers.length > 0 &&
-    principal?.kind === 'user' &&
-    isUserOfMatrixServer(principal.user, matrixClient.serverName) &&
-    (await userExists(dbAdapter, principal.user))
-  ) {
-    for (let realmURL of readableToUsers) {
-      readable.add(realmURL);
-    }
-  }
-  return [...readable];
 }
 
 export function getMultiRealmAuthorization(

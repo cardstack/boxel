@@ -5,6 +5,7 @@ import {
   type ScopeInvocation,
 } from '../card-operations/dispatch.ts';
 import type { RealmPermissions } from '../index.ts';
+import { ensureTrailingSlash } from '../paths.ts';
 import type {
   AutomationRunCall,
   RequestContext,
@@ -121,12 +122,18 @@ export function requesterOf(context: RequestContext): Requester {
   let realmAuthority = context.realmAuthority
     ? { realmAuthority: true as const }
     : {};
-  if (context.diagnosticSession && context.authenticatedUser) {
+  let diagnostic = context.diagnosticSession;
+  if (diagnostic && context.authenticatedUser) {
     return {
       kind: 'user',
       bearer: context.authenticatedUser,
       via: 'diagnostic',
-      limits: realmAuthority,
+      limits: {
+        ...realmAuthority,
+        ...(diagnostic.scope === 'realm'
+          ? { boundRealm: ensureTrailingSlash(diagnostic.realm) }
+          : {}),
+      },
     };
   }
   let unvouched = context.unvouchedSession;
@@ -138,7 +145,9 @@ export function requesterOf(context: RequestContext): Requester {
       issuedAt: unvouched.iat,
       limits: {
         ...realmAuthority,
-        ...(unvouched.delegated ? { boundRealm: unvouched.realm } : {}),
+        ...(unvouched.delegated
+          ? { boundRealm: ensureTrailingSlash(unvouched.realm) }
+          : {}),
       },
     };
   }

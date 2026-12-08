@@ -2,6 +2,7 @@
 status: proposed
 date: 2026-11-27
 scope:
+  - packages/realm-server/realm-procedures/authorize-realms.ts
   - packages/runtime-common/render-session.ts
   - packages/runtime-common/realm.ts
   - packages/realm-server/prerender/auth.ts
