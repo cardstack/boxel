@@ -2,7 +2,7 @@
   "data": {
     "type": "card",
     "attributes": {
-      "assistantPrompt": "Make me a website for my outdoor shop. Add a few sample categories and products.",
+      "assistantPrompt": "Make me a website for my outdoor shop. Add a few sample categories and products. Don't ask me any follow-up questions; decide the details yourself.",
       "followUpPrompts": [],
       "expectedReads": [
         {

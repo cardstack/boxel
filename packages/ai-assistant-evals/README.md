@@ -128,7 +128,8 @@ JavaScript loop in the script, and whether the totals are exact to the cent.
 
 `site-pages-shop-website` asks for a website in the words of a person who is
 not a developer: "Make me a website for my outdoor shop. Add a few sample
-categories and products." The prompt names no route, no link helper and no
+categories and products." It ends with the sentence that tells the assistant
+to ask no follow-up questions, as the other build evaluations do. The prompt names no route, no link helper and no
 file, and the workspace starts empty. The assistant has to work out that a
 website needs host routes in `realm.json` and `hrefTo` links in the
 templates. The prompt does not ask to see a card, so the evaluation is
