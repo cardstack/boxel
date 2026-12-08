@@ -10,7 +10,7 @@ import {
 
 import { getService } from '@universal-ember/test-support';
 import windowMock from 'ember-window-mock';
-import { module, test } from 'qunit';
+import { module, skip, test } from 'qunit';
 
 import {
   baseRealm,
@@ -41,6 +41,7 @@ const PLANNED = `${testRealmURL}automations/planned`;
 const DENVER = `${testRealmURL}automations/denver`;
 const TWO_ZONES = `${testRealmURL}automations/two-zones`;
 const AT_HOME = `${testRealmURL}automations/at-home`;
+const LOOKALIKE = `${testRealmURL}automations/lookalike`;
 const AUTOMATION_MODULE = rri('@cardstack/catalog/automation/automation');
 
 function trigger(kind: string, extra: Record<string, unknown> = {}) {
@@ -163,6 +164,33 @@ const atHomeJSON = {
   },
 };
 
+// A zone with another name whose clock reads January's moments as the
+// viewer's does. Undefined for a viewer zone with no such zone listed.
+const LOOKALIKE_ZONE = (
+  {
+    UTC: 'Europe/London',
+    'America/New_York': 'America/Toronto',
+  } as Record<string, string | undefined>
+)[VIEWER_ZONE];
+
+// A daily schedule in that zone.
+const lookalikeJSON = {
+  data: {
+    ...atHomeJSON.data,
+    attributes: {
+      ...atHomeJSON.data.attributes,
+      cardInfo: { name: 'Lookalike desk', summary: null },
+      triggers: [
+        trigger('cron', {
+          label: 'morning',
+          expression: '30 7 * * *',
+          timeZone: LOOKALIKE_ZONE ?? VIEWER_ZONE,
+        }),
+      ],
+    },
+  },
+};
+
 // How the viewer's own clock reads a moment, as the card words it beside a
 // time in another zone. The readings for the zones the tests run in are
 // spelled out; any other zone reads through Intl.
@@ -180,6 +208,63 @@ function yourTime(
       ...(withDay ? { month: 'short', day: 'numeric' } : {}),
     }).format(new Date(iso))} your time)`
   );
+}
+
+// A moment on the viewer's own clock, as the fitted and embedded views word
+// a run's time before "your time". The readings for the zones the tests run
+// in are spelled out; any other zone reads through Intl.
+function onViewerClock(iso: string, known: Record<string, string>): string {
+  return (
+    known[VIEWER_ZONE] ??
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: VIEWER_ZONE,
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(new Date(iso))
+  );
+}
+
+// How a trigger zone's clock reads a moment, as the fitted and embedded
+// views word it beside the viewer's time: "(7:30 AM Denver time)", with the
+// day when the zone's day differs from the viewer's. Empty when the zone's
+// clock reads the moment the same as the viewer's, since the card then
+// shows one time. The readings for the zones the tests run in are spelled
+// out; any other zone reads through Intl.
+function zoneTime(
+  iso: string,
+  timeZone: string,
+  city: string,
+  known: Record<string, string>,
+): string {
+  if (VIEWER_ZONE in known) {
+    return known[VIEWER_ZONE];
+  }
+  let wall = (zone: string) =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: zone,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(iso));
+  if (wall(timeZone) === wall(VIEWER_ZONE)) {
+    return '';
+  }
+  let day = (zone: string) =>
+    new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date(iso));
+  let time = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hour: 'numeric',
+    minute: '2-digit',
+    ...(day(timeZone) === day(VIEWER_ZONE)
+      ? {}
+      : { month: 'short', day: 'numeric' }),
+  }).format(new Date(iso));
+  return `(${time} ${city} time)`;
 }
 
 const ACTIVE = {
@@ -330,6 +415,7 @@ module('Acceptance | automation view', function (hooks) {
         'automations/denver.json': denverJSON,
         'automations/two-zones.json': twoZonesJSON,
         'automations/at-home.json': atHomeJSON,
+        'automations/lookalike.json': lookalikeJSON,
         'automations/planned.json': {
           ...automationJSON,
           data: {
@@ -2452,20 +2538,33 @@ module('Acceptance | automation view', function (hooks) {
         openBatchCount: 1,
       },
     };
+    let deadline = '2030-01-01T09:30:00.000Z';
+    let viewerDue = `Waiting for batched AI, due ${onViewerClock(deadline, {
+      UTC: 'Jan 1, 9:30 AM',
+      'America/New_York': 'Jan 1, 4:30 AM',
+    })} your time`;
+    let chicagoZone = zoneTime(deadline, 'America/Chicago', 'Chicago', {
+      UTC: '(3:30 AM Chicago time)',
+      'America/New_York': '(3:30 AM Chicago time)',
+    });
+    let chicagoDue = chicagoZone ? ` ${chicagoZone}` : '';
     await openFormat('embedded');
     await waitFor('[data-test-automation-embedded-waiting-batch]', {
       timeout: 10000,
     });
     assert
       .dom('[data-test-automation-embedded-waiting-batch]')
-      .includesText('Waiting for batched AI, due Jan 1');
+      .hasText(
+        `${viewerDue}${chicagoDue}`,
+        "the deadline reads on the viewer's clock, the automation's own clock beside it",
+      );
     await openFormat('fitted');
     await waitFor('[data-test-automation-fitted-waiting-batch]', {
       timeout: 10000,
     });
     assert
       .dom('[data-test-automation-fitted-waiting-batch]')
-      .includesText('Waiting for batched AI, due Jan 1');
+      .includesText(viewerDue);
     assert
       .dom('[data-test-automation-fitted-next]')
       .doesNotExist('the wait for batched AI takes the next run’s place');
@@ -2500,7 +2599,7 @@ module('Acceptance | automation view', function (hooks) {
       );
   });
 
-  test("the schedule and the next run read in the trigger's zone, named, with the viewer's own time beside them", async function (assert) {
+  test("the schedule reads in the trigger's zone, named; the fitted and embedded next run read on the viewer's clock with the trigger's time beside it, and the header's in the trigger's zone with the viewer's time beside it", async function (assert) {
     let nextRun = '2030-01-02T14:30:00.000Z';
     let lastRun = '2030-01-01T14:31:00.000Z';
     answer = {
@@ -2512,7 +2611,14 @@ module('Acceptance | automation view', function (hooks) {
         triggers: [{ label: 'morning', runs: 4, nextRun, spent: false }],
       },
     };
-    let denverViewer = VIEWER_ZONE === 'America/Denver';
+    let viewerNext = `Next run ${onViewerClock(nextRun, {
+      UTC: 'Jan 2, 2:30 PM',
+      'America/New_York': 'Jan 2, 9:30 AM',
+    })} your time`;
+    let denverNext = zoneTime(nextRun, 'America/Denver', 'Denver', {
+      UTC: '(7:30 AM Denver time)',
+      'America/New_York': '(7:30 AM Denver time)',
+    });
     let nextAside = yourTime(
       nextRun,
       { UTC: '(2:30 PM your time)', 'America/New_York': '(9:30 AM your time)' },
@@ -2534,14 +2640,13 @@ module('Acceptance | automation view', function (hooks) {
       );
     assert
       .dom('[data-test-automation-embedded-next]')
-      .includesText(
-        'Next run Jan 2, 7:30 AM MST',
-        'the next run reads in the same zone as the schedule, named',
-      );
-    if (!denverViewer) {
+      .includesText(viewerNext, "the next run reads on the viewer's clock");
+    if (denverNext) {
       assert
-        .dom('[data-test-automation-embedded-next-local]')
-        .hasText(nextAside, "the viewer's own clock follows");
+        .dom('[data-test-automation-embedded-next-zone]')
+        .hasText(denverNext, "the trigger's own clock follows, named");
+    } else {
+      assert.dom('[data-test-automation-embedded-next-zone]').doesNotExist();
     }
 
     await openFormat('fitted', DENVER);
@@ -2566,10 +2671,13 @@ module('Acceptance | automation view', function (hooks) {
       .isNotVisible('a tight size leaves out the zone by city');
     assert
       .dom(`${tight} [data-test-automation-fitted-next]`)
-      .includesText('Next run Jan 2, 7:30 AM MST');
+      .includesText(
+        viewerNext,
+        "a tight size keeps the next run on the viewer's clock",
+      );
     assert
-      .dom(`${tight} [data-test-automation-fitted-next-local]`)
-      .isNotVisible("a tight size leaves out the viewer's own time");
+      .dom(`${tight} [data-test-automation-fitted-next-zone]`)
+      .isNotVisible("a tight size leaves out the trigger's own time");
     assert
       .dom(
         `${roomy} [data-test-automation-fitted-when] [data-test-automation-zone="long"]`,
@@ -2583,14 +2691,14 @@ module('Acceptance | automation view', function (hooks) {
       .isNotVisible();
     assert
       .dom(`${roomy} [data-test-automation-fitted-next]`)
-      .includesText('Next run Jan 2, 7:30 AM MST');
-    if (!denverViewer) {
+      .includesText(viewerNext);
+    if (denverNext) {
       assert
-        .dom(`${roomy} [data-test-automation-fitted-next-local]`)
-        .isVisible("a roomy size has room for the viewer's own time")
-        .hasText(nextAside);
+        .dom(`${roomy} [data-test-automation-fitted-next-zone]`)
+        .isVisible("a roomy size has room for the trigger's own time")
+        .hasText(denverNext);
       assert
-        .dom(`${strip} [data-test-automation-fitted-next-local]`)
+        .dom(`${strip} [data-test-automation-fitted-next-zone]`)
         .isNotVisible("the wide strip's narrow column leaves it out");
     }
 
@@ -2605,7 +2713,9 @@ module('Acceptance | automation view', function (hooks) {
       status.includes('Last run: Completed Jan 1, 2030, 7:31 AM MST'),
       `the header's last run reads in the same zone: ${status}`,
     );
-    if (!denverViewer) {
+    // Denver's offset holds all January, so a viewer whose clock reads the
+    // next run as Denver does reads the last run alike too.
+    if (denverNext) {
       assert.deepEqual(
         [
           ...document.querySelectorAll(
@@ -2618,7 +2728,7 @@ module('Acceptance | automation view', function (hooks) {
     }
   });
 
-  test("the next run reads in the zone of the trigger that fires it, and the last run in the viewer's zone when the triggers' zones differ", async function (assert) {
+  test("the next run names the zone of the trigger that fires it, and the header's last run reads in the viewer's zone when the triggers' zones differ", async function (assert) {
     let denverNext = '2030-01-02T14:30:00.000Z';
     let tokyoNext = '2030-01-02T22:00:00.000Z';
     let lastRun = '2030-01-01T14:31:00.000Z';
@@ -2644,12 +2754,25 @@ module('Acceptance | automation view', function (hooks) {
       ['Every day at 7:30 AM Denver time', 'Every day at 7:00 AM Tokyo time'],
       "each schedule names its own trigger's zone",
     );
-    assert
-      .dom('[data-test-automation-embedded-next]')
-      .includesText(
-        'Next run Jan 2, 7:30 AM MST',
-        "the next run reads in the zone of the trigger that fires it, Denver's",
-      );
+    assert.dom('[data-test-automation-embedded-next]').includesText(
+      `Next run ${onViewerClock(denverNext, {
+        UTC: 'Jan 2, 2:30 PM',
+        'America/New_York': 'Jan 2, 9:30 AM',
+      })} your time`,
+      "the next run reads on the viewer's clock",
+    );
+    let denverZone = zoneTime(denverNext, 'America/Denver', 'Denver', {
+      UTC: '(7:30 AM Denver time)',
+      'America/New_York': '(7:30 AM Denver time)',
+    });
+    if (denverZone) {
+      assert
+        .dom('[data-test-automation-embedded-next-zone]')
+        .hasText(
+          denverZone,
+          "the next run names the zone of the trigger that fires it, Denver's",
+        );
+    }
 
     await openIsolated(TWO_ZONES);
     await waitForStatus();
@@ -2697,9 +2820,49 @@ module('Acceptance | automation view', function (hooks) {
         ),
         "the viewer's own time names the day when the viewer's day differs",
       );
+
+    // Tokyo's schedule, listed second, fires first: the bracket names
+    // Tokyo, with Tokyo's day when Tokyo's day differs from the viewer's.
+    let denverLater = '2030-01-03T14:30:00.000Z';
+    answer = {
+      status: 200,
+      attributes: {
+        ...ACTIVE,
+        nextRun: tokyoNext,
+        lastFinishedAt: lastRun,
+        triggers: [
+          { label: 'morning', runs: 4, nextRun: denverLater, spent: false },
+          { label: 'evening', runs: 4, nextRun: tokyoNext, spent: false },
+        ],
+      },
+    };
+    let tokyoZone = zoneTime(tokyoNext, 'Asia/Tokyo', 'Tokyo', {
+      UTC: '(Jan 3, 7:00 AM Tokyo time)',
+      'America/New_York': '(Jan 3, 7:00 AM Tokyo time)',
+    });
+    await openIsolated(TWO_ZONES);
+    await openFormat('embedded', TWO_ZONES);
+    await waitUntil(
+      () =>
+        text('[data-test-automation-embedded-next]')?.includes(
+          `${onViewerClock(tokyoNext, {
+            UTC: 'Jan 2, 10:00 PM',
+            'America/New_York': 'Jan 2, 5:00 PM',
+          })} your time`,
+        ),
+      { timeout: 10000, timeoutMessage: "Tokyo's next run never showed" },
+    );
+    if (tokyoZone) {
+      assert
+        .dom('[data-test-automation-embedded-next-zone]')
+        .hasText(
+          tokyoZone,
+          "the bracket names the zone of the trigger that fires next, not the first trigger's",
+        );
+    }
   });
 
-  test("a schedule in the viewer's own zone adds no viewer's time", async function (assert) {
+  test("a schedule in the viewer's own zone shows one time", async function (assert) {
     let nextRun = '2030-01-02T14:30:00.000Z';
     answer = {
       status: 200,
@@ -2711,18 +2874,62 @@ module('Acceptance | automation view', function (hooks) {
       },
     };
 
+    let viewerNext = `Next run ${onViewerClock(nextRun, {
+      UTC: 'Jan 2, 2:30 PM',
+      'America/New_York': 'Jan 2, 9:30 AM',
+    })} your time`;
     await openFormat('embedded', AT_HOME);
     await waitFor('[data-test-automation-embedded-next]', { timeout: 10000 });
-    assert.dom('[data-test-automation-embedded-next-local]').doesNotExist();
+    assert
+      .dom('[data-test-automation-embedded-next]')
+      .hasText(viewerNext, "the viewer's clock alone, with no second time");
 
     await openFormat('fitted', AT_HOME);
     await waitFor('[data-test-automation-fitted-next]', { timeout: 10000 });
-    assert.dom('[data-test-automation-fitted-next-local]').doesNotExist();
+    assert.dom('[data-test-automation-fitted-next]').hasText(viewerNext);
+    assert.dom('[data-test-automation-fitted-next-zone]').doesNotExist();
 
     await openIsolated(AT_HOME);
     await waitForStatus();
     assert.dom('[data-test-automation-status-local]').doesNotExist();
   });
+
+  (LOOKALIKE_ZONE ? test : skip)(
+    "a schedule in a zone whose clock reads the viewer's time shows one time",
+    async function (assert) {
+      let nextRun = '2030-01-02T14:30:00.000Z';
+      answer = {
+        status: 200,
+        attributes: {
+          ...ACTIVE,
+          nextRun,
+          lastFinishedAt: '2030-01-01T14:31:00.000Z',
+          triggers: [{ label: 'morning', runs: 4, nextRun, spent: false }],
+        },
+      };
+
+      let viewerNext = `Next run ${onViewerClock(nextRun, {
+        UTC: 'Jan 2, 2:30 PM',
+        'America/New_York': 'Jan 2, 9:30 AM',
+      })} your time`;
+      await openFormat('embedded', LOOKALIKE);
+      await waitFor('[data-test-automation-embedded-next]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-embedded-next]')
+        .hasText(
+          viewerNext,
+          'a zone with another name that reads the same time adds no second time',
+        );
+      assert.dom('[data-test-automation-embedded-next-zone]').doesNotExist();
+
+      await openFormat('fitted', LOOKALIKE);
+      await waitFor('[data-test-automation-fitted-next]', { timeout: 10000 });
+      assert.dom('[data-test-automation-fitted-next]').hasText(viewerNext);
+      assert.dom('[data-test-automation-fitted-next-zone]').doesNotExist();
+    },
+  );
 
   test('a paused automation shows no next run in the fitted and embedded views', async function (assert) {
     answer = {
