@@ -619,13 +619,13 @@ module(basename(import.meta.filename), function () {
         );
         assert.true(
           succeeded(petResponse.status),
-          `the pet write succeeded: ${petResponse.status} ${petResponse.text}`,
+          `the pet module write succeeded: ${petResponse.status} ${petResponse.text}`,
         );
         await realm.incrementalIndexing();
         assert.strictEqual(
           (await jobRow(dbAdapter, queuedJobId)).status,
           'resolved',
-          "the pet write's pass ran after the module pass",
+          "the pet module write's pass ran after the person module pass",
         );
 
         let running = await jobRow(dbAdapter, runningJobId);
