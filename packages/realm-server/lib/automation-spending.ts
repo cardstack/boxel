@@ -23,6 +23,7 @@ import {
   type RealmResourceIdentifier,
 } from '@cardstack/runtime-common';
 import type { AutomationRow } from '@cardstack/runtime-common/automations';
+import { lowerCreditCap } from '@cardstack/runtime-common/automation-run-limits';
 import {
   automationCreditsSince,
   boxelCreditsText,
@@ -50,8 +51,9 @@ import { currentPricing, type Pricing } from './pricing.ts';
 //    trigger's or a batch's follow-up, not a Preview or a Run now, which are
 //    charged to whoever clicked), what the automation was charged this UTC
 //    day and this UTC month, plus what its other runs in flight and its
-//    unsettled batches hold, must be under the daily and monthly caps its
-//    payer agreed to (the caps snapshot). Each cap covers every charge kind
+//    unsettled batches hold, must be under its daily and monthly caps: the
+//    lower of the card's and the ones its payer agreed to (the caps
+//    snapshot), where a cap left null is no limit. Each cap covers every charge kind
 //    that names the automation:
 //    its runs' compute, network, indexing and AI, its batches and its
 //    storage. A run admitted under a cap can take the automation past it by
@@ -98,12 +100,22 @@ export function buildAdmitSpending({
       // §1.2).
       who: { name: 'the person the run acts as', possessive: "that person's" },
       ceilingCaps: ceilingCaps(run, caps, automation),
+      // A scheduled run is held to the lower of each credit cap the card
+      // sets and the one its payer agreed to, so a lowered cap holds at
+      // once, and the cap enforced is never above the ceiling an automation
+      // approval compares with the card's.
       creditCaps:
         kind !== 'manual' && automation
           ? {
               automationId: run.automationId,
-              dailyCredits: automation.capsSnapshot.dailyCredits,
-              monthlyCredits: automation.capsSnapshot.monthlyCredits,
+              dailyCredits: lowerCreditCap(
+                caps.dailyCredits,
+                automation.capsSnapshot.dailyCredits,
+              ),
+              monthlyCredits: lowerCreditCap(
+                caps.monthlyCredits,
+                automation.capsSnapshot.monthlyCredits,
+              ),
             }
           : undefined,
       run,

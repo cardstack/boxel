@@ -21,7 +21,7 @@
 //    that refusal is what put the row in this wait, the notice carries that
 //    code and the operation refused, and for `share-suspended` the share.
 //    Otherwise the automation waits from its
-//    switch-on, or from an edit to its script, triggers, params or operations.
+//    switch-on, or from an edit to its capability or a raise of one of its caps.
 // 3. The row waits for credits.
 // 4. The automation's latest run of its own ended on a rejected credential and
 //    the credential is still broken (`CredentialNotices`, which asks the key,
