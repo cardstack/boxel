@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'child_process';
 import * as fs from 'fs/promises';
-import { readFileSync } from 'fs';
+import { readdirSync, readFileSync } from 'fs';
 import * as path from 'path';
 import { isProtectedFile } from './realm-sync-base.ts';
 
@@ -24,6 +24,10 @@ export interface CheckpointChange {
   status: 'added' | 'modified' | 'deleted';
 }
 
+// Prefix of the directory `init()` builds a history repo in before
+// publishing it. A dot-name, so workspace scans skip it.
+const INIT_STAGING_PREFIX = '.boxel-history-init-';
+
 async function pathExists(p: string): Promise<boolean> {
   try {
     await fs.access(p);
@@ -42,22 +46,58 @@ export class CheckpointManager {
     this.gitDir = path.join(this.workspaceDir, '.boxel-history');
   }
 
+  /**
+   * Creates the history repo, publishing its `.git` in one step.
+   *
+   * Readers take `.git` existing to mean there is a history to read
+   * (`isInitialized`), and a `realm watch` flush initializes the history
+   * while `boxel realm history` or a test may be reading it. `git init`
+   * creates `.git` before it writes HEAD, and the bootstrap commit takes
+   * three more git commands, so a repo built in place is visible to readers
+   * half-written — "not a git repository" before HEAD exists, an unborn HEAD
+   * after. The repo is built in a staging directory instead, and its
+   * finished `.git` renamed into place. The staging directory sits in the
+   * workspace, so the rename stays on one filesystem; its name starts with a
+   * dot, so workspace scans skip it.
+   *
+   * Concurrent callers each build their own and the first rename wins; the
+   * others find `.git` taken and discard theirs.
+   */
   async init(): Promise<void> {
-    if (!(await pathExists(this.gitDir))) {
-      await fs.mkdir(this.gitDir, { recursive: true });
-    }
-
     const gitPath = path.join(this.gitDir, '.git');
-    if (!(await pathExists(gitPath))) {
-      await this.git('init');
-      await this.git('config', 'user.email', 'boxel-cli@local');
-      await this.git('config', 'user.name', 'Boxel CLI');
-      await this.git(
+    if (await pathExists(gitPath)) {
+      return;
+    }
+    await fs.mkdir(this.gitDir, { recursive: true });
+
+    const stagingDir = await fs.mkdtemp(
+      path.join(this.workspaceDir, INIT_STAGING_PREFIX),
+    );
+    try {
+      const git = (...args: string[]) =>
+        this.spawnGit(args, () => false, undefined, stagingDir);
+      await git('init');
+      await git('config', 'user.email', 'boxel-cli@local');
+      await git('config', 'user.name', 'Boxel CLI');
+      await git(
         'commit',
         '--allow-empty',
         '-m',
         '[init] Initialize checkpoint history',
       );
+      try {
+        await fs.rename(path.join(stagingDir, '.git'), gitPath);
+      } catch (err: any) {
+        // Another init() published first. Renaming a directory onto a
+        // non-empty one fails (ENOTEMPTY on Linux, EEXIST or EPERM
+        // elsewhere); whatever the code, the history is in place exactly
+        // when `.git` now exists.
+        if (!(await pathExists(gitPath))) {
+          throw err;
+        }
+      }
+    } finally {
+      await fs.rm(stagingDir, { recursive: true, force: true });
     }
   }
 
@@ -68,13 +108,11 @@ export class CheckpointManager {
   /**
    * True once the history repo holds a commit to read.
    *
-   * `.git` existing is not enough: `init()` runs `git init` and then three
-   * more git commands before its bootstrap commit lands, so a reader that
-   * arrives in that window finds an initialized repo with an unborn HEAD —
-   * a state `git log` refuses outright ("your current branch 'master' does
-   * not have any commits yet") rather than reporting an empty history. A
-   * workspace whose history is being initialized by a concurrent `realm
-   * watch` flush is the ordinary way to land in it.
+   * `.git` existing is not enough on its own. `init()` never publishes one
+   * without its bootstrap commit, but a history repo created another way —
+   * `git init` by hand, or another boxel-cli version — can have an unborn
+   * HEAD, a state `git log` refuses outright ("your current branch 'master'
+   * does not have any commits yet") rather than reporting an empty history.
    */
   private async hasCommits(): Promise<boolean> {
     // `rev-parse --verify --quiet` exits 1 with no output when the revision
@@ -667,18 +705,21 @@ export class CheckpointManager {
    * command's answer rather than a failure. Everything else still rejects, so
    * a fatal (git uses 128: no repository, dubious ownership, a corrupt object
    * store) is never mistaken for a negative result.
+   * @param repoDir the repository's working directory; the history repo
+   * unless `init()` is building one in its staging directory.
    */
   private spawnGit(
     args: string[],
     isAnswer: (code: number | null) => boolean,
     input?: string,
+    repoDir: string = this.gitDir,
   ): Promise<string> {
     return new Promise((resolve, reject) => {
       const child = spawn(
         'git',
         [...CheckpointManager.gitConfigArgs, ...args],
         {
-          cwd: this.gitDir,
+          cwd: repoDir,
         },
       );
 
@@ -702,7 +743,7 @@ export class CheckpointManager {
           reject(
             new Error(
               `git ${args.join(' ')} failed: ${stderr.trim()}` +
-                this.describeHeadState(),
+                this.describeHeadState(repoDir),
             ),
           );
           return;
@@ -719,9 +760,15 @@ export class CheckpointManager {
   // HEAD names — the crux of that failure; `object=present` points at a
   // ref/index problem instead; `object=unknown` if the existence check itself
   // could not run.
-  private describeHeadState(): string {
+  //
+  // When HEAD cannot be read at all, it instead lists what `.git` does hold
+  // and the init() staging directories present in the workspace: a `.git`
+  // missing HEAD while a staging directory exists points at an initializer
+  // racing the reader, while one with no staging directory around points at
+  // a repo something else created or left half-written.
+  private describeHeadState(repoDir: string): string {
+    const gitInternalDir = path.join(repoDir, '.git');
     try {
-      const gitInternalDir = path.join(this.gitDir, '.git');
       const head = readFileSync(
         path.join(gitInternalDir, 'HEAD'),
         'utf-8',
@@ -733,11 +780,28 @@ export class CheckpointManager {
       }
       let object = 'n/a';
       if (/^[0-9a-f]{40}$/.test(oid)) {
-        object = this.objectExists(oid);
+        object = this.objectExists(oid, repoDir);
       }
       return ` [head-state: HEAD=${JSON.stringify(head)} oid=${oid} object=${object}]`;
     } catch (err) {
-      return ` [head-state unavailable: ${(err as Error).message}]`;
+      return (
+        ` [head-state unavailable: ${(err as Error).message};` +
+        ` .git holds ${this.listEntries(gitInternalDir)};` +
+        ` init staging dirs: ${this.listEntries(this.workspaceDir, INIT_STAGING_PREFIX)}]`
+      );
+    }
+  }
+
+  // Sorted entry names of `dir` (optionally only those starting with
+  // `prefix`), or why they could not be read. Diagnostic only; never throws.
+  private listEntries(dir: string, prefix = ''): string {
+    try {
+      const names = readdirSync(dir)
+        .filter((name) => name.startsWith(prefix))
+        .sort();
+      return names.length ? `[${names.join(', ')}]` : '[]';
+    } catch (err) {
+      return `(unreadable: ${(err as NodeJS.ErrnoException).code ?? (err as Error).message})`;
     }
   }
 
@@ -746,12 +810,15 @@ export class CheckpointManager {
   // than as a loose object. Kept synchronous and bounded so the failure path
   // stays best-effort: a spawn error or timeout reads as "unknown" rather than
   // throwing.
-  private objectExists(oid: string): 'present' | 'absent' | 'unknown' {
+  private objectExists(
+    oid: string,
+    repoDir: string,
+  ): 'present' | 'absent' | 'unknown' {
     try {
       const res = spawnSync(
         'git',
         [...CheckpointManager.gitConfigArgs, 'cat-file', '-e', oid],
-        { cwd: this.gitDir, timeout: 5000 },
+        { cwd: repoDir, timeout: 5000 },
       );
       if (res.error) {
         return 'unknown';
