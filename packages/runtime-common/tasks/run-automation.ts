@@ -843,13 +843,14 @@ async function attemptRun(
       commandInput: { json: scriptInput },
       priority: jobInfo.priority,
       timeoutMs: remainingMs + AUTOMATION_TAB_GRACE_MS,
+      tabWaitMs: remainingMs,
     });
     tabMs = Math.max(
       0,
       Math.min(renderTabMs(result?.meta, tabStartedAt), remainingMs),
     );
     await addTabTime(ctx, runId, tabMs);
-    outcome = outcomeOf(result, redact);
+    outcome = outcomeOf(result, redact, run.actsAs);
   } catch (e: any) {
     // A call that throws carries no measure from a prerender server, and
     // may never have reached a tab (the request found no server, or every
@@ -1543,6 +1544,9 @@ function scriptEvent(
     ...(diagnostics?.tabReused !== undefined
       ? { tabReused: diagnostics.tabReused }
       : {}),
+    ...(result?.tabWait
+      ? { tabWaitHeldByAnotherRun: result.tabWait.heldByAnotherRun }
+      : {}),
     tabMs,
     ...(result?.meta?.requestId
       ? { prerenderRequestId: result.meta.requestId }
@@ -1580,7 +1584,26 @@ function scriptTimingOf(
 function outcomeOf(
   result: RunCommandResponse,
   redact: (text: string) => string,
+  actsAs: string,
 ): AutomationScriptOutcome {
+  if (result.tabWait) {
+    // The run never got a tab, so its script never ran. It fails as
+    // `run-failed`, a failure of the platform's that doesn't count toward the
+    // streak that pauses the automation, and the message says what held the
+    // run up, so the person can tell that a run started later gets a tab.
+    let seconds = Math.round(result.tabWait.waitedMs / 1000);
+    let heldUpBy = result.tabWait.heldByAnotherRun
+      ? `another run in this workspace, acting as ${actsAs}, held the tab`
+      : 'Boxel had no tab free for the run';
+    let retry = result.tabWait.heldByAnotherRun
+      ? 'A run started after the other run ends gets a tab.'
+      : 'A run started once a tab is free gets a tab.';
+    return {
+      state: 'error',
+      reason: 'run-failed',
+      message: `The run waited ${seconds} s for a tab while ${heldUpBy}. The run's time limit passed before the run's script could start. ${retry}`,
+    };
+  }
   if (result.status === 'unusable') {
     return {
       state: 'error',

@@ -663,6 +663,7 @@ export function buildPrerenderApp(options: {
     command: string;
     commandInput?: unknown;
     timeoutMs?: number;
+    tabWaitMs?: number;
   };
 
   type CaptureRouteArgs = RouteBaseArgs & {
@@ -808,6 +809,7 @@ export function buildPrerenderApp(options: {
     let commandValue = isNonEmptyString(command) ? command : undefined;
     let priority = parsePriority(attrs);
     let timeoutMs = commandTimeoutMs(attrs.timeoutMs);
+    let tabWaitMs = commandTimeoutMs(attrs.tabWaitMs);
     return {
       args:
         missing.length > 0
@@ -821,6 +823,7 @@ export function buildPrerenderApp(options: {
               renderOptions,
               ...(priority !== undefined ? { priority } : {}),
               ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+              ...(tabWaitMs !== undefined ? { tabWaitMs } : {}),
             },
       missing,
       missingMessage:
@@ -1186,8 +1189,17 @@ export function buildPrerenderApp(options: {
           command: args.command,
           commandInput: args.commandInput as Record<string, unknown> | null,
           ...(args.priority !== undefined ? { priority: args.priority } : {}),
-          ...(args.timeoutMs !== undefined
-            ? { opts: { timeoutMs: args.timeoutMs } }
+          ...(args.timeoutMs !== undefined || args.tabWaitMs !== undefined
+            ? {
+                opts: {
+                  ...(args.timeoutMs !== undefined
+                    ? { timeoutMs: args.timeoutMs }
+                    : {}),
+                  ...(args.tabWaitMs !== undefined
+                    ? { tabWaitMs: args.tabWaitMs }
+                    : {}),
+                },
+              }
             : {}),
           signal,
         }),

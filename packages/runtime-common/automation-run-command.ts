@@ -275,9 +275,10 @@ export interface AutomationScriptTiming extends JSONTypes.Object {
 // was refused or couldn't do what the script asked (a missing file, a
 // refused write, a query the realm rejects), so the run fails the same way
 // every time the script runs.
-// `run-failed`: the runner failed the run, or a realm call failed while the
-// platform was failing the run's requests (a realm or model answered with a
-// server error, or never answered).
+// `run-failed`: the runner failed the run, the run got no tab before its time
+// limit passed, or a realm call failed while the platform was failing the
+// run's requests (a realm or model answered with a server error, or never
+// answered).
 // `stopped`: the run stopped running while its script ran: a person canceled
 // it, a pause or remove canceled it, it ended at a cap, or a newer attempt
 // took it over. The tab stopped the script. The run's row already says how

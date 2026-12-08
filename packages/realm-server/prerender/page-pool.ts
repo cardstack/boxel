@@ -95,6 +95,7 @@ export class TabQueue {
                 state: 'queued',
                 reason:
                   typeof signal.reason === 'string' ? signal.reason : undefined,
+                waitedForTabHolder: true,
               }),
             );
           };
@@ -1028,7 +1029,12 @@ export class PagePool {
           }
         }
       }
-      let sem = this.#fileAdmission.get(realmAffinityKeyOf(affinityKey));
+      // A run affinity serves only commands, which never take file
+      // admission, so the realm's file renders queued for admission don't
+      // hold up a run.
+      let sem = isRunAffinityKey(affinityKey)
+        ? undefined
+        : this.#fileAdmission.get(realmAffinityKeyOf(affinityKey));
       let admissionIdle = true;
       if (sem) {
         if (sem.pendingCount > 0) admissionIdle = false;

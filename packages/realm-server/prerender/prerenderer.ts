@@ -24,8 +24,9 @@ import { isEnvironmentMode, serviceURL } from '../lib/dev-service-registry.ts';
 import {
   isAffinityOfRealm,
   isRealmAuthorityAffinityKey,
-  realmAffinityKeyOf,
+  isRunAffinityKey,
   renderSessionOf,
+  routingAffinityKeyOf,
   toAffinityKey,
 } from './affinity.ts';
 import { PrerenderCancelledError, throwIfAborted } from './prerender-cancel.ts';
@@ -231,11 +232,12 @@ export class Prerenderer {
     this.#pagePool.serverURL = url;
   }
 
-  // The manager routes by realm, so a realm's session affinities are
-  // reported to it as the realm's own key.
+  // Each affinity is reported under the key the manager routes it by
+  // (`routingAffinityKeyOf`): a realm's session affinities as the realm's own
+  // key, and an automation run's affinity as itself.
   getWarmAffinities(): string[] {
     return [
-      ...new Set(this.#pagePool.getWarmAffinities().map(realmAffinityKeyOf)),
+      ...new Set(this.#pagePool.getWarmAffinities().map(routingAffinityKeyOf)),
     ];
   }
 
@@ -244,7 +246,8 @@ export class Prerenderer {
   // and the highest priority any of them has waiting. A tab of a reader's or
   // an anonymous session serves only that session, so it is no warmth another
   // request routed to the realm can use, and its queue doesn't hold up the
-  // realm's own renders.
+  // realm's own renders. An automation run's affinity has a row of its own,
+  // under its own key, which the manager routes runs by.
   getVacancySnapshot(): Record<
     string,
     { idle: boolean; tabCount: number; maxPendingPriority?: number }
@@ -256,10 +259,13 @@ export class Prerenderer {
     for (let [affinityKey, vacancy] of Object.entries(
       this.#pagePool.getVacancySnapshot(),
     )) {
-      if (!isRealmAuthorityAffinityKey(affinityKey)) {
+      if (
+        !isRealmAuthorityAffinityKey(affinityKey) &&
+        !isRunAffinityKey(affinityKey)
+      ) {
         continue;
       }
-      let realmKey = realmAffinityKeyOf(affinityKey);
+      let realmKey = routingAffinityKeyOf(affinityKey);
       let row = snapshot[realmKey];
       if (!row) {
         snapshot[realmKey] = { ...vacancy };
@@ -759,7 +765,11 @@ export class Prerenderer {
     auth: string;
     command: string;
     commandInput?: Record<string, unknown> | null;
-    opts?: { timeoutMs?: number; simulateTimeoutMs?: number };
+    opts?: {
+      timeoutMs?: number;
+      tabWaitMs?: number;
+      simulateTimeoutMs?: number;
+    };
     // See prerenderModule for the priority contract.
     priority?: number;
     signal?: AbortSignal;
