@@ -26,13 +26,17 @@ A realm MUST admit or refuse a call only in `Realm.clear`. Every check that
 admits or refuses a call MUST run inside Clear, in this order: run admission
 as one unit; OAuth admission (lookup, route map, scope, ceiling, assume-user);
 the run-write gate; the capture-URL token or the realm ACL, whose decision is
-recorded; the archived seal; policy and anonymous admission for a caller the
-ACL declined; a non-reader's `HEAD`; the index being available; and the
-anonymous budget. A new check MUST be added inside Clear, at its place in that
-order, and MUST NOT be added to a route or to an entry point. Settling the
-anonymous budget once the call has run (`AnonymousAdmission.charge`) is not
-an admission check: it charges what ran, and MAY replace the answer when the
-budget is spent.
+recorded; the archived seal for a caller the ACL allowed; policy and
+anonymous admission for a caller the ACL declined, then the seal for one they
+admit; a non-reader's `HEAD`; the index being available; and the anonymous
+budget. A new check MUST be added inside Clear, at its place in that order,
+and MUST NOT be added to a route or to an entry point. Two refusals carry out
+a decision Clear made, at a point only the route knows, and are not admission
+checks: the seal Clear defers to a route that applies it itself
+(`Clearance.seal`), and the anonymous budget counted once the call's cost is
+known (`AnonymousAdmission.count`, `commitOptions`) or settled once it has run
+(`AnonymousAdmission.charge`), which MAY replace the answer when the budget is
+spent.
 
 ### 1.2. A value, never a response
 
