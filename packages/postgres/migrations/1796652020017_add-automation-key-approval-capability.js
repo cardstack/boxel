@@ -15,8 +15,11 @@
 // recorded `version` exactly as `capabilityKeyOf` in
 // `runtime-common/automation-key-approval.ts` computes it, and its caps: its
 // automation's caps snapshot (the caps its payer last agreed to), with the
-// approved `callApiCalls` cap. A run already recorded keeps comparing on its
-// `version_key`.
+// approved `callApiCalls` cap. An approval whose snapshot doesn't name every
+// cap (one taken before a cap existed) is left as it is, compared on its
+// `version_key`: a ceiling it never recorded would otherwise read as no
+// limit, or end an approval that matches today. A run already recorded keeps
+// comparing on its `version_key`.
 //
 // Code that writes only `version_key` leaves the capability columns as they
 // were, so two triggers keep them from outliving the version they describe:
@@ -93,12 +96,14 @@ exports.up = async (pgm) => {
       typeof row.caps_snapshot === 'string'
         ? JSON.parse(row.caps_snapshot)
         : (row.caps_snapshot ?? {});
-    let caps = {};
-    for (let name of CAP_NAMES) {
-      if (name in snapshot) {
-        caps[name] = snapshot[name];
-      }
+    if (
+      CAP_NAMES.some((name) => name !== 'callApiCalls' && !(name in snapshot))
+    ) {
+      continue;
     }
+    let caps = Object.fromEntries(
+      CAP_NAMES.map((name) => [name, snapshot[name]]),
+    );
     caps.callApiCalls = Number(row.call_api_calls);
     await pgm.db.query(
       `UPDATE automation_key_approvals
