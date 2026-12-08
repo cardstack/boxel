@@ -275,6 +275,13 @@ export interface UpdateEntry extends EntryCommon {
   // cannot be read. Nothing on the envelope path sets it — a batch reports
   // the version a card holds and never reads the row that would justify it.
   reserialize?: true;
+  // Let the patch name a type the stored card extends, read as a patch of the
+  // card as it is. Set where an update arrives as an operation through the
+  // operations envelope: the caller may not be able to read the card, and
+  // knows it by the type a policy's grant names. A card's own `PATCH` leaves
+  // it unset, so a patch naming any other type there is still refused as a
+  // change of type.
+  acceptsExtendedType?: true;
 }
 
 // Add one line to the end of a text file, without reading what is already
@@ -492,7 +499,8 @@ export interface StagingContext {
   ): Promise<Definition | undefined>;
   // The adoption chain the definition cache records beside a type's
   // definition, the type itself first, keyed as `codeRefKey` keys a type.
-  // Undefined when the type cannot be resolved.
+  // Undefined when the type cannot be resolved; a definition that can't be
+  // read just now is a retryable refusal instead.
   lookupAdoptionChain(
     codeRef: CodeRef,
     relativeTo: URL,
@@ -680,6 +688,7 @@ async function primaryCreateResource(
 // row, so a card staged earlier in the same run, or one whose row is stale,
 // is judged by what its file says it is.
 async function patchNamesStoredType(
+  entry: UpdateEntry,
   patch: CardResource,
   original: CardResource,
   url: URL,
@@ -689,6 +698,9 @@ async function patchNamesStoredType(
   let sentKey = ctx.codeRefKey(patch.meta.adoptsFrom, url);
   if (sentKey === ctx.codeRefKey(stored, url)) {
     return true;
+  }
+  if (!entry.acceptsExtendedType) {
+    return false;
   }
   let chain = await ctx.lookupAdoptionChain(stored, url);
   if (!chain?.includes(sentKey)) {
@@ -781,23 +793,27 @@ export async function stageUpdate(
   // another card, so changing it is a create and a delete rather than a
   // patch.
   //
-  // A patch may still name a type the card extends, and is read as a patch of
-  // the card as it is. The card's own type is what the realm resolves the
+  // An operation's patch may still name a type the card extends, and is read
+  // as a patch of the card as it is (see `UpdateEntry.acceptsExtendedType`). The card's own type is what the realm resolves the
   // operation against and judges the caller on, so the type a patch names
   // only has to describe the card: a caller who can't read it knows it by the
   // type a policy's grant names, which is often one it extends.
   if (
     original.meta?.adoptsFrom &&
-    !(await patchNamesStoredType(patch, original, url, ctx))
+    !(await patchNamesStoredType(entry, patch, original, url, ctx))
   ) {
     throw new OperationFailure({
       id: url.href,
       status: 400,
       code: 'invalid-params',
       title: 'Cannot change type',
-      detail: `cannot change card instance type to ${JSON.stringify(
-        patch.meta.adoptsFrom,
-      )}`,
+      detail: entry.acceptsExtendedType
+        ? `the patch names ${JSON.stringify(
+            patch.meta.adoptsFrom,
+          )}, which is neither the card's type nor one it extends, and an update cannot change a card's type`
+        : `cannot change card instance type to ${JSON.stringify(
+            patch.meta.adoptsFrom,
+          )}`,
     });
   }
   let included = includedResources(entry.document);

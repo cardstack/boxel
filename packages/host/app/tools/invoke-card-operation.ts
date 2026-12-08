@@ -21,6 +21,7 @@ import {
   invocableNames,
   invokeOnType,
   loadOperationType,
+  mayStandIn,
   offeredHere,
   standInForCard,
   type OperationsBucket,
@@ -93,6 +94,9 @@ A write answers the card it wrote and the version that card now holds; a read an
       return { card, standIn: false };
     }
     let unloaded = `cannot invoke "${input.operation}": ${input.cardId} did not load: ${card.message}`;
+    if (!mayStandIn(card)) {
+      throw new Error(unloaded);
+    }
     if (!type) {
       throw new Error(
         `${unloaded}. If the realm's policy grants this operation on a card the user can't read, give the card's type beside "cardId" as "type", the way the policy names it.`,

@@ -62,6 +62,7 @@ import {
   assertPayloadSuppliesParams,
   invokeOnType,
   loadOperationType,
+  mayStandIn,
   standInForCard,
   type OperationsBucket,
 } from '../lib/card-operation-invocation';
@@ -5839,6 +5840,11 @@ export default class RunRealmCodeTool extends HostBaseTool<
       // type its entry names, which is all the request needs: the realm
       // judges the operation on the card itself.
       let entry = cardEntries.find((one) => one.cardId === cardId)!;
+      if (!mayStandIn(card)) {
+        throw new Error(
+          `cannot run "${entry.operation}": ${cardId} did not load: ${card.message}`,
+        );
+      }
       let typed = cardEntries.filter(
         (one) => one.cardId === cardId && one.cardType,
       );

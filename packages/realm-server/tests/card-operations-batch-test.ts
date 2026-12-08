@@ -1028,7 +1028,7 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(failed?.status, 400, 'the type change is refused');
       assert.strictEqual(commits.length, 0, 'nothing is committed');
     });
-    test('a patch may name a type the card extends, and the card keeps its own', async function (assert) {
+    test("an operation's patch may name a type the card extends, and the card keeps its own", async function (assert) {
       let { core, commits } = stub({
         stored: {
           'person-1.json': cardFile({ firstName: 'Original' }, PERSON),
@@ -1041,6 +1041,7 @@ module(basename(import.meta.filename), function () {
           {
             op: 'update',
             href: `${REALM}person-1`,
+            acceptsExtendedType: true,
             document: {
               data: {
                 type: 'card',
@@ -1061,6 +1062,30 @@ module(basename(import.meta.filename), function () {
         PERSON,
         'the card is still a Person',
       );
+    });
+    test('a plain patch naming a type the card extends is still refused as a type change', async function (assert) {
+      let { core, commits } = stub({
+        stored: {
+          'person-1.json': cardFile({ firstName: 'Original' }, PERSON),
+        },
+        chains: { Person: PERSON_CHAIN },
+      });
+      let failed = await refusal(core, [
+        {
+          op: 'update',
+          href: `${REALM}person-1`,
+          document: {
+            data: {
+              type: 'card',
+              attributes: { firstName: 'Patched' },
+              meta: { adoptsFrom: CONTACT },
+            },
+          },
+        },
+      ]);
+
+      assert.strictEqual(failed?.status, 400, 'the type change is refused');
+      assert.strictEqual(commits.length, 0, 'nothing is committed');
     });
     test('realm-managed keys in a patch never reach the file', async function (assert) {
       let { core, commits } = stub({

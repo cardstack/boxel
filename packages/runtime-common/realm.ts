@@ -9341,6 +9341,11 @@ export class Realm {
         transformed,
         batchEntry: {
           ...batchEntryFor(entry, definition),
+          // An update sent as an operation may name a type the card extends:
+          // its caller may know the card only by the type a grant names.
+          ...(definition.base === 'update'
+            ? { acceptsExtendedType: true }
+            : {}),
           ...(pending
             ? {
                 admit: (judged: AdmissionSubject | undefined) =>
@@ -10376,9 +10381,20 @@ export class Realm {
           if (!isResolvedCodeRef(absolute)) {
             return undefined;
           }
-          return (
-            await this.#requestDefinitionLookup.lookupDefinitionEntry(absolute)
-          ).types;
+          try {
+            return (
+              await this.#requestDefinitionLookup.lookupDefinitionEntry(
+                absolute,
+              )
+            ).types;
+          } catch (err: unknown) {
+            // A definition that can't be read just now is retried by the
+            // caller; one that doesn't exist leaves no chain to name.
+            if (isOperationFailure(err) && err.error.status === 503) {
+              throw err;
+            }
+            return undefined;
+          }
         },
         // The same parse every card response reads its realm info from, minus
         // the half that response carries. An executor never opens the realm's

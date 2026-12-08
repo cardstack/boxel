@@ -4,6 +4,7 @@ import {
   meta,
   rri,
   type BaseOperation,
+  type CardErrorJSONAPI,
   type CardResourceMeta,
   type Loader,
   type ResolvedCodeRef,
@@ -205,6 +206,15 @@ export async function loadOperationType(
 // the card carries, or send one it doesn't, which the realm then refuses; it
 // cannot make the realm run anything the card's own type and the policy don't
 // allow.
+// Whether a card that didn't load may be stood in for: it answered as one the
+// user can't read, which a realm reports as unauthorized, forbidden, or not
+// found. Any other failure, such as a card whose module is broken or a network
+// error, is the card's own problem, and a stand-in would hide it behind
+// whatever the realm then says about the operation.
+export function mayStandIn(error: CardErrorJSONAPI): boolean {
+  return [401, 403, 404].includes(error.status) && !error.meta?.indexError;
+}
+
 export async function standInForCard(
   name: string,
   type: ResolvedCodeRef,
