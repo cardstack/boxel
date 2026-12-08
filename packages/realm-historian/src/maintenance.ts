@@ -400,14 +400,20 @@ export async function maintainRepo(
 // git writes (git 2.46 and later; an older git writes version 1 whatever it
 // is asked). Git disables the filters of every layer whose version differs
 // from the newest layer's, so a chain holding an older layer is rewritten
-// whole, as one version 2 layer.
+// whole, as one version 2 layer. So is a chain that names a layer file that
+// is gone, which git otherwise only warns about.
+//
+// A git before 2.46 can't write version 2, so its rewrite leaves version 1
+// layers behind, and every later write would rewrite the graph again. Once a
+// rewrite leaves another version, this process stops rewriting.
 export async function writeCommitGraph(
   gitDir: string,
   { signal }: { signal?: AbortSignal } = {},
 ): Promise<void> {
   await removeStaleLock(join(gitDir, ...COMMIT_GRAPH_LOCK));
-  let versions = await bloomFilterVersions(gitDir);
-  let rewrite = versions.some((version) => version !== BLOOM_FILTER_VERSION);
+  let rewrite =
+    gitWritesBloomFilterVersion !== false &&
+    !(await hasOnlyBloomFilterVersion(gitDir));
   await runGit(
     gitDir,
     [
@@ -422,11 +428,30 @@ export async function writeCommitGraph(
     ],
     { signal },
   );
+  if (rewrite) {
+    gitWritesBloomFilterVersion = await hasOnlyBloomFilterVersion(gitDir);
+    if (!gitWritesBloomFilterVersion) {
+      log.warn(
+        `git wrote a commit-graph without version ${BLOOM_FILTER_VERSION} Bloom filters in ${gitDir}; it needs git 2.46 or later, and commit-graphs are no longer rewritten`,
+      );
+    }
+  }
+}
+
+// Whether the git on PATH writes `BLOOM_FILTER_VERSION` filters, learned from
+// the first rewrite, and undefined until then.
+let gitWritesBloomFilterVersion: boolean | undefined;
+
+async function hasOnlyBloomFilterVersion(gitDir: string): Promise<boolean> {
+  return (await bloomFilterVersions(gitDir)).every(
+    (version) => version === BLOOM_FILTER_VERSION,
+  );
 }
 
 // The Bloom filter version of each layer of the commit-graph chain that has
 // filters, oldest layer first, from the header of the layer's Bloom Data
-// chunk (`BDAT`).
+// chunk (`BDAT`). A layer the chain names whose file is gone reads as
+// version 0.
 export async function bloomFilterVersions(gitDir: string): Promise<number[]> {
   let directory = join(gitDir, 'objects', 'info', 'commit-graphs');
   let chain = await ifPresent(
@@ -435,7 +460,14 @@ export async function bloomFilterVersions(gitDir: string): Promise<number[]> {
   );
   let versions: number[] = [];
   for (let layer of chain.split('\n').filter(Boolean)) {
-    let bytes = await readFile(join(directory, `graph-${layer}.graph`));
+    let bytes = await ifPresent(
+      readFile(join(directory, `graph-${layer}.graph`)),
+      undefined,
+    );
+    if (!bytes) {
+      versions.push(0);
+      continue;
+    }
     let chunkCount = bytes[6];
     for (let i = 0; i < chunkCount; i++) {
       let entry = 8 + i * 12;

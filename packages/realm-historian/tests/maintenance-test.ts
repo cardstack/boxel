@@ -519,7 +519,7 @@ module('maintenance', (hooks) => {
     assert.strictEqual(await fsck(gitDir), '');
   });
 
-  test('a commit-graph chain with a version 1 Bloom filter layer is rewritten as one version 2 layer', async (assert) => {
+  test('a commit-graph chain with a version 1 Bloom filter layer, or a missing layer, is rewritten as one version 2 layer', async (assert) => {
     let first = await writeLooseHistory(gitDir, 50);
     await git(
       gitDir,
@@ -546,7 +546,7 @@ module('maintenance', (hooks) => {
       [...(await graphCommits(gitDir))].sort(),
       [...first, ...second].sort(),
     );
-    await writeLooseHistory(gitDir, 5, {
+    let third = await writeLooseHistory(gitDir, 5, {
       from: 55,
       parent: second[second.length - 1],
     });
@@ -557,6 +557,27 @@ module('maintenance', (hooks) => {
       'a version 2 chain gains a layer rather than being rewritten',
     );
     assert.strictEqual((await graphCommits(gitDir)).size, 60);
+
+    let graphs = join(gitDir, 'objects', 'info', 'commit-graphs');
+    let [oldest] = (await readFile(join(graphs, 'commit-graph-chain'), 'utf8'))
+      .trim()
+      .split('\n');
+    await rm(join(graphs, `graph-${oldest}.graph`));
+    let fourth = await writeLooseHistory(gitDir, 5, {
+      from: 60,
+      parent: third[third.length - 1],
+    });
+    assert.deepEqual(await bloomFilterVersions(gitDir), [0, 2]);
+    await writeCommitGraph(gitDir);
+    assert.deepEqual(
+      await bloomFilterVersions(gitDir),
+      [2],
+      'a chain missing a layer file is rewritten whole',
+    );
+    assert.deepEqual(
+      [...(await graphCommits(gitDir))].sort(),
+      [...first, ...second, ...third, ...fourth].sort(),
+    );
   });
 
   test('after a pass the repo clones over a file URL and over dumb HTTP from a static file server', async (assert) => {

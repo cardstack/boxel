@@ -12,11 +12,11 @@
 # owns git's security updates: bump GIT_VERSION and GIT_SHA256 together, from
 # https://mirrors.edge.kernel.org/pub/software/scm/git/sha256sums.asc.
 #
-# The build keeps HTTPS transport, which the realm server's deploy uses to
-# clone the catalog, and leaves out what neither image uses: Perl, Python,
-# OpenSSL (only `git imap-send` uses it), Tcl/Tk and translations. It leaves
-# out git's optional Rust code too, which needs Cargo to build; git plans to
-# require it from 3.0. The final image needs libcurl4 at runtime.
+# The build keeps HTTPS transport, through libcurl, for anyone who fetches
+# from inside a container, and leaves out what neither image uses: Perl,
+# Python, OpenSSL (only `git imap-send` uses it), Tcl/Tk and translations. It
+# leaves out git's optional Rust code too, which needs Cargo to build; git
+# plans to require it from 3.0. The final image needs libcurl4 at runtime.
 
 set -eu
 
@@ -31,7 +31,7 @@ apt-get install -y --no-install-recommends \
 
 cd /tmp
 curl -fsSLo git.tar.xz \
-  "https://mirrors.edge.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz"
+  "https://cdn.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz"
 echo "${GIT_SHA256}  git.tar.xz" | sha256sum -c -
 tar -xJf git.tar.xz
 cd "git-${GIT_VERSION}"

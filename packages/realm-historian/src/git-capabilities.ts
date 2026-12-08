@@ -7,9 +7,9 @@
 // from 2.27, and with several only from 2.51, so a reader with several path
 // filters on an older git walks every commit's trees. The probe builds a
 // two-commit repo in a temporary directory, writes its commit-graph with
-// Bloom filters of the version maintenance writes, and runs `git log` with one path filter and then two. Git
-// reports a "bloom" "statistics" event to trace2 only when it used the
-// filters.
+// Bloom filters of the version maintenance writes, and runs `git log` with
+// one path filter and then two. Git reports a "bloom" "statistics" event to
+// trace2 only when it used the filters.
 
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';

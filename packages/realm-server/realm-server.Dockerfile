@@ -1,8 +1,9 @@
 # syntax=docker/dockerfile:1
 
 # git, built in a stage of its own by the script realm-historian's image
-# builds it with, so the realm server reads the history repos with the git
-# that wrote them (packages/realm-historian/docker/build-git.sh).
+# builds it with, so that once the realm server reads the history repos, it
+# reads them with the git that wrote them
+# (packages/realm-historian/docker/build-git.sh).
 FROM node:24.22.1-slim AS git
 COPY packages/realm-historian/docker/build-git.sh /tmp/build-git.sh
 RUN sh /tmp/build-git.sh
