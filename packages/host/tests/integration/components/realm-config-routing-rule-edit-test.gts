@@ -1707,6 +1707,68 @@ module(
         .doesNotExist();
     });
 
+    test('a new card for a status page keeps what else the rule holds', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([
+        {
+          path: '404',
+          card: './Pet/gone',
+          name: 'lost',
+          routes: [{ path: '/more', redirectTo: '/a' }],
+        },
+        { path: '500' },
+      ]);
+      let storedRules = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules;
+      };
+
+      assert
+        .dom(
+          '[data-test-status-page="404"] [data-test-status-page-other-fields]',
+        )
+        .containsText(
+          'name, routes',
+          'the field names what the rule holds besides its card',
+        );
+      assert
+        .dom('[data-test-status-page="500"] [data-test-status-page-no-card]')
+        .exists('a rule with no card says so');
+      assert
+        .dom('[data-test-status-page="500"] [data-test-status-page-missing]')
+        .doesNotExist('a rule with no card has no card that cannot be loaded');
+      assert
+        .dom(
+          '[data-test-status-page="500"] [data-test-status-page-other-fields]',
+        )
+        .doesNotExist();
+
+      await click(
+        '[data-test-status-page="404"] [data-test-status-page-choose]',
+      );
+      await waitFor(
+        `[data-test-card-chooser-modal] [data-test-item-button="${testRealmURL}Pet/mango"]`,
+      );
+      await click(
+        `[data-test-card-chooser-modal] [data-test-item-button="${testRealmURL}Pet/mango"]`,
+      );
+      await click('[data-test-card-chooser-go-button]');
+
+      await waitForAsync(
+        async () => (await storedRules())[0]?.card === './Pet/mango',
+      );
+      assert.deepEqual(
+        (await storedRules())[0],
+        {
+          path: '404',
+          card: './Pet/mango',
+          name: 'lost',
+          routes: [{ path: '/more', redirectTo: '/a' }],
+        },
+        'only the card of the rule changes',
+      );
+    });
+
     test('removing a status page removes every rule that names it, and keeps the focus', async function (assert) {
       let { adapter } = await renderRealmConfigEdit([
         { path: '404', card: './Pet/mango' },

@@ -533,15 +533,22 @@ class HostRoutesEditorState {
     return this.read().rules.find((rule) => statusPageOf(rule) === status);
   };
 
-  // What validation says about a status page, ready to show. The status
+  // The status page rules and what validation says about them. The status
   // pages are validated apart from the routes, which they take no part in.
-  statusPageWarnings = (status: StatusPagePath): string[] => {
+  @cached
+  private get statusPageValidation() {
     let rules = this.read().rules.filter((rule) => statusPageOf(rule));
-    if (rules.length === 0) {
-      return [];
-    }
-    let validation = this.validate(rules.map((rule) => this.rawRule(rule)));
-    return (validation?.warnings ?? [])
+    let validation =
+      rules.length > 0
+        ? this.validate(rules.map((rule) => this.rawRule(rule)))
+        : undefined;
+    return { rules, warnings: validation?.warnings ?? [] };
+  }
+
+  // What validation says about one status page, ready to show.
+  statusPageWarnings = (status: StatusPagePath): string[] => {
+    let { rules, warnings } = this.statusPageValidation;
+    return warnings
       .filter(
         (warning) =>
           (warning.code as string) === 'invalid-status-page' &&
@@ -1295,10 +1302,15 @@ export class HostRoutesEditor extends GlimmerComponent<HostRoutesEditorSignature
     ];
   }
 
-  // Names the card of a status page, or with no card removes the page. The
-  // page gets one new rule with only `card`, in place of every rule that
-  // named it.
+  // Names the card of a status page, or with no card removes the page. A
+  // rule that names the page already keeps everything else it holds: only
+  // its `card` changes. With no card, every rule that names the page goes.
   @action private setStatusPage(status: StatusPagePath, card?: string) {
+    let named = this.allRules.find((rule) => statusPageOf(rule) === status);
+    if (card && named) {
+      named.card = card;
+      return;
+    }
     let rules = this.allRules.filter((rule) => statusPageOf(rule) !== status);
     if (card) {
       let rule = this.args.createRule();
@@ -1441,18 +1453,51 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
     }
   }
 
-  private cardResource = this.args.context?.getCard(this, () => this.cardURL);
+  // Read when the field first needs the card, and again when the context
+  // changes: the context can come after the field does.
+  @cached
+  private get cardResource() {
+    return this.args.context?.getCard(this, () => this.cardURL);
+  }
 
   private get card(): CardDef | undefined {
     return this.cardURL ? this.cardResource?.card : undefined;
   }
 
+  // The rule names a card, and the card cannot be loaded.
   private get cardMissing(): boolean {
     return Boolean(
-      this.args.rule &&
+      this.cardId &&
       !this.card &&
       (!this.cardURL || this.cardResource?.cardError),
     );
+  }
+
+  // The rule names the page and no card.
+  private get cardNotNamed(): boolean {
+    return Boolean(this.args.rule && !this.cardId);
+  }
+
+  // What the rule holds besides its card, by the names realm.json has for
+  // them. The field shows none of it, and "Remove" removes it with the rule.
+  private get otherFields(): string | undefined {
+    let { rule } = this.args;
+    if (!rule) {
+      return undefined;
+    }
+    let slot = instanceSlot(rule);
+    let names = [
+      ...(['name', 'redirectTo', 'statusCode', 'parent'] as const).filter(
+        (key) => rule[key] != null && !isBlank(rule[key]),
+      ),
+      ...(['type', 'where', 'match'] as const).filter((key) => {
+        let value = rule[key] as object | null | undefined;
+        return value != null && Object.keys(value).length > 0;
+      }),
+      ...(slot && slot.kind !== 'not-set' ? ['instance'] : []),
+      ...((rule.routes ?? []).length > 0 ? ['routes'] : []),
+    ];
+    return names.length > 0 ? names.join(', ') : undefined;
   }
 
   @action private choose() {
@@ -1526,6 +1571,7 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
                   @size='s'
                   @icon={{unless @rule PlusIcon}}
                   @busy={{this.chooseTask.isRunning}}
+                  @disabled={{not @realmURL}}
                   {{on 'click' this.choose}}
                   data-status-page-choose
                   data-test-status-page-choose
@@ -1561,8 +1607,28 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
                 This card can’t be loaded, so visitors see the standard page.
                 Choose another card.
               </Alert>
+            {{else if this.cardNotNamed}}
+              <Alert
+                @tone='warning'
+                role='status'
+                data-test-status-page-no-card
+              >
+                This page has no card, so visitors see the standard page. Choose
+                a card.
+              </Alert>
             {{/if}}
           {{/each}}
+          {{#if this.otherFields}}
+            <Alert
+              @tone='warning'
+              role='status'
+              data-test-status-page-other-fields
+            >
+              In realm.json, this rule also sets
+              {{this.otherFields}}. The site uses only the card, and “Remove”
+              removes the whole rule.
+            </Alert>
+          {{/if}}
           <span class='hint' data-test-status-page-hint>{{@page.hint}}</span>
         </div>
       </div>
