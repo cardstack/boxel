@@ -262,13 +262,23 @@ export async function assertPlanAuthorized(
   plan: RevertPlan,
   decision: GateDecision | undefined,
 ): Promise<void> {
-  let visibility = new HistoryVisibility(core, decision);
+  // A file the plan restores is judged by the content it would hold too, so
+  // a policy card deleted since the revision isn't written back.
+  let planned = new Map(plan.changes.map((change) => [change.path, change]));
+  let visibility = new HistoryVisibility(core, decision, async (_, path) => {
+    let change = planned.get(path);
+    return change &&
+      change.action !== 'delete' &&
+      typeof change.content === 'string'
+      ? change.content
+      : undefined;
+  });
   if (!visibility.grantOnly) {
     return;
   }
   for (let { path } of [...plan.changes, ...plan.notRestorable]) {
     if (
-      (await visibility.hides(path)) ||
+      (await visibility.hidesAt(path, ['planned'])) ||
       (decision?.kind === 'granted' &&
         !grantCoversPath(decision.grant, { path, kind: 'file' }))
     ) {
