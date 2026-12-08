@@ -70,6 +70,7 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=ai_batches \
   --exclude-table-and-children=unrecorded_ai_batches \
   --exclude-table-and-children=ai_batch_requests \
+  --exclude-table-and-children=ai_batch_submits \
   --exclude-table-and-children=automation_files \
   --exclude-table-and-children=automation_storage_days \
   --exclude-table-and-children=invalidation_watches \

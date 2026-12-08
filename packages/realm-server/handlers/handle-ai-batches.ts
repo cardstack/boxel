@@ -19,6 +19,9 @@ import {
   logger,
   recordAIBatch,
   recordAIBatchState,
+  recordAIBatchSubmit,
+  recordAIBatchSubmitReported,
+  dropAIBatchSubmit,
   type AIBatch,
   type AIBatchRequest,
   type AutomationRun,
@@ -42,6 +45,7 @@ import {
   sendResponseForUnprocessableEntity,
 } from '../middleware/index.ts';
 import { outboundLogContext } from '../lib/proxy-forward.ts';
+import { outboundSettings } from '../lib/outbound/client.ts';
 import { currentPricing } from '../lib/pricing.ts';
 import { checkAutomationModel } from '../lib/automation-models.ts';
 import {
@@ -329,6 +333,29 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
       estimatedUsd: estimated.estimate.usd,
       runAIReservation: reservationId,
     };
+    // The submit is recorded before it is sent, so a process stop before
+    // its outcome is known leaves a record the settle job reports. A submit
+    // that can't be recorded isn't sent.
+    try {
+      await recordAIBatchSubmit(dbAdapter, {
+        ...unrecorded,
+        // The submit waits for OpenRouter's answer at most the outbound
+        // total timeout, so the settle job knows when no live handler can
+        // still close the record.
+        answerBy: new Date(Date.now() + outboundSettings().totalTimeoutMs),
+      });
+    } catch (error) {
+      await release();
+      log.error(`could not record the batch submit of run ${run.id}`, error);
+      await sendResponseForSystemError(
+        ctxt,
+        'The batch submit could not be recorded, so it was not sent',
+      );
+      return;
+    }
+    let submitKnown = () => closeSubmitRecord(dbAdapter, reservationId, 'drop');
+    let submitReported = () =>
+      closeSubmitRecord(dbAdapter, reservationId, 'reported');
 
     let deadline = new Date(Date.now() + deadlineSeconds * 1000);
     let callbackURL = args.callbackURL
@@ -344,6 +371,7 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
     });
     if (answer.kind === 'not-sent') {
       await release();
+      await submitKnown();
       return;
     }
     if (answer.kind === 'unknown') {
@@ -355,6 +383,7 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
         tags: { 'ai-batch-submit': 'outcome-unknown' },
         extra: unrecorded,
       });
+      await submitReported();
       return;
     }
     let { status, json, text } = answer;
@@ -370,6 +399,7 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
         tags: { 'ai-batch-submit': 'outcome-unknown' },
         extra: unrecorded,
       });
+      await submitReported();
       sendJson(ctxt, status, text);
       return;
     }
@@ -378,6 +408,7 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
       // balance can't cover it, a 400 for a body it won't take): nothing was
       // submitted, so nothing is recorded or reserved.
       await release();
+      await submitKnown();
       log.warn(
         `OpenRouter refused a batch for run ${run.id} with status ${status}`,
       );
@@ -395,6 +426,7 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
         tags: { 'ai-batch-submit': 'outcome-unknown' },
         extra: unrecorded,
       });
+      await submitReported();
       await sendResponseForSystemError(
         ctxt,
         'OpenRouter answered the batch submit with no batch',
@@ -419,6 +451,7 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
         expiresAt: batch.expiresAt,
         state: batch.status,
       });
+      await submitKnown();
     } catch (error) {
       // The batch is submitted and will be charged to the platform, but
       // nothing records it to bill. Reported with everything needed to
@@ -429,6 +462,7 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
         tags: { 'ai-batch-submit': 'not-recorded' },
         extra: { batchId: batch.id, ...unrecorded },
       });
+      await submitReported();
       await sendResponseForSystemError(
         ctxt,
         'The batch was submitted but could not be recorded',
@@ -1155,6 +1189,30 @@ async function sendToOpenRouter(
       );
       return { kind: 'unknown', error };
     }
+  }
+}
+
+// Closes the record of a batch submit once the handler knows what came of
+// it: `drop` when OpenRouter refused it, it never left, or its batch's row is
+// written; `reported` when its outcome is unknown and Sentry has the report.
+// A record left open is reported by the settle job, which drops it first if
+// the batch's row exists, so a failure here costs at most one more report.
+async function closeSubmitRecord(
+  dbAdapter: DBAdapter,
+  runAIReservation: string,
+  how: 'drop' | 'reported',
+): Promise<void> {
+  try {
+    if (how === 'drop') {
+      await dropAIBatchSubmit(dbAdapter, runAIReservation);
+    } else {
+      await recordAIBatchSubmitReported(dbAdapter, runAIReservation);
+    }
+  } catch (error) {
+    log.warn(
+      `could not close the record of the batch submit holding reservation ${runAIReservation}; the settle job reports it if its batch has no row`,
+      error,
+    );
   }
 }
 
