@@ -54,6 +54,7 @@ const REQUEST_MEMBERS = [
   ...CALL_API_BODY_KINDS,
   'perInstance',
   'keyKind',
+  'idempotency',
 ] as const;
 
 function isUnknown(value: unknown): boolean {
@@ -68,6 +69,20 @@ function keyKindHasUnknown(keyKind: unknown): boolean {
     Boolean(keyKind) &&
     typeof keyKind === 'object' &&
     Object.values(keyKind as object).some(isUnknown)
+  );
+}
+
+// `idempotency.key` accepts any typed reference (including `UNKNOWN`), whereas
+// `header`, `ttlSeconds` and `onReplay` must be literal values if present.
+function idempotencyHasUnknown(idempotency: unknown): boolean {
+  if (!idempotency || typeof idempotency !== 'object') {
+    return false;
+  }
+  let raw = idempotency as Record<string, unknown>;
+  return (
+    isUnknown(raw.header) ||
+    isUnknown(raw.ttlSeconds) ||
+    isUnknown(raw.onReplay)
   );
 }
 
@@ -296,7 +311,8 @@ function makeRule(check: Check): Rule.RuleModule {
           if (
             typeof declaration.url !== 'string' ||
             REQUEST_MEMBERS.some((member) => isUnknown(declaration[member])) ||
-            keyKindHasUnknown(declaration.keyKind)
+            keyKindHasUnknown(declaration.keyKind) ||
+            idempotencyHasUnknown(declaration.idempotency)
           ) {
             return;
           }
