@@ -189,7 +189,44 @@ export interface QueuePublisher {
   publish: <TResult = PgPrimitive>(
     args: QueuePublishArgs<TResult>,
   ) => Promise<Job<TResult>>;
+  // Moves the work of `fromJobId`, a job still running, into `toJobId`, a job
+  // queued behind it in the same lane: the running job's args are merged into
+  // the queued job by its type's coalesce rule, exactly as a publish of them
+  // would have been had it arrived while the queued job was pending. The
+  // running job then ends with `handedOffResult(toJobId)`, and whoever waits
+  // on it is moved to the queued job (see `handedOffTo`).
+  //
+  // True when the queued job now carries the running job's work. False when it
+  // can't: the queued job was claimed or finished, the running job is no
+  // longer running, or the coalesce rule would not merge the two. Absent on a
+  // queue whose waiters can't be moved, which runs every job to its end.
+  handOff?: (args: { fromJobId: number; toJobId: number }) => Promise<boolean>;
   destroy: () => Promise<void>;
+}
+
+// The result of a job that handed its work to another job (see
+// `QueuePublisher.handOff`). The job resolves, but nothing it was asked to do
+// is done until the job it names is: a waiter on it is moved to that job and
+// settles with that job's result, which carries its work.
+export interface HandedOffResult {
+  handedOffTo: number;
+}
+
+export function handedOffResult(toJobId: number): HandedOffResult {
+  return { handedOffTo: toJobId };
+}
+
+// The job a resolved job's result hands its work to, if it handed it off.
+export function handedOffTo(result: unknown): number | undefined {
+  if (
+    result &&
+    typeof result === 'object' &&
+    !Array.isArray(result) &&
+    typeof (result as Record<string, unknown>).handedOffTo === 'number'
+  ) {
+    return (result as HandedOffResult).handedOffTo;
+  }
+  return undefined;
 }
 
 export interface QueuePublishRequest {
@@ -253,6 +290,10 @@ export interface QueueCoalesceContext {
   // in-flight target. Handlers must verify the running job's existing
   // work covers the incoming request before joining.
   inFlightCandidates: QueueCoalesceCandidate[];
+  // Set when `incoming` is a running job handing its work off rather than a
+  // publish (see `QueuePublisher.handOff`), so a handler can mark the job it
+  // merges into as one that received another job's work.
+  handOff?: boolean;
 }
 
 export type QueueCoalesceJoinUpdate = Partial<

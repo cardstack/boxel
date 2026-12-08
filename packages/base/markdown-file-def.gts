@@ -65,7 +65,6 @@ function normalizeMarkdown(markdown: string): string {
   return markdown.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 }
 
-// content-tag misparses backticks inside regex literals in .gts files
 const FENCED_CODE_RE = new RegExp('```[\\s\\S]*?```', 'g');
 const INLINE_CODE_RE = new RegExp('`([^`]+)`', 'g');
 

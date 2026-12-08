@@ -1,8 +1,9 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
+import { bool, or } from '@cardstack/pretui/helpers';
+
 import { LoadingIndicator } from '@cardstack/boxel-ui/components';
 
-import { bool, or } from '@cardstack/boxel-ui/helpers';
 import { CheckMark, IconPencilCrossedOut } from '@cardstack/boxel-ui/icons';
 
 interface Signature {

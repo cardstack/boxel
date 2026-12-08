@@ -4922,7 +4922,18 @@ export default class RunRealmCodeTool extends HostBaseTool<
     // own. In one the user can only write, the realm refuses each read,
     // including the read that a write to a file makes first. A user the realm
     // admits only through its policy runs too, and the realm decides each
-    // call: it serves what the policy grants and refuses the rest.
+    // call: it serves what the policy grants and refuses the rest. The host
+    // learns that from the session, so a refusal first signs in again: a
+    // session minted before the realm named its policy, or before the realm
+    // put the claim on sessions at all, would otherwise say none judges them.
+    if (realmURL && !this.mayRunIn(realmURL)) {
+      try {
+        await this.realm.reauthenticate(this.realmRootURL(realmURL));
+      } catch {
+        // A sign-in that fails leaves the session as it was, and the run is
+        // refused on it below.
+      }
+    }
     if (!realmURL || !this.mayRunIn(realmURL)) {
       throw new Error(`The current user cannot read or write ${realmInput}`);
     }

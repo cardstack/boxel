@@ -392,7 +392,7 @@ function uncheckedKeyApprovals(retry: string): AutomationRouteError {
 
 // Key approvals as a route answers them: whether every one is there, the
 // version a confirmation approving the rest names (`confirmationOf`: the
-// version and its `callApiCalls` cap), and each operation's state. The owner
+// capability and every cap), and each operation's state. The owner
 // of a share a missing approval names is shown to `caller` only as the
 // key-share listings show a share's owner (`namedToViewer`, ADR 011: a person
 // named with the caller in the share's realm), and is null otherwise.

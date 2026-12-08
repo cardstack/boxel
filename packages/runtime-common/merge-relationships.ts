@@ -5,11 +5,21 @@ import { relationshipEntries } from './relationship-utils.ts';
 // can be cleared, a list can shrink or empty, and a field that changed between
 // linksTo and linksToMany takes its new shape. Relationships the patch leaves
 // out are kept, and so is a stored linksTo the patch names only by a local id.
+//
+// One exception: a link of a containsMany item the array no longer has. Such
+// links are keyed by the item's position (`<field>.<n>.<link>`), and when
+// `patchedAttributes` replaces the array with a shorter one, no item is left at
+// position `n` to hold the link, so it goes unless the patch names it. The
+// links of the items the array still has are kept, as for any relationship.
 export function mergeRelationships(
   relData: LooseCardResource['relationships'],
   otherRelData: LooseCardResource['relationships'],
+  patchedAttributes?: Record<string, unknown>,
 ): LooseCardResource['relationships'] {
-  let stored = _formatForMerge(relData);
+  let stored = withoutLinksPastArrayEnds(
+    _formatForMerge(relData),
+    arrayLengths(patchedAttributes),
+  );
   let patched = Object.entries(
     _formatForMerge(normalizeEmptyLists(otherRelData)),
   ).filter(
@@ -20,6 +30,61 @@ export function mergeRelationships(
       ),
   );
   return _revertMergeFormat({ ...stored, ...Object.fromEntries(patched) });
+}
+
+// The length of every array a patch's attributes hold, by dotted path, the
+// arrays inside its items included (`rules.0.routes`). `null` replaces a
+// containsMany with no items. Objects are merged rather than replaced, so
+// their members are walked too.
+function arrayLengths(
+  attributes: unknown,
+  prefix = '',
+  lengths = new Map<string, number>(),
+): Map<string, number> {
+  if (!attributes || typeof attributes !== 'object') {
+    return lengths;
+  }
+  for (let [name, value] of Object.entries(attributes)) {
+    let path = `${prefix}${name}`;
+    if (value === null) {
+      lengths.set(path, 0);
+    } else if (Array.isArray(value)) {
+      lengths.set(path, value.length);
+      value.forEach((item, index) =>
+        arrayLengths(item, `${path}.${index}.`, lengths),
+      );
+    } else if (typeof value === 'object') {
+      arrayLengths(value, `${path}.`, lengths);
+    }
+  }
+  return lengths;
+}
+
+// `stored` without the links held by an item past the end of an array in
+// `lengths`: `<array>.<n>.<link>` with `n` at or after the array's length.
+// A linksToMany's own members, `<field>.<n>`, have nothing after the index,
+// so they are never taken for an item's link.
+function withoutLinksPastArrayEnds(
+  stored: Record<string, Relationship | Relationship[]>,
+  lengths: Map<string, number>,
+): Record<string, Relationship | Relationship[]> {
+  if (lengths.size === 0) {
+    return stored;
+  }
+  return Object.fromEntries(
+    Object.entries(stored).filter(([fieldName]) => {
+      for (let [path, length] of lengths) {
+        if (!fieldName.startsWith(`${path}.`)) {
+          continue;
+        }
+        let index = /^(\d+)\./.exec(fieldName.slice(path.length + 1));
+        if (index && Number(index[1]) >= length) {
+          return false;
+        }
+      }
+      return true;
+    }),
+  );
 }
 
 // A linksTo whose card has only a local id, such as one another realm is

@@ -7,10 +7,7 @@ import {
   renderSessionSecret,
   VirtualNetwork,
 } from '@cardstack/runtime-common';
-import {
-  buildCreatePrerenderAuth,
-  mintsRenderSessions,
-} from '../prerender/auth.ts';
+import { buildCreatePrerenderAuth } from '../prerender/auth.ts';
 import { renderActorFor } from '../prerender/render-runner.ts';
 import { verifyJWT } from '../jwt.ts';
 import {
@@ -155,48 +152,6 @@ module(basename(import.meta.filename), function () {
         undefined,
         `the token for ${realm} is not a render session`,
       );
-    }
-  });
-
-  test('until render sessions are switched on, a realm-authority session is the older one, under the bare seed', function (assert) {
-    let createPrerenderAuth = buildCreatePrerenderAuth(
-      secretSeed,
-      'http://realm-server.example',
-      undefined,
-      { mintRenderSessions: () => false },
-    );
-    let realm = 'http://localhost:4202/test/';
-    let sessions = JSON.parse(
-      createPrerenderAuth(
-        userId,
-        { [realm]: ['read', 'realm-owner'] },
-        { realmAuthority: true },
-      ),
-    ) as Record<string, string>;
-    let claims = verifyJWT(sessions[realm], secretSeed);
-    assert.true(claims.realmAuthority, 'it carries realm authority');
-    assert.strictEqual(
-      claims.renderSession,
-      undefined,
-      'it is not a render session',
-    );
-  });
-
-  test('render sessions are minted only when BOXEL_MINT_RENDER_SESSIONS is true', function (assert) {
-    let saved = process.env.BOXEL_MINT_RENDER_SESSIONS;
-    try {
-      delete process.env.BOXEL_MINT_RENDER_SESSIONS;
-      assert.false(mintsRenderSessions(), 'off when unset');
-      process.env.BOXEL_MINT_RENDER_SESSIONS = 'false';
-      assert.false(mintsRenderSessions(), 'off when false');
-      process.env.BOXEL_MINT_RENDER_SESSIONS = 'true';
-      assert.true(mintsRenderSessions(), 'on when true');
-    } finally {
-      if (saved === undefined) {
-        delete process.env.BOXEL_MINT_RENDER_SESSIONS;
-      } else {
-        process.env.BOXEL_MINT_RENDER_SESSIONS = saved;
-      }
     }
   });
 

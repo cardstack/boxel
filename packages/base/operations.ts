@@ -5,6 +5,7 @@ import {
   CALL_API_KEY_KINDS,
   type CallApiKeyKind,
   codeRefForDef,
+  declaredDirectoryProblem,
   type CallApiResponse,
   getOperationsTransport,
   identifyCard,
@@ -607,6 +608,19 @@ export interface CreateOperationDeclaration extends OperationCommon {
   // program instead.
   readonly of?: CardDefConstructor | (() => CardDefConstructor);
   readonly fill?: FillClause;
+  // The directory the cards this creates are stored in when the caller names
+  // neither a directory nor a creation path: the realm setting it is read
+  // from, and the directory used where the realm doesn't set it, such as
+  // `{ setting: 'submissionDirectory', default: 'submissions/' }`. A caller
+  // who can't read the realm always creates here, unless they name a creation
+  // path this create allows. The realm still picks such a caller's card id. A
+  // directory ends in `/`, and `/` is the realm's root.
+  readonly directory?: { setting: string; default: string };
+  // Let a caller who can't read the realm name the path the card is stored
+  // at. A caller who can read the realm may always name one. A create at a
+  // path that is taken is refused, so such a caller learns whether a path
+  // inside the grant's paths is taken: opting in accepts that.
+  readonly allowCreationPath?: boolean;
 }
 
 export interface UpdateOperationDeclaration extends OperationCommon {
@@ -1047,16 +1061,17 @@ const CLAUSE_KEYS: Record<BaseOperationName, readonly string[]> = {
   ],
 };
 
-// Keys that shape how a base operation answers rather than describing work for
-// it to do. They are legal only on the base named here — a `links` on a
-// `create` would be read by nothing, and a key that is quietly ignored is
-// worse than one that is refused — and they are not clauses, so a declaration
-// carrying one may still express its work with a raw `transformations`
-// program.
+// Keys that shape how a base operation answers, or where a create stores its
+// card, rather than describing work for it to do. They are legal only on the
+// base named here — a `links` on a `create` would be read by nothing, and a
+// key that is quietly ignored is worse than one that is refused — and they
+// are not clauses, so a declaration carrying one may still express its work
+// with a raw `transformations` program.
 const MODIFIER_KEYS: Partial<Record<BaseOperationName, readonly string[]>> = {
   read: ['links', 'html'],
   query: ['links', 'html'],
   callApi: ['perInstance', 'keyKind'],
+  create: ['directory', 'allowCreationPath'],
 };
 
 // Clauses without which an authored declaration names no work at all: a
@@ -1555,6 +1570,18 @@ function assertValidDeclaration(
   }
   if (declaration.html !== undefined) {
     assertValidHtmlDeclaration(label, base, declaration.html);
+  }
+  if (declaration.directory !== undefined) {
+    let problem = declaredDirectoryProblem(declaration.directory);
+    if (problem) {
+      throw new Error(`${label}: ${problem}`);
+    }
+  }
+  if (
+    declaration.allowCreationPath !== undefined &&
+    typeof declaration.allowCreationPath !== 'boolean'
+  ) {
+    throw new Error(`${label}: \`allowCreationPath\` must be a boolean`);
   }
   if (declaration.input !== undefined) {
     assertBxlProgram(label, 'input', declaration.input);

@@ -351,6 +351,7 @@ export function createRemotePrerenderer(
       priority,
       runRealm,
       timeoutMs,
+      tabWaitMs,
     }) {
       return await requestWithRetry<RunCommandResponse>(
         'run-command',
@@ -367,6 +368,7 @@ export function createRemotePrerenderer(
           commandInput,
           ...(priority !== undefined ? { priority } : {}),
           ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+          ...(tabWaitMs !== undefined ? { tabWaitMs } : {}),
         },
       );
     },

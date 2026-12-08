@@ -33,6 +33,7 @@ import {
 import { JobClaimHold } from '@cardstack/runtime-common/jobs/claim-hold';
 import { runSharedTest } from '@cardstack/runtime-common/helpers';
 import {
+  handedOffResult,
   heartbeatJob,
   jobHeartbeatRegistered,
   jobReleased,
@@ -1912,6 +1913,303 @@ module(basename(import.meta.filename), function () {
       }
     });
 
+    // A worker whose incremental pass for any URL named in `holds` runs until
+    // the test fulfils that URL's deferred, and returns what the deferred
+    // carries — a pass's result, or a handoff to another job. Every other
+    // pass ends at once, reporting its changes as its invalidations.
+    async function startIncrementalWorker(
+      workerId: string,
+      holds: Map<string, Deferred<unknown>> = new Map(),
+      started: Map<string, Deferred<void>> = new Map(),
+    ) {
+      await runner.destroy();
+      let worker = new PgQueueRunner({ adapter, workerId });
+      worker.register(
+        'incremental-index',
+        async (args: { changes: { url: string }[] }) => {
+          let url = args.changes[0]?.url;
+          let hold = url ? holds.get(url) : undefined;
+          if (url) {
+            started.get(url)?.fulfill();
+          }
+          if (hold) {
+            return await hold.promise;
+          }
+          return passResult(args.changes.map((change) => change.url));
+        },
+      );
+      await worker.start();
+      return worker;
+    }
+
+    function passResult(invalidations: string[]) {
+      return {
+        invalidations,
+        ignoreData: {},
+        stats: {
+          instancesIndexed: 0,
+          filesIndexed: 0,
+          instanceErrors: 0,
+          fileErrors: 0,
+          totalIndexEntries: 0,
+        },
+      };
+    }
+
+    function saveOf(realmURL: string, file: string, clientRequestId: string) {
+      return publishIncrementalIndexJob({
+        clientRequestId,
+        args: {
+          realmURL,
+          realmUsername: 'owner',
+          ignoreData: {},
+          changes: [{ url: `${realmURL}${file}`, operation: 'update' }],
+          announcesOwnWrite: true,
+        },
+      });
+    }
+
+    test('handOff merges a running job only into the pending job the coalesce rule picks', async function (assert) {
+      let realmURL = 'http://example.com/hand-off-target/';
+      let otherRealmURL = 'http://example.com/hand-off-other-lane/';
+      let release = new Deferred<unknown>();
+      let started = new Deferred<void>();
+      let worker = await startIncrementalWorker(
+        'hand-off-target-worker',
+        new Map([[`${realmURL}a.gts`, release]]),
+        new Map([[`${realmURL}a.gts`, started]]),
+      );
+      try {
+        let running = await saveOf(realmURL, 'a.gts', 'request-1');
+        await started.promise;
+        assert.false(
+          await publisher.handOff!({ fromJobId: running.id, toJobId: 0 }),
+          'nothing to merge into',
+        );
+
+        let queued = await saveOf(realmURL, 'a.gts', 'request-2');
+        let otherLane = await publishIncrementalIndexJob({
+          clientRequestId: 'request-3',
+          args: {
+            realmURL: otherRealmURL,
+            realmUsername: 'owner',
+            ignoreData: {},
+            changes: [{ url: `${otherRealmURL}a.gts`, operation: 'update' }],
+          },
+        });
+        assert.false(
+          await publisher.handOff!({
+            fromJobId: running.id,
+            toJobId: otherLane.id,
+          }),
+          "a job outside the running job's lane is not one the rule picks",
+        );
+
+        await adapter.execute(
+          `INSERT INTO job_reservations (job_id, locked_until, worker_id)
+             VALUES ($1, now() + interval '60 seconds', 'another-worker')`,
+          { bind: [queued.id] },
+        );
+        assert.false(
+          await publisher.handOff!({
+            fromJobId: running.id,
+            toJobId: queued.id,
+          }),
+          'a queued job a worker has claimed takes no more work',
+        );
+        await adapter.execute(
+          `DELETE FROM job_reservations WHERE job_id = $1`,
+          { bind: [queued.id] },
+        );
+
+        assert.true(
+          await publisher.handOff!({
+            fromJobId: running.id,
+            toJobId: queued.id,
+          }),
+          'the pending job behind the running one takes its work',
+        );
+        let [row] = (await adapter.execute(
+          `SELECT args FROM jobs WHERE id = $1`,
+          { bind: [queued.id] },
+        )) as { args: Record<string, any> }[];
+        assert.strictEqual(
+          row.args.coalescedCallers.length,
+          2,
+          "the queued job carries the running job's caller",
+        );
+        assert.true(
+          row.args.receivedHandOff,
+          'the queued job is marked as having received a handoff',
+        );
+      } finally {
+        release.fulfill(passResult([]));
+        await worker.destroy();
+      }
+    });
+
+    test('handOff refuses a job that is not running', async function (assert) {
+      await runner.destroy();
+      let realmURL = 'http://example.com/hand-off-not-running/';
+      let otherRealmURL = 'http://example.com/hand-off-not-running-other/';
+      let pending = await saveOf(realmURL, 'a.gts', 'request-1');
+      let other = await saveOf(otherRealmURL, 'a.gts', 'request-2');
+      assert.false(
+        await publisher.handOff!({ fromJobId: pending.id, toJobId: other.id }),
+        'a job no worker holds has no work in progress to hand off',
+      );
+    });
+
+    test('the waiters of a handed-off job settle with the job it handed its work to', async function (assert) {
+      let realmURL = 'http://example.com/hand-off-waiters/';
+      let release = new Deferred<unknown>();
+      let started = new Deferred<void>();
+      let worker = await startIncrementalWorker(
+        'hand-off-waiters-worker',
+        new Map([[`${realmURL}a.gts`, release]]),
+        new Map([[`${realmURL}a.gts`, started]]),
+      );
+      try {
+        let running = await saveOf(realmURL, 'a.gts', 'request-1');
+        await started.promise;
+        // Behind the running job in its lane, so it runs after the running
+        // job's handoff resolves it.
+        let queued = await saveOf(realmURL, 'b.gts', 'request-2');
+        release.fulfill(handedOffResult(queued.id));
+        let result = await running.done;
+        assert.deepEqual(
+          result.invalidations,
+          [`${realmURL}b.gts`],
+          "the running job's caller settles with the queued job's pass",
+        );
+      } finally {
+        await worker.destroy();
+      }
+    });
+
+    test('a handed-off waiter settles with a successor that had already finished, across two handoffs', async function (assert) {
+      let laneA = 'http://example.com/hand-off-chain-a/';
+      let laneB = 'http://example.com/hand-off-chain-b/';
+      let laneC = 'http://example.com/hand-off-chain-c/';
+      let holdA = new Deferred<unknown>();
+      let holdB = new Deferred<unknown>();
+      let worker = await startIncrementalWorker(
+        'hand-off-chain-worker',
+        new Map([
+          [`${laneA}a.gts`, holdA],
+          [`${laneB}b.gts`, holdB],
+        ]),
+      );
+      try {
+        let last = await saveOf(laneC, 'c.gts', 'request-c');
+        await last.done;
+        let middle = await saveOf(laneB, 'b.gts', 'request-b');
+        holdB.fulfill(handedOffResult(last.id));
+        await middle.done;
+        let first = await saveOf(laneA, 'a.gts', 'request-a');
+        holdA.fulfill(handedOffResult(middle.id));
+        let result = await first.done;
+        assert.deepEqual(
+          result.invalidations,
+          [`${laneC}c.gts`],
+          'the caller follows both handoffs to the pass that ran',
+        );
+      } finally {
+        await worker.destroy();
+      }
+    });
+
+    test('incremental dedup: a publish that changed the files it names does not attach to a running pass', async function (assert) {
+      // The running pass may have read these files before the change, so
+      // settling the publish with it would leave the index built from the
+      // bytes the change replaced. The publish queues a pass of its own even
+      // though its caller reads nothing back; an echo of a change already on
+      // disk still attaches.
+      await runner.destroy();
+      let realmURL = 'http://example.com/in-flight-own-write/';
+      let started = new Deferred<void>();
+      let release = new Deferred<void>();
+
+      let worker = new PgQueueRunner({
+        adapter,
+        workerId: 'in-flight-own-write-worker',
+      });
+      worker.register(
+        'incremental-index',
+        async (args: { changes: { url: string }[] }) => {
+          started.fulfill();
+          await release.promise;
+          return {
+            invalidations: args.changes.map((change) => change.url),
+            ignoreData: {},
+            stats: {
+              instancesIndexed: 0,
+              filesIndexed: 0,
+              instanceErrors: 0,
+              fileErrors: 0,
+              totalIndexEntries: 0,
+            },
+          };
+        },
+      );
+
+      try {
+        await worker.start();
+
+        let running = await publishIncrementalIndexJob({
+          clientRequestId: 'request-1',
+          args: {
+            realmURL,
+            realmUsername: 'owner',
+            ignoreData: {},
+            changes: [{ url: `${realmURL}a.gts`, operation: 'update' }],
+          },
+        });
+        await started.promise;
+
+        let echo = await publishIncrementalIndexJob({
+          clientRequestId: 'request-2',
+          args: {
+            realmURL,
+            realmUsername: 'owner',
+            ignoreData: {},
+            changes: [{ url: `${realmURL}a.gts`, operation: 'update' }],
+          },
+        });
+        assert.strictEqual(
+          echo.id,
+          running.id,
+          'an echo of a change already on disk attaches to the running pass',
+        );
+
+        let save = await publishIncrementalIndexJob({
+          clientRequestId: 'request-3',
+          args: {
+            realmURL,
+            realmUsername: 'owner',
+            ignoreData: {},
+            changes: [{ url: `${realmURL}a.gts`, operation: 'update' }],
+            announcesOwnWrite: true,
+          },
+        });
+        assert.notStrictEqual(
+          save.id,
+          running.id,
+          'a save of new bytes queues a pass of its own',
+        );
+        let [row] = (await adapter.execute(
+          `SELECT status, args->'announcesOwnWrite' AS announces
+             FROM jobs WHERE id = $1`,
+          { bind: [save.id] },
+        )) as { status: string; announces: boolean }[];
+        assert.strictEqual(row.status, 'unfulfilled', 'the queued pass waits');
+        assert.true(row.announces, 'the queued pass records the save');
+      } finally {
+        release.fulfill();
+        await worker.destroy();
+      }
+    });
+
     test('incremental dedup: a publish that announces does not attach to a running pass that announces nothing', async function (assert) {
       // A running job's args can no longer change, so a publish attaching to
       // a pass whose writes asked for no realm events would have the render
@@ -2939,9 +3237,9 @@ module(basename(import.meta.filename), function () {
         // The elapsed figure is real wall clock, so match the shape rather
         // than pinning a number that can drift by a tick.
         assert.true(
-          /^Timed-out after 1s without progress from job 1 \(ran \d+s\)$/.test(
-            error.message,
-          ),
+          new RegExp(
+            `^Timed-out after 1s without progress from job ${job.id} \\(ran \\d+s\\)$`,
+          ).test(error.message),
           `the timeout names the silence window and the elapsed time (got: ${error.message})`,
         );
       }
@@ -3093,9 +3391,9 @@ module(basename(import.meta.filename), function () {
           throw new Error('expected the timed-out job to be rejected');
         } catch (error: any) {
           assert.true(
-            /^Timed-out after 1s without progress from job 1 \(ran \d+s\)$/.test(
-              error.message,
-            ),
+            new RegExp(
+              `^Timed-out after 1s without progress from job ${job.id} \\(ran \\d+s\\)$`,
+            ).test(error.message),
             `the attempt that ran owns the failure (got: ${error.message})`,
           );
         }

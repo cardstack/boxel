@@ -9,6 +9,8 @@ import {
 } from '@cardstack/runtime-common/command-request-storage';
 import { PagePool } from '../prerender/page-pool.ts';
 import { RenderRunner } from '../prerender/render-runner.ts';
+import { toAffinityKey } from '../prerender/affinity.ts';
+import { PrerenderCancelledError } from '../prerender/prerender-cancel.ts';
 
 // How a run-command attempt hands its tab the command's sessions, and what
 // becomes of a tab whose command never answers. An automation run's token
@@ -16,6 +18,8 @@ import { RenderRunner } from '../prerender/render-runner.ts';
 // answers; a run that doesn't answer may still be running its script with the
 // token, so its tab is closed rather than returned to the pool. Any other
 // command's tab holds only storage-based sessions and goes back to the pool.
+// A run's affinity holds one tab, so a run waits behind another run of the
+// same realm and identity, no longer than its `tabWaitMs`.
 //
 // The stub tab records every evaluate and never settles the command runner's
 // wait, so every command here times out.
@@ -167,9 +171,16 @@ module(basename(import.meta.filename), function (hooks) {
     savedEnv = {};
   });
 
-  async function setup() {
+  async function setup(options?: {
+    renderSemaphore?: {
+      acquire(signal?: AbortSignal, priority?: number): Promise<() => void>;
+    };
+  }) {
     let { manager, tabs } = makeBrowserStub();
     let pool = new PagePool({
+      ...(options?.renderSemaphore
+        ? { renderSemaphore: options.renderSemaphore }
+        : {}),
       maxPages: 2,
       serverURL: 'http://localhost',
       browserManager: manager as any,
@@ -188,7 +199,7 @@ module(basename(import.meta.filename), function (hooks) {
       postRenderResetMs: 0,
     });
     await pool.warmStandbys();
-    return { runner, tabs };
+    return { runner, tabs, pool };
   }
 
   async function waitFor(condition: () => boolean, label: string) {
@@ -365,5 +376,152 @@ module(basename(import.meta.filename), function (hooks) {
     // Long enough for an eviction's close to have landed.
     await new Promise<void>((r) => setTimeout(r, 100));
     assert.false(handoff?.tab.closed, "the command's tab is still open");
+  });
+
+  test('a run in its tab makes its run affinity busy, and a run behind it that waits out its tabWaitMs answers that it never got a tab', async function (assert) {
+    let { runner, pool } = await setup();
+    let auth = JSON.stringify({
+      [REALM]: token({ user: USER, realm: REALM, run: 'run-1' }),
+    });
+    let runKey = toAffinityKey({
+      affinityType: 'realm',
+      affinityValue: REALM,
+      auth,
+    });
+    let run = {
+      affinityType: 'realm' as const,
+      affinityValue: REALM,
+      auth,
+      command: '@cardstack/boxel-host/tools/run-automation/default',
+    };
+
+    // The first run holds the run affinity's one tab until its command times
+    // out, which the stub tab makes it do.
+    let first = runner.runCommandAttempt({
+      ...run,
+      opts: { timeoutMs: 1500, tabWaitMs: 1000 },
+    });
+    await waitFor(
+      () => pool.getVacancySnapshot()[runKey]?.tabCount === 1,
+      "the first run to take the run affinity's tab",
+    );
+    assert.deepEqual(
+      pool.getVacancySnapshot()[runKey],
+      { idle: false, tabCount: 1 },
+      'the run affinity is busy while a run is in its tab, with nothing queued',
+    );
+
+    let started = Date.now();
+    let { response, timings } = await runner.runCommandAttempt({
+      ...run,
+      opts: { timeoutMs: 1500, tabWaitMs: 100 },
+    });
+    let waited = Date.now() - started;
+
+    assert.strictEqual(response.status, 'error', 'the second run failed');
+    assert.true(
+      response.tabWait?.heldByAnotherRun,
+      'it waited behind another run of the same realm and identity',
+    );
+    assert.true(
+      (response.tabWait?.waitedMs ?? 0) >= 100,
+      `it waited its tabWaitMs: ${response.tabWait?.waitedMs} ms`,
+    );
+    assert.true(
+      waited < 1000,
+      `it answered once its tabWaitMs passed, not when the first run ended: ${waited} ms`,
+    );
+    assert.strictEqual(timings.renderMs, 0, 'it held no tab time');
+    assert.true(
+      timings.waits.tabQueueMs >= 100,
+      `the wait behind the other run is tab-queue time: ${timings.waits.tabQueueMs} ms`,
+    );
+
+    let { response: firstResponse } = await first;
+    assert.strictEqual(
+      firstResponse.status,
+      'unusable',
+      'the first run ran on, unaffected',
+    );
+  });
+
+  test('a lone run that waits out its tabWaitMs for a render slot answers that the server had no tab free, not that another run held its tab', async function (assert) {
+    // A render semaphore that never grants a slot, as when every render slot
+    // of the server is taken.
+    let { runner } = await setup({
+      renderSemaphore: {
+        acquire: (signal?: AbortSignal) =>
+          new Promise<() => void>((_resolve, reject) => {
+            signal?.addEventListener(
+              'abort',
+              () => reject(new PrerenderCancelledError({ state: 'queued' })),
+              { once: true },
+            );
+          }),
+      },
+    });
+    let auth = JSON.stringify({
+      [REALM]: token({ user: USER, realm: REALM, run: 'run-1' }),
+    });
+
+    let { response, timings } = await runner.runCommandAttempt({
+      affinityType: 'realm',
+      affinityValue: REALM,
+      auth,
+      command: '@cardstack/boxel-host/tools/run-automation/default',
+      opts: { timeoutMs: 1500, tabWaitMs: 100 },
+    });
+
+    assert.strictEqual(response.status, 'error', 'the run failed');
+    assert.false(
+      response.tabWait?.heldByAnotherRun,
+      'no other run held its tab',
+    );
+    assert.true(
+      (response.tabWait?.waitedMs ?? 0) >= 100,
+      `it waited its tabWaitMs: ${response.tabWait?.waitedMs} ms`,
+    );
+    assert.strictEqual(timings.renderMs, 0, 'it held no tab time');
+    assert.strictEqual(
+      timings.waits.tabQueueMs,
+      0,
+      'a wait for a render slot is no tab-queue time',
+    );
+  });
+
+  test('a run whose tab frees within its tabWaitMs runs in it', async function (assert) {
+    let { runner } = await setup();
+    let auth = JSON.stringify({
+      [REALM]: token({ user: USER, realm: REALM, run: 'run-1' }),
+    });
+    let run = {
+      affinityType: 'realm' as const,
+      affinityValue: REALM,
+      auth,
+      command: '@cardstack/boxel-host/tools/run-automation/default',
+    };
+
+    let first = runner.runCommandAttempt({
+      ...run,
+      opts: { timeoutMs: COMMAND_TIMEOUT_MS },
+    });
+    let second = runner.runCommandAttempt({
+      ...run,
+      opts: { timeoutMs: COMMAND_TIMEOUT_MS, tabWaitMs: 5000 },
+    });
+    let [{ response: firstResponse }, { response: secondResponse }] =
+      await Promise.all([first, second]);
+
+    assert.strictEqual(firstResponse.status, 'unusable', 'the first run ran');
+    assert.strictEqual(
+      secondResponse.status,
+      'unusable',
+      'the second run got a tab once the first ended, and ran',
+    );
+    assert.strictEqual(
+      secondResponse.tabWait,
+      undefined,
+      'the second run did not wait out its tabWaitMs',
+    );
   });
 });
