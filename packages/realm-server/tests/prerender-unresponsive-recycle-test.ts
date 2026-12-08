@@ -1,6 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
+import type { Browser } from 'puppeteer';
 import { createServer, type Server, type ServerResponse } from 'http';
 import type { RealmPermissions } from '@cardstack/runtime-common';
 import { rri } from '@cardstack/runtime-common';
@@ -147,7 +148,17 @@ module(basename(import.meta.filename), function (hooks) {
   let permissions: RealmPermissions = {};
   let auth = () => testCreatePrerenderAuth(testUserId, permissions);
 
+  // Every browser a page pool opens tabs in while this module runs, so a test
+  // can watch the wedged card's tab close in whichever one renders it.
+  let originalGetBrowser = BrowserManager.prototype.getBrowser;
+  let browsers = new Set<Browser>();
+
   hooks.before(async () => {
+    BrowserManager.prototype.getBrowser = async function () {
+      let browser = await originalGetBrowser.call(this);
+      browsers.add(browser);
+      return browser;
+    };
     prerenderer = getPrerendererForTesting({
       maxPages: 2,
       serverURL: new URL(steadyRealmURL).origin,
@@ -155,6 +166,7 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   hooks.after(async () => {
+    BrowserManager.prototype.getBrowser = originalGetBrowser;
     await prerenderer.stop();
   });
 
@@ -245,10 +257,15 @@ module(basename(import.meta.filename), function (hooks) {
   async function wedgeBesideSteadyVisit(
     gate: ReturnType<typeof startGate>,
     reports: UnresponsiveTabReport[],
+    onCheck?: () => void,
   ) {
     UnresponsiveTabTracker.prototype.record = function (report) {
       reports.push(report);
-      return reports.length === 1 ? 'check on the first report' : null;
+      if (reports.length !== 1) {
+        return null;
+      }
+      onCheck?.();
+      return 'check on the first report';
     };
     process.env.RENDER_TIMEOUT_DIAGNOSTICS_BUDGET_MS = String(
       DIAGNOSTICS_BUDGET_MS,
@@ -331,38 +348,78 @@ module(basename(import.meta.filename), function (hooks) {
     assert.timeout(180_000);
     let gate = (openGate = startGate());
     let reports: UnresponsiveTabReport[] = [];
-    let checks: Promise<boolean>[] = [];
+    // The check's probe is sent in the same tick the tracker calls for it, so
+    // the first probe after that call is the check's, not another caller's.
+    let checkCalledFor = false;
+    let check: Promise<boolean> | undefined;
     try {
       await gate.listen();
       BrowserManager.prototype.answersWithin = function (timeoutMs) {
         let answer = originalAnswersWithin.call(this, timeoutMs);
-        checks.push(answer);
+        if (checkCalledFor && !check) {
+          check = answer;
+        }
         return answer;
       };
+      // The render route carries the card's URL in its path, escaped.
+      let wedgedCardURL = `${wedgedRealmURL}wedge-1`;
+      let wedgedTabs = () =>
+        [...browsers]
+          .filter((browser) => browser.connected)
+          .flatMap((browser) => browser.targets())
+          .filter(
+            (target) =>
+              target.type() === 'page' &&
+              decodeURIComponent(target.url()).includes(wedgedCardURL),
+          );
       let restartsBefore = prerenderer.getBrowserRestartCount();
-      let { steady, wedged } = await wedgeBesideSteadyVisit(gate, reports);
+      let { steady, wedged } = await wedgeBesideSteadyVisit(
+        gate,
+        reports,
+        () => (checkCalledFor = true),
+      );
+      await waitFor(
+        () => wedgedTabs().length > 0,
+        "the wedged card's tab rendering",
+      );
 
       await Promise.allSettled([wedged]);
-      await waitFor(() => checks.length > 0, 'the browser check');
-      let answers = await Promise.all(checks);
+      await waitFor(() => Boolean(check), 'the browser check');
       assert.true(
-        answers.every(Boolean),
-        'the browser answered while the wedged tab was pegged',
+        await check,
+        'the browser answered the check while the wedged tab was pegged',
       );
-      // The check settles a moment before its outcome is acted on.
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      // The card pegs its tab for PEG_MS, so a tab that goes away well inside
+      // that was closed, taking its renderer with it, not left to finish.
+      let wedgedTabClosedBy = Date.now() + PEG_MS / 3;
+      while (wedgedTabs().length > 0 && Date.now() < wedgedTabClosedBy) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      assert.strictEqual(
+        wedgedTabs().length,
+        0,
+        "the wedged card's tab was closed while its card still pegged it",
+      );
       assert.strictEqual(
         prerenderer.getBrowserRestartCount(),
         restartsBefore,
         'the browser did not restart',
       );
 
-      gate.release();
-      await assertOutcomes(assert, steady, wedged, reports);
+      // The steady visit's render is still parked in the gate: nothing failed
+      // it over to another attempt while the wedged tab was retired.
       assert.strictEqual(
         gate.holdCount,
         1,
-        'the steady card rendered once, on the tab it held throughout',
+        'the steady visit held its first render throughout',
+      );
+
+      gate.release();
+      await assertOutcomes(assert, steady, wedged, reports);
+      assert.strictEqual(
+        prerenderer.getBrowserRestartCount(),
+        restartsBefore,
+        'the steady visit finished without the browser restarting',
       );
     } finally {
       await gate.close();
