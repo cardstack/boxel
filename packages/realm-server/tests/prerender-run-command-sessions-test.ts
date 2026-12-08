@@ -432,6 +432,10 @@ module(basename(import.meta.filename), function (hooks) {
       `it answered once its tabWaitMs passed, not when the first run ended: ${waited} ms`,
     );
     assert.strictEqual(timings.renderMs, 0, 'it held no tab time');
+    assert.true(
+      timings.waits.tabQueueMs >= 100,
+      `the wait behind the other run is tab-queue time: ${timings.waits.tabQueueMs} ms`,
+    );
 
     let { response: firstResponse } = await first;
     assert.strictEqual(
@@ -478,6 +482,11 @@ module(basename(import.meta.filename), function (hooks) {
       `it waited its tabWaitMs: ${response.tabWait?.waitedMs} ms`,
     );
     assert.strictEqual(timings.renderMs, 0, 'it held no tab time');
+    assert.strictEqual(
+      timings.waits.tabQueueMs,
+      0,
+      'a wait for a render slot is no tab-queue time',
+    );
   });
 
   test('a run whose tab frees within its tabWaitMs runs in it', async function (assert) {

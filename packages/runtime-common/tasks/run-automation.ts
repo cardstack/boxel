@@ -1544,6 +1544,9 @@ function scriptEvent(
     ...(diagnostics?.tabReused !== undefined
       ? { tabReused: diagnostics.tabReused }
       : {}),
+    ...(result?.tabWait
+      ? { tabWaitHeldByAnotherRun: result.tabWait.heldByAnotherRun }
+      : {}),
     tabMs,
     ...(result?.meta?.requestId
       ? { prerenderRequestId: result.meta.requestId }

@@ -507,16 +507,29 @@ module(basename(import.meta.filename), function (hooks) {
   test('a run gives its tab call what is left of its time limit to wait for a tab, and one that never gets a tab fails as a platform failure, saying why', async function (assert) {
     let run = await newRun();
     let calls: TabCall[] = [];
-    await attempt(
-      run,
-      stubTab(calls, {
-        answer: () => ({
-          status: 'error',
-          error:
-            'waited 120000 ms for a tab while another run of the same realm and identity held it',
-          tabWait: { waitedMs: 120_000, heldByAnotherRun: true },
+    let events: AutomationRunEvent[] = [];
+    setAutomationRunTelemetrySink((event) => events.push(event));
+    try {
+      await attempt(
+        run,
+        stubTab(calls, {
+          answer: () => ({
+            status: 'error',
+            error:
+              'waited 120000 ms for a tab while another run of the same realm and identity held it',
+            tabWait: { waitedMs: 120_000, heldByAnotherRun: true },
+          }),
         }),
-      }),
+      );
+    } finally {
+      setAutomationRunTelemetrySink(undefined);
+    }
+    let script = events.find((e) => e.kind === 'script') as
+      | Extract<AutomationRunEvent, { kind: 'script' }>
+      | undefined;
+    assert.true(
+      script?.tabWaitHeldByAnotherRun,
+      "the run's script event says another run held its tab",
     );
     let tabWaitMs = calls[0].args.tabWaitMs ?? 0;
     let timeoutMs = calls[0].args.timeoutMs ?? 0;

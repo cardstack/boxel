@@ -1005,13 +1005,16 @@ export class RenderRunner {
           : `waited ${waitedMs} ms for a tab while the prerender server had no tab free for it`,
         tabWait: { waitedMs, heldByAnotherRun },
       },
+      // The whole wait is the call's launch. Only a wait behind another run
+      // in the tab's queue is tab-queue time: `getPage` threw, so a wait that
+      // ran out elsewhere has no measure of its stages.
       timings: {
         launchMs: waitedMs,
         renderMs: 0,
         waits: {
           semaphoreMs: 0,
           admissionMs: 0,
-          tabQueueMs: waitedMs,
+          tabQueueMs: heldByAnotherRun ? waitedMs : 0,
           tabStartupMs: 0,
           tabProbeMs: 0,
         },
