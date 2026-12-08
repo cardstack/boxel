@@ -307,7 +307,7 @@ type TrackedCreateOptions = CreateOptions &
   HydrateTimingOptions;
 type TrackedAddOptions = AddOptions &
   DependencyTrackingOptions &
-  HydrateTimingOptions;
+  HydrateTimingOptions & { clientRequestId?: string };
 
 // How many times a search the realm-server shed (a 429 from its search
 // admission gate) is retried before the shed surfaces as an error. Three
@@ -1126,7 +1126,9 @@ export default class StoreService extends Service implements StoreInterface {
   // that can answer with a persistence error.
   async add<T extends CardDef>(
     instanceOrDoc: T | LooseSingleCardDocument,
-    opts?: TrackedCreateOptions,
+    // `clientRequestId` names the save's request, as the AI assistant's tools
+    // do to mark their writes as the assistant's.
+    opts?: TrackedCreateOptions & { clientRequestId?: string },
   ): Promise<T | CardErrorJSONAPI> {
     return await this.addInternal<T>(instanceOrDoc, opts);
   }
@@ -1255,6 +1257,7 @@ export default class StoreService extends Service implements StoreInterface {
         realm: opts?.realm,
         localDir: opts?.localDir,
         skipIndexWait: opts?.skipIndexWait,
+        clientRequestId: opts?.clientRequestId,
       });
     } else if (!opts?.doNotPersist) {
       // An existing card in a realm the user cannot write to is left alone:
@@ -1287,6 +1290,7 @@ export default class StoreService extends Service implements StoreInterface {
           realm: opts?.realm,
           localDir: opts?.localDir,
           skipIndexWait: opts?.skipIndexWait,
+          clientRequestId: opts?.clientRequestId,
         }),
       )) as T | CardErrorJSONAPI;
     }

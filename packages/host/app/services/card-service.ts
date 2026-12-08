@@ -453,6 +453,7 @@ export default class CardService extends Service {
   async copySource(
     from: RealmResourceIdentifier | URL,
     to: RealmResourceIdentifier | URL,
+    opts?: { clientRequestId?: string },
   ) {
     let fromUrl = this.toURL(from);
     let response = await this.network.authedFetch(fromUrl, {
@@ -472,7 +473,7 @@ export default class CardService extends Service {
     }
 
     const content = await response.text();
-    return await this.saveSource(to, content, 'copy');
+    return await this.saveSource(to, content, 'copy', opts);
   }
 
   async deleteSource(
