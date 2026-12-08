@@ -3063,7 +3063,20 @@ export async function storedCardChain(
   localPath: LocalPath,
 ): Promise<string[] | 'not-a-card' | undefined> {
   let content = await core.readFileAsText(localPath);
-  let resource = content === undefined ? undefined : cardResourceIn(content);
+  return content === undefined
+    ? 'not-a-card'
+    : await contentCardChain(core, localPath, content);
+}
+
+// The adoption chain of a card whose stored content at `localPath` is
+// `content`, judged as `storedCardChain` judges the bytes on disk. History
+// reads judge a file's content at a revision with it.
+export async function contentCardChain(
+  core: OperationCore,
+  localPath: LocalPath,
+  content: string,
+): Promise<string[] | 'not-a-card' | undefined> {
+  let resource = cardResourceIn(content);
   if (!resource) {
     return 'not-a-card';
   }

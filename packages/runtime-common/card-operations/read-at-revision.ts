@@ -3,6 +3,7 @@ import type { OperationCore } from './dispatch.ts';
 import type { GateDecision } from './gate.ts';
 import {
   authorNames,
+  contentAtRevision,
   historyFailure,
   historyPathOf,
   historyUnavailable,
@@ -46,10 +47,17 @@ export async function readAtRevisionOperation(
     if (!recording) {
       return historyUnavailable();
     }
-    let visibility = new HistoryVisibility(core, decision);
-    // A path the caller may not see is answered as one history never held,
-    // whatever it held.
-    if (target.path !== '' && (await visibility.hides(target.path))) {
+    let visibility = new HistoryVisibility(
+      core,
+      decision,
+      contentAtRevision(history, recording.realmId),
+    );
+    // A path the caller may not see, now or at the revision, is answered as
+    // one history never held, whatever it held.
+    if (
+      target.path !== '' &&
+      (await visibility.hidesAt(target.path, [revision]))
+    ) {
       return await answer({ kind: 'path-not-found-at-revision' });
     }
     let result: ReadAtRevisionResult;

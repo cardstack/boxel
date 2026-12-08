@@ -16,7 +16,11 @@ import {
   realmPathOf,
   type OperationCore,
 } from './dispatch.ts';
-import type { GateDecision } from './gate.ts';
+import {
+  contentCardChain,
+  storedCardChain,
+  type GateDecision,
+} from './gate.ts';
 import { recordSafely } from './telemetry.ts';
 import type { RevertAccess } from './dry-run-revert.ts';
 import {
@@ -93,37 +97,111 @@ export function historyPathOf(
 }
 
 // What a caller admitted only through a policy grant may not see of the
-// realm's history: the realm's config card, its policy card, and the paths
-// the realm ignores (ADR 024 §1.5). A caller the realm's own permissions let
-// write sees everything.
+// realm's history: the realm's config card, every policy card, and the paths
+// the realm ignores (ADR 024 §1.5). A policy card is any card of `RealmPolicy`
+// or a subtype, whether or not the realm's policy key names it, judged as the
+// gate judges stored bytes: by the content on disk, and, where a read reaches
+// a file's content at a revision, by that content too, so a policy card that
+// has since been deleted or rewritten stays out of sight. A card whose type
+// can't be read might be a policy card, so it is hidden as well. A caller the
+// realm's own permissions let write sees everything.
 export class HistoryVisibility {
   #core: OperationCore;
   #grantOnly: boolean;
+  #contentAt: ContentAt | undefined;
   #policyPath: Promise<string | undefined> | undefined;
-  #ignored = new Map<string, Promise<boolean>>();
+  #hidden = new Map<string, Promise<boolean>>();
+  #hiddenAt = new Map<string, Promise<boolean>>();
 
-  constructor(core: OperationCore, decision: GateDecision | undefined) {
+  // `contentAt` reads a file at a revision, for judging what it held then.
+  constructor(
+    core: OperationCore,
+    decision: GateDecision | undefined,
+    contentAt?: ContentAt,
+  ) {
     this.#core = core;
     this.#grantOnly = decision !== undefined && decision.kind !== 'coarse';
+    this.#contentAt = contentAt;
   }
 
   get grantOnly(): boolean {
     return this.#grantOnly;
   }
 
+  // Whether the caller may not see `path`, judged by what is stored now.
   async hides(path: string): Promise<boolean> {
     if (!this.#grantOnly) {
       return false;
     }
+    let hidden = this.#hidden.get(path);
+    if (!hidden) {
+      hidden = this.#judge(path);
+      this.#hidden.set(path, hidden);
+    }
+    return await hidden;
+  }
+
+  // Whether the caller may not see `path`, judged by what is stored now and by
+  // what it held at each of `revisions`.
+  async hidesAt(
+    path: string,
+    revisions: (string | undefined)[],
+  ): Promise<boolean> {
+    if (!this.#grantOnly) {
+      return false;
+    }
+    if (await this.hides(path)) {
+      return true;
+    }
+    if (!path.endsWith('.json') || !this.#contentAt) {
+      return false;
+    }
+    for (let revision of revisions) {
+      if (revision && (await this.#hiddenAtRevision(path, revision))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async #judge(path: string): Promise<boolean> {
     if (path === 'realm.json' || path === (await this.#policyPathOf())) {
       return true;
     }
-    let ignored = this.#ignored.get(path);
-    if (!ignored) {
-      ignored = this.#core.isIgnored(pathsFor(this.#core).fileURL(path));
-      this.#ignored.set(path, ignored);
+    if (await this.#core.isIgnored(pathsFor(this.#core).fileURL(path))) {
+      return true;
     }
-    return await ignored;
+    return (
+      path.endsWith('.json') &&
+      isPolicyChain(
+        this.#core,
+        await storedCardChain(this.#core, path as LocalPath),
+      )
+    );
+  }
+
+  #hiddenAtRevision(path: string, revision: string): Promise<boolean> {
+    let key = `${revision}\0${path}`;
+    let hidden = this.#hiddenAt.get(key);
+    if (!hidden) {
+      hidden = (async () => {
+        let content = await this.#contentAt!(revision, path);
+        if (content === undefined) {
+          return false;
+        }
+        // Content too large to read whole can't be judged, and could still
+        // be read a range at a time.
+        if (content === UNJUDGED) {
+          return true;
+        }
+        return isPolicyChain(
+          this.#core,
+          await contentCardChain(this.#core, path as LocalPath, content),
+        );
+      })();
+      this.#hiddenAt.set(key, hidden);
+    }
+    return hidden;
   }
 
   #policyPathOf(): Promise<string | undefined> {
@@ -141,6 +219,52 @@ export class HistoryVisibility {
       return local.endsWith('.json') ? local : `${local}.json`;
     })());
   }
+}
+
+// A file's text at a revision, undefined where it held no text then, or
+// `UNJUDGED` where it was too large to read whole.
+export type ContentAt = (
+  revision: string,
+  path: string,
+) => Promise<string | typeof UNJUDGED | undefined>;
+
+export const UNJUDGED = Symbol('unjudged');
+
+// Reads a file's text at a revision through the realm's history.
+export function contentAtRevision(
+  history: OperationHistoryAccess,
+  realmId: string,
+): ContentAt {
+  return async (revision, path) => {
+    let result;
+    try {
+      result = await history.reader.readAtRevision(realmId, revision, path);
+    } catch (e: unknown) {
+      // A revision the reader refuses holds nothing to judge, and the read
+      // that follows refuses it for the caller.
+      if (e instanceof Error && e.name === 'HistoryRequestError') {
+        return undefined;
+      }
+      throw e;
+    }
+    if (result.kind === 'too-large') {
+      return UNJUDGED;
+    }
+    return result.kind === 'file' && !result.binary
+      ? result.content
+      : undefined;
+  };
+}
+
+// A chain that can't be read might be a policy card's.
+function isPolicyChain(
+  core: OperationCore,
+  chain: string[] | 'not-a-card' | undefined,
+): boolean {
+  if (chain === 'not-a-card') {
+    return false;
+  }
+  return !chain || core.policy?.isPolicyCard(chain) !== false;
 }
 
 // The answer of a realm with no history.
@@ -308,6 +432,10 @@ export async function recordedHistoryRead(
 
 const STATUSES: readonly ChangeStatus[] = ['A', 'M', 'D'];
 
+// How many pages of the reader one `readHistory` reads for a grant-only
+// caller before it answers with what it found.
+const MAX_PAGES_READ = 10;
+
 // `readHistory({ limit, before, includeDiffs, status, correlationId })` on a
 // path: the revisions that changed it, newest first.
 export async function readHistoryOperation(
@@ -326,25 +454,66 @@ export async function readHistoryOperation(
     if (!recording) {
       return historyUnavailable();
     }
-    let result;
-    try {
-      result = await history.reader.readHistory(recording.realmId, {
-        ...(target.path === '' ? {} : { paths: [target.path] }),
-        ...params,
-      });
-    } catch (e: unknown) {
-      throw historyFailure(request, e);
-    }
-    if (result.kind !== 'history') {
-      return { history: { kind: result.kind } };
-    }
-    let visibility = new HistoryVisibility(core, decision);
+    let visibility = new HistoryVisibility(
+      core,
+      decision,
+      contentAtRevision(history, recording.realmId),
+    );
+    // Whether the reader's list of each revision's changes is narrower than
+    // the revision: it keeps only the changes the path and status filters
+    // match.
+    let filtered = target.path !== '' || params.status !== undefined;
+    // A page of revisions a grant-only caller may see. Revisions they may
+    // not see are left out, so the reader is read a page at a time until the
+    // page is full or the history runs out, at most `MAX_PAGES_READ` times.
+    // Past that, `nextBefore` says where to continue.
     let revisions: RevisionSummary[] = [];
-    for (let revision of result.revisions) {
-      let visible = await visibleRevision(revision, target, visibility);
-      if (visible) {
-        revisions.push(visible);
+    let before = params.before;
+    let hasMore = false;
+    let diffsTruncated = false;
+    let nextBefore: string | undefined;
+    for (let page = 0; page < MAX_PAGES_READ; page++) {
+      let result;
+      try {
+        result = await history.reader.readHistory(recording.realmId, {
+          ...(target.path === '' ? {} : { paths: [target.path] }),
+          ...params,
+          ...(before ? { before } : {}),
+        });
+      } catch (e: unknown) {
+        throw historyFailure(request, e);
       }
+      if (result.kind !== 'history') {
+        if (page === 0) {
+          return { history: { kind: result.kind } };
+        }
+        break;
+      }
+      diffsTruncated ||= Boolean(result.diffsTruncated);
+      hasMore = result.hasMore;
+      nextBefore = undefined;
+      for (let [index, revision] of result.revisions.entries()) {
+        let visible = await visibleRevision(
+          revision,
+          target,
+          visibility,
+          filtered,
+        );
+        if (!visible) {
+          continue;
+        }
+        revisions.push(visible);
+        if (revisions.length === params.limit) {
+          hasMore ||= index < result.revisions.length - 1;
+          break;
+        }
+      }
+      let last = result.revisions[result.revisions.length - 1];
+      if (revisions.length === params.limit || !hasMore || !last) {
+        break;
+      }
+      before = last.id;
+      nextBefore = last.id;
     }
     let pending = await visiblePending(recording.pending, visibility);
     let names = await authorNames(history, [
@@ -356,8 +525,11 @@ export async function readHistoryOperation(
         kind: 'history',
         path: target.path === '' ? '/' : target.path,
         revisions,
-        hasMore: result.hasMore,
-        ...(result.diffsTruncated ? { diffsTruncated: true } : {}),
+        hasMore,
+        // Where to continue when every revision read was one the caller
+        // may not see: a page can then hold fewer than `limit`, or none.
+        ...(hasMore && nextBefore ? { nextBefore } : {}),
+        ...(diffsTruncated ? { diffsTruncated: true } : {}),
         recordedThrough: recording.recordedThrough,
         pending,
         ...(recording.pendingTruncated ? { pendingTruncated: true } : {}),
@@ -410,16 +582,19 @@ function readHistoryParams(request: OperationRequest) {
 // were in it.
 //
 // For a caller admitted only through a grant, the changes they may not see
-// are left out with their paths. A revision that changed nothing else is left
-// out whole. One that changed something else is told in terms of what is
-// left: its message is written again from the changes that remain,
+// are left out with their paths, judged by what each path holds now and what
+// it held at the revision and its parent. A revision that changed nothing
+// else is left out whole. One that changed something else is told in terms of
+// what is left: its message is written again from the changes that remain,
 // `Boxel-Superseded` and `Boxel-Includes-Superseded` keep only the paths that
-// remain, and `Boxel-Write-Count` is left out, since it counts writes to the
-// paths that went too.
+// remain, and `Boxel-Write-Count`, `Boxel-Operation-Ids` and
+// `Boxel-Correlation-Ids` are left out, since they count or name writes to the
+// paths that went too. On a filtered read every revision is told this way.
 async function visibleRevision(
   revision: RevisionSummary,
   target: HistoryPath,
   visibility: HistoryVisibility,
+  filtered: boolean,
 ): Promise<RevisionSummary | undefined> {
   let changes = target.directory
     ? revision.changes
@@ -429,7 +604,9 @@ async function visibleRevision(
   }
   let shown = [];
   for (let change of changes) {
-    if (!(await visibility.hides(change.path))) {
+    if (
+      !(await visibility.hidesAt(change.path, [revision.id, revision.parent]))
+    ) {
       shown.push(change);
     }
   }
@@ -443,7 +620,11 @@ async function visibleRevision(
     visibility,
     (value) => value.slice(value.indexOf(' ') + 1),
   );
+  // The reader's change list for a filtered read leaves out the changes
+  // outside the filters, so whether one of those was hidden can't be told
+  // from it, and a grant-only caller is answered as though one was.
   let elided =
+    (visibility.grantOnly && filtered) ||
     shown.length < revision.changes.length ||
     superseded.length < (revision.trailers[TRAILERS.superseded]?.length ?? 0) ||
     includesSuperseded.length <
@@ -463,6 +644,11 @@ async function visibleRevision(
   }
   let trailers: Record<string, string[]> = { ...revision.trailers };
   delete trailers[TRAILERS.writeCount];
+  // Ids that may name writes to the paths left out.
+  if (visibility.grantOnly) {
+    delete trailers[TRAILERS.operationIds];
+    delete trailers[TRAILERS.correlationIds];
+  }
   setOrDelete(trailers, TRAILERS.superseded, superseded);
   setOrDelete(trailers, TRAILERS.includesSuperseded, includesSuperseded);
   return {
