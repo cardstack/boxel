@@ -44,15 +44,17 @@ export type ReportRunChange = (runId: string) => Promise<void>;
 export function automationRunStep(
   run: Pick<
     AutomationRun,
-    'startedAt' | 'admittedAt' | 'scriptEndedAt' | 'commitStartedAt'
-  > & {
-    state?: AutomationRun['state'];
-    overlayBaseAttempt?: number | null;
-  },
+    | 'state'
+    | 'startedAt'
+    | 'admittedAt'
+    | 'scriptEndedAt'
+    | 'commitStartedAt'
+    | 'overlayBaseAttempt'
+  >,
 ): AutomationRunStep | null {
   if (
     run.state === 'waiting' ||
-    (run.state === 'pending' && run.overlayBaseAttempt != null)
+    (run.state === 'pending' && run.overlayBaseAttempt !== null)
   ) {
     return 'script';
   }
