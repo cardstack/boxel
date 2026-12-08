@@ -66,9 +66,9 @@ export type RefusalReason =
   // An OAuth caller asked to act as another user, which none may.
   | { code: 'assume-user' }
   // A refusal the realm words as a response rather than as a value (the
-  // policy-worded not-found and sign-in answers, a non-reader's `HEAD`, and
-  // the anonymous budget), carried as that response, which the mapper passes
-  // through. ADR 055's remediation lists it as a gap.
+  // policy-worded not-found and sign-in answers, a non-reader's `HEAD`, the
+  // index being unavailable, and the anonymous budget), carried as that
+  // response, which the mapper passes through (ADR 055 §1.3, ADR 056 §1.2).
   | { code: 'http'; response: Response };
 
 export type RefusalReasonCode = RefusalReason['code'];

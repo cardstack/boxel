@@ -166,7 +166,7 @@ interface Seen {
   seal?: true;
 }
 
-function requesterOf(outcome: Clearance | Refusal): string {
+function requesterLabel(outcome: Clearance | Refusal): string {
   let { requester } = outcome;
   switch (requester.kind) {
     case 'user':
@@ -180,7 +180,7 @@ function requesterOf(outcome: Clearance | Refusal): string {
   }
 }
 
-async function seen(cleared: Cleared): Promise<Seen> {
+function seen(cleared: Cleared): Seen {
   let { outcome } = cleared;
   if (isRefused(cleared)) {
     let { reason } = cleared.outcome;
@@ -190,7 +190,7 @@ async function seen(cleared: Cleared): Promise<Seen> {
       code: reason.code,
       ...(reason.code === 'http' ? { status: reason.response.status } : {}),
       ...('scope' in reason ? { scope: reason.scope } : {}),
-      requester: requesterOf(outcome),
+      requester: requesterLabel(outcome),
       ...(outcome.effectiveUser
         ? { effectiveUser: outcome.effectiveUser }
         : {}),
@@ -203,7 +203,7 @@ async function seen(cleared: Cleared): Promise<Seen> {
       : `declined ${clearance.coarse.declined} (${clearance.coarse.kind})`;
   return {
     outcome: 'cleared',
-    requester: requesterOf(outcome),
+    requester: requesterLabel(outcome),
     ...(clearance.effectiveUser
       ? { effectiveUser: clearance.effectiveUser }
       : {}),
@@ -286,7 +286,7 @@ module(basename(import.meta.filename), function (hooks) {
     expected: Seen,
     label: string,
   ) {
-    assert.deepEqual(await seen(await cleared), expected, label);
+    assert.deepEqual(seen(await cleared), expected, label);
   }
 
   module('each requester state', function () {
@@ -334,6 +334,17 @@ module(basename(import.meta.filename), function (hooks) {
         },
         "but not on a route that does not consume the ACL's outcome",
       );
+      await expect(
+        assert,
+        clear('public', credential('none'), CARD_WRITE),
+        {
+          outcome: 'refused',
+          kind: 'unauthenticated',
+          code: 'authentication-required',
+          requester: 'anonymous',
+        },
+        'nor to write to a public realm, which opens only its reads',
+      );
     });
 
     test('a session', async function (assert) {
@@ -347,6 +358,28 @@ module(basename(import.meta.filename), function (hooks) {
           coarse: 'allowed',
         },
         'a reader reads',
+      );
+      await expect(
+        assert,
+        clear('private', credential('realm session: writer'), CARD_WRITE),
+        {
+          outcome: 'cleared',
+          requester: `user:session:${WRITER}`,
+          effectiveUser: WRITER,
+          coarse: 'allowed',
+        },
+        'a writer writes',
+      );
+      await expect(
+        assert,
+        clear('private', credential('realm session: owner'), CARD_READ),
+        {
+          outcome: 'cleared',
+          requester: `user:session:${OWNER}`,
+          effectiveUser: OWNER,
+          coarse: 'allowed',
+        },
+        'an owner reads',
       );
       await expect(
         assert,
@@ -395,8 +428,8 @@ module(basename(import.meta.filename), function (hooks) {
         'a write too: the policy decides what the stranger may update',
       );
       // The permission check refuses a revoked session before it records
-      // whom the session was for, so the refusal names nobody; it will name
-      // the user once identification is split out of the check.
+      // whom the session was for, so the refusal names nobody (a gap ADR 056's
+      // remediation lists).
       await expect(
         assert,
         clear('private', credential('realm session: revoked'), CARD_READ),
@@ -635,6 +668,23 @@ module(basename(import.meta.filename), function (hooks) {
       );
       await expect(
         assert,
+        clear(
+          'public',
+          credential('OAuth token: boxel:spend-credit'),
+          CARD_READ,
+        ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'insufficient-scope',
+          scope: ['boxel:spend-credit', 'boxel:read', 'boxel:write'],
+          requester: `user:oauth:${OWNER}`,
+          effectiveUser: OWNER,
+        },
+        'on a public realm too: OAuth admission comes before the ACL, so the public read never admits a token its scopes refuse',
+      );
+      await expect(
+        assert,
         clear('policy', credential('OAuth token: boxel:read'), CARD_WRITE),
         {
           outcome: 'refused',
@@ -810,7 +860,7 @@ module(basename(import.meta.filename), function (hooks) {
           requester: `run:${WRITER}`,
           effectiveUser: WRITER,
         },
-        "wrong realm comes before administering (rule C's order)",
+        "wrong realm comes before administering, in run admission's own order",
       );
       await expect(
         assert,
@@ -1070,7 +1120,7 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   module('each posture', function () {
-    test('the archived seal belongs to clearance (rule G)', async function (assert) {
+    test('the archived seal belongs to clearance', async function (assert) {
       await expect(
         assert,
         clear(
@@ -1200,7 +1250,7 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
-    test('a realm with a policy words its refusals (rule K)', async function (assert) {
+    test('a realm with a policy words its refusals', async function (assert) {
       await expect(
         assert,
         clear('policy', credential('realm session: stranger'), DIRECTORY),
@@ -1254,6 +1304,28 @@ module(basename(import.meta.filename), function (hooks) {
       );
       await expect(
         assert,
+        clear('policy', credential('realm session: stranger'), AUTOMATIONS),
+        {
+          outcome: 'cleared',
+          requester: `user:session:${STRANGER}`,
+          effectiveUser: STRANGER,
+          coarse: 'declined all (insufficient)',
+        },
+        'the automation view admits a stranger where a policy may have something for them to see',
+      );
+      await expect(
+        assert,
+        clear('policy', credential('none'), AUTOMATIONS),
+        {
+          outcome: 'cleared',
+          requester: 'anonymous',
+          coarse: 'declined all (unauthenticated)',
+          anonymous: true,
+        },
+        'and nobody, where the policy opens reads to callers who are not signed in',
+      );
+      await expect(
+        assert,
         clear('private', credential('none'), SEARCH),
         {
           outcome: 'refused',
@@ -1302,7 +1374,7 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
-    test("administration is the ACL's alone (rule I)", async function (assert) {
+    test("administration is the ACL's alone", async function (assert) {
       await expect(
         assert,
         clear('policy', credential('realm session: stranger'), PERMISSIONS),
@@ -1330,7 +1402,7 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   module('the order', function () {
-    test('OAuth admission: scope before the ceiling, the ceiling before assume-user (rule D)', async function (assert) {
+    test('OAuth admission: scope before the ceiling, the ceiling before assume-user', async function (assert) {
       await expect(
         assert,
         clear(
@@ -1366,7 +1438,7 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
-    test('run admission comes before everything else (rule C)', async function (assert) {
+    test('run admission comes before everything else', async function (assert) {
       await expect(
         assert,
         clear(

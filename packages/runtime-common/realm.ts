@@ -3666,7 +3666,7 @@ export interface RequestDispatch {
 
 // What Clear answers for a call (`Realm.clear`). Both carry the level the
 // call was judged at and the context the pipeline filled while judging it,
-// which the route reads as it always has. A cleared call carries the
+// which the route reads. A cleared call carries the
 // dispatch that answers it. A refused call carries its refusal as a value,
 // and the dispatch only if the call was routed before it was refused.
 export type Cleared =
@@ -11007,7 +11007,8 @@ export class Realm {
 
   // Clear: the one place the realm admits or refuses a call (ADR 056 §1.1).
   // It derives the level the call asks for from its method and path, routes
-  // it, and runs every check in the order the pipeline has always run them:
+  // it, and runs every check in one fixed order, which the refusal matrix
+  // records:
   // run admission as one unit; OAuth admission (lookup, route map, scope,
   // ceiling, assume-user); the run-write gate; the capture-URL token or the
   // ACL, whose decision is recorded; the archived seal; policy and anonymous
@@ -11015,7 +11016,7 @@ export class Realm {
   // index being available; and the anonymous budget. It answers with the
   // clearance the call runs under and the dispatch that answers it, or with
   // a refusal as a value, never a response (ADR 056 §1.2). The context it
-  // fills is what the route reads, as it always has.
+  // fills is what the route reads.
   //
   // `isLocal` is a realm-internal dispatch, which the ACL does not judge and
   // no credential reaches. `automation` is a call carrying a run token
@@ -11079,7 +11080,7 @@ export class Realm {
           `run-token call ${request.method} ${maskLoggedURL(request.url)} refused: run ${run.runId} wrote through a route that doesn't stage its writes`,
         );
         // Refused before the permission check records whom the run acts as,
-        // so the refusal names the run and that person itself (rule E).
+        // so the refusal carries the run and that person itself.
         throw new AuthorizationError(
           "An automation run's writes are staged until the run commits them together, and this route doesn't stage its write",
           { requester: runRequester(run), effectiveUser: run.actsAs },
@@ -11240,7 +11241,7 @@ export class Realm {
       };
     } catch (e) {
       // A refusal a check threw as one of the refusal classes is the value
-      // it is (rule E: it names the caller the decision was about). Anything
+      // it is, naming the caller the decision was about. Anything
       // else is no refusal and goes on up.
       let refusal = refusalOf(requestContext, level, e);
       if (!refusal) {

@@ -224,7 +224,7 @@ export function requesterOf(context: RequestContext): Requester {
 // A refusal the realm words as a finished response rather than as a reason
 // of its own (the policy-worded not-found and sign-in answers, a
 // non-reader's `HEAD`, the anonymous budget, the index being unavailable),
-// carried through the `http` escape hatch (ADR 055's remediation lists it)
+// carried through the `http` escape hatch (ADR 055 §1.3, ADR 056 §1.2)
 // with the kind the decision had and the caller it was about, so an
 // in-process reader learns as much of it as the realm knows, and the mapper
 // answers the response unchanged.

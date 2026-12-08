@@ -29,17 +29,19 @@ the run-write gate; the capture-URL token or the realm ACL, whose decision is
 recorded; the archived seal; policy and anonymous admission for a caller the
 ACL declined; a non-reader's `HEAD`; the index being available; and the
 anonymous budget. A new check MUST be added inside Clear, at its place in that
-order, and MUST NOT be added to a route or to an entry point.
+order, and MUST NOT be added to a route or to an entry point. Settling the
+anonymous budget once the call has run (`AnonymousAdmission.charge`) is not
+an admission check: it charges what ran, and MAY replace the answer when the
+budget is spent.
 
 ### 1.2. A value, never a response
 
 Clear MUST return an `Outcome` (`realm-procedures/clearance.ts`): a
 `Clearance` or a `Refusal`. It MUST NOT return an HTTP response. A refusal
-MUST name the requester it refused and the user the call acted as (rule E of
-the refusal matrix). A check that still words its refusal as a response MUST
-carry that response inside a `Refusal` whose reason is `http`
-(`wordedRefusal`), with the kind the decision had, until the refusal has a
-reason of its own.
+MUST name the requester it refused and the user the call acted as. A refusal
+SHOULD have a reason of its own. A check that still words its refusal as a
+response MUST carry that response inside a `Refusal` whose reason is `http`
+(`wordedRefusal`), with the kind the decision had.
 
 ### 1.3. Nothing after Clear decides again
 
@@ -84,9 +86,9 @@ matrix records it), and a check moved earlier or later changes it.
   anonymous admission, the run admission, the route table). A method reaches
   them without widening the realm's surface, and a test calls the real thing.
 - **A free function `seekClearance(host, …)` in `realm-procedures/`.**
-  Rejected for now: it needs a host interface naming every private member the
-  checks read, which would be a second description of the realm to keep in
-  step. It stays open for when the checks are moved out of `Realm`.
+  Rejected: it needs a host interface naming every private member the checks
+  read, which would be a second description of the realm to keep in step.
+  Moving the checks out of `Realm` would reopen it.
 - **Keep the checks in the pipeline and extract only the mapping.** Rejected:
   the connector could then get the realm's decision only by sending a
   request, which ADR 055 §3 rejected, and a new check could still land in a
