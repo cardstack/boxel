@@ -769,7 +769,7 @@ const DEFINITION_FREE_OPERATIONS: Readonly<
   ),
 );
 
-function isBaseOperation(name: string): name is BaseOperation {
+export function isBaseOperation(name: string): name is BaseOperation {
   return own(ALL_BASE_OPERATIONS, name) !== undefined;
 }
 

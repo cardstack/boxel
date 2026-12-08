@@ -40,7 +40,8 @@ export interface RequesterLimits {
   // Only an OAuth caller, or a tab token for its grant, has one. A refusal at
   // the ceiling is final: the realm's policy is never asked about it.
   ceiling?: 'read' | 'write';
-  // The one realm a delegated session is good for.
+  // The one realm the credential is good for: a delegated session's, or the
+  // card's realm of a diagnostic session scoped to it.
   boundRealm?: string;
   // The session is one a realm renders its own cards under: it reads what
   // the realm ACL grants it and reaches no policy grant.
@@ -58,9 +59,11 @@ export interface UserRequester {
   bearer: string;
   via: UserVia;
   // When the credential was issued, in epoch seconds, so the operator's
-  // revoke-sessions cutoff applies to every session-family credential. Unset
-  // for an OAuth caller, whose revocation is its grant's and is applied by
-  // the provider's lookup on every request.
+  // revoke-sessions cutoff applies to every session-family credential. For
+  // an OAuth caller it is when its grant was created, where the builder
+  // knows it; the caller's revocation is its grant's, applied by the
+  // provider's lookup on every request, so nothing applies the cutoff to
+  // it.
   issuedAt?: number;
   // The OAuth client acting for the user, for an `oauth` or `tab` requester.
   oauth?: {

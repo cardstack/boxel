@@ -200,6 +200,21 @@ function withinSnapshot(
   };
 }
 
+// The daily or monthly credit cap a scheduled run is held to: the lower of
+// the card's and the one its payer agreed to (the caps snapshot), where null,
+// or a cap the snapshot doesn't name, is no limit. Admission enforces it
+// (`buildAdmitSpending`), so anything that tells a run its credit caps uses it
+// too.
+export function lowerCreditCap(
+  card: number | null | undefined,
+  agreed: number | null | undefined,
+): number | null {
+  let caps = [card, agreed].filter(
+    (cap): cap is number => typeof cap === 'number',
+  );
+  return caps.length === 0 ? null : Math.min(...caps);
+}
+
 // Whether the declared operations name `operation` on `type`, the type the
 // operation was resolved on. Both sides are compared as `internalKeyFor`
 // spells them, so a declaration in prefix form matches a type resolved to a
