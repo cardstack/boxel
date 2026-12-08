@@ -219,40 +219,19 @@ export class RoutingRuleField extends FieldDef {
   // writes every field: null for an unset one, `{}` for an unset type and
   // `[]` for no child routes, which buries the route in realm.json. A card
   // PATCH replaces the `hostRoutingRules` array whole, so a key left out here
-  // is gone from the file, not kept from the stored route. The same is true
-  // of the routes' card links: the realm keeps no link of a replaced array's
-  // items that the patch leaves out (see `mergeRelationships`), so a route
-  // with no card is saved with no link, rather than `"self": null`. Child
-  // routes come through this hook too, so the whole tree is compact.
+  // is gone from the file, not kept from the stored route. A route's card
+  // link is the exception: links are keyed by the route's position, and the
+  // realm keeps a stored link the patch leaves out (see
+  // `mergeRelationships`). So a route with no card keeps its
+  // `"self": null` link, which clears a link another route left at its
+  // position. Child routes come through this hook too, so the whole tree is
+  // compact.
   static [serialize](
     ...args: Parameters<(typeof FieldDef)[typeof serialize]>
   ): any {
     let resource = super[serialize](...args);
     compactRoutingRule(resource?.attributes);
-    dropEmptyLinks(resource);
     return resource;
-  }
-}
-
-function dropEmptyLinks(
-  resource: { relationships?: Record<string, any> } | undefined,
-) {
-  let relationships = resource?.relationships;
-  if (!relationships) {
-    return;
-  }
-  for (let [key, relationship] of Object.entries(relationships)) {
-    if (
-      relationship?.links?.self == null &&
-      relationship?.links?.search == null &&
-      relationship?.data == null &&
-      relationship?.meta == null
-    ) {
-      delete relationships[key];
-    }
-  }
-  if (Object.keys(relationships).length === 0) {
-    delete resource!.relationships;
   }
 }
 

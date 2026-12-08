@@ -1318,7 +1318,7 @@ module(
         name: 'start',
         card: './Pet/:id',
       });
-      assert.strictEqual(saved.link, undefined, 'the card link is removed');
+      assert.strictEqual(saved.link, null, 'the card link is cleared');
     });
 
     test('a route switched to a card by field value is saved only when complete', async function (assert) {
@@ -1378,7 +1378,7 @@ module(
         type: { module: './pet', name: 'Pet' },
         match: { name: ':name' },
       });
-      assert.strictEqual(saved.link, undefined, 'the card link is removed');
+      assert.strictEqual(saved.link, null, 'the card link is cleared');
     });
 
     test('an address typed while the route type is not saved is saved with the type', async function (assert) {
@@ -1798,9 +1798,10 @@ module(
         ).endsWith('Pet/mango'),
         'the link moved with its route',
       );
-      assert.notOk(
-        'hostRoutingRules.0.instance' in data.relationships,
-        'the route now in the first place has no link, and no null entry',
+      assert.strictEqual(
+        data.relationships['hostRoutingRules.0.instance']?.links?.self,
+        null,
+        'the route now in the first place clears the link stored there',
       );
 
       await click('[data-test-remove-route="1"]');
@@ -1812,8 +1813,13 @@ module(
         Object.keys(data.relationships ?? {}).filter((key) =>
           key.startsWith('hostRoutingRules.'),
         ),
-        [],
+        ['hostRoutingRules.0.instance'],
         'a removed route leaves no link behind',
+      );
+      assert.strictEqual(
+        data.relationships['hostRoutingRules.0.instance']?.links?.self,
+        null,
+        'the route that is left has no card',
       );
     });
 

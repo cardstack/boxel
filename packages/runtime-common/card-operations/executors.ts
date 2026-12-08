@@ -17,7 +17,7 @@ import {
   isBinaryContentType,
   isJSONContentType,
 } from '../infer-content-type.ts';
-import { applyPatchedRelationships } from '../merge-relationships.ts';
+import { mergeRelationships } from '../merge-relationships.ts';
 import type { RealmPaths } from '../paths.ts';
 import { ensureTrailingSlash, type LocalPath } from '../paths.ts';
 import { normalizeRelationships } from '../relationship-utils.ts';
@@ -835,7 +835,19 @@ export async function stageUpdate(
       ctx,
     );
   }
-  applyPatchedRelationships(primary, patch);
+  if (primary.relationships || patch.relationships) {
+    let mergedRelationships = mergeRelationships(
+      primary.relationships,
+      patch.relationships,
+      patch.attributes,
+    );
+    if (mergedRelationships && Object.keys(mergedRelationships).length !== 0) {
+      primary.relationships = mergedRelationships;
+    } else {
+      // The patch shortened an array past the only links the card had.
+      delete primary.relationships;
+    }
+  }
 
   let writes: StagedWrite[] = [];
   if (

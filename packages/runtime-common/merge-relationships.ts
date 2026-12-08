@@ -6,105 +6,84 @@ import { relationshipEntries } from './relationship-utils.ts';
 // linksTo and linksToMany takes its new shape. Relationships the patch leaves
 // out are kept, and so is a stored linksTo the patch names only by a local id.
 //
-// The links of a containsMany's items are the exception to "left out is kept".
-// They are keyed by the item's position (`<field>.<n>.<link>`), and a patch
-// replaces an array attribute whole, so position `n` of the patch's array is
-// not known to be the item the stored link at `n` belonged to: an item may
-// have moved there, or the array may no longer reach that far. So when
-// `patchedAttributes` replaces an array, the patch speaks for its items'
-// links as well, the way it does for their attributes and their
-// `meta.fields` (see `clearReplacedArrayFieldMeta`): a stored link under one
-// of that array's items stays only if the patch names it.
+// One exception: a link of a containsMany item the array no longer has. Such
+// links are keyed by the item's position (`<field>.<n>.<link>`), and when
+// `patchedAttributes` replaces the array with a shorter one, no item is left at
+// position `n` to hold the link, so it goes unless the patch names it. The
+// links of the items the array still has are kept, as for any relationship.
 export function mergeRelationships(
   relData: LooseCardResource['relationships'],
   otherRelData: LooseCardResource['relationships'],
   patchedAttributes?: Record<string, unknown>,
 ): LooseCardResource['relationships'] {
-  let stored = _formatForMerge(relData);
-  let patchedRelationships = _formatForMerge(normalizeEmptyLists(otherRelData));
-  let patched = Object.entries(patchedRelationships).filter(
+  let stored = withoutLinksPastArrayEnds(
+    _formatForMerge(relData),
+    arrayLengths(patchedAttributes),
+  );
+  let patched = Object.entries(
+    _formatForMerge(normalizeEmptyLists(otherRelData)),
+  ).filter(
     ([fieldName, value]) =>
       !(
         Object.prototype.hasOwnProperty.call(stored, fieldName) &&
         namesOnlyLocalId(value)
       ),
   );
-  let replacedArrays = replacedArrayPaths(patchedAttributes);
-  let kept =
-    replacedArrays.length === 0
-      ? stored
-      : Object.fromEntries(
-          Object.entries(stored).filter(
-            ([fieldName]) =>
-              Object.prototype.hasOwnProperty.call(
-                patchedRelationships,
-                fieldName,
-              ) ||
-              !replacedArrays.some((path) => isItemLinkOf(fieldName, path)),
-          ),
-        );
-  return _revertMergeFormat({ ...kept, ...Object.fromEntries(patched) });
+  return _revertMergeFormat({ ...stored, ...Object.fromEntries(patched) });
 }
 
-// Sets a resource's relationships to what a patch leaves: the stored ones
-// merged with the patch's, with the patch's attributes settling the links of
-// the arrays they replace (see `mergeRelationships`). When none are left, the
-// resource has no `relationships`, never an empty one.
-export function applyPatchedRelationships(
-  resource: { relationships?: LooseCardResource['relationships'] },
-  patch: {
-    attributes?: Record<string, unknown>;
-    relationships?: LooseCardResource['relationships'];
-  },
-): void {
-  if (!resource.relationships && !patch.relationships) {
-    return;
-  }
-  let merged = mergeRelationships(
-    resource.relationships,
-    patch.relationships,
-    patch.attributes,
-  );
-  if (merged && Object.keys(merged).length !== 0) {
-    resource.relationships = merged;
-  } else {
-    delete resource.relationships;
-  }
-}
-
-// The dotted paths of the attributes a patch replaces whole: every array, and
-// every null. The links of the items of such a path go (see `isItemLinkOf`):
-// a replaced array's items are new, and a nulled containsMany has none. A
-// link of a nulled compound field itself, such as `address.country`, has no
-// item index, so it stays. An object is
-// merged rather than replaced, so its members are walked, which is how the
-// containsMany of a contained field (`address.phones`) is found. Nothing under
-// an array is walked, since the array's own path already covers its items.
-function replacedArrayPaths(
-  attributes: Record<string, unknown> | undefined,
+// The length of every array a patch's attributes hold, by dotted path, the
+// arrays inside its items included (`rules.0.routes`). `null` replaces a
+// containsMany with no items. Objects are merged rather than replaced, so
+// their members are walked too.
+function arrayLengths(
+  attributes: unknown,
   prefix = '',
-): string[] {
-  let paths: string[] = [];
-  for (let [name, value] of Object.entries(attributes ?? {})) {
+  lengths = new Map<string, number>(),
+): Map<string, number> {
+  if (!attributes || typeof attributes !== 'object') {
+    return lengths;
+  }
+  for (let [name, value] of Object.entries(attributes)) {
     let path = `${prefix}${name}`;
-    if (value === null || Array.isArray(value)) {
-      paths.push(path);
-    } else if (typeof value === 'object') {
-      paths.push(
-        ...replacedArrayPaths(value as Record<string, unknown>, `${path}.`),
+    if (value === null) {
+      lengths.set(path, 0);
+    } else if (Array.isArray(value)) {
+      lengths.set(path, value.length);
+      value.forEach((item, index) =>
+        arrayLengths(item, `${path}.${index}.`, lengths),
       );
+    } else if (typeof value === 'object') {
+      arrayLengths(value, `${path}.`, lengths);
     }
   }
-  return paths;
+  return lengths;
 }
 
-// True for a link held by an item of the array at `arrayPath`, at any depth:
-// `<arrayPath>.<n>.<more>`. A linksToMany's own members are `<field>.<n>` with
-// nothing after the index, and merge under `<field>`, so they never match.
-function isItemLinkOf(fieldName: string, arrayPath: string): boolean {
-  return (
-    fieldName.startsWith(`${arrayPath}.`) &&
-    /^\d+\./.test(fieldName.slice(arrayPath.length + 1))
+// `stored` without the links held by an item past the end of an array in
+// `lengths`: `<array>.<n>.<link>` with `n` at or after the array's length.
+// A linksToMany's own members, `<field>.<n>`, have nothing after the index,
+// so they are never taken for an item's link.
+function withoutLinksPastArrayEnds(
+  stored: Record<string, Relationship | Relationship[]>,
+  lengths: Map<string, number>,
+): Record<string, Relationship | Relationship[]> {
+  if (lengths.size === 0) {
+    return stored;
+  }
+  return Object.fromEntries(
+    Object.entries(stored).filter(([fieldName]) => {
+      for (let [path, length] of lengths) {
+        if (!fieldName.startsWith(`${path}.`)) {
+          continue;
+        }
+        let index = /^(\d+)\./.exec(fieldName.slice(path.length + 1));
+        if (index && Number(index[1]) >= length) {
+          return false;
+        }
+      }
+      return true;
+    }),
   );
 }
 

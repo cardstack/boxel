@@ -82,7 +82,7 @@ import {
   type ResolvedCodeRef,
   type VirtualNetwork,
 } from '@cardstack/runtime-common';
-import { and, eq, not } from '@cardstack/boxel-ui/helpers';
+import { and, cn, eq, not } from '@cardstack/boxel-ui/helpers';
 import ArrowDownIcon from '@cardstack/boxel-icons/arrow-down';
 import ArrowUpIcon from '@cardstack/boxel-icons/arrow-up';
 import PlusIcon from '@cardstack/boxel-icons/plus';
@@ -161,6 +161,11 @@ function namesType(type: { module?: string; name?: string } | undefined) {
 
 function isDynamicCardKind(kind: RouteKind | undefined): boolean {
   return kind === 'card-id' || kind === 'field-match';
+}
+
+// The 1-based number of the item at `index`, as a control's name says it.
+function ordinal(index: number): number {
+  return index + 1;
 }
 
 function isBlank(value: unknown): boolean {
@@ -1260,7 +1265,6 @@ export class HostRoutesEditor extends GlimmerComponent<HostRoutesEditorSignature
     </div>
     <style scoped>
       .empty {
-        margin: 0;
         font-size: var(--boxel-font-size-sm);
         color: var(--muted-foreground);
       }
@@ -1449,6 +1453,15 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
     return (this.args.rules?.length ?? 0) - 1;
   }
 
+  // The route at `index` as its row's buttons name it, by the number it
+  // shows ("route 1.2"), so a screen reader's list of controls or a voice
+  // command can tell one route's buttons from another's.
+  private routeName = (index: number): string => {
+    let rule = this.args.rules?.[index];
+    let label = rule ? this.routesEditor?.entryFor(rule)?.label : undefined;
+    return `route ${label ?? index + 1}`;
+  };
+
   @action private move(index: number, by: number, event?: Event) {
     let rules = [...(this.args.rules ?? [])];
     let to = index + by;
@@ -1588,7 +1601,7 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
                 {{#if permissions.canWrite}}
                   <div class='controls'>
                     <IconButton
-                      @label='Move route up'
+                      @label='Move {{this.routeName index}} up'
                       @icon={{ArrowUpIcon}}
                       @appearance='plain'
                       @size='s'
@@ -1598,7 +1611,7 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
                       data-test-move-route-up={{index}}
                     />
                     <IconButton
-                      @label='Move route down'
+                      @label='Move {{this.routeName index}} down'
                       @icon={{ArrowDownIcon}}
                       @appearance='plain'
                       @size='s'
@@ -1608,7 +1621,7 @@ class RouteList extends GlimmerComponent<RouteListSignature> {
                       data-test-move-route-down={{index}}
                     />
                     <IconButton
-                      @label='Remove route'
+                      @label='Remove {{this.routeName index}}'
                       @icon={{TrashIcon}}
                       @appearance='plain'
                       @size='s'
@@ -2025,6 +2038,10 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   declare routesEditor: HostRoutesEditorState | undefined;
 
   private guid = guidFor(this);
+
+  private get bodyId(): string {
+    return `${this.guid}-body`;
+  }
 
   private kindOptions: { value: RouteKind; label: string }[] = [
     { value: 'card', label: KIND_LABELS.card },
@@ -2678,8 +2695,8 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     let draft = draftsFor(this.rule);
     let change: RouteChange = {};
     if (kind !== 'card') {
-      // A route with no card is saved with no link, and the realm drops the
-      // link it stored for the route (see `RoutingRuleField[serialize]`).
+      // A route with no card is saved with a `"self": null` link, which
+      // clears the link the realm stored for the route.
       change.instance = null;
     }
     if (kind !== 'redirect') {
@@ -3979,11 +3996,11 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
 
   <template>
     <div
-      class='route {{this.statusState}}'
+      class={{cn 'route' this.statusState}}
       data-test-routing-rule-edit
       data-test-route={{this.entry.label}}
     >
-      <header class='route-header {{if this.isOpen "open"}}'>
+      <header class={{cn 'route-header' open=this.isOpen}}>
         <div class='route-title'>
           {{#if this.entry}}
             <span class='order-number' data-test-route-number>
@@ -4028,7 +4045,13 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
             @appearance='plain'
             @size='s'
             class='toggle-button'
+            aria-label='{{if
+              this.isOpen
+              "Close"
+              "Edit"
+            }} route {{this.entry.label}}'
             aria-expanded={{if this.isOpen 'true' 'false'}}
+            aria-controls={{if this.isOpen this.bodyId}}
             {{on 'click' this.toggleOpen}}
             data-test-route-toggle
           >
@@ -4038,7 +4061,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       </header>
       {{#if this.closedProblem}}
         <p
-          class='closed-problem {{this.statusState}}'
+          class={{cn 'closed-problem' this.statusState}}
           data-test-route-closed-problem
         >{{this.closedProblem}}</p>
       {{/if}}
@@ -4050,7 +4073,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
             {{/each}}
           </ul>
         {{/if}}
-        <div class='route-body'>
+        <div class='route-body' id={{this.bodyId}}>
           <div class='field-row'>
             <span class='form-label' id='{{this.guid}}-kind-label'>Route type</span>
             <div class='form-value'>
@@ -4230,7 +4253,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                       {{/if}}
                       {{#unless this.readOnly}}
                         <IconButton
-                          @label='Remove this part of the address'
+                          @label='Remove address part {{ordinal index}}'
                           @icon={{XIcon}}
                           @appearance='plain'
                           @size='s'
@@ -4435,7 +4458,11 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                   {{#if this.whereStatus}}
                     <span
                       id='{{this.guid}}-where-note'
-                      class='hint {{if this.whereStatus.ok "ok" "bad"}}'
+                      class={{cn
+                        'hint'
+                        ok=this.whereStatus.ok
+                        bad=(not this.whereStatus.ok)
+                      }}
                       role='status'
                       data-test-route-where-status={{if
                         this.whereStatus.ok
@@ -4518,7 +4545,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                       {{/if}}
                       {{#unless this.readOnly}}
                         <IconButton
-                          @label='Remove this condition'
+                          @label='Remove condition {{ordinal index}}'
                           @icon={{XIcon}}
                           @appearance='plain'
                           @size='s'
@@ -4731,13 +4758,18 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     </div>
     <style scoped>
       .route {
+        /* The width of the address and name inputs, which line up. */
+        --_route-input-width: 28rem;
+        /* The tint behind a :name in an address. */
+        --_route-param-bg: color-mix(in oklch, var(--primary) 18%, transparent);
         container-type: inline-size;
         border: 1px solid var(--border);
         border-radius: var(--boxel-border-radius);
         background-color: var(--background);
+        color: var(--foreground);
       }
       .route.dropped {
-        border-color: var(--destructive);
+        border-color: var(--destructive-ink);
       }
       /* The title and the Edit button share the first line; the summary
          has a line of its own, so every closed route reads the same way. */
@@ -4763,16 +4795,16 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         border-bottom: 1px solid var(--border);
       }
       .summary-text {
+        min-width: 0;
         font-size: var(--boxel-font-size-sm);
         color: var(--muted-foreground);
-        overflow-wrap: anywhere;
+        overflow-wrap: break-word;
       }
       .toggle-button {
         grid-column: 2;
         grid-row: 1;
       }
       .closed-problem {
-        margin: 0;
         padding: 0 var(--boxel-sp-sm) var(--boxel-sp-xs);
         font-size: var(--boxel-font-size-xs);
         line-height: var(--boxel-line-height-xs);
@@ -4782,8 +4814,10 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         color: var(--destructive-ink);
       }
       .order-number {
-        font: 500 var(--boxel-font-xs);
         font-family: var(--font-mono);
+        font-size: var(--boxel-font-size-xs);
+        font-weight: 500;
+        line-height: var(--boxel-line-height-xs);
         background-color: var(--foreground);
         color: var(--background);
         border-radius: var(--boxel-border-radius-xs);
@@ -4795,20 +4829,17 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         color: var(--muted-foreground);
       }
       .full-path {
+        min-width: 0;
         font-family: var(--font-mono);
         font-size: var(--boxel-font-size-sm);
         font-weight: 600;
-        overflow-wrap: anywhere;
+        overflow-wrap: break-word;
       }
       .param {
         color: var(--foreground);
-        background-color: color-mix(
-          in oklch,
-          var(--boxel-highlight) 35%,
-          transparent
-        );
-        border-radius: 3px;
-        padding: 0 2px;
+        background-color: var(--_route-param-bg);
+        border-radius: var(--boxel-border-radius-2xs);
+        padding: 0 var(--boxel-sp-6xs);
         font-family: var(--font-mono);
       }
       .order-notes {
@@ -4875,7 +4906,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         margin-right: calc(-1 * var(--boxel-input-group-padding-x));
       }
       .path-cell {
-        max-width: 28rem;
+        max-width: var(--_route-input-width);
       }
       .status-code-cell {
         justify-self: start;
@@ -4900,7 +4931,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         gap: var(--boxel-sp-2xs);
       }
       .name-value {
-        max-width: 28rem;
+        max-width: var(--_route-input-width);
       }
       .checkbox-row {
         padding-top: var(--boxel-sp-2xs);
@@ -4927,9 +4958,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         );
         font-size: var(--boxel-font-size-xs);
         line-height: var(--boxel-line-height-xs);
-      }
-      .how-it-works p {
-        margin: 0;
       }
       .route-select {
         max-width: 24rem;
@@ -4977,7 +5005,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       .filter-json {
         margin: 0;
         padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
-        background: var(--muted);
+        background-color: var(--muted);
         border-radius: var(--boxel-border-radius-sm);
         font-family: var(--font-mono);
         font-size: var(--boxel-font-size-xs);
@@ -4995,7 +5023,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         cursor: pointer;
       }
       .how-it-works:not([open]) {
-        background: none;
+        background-color: transparent;
         padding: 0;
       }
       .how-settings {
@@ -5033,9 +5061,9 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
         display: grid;
         gap: var(--boxel-sp-xs);
         border-top: 1px dashed var(--border);
+        border-left: 3px solid var(--border-strong);
         padding: var(--boxel-sp-xs) var(--boxel-sp-sm) var(--boxel-sp-sm)
           var(--boxel-sp);
-        background: linear-gradient(90deg, var(--muted) 0 3px, transparent 3px);
       }
       .children-label {
         font-size: var(--boxel-font-size-xs);

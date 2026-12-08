@@ -1,7 +1,4 @@
-import {
-  applyPatchedRelationships,
-  mergeRelationships,
-} from '../merge-relationships.ts';
+import { mergeRelationships } from '../merge-relationships.ts';
 import type { SharedTests } from '../helpers/index.ts';
 
 const storedFriends = {
@@ -135,161 +132,74 @@ const tests = Object.freeze({
     );
   },
 
-  'a replaced containsMany array drops the item links the patch leaves out':
-    async (assert) => {
-      let stored = {
-        owner: { links: { self: './jade' } },
-        'rules.0.instance': { links: { self: './home' } },
-        'rules.1.instance': { links: { self: './about' } },
-        'rules.2.instance': { links: { self: './contact' } },
-      };
-      assert.deepEqual(
-        mergeRelationships(
-          stored,
-          { 'rules.1.instance': { links: { self: './contact' } } },
-          { rules: [{ path: '/about' }, { path: '/contact' }] },
-        ),
-        {
-          owner: { links: { self: './jade' } },
-          'rules.1.instance': { links: { self: './contact' } },
-        },
-        'a link at a position an unlinked item moved to, and one past the end',
-      );
-      assert.deepEqual(
-        mergeRelationships(stored, undefined, { rules: [{ path: '/about' }] }),
-        { owner: { links: { self: './jade' } } },
-        'a patch with no relationships at all',
-      );
-      assert.deepEqual(
-        mergeRelationships(
-          { 'rules.0.instance': { links: { self: './home' } } },
-          undefined,
-          { rules: [] },
-        ),
-        {},
-        'an emptied array, when the card has no other relationship',
-      );
-      assert.deepEqual(
-        mergeRelationships(stored, {}, { rules: null }),
-        { owner: { links: { self: './jade' } } },
-        'an array set to null',
-      );
-    },
-
-  'a replaced containsMany array drops item links at any depth': async (
-    assert,
-  ) => {
+  'a link of an item past the end of a replaced array goes': async (assert) => {
+    let stored = {
+      'rules.0.instance': { links: { self: './jade' } },
+      'rules.1.instance': { links: { self: './hassan' } },
+      'rules.1.routes.0.instance': { links: { self: './mango' } },
+      friend: { links: { self: './jade' } },
+    };
     assert.deepEqual(
-      mergeRelationships(
-        {
-          'rules.3.routes.0.instance': { links: { self: './home' } },
-          'rules.0.editors.0': { links: { self: './jade' } },
-          'rules.0.editors.1': { links: { self: './hassan' } },
-          'site.rules.0.instance': { links: { self: './home' } },
-          'site.owner': { links: { self: './jade' } },
-        },
-        { 'rules.0.editors.0': { links: { self: './mango' } } },
-        { rules: [{ path: '/' }], site: { rules: [{ path: '/' }] } },
-      ),
+      mergeRelationships(stored, undefined, { rules: [{ path: '/' }] }),
       {
-        'rules.0.editors.0': { links: { self: './mango' } },
-        'site.owner': { links: { self: './jade' } },
+        'rules.0.instance': { links: { self: './jade' } },
+        friend: { links: { self: './jade' } },
       },
+      'the links of the removed item go, its child routes included',
+    );
+    assert.deepEqual(
+      mergeRelationships(stored, undefined, {
+        rules: [{ path: '/' }, { path: '/b', routes: [] }],
+      }),
+      {
+        'rules.0.instance': { links: { self: './jade' } },
+        'rules.1.instance': { links: { self: './hassan' } },
+        friend: { links: { self: './jade' } },
+      },
+      'an array inside an item is measured too',
+    );
+    assert.deepEqual(
+      mergeRelationships(stored, undefined, { rules: null }),
+      { friend: { links: { self: './jade' } } },
+      'a containsMany set to null has no items',
     );
     assert.deepEqual(
       mergeRelationships(
-        {
-          'rules.0.editors.0': { links: { self: './jade' } },
-          'rules.0.editors.1': { links: { self: './hassan' } },
-        },
-        undefined,
+        stored,
+        { 'rules.1.instance': { links: { self: './kiwi' } } },
         { rules: [{ path: '/' }] },
       ),
-      {},
-      'a linksToMany in an item, left out',
-    );
-  },
-
-  'an item link the patch names is merged as any other': async (assert) => {
-    let attributes = { rules: [{ path: '/' }, { path: '/about' }] };
-    assert.deepEqual(
-      mergeRelationships(
-        {
-          'rules.0.instance': { links: { self: './home' } },
-          'rules.1.instance': { links: { self: './about' } },
-        },
-        {
-          'rules.0.instance': { links: { self: './home' } },
-          'rules.1.instance': { links: { self: null } },
-        },
-        attributes,
-      ),
       {
-        'rules.0.instance': { links: { self: './home' } },
-        'rules.1.instance': { links: { self: null } },
+        'rules.0.instance': { links: { self: './jade' } },
+        'rules.1.instance': { links: { self: './kiwi' } },
+        friend: { links: { self: './jade' } },
       },
-      'a link that is the same, and one the patch clears',
-    );
-    let localLink = { data: { type: 'card', lid: 'local-id-1' } };
-    assert.deepEqual(
-      mergeRelationships(
-        { 'rules.0.instance': { links: { self: './home' } } },
-        { 'rules.0.instance': localLink },
-        attributes,
-      ),
-      { 'rules.0.instance': { links: { self: './home' } } },
-      'a link named only by a local id keeps the stored link',
+      'a link the patch names is kept',
     );
   },
 
-  'item links of an array the patch does not replace are kept': async (
+  'the links of the items a replaced array still has are kept': async (
     assert,
   ) => {
     let stored = {
-      'friends.0': { links: { self: './jade' } },
-      'friends.1': { links: { self: './hassan' } },
-      'rules.0.instance': { links: { self: './home' } },
-      'rules.1.instance': { links: { self: './about' } },
-      'site.rules.0.instance': { links: { self: './home' } },
+      'contacts.0.company': { links: { self: './acme' } },
+      'contacts.1.company': { links: { self: './globex' } },
     };
     assert.deepEqual(
       mergeRelationships(stored, undefined, {
-        title: 'Kitchen',
-        tags: ['a', 'b'],
-        friends: [],
-        site: { name: 'Kitchen' },
+        contacts: [{ phone: '1' }, { phone: '2' }],
       }),
       stored,
-      'a patch of other attributes',
+      'an item edited in place keeps its link',
     );
     assert.deepEqual(
-      mergeRelationships(stored, {
-        'rules.1.instance': { links: { self: null } },
+      mergeRelationships({ ...storedFriends }, undefined, {
+        title: 'x',
+        address: { street: 'Main' },
       }),
-      { ...stored, 'rules.1.instance': { links: { self: null } } },
-      'a patch of relationships alone',
+      storedFriends,
+      'a patch that replaces no array keeps every link',
     );
-  },
-
-  'a patch that leaves no link removes the relationships whole': async (
-    assert,
-  ) => {
-    let resource: Parameters<typeof applyPatchedRelationships>[0] = {
-      relationships: {
-        'rules.0.instance': { links: { self: './home' } },
-      },
-    };
-    applyPatchedRelationships(resource, {
-      attributes: { rules: [{ path: '/moved' }] },
-    });
-    assert.false(
-      'relationships' in resource,
-      'no empty relationships object is left',
-    );
-
-    let untouched: Parameters<typeof applyPatchedRelationships>[0] = {};
-    applyPatchedRelationships(untouched, { attributes: { title: 'x' } });
-    assert.deepEqual(untouched, {}, 'a card with no links gets none');
   },
 } as SharedTests<{}>);
 

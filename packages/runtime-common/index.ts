@@ -2212,10 +2212,7 @@ export * from './formats.ts';
 export * from './dependency-tracker.ts';
 export * from './github-submissions.ts';
 export { getCreatedTime } from './file-meta.ts';
-export {
-  applyPatchedRelationships,
-  mergeRelationships,
-} from './merge-relationships.ts';
+export { mergeRelationships } from './merge-relationships.ts';
 export { makeLogDefinitions, logger, reapplyLogLevels } from './log.ts';
 export { Loader };
 export {
