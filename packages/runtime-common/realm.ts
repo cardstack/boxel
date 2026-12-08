@@ -2684,8 +2684,8 @@ function cardResourcesIn(
 
 // The refusal an atomic write answers with when the card it would store at
 // `url` uses a type the realm can't load, or undefined when serializing the
-// card failed for any other reason, in which case the card is stored as it was
-// sent, the way writing the file alone stores it. A lookup that failed for a
+// card failed for any other reason, which each caller handles in its own way
+// (see `#serializeBatchCards`). A lookup that failed for a
 // reason saying nothing about whether the type exists (its module's render
 // timed out, or its server was unavailable) is refused as retryable, the way
 // every other request refuses one. Both name the card the way the atomic
@@ -2716,13 +2716,6 @@ function cardSerializationRefusal(
     let reason = definitionLookupFailure(err);
     return new CardError(
       `Resource ${url.href} uses ${err.codeRef.name} from "${err.codeRef.module}", which this realm can't load${reason ? `: ${reason}` : ''}.${left}`,
-      { status: 422, title: 'Invalid card document' },
-    );
-  }
-  let message = err instanceof Error ? err.message : undefined;
-  if (message?.includes('not found')) {
-    return new CardError(
-      `Resource ${url.href} can't be stored as a card: ${message}.${left}`,
       { status: 422, title: 'Invalid card document' },
     );
   }

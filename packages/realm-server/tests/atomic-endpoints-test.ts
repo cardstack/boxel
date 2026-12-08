@@ -4,13 +4,20 @@ import type { Test, SuperTest } from 'supertest';
 import { basename } from 'path';
 import type { RealmHttpServer as Server } from '../server.ts';
 import type { DirResult } from 'tmp';
+import sinon from 'sinon';
 import type { PgAdapter } from '@cardstack/postgres';
 import type { Realm, RealmAdapter } from '@cardstack/runtime-common';
 import {
+  CachingDefinitionLookup,
   type LooseSingleCardDocument,
   readFileAsText,
   SupportedMimeType,
 } from '@cardstack/runtime-common';
+import { FilterRefersToNonexistentTypeError } from '@cardstack/runtime-common/definition-lookup';
+import {
+  DEFINITION_NOT_READY_CODE,
+  DEFINITION_RETRY_AFTER_SECONDS,
+} from '@cardstack/runtime-common/definition-not-ready';
 import type {
   IncrementalIndexEventContent,
   RealmWideIncrementalIndexEventContent,
@@ -2130,6 +2137,85 @@ module(basename(import.meta.filename), function () {
               { kind: 'absent' },
               `${path} is not written`,
             );
+          }
+        });
+
+        test('a card whose definition is not ready refuses the batch as retryable, with nothing written', async function (assert) {
+          // The realm serializes cards through its own lookup, which reads the
+          // shared lookup per realm. Failing that read for `Person` the way a
+          // timed-out module render does stands in for a definition that isn't
+          // ready yet.
+          let original =
+            CachingDefinitionLookup.prototype.lookupDefinitionForRealm;
+          let stub = sinon
+            .stub(CachingDefinitionLookup.prototype, 'lookupDefinitionForRealm')
+            .callsFake(async function (
+              this: CachingDefinitionLookup,
+              codeRef,
+              realm,
+              opts,
+            ) {
+              if (codeRef.name === 'Person') {
+                throw new FilterRefersToNonexistentTypeError(codeRef, {
+                  transient: true,
+                });
+              }
+              return await original.call(this, codeRef, realm, opts);
+            });
+          try {
+            let doc = {
+              'atomic:operations': [
+                {
+                  op: 'add',
+                  href: 'notes.md',
+                  data: {
+                    type: 'source',
+                    attributes: { content: '# Notes\n' },
+                    meta: {},
+                  },
+                },
+                {
+                  op: 'add',
+                  href: 'Person/not-ready.json',
+                  data: {
+                    type: 'card',
+                    attributes: { firstName: 'Not Ready' },
+                    meta: {
+                      adoptsFrom: { module: '../person', name: 'Person' },
+                    },
+                  },
+                },
+              ],
+            };
+            let response = await request
+              .post('/_atomic')
+              .set('Accept', SupportedMimeType.JSONAPI)
+              .set(
+                'Authorization',
+                `Bearer ${createJWT(testRealm, 'user', ['read', 'write'])}`,
+              )
+              .send(JSON.stringify(doc));
+            assert.strictEqual(response.status, 503, response.text);
+            assert.strictEqual(
+              response.headers['retry-after'],
+              String(DEFINITION_RETRY_AFTER_SECONDS),
+            );
+            let [error] = response.body.errors;
+            assert.strictEqual(error.meta?.code, DEFINITION_NOT_READY_CODE);
+            assert.strictEqual(
+              error.detail.split(' ')[1],
+              `${testRealmHref}Person/not-ready.json`,
+              `the detail names the card that was refused: ${error.detail}`,
+            );
+            for (let path of ['notes.md', 'Person/not-ready.json']) {
+              assert.deepEqual(
+                await readDiskSnapshot(testRealmAdapter, path),
+                { kind: 'absent' },
+                `${path} is not written`,
+              );
+            }
+          } finally {
+            stub.restore();
           }
         });
 
