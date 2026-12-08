@@ -1626,10 +1626,23 @@ export function setupDB(
   const runBeforeHook = async () => {
     prepareTestDB();
     databaseName = process.env.PGDATABASE;
-    let templateDatabase =
-      typeof args.templateDatabase === 'function'
-        ? args.templateDatabase()
-        : args.templateDatabase;
+    let templateDatabase: string | undefined;
+    if (typeof args.templateDatabase === 'function') {
+      templateDatabase = args.templateDatabase();
+      // A provider names its template once the module's `before` hook has
+      // built it. QUnit times out each hook on its own and then runs the
+      // next one, so a build that failed or overran its `before` hook reaches
+      // here with no name. Cloning the plain migrated database instead would
+      // index every realm from scratch inside this hook and fail as a second,
+      // misleading timeout.
+      if (!templateDatabase) {
+        throw new Error(
+          'the template database was not built; see the failure of this module’s `before` hook',
+        );
+      }
+    } else {
+      templateDatabase = args.templateDatabase;
+    }
     dbAdapter = await createTestPgAdapter({
       templateDatabase,
     });
@@ -1762,6 +1775,7 @@ export async function createRealm({
   transpilerIdentity,
   fullIndexOnStartup,
   skipBootIndex,
+  skipPrerenderHtml,
   mediaCacheAdapter,
   captureSyncWaitMs,
   readIndexDrainBudgetMs,
@@ -1810,6 +1824,15 @@ export async function createRealm({
   // the realm-server test stack, which starts it with
   // `REALM_SERVER_SKIP_BOOT_INDEX=true`.
   skipBootIndex?: true;
+  // Lists this realm in the `skipPrerenderHtmlRealms` of the worker started
+  // with `withWorker`, as the worker's `--skipPrerenderHtmlRealm` flag does:
+  // a from-scratch index of the realm spawns no `prerender_html` job, so that
+  // pass writes no `prerendered_html` rows and runs no module pre-warm. An
+  // incremental pass, such as one after a write, still spawns one. The worker
+  // registers its handlers on `runner`, and a runner keeps the handlers of
+  // the last worker started on it, so when several realms share one runner
+  // only the last `createRealm` call's setting applies.
+  skipPrerenderHtml?: true;
   // Forwarded to the Realm constructor's `published` option. Production sets
   // it from the realm's registry row; a test realm has none to read it from.
   published?: true;
@@ -1890,6 +1913,7 @@ export async function createRealm({
       automationAdmissionChecks: testAutomationAdmissionChecks,
       mediaCacheAdapter,
       meteredCharges: meteredChargesFor(dbAdapter, testPricing),
+      ...(skipPrerenderHtml ? { skipPrerenderHtmlRealms: [realmURL] } : {}),
     });
   }
   let matrixClient = new MatrixClient({
@@ -3695,12 +3719,42 @@ export async function withIndexProgressHeartbeat<T>(
       let rows = await dbAdapter.execute(
         `SELECT realm_url, COUNT(*)::int AS rows FROM boxel_index GROUP BY realm_url ORDER BY realm_url`,
       );
-      let jobs = await dbAdapter.execute(
-        `SELECT COUNT(*)::int AS count FROM jobs WHERE status = 'unfulfilled'`,
-      );
+      // Each unfulfilled job by type, age, and reservation state, so a slow
+      // phase names the job it is waiting on. A reservation holds its job
+      // only while `locked_until` is in the future, as the queue's claim
+      // queries require: `running` is a held reservation, `stalled` one whose
+      // lock lapsed without completing (a dead or wedged worker), and
+      // `queued` a job nobody has reserved.
+      let jobs = (await dbAdapter.execute(
+        `SELECT j.id, j.job_type,
+           EXTRACT(EPOCH FROM (now() - j.created_at))::int AS age_s,
+           EXISTS (
+             SELECT 1 FROM job_reservations r
+             WHERE r.job_id = j.id AND r.completed_at IS NULL
+               AND r.locked_until > NOW()
+           ) AS held,
+           EXISTS (
+             SELECT 1 FROM job_reservations r
+             WHERE r.job_id = j.id AND r.completed_at IS NULL
+           ) AS reserved
+         FROM jobs j WHERE j.status = 'unfulfilled' ORDER BY j.id`,
+      )) as {
+        id: number;
+        job_type: string;
+        age_s: number;
+        held: boolean;
+        reserved: boolean;
+      }[];
       detail = ` boxel_index=[${rows
         .map((r) => `${r.realm_url}:${r.rows}`)
-        .join(', ')}] unfulfilled_jobs=${jobs[0]?.count ?? '?'}`;
+        .join(', ')}] unfulfilled_jobs=${jobs.length} [${jobs
+        .map(
+          (j) =>
+            `${j.job_type}#${j.id} ${
+              j.held ? 'running' : j.reserved ? 'stalled' : 'queued'
+            } ${j.age_s}s`,
+        )
+        .join(', ')}]`;
     } catch (e) {
       detail = ` (progress query failed: ${(e as Error).message})`;
     }
@@ -3730,19 +3784,21 @@ export async function withIndexProgressHeartbeat<T>(
   }
 }
 
-// Template-database cache for a fully-indexed base realm. Cold-indexing the
-// whole base realm (every `.gts` definition rendered through the single-tab
+// Template-database cache for an indexed base realm. Cold-indexing the whole
+// base realm (every `.gts` definition rendered through the single-tab
 // in-process prerenderer) is the most expensive setup in the suite — tens of
 // seconds — and any test that does it inline pays that cost inside a QUnit
 // phase bounded by `config.testTimeout`. Building it once here, snapshotting
 // to a template database, and cloning that per test turns each test's
 // `base.start()` into a no-op: the cloned database already holds base's
-// `boxel_index` rows (so `isNewIndex()` is false and startup skips the
-// from-scratch pass) and its `modules` definition cache (so a later
-// `reindex()` re-derives every definition from a cache hit instead of a fresh
-// prerender). Keyed by base source path + prerenderer identity so a different
-// base directory or unrelated injected prerenderer doesn't reuse the wrong
-// snapshot; built at most once per qunit process.
+// `boxel_index` rows, so `isNewIndex()` is false and startup skips the
+// from-scratch pass. It also holds the module definitions base's index pass
+// looked up. It holds no prerendered HTML for base (see
+// `buildBaseRealmTemplate`). A `reindex()` clears the realm's definitions
+// when it completes, so a test that reindexes base renders its definitions
+// again either way. Keyed by base source path + prerenderer identity so a
+// different base directory or unrelated injected prerenderer doesn't reuse the
+// wrong snapshot; built at most once per qunit process.
 let baseRealmTemplateCache = new Map<string, { ready: Promise<void> }>();
 
 function baseRealmTemplateCacheKey(
@@ -3757,10 +3813,12 @@ function baseRealmTemplateCacheKey(
   });
 }
 
-// Build (or reuse) a template database with the base realm fully indexed and
+// Build (or reuse) a template database with the base realm indexed and
 // return its name. Pass the resulting name as `setupDB`'s `templateDatabase`
 // so each test clones a base-indexed database instead of re-indexing base.
-// `basePath` is the on-disk base realm source (packages/base).
+// The template carries base's index but none of base's prerendered HTML, so
+// it does not suit a test that reads base's HTML. `basePath` is the on-disk
+// base realm source (packages/base).
 export async function acquireBaseRealmTemplate(
   basePath: string,
   prerenderer: Prerenderer,
@@ -3845,9 +3903,17 @@ async function buildBaseRealmTemplate(
       testCreatePrerenderAuth,
     );
 
+    // The template holds base's index, not its prerendered HTML. A
+    // from-scratch index of base spawns a whole-realm `prerender_html` job
+    // that pre-warms base's module definitions and renders every base file
+    // through the single in-process prerender tab. It takes longer than the
+    // index itself, varies most under load, and the snapshot would wait for
+    // it to drain. Nothing that clones this template reads base's HTML, and a
+    // definition the pre-warm would have cached is looked up on first use.
     ({ realm: base } = await createRealm({
       definitionLookup,
       withWorker: true,
+      skipPrerenderHtml: true,
       prerenderer,
       dir: basePath,
       realmURL: baseRealm.url,
@@ -3886,13 +3952,27 @@ async function buildBaseRealmTemplate(
       prerenderer,
     });
     httpServer = server.listen(baseRealmTemplateBuilderPort);
+    let phaseStartedAt = Date.now();
+    let logPhase = (phase: string) => {
+      let now = Date.now();
+      console.log(
+        `[base-template-build] ${phase} took ${now - phaseStartedAt}ms`,
+      );
+      phaseStartedAt = now;
+    };
     await withIndexProgressHeartbeat(
       'base-realm template build (base.start)',
       dbAdapter,
       () => base!.start(),
     );
+    logPhase('base.start');
 
-    await waitForQueueIdle(builderDatabaseName);
+    await withIndexProgressHeartbeat(
+      'base-realm template build (queue drain)',
+      dbAdapter,
+      () => waitForQueueIdle(builderDatabaseName),
+    );
+    logPhase('queue drain');
 
     await closeServer(httpServer);
     httpServer = undefined;
@@ -3905,8 +3985,10 @@ async function buildBaseRealmTemplate(
     runner = undefined;
     await dbAdapter.close();
     dbAdapter = undefined;
+    logPhase('teardown');
 
     await createTemplateSnapshot(builderDatabaseName, templateDatabaseName);
+    logPhase('snapshot');
   } finally {
     if (httpServer) {
       try {
