@@ -7,6 +7,7 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import { eq, not } from '@cardstack/pretui/helpers';
 import { ignoredByPasswordManagers } from '@cardstack/pretui/password-managers';
 import { restartableTask, timeout } from 'ember-concurrency';
 
@@ -17,8 +18,6 @@ import {
   BoxelInput,
   FieldContainer,
 } from '@cardstack/boxel-ui/components';
-
-import { not, eq } from '@cardstack/boxel-ui/helpers';
 
 import {
   CheckMark,

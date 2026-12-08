@@ -86,6 +86,18 @@ export default class RenderMetaRoute extends Route<Model> {
   #authGuard = createAuthErrorGuard();
 
   async model(_: unknown, transition: Transition) {
+    let modelStart = performance.now();
+    // The prerender server stamps the page's clock in the same call that
+    // requests the meta step's first transition (see
+    // `transitionToStartingStep` in the prerender utils), so the stamp is
+    // always this step's. Read without clearing: the router can run this hook
+    // more than once in one step (a second transition request aborts the
+    // first), and the run whose payload is captured is the last one.
+    let stepStartedAt = (globalThis as any).__boxelRenderStepStartedAt;
+    let routerToModelMs =
+      typeof stepStartedAt === 'number'
+        ? roundMs(modelStart - stepStartedAt)
+        : undefined;
     // Loading `card-api`, like the `searchable` module below: per-loader
     // cached, so the first card a tab renders pays the whole module load
     // here and every card after it reads ~0. Timed for the same reason —
@@ -191,6 +203,7 @@ export default class RenderMetaRoute extends Route<Model> {
     // pull in a given render tab — a warm tab would omit it. Building the search
     // doc always consumes it, so record it unconditionally, independent of that
     // load-hook timing.
+    let depsUnionStart = performance.now();
     let deps = [
       ...new Set([
         SEARCHABLE_MODULE,
@@ -199,6 +212,7 @@ export default class RenderMetaRoute extends Route<Model> {
         ...searchableDeps,
       ]),
     ];
+    let depsUnionMs = performance.now() - depsUnionStart;
 
     // Open a synchronous compute-memo pass over serializeCard. Computed fields
     // invoked through the descriptor or through peekAtField hit the per-instance
@@ -275,10 +289,14 @@ export default class RenderMetaRoute extends Route<Model> {
       }
     }
 
+    let typesStart = performance.now();
     let Klass = getClass(instance);
 
     let types = getTypes(Klass);
     let displayNames = getDisplayNames(Klass);
+    let typeKeys = types.map((t) =>
+      internalKeyFor(t, undefined, this.network.virtualNetwork),
+    );
     // Add a "pseudo field" to the search doc for the card type. We use the
     // "_" prefix to make a decent attempt to not pollute the userland
     // namespace for cards
@@ -288,6 +306,7 @@ export default class RenderMetaRoute extends Route<Model> {
     // and A-Z sort both row types on a single key. For a card it mirrors the
     // `cardTitle` computed already present in the search doc.
     searchDoc._title = searchDoc.cardTitle;
+    let typesMs = performance.now() - typesStart;
 
     let searchDocFieldsMs = pruneTimingPaths(fieldsMs);
     // A target the generator loaded directly also lands in the store's
@@ -311,6 +330,7 @@ export default class RenderMetaRoute extends Route<Model> {
             computedCacheHits: passSnapshot.cacheHits,
           }
         : {}),
+      ...(routerToModelMs !== undefined ? { routerToModelMs } : {}),
       cardApiLoadMs: roundMs(cardApiLoadMs),
       readySettleMs: roundMs(readySettleMs),
       searchableLoadMs: roundMs(searchableLoadMs),
@@ -318,6 +338,9 @@ export default class RenderMetaRoute extends Route<Model> {
       searchDocMs: roundMs(searchDocMs),
       searchDocSettleMs: roundMs(searchDocSettleMs),
       searchDocSettlePasses: settlePasses,
+      depsUnionMs: roundMs(depsUnionMs),
+      depsCount: deps.length,
+      typesMs: roundMs(typesMs),
       ...(searchDocFieldsMs ? { searchDocFieldsMs } : {}),
       ...(searchDocLinkLoads ? { searchDocLinkLoads } : {}),
     };
@@ -336,25 +359,31 @@ export default class RenderMetaRoute extends Route<Model> {
     // a cold boot may predate the export, in which case we omit the
     // findings and the render still produces a correct meta doc.
     if (typeof api.getBrokenLinks === 'function') {
+      let brokenLinksStart = performance.now();
       let brokenLinks = api.getBrokenLinks(instance);
       if (brokenLinks.length > 0) {
         diagnostics.brokenLinks = brokenLinks.map(
           ({ fieldName, reference, kind }) => ({ fieldName, reference, kind }),
         );
       }
+      diagnostics.brokenLinksMs = roundMs(performance.now() - brokenLinksStart);
     }
     computePerfLog.debug(
       `render.meta computed counts cardId=${instance.id} calls=${diagnostics.computedCalls ?? 'n/a'} cacheHits=${diagnostics.computedCacheHits ?? 'n/a'} serializeMs=${diagnostics.serializeMs} searchDocMs=${diagnostics.searchDocMs} searchDocSettleMs=${diagnostics.searchDocSettleMs} searchDocSettlePasses=${diagnostics.searchDocSettlePasses}`,
     );
 
+    let depsUnresolveStart = performance.now();
+    let unresolvedDeps = this.network.virtualNetwork.unresolveURLs(deps);
+    diagnostics.depsUnresolveMs = roundMs(
+      performance.now() - depsUnresolveStart,
+    );
+
     let metaPayload: FusedIndexMeta = {
       serialized,
       displayNames,
-      types: types.map((t) =>
-        internalKeyFor(t, undefined, this.network.virtualNetwork),
-      ),
+      types: typeKeys,
       searchDoc,
-      deps: this.network.virtualNetwork.unresolveURLs(deps),
+      deps: unresolvedDeps,
       diagnostics,
       // Reported alongside `serialized` because it describes the bytes
       // `serialized` was produced from: the model build fingerprinted the
@@ -367,6 +396,7 @@ export default class RenderMetaRoute extends Route<Model> {
 
     let parsedOptions = renderModel.renderOptions;
     if (!parsedOptions?.fileExtract) {
+      diagnostics.metaModelMs = roundMs(performance.now() - modelStart);
       return metaPayload;
     }
 
@@ -408,6 +438,7 @@ export default class RenderMetaRoute extends Route<Model> {
       this.#authGuard.unregister();
     }
     diagnostics.fileExtractMs = roundMs(performance.now() - extractStart);
+    diagnostics.metaModelMs = roundMs(performance.now() - modelStart);
     return {
       ...metaPayload,
       fileExtract: {
