@@ -369,6 +369,10 @@ export class Refresher {
         try {
           rules = await this.#rules();
         } catch (error) {
+          // Failed on the database a stopping realm closed: nothing to tell.
+          if (this.#stopped) {
+            return;
+          }
           this.#host.logError(
             `Derived fields could not read the rules of ${this.#host.realmURL} to match again the changes it owes`,
             error,

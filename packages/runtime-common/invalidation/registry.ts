@@ -408,11 +408,19 @@ export class RuleRegistry {
         this.#retry = undefined;
         look().then(
           (again) => {
+            if (this.#stopped) {
+              return;
+            }
             if (signatureOf(again) !== signature) {
               this.#args.onRetry?.();
             }
           },
           (error: unknown) => {
+            // A look that was under way when the realm stopped fails on the
+            // database it closed, and there is nothing left to tell.
+            if (this.#stopped) {
+              return;
+            }
             this.#args.logError?.(
               `Derived fields could not read the rules of ${realm} again`,
               error,
