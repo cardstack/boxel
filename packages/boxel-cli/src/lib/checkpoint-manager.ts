@@ -27,6 +27,10 @@ export interface CheckpointChange {
 // Prefix of the directory `init()` builds a history repo in before
 // publishing it. A dot-name, so workspace scans skip it.
 const INIT_STAGING_PREFIX = '.boxel-history-init-';
+// A staging directory older than this belongs to an init() that will never
+// finish: a build is four git commands, seconds at worst.
+const STALE_STAGING_MS = 10 * 60 * 1000;
+const PUBLISH_ATTEMPTS = 5;
 
 async function pathExists(p: string): Promise<boolean> {
   try {
@@ -62,8 +66,14 @@ export class CheckpointManager {
    *
    * Concurrent callers each build their own and the first rename wins; the
    * others find `.git` taken and discard theirs.
+   *
+   * A process killed mid-build leaves its staging directory behind, holding
+   * a complete repo that an enclosing git repo would stage as an embedded
+   * one. Every call removes staging directories older than any build takes
+   * (`STALE_STAGING_MS`), including when the history already exists.
    */
   async init(): Promise<void> {
+    await this.removeStaleStagingDirs();
     const gitPath = path.join(this.gitDir, '.git');
     if (await pathExists(gitPath)) {
       return;
@@ -85,20 +95,65 @@ export class CheckpointManager {
         '-m',
         '[init] Initialize checkpoint history',
       );
+      await this.publishGitDir(path.join(stagingDir, '.git'), gitPath);
+    } finally {
+      // Best-effort: a staging directory that can't be removed is swept by a
+      // later init(), and must not replace the outcome of the build — a
+      // published history, or the git error that explains a failed one.
+      await fs
+        .rm(stagingDir, { recursive: true, force: true, maxRetries: 3 })
+        .catch(() => {});
+    }
+  }
+
+  // Renames the finished `.git` into place. Renaming a directory onto a
+  // non-empty one fails (ENOTEMPTY on Linux, EEXIST or EPERM elsewhere), which
+  // is how a concurrent init() that published first shows up: whatever the
+  // code, the history is in place exactly when `.git` now exists. On Windows a
+  // rename can also fail transiently (EPERM, EACCES, EBUSY) while a scanner or
+  // indexer holds a handle inside the directory, so those are retried while
+  // `.git` is still absent.
+  private async publishGitDir(from: string, to: string): Promise<void> {
+    const transient = new Set(['EPERM', 'EACCES', 'EBUSY']);
+    for (let attempt = 1; ; attempt++) {
       try {
-        await fs.rename(path.join(stagingDir, '.git'), gitPath);
+        await fs.rename(from, to);
+        return;
       } catch (err: any) {
-        // Another init() published first. Renaming a directory onto a
-        // non-empty one fails (ENOTEMPTY on Linux, EEXIST or EPERM
-        // elsewhere); whatever the code, the history is in place exactly
-        // when `.git` now exists.
-        if (!(await pathExists(gitPath))) {
+        if (await pathExists(to)) {
+          return;
+        }
+        if (attempt >= PUBLISH_ATTEMPTS || !transient.has(err?.code)) {
           throw err;
         }
+        await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
       }
-    } finally {
-      await fs.rm(stagingDir, { recursive: true, force: true });
     }
+  }
+
+  private async removeStaleStagingDirs(): Promise<void> {
+    let entries: string[];
+    try {
+      entries = await fs.readdir(this.workspaceDir);
+    } catch {
+      return;
+    }
+    const now = Date.now();
+    await Promise.all(
+      entries
+        .filter((name) => name.startsWith(INIT_STAGING_PREFIX))
+        .map(async (name) => {
+          const dir = path.join(this.workspaceDir, name);
+          try {
+            const { mtimeMs } = await fs.stat(dir);
+            if (now - mtimeMs > STALE_STAGING_MS) {
+              await fs.rm(dir, { recursive: true, force: true, maxRetries: 3 });
+            }
+          } catch {
+            // Gone already, or unremovable for now; a later call retries.
+          }
+        }),
+    );
   }
 
   async isInitialized(): Promise<boolean> {
@@ -290,9 +345,9 @@ export class CheckpointManager {
     changes: CheckpointChange[],
     customMessage?: string,
   ): Promise<Checkpoint | null> {
-    if (!(await this.isInitialized())) {
-      await this.init();
-    }
+    // Unconditional: init() returns early on an existing history, after
+    // sweeping staging directories an interrupted init() left behind.
+    await this.init();
 
     await this.syncFilesToHistory();
 
@@ -762,10 +817,13 @@ export class CheckpointManager {
   // could not run.
   //
   // When HEAD cannot be read at all, it instead lists what `.git` does hold
-  // and the init() staging directories present in the workspace: a `.git`
-  // missing HEAD while a staging directory exists points at an initializer
-  // racing the reader, while one with no staging directory around points at
-  // a repo something else created or left half-written.
+  // and the init() staging directories present in the workspace. init()
+  // never publishes a `.git` without HEAD, so such a `.git` came from
+  // something else — `git init` by hand, another boxel-cli version, a copy
+  // or a cleanup that stopped partway — and the entries it holds show how far
+  // that got. Staging directories show whether this CLI's init() has run in
+  // the workspace, and one that stays listed marks an init() that was
+  // interrupted.
   private describeHeadState(repoDir: string): string {
     const gitInternalDir = path.join(repoDir, '.git');
     try {

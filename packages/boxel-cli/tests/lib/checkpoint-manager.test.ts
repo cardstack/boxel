@@ -105,6 +105,32 @@ describe('CheckpointManager', () => {
       ).toEqual([]);
     });
 
+    it('removes staging dirs an interrupted init() left, but not a fresh one', async () => {
+      // A staging dir outlives its init() only when the process dies mid-
+      // build. It holds a complete repo, so left alone it would sit in the
+      // workspace for good. One younger than any build takes may belong to a
+      // concurrent init() and stays.
+      let stale = path.join(workspaceDir, '.boxel-history-init-stale');
+      let fresh = path.join(workspaceDir, '.boxel-history-init-fresh');
+      for (let dir of [stale, fresh]) {
+        execFileSync('git', ['init', '-q', dir]);
+      }
+      let anHourAgo = new Date(Date.now() - 60 * 60 * 1000);
+      fs.utimesSync(stale, anHourAgo, anHourAgo);
+
+      writeFile(workspaceDir, 'a.gts', 'a');
+      await cm.createCheckpoint('manual', [{ file: 'a.gts', status: 'added' }]);
+
+      expect(fs.existsSync(stale)).toBe(false);
+      expect(fs.existsSync(fresh)).toBe(true);
+
+      // The sweep also runs once the history exists.
+      fs.utimesSync(fresh, anHourAgo, anHourAgo);
+      writeFile(workspaceDir, 'b.gts', 'b');
+      await cm.createCheckpoint('manual', [{ file: 'b.gts', status: 'added' }]);
+      expect(fs.existsSync(fresh)).toBe(false);
+    });
+
     it('reads no checkpoints from a repo whose HEAD is unborn', async () => {
       // init() never publishes `.git` without a commit, but a history repo
       // created some other way — `git init` by hand, or another boxel-cli
