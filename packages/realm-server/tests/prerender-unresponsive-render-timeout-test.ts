@@ -392,7 +392,7 @@ module(basename(import.meta.filename), function (hooks) {
       });
     }
 
-    test('one realm timing out repeatedly never recycles the browser', function (assert) {
+    test('one realm timing out repeatedly never calls for a browser check', function (assert) {
       let clock = { now: 0 };
       let tracker = trackerAt(clock);
       for (let i = 0; i < 10; i++) {
@@ -405,7 +405,7 @@ module(basename(import.meta.filename), function (hooks) {
       }
     });
 
-    test('distinct realms going unresponsive within the window recycle the browser', function (assert) {
+    test('distinct realms going unresponsive within the window call for a browser check', function (assert) {
       let clock = { now: 0 };
       let tracker = trackerAt(clock);
       assert.strictEqual(
@@ -422,9 +422,13 @@ module(basename(import.meta.filename), function (hooks) {
         affinityKey: 'C',
         browserUnresponsive: false,
       });
-      assert.ok(reason, 'the third distinct realm recycles the browser');
+      assert.ok(reason, 'the third distinct realm calls for a check');
       assert.ok(reason?.includes('A, B, C'), `names the realms: ${reason}`);
-      assert.strictEqual(tracker.recycleCount, 1, 'the recycle is counted');
+      assert.strictEqual(
+        tracker.recycleCount,
+        0,
+        'a check is not counted as a recycle',
+      );
     });
 
     test('realms seen outside the window do not count', function (assert) {
@@ -462,13 +466,13 @@ module(basename(import.meta.filename), function (hooks) {
       }
     });
 
-    test('one timed-out attach is not enough; one in a second realm within the window recycles', function (assert) {
+    test('one timed-out attach is not enough; one in a second realm within the window calls for a check', function (assert) {
       let clock = { now: 0 };
       let tracker = trackerAt(clock);
       assert.strictEqual(
         tracker.record({ affinityKey: 'A', browserUnresponsive: true }),
         null,
-        'a single timed-out attach does not recycle',
+        'a single timed-out attach does not call for a check',
       );
       clock.now = 500;
       let reason = tracker.record({
@@ -479,7 +483,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.ok(reason?.includes('CDP session attach'), `says why: ${reason}`);
     });
 
-    test('timed-out attaches in one realm never recycle, across its sessions', function (assert) {
+    test('timed-out attaches in one realm never call for a check, across its sessions', function (assert) {
       let clock = { now: 0 };
       let tracker = trackerAt(clock);
       for (let i = 0; i < 3; i++) {
@@ -494,7 +498,7 @@ module(basename(import.meta.filename), function (hooks) {
       }
     });
 
-    test('recycles are spaced at least the minimum interval apart', function (assert) {
+    test('checks are suppressed for the minimum interval after a recycle', function (assert) {
       let clock = { now: 0 };
       let tracker = trackerAt(clock);
       let wedgeThree = (prefix: string) => {
@@ -507,7 +511,8 @@ module(basename(import.meta.filename), function (hooks) {
         }
         return reason;
       };
-      assert.ok(wedgeThree('first-'), 'the first burst recycles');
+      assert.ok(wedgeThree('first-'), 'the first burst calls for a check');
+      tracker.recordRecycle();
       clock.now = 2000;
       assert.strictEqual(
         wedgeThree('second-'),
@@ -516,7 +521,30 @@ module(basename(import.meta.filename), function (hooks) {
       );
       clock.now = 5500;
       assert.ok(wedgeThree('third-'), 'one after the interval does');
+      tracker.recordRecycle();
       assert.strictEqual(tracker.recycleCount, 2, 'two recycles counted');
+    });
+
+    test('a check that finds the browser answering leaves the next burst free to call for another', function (assert) {
+      let clock = { now: 0 };
+      let tracker = trackerAt(clock);
+      for (let key of ['A', 'B', 'C']) {
+        tracker.record({ affinityKey: key, browserUnresponsive: false });
+      }
+      // The browser answered: the counted tabs are retired, nothing restarts.
+      tracker.reset();
+      clock.now = 100;
+      assert.strictEqual(
+        tracker.record({ affinityKey: 'D', browserUnresponsive: false }),
+        null,
+        'the realms counted before the check are forgotten',
+      );
+      tracker.record({ affinityKey: 'E', browserUnresponsive: false });
+      assert.ok(
+        tracker.record({ affinityKey: 'F', browserUnresponsive: false }),
+        'a fresh burst calls for a check inside what would be the interval after a recycle',
+      );
+      assert.strictEqual(tracker.recycleCount, 0, 'no recycle counted');
     });
 
     test('reset forgets the realms counted so far', function (assert) {

@@ -1,11 +1,14 @@
-// Decides when renders timing out on unresponsive tabs mean the browser as a
-// whole needs recycling, rather than just the tabs involved.
+// Decides when renders timing out on unresponsive tabs are worth checking the
+// browser as a whole, rather than just retiring the tabs involved.
 //
 // A render timeout already retires its own tab: the affinity is evicted and
-// the tab's target closed, which takes its renderer process with it. That is
-// enough for a card that pegs its tab on every render — each render costs one
-// tab, and the rest of the browser is unaffected — so a single realm timing
-// out repeatedly must never restart Chrome under every other realm's renders.
+// the tab's target closed once the render lets go of it. Closing a tab ends
+// its renderer process even when card code is pegging that renderer's main
+// thread, and each affinity renders in its own BrowserContext, whose
+// renderer processes Chrome never shares with another context. So retiring a
+// wedged tab costs its own realm's session and nothing else on the server,
+// and a single realm timing out repeatedly must never restart Chrome under
+// every other realm's renders.
 //
 // Reports are therefore counted by realm, not by affinity key. A realm's
 // affinities are split by render session (the indexer's realm-authority
@@ -19,15 +22,16 @@
 //     for an unresponsive renderer isn't pinned down, so one realm's
 //     timed-out attaches are not enough on their own, however many there are.
 //   * Tabs of several distinct realms going unresponsive within the window.
-//     Each affinity renders in its own BrowserContext on its own renderer
-//     process, so unrelated realms wedging together points at the browser
-//     rather than at any one card.
+//     Unrelated realms wedging together can point at the browser rather than
+//     at any one card.
 //
 // Neither signal is proof. A definition shared across realms (a catalog or
 // base card) that loops on some data shape wedges a renderer in every realm
-// that renders it, and a host starved for CPU fails the responsiveness probe
-// on tabs that are only slow. A recycle can't help either case, and each one
-// costs every user of this prerender server something:
+// that renders it, and a renderer pegged by one card slows the tabs beside it
+// enough that their realms report too. Retiring the tabs handles both. So a
+// signal only calls for a check: the Prerenderer asks the browser process
+// itself whether it answers, and restarts Chrome only when it does not. A
+// restart costs every user of this prerender server something:
 //
 //   * every warm context is dropped, so each realm's next render pays a cold
 //     start;
@@ -37,7 +41,7 @@
 //     resent only when it was never delivered), because running it again could
 //     repeat its writes. Its caller gets the error.
 //
-// So recycles are spaced at least `minRecycleIntervalMs` apart and counted for
+// So restarts are spaced at least `minRecycleIntervalMs` apart and counted for
 // the logs.
 
 import { realmAffinityKeyOf } from './affinity.ts';
@@ -83,13 +87,15 @@ export class UnresponsiveTabTracker {
     this.#now = options?.now ?? Date.now;
   }
 
-  // How many recycles this tracker has called for.
+  // How many browser restarts the unresponsive tabs have led to.
   get recycleCount(): number {
     return this.#recycleCount;
   }
 
   // Records one render that timed out on an unresponsive tab. Returns the
-  // reason to recycle the browser, or null when retiring the tab suffices.
+  // reason to check whether the browser still answers, or null when retiring
+  // the tab suffices. It is null within `minRecycleIntervalMs` of the last
+  // restart, too.
   record(report: UnresponsiveTabReport): string | null {
     let now = this.#now();
     let realm = realmAffinityKeyOf(report.affinityKey);
@@ -125,15 +131,22 @@ export class UnresponsiveTabTracker {
     ) {
       return null;
     }
-    this.#lastRecycleAt = now;
+    return reason;
+  }
+
+  // Records that a check `record` called for found the browser unresponsive
+  // and restarted it, which starts the minimum interval before the next one.
+  recordRecycle(): void {
+    this.#lastRecycleAt = this.#now();
     this.#recycleCount++;
     this.reset();
-    return reason;
   }
 
   // Forgets the reports counted so far, but not when the last recycle was.
   // The browser restart path calls this once the new browser is up, since
-  // tabs from before a restart say nothing about the new browser.
+  // tabs from before a restart say nothing about the new browser, and so does
+  // a check that found the browser answering, since the tabs it counted are
+  // retired.
   reset(): void {
     this.#lastSeenByRealm.clear();
     this.#lastAttachTimeoutByRealm.clear();
