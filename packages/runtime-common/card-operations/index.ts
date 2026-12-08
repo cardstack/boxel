@@ -56,6 +56,8 @@ export {
   searchPrincipal,
 } from './policy-query.ts';
 export type { PolicyQueryScope, SearchPrincipal } from './policy-query.ts';
+export { grantedPaths, grantedPathsAdmit } from './granted-paths.ts';
+export type { GrantedPaths, GrantedPathsQuestion } from './granted-paths.ts';
 export type {
   GateDecision,
   GrantedDecision,

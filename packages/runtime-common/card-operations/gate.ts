@@ -1219,7 +1219,7 @@ async function codeTypes(
 // kept, and the next module read asks again.
 const fileDefKeys = new WeakMap<OperationCore, string>();
 
-async function fileDefKeyFor(
+export async function fileDefKeyFor(
   core: OperationCore,
   relativeTo: URL,
 ): Promise<string | undefined> {
@@ -2029,7 +2029,7 @@ export const MAX_REMEMBERED_MS = 5_000;
 // what it mints.
 //
 // A chain that cannot be read might be a policy card's, so it answers yes.
-async function reachesPolicyCard(
+export async function reachesPolicyCard(
   core: OperationCore,
   access: OperationPolicyAccess,
   types: string[],
@@ -2794,24 +2794,18 @@ async function evaluate(
 // caller, the realm's settings and the policy card's fields, exactly as the
 // gate runs it for any card. `actor` is the caller's user id, or
 // `ANONYMOUS_ACTOR` for a caller who isn't signed in. Only `true` holds, and a
-// throw is logged as any predicate's is.
+// throw is logged as any predicate's is, as judging `judging`.
 export async function settleForSearch(
   core: OperationCore,
   matched: MatchedGrant,
   actor: string,
+  judging = `the cards of ${matched.policyRule.targetType.name} a search would find`,
 ): Promise<'holds' | 'fails' | 'threw'> {
   let where = matched.grant.where;
   if (!where) {
     return 'fails';
   }
-  return await evaluate(
-    core,
-    matched,
-    where,
-    { input: null },
-    actor,
-    `the cards of ${matched.policyRule.targetType.name} a search would find`,
-  );
+  return await evaluate(core, matched, where, { input: null }, actor, judging);
 }
 
 // Each predicate's program, parsed and checked once and run for every subject
@@ -2921,6 +2915,26 @@ function parseURL(url: string): URL | undefined {
   } catch {
     return undefined;
   }
+}
+
+// The adoption chain of the card stored at `localPath`, judged from its bytes
+// as a stored-bytes read judges them: `'not-a-card'` where nothing is stored
+// there or what is stored isn't a card document, and undefined for a card
+// whose type can't be read, which might be a policy card's.
+export async function storedCardChain(
+  core: OperationCore,
+  localPath: LocalPath,
+): Promise<string[] | 'not-a-card' | undefined> {
+  let content = await core.readFileAsText(localPath);
+  let resource = content === undefined ? undefined : cardResourceIn(content);
+  if (!resource) {
+    return 'not-a-card';
+  }
+  let fileURL = pathsFor(core).fileURL(localPath);
+  let id = new URL(fileURL.href.replace(/\.json$/, ''));
+  let adoptsFrom = resource.meta?.adoptsFrom;
+  let type = adoptsFrom ? core.resolveCodeRef(adoptsFrom, id) : undefined;
+  return type ? await recordedChain(core, type) : undefined;
 }
 
 function cardResourceIn(content: string): CardResource | undefined {
