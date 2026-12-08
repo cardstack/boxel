@@ -217,6 +217,11 @@ async function answer(
     );
     return;
   }
+  // A refusal the procedure makes. None reaches here through the route:
+  // `jwtMiddleware` admits only a user, and only an OAuth token whose scope
+  // maps the route, which is one with a realm permission and so a ceiling.
+  // Were one to, it is worded as the refusal of a caller the route can't
+  // identify, not as the realm's OAuth challenge.
   if (isRefusal(data)) {
     await sendResponseForUnauthorizedRequest(ctxt, data.message);
     return;

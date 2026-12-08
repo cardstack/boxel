@@ -16,8 +16,8 @@ import type { Requester } from '@cardstack/runtime-common/realm-procedures/reque
 // fails rather than refuses (the Matrix server or the database can't be
 // read) throws, and the adapter words it as the route does.
 //
-// Its descriptor is a realm's `OperationDescriptor`, with no posture: the
-// realm's route options say how the realm ACL's answer is treated, and a
+// Its descriptor is a realm's `OperationDescriptor`, with an empty posture:
+// the realm's route options say how the realm ACL's answer is treated, and a
 // realm-server route takes no such answer. Nothing registers a realm-server
 // route from its descriptor yet (ADR 055 remediation, "The realm server").
 export type ServerProcedure<I, O, H> = (

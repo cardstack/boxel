@@ -7,18 +7,14 @@ import { v4 as uuidv4 } from 'uuid';
 import supertest from 'supertest';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
-  insertPermissions,
   param,
   query,
   SupportedMimeType,
   type QueuePublisher,
   type QueueRunner,
-  type RealmPermissions,
 } from '@cardstack/runtime-common';
-import {
-  getMatrixUsername,
-  MatrixClient,
-} from '@cardstack/runtime-common/matrix-client';
+import { getMatrixUsername } from '@cardstack/runtime-common/matrix-client';
+import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import {
   closeServer,
   createVirtualNetwork,
@@ -36,11 +32,13 @@ import {
 } from '../helpers/oauth-provider.ts';
 import {
   boxelApiToken,
+  listWorkspacesHost,
+  realmsOf,
   registerListUser,
   setWorkspaceListOf,
+  testMatrixClient,
   workspaceListOf,
 } from '../helpers/workspace-list.ts';
-import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import { createJWT as createRealmServerJWT } from '../../utils/jwt.ts';
 import { realmURLFor } from '../../handlers/create-realm.ts';
 import { readWorkspaceList } from '../../lib/workspace-list.ts';
@@ -323,20 +321,10 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
 
     test('GET /_user-realms marks the realms on the list the caller can still reach', async function (assert) {
       let user = await registerListUser('list-reach');
-      let owner = `@someone-else-${uuidv4()}:localhost`;
-      let base = `${testRealmURL.origin}/reach-${uuidv4()}`;
-      let realm = (name: string) => `${base}/${name}/`;
-      let grant = (name: string, permissions: RealmPermissions) =>
-        insertPermissions(context.dbAdapter, new URL(realm(name)), {
-          [owner]: ['read', 'write', 'realm-owner'],
-          ...permissions,
-        });
-      let archive = (name: string) =>
-        query(context.dbAdapter, [
-          'INSERT INTO realm_metadata (url, archived_at) VALUES (',
-          param(realm(name)),
-          ', NOW())',
-        ]);
+      let { realm, grant, archive, owner } = realmsOf(
+        context.dbAdapter,
+        `${testRealmURL.origin}/reach-${uuidv4()}`,
+      );
 
       await grant('own', { [user.userId]: ['read', 'write', 'realm-owner'] });
       await grant('shared', { [user.userId]: ['read'] });
@@ -408,17 +396,10 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
 
     test('a Boxel API caller gets the same answer through GET /_user-realms and through listWorkspaces', async function (assert) {
       let user = await registerListUser('list-same');
-      let base = `${testRealmURL.origin}/same-${uuidv4()}`;
-      let realm = (name: string) => `${base}/${name}/`;
-      let grant = (name: string, permissions: RealmPermissions) =>
-        insertPermissions(context.dbAdapter, new URL(realm(name)), {
-          [`@someone-else-${uuidv4()}:localhost`]: [
-            'read',
-            'write',
-            'realm-owner',
-          ],
-          ...permissions,
-        });
+      let { realm, grant } = realmsOf(
+        context.dbAdapter,
+        `${testRealmURL.origin}/same-${uuidv4()}`,
+      );
       await grant('own', { [user.userId]: ['read', 'write', 'realm-owner'] });
       await grant('shared', { [user.userId]: ['read'] });
       await grant('revoked', {});
@@ -455,16 +436,11 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         },
         resource,
       );
-      let list = await listWorkspaces({}, requester, {
-        dbAdapter: context.dbAdapter,
-        matrixClient: new MatrixClient({
-          matrixURL,
-          serverName: 'localhost',
-          username: 'unused',
-          seed: realmSecretSeed,
-        }),
-        oauthScopes: resource.scopes,
-      });
+      let list = await listWorkspaces(
+        {},
+        requester,
+        listWorkspacesHost(context.dbAdapter, testRealmURL.origin),
+      );
       if (list === undefined || isRefusal(list)) {
         throw new Error(`no list in process: ${JSON.stringify(list)}`);
       }
@@ -542,14 +518,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
     });
 
     test('reading a list fails rather than answering that there is none', async function (assert) {
-      let deps = {
-        matrixClient: new MatrixClient({
-          matrixURL,
-          serverName: 'elsewhere.example',
-          username: 'unused',
-          seed: realmSecretSeed,
-        }),
-      };
+      let deps = { matrixClient: testMatrixClient('elsewhere.example') };
       await assert.rejects(
         readWorkspaceList(deps, '@someone:elsewhere.example'),
         /HTTP 400/,

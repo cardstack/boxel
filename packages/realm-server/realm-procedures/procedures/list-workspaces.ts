@@ -1,7 +1,7 @@
 // `listWorkspaces`: the caller's workspaces, as a procedure. The work of
 // `GET /_user-realms`, which the route's adapter (`handlers/
-// handle-workspace-list.ts`) and the connector's `boxel_list_workspaces` both
-// call, so the two give one answer for one requester. It mints no token:
+// handle-workspace-list.ts`) and any caller in the process call alike, so
+// both give one answer for one requester. It mints no token:
 // `POST /_realm-auth` is the list that does, for its own callers.
 //
 // The list is the user's own, and only ever the requester's: nothing in the
@@ -25,7 +25,6 @@ import {
   type OAuthScope,
 } from '@cardstack/runtime-common/oauth-route-admission';
 import type { OperationDescriptor } from '@cardstack/runtime-common/realm-procedures/procedure';
-import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import {
   readWorkspaceList,
   type WorkspaceListDeps,
@@ -105,9 +104,3 @@ export const listWorkspaces: ServerProcedure<
   });
   return { realms, reachableRealms };
 };
-
-export function isWorkspaceList(
-  value: WorkspaceList | undefined | Refusal,
-): value is WorkspaceList {
-  return value !== undefined && !('refusal' in value);
-}

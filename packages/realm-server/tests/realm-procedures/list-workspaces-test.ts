@@ -2,14 +2,8 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import { v4 as uuidv4 } from 'uuid';
-import {
-  getOrCreateUser,
-  insertPermissions,
-  param,
-  query,
-  type RealmPermissions,
-} from '@cardstack/runtime-common';
-import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
+import { getOrCreateUser, param, query } from '@cardstack/runtime-common';
+import { admitsRoute } from '@cardstack/runtime-common/oauth-route-admission';
 import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type {
   Requester,
@@ -21,17 +15,15 @@ import {
   listWorkspacesDescriptor,
   type ListWorkspacesHost,
 } from '../../realm-procedures/procedures/list-workspaces.ts';
+import { requesterFromOAuthCaller } from '../../realm-procedures/requester.ts';
 import {
   boxelApiResource,
   buildRegistry,
 } from '../../lib/oauth-provider/registry.ts';
+import { ensureMatrixAdminUser, setupDB } from '../helpers/index.ts';
 import {
-  ensureMatrixAdminUser,
-  matrixURL,
-  realmSecretSeed,
-  setupDB,
-} from '../helpers/index.ts';
-import {
+  listWorkspacesHost,
+  realmsOf,
   registerListUser,
   setWorkspaceListOf,
   type ListUser,
@@ -47,10 +39,9 @@ import {
 const SERVER = 'http://127.0.0.1:4444/';
 // A workspace on another realm server: on the list, never reachable here.
 const OTHER_WORKSPACE = 'https://elsewhere.example/someone/other/';
-const OWNER = '@someone-else:localhost';
 const ISSUED_AT = 1_700_000_000;
 
-const BOXEL_API_SCOPES = boxelApiResource(buildRegistry(SERVER), SERVER).scopes;
+const BOXEL_API = boxelApiResource(buildRegistry(SERVER), SERVER);
 
 function sessionOf(user: ListUser): UserRequester {
   return {
@@ -76,16 +67,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
   });
 
   function host(): ListWorkspacesHost {
-    return {
-      dbAdapter: db,
-      matrixClient: new MatrixClient({
-        matrixURL,
-        serverName: 'localhost',
-        username: 'unused',
-        seed: realmSecretSeed,
-      }),
-      oauthScopes: BOXEL_API_SCOPES,
-    };
+    return listWorkspacesHost(db, SERVER);
   }
 
   async function listed(requester: Requester) {
@@ -107,33 +89,54 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     return outcome;
   }
 
-  // Realms under one base, each with the owner's row and `permissions`.
-  function realmsOf(base: string) {
-    let realm = (name: string) => `${base}/${name}/`;
-    let grant = (name: string, permissions: RealmPermissions) =>
-      insertPermissions(db, new URL(realm(name)), {
-        [OWNER]: ['read', 'write', 'realm-owner'],
-        ...permissions,
-      });
-    let archive = (name: string) =>
-      query(db, [
-        'INSERT INTO realm_metadata (url, archived_at) VALUES (',
-        param(realm(name)),
-        ', NOW())',
-      ]);
-    return { realm, grant, archive };
-  }
-
   test('the descriptor asks at read', function (assert) {
     assert.strictEqual(listWorkspacesDescriptor.name, 'listWorkspaces');
     assert.strictEqual(listWorkspacesDescriptor.level, 'read');
+  });
+
+  // The adapter answers a refusal of the procedure's as a caller it can't
+  // identify. That never happens through the route: every Boxel API token
+  // whose scopes map `GET /_user-realms` holds a scope with a realm
+  // permission, so the requester the server builds for it has a ceiling.
+  test('every Boxel API token the route map admits has a ceiling', function (assert) {
+    let names = BOXEL_API.scopes.map(({ name }) => name);
+    let admitted = 0;
+    for (let mask = 0; mask < 1 << names.length; mask++) {
+      let scopes = names.filter((_, i) => mask & (1 << i));
+      for (let method of ['GET', 'HEAD'] as const) {
+        let route = { on: 'server' as const, method, path: '/_user-realms' };
+        if (!admitsRoute(BOXEL_API.scopes, { scopes }, route).admitted) {
+          continue;
+        }
+        admitted++;
+        let requester = requesterFromOAuthCaller(
+          {
+            user: '@lee:localhost',
+            userId: 'unused',
+            grantId: 'unused',
+            clientId: 'boxel-cli',
+            scopes,
+            grantCreatedAt: ISSUED_AT,
+          },
+          BOXEL_API,
+        );
+        assert.ok(
+          requester.limits.ceiling,
+          `${method} with ${scopes.join(' ') || 'no scope'}: a ceiling`,
+        );
+      }
+    }
+    assert.ok(admitted > 0, 'the route map admits some token');
   });
 
   test('answers the list as the account stores it, and the realms on it the caller can still open, with what they may do there', async function (assert) {
     let user = await registerListUser('proc-reach');
     // The `users` row admits only a user with a Boxel account here.
     await getOrCreateUser(db, user.userId);
-    let { realm, grant, archive } = realmsOf(`${SERVER}reach-${uuidv4()}`);
+    let { realm, grant, archive, owner } = realmsOf(
+      db,
+      `${SERVER}reach-${uuidv4()}`,
+    );
     await grant('own', { [user.userId]: ['read', 'write', 'realm-owner'] });
     await grant('shared', { [user.userId]: ['read'] });
     await grant('public', { '*': ['read'] });
@@ -146,7 +149,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       `, 'published',`,
       param(`published-${uuidv4()}`),
       `,`,
-      param(OWNER),
+      param(owner),
       `,`,
       param(realm('own')),
       `)`,
@@ -200,7 +203,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
 
   test('a permission removed between two calls is gone on the second', async function (assert) {
     let user = await registerListUser('proc-revoke');
-    let { realm, grant } = realmsOf(`${SERVER}revoke-${uuidv4()}`);
+    let { realm, grant } = realmsOf(db, `${SERVER}revoke-${uuidv4()}`);
     await grant('kept', { [user.userId]: ['read'] });
     await grant('lost', { [user.userId]: ['read', 'write'] });
     await setWorkspaceListOf(user, [realm('kept'), realm('lost')]);
@@ -248,7 +251,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
 
   test('an OAuth caller is answered as a session is', async function (assert) {
     let user = await registerListUser('proc-oauth');
-    let { realm, grant } = realmsOf(`${SERVER}oauth-${uuidv4()}`);
+    let { realm, grant } = realmsOf(db, `${SERVER}oauth-${uuidv4()}`);
     await grant('own', { [user.userId]: ['read', 'write', 'realm-owner'] });
     await setWorkspaceListOf(user, [realm('own'), OTHER_WORKSPACE]);
 
