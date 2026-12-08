@@ -203,7 +203,6 @@
   "module-cache-invalidation-listener-test.ts": 0.4,
   "module-cache-race-test.ts": 16.6,
   "module-compile-stats-test.ts": 0,
-  "module-schema-change-test.ts": 15.7,
   "module-serve-endpoints-test.ts": 11.1,
   "module-syntax-test.ts": 0.3,
   "network-inflight-tracker-test.ts": 0,

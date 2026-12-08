@@ -69,6 +69,27 @@ const studentWithGradeGts = `
   }
 `;
 
+// A card type built on Student in a module of its own, which the edit to
+// student.gts never touches.
+const honorsGts = `
+  import { Student } from "./student";
+
+  export class Honors extends Student {}
+`;
+
+function honorsDoc(
+  attributes: Record<string, string>,
+  base = './',
+): LooseSingleCardDocument {
+  return {
+    data: {
+      type: 'card',
+      attributes,
+      meta: { adoptsFrom: { module: rri(`${base}honors`), name: 'Honors' } },
+    },
+  };
+}
+
 function studentDoc(
   attributes: Record<string, string>,
   base = './',
@@ -160,6 +181,8 @@ module(basename(import.meta.filename), function () {
         'student-1.json': studentDoc({ name: 'Mango' }),
         'student-2.json': studentDoc({ name: 'Van Gogh' }),
         'student-3.json': studentDoc({ name: 'Ringo' }),
+        'honors.gts': honorsGts,
+        'honors-1.json': honorsDoc({ name: 'Hassan' }),
       },
       onRealmSetup(args: {
         testRealm: Realm;
@@ -381,6 +404,59 @@ module(basename(import.meta.filename), function () {
       } finally {
         CachingDefinitionLookup.prototype.invalidate = originalInvalidate;
       }
+    });
+
+    test("a save of a card whose type extends the edited one stores the module's new field", async function (assert) {
+      assert.timeout(240_000);
+      // Caches the subclass's definition under the old Student, so an edit
+      // that dropped only student.gts's own definition would leave this one
+      // to serialize the save below without the new field.
+      let warmed = await saveAs(
+        AUTHOR,
+        'patch',
+        '/honors-1',
+        honorsDoc({ name: 'Hassan' }, realmURL.href),
+      );
+      assert.strictEqual(warmed.status, 200, `warmed: ${warmed.text}`);
+
+      let { lane, changed } = await startHeldModuleChange(
+        writeModule(studentWithGradeGts),
+      );
+
+      let saved = await withinBudget(
+        saveAs(
+          AUTHOR,
+          'patch',
+          '/honors-1',
+          honorsDoc({ name: 'Hassan', grade: 'A' }, realmURL.href),
+        ),
+      );
+      assert.ok(
+        saved,
+        `the save completed while the module's pass was held (budget ${SAVE_BUDGET_MS} ms)`,
+      );
+      assert.strictEqual(
+        saved?.status,
+        200,
+        `the save succeeded: ${saved?.text}`,
+      );
+      assert.deepEqual(
+        await storedFields('/honors-1.json'),
+        { name: 'Hassan', grade: 'A' },
+        "the subclass was serialized against its parent's new definition, so the new field was stored",
+      );
+      assert.deepEqual(
+        (await fanOutJobsIn(dbAdapter, lane)).map(({ status }) => status),
+        ['unfulfilled'],
+        "the module's dependents were still waiting to be re-indexed",
+      );
+
+      hold!.release();
+      assert.strictEqual(
+        (await changed).status,
+        204,
+        'the module write succeeded',
+      );
     });
 
     test("another writer's save does not wait for the fan-out either", async function (assert) {

@@ -4945,6 +4945,15 @@ export class Realm {
     return this.#realmIndexUpdater.incrementalIndexingAffectingStaging();
   }
 
+  // The write path's gate for a batch that also reads index rows — one with a
+  // program transform, whose computed and linked values come off the card's
+  // row. It waits for passes over changed modules until they settle, since a
+  // dependent's row describes the old module until then. See
+  // `RealmIndexUpdater.incrementalIndexingAffectingIndexedValues`.
+  incrementalIndexingAffectingIndexedValues(): Promise<void> | undefined {
+    return this.#realmIndexUpdater.incrementalIndexingAffectingIndexedValues();
+  }
+
   private startReindex(opts?: {
     clearLastModified?: boolean;
     priority?: number;
@@ -5309,6 +5318,14 @@ export class Realm {
         // than after the next successful swap. Broadcasting is safe when
         // nothing landed: subscribers re-fetch and find the rows unchanged.
         await this.clearRealmIndexCachesAndBroadcast();
+        // The success path drops the changed modules' definitions in
+        // `onInvalidation`; a failed pass (a fan-out that outruns its job
+        // timeout, say) would otherwise drop none. Writers wait on this pass
+        // only until its definition phase, and that phase leaves alone the
+        // modules whose drop has already happened, so this is the backstop
+        // for a replica that derived an old definition after that drop, and
+        // for a phase that failed — which holds the gate until this has run.
+        await this.#dropDefinitionsAfterFailedPass(changes);
         this.broadcastIncrementalInvalidationEvent(
           changes.map(({ url }) => url.href.replace(/\.json$/, '')),
           {
@@ -10288,7 +10305,10 @@ export class Realm {
             writeSizeType(localPath, content),
             localPath,
           ),
-        drainIndexing: () => this.incrementalIndexingAffectingStaging(),
+        drainIndexing: (opts) =>
+          opts?.readsIndexedValues
+            ? this.incrementalIndexingAffectingIndexedValues()
+            : this.incrementalIndexingAffectingStaging(),
         isIgnored: (url) => this.isIgnored(url),
         // Narrowed to the two documents a program reads values from, each
         // handed over whole. An error row is reported as no row: it describes
@@ -18297,7 +18317,38 @@ export class Realm {
   // module's bytes: a peer that has not yet applied the change's file
   // notification, which is best-effort and applied asynchronously, can still
   // derive and cache the old definition. Nothing here waits on peers; the
-  // pass's own invalidation when it settles is the backstop.
+  // pass's own drop when it settles — in `onInvalidation` when it succeeds,
+  // `onFailed` when it does not — is the backstop.
+  // Drops the definitions of the modules a failed index pass changed (see the
+  // pass's `onFailed` in `enqueueIndexUpdateAndCollectInvalidations`). Best-effort like the
+  // write path's drop: a failure is recorded, so the next pass over the
+  // module drops them in its definition phase, rather than failing the hook.
+  async #dropDefinitionsAfterFailedPass(changes: IndexChange[]): Promise<void> {
+    let modules = changes
+      .filter(({ url }) => hasExecutableExtension(url.href))
+      .map(({ url }) => url);
+    if (modules.length === 0) {
+      return;
+    }
+    try {
+      await this.#dropDefinitions(modules);
+      for (let url of modules) {
+        this.#modulesWithStaleDefinitions.delete(url.href);
+      }
+    } catch (err) {
+      for (let url of modules) {
+        this.#modulesWithStaleDefinitions.add(url.href);
+      }
+      this.#log.warn(
+        `could not drop the definitions of ${modules
+          .map((url) => url.href)
+          .join(
+            ', ',
+          )} after their index pass failed; the next index pass over them drops them before other writes stage: ${stringifyErrorForLog(err)}`,
+      );
+    }
+  }
+
   async #dropDefinitions(modules: URL[]): Promise<void> {
     await mintRealmLoaderEpoch(this.#dbAdapter, this.url);
     await this.handleExecutableInvalidations(modules);

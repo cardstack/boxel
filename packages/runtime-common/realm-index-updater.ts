@@ -141,14 +141,19 @@ type IncrementalPass = PendingPass & {
   // removed) when it stops: once its definition phase has run, or when the
   // whole pass settles. See `incrementalIndexingAffectingStaging`.
   stagingHold?: Deferred<void>;
+  // Whether the pass carries a changed executable module. Such a pass
+  // re-renders the module's dependents, so their index rows describe the old
+  // module until it settles. See `incrementalIndexingAffectingIndexedValues`.
+  changesModules?: boolean;
 };
 
 // What a pass over changed modules runs before anything else, handed the
 // pass's module changes, so that a staging write resolves no definition the
 // changes have made stale. Settles once that holds everywhere a staging write
 // could look; rejects when it could not be established, in which case the
-// pass holds the write-path gate until it settles, as the pass's own
-// invalidation then re-establishes it.
+// pass holds the write-path gate until it settles, as the realm's settling
+// hooks drop the changed modules' definitions again whether the pass
+// succeeds or fails.
 export type DefinitionPhase = (moduleChanges: IndexChange[]) => Promise<void>;
 
 export class RealmIndexUpdater {
@@ -480,6 +485,36 @@ export class RealmIndexUpdater {
     return Promise.all(pending).then(() => undefined);
   }
 
+  // The write-path gate widened for a write that reads index rows as well as
+  // resolving definitions — a program transform, which layers a card's
+  // computed values and linked values from its `pristine_doc` and
+  // `search_doc`. Everything `incrementalIndexingAffectingStaging` waits for,
+  // plus every pass over changed modules until it settles, not just until its
+  // definition phase has run.
+  //
+  // A module change can change what a dependent's computed fields compute to
+  // without a byte of the dependent moving, so its row describes the old
+  // module until the pass re-renders it. Nothing in the row says so: a computed
+  // that resolved to nothing is left out of `pristine_doc` the same way one the
+  // old module did not declare is, so a reader cannot tell a stale row from a
+  // current one by looking. Waiting for the pass is the only way to read the
+  // values the new module computes. Instance-only passes stay out of it, as
+  // they do of the narrower gate: what a program reads of other cards' edits
+  // is eventually consistent by contract (see the card-operations core's
+  // `indexedCardValues`), and a module change is the one case where the row
+  // would otherwise be stale with nothing written to the card at all.
+  incrementalIndexingAffectingIndexedValues(): Promise<void> | undefined {
+    let pending = [...this.#incrementalIndexingDeferreds.entries()]
+      .map(([deferred, { changesModules, stagingHold }]) =>
+        changesModules ? deferred.promise : stagingHold?.promise,
+      )
+      .filter((promise): promise is Promise<void> => promise !== undefined);
+    if (pending.length === 0) {
+      return undefined;
+    }
+    return Promise.all(pending).then(() => undefined);
+  }
+
   // Ends `pass`'s hold on the write-path gate, if it still has one.
   #releaseStagingHold(pass: IncrementalPass) {
     let hold = pass.stagingHold;
@@ -492,8 +527,9 @@ export class RealmIndexUpdater {
   // Runs a module pass's definition phase and ends the pass's hold on the
   // write-path gate once it has, unless the pass also carries the realm's
   // config document, whose row only the whole pass commits. A phase that
-  // fails leaves the hold to the pass's settling: the pass's own invalidation
-  // runs before it settles, and re-establishes what the phase could not.
+  // fails leaves the hold to the pass's settling: the realm's `onInvalidation`
+  // or `onFailed` hook runs before the hold is released, and each drops the
+  // changed modules' definitions again.
   // Without a definition phase to run at all, every module pass holds until
   // it settles.
   async #runDefinitionPhase(
@@ -687,6 +723,7 @@ export class RealmIndexUpdater {
       ...(changedModules.length > 0 || changesRealmConfig
         ? { stagingHold: new Deferred<void>() }
         : {}),
+      ...(changedModules.length > 0 ? { changesModules: true } : {}),
     };
     // Registered before the definition phase starts, so a write that comes to
     // stage while it runs waits for it.

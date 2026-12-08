@@ -419,6 +419,54 @@ module(basename(import.meta.filename), function (hooks) {
     await updater.incrementalIndexing();
   });
 
+  test('a write that reads index rows waits for a module pass to settle, not just for its definition phase', async function (assert) {
+    let { queue, waiters } = makeStubQueue();
+    let { definitionPhase, runs } = makeControlledDefinitionPhase();
+    let updater = new RealmIndexUpdater({
+      realm: makeStubRealm(),
+      dbAdapter: {} as DBAdapter,
+      queue,
+      definitionPhase,
+    });
+
+    let instanceOnly = await updater.enqueueChanges([
+      { url: new URL(`${realmURL}Person/mango.json`), operation: 'update' },
+    ]);
+    instanceOnly.settled.catch(() => {});
+    assert.strictEqual(
+      updater.incrementalIndexingAffectingIndexedValues(),
+      undefined,
+      "an instance-only pass leaves the row it is about to rewrite to other cards' eventual consistency",
+    );
+
+    let enqueued = updater.enqueueChanges([
+      { url: new URL(`${realmURL}person.gts`), operation: 'update' },
+    ]);
+    await settleMicrotasks();
+    runs[0].done.fulfill();
+    let { settled } = await enqueued;
+    settled.catch(() => {});
+    await updater.incrementalIndexingAffectingStaging();
+
+    let gate = updater.incrementalIndexingAffectingIndexedValues();
+    assert.notStrictEqual(
+      gate,
+      undefined,
+      "the module's dependents still hold what the old module computed",
+    );
+
+    waiters[1].rejectFromResult(serializedWorkerError);
+    await gate;
+    assert.strictEqual(
+      updater.incrementalIndexingAffectingIndexedValues(),
+      undefined,
+      'the gate drains once the module pass settles',
+    );
+
+    waiters[0].rejectFromResult(serializedWorkerError);
+    await updater.incrementalIndexing();
+  });
+
   test('a failed definition phase leaves the pass holding the gate until it settles', async function (assert) {
     let { queue, waiters } = makeStubQueue();
     let { definitionPhase, runs } = makeControlledDefinitionPhase();
