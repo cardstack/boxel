@@ -2,18 +2,29 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import type { PgAdapter } from '@cardstack/postgres';
+import type { SuperTest, Test } from 'supertest';
 import type { Realm } from '@cardstack/runtime-common';
-import { setupDB } from './helpers/index.ts';
+import { SupportedMimeType } from '@cardstack/runtime-common';
+import type { RealmHttpServer as Server } from '../server.ts';
+import {
+  closeServer,
+  setupDB,
+  setupPermissionedRealmCached,
+} from './helpers/index.ts';
 import { RealmIndexUpdatedListener } from '../lib/realm-index-updated-listener.ts';
 import { stubPolicyCache } from './helpers/policy-cache-stub.ts';
 
-// Minimal fake `Realm` — the listener only calls `.url` (via lookup) and
-// `.clearRealmIndexCaches()`, so that's all we need to stub.
+// Minimal fake `Realm` — the listener only calls `.url` (via lookup),
+// `.clearRealmIndexCaches()` and `.rebuildIndexIfLost()`, so that's all we
+// need to stub.
 function makeFakeRealm(url: string, onClear: () => void): Realm {
   return {
     url,
     clearRealmIndexCaches() {
       onClear();
+    },
+    async rebuildIndexIfLost() {
+      return false;
     },
   } as unknown as Realm;
 }
@@ -209,6 +220,88 @@ module(basename(import.meta.filename), function () {
       } finally {
         await listener.shutDown();
       }
+    });
+  });
+
+  // Postgres empties `boxel_index` and `realm_generations` (both UNLOGGED)
+  // when it recovers from a crash, while the realm server keeps running and
+  // only sees its notification connection drop and come back.
+  module('RealmIndexUpdatedListener (index lost in a crash)', function (hooks) {
+    let dbAdapter: PgAdapter;
+    let testRealm: Realm;
+    let testRealmHttpServer: Server;
+    let request: SuperTest<Test>;
+
+    hooks.afterEach(async function () {
+      await closeServer(testRealmHttpServer);
+    });
+
+    setupPermissionedRealmCached(hooks, {
+      fixture: 'simple',
+      permissions: { '*': ['read'] },
+      onRealmSetup(args) {
+        dbAdapter = args.dbAdapter;
+        testRealm = args.testRealm;
+        testRealmHttpServer = args.testRealmHttpServer;
+        request = args.request;
+      },
+    });
+
+    function listenerFor(realm: Realm) {
+      return new RealmIndexUpdatedListener({
+        dbAdapter,
+        lookupMountedRealm: () => undefined,
+        listMountedRealms: () => [realm],
+      });
+    }
+
+    async function fromScratchJobCount() {
+      let [{ count }] = (await dbAdapter.execute(
+        `SELECT count(*)::int AS count FROM jobs WHERE job_type = 'from-scratch-index'`,
+      )) as { count: number }[];
+      return count;
+    }
+
+    function readCard() {
+      return request.get('/person-1').set('Accept', SupportedMimeType.CardJson);
+    }
+
+    test('a reconnect rebuilds an index that crash recovery emptied', async function (assert) {
+      for (let table of ['boxel_index', 'realm_generations']) {
+        await dbAdapter.execute(`DELETE FROM ${table} WHERE realm_url = $1`, {
+          bind: [testRealm.url],
+        });
+      }
+      testRealm.clearRealmIndexCaches();
+      assert.notStrictEqual(
+        (await readCard()).status,
+        200,
+        'the card is unreadable while the index is gone',
+      );
+
+      await listenerFor(testRealm).handleReconnect();
+      await testRealm.indexing();
+
+      let response = await readCard();
+      assert.strictEqual(response.status, 200, 'the card reads again');
+      assert.strictEqual(
+        response.body.data.attributes.firstName,
+        'Mango',
+        'from the rebuilt index',
+      );
+    });
+
+    test('a reconnect leaves an intact index alone', async function (assert) {
+      let before = await fromScratchJobCount();
+
+      await listenerFor(testRealm).handleReconnect();
+
+      assert.strictEqual(
+        await fromScratchJobCount(),
+        before,
+        'no from-scratch pass is queued',
+      );
+      assert.strictEqual((await readCard()).status, 200);
     });
   });
 });

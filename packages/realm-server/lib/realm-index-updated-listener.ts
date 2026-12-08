@@ -63,7 +63,7 @@ export class RealmIndexUpdatedListener {
         (notification) => {
           this.#handleNotification(notification.payload);
         },
-        { onReconnect: () => this.#handleReconnect() },
+        { onReconnect: () => void this.#handleReconnect() },
       );
     })();
     try {
@@ -95,17 +95,24 @@ export class RealmIndexUpdatedListener {
   }
 
   // Exposed for tests; invoked internally after the notification connection
-  // reconnects.
-  handleReconnect(): void {
-    this.#handleReconnect();
+  // reconnects. Resolves once every mounted realm has checked for a lost
+  // index.
+  handleReconnect(): Promise<void> {
+    return this.#handleReconnect();
   }
 
   // Any realm's index may have moved while the connection was down, and its
   // notification is lost. Clear every mounted realm's index caches, as its
   // own notification would have. A compiled policy that reads from a realm
   // not mounted here revalidates on its own within its staleness bound.
-  #handleReconnect(): void {
-    for (const realm of this.#deps.listMountedRealms()) {
+  //
+  // The connection also drops when Postgres restarts, and a restart after a
+  // crash or a failover empties the unlogged index tables. Each mounted realm
+  // then checks whether its index is gone and, if so, builds it again. The
+  // checks run one realm at a time so a reconnect doesn't flood the pool.
+  #handleReconnect(): Promise<void> {
+    let realms = this.#deps.listMountedRealms();
+    for (const realm of realms) {
       try {
         realm.clearRealmIndexCaches();
       } catch (err: unknown) {
@@ -114,6 +121,17 @@ export class RealmIndexUpdatedListener {
         );
       }
     }
+    return (async () => {
+      for (const realm of realms) {
+        try {
+          await realm.rebuildIndexIfLost();
+        } catch (err: unknown) {
+          log.warn(
+            `checking for a lost index after reconnect failed for ${realm.url}: ${String(err)}`,
+          );
+        }
+      }
+    })();
   }
 
   #handleNotification(payload: string | undefined): void {

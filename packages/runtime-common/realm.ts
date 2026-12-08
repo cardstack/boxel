@@ -10802,6 +10802,33 @@ export class Realm {
     );
   }
 
+  // Builds the realm's index again when it is gone, as a boot does for a new
+  // index. Postgres empties its unlogged tables, `boxel_index` and
+  // `realm_generations` among them, when it recovers from a crash or fails
+  // over, and that leaves this process running with no boot to notice. Called
+  // once the database connection comes back. Resolves once it has checked,
+  // to whether it started a pass; `indexing()` waits for the pass.
+  async rebuildIndexIfLost(): Promise<boolean> {
+    if (this.#skipBootIndex || !(await this.#realmIndexUpdater.isNewIndex())) {
+      return false;
+    }
+    this.#log.warn(
+      `Realm ${this.url} has no index after the database connection came back; indexing it from scratch`,
+    );
+    // `fullIndex` never rejects: it logs a failed pass.
+    void this.#realmIndexUpdater
+      .fullIndex(this.#fromScratchIndexPriority, { realmEvents: true })
+      .then(() => {
+        this.clearRealmIndexCaches();
+        this.broadcastRealmEvent({
+          eventName: 'index',
+          indexType: 'full',
+          realmURL: this.url,
+        });
+      });
+    return true;
+  }
+
   // A changed root ignore file: the from-scratch pass rereads the rules and,
   // when the write that changed them announces itself, broadcasts what it hid
   // or revealed. The cache wipe after it tells the peer replicas to reread
