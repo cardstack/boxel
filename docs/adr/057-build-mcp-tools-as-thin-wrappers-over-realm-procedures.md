@@ -1,0 +1,110 @@
+---
+status: proposed
+date: 2026-12-08
+scope:
+  - packages/mcp-server/src/tools.ts
+  - packages/mcp-server/src/tools/**
+  - packages/mcp-server/src/realm-access.ts
+  - packages/mcp-server/src/realm-access-contract.ts
+  - packages/realm-server/lib/mcp-realm-access.ts
+---
+
+# 057. Build MCP tools as thin wrappers over realm procedures
+
+Boxel's MCP server (`packages/mcp-server`, ADR 053) serves tools that MCP
+clients call on a user's behalf. Each tool reaches Boxel only through
+`RealmAccess` (`src/realm-access.ts`), one typed call per route-shaped
+operation, which the realm server implements in its own process over the
+procedures its routes share (ADR 055). So a tool is a thin wrapper: it maps
+the model's arguments to one call, and the call's result or refusal to the
+tool's answer, and decides nothing about permissions itself. The tools are
+few and general, declare what they do honestly, and keep within the
+connector's time and size limits.
+
+## 1. Decision
+
+### 1.1. One way to Boxel
+
+A tool MUST reach Boxel only through the `RealmAccess` it is handed in its
+`ToolContext`, and MUST NOT import from `realm-server`, `runtime-common`,
+`host` or `base`, build an HTTP request, or call a `Realm` directly. Every
+`RealmAccess` call MUST take the verified caller and never a token. The
+realm server's implementation (`packages/realm-server/lib/mcp-realm-access.ts`)
+MUST serve each call through the procedure the call's route shares, with
+the requester the `/mcp` controller built, so the call and the route give one
+answer for one user. A call no implementation serves yet MUST be refused
+`not-implemented` as a value (`realmAccessWith`), never left undefined.
+Every implementation MUST pass the contract suite
+(`src/realm-access-contract.ts`).
+
+### 1.2. The realm decides
+
+A tool MUST NOT repeat a permission, policy, version, archived or size check
+the realm or the realm server makes: the procedure decides, and the
+implementation holds what it answers to the caller's ceiling. A tool MUST pass
+a refusal on as its code and message (`refusedResult`), marked `isError`, so
+the model reads why rather than a bare failure. A tool MUST NOT word a
+refusal of its own for something the realm would decide.
+
+### 1.3. Few and general
+
+A tool SHOULD serve one `RealmAccess` call, or a short fixed sequence of them.
+A tool for one card type, one workspace, or one field MUST NOT be added: the
+model reaches those through the general calls and the cards' own
+definitions. A new tool MUST be justified by an operation the existing tools
+cannot express.
+
+### 1.4. Honest annotations
+
+A tool MUST declare `title` and `annotations.readOnlyHint`. A tool that
+writes MUST declare `destructiveHint` and `idempotentHint` truthfully: a
+write that can be repeated with the same result is idempotent, and a delete
+or an overwrite is destructive. A tool MUST name the scope it needs where it
+is defined (ADR 021 §1.3).
+
+### 1.5. Within the connector's limits
+
+A tool call MUST finish within the connector's time limit and MUST keep its
+result within its size limit, by paginating or by truncating with
+`truncated: true` on its report. A tool MUST NOT buffer a whole realm's
+content to answer.
+
+### 1.6. URLs in fields named as URLs
+
+A tool's result MUST carry a URL only in a field whose name says it is one
+(`url`, `module`, `href`), and MUST take identifiers from the model in the
+form the route takes them, canonicalizing what the model sends (ADR 002
+§1.3).
+
+## 2. Rationale
+
+The connector's tools are the surface an outside model acts through, so what
+they allow is what a stolen or over-broad token allows. Keeping every check in
+the realm (ADR 055) means a route and a tool cannot drift apart: a permission
+added to a procedure applies to both, and a tool cannot widen what the realm
+would refuse. Typing `RealmAccess` in the MCP package, with nothing imported
+from the realm's code, keeps the package runnable on its own and makes a
+later HTTP implementation a mapping rather than a rewrite; the contract suite
+is what holds the two to the same answers. Few general tools keep the model's
+tool list short enough to choose from, and the annotations let a client decide
+whether to ask the user before a tool runs.
+
+## 3. Considered options
+
+- **Tools call `Realm` or the routes' handlers directly.** Rejected: the
+  tools would carry realm-server code into the MCP package, and each tool
+  would repeat the checks the route's handler makes, in a second copy.
+- **Tools build HTTP requests to the realm server's own routes.** Rejected:
+  the connector would call itself over the network with the user's token, so
+  every route would be a place that token works (ADR 021 §1.5), and the
+  realm's refusals would come back as HTTP to parse.
+- **A tool per card type, or a generic `boxel_call_route` tool.** Rejected:
+  the first grows a tool list the model cannot choose from and ties the
+  connector to the catalog; the second gives the model the whole route table
+  with none of the shaping the tools exist for.
+- **Leaving annotations to clients.** Rejected: a client that cannot tell a
+  read from a write either asks before every call or before none.
+
+## 4. Remediation
+
+Known gaps are listed in [remediation/057.md](remediation/057.md).

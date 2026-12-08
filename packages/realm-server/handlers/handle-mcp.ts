@@ -28,6 +28,7 @@ import {
   type OAuthCaller,
 } from '@cardstack/runtime-common/oauth-route-admission';
 import { createMcpHandler } from '@cardstack/mcp-server/src/handler';
+import type { RealmAccess } from '@cardstack/mcp-server/src/realm-access';
 import type { McpTool } from '@cardstack/mcp-server/src/types';
 import {
   fetchRequestFromContext,
@@ -52,18 +53,22 @@ export const MCP_MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 class BodyTooLarge extends Error {}
 
-// `POST /mcp`, for the `/mcp` resource of the provider at `issuer`.
+// `POST /mcp`, for the `/mcp` resource of the provider at `issuer`. The
+// tools reach Boxel through `realmAccess`, the server's own in-process one
+// (`lib/mcp-realm-access.ts`).
 export function mcpHandler({
   issuer,
   resource,
   tools,
+  realmAccess,
 }: {
   issuer: string;
   resource: OAuthResource;
   tools: readonly McpTool[];
+  realmAccess: RealmAccess<RealmServerMcpCaller>;
 }): (ctxt: Koa.Context) => Promise<void> {
   let handle = createMcpHandler<RealmServerMcpCaller>({
-    realmAccess: {},
+    realmAccess,
     outcomes: {},
     limits: {},
     telemetry: mcpTelemetry,

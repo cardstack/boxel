@@ -56,6 +56,7 @@ import type { McpTool } from '@cardstack/mcp-server/src/types';
 import { startExampleAIApp } from './support/mock-oauth-client/server.ts';
 import type { RunningExampleAIApp } from './support/mock-oauth-client/server.ts';
 import { MCP_MAX_BODY_BYTES, MCP_SERVER_NAME } from '../handlers/handle-mcp.ts';
+import { LIST_WORKSPACES_TOOL_NAME } from '@cardstack/mcp-server/src/tools/list-workspaces';
 import type { RealmHttpServer as Server } from '../server.ts';
 
 const METADATA = `${OAUTH_TEST_ISSUER}/.well-known/oauth-protected-resource/mcp`;
@@ -346,7 +347,7 @@ module(basename(import.meta.filename), function (hooks) {
     let { tools } = await client.listTools();
     assert.deepEqual(
       tools.map(({ name }) => name),
-      ['test_requester'],
+      [LIST_WORKSPACES_TOOL_NAME, 'test_requester'],
       'and lists only what the read-only connection may call',
     );
     assert.deepEqual(await client.ping(), {}, 'ping answers');
@@ -379,7 +380,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   test('a token with either scope reaches /mcp, and is listed only the tools its scopes allow', async function (assert) {
     for (let [scope, listed] of [
-      ['boxel:read', ['test_requester']],
+      ['boxel:read', [LIST_WORKSPACES_TOOL_NAME, 'test_requester']],
       ['boxel:write', ['test_write', 'test_echo']],
     ] as const) {
       let { token } = await accessToken({ scope });

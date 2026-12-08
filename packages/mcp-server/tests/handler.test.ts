@@ -22,7 +22,10 @@ import type {
   McpTool,
   McpToolCallRecord,
   Telemetry,
+  ToolContext,
 } from '../src/types.ts';
+import { realmAccessWith } from '../src/realm-access.ts';
+import { LIST_WORKSPACES_TOOL_NAME } from '../src/tools/list-workspaces.ts';
 
 const READER: McpCaller = { scopes: ['boxel:read'] };
 const WRITER: McpCaller = { scopes: ['boxel:read', 'boxel:write'] };
@@ -56,7 +59,7 @@ function buildHandler(
   telemetry: Telemetry = NO_TELEMETRY,
 ): McpHandler {
   return createMcpHandler({
-    realmAccess: {},
+    realmAccess: realmAccessWith({}),
     outcomes: {},
     limits: {},
     telemetry,
@@ -149,10 +152,36 @@ test('ping answers with an empty result', async () => {
   assert.deepEqual(body.result, {});
 });
 
-test('tools/list lists no tools', async () => {
+test("tools/list lists the server's own tools", async () => {
   let { status, body } = await rpc(buildHandler(), 'tools/list');
   assert.equal(status, 200);
-  assert.deepEqual(body.result, { tools: [] });
+  assert.deepEqual(toolNames(body), [LIST_WORKSPACES_TOOL_NAME]);
+});
+
+test('a tool is handed the realm access the handler was built with', async () => {
+  let handed: unknown;
+  let realmAccess = realmAccessWith({});
+  let tool: McpTool = {
+    ...testTool('test_context', 'boxel:read'),
+    async call(_args, _caller, _report, context) {
+      handed = context.realmAccess;
+      return { content: [{ type: 'text', text: 'ok' }] };
+    },
+  };
+  let handler = createMcpHandler({
+    realmAccess,
+    outcomes: {},
+    limits: {},
+    telemetry: NO_TELEMETRY,
+    docs: {},
+    tools: [tool],
+  });
+  let { status } = await rpc(handler, 'tools/call', {
+    name: 'test_context',
+    arguments: {},
+  });
+  assert.equal(status, 200);
+  assert.strictEqual(handed, realmAccess);
 });
 
 for (let method of ['GET', 'DELETE']) {
@@ -241,9 +270,10 @@ test('a batch is refused, and nothing in it runs', async () => {
       args: Record<string, unknown>,
       caller: McpCaller,
       report: McpCallReport,
+      context: ToolContext,
     ) {
       ran.push(tool.definition.name);
-      return tool.call(args, caller, report);
+      return tool.call(args, caller, report, context);
     },
   }));
   let call = (id: number, name: string) => ({

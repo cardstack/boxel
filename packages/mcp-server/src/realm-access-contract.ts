@@ -1,0 +1,202 @@
+// The contract every `RealmAccess` implementation keeps, as tests written
+// once and run against each (spec RA3): the realm server's in-process one,
+// under QUnit, and the in-memory reference one in this package, under
+// node:test, which proves the suite itself. So a later implementation, over
+// HTTP say, is held to the same answers.
+//
+// The suite is framework-neutral: it takes the few assertions it needs, and
+// a harness that seeds users and workspaces however the implementation under
+// test stores them. It knows nothing of how a caller is verified; the harness
+// hands it callers ready-made.
+
+import type { McpCaller } from './types.ts';
+import {
+  REALM_ACCESS_CALLS,
+  isRealmRefusal,
+  type RealmAccess,
+  type RealmAccessCall,
+  type Workspace,
+} from './realm-access.ts';
+
+// What the suite asserts with: the subset node:assert/strict and QUnit's
+// `assert` share.
+export interface ContractAssert {
+  ok(value: unknown, message?: string): void;
+  strictEqual(actual: unknown, expected: unknown, message?: string): void;
+  deepEqual(actual: unknown, expected: unknown, message?: string): void;
+}
+
+// A workspace as the harness seeds it: on the user's list at `url`, with the
+// user's own permission there (`none` is on the list, but with no
+// permission, as after a revocation that left the list alone).
+export interface WorkspaceSeed {
+  url: string;
+  permission: 'read' | 'write' | 'none';
+  archived?: boolean;
+}
+
+export interface RealmAccessHarness<C extends McpCaller> {
+  access(): RealmAccess<C>;
+  // A new user whose workspace list names `workspaces` in order, as a caller
+  // whose connection holds `boxel:read` and, unless `readOnly`, `boxel:write`.
+  userWith(
+    workspaces: readonly WorkspaceSeed[],
+    options?: { readOnly?: boolean },
+  ): Promise<C>;
+  // Takes the user's own permission on the workspace at `url` away.
+  removePermission(caller: C, url: string): Promise<void>;
+  // The calls the implementation serves beyond `listWorkspaces`, which the
+  // suite doesn't expect to be refused `not-implemented`.
+  served?: readonly RealmAccessCall[];
+}
+
+export type ContractTests = Record<
+  string,
+  (assert: ContractAssert) => Promise<void>
+>;
+
+// A URL under which a test's workspaces are unique, so tests that share a
+// store don't see each other's.
+function workspaceURL(base: string, name: string): string {
+  return `${base}${name}/`;
+}
+
+export function realmAccessContract<C extends McpCaller>(
+  harness: RealmAccessHarness<C>,
+  // The origin the implementation serves workspaces under.
+  base: string,
+): ContractTests {
+  let unique = () => `${base}c${Math.random().toString(36).slice(2, 10)}/`;
+  let served = new Set<RealmAccessCall>([
+    'listWorkspaces',
+    ...(harness.served ?? []),
+  ]);
+
+  async function listed(caller: C): Promise<Workspace[]> {
+    let outcome = await harness.access().listWorkspaces({}, caller);
+    if (isRealmRefusal(outcome)) {
+      throw new Error(`refused: ${outcome.refused}: ${outcome.message}`);
+    }
+    return outcome.workspaces;
+  }
+
+  let tests: ContractTests = {
+    'lists the workspaces the caller can open, in list order, with what the connection may do there':
+      async (assert) => {
+        let at = unique();
+        let caller = await harness.userWith([
+          { url: workspaceURL(at, 'shared'), permission: 'read' },
+          { url: workspaceURL(at, 'own'), permission: 'write' },
+          { url: workspaceURL(at, 'revoked'), permission: 'none' },
+        ]);
+        assert.deepEqual(await listed(caller), [
+          {
+            url: workspaceURL(at, 'shared'),
+            archived: false,
+            permission: 'read',
+          },
+          {
+            url: workspaceURL(at, 'own'),
+            archived: false,
+            permission: 'write',
+          },
+        ]);
+      },
+
+    'a connection that may only read sees every workspace as read': async (
+      assert,
+    ) => {
+      let at = unique();
+      let caller = await harness.userWith(
+        [
+          { url: workspaceURL(at, 'own'), permission: 'write' },
+          { url: workspaceURL(at, 'shared'), permission: 'read' },
+        ],
+        { readOnly: true },
+      );
+      assert.deepEqual(
+        (await listed(caller)).map(({ permission }) => permission),
+        ['read', 'read'],
+      );
+    },
+
+    'an archived workspace is listed, marked, only for a user who may write it':
+      async (assert) => {
+        let at = unique();
+        let caller = await harness.userWith([
+          { url: workspaceURL(at, 'own'), permission: 'write', archived: true },
+          {
+            url: workspaceURL(at, 'shared'),
+            permission: 'read',
+            archived: true,
+          },
+          { url: workspaceURL(at, 'open'), permission: 'read' },
+        ]);
+        assert.deepEqual(await listed(caller), [
+          { url: workspaceURL(at, 'own'), archived: true, permission: 'write' },
+          {
+            url: workspaceURL(at, 'open'),
+            archived: false,
+            permission: 'read',
+          },
+        ]);
+      },
+
+    'a permission removed between two calls is gone on the second': async (
+      assert,
+    ) => {
+      let at = unique();
+      let caller = await harness.userWith([
+        { url: workspaceURL(at, 'kept'), permission: 'read' },
+        { url: workspaceURL(at, 'lost'), permission: 'write' },
+      ]);
+      assert.deepEqual(
+        (await listed(caller)).map(({ url }) => url),
+        [workspaceURL(at, 'kept'), workspaceURL(at, 'lost')],
+      );
+      await harness.removePermission(caller, workspaceURL(at, 'lost'));
+      assert.deepEqual(
+        (await listed(caller)).map(({ url }) => url),
+        [workspaceURL(at, 'kept')],
+      );
+    },
+
+    'a user with no workspaces gets an empty list, not a refusal': async (
+      assert,
+    ) => {
+      let caller = await harness.userWith([]);
+      assert.deepEqual(await listed(caller), []);
+    },
+
+    'every call the implementation does not serve is refused not-implemented, as a value':
+      async (assert) => {
+        let caller = await harness.userWith([]);
+        let access = harness.access();
+        for (let call of REALM_ACCESS_CALLS) {
+          if (served.has(call)) {
+            continue;
+          }
+          // Each call's input is typed for its route; an unserved call reads
+          // none of it.
+          let outcome = await (
+            access[call] as (
+              input: Record<string, never>,
+              caller: C,
+            ) => Promise<unknown>
+          )({}, caller);
+          assert.ok(isRealmRefusal(outcome), `${call} is refused`);
+          assert.strictEqual(
+            (outcome as { refused: string }).refused,
+            'not-implemented',
+            `${call} is refused not-implemented`,
+          );
+          assert.ok(
+            typeof (outcome as { message: unknown }).message === 'string' &&
+              (outcome as { message: string }).message.includes(call),
+            `${call}'s refusal names it`,
+          );
+        }
+      },
+  };
+  return tests;
+}

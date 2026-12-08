@@ -3,14 +3,12 @@
 // it can run in the realm server's process or as a service of its own (ADR 053
 // §1.2).
 //
-// Each collaborator declares only the calls the server's tools make. No tool
-// of the server's own makes any, so each is empty.
+// Each collaborator declares only the calls the server's tools make. The
+// realm calls are `RealmAccess` (`realm-access.ts`); the others are empty
+// until a tool makes one.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
-
-// The realm calls the tools make: reads, searches and writes, each run through
-// the realm's own checks.
-export type RealmAccess = Record<string, never>;
+import type { RealmAccess } from './realm-access.ts';
 
 // The store of each keyed write's outcome, so that a retried write returns the
 // first attempt's result instead of writing again.
@@ -37,19 +35,28 @@ export interface McpCaller {
   scopes: readonly string[];
 }
 
+// What the handler hands each tool call besides its arguments: the
+// collaborators a tool reaches Boxel through. Today only the realm calls.
+export interface ToolContext<C extends McpCaller = McpCaller> {
+  realmAccess: RealmAccess<C>;
+}
+
 // One tool. It names the scope it needs where it is defined (ADR 021 §1.3):
 // it is listed for, and runs for, only a caller holding that scope, and a
 // tool that names none is never served.
-export interface McpTool {
+export interface McpTool<C extends McpCaller = McpCaller> {
   scope: string;
-  // What `tools/list` shows for it: its name, description and input schema.
+  // What `tools/list` shows for it: its name, description, input schema and
+  // annotations (ADR 057 §1.4).
   definition: Tool;
   // `report` is where the tool records what only it knows about the call,
-  // for the call's record (`McpToolCallRecord`).
+  // for the call's record (`McpToolCallRecord`). `context` is how it reaches
+  // Boxel (ADR 057 §1.1).
   call(
     args: Record<string, unknown>,
-    caller: McpCaller,
+    caller: C,
     report: McpCallReport,
+    context: ToolContext<C>,
   ): Promise<CallToolResult>;
 }
 
@@ -115,14 +122,14 @@ export interface McpToolCallRecord {
 }
 
 export interface McpHandlerOptions<C extends McpCaller = McpCaller> {
-  realmAccess: RealmAccess;
+  realmAccess: RealmAccess<C>;
   outcomes: RequestOutcomes;
   limits: Limits;
   telemetry: Telemetry<C>;
   docs: Docs;
   // The tools served: exactly these when given, else the server's own
   // (`MCP_TOOLS`). The realm server passes its own plus any a test adds.
-  tools?: readonly McpTool[];
+  tools?: readonly McpTool<C>[];
 }
 
 // A request that calls a tool whose scope the caller doesn't hold, refused
