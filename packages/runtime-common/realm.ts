@@ -9672,6 +9672,11 @@ export class Realm {
         transformed,
         batchEntry: {
           ...batchEntryFor(entry, definition),
+          // An update sent as an operation may name a type the card extends:
+          // its caller may know the card only by the type a grant names.
+          ...(definition.base === 'update'
+            ? { acceptsExtendedType: true }
+            : {}),
           // A create is staged in the directory the realm placed it in when
           // the gate judged it.
           ...(transformed.directory === undefined
@@ -10716,6 +10721,31 @@ export class Realm {
             return undefined;
           }
           return await this.#requestDefinitionLookup.lookupDefinition(absolute);
+        },
+        lookupAdoptionChain: async (codeRef, relativeTo) => {
+          let absolute = codeRefWithAbsoluteIdentifier(
+            codeRef,
+            relativeTo,
+            undefined,
+            this.#virtualNetwork,
+          );
+          if (!isResolvedCodeRef(absolute)) {
+            return undefined;
+          }
+          try {
+            return (
+              await this.#requestDefinitionLookup.lookupDefinitionEntry(
+                absolute,
+              )
+            ).types;
+          } catch (err: unknown) {
+            // A definition that can't be read just now is retried by the
+            // caller; one that doesn't exist leaves no chain to name.
+            if (isOperationFailure(err) && err.error.status === 503) {
+              throw err;
+            }
+            return undefined;
+          }
         },
         // The same parse every card response reads its realm info from, minus
         // the half that response carries. An executor never opens the realm's

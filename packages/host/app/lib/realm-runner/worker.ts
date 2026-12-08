@@ -246,8 +246,8 @@ const BOOTSTRAP = `
               call('cards.update', [path, attributes]),
           },
           operations: {
-            invoke: (path, name, payload) =>
-              call('operations.invoke', [path, name, payload]),
+            invoke: (path, name, payload, options) =>
+              call('operations.invoke', [path, name, payload, options]),
             invokeBatchOperation: (entries) => call('operations.invokeBatchOperation', [entries]),
             capabilities: (checks) => call('operations.capabilities', [checks]),
           },
