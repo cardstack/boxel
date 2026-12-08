@@ -137,6 +137,10 @@ export interface AutomationRun extends AutomationRunCounts {
   // The per-run caps the attempt that admitted the run held it to; they stay
   // once the run has ended. Null for a run no attempt admitted.
   heldCaps: AutomationRunHeldCaps | null;
+  // The daily and monthly credit caps the run's first pass told its script,
+  // which every later pass of a run that waited on a batch tells its script
+  // too. Null for a run no attempt admitted.
+  scriptCreditCaps: AutomationRunScriptCreditCaps | null;
   state: AutomationRunState;
   // For an error, a code such as `script-error`. A run canceled by a pause no
   // person asked for carries that pause's reason here instead.
@@ -583,6 +587,13 @@ export type AutomationRunHeldCaps = Pick<
   | 'seconds'
 >;
 
+// The daily and monthly credit caps a run's script is told: the ones
+// admission held its first pass to, null where none holds.
+export type AutomationRunScriptCreditCaps = Pick<
+  AutomationCaps,
+  'dailyCredits' | 'monthlyCredits'
+>;
+
 // The time a run's time limit counted, in milliseconds (`ms`). Each pass's
 // deadline counts from the pass's start, and the pass gets what the earlier
 // passes' tab time (`passesTabMs`) left of the limit, so the limit counts
@@ -628,12 +639,15 @@ export function automationRunTimeLimitUse(
 // the run makes is held to them (`readRunLimits`), and the automation's view
 // reads them back once the run has ended. With `null`, the run has none
 // recorded, and its calls are held to the card's caps lowered to the caps
-// snapshot. Refused unless the run is running and `attempt` owns it.
+// snapshot. Refused unless the run is running and `attempt` owns it. The
+// credit caps the attempt told the run's script (`scriptCreditCaps`) are
+// recorded with them, for a later pass to tell its script the same.
 export async function recordAutomationRunAdmitted(
   dbAdapter: DBAdapter,
   id: string,
   attempt: number,
   heldCaps: AutomationRunHeldCaps | null,
+  scriptCreditCaps?: AutomationRunScriptCreditCaps,
 ): Promise<AutomationRun | undefined> {
   return await updateOwned(dbAdapter, id, attempt, [
     'admitted_at = now()',
@@ -641,11 +655,12 @@ export async function recordAutomationRunAdmitted(
       ? [
           ', held_caps =',
           param(
-            JSON.stringify(
-              Object.fromEntries(
+            JSON.stringify({
+              ...Object.fromEntries(
                 HELD_CAP_NAMES.map((name) => [name, heldCaps[name]]),
               ),
-            ),
+              ...(scriptCreditCaps ? { scriptCreditCaps } : {}),
+            }),
           ),
           '::jsonb',
         ]
@@ -1839,6 +1854,7 @@ function runFromRow(row: Record<string, PgPrimitive>): AutomationRun {
       row.version_operations,
     ),
     heldCaps: heldCapsFromColumn(row.held_caps),
+    scriptCreditCaps: scriptCreditCapsFromColumn(row.held_caps),
     state: row.state as AutomationRunState,
     errorReason: (row.error_reason as string | null) ?? null,
     errorMessage: (row.error_message as string | null) ?? null,
@@ -1890,6 +1906,27 @@ export function heldCapsFromColumn(
     held[name] = cap;
   }
   return held;
+}
+
+// The credit caps a run's `held_caps` column records its script was told, or
+// null when it records none or either isn't a number or null.
+export function scriptCreditCapsFromColumn(
+  value: PgPrimitive | undefined,
+): AutomationRunScriptCreditCaps | null {
+  let caps = jsonColumn<unknown>(value);
+  if (!caps || typeof caps !== 'object' || Array.isArray(caps)) {
+    return null;
+  }
+  let recorded = (caps as Record<string, unknown>).scriptCreditCaps;
+  if (!recorded || typeof recorded !== 'object' || Array.isArray(recorded)) {
+    return null;
+  }
+  let isCap = (cap: unknown): cap is number | null =>
+    cap === null || (typeof cap === 'number' && Number.isFinite(cap));
+  let { dailyCredits, monthlyCredits } = recorded as Record<string, unknown>;
+  return isCap(dailyCredits) && isCap(monthlyCredits)
+    ? { dailyCredits, monthlyCredits }
+    : null;
 }
 
 const HELD_CAP_NAMES: readonly (keyof AutomationRunHeldCaps)[] = [

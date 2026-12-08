@@ -157,10 +157,19 @@ export interface BatchCore {
   // indexing skips this too — see `CommitBatchOptions.waitForIndex`, which
   // owns that trade.
   //
+  // A batch that reads index rows as well — `readsIndexedValues`, set for one
+  // holding a program transform — also waits for every pass over changed
+  // modules to settle, not just for its definitions to be dropped. Those
+  // passes re-render the module's dependents, and until they do a dependent's
+  // row holds the computed values the old module produced (see
+  // `indexedCardValues`).
+  //
   // Undefined when nothing it covers is in flight, the realm gate's own
   // contract, so the coordinator can re-check synchronously once it holds its
   // locks (see `withLocksAfterDrain`).
-  drainIndexing(): Promise<void> | undefined;
+  drainIndexing(opts?: {
+    readsIndexedValues?: boolean;
+  }): Promise<void> | undefined;
   // Whether the realm's ignore rules exclude this URL. An ignored file is
   // never visited by indexing, so it never gets an index row.
   isIgnored(url: URL): Promise<boolean>;
@@ -177,9 +186,13 @@ export interface BatchCore {
   // layered from. Called inside the lock, so
   // no other writer of these files can move the row underneath the batch —
   // but the row is the index as it stands, not as some other card's pending
-  // fan-out will leave it. A program reads indexed values eventually
-  // consistently, and a row that is absent or not yet caught up is reported
-  // as such rather than waited for.
+  // fan-out will leave it. A program reads other cards' edits eventually
+  // consistently, and a row that is absent is reported as such rather than
+  // waited for. A change to the card's own module is the exception, because
+  // it leaves the row stale with no sign of it: a computed the old module left
+  // empty is missing from the row just as one it did not declare is. So a
+  // batch that reads this drains every pass over changed modules to its end
+  // first (see `drainIndexing`).
   indexedCardValues(url: URL): Promise<IndexedCardValues | undefined>;
 
   // The realm's unlocked commit: writes, additions to the end of a file, and
@@ -525,11 +538,15 @@ export async function commitBatch(
   // read before widening or removing either copy.
   //
   // The set it waits on is narrower too: only passes that touched an
-  // executable module or the realm's config document — the two things a
-  // batch resolves out of the index rather than off disk. An instance-only
-  // fan-out moves neither, so no batch has a reason to wait for one, which
-  // is what keeps a hub card's fan-out from gating every other writer in
-  // the realm.
+  // executable module or the realm's config document — the module's
+  // definitions, which a batch resolves through the definition cache, and the
+  // config document's row, which it reads out of the index. A module pass is
+  // waited for only until its definitions are dropped, unless the batch holds
+  // a transform: a transform reads computed values off the card's index row,
+  // which the pass's re-render of the module's dependents brings up to date,
+  // so such a batch waits for the whole pass. An instance-only fan-out moves
+  // none of these, so no batch has a reason to wait for one, which is what
+  // keeps a hub card's fan-out from gating every other writer in the realm.
   //
   // So this is not reserved for entries that serialize nothing. A caller
   // whose response does not read indexed state can take it, and a
@@ -543,7 +560,13 @@ export async function commitBatch(
   // gate applies the same rule to a commit that only removes files, so such
   // a batch waits for no indexing at all, inside its locks or out.
   let drains = opts.waitForIndex !== false && entries.some(stagesContent);
-  let drain = () => (drains ? core.drainIndexing() : undefined);
+  let readsIndexedValues = entries.some((entry) => entry.op === 'transform');
+  let drain = () =>
+    drains
+      ? core.drainIndexing(
+          readsIndexedValues ? { readsIndexedValues: true } : undefined,
+        )
+      : undefined;
   return await withLocksAfterDrain({
     drain,
     lock: (fn) => core.withWriteLocks(lockPaths(entries, paths, lids), fn),

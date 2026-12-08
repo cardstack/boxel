@@ -116,10 +116,30 @@ function writerLaneSuffix(initiatedBy: string | null | undefined): string {
   return initiatedBy ? `#user:${initiatedBy}` : '#owner';
 }
 
+const FAN_OUT_LANE_SUFFIX = '#fan-out';
+
+// The second lane `initiatedBy` owns in `family`, for work that re-derives
+// what depends on a change rather than the change itself. It is a writer lane
+// like the first, so it counts toward the family's writer cap and runs beside
+// other writers, but it is not the writer's own lane: a long fan-out there
+// leaves the writer's next small pass free to run beside it instead of
+// queueing behind it.
+export function fanOutLane(
+  family: string,
+  initiatedBy: string | null | undefined,
+): Lane {
+  return {
+    concurrencyGroup: `${family}${writerLaneSuffix(initiatedBy)}${FAN_OUT_LANE_SUFFIX}`,
+    laneFamily: family,
+  };
+}
+
 // The lane in `family` that belongs to the same writer as `lane`, which is how
 // a job follows the lane of the job that spawned it into another family. A
-// writer lane maps to that writer's lane in `family`; exclusive work, and a
-// job with no lane at all, maps to `family`'s exclusive lane.
+// writer lane maps to that writer's lane in `family`, and so does the
+// writer's fan-out lane: work a fan-out spawns is the writer's work like any
+// other, and lands where a hold on the writer's lane covers it. Exclusive
+// work, and a job with no lane at all, maps to `family`'s exclusive lane.
 export function sameWriterLaneIn(
   family: string,
   lane:
@@ -136,8 +156,12 @@ export function sameWriterLaneIn(
   ) {
     return exclusiveLane(family);
   }
+  let suffix = group.slice(spawnerFamily.length);
+  if (suffix.endsWith(FAN_OUT_LANE_SUFFIX)) {
+    suffix = suffix.slice(0, -FAN_OUT_LANE_SUFFIX.length);
+  }
   return {
-    concurrencyGroup: `${family}${group.slice(spawnerFamily.length)}`,
+    concurrencyGroup: `${family}${suffix}`,
     laneFamily: family,
   };
 }
