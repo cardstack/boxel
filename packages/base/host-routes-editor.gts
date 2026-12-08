@@ -28,6 +28,7 @@ import {
   getRelationshipMembershipState,
   NumberField,
   primitive,
+  realmInfo,
   realmURL,
   type BaseDef,
   type CardContext,
@@ -1272,6 +1273,7 @@ interface HostRoutesEditorSignature {
     config: {
       id?: string;
       hostRoutingRules?: RoutingRuleField[];
+      policy?: string;
     };
     realmURL: URL | undefined;
     items: any;
@@ -1297,6 +1299,10 @@ export class HostRoutesEditor extends GlimmerComponent<HostRoutesEditorSignature
 
   private get allRules(): RoutingRuleField[] {
     return this.args.config.hostRoutingRules ?? [];
+  }
+
+  private get hasPolicy(): boolean {
+    return Boolean(this.args.config.policy?.trim());
   }
 
   // The row component of each route. `@items` has one for every rule, the
@@ -1395,6 +1401,7 @@ export class HostRoutesEditor extends GlimmerComponent<HostRoutesEditorSignature
             @rule={{this.state.statusPageRule page.status}}
             @warnings={{this.state.statusPageWarnings page.status}}
             @realmURL={{@realmURL}}
+            @hasPolicy={{this.hasPolicy}}
             @context={{@context}}
             @onChange={{fn this.setStatusPage page.status}}
           />
@@ -1439,6 +1446,8 @@ interface StatusPageFieldSignature {
     rule: RoutingRuleField | undefined;
     warnings: string[];
     realmURL: URL | undefined;
+    // Whether the realm names a policy.
+    hasPolicy: boolean;
     context: CardContext | undefined;
     // The id of the chosen card, relative to the realm, or nothing to
     // remove the page.
@@ -1514,6 +1523,24 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
       ...((rule.routes ?? []).length > 0 ? ['routes'] : []),
     ];
     return names.length > 0 ? names.join(', ') : undefined;
+  }
+
+  // Whether a visitor who is not signed in can read the chosen card. The
+  // server shows a status page's card only to a visitor who may read it. In
+  // a realm with public read, that is every card. In any other realm it is
+  // only a card the realm's policy opens to such a visitor, which the editor
+  // cannot tell: with a policy the answer is `unknown`, with none it is `no`.
+  // The realm's info on the loaded card says whether the realm has public
+  // read.
+  private get visitorRead(): 'yes' | 'no' | 'unknown' | undefined {
+    let visibility = this.card?.[realmInfo]?.visibility;
+    if (!visibility) {
+      return undefined;
+    }
+    if (visibility === 'public') {
+      return 'yes';
+    }
+    return this.args.hasPolicy ? 'unknown' : 'no';
   }
 
   @action private choose() {
@@ -1631,6 +1658,26 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
               >
                 This page has no card, so visitors see the standard page. Choose
                 a card.
+              </Alert>
+            {{else if (eq this.visitorRead 'no')}}
+              <Alert
+                @tone='warning'
+                role='status'
+                data-test-status-page-not-public='no'
+              >
+                Visitors who aren’t signed in can’t see this card, because this
+                workspace isn’t public. They see the standard page. To show this
+                card, make the workspace public.
+              </Alert>
+            {{else if (eq this.visitorRead 'unknown')}}
+              <Alert
+                @tone='warning'
+                role='status'
+                data-test-status-page-not-public='unknown'
+              >
+                This workspace isn’t public. Visitors who aren’t signed in see
+                this card only if the workspace’s policy lets them read it.
+                Other visitors see the standard page.
               </Alert>
             {{/if}}
           {{/each}}
