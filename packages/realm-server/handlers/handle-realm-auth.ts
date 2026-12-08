@@ -15,6 +15,7 @@ import {
 import type { RealmServerTokenClaim } from '../utils/jwt.ts';
 import { getUserByMatrixUserId } from '@cardstack/billing/billing-queries';
 import { createJWT } from '../jwt.ts';
+import { realmPolicyPointer } from '../lib/realm-policy-pointer.ts';
 import {
   sendResponseForError,
   setContextResponse,
@@ -25,8 +26,10 @@ export default function handleRealmAuth({
   dbAdapter,
   matrixClient,
   realmSecretSeed,
+  realmsRootPath,
   reconciler,
   serverURL,
+  virtualNetwork,
 }: CreateRoutesArgs): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
     let token = ctxt.state.token as RealmServerTokenClaim;
@@ -176,6 +179,21 @@ export default function handleRealmAuth({
     let sessions: { [realm: string]: string } = {};
     for (let realmUrl of orderedRealmUrls) {
       let permissions = permissionsForAllRealms[realmUrl];
+      // A session that gives neither read nor write says whether the realm
+      // names a policy, as the realm's own sign-in does, since the realm
+      // refuses such a session whose claim is out of date. Read without
+      // mounting the realm; a pointer that can't be read that way mints no
+      // claim, and the realm's own sign-in replaces the session if it must.
+      let namesPolicy = false;
+      if (!permissions?.includes('read') && !permissions?.includes('write')) {
+        namesPolicy = Boolean(
+          await realmPolicyPointer(realmUrl, {
+            reconciler,
+            realmsRootPath,
+            virtualNetwork,
+          }),
+        );
+      }
       try {
         sessions[realmUrl] = createJWT(
           {
@@ -184,6 +202,7 @@ export default function handleRealmAuth({
             permissions,
             sessionRoom,
             realmServerURL: serverURL,
+            ...(namesPolicy ? { policy: true as const } : {}),
           },
           SESSION_TOKEN_TTL,
           realmSecretSeed,

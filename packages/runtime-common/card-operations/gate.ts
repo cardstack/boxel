@@ -1,3 +1,4 @@
+import { v4 as uuidV4 } from 'uuid';
 import type { CodeRef, ResolvedCodeRef } from '../code-ref.ts';
 import { isFilterRefersToNonexistentTypeError } from '../definition-lookup.ts';
 import type { Definition, FieldDefinition } from '../definitions.ts';
@@ -672,12 +673,25 @@ async function decide(
   // realm writer has just rewritten as a policy card reads as its old type
   // here until its index pass lands, and only the write lock judges it by its
   // bytes.
-  if (
-    subject.kind !== 'type' &&
-    (namesRealmConfigCard(core, subject.url) ||
-      (await namesPolicyCard(core.policy, subject.url)))
-  ) {
-    return refuse('authorization-infrastructure');
+  //
+  // A create is held to it at the card it lands on as well as at its anchor,
+  // since a creation path can name either card. That the path is taken would
+  // refuse it later anyway, but no grant reaching these cards is this rule's
+  // to say, not a consequence of what happens to be stored.
+  let target = targetPathOf(core, subject, base);
+  let identities = [
+    ...(subject.kind === 'type' ? [] : [subject.url]),
+    ...(base === 'create' && target?.kind === 'file'
+      ? [pathsFor(core).fileURL(target.path)]
+      : []),
+  ];
+  for (let url of identities) {
+    if (
+      namesRealmConfigCard(core, url) ||
+      (await namesPolicyCard(core.policy, url))
+    ) {
+      return refuse('authorization-infrastructure');
+    }
   }
   // The policy loads before anything about the target is read, so a target's
   // path is matched against the grants first (ADR 038 §1.3). A path doesn't
@@ -687,7 +701,6 @@ async function decide(
   if (!policy) {
     return refuse('no-grant');
   }
-  let target = targetPathOf(core, subject, base);
   // A target no grant naming the operation covers is refused here, with no
   // row or byte read, so a request outside every grant's paths costs nothing
   // and its timing doesn't tell whether the target is there. An explain reads
@@ -705,7 +718,7 @@ async function decide(
   // No grant reaches a path the realm ignores, whatever its paths say. A
   // stored target there has no index row either, but a create into an ignored
   // directory would otherwise be admitted.
-  if (target && (await core.isIgnored(pathsFor(core).fileURL(target.path)))) {
+  if (target && (await ignoresTarget(core, target))) {
     return refuse('unmatchable-target');
   }
   // Every other behavior is matched on its card's index row. A stored-bytes
@@ -1219,7 +1232,7 @@ async function codeTypes(
 // kept, and the next module read asks again.
 const fileDefKeys = new WeakMap<OperationCore, string>();
 
-async function fileDefKeyFor(
+export async function fileDefKeyFor(
   core: OperationCore,
   relativeTo: URL,
 ): Promise<string | undefined> {
@@ -2029,7 +2042,7 @@ export const MAX_REMEMBERED_MS = 5_000;
 // what it mints.
 //
 // A chain that cannot be read might be a policy card's, so it answers yes.
-async function reachesPolicyCard(
+export async function reachesPolicyCard(
   core: OperationCore,
   access: OperationPolicyAccess,
   types: string[],
@@ -2183,6 +2196,30 @@ function specifierCovers(
   );
 }
 
+// A create's landing as a target path: its file where the create fixes one,
+// and otherwise the directory its card lands in.
+export function landingTarget(landing: CreateLanding): TargetPath {
+  return landing.file !== undefined
+    ? { path: landing.file, kind: 'file' }
+    : { path: landing.directory, kind: 'directory' };
+}
+
+// Whether the realm ignores the path a target is stored at. A directory is a
+// create whose card the realm names, so the question is asked of a file in it
+// named the way the realm names one: what the realm ignores is the file the
+// card is stored at, and a rule naming a directory, such as `Post/`, matches
+// the paths beneath it but not the directory's own path.
+export async function ignoresTarget(
+  core: OperationCore,
+  target: TargetPath,
+): Promise<boolean> {
+  let path =
+    target.kind === 'directory'
+      ? `${target.path}${uuidV4()}.json`
+      : target.path;
+  return await core.isIgnored(pathsFor(core).fileURL(path));
+}
+
 // Where a subject's target is in the realm for an operation on `base`, or
 // undefined where the realm can't place it: a URL outside the realm, an
 // unmatched target, or a create with no landing. A create is placed where its
@@ -2201,12 +2238,7 @@ export function targetPathOf(
       subject.kind === 'type' || subject.kind === 'card'
         ? subject.landing
         : undefined;
-    if (!landing) {
-      return undefined;
-    }
-    return landing.file !== undefined
-      ? { path: landing.file, kind: 'file' }
-      : { path: landing.directory, kind: 'directory' };
+    return landing ? landingTarget(landing) : undefined;
   }
   if (subject.kind !== 'card' && subject.kind !== 'file') {
     return undefined;
@@ -2794,24 +2826,18 @@ async function evaluate(
 // caller, the realm's settings and the policy card's fields, exactly as the
 // gate runs it for any card. `actor` is the caller's user id, or
 // `ANONYMOUS_ACTOR` for a caller who isn't signed in. Only `true` holds, and a
-// throw is logged as any predicate's is.
+// throw is logged as any predicate's is, as judging `judging`.
 export async function settleForSearch(
   core: OperationCore,
   matched: MatchedGrant,
   actor: string,
+  judging = `the cards of ${matched.policyRule.targetType.name} a search would find`,
 ): Promise<'holds' | 'fails' | 'threw'> {
   let where = matched.grant.where;
   if (!where) {
     return 'fails';
   }
-  return await evaluate(
-    core,
-    matched,
-    where,
-    { input: null },
-    actor,
-    `the cards of ${matched.policyRule.targetType.name} a search would find`,
-  );
+  return await evaluate(core, matched, where, { input: null }, actor, judging);
 }
 
 // Each predicate's program, parsed and checked once and run for every subject
@@ -2921,6 +2947,26 @@ function parseURL(url: string): URL | undefined {
   } catch {
     return undefined;
   }
+}
+
+// The adoption chain of the card stored at `localPath`, judged from its bytes
+// as a stored-bytes read judges them: `'not-a-card'` where nothing is stored
+// there or what is stored isn't a card document, and undefined for a card
+// whose type can't be read, which might be a policy card's.
+export async function storedCardChain(
+  core: OperationCore,
+  localPath: LocalPath,
+): Promise<string[] | 'not-a-card' | undefined> {
+  let content = await core.readFileAsText(localPath);
+  let resource = content === undefined ? undefined : cardResourceIn(content);
+  if (!resource) {
+    return 'not-a-card';
+  }
+  let fileURL = pathsFor(core).fileURL(localPath);
+  let id = new URL(fileURL.href.replace(/\.json$/, ''));
+  let adoptsFrom = resource.meta?.adoptsFrom;
+  let type = adoptsFrom ? core.resolveCodeRef(adoptsFrom, id) : undefined;
+  return type ? await recordedChain(core, type) : undefined;
 }
 
 function cardResourceIn(content: string): CardResource | undefined {

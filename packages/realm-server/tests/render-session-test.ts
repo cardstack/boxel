@@ -332,27 +332,22 @@ module(basename(import.meta.filename), function () {
     });
 
     test('the older realm-authority session is still accepted, as renders that predate render sessions hold it', async function (assert) {
-      // Until every realm server verifies render sessions, a realm's own
-      // render holds this one: an ordinary session for its user, under the
-      // bare seed, carrying `realmAuthority` (`mintsRenderSessions`).
-      let older = JSON.parse(
-        buildCreatePrerenderAuth(realmSecretSeed, SERVER_ORIGIN, undefined, {
-          mintRenderSessions: () => false,
-        })(
-          OWNER,
-          { [REALM_URL]: ['read', 'write', 'realm-owner'] },
-          { realmAuthority: true },
-        ),
-      )[REALM_URL];
-      let claims = jsonwebtoken.verify(older, realmSecretSeed) as {
-        realmAuthority?: boolean;
-        renderSession?: unknown;
-      };
-      assert.true(claims.realmAuthority, 'it carries realm authority');
-      assert.strictEqual(
-        claims.renderSession,
-        undefined,
-        'it is not a render session',
+      // The realm-authority session renders held before render sessions
+      // existed: an ordinary session for the user, under the bare seed,
+      // carrying `realmAuthority`. No render mints one, but a render that
+      // holds one can still be running while a release rolls out, so realms
+      // accept it (`docs/adr/remediation/051.md`).
+      let older = jsonwebtoken.sign(
+        {
+          user: OWNER,
+          realm: REALM_URL,
+          permissions: ['read', 'write', 'realm-owner'],
+          sessionRoom: '',
+          realmServerURL: `${SERVER_ORIGIN}/`,
+          realmAuthority: true,
+        },
+        realmSecretSeed,
+        { expiresIn: '1d' },
       );
       assert.strictEqual((await readCard(older)).status, 200, 'a realm reads');
       assert.strictEqual(
