@@ -153,10 +153,10 @@ export interface AutomationScriptInput extends JSONTypes.Object {
     webhookPayload?: JSONTypes.Value;
     dryRun: boolean;
     // The limits the run is held to: the card's per-run caps as the run's
-    // admission read them, with `seconds` the run's whole time limit, at most
-    // `MAX_RUN_SECONDS`, and the daily and monthly credit caps the payer
-    // agreed to, both null for a run started by hand, which no credit cap
-    // holds. A run that has waited on a batch has spent part of its time
+    // first admission read them, which every later pass keeps, with
+    // `seconds` the run's whole time limit, at most `MAX_RUN_SECONDS`, and
+    // the daily and monthly credit caps the payer agreed to, both null for a
+    // run started by hand, which no credit cap holds. A run that has waited on a batch has spent part of its time
     // already; `secondsCap` and `endsAt` are what this pass has.
     // A mapped copy of `AutomationCaps`, which a JSON object type takes where
     // the interface itself has no index signature.
@@ -213,8 +213,8 @@ export function isAutomationScriptInput(
     typeof automation.params === 'object' &&
     !!trigger &&
     typeof trigger.kind === 'string' &&
-    // Absent from a worker deployed ahead of the caps; anything else must be
-    // the caps object.
+    // Absent from a worker built without the caps field; anything else must
+    // be the caps object.
     (automation.caps === undefined ||
       (!!automation.caps &&
         typeof automation.caps === 'object' &&

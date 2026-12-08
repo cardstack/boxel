@@ -1498,8 +1498,11 @@ of the person who switched the automation on.
 `caps` holds the limits the run is held to, so a script sizes its deadlines
 and batches without reading its own card. The per-run caps (`callApiCalls`,
 `responseBytes`, `resolveCalls`, `aiCredits`, `writes`, `seconds`) are the
-card's as the run's admission read them (`limits.caps` in
-`runAutomationAttempt`). `dailyCredits` and `monthlyCredits` are the ones the
+card's as the run's first admission read them (`limits.caps` in
+`runAutomationAttempt`). A later pass of a run that waited on a batch reads
+them from the run's `held_caps`, not the card, so a card edited while the run
+waits changes later runs and not this one, and the replay's script gets the
+caps the first pass's did and takes the same path. `dailyCredits` and `monthlyCredits` are the ones the
 payer agreed to (`capsSnapshot`), which a trigger's run is held to, `null` where
 none is set; a run by hand (Preview, Run now) is held to neither, so both are
 `null`. `seconds` is the run's whole time

@@ -1675,6 +1675,50 @@ module(basename(import.meta.filename), function (hooks) {
     assert.true(reports.includes(run.id), 'the wait is reported');
   });
 
+  test('a later pass is held to the caps its first pass was admitted with, and tells its script those, when the card’s caps are lowered while the run waits', async function (assert) {
+    await switchOn(BATCHED);
+    let waiting = await waitOnBatch(
+      await newRun(BATCHED, { trigger: 'nightly' }),
+    );
+    let firstCaps = waiting.heldCaps;
+    assert.strictEqual(firstCaps?.responseBytes, SPENDING_CAPS.responseBytes);
+
+    // The card's response size cap is lowered while the run waits on its
+    // batch, which doesn't pause the automation.
+    await realm.write(
+      `${BATCHED}.json`,
+      automationCard(BATCHED, {
+        caps: { ...SPENDING_CAPS, responseBytes: 1024 },
+        batchedAI: true,
+      })[`${BATCHED}.json`],
+    );
+    await realm.indexing();
+
+    let calls: RunCommandArgs[] = [];
+    let result = await attempt(await pendAgain(waiting), {
+      calls,
+      reservationId: 8,
+      answer: completes,
+    });
+
+    assert.strictEqual(result.state, 'complete', JSON.stringify(result));
+    assert.strictEqual(
+      inputOf(calls).replayFrom,
+      waiting.startedAt,
+      'a later pass',
+    );
+    assert.strictEqual(
+      inputOf(calls).automation.caps.responseBytes,
+      SPENDING_CAPS.responseBytes,
+      'the replay’s script gets the caps its first pass got, so it takes the same path',
+    );
+    assert.deepEqual(
+      (await getAutomationRun(dbAdapter, waiting.id))?.heldCaps,
+      firstCaps,
+      'the run stays held to the caps it was first admitted with',
+    );
+  });
+
   test('a later pass replays the run from its first start, and one whose tab doesn’t replay it puts the run back to waiting with its base as it was', async function (assert) {
     await switchOn(BATCHED);
     let run = await pendAgain(
