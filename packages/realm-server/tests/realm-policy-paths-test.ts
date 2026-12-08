@@ -1502,6 +1502,24 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(stored.target, IN_BLOG);
     });
 
+    test('a path outside the target’s realm is an invalid question', async function (assert) {
+      for (let outside of [
+        '../org/policies/education.json',
+        `${ORG}policies/education.json`,
+      ]) {
+        await assert.rejects(
+          explanation({
+            actor: TEACHER,
+            target: EDUCATION,
+            operation: 'update',
+            unstored: { type: POST, path: outside },
+          }),
+          /explain answered 400/,
+          outside,
+        );
+      }
+    });
+
     test('a create at a creation path where something is stored is refused', async function (assert) {
       let explained = await explanation({
         actor: READER,

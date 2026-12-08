@@ -1387,6 +1387,11 @@ async function explainUnstored(
     );
   }
   let url = new URL(unstored.path.replace(/^\/+/, ''), core.realmURL);
+  if (!url.href.startsWith(core.realmURL)) {
+    throw invalid(
+      `\`path\` must name a path in the realm, not ${JSON.stringify(unstored.path)}`,
+    );
+  }
   let stored = canonicalizeTarget(
     core,
     { kind: 'instance', url: url.href.replace(/\.json$/, '') },
@@ -1412,8 +1417,13 @@ async function createDefinition(
       newOperationScope(core, { coarseDeclined: 'none' }),
     );
     return definition.base === 'create' ? definition : undefined;
-  } catch {
-    return undefined;
+  } catch (e: unknown) {
+    // An operation the type doesn't carry isn't a create. Anything else, such
+    // as a module that won't load, is the realm's failure to report.
+    if (isOperationFailure(e) && e.error.status < 500) {
+      return undefined;
+    }
+    throw e;
   }
 }
 
@@ -1562,9 +1572,17 @@ async function explainUnstoredTarget(
       code: 'unknown-operation',
     });
   }
+  // An operation that reads `actor()` has no actor to read for a caller who
+  // isn't signed in, so the realm answers it with a 401 however the caller
+  // was let through, as `explain` reports.
+  let readsActor = actor.kind !== 'user' && needsActor(definition);
+  let readsActorRefusal = () =>
+    refused(base, 'reads-actor', { status: 401, code: 'actor-required' });
   let write = travelsAsWrite(definition.base);
   if (write ? acl.write : acl.read) {
-    return { ...base, decision: 'allowed', reason: 'acl' };
+    return readsActor
+      ? readsActorRefusal()
+      : { ...base, decision: 'allowed', reason: 'acl' };
   }
   let coarseDeclined: CoarseDeclined =
     acl.read && actor.kind === 'user' ? 'writes' : 'all';
@@ -1630,8 +1648,16 @@ async function explainUnstoredTarget(
     }
     return covers;
   });
-  if (actor.kind !== 'user') {
+  // As the gate judges such a caller: only a grant that opens to them admits
+  // them, and none admits them to an operation that reads `actor()`.
+  if (actor.kind !== 'user' && covering.length > 0) {
     covering = covering.filter(({ grant }) => grantOpensToAnonymous(grant));
+    if (covering.length === 0) {
+      trace.refused('no-grant');
+    } else if (readsActor) {
+      trace.refused('reads-actor');
+      return withPolicyRules(readsActorRefusal(), trace);
+    }
   }
   if (
     covering.length > 0 &&

@@ -428,6 +428,7 @@ module(basename(import.meta.filename), function (hooks) {
     target: string,
     operation: string,
     policy = CIVIC_POLICY,
+    question: Record<string, unknown> = {},
   ) {
     let response = await request
       .post(`${new URL(ORG).pathname}_operations`)
@@ -443,7 +444,7 @@ module(basename(import.meta.filename), function (hooks) {
           'boxel:operations': [
             invoke('explain', {
               href: policy,
-              data: { actor: '', target, operation },
+              data: { actor: '', target, operation, ...question },
             }),
           ],
         }),
@@ -773,6 +774,25 @@ module(basename(import.meta.filename), function (hooks) {
       'Ada',
       'and the petition is signed',
     );
+  });
+
+  test('explain refuses such a caller an operation that reads the caller at a path where nothing is stored', async function (assert) {
+    for (let [label, realm, policy] of [
+      ['a grant that opens it to them', CIVIC, CIVIC_POLICY],
+      ['a realm anyone may write', COMMONS, COMMONS_POLICY],
+    ]) {
+      let explained = await explain(realm, 'claim', policy, {
+        unstored: {
+          type: type(realm, 'Petition'),
+          path: 'petitions/nowhere.json',
+        },
+      });
+      assert.deepEqual(
+        [explained.decision, explained.reason, explained.refusal],
+        ['denied', 'reads-actor', { status: 401, code: 'actor-required' }],
+        label,
+      );
+    }
   });
 
   test('explain judges such a caller’s declared write by the grants that opt in to them', async function (assert) {
