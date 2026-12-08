@@ -38,6 +38,7 @@ import {
   trimJsonExtension,
   MAX_MATRIX_EVENT_CONTENT_BYTES,
   parsePathSpecifier,
+  pathLimitOf,
   pathPrefixesOverlap,
   type PathPrefix,
 } from '@cardstack/runtime-common';
@@ -139,11 +140,8 @@ function pathLimit(
   if (!parsed.ok) {
     return 'invalid';
   }
-  let { prefixes } = parsed.specifier;
-  return prefixes.length > 0 &&
-    !prefixes.some((prefix) => prefix.segments.length === 0)
-    ? [...prefixes]
-    : undefined;
+  let limit = pathLimitOf(parsed.specifier);
+  return limit ? [...limit.prefixes] : undefined;
 }
 
 // The prefixes, as written, a grant admits targets under: those under both its

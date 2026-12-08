@@ -181,6 +181,21 @@ export function parsePathSpecifier(
     : { ok: true, specifier: { prefixes } };
 }
 
+/**
+ * The specifier when it limits paths, or undefined when it covers every path:
+ * when it has no prefixes, or one of them names the realm's root. A policy's
+ * compile, the search's path filter and the host's reading of a policy all
+ * decide "no path limit" here, so they agree on it.
+ */
+export function pathLimitOf(
+  specifier: PathSpecifier,
+): PathSpecifier | undefined {
+  return specifier.prefixes.length > 0 &&
+    !specifier.prefixes.some((prefix) => prefix.segments.length === 0)
+    ? specifier
+    : undefined;
+}
+
 // Whether a path names a file or a directory. A resolved path can't say:
 // `RealmPaths.local` strips a directory's trailing slash, so `blog/` and a
 // file named `blog` resolve alike.
