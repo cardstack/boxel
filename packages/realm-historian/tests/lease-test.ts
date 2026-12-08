@@ -6,13 +6,14 @@ import { setupTestDatabase, sleep, waitUntil } from './helpers.ts';
 
 const RENEW_MS = 50;
 const EXPIRY_MS = 300;
-// The expiry of a task that waits to take a shard another task gives up. Its
-// renewals must finish within halfway from `RENEW_MS` to its expiry, and on a
-// slow runner the tick that claims the shard can take longer than
+// The expiry of a task whose own lease the test doesn't time. Each tick must
+// finish within (`RENEW_MS` + the task's expiry) / 2 of its start, and on a
+// slow runner the tick that claims a shard can take longer than
 // `EXPIRY_MS` allows, so the task would give the shard up again before the
-// test saw it held. Its `RENEW_MS` stays, so it tries to take the shard as
-// often; only the holder's `EXPIRY_MS` decides when it may.
-const TAKER_EXPIRY_MS = 5_000;
+// test saw it held. Its `RENEW_MS` stays, so it tries to take a shard as
+// often; a task that holds the shard with `EXPIRY_MS` still decides when it
+// may.
+const LONG_EXPIRY_MS = 5_000;
 
 module('lease', (hooks) => {
   let database = setupTestDatabase(hooks);
@@ -50,7 +51,7 @@ module('lease', (hooks) => {
 
   test('one task holds shard 0 and a second task waits', async (assert) => {
     let first = manager('first');
-    let second = manager('second');
+    let second = manager('second', { expiryMs: LONG_EXPIRY_MS });
     await first.start(() => {});
     await second.start(() => {});
     assert.deepEqual(first.held, [0], 'the first task holds the shard');
@@ -62,7 +63,7 @@ module('lease', (hooks) => {
 
   test('a holder that stops renewing loses the shard at the expiry', async (assert) => {
     let first = manager('first');
-    let second = manager('second', { expiryMs: TAKER_EXPIRY_MS });
+    let second = manager('second', { expiryMs: LONG_EXPIRY_MS });
     await first.start(() => {});
     await second.start(() => {});
     let abandonedAt = Date.now();
@@ -81,7 +82,7 @@ module('lease', (hooks) => {
 
   test('a released shard is taken on the next tick', async (assert) => {
     let first = manager('first');
-    let second = manager('second', { expiryMs: TAKER_EXPIRY_MS });
+    let second = manager('second', { expiryMs: LONG_EXPIRY_MS });
     await first.start(() => {});
     await second.start(() => {});
     let releasedAt = Date.now();
@@ -198,8 +199,16 @@ module('lease', (hooks) => {
   });
 
   test('the tasks of one service share the shards evenly', async (assert) => {
-    let first = manager('first', { shardCount: 4, taskCount: 2 });
-    let second = manager('second', { shardCount: 4, taskCount: 2 });
+    let first = manager('first', {
+      shardCount: 4,
+      taskCount: 2,
+      expiryMs: LONG_EXPIRY_MS,
+    });
+    let second = manager('second', {
+      shardCount: 4,
+      taskCount: 2,
+      expiryMs: LONG_EXPIRY_MS,
+    });
     await first.start(() => {});
     await second.start(() => {});
     assert.deepEqual(first.held, [0, 1]);
