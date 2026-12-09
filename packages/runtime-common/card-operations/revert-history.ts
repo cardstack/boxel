@@ -3,8 +3,8 @@ import type { WriteContext } from '../realm-history.ts';
 import type { OperationCore } from './dispatch.ts';
 import type { GateDecision } from './gate.ts';
 import {
-  assertPlanAuthorized,
   buildRevertPlan,
+  RevertScope,
   REVERT_PREVIEW_SCOPE,
   type RevertPlan,
   type RevertPreviewClaims,
@@ -20,6 +20,7 @@ import {
   OperationFailure,
   type OperationHistoryResult,
   type OperationRequest,
+  WRITE_LOCK_RETRY_AFTER_SECONDS,
 } from './types.ts';
 
 // ============================================================================
@@ -123,11 +124,15 @@ export async function revertHistoryOperation(
             // moves the fingerprint a token pins.
             return { kind: 'relock' as const, plan: current };
           }
-          await assertPlanAuthorized(core, request, current, decision);
+          let scope = new RevertScope(core, current, decision);
+          await scope.assertAuthorized(request, current);
           if (current.changes.length > 0) {
             await commit(current);
           }
-          return current;
+          return {
+            ...current,
+            notRestorable: await scope.visibleNotRestorable(current),
+          };
         },
       );
       if (outcome.kind !== 'relock') {
@@ -135,7 +140,7 @@ export async function revertHistoryOperation(
         break;
       }
       if (attempt >= MAX_LOCK_ATTEMPTS) {
-        throw changedSincePreview(core, request, path);
+        throw keptChanging(core, request, path);
       }
       outline = outcome.plan;
     }
@@ -225,5 +230,27 @@ function changedSincePreview(
       `nothing was reverted; preview it again with \`dryRunRevert\`, or ` +
       `pass \`force: true\` to revert over the change`,
     meta: { operation: request.name },
+  });
+}
+
+// A forced revert that kept finding new files under the path each time it
+// took its locks.
+function keptChanging(
+  core: OperationCore,
+  request: OperationRequest,
+  path: string,
+): OperationFailure {
+  return new OperationFailure({
+    id: new URL(path === '/' ? '' : path, core.realmURL).href,
+    status: 503,
+    code: 'write-lock-timeout',
+    title: 'Files kept changing',
+    detail:
+      `files under ${path} kept changing while the revert was taking its ` +
+      `locks, so nothing was reverted; retry shortly`,
+    meta: {
+      operation: request.name,
+      retryAfterSeconds: WRITE_LOCK_RETRY_AFTER_SECONDS,
+    },
   });
 }

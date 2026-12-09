@@ -520,7 +520,11 @@ module(basename(import.meta.filename), function (hooks) {
       });
     await writeRecorded([
       ['links/friend.json', card({})],
-      ['links/a.json', card({ friend: './friend', missing: './never' })],
+      [
+        'links/a.json',
+        // `./a%zz` keeps its malformed escape through `new URL`.
+        card({ friend: './friend', missing: './never', bad: './a%zz' }),
+      ],
     ]);
     let target = await latest('/');
     await writeRecorded([
@@ -543,6 +547,60 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(
       typeof (preview.warnings.incomplete ?? false),
       'boolean',
+    );
+  });
+
+  test('the dry run pairs each card left alone with the removed card it links to', async function (assert) {
+    startHistorian();
+    let card = JSON.stringify({ data: { type: 'card', attributes: {} } });
+    await writeRecorded([['seed.txt', 'seed\n']]);
+    let target = await latest('/');
+    await writeRecorded([
+      ['team/a.json', card],
+      ['team/b.json', card],
+      ['other/c.json', card],
+    ]);
+    // What the index records of `other/c` linking to `team/a` alone, which
+    // is all the dry run reads of the links into what it removes.
+    await dbAdapter.execute(
+      `UPDATE boxel_index SET deps = $1::jsonb WHERE url = $2`,
+      {
+        bind: [
+          JSON.stringify([`${realmURL.href}team/a`]),
+          `${realmURL.href}other/c.json`,
+        ],
+      },
+    );
+    let [{ count }] = (await query(dbAdapter, [
+      'SELECT count(*)::int AS count FROM boxel_index WHERE url =',
+      param(`${realmURL.href}other/c.json`),
+    ])) as { count: number }[];
+    if (count === 0) {
+      await dbAdapter.execute(
+        `INSERT INTO boxel_index (url, file_alias, type, generation, realm_url, deps)
+         VALUES ($1, $2, 'instance', 1, $3, $4::jsonb)`,
+        {
+          bind: [
+            `${realmURL.href}other/c.json`,
+            `${realmURL.href}other/c`,
+            realmURL.href,
+            JSON.stringify([`${realmURL.href}team/a`]),
+          ],
+        },
+      );
+    }
+
+    let preview = await history('dryRunRevert', '/team/', {
+      revision: target.id,
+    });
+    assert.deepEqual(changes(preview), [
+      'delete team/a.json',
+      'delete team/b.json',
+    ]);
+    assert.deepEqual(
+      preview.warnings.brokenLinks,
+      [{ from: 'other/c.json', to: 'team/a.json' }],
+      'c links only to a, so removing b breaks nothing of it',
     );
   });
 

@@ -10431,29 +10431,32 @@ export class Realm {
     return files;
   }
 
-  // The cards whose index rows depend on any of `cardURLs`, which is how a
-  // revert's dry run finds the links a removal would break. Undefined where
-  // there is no index database to ask.
-  async #cardsLinkingTo(cardURLs: string[]): Promise<string[] | undefined> {
+  // Each card whose index row depends on one of `cardURLs`, paired with the
+  // URL it depends on, which is how a revert's dry run finds the links a
+  // removal would break. Undefined where there is no index database to ask.
+  async #cardsLinkingTo(
+    cardURLs: string[],
+  ): Promise<{ from: string; to: string }[] | undefined> {
     if (this.#dbAdapter.kind !== 'pg' || cardURLs.length === 0) {
       return this.#dbAdapter.kind === 'pg' ? [] : undefined;
     }
-    let conditions = cardURLs.flatMap((url, index) => [
-      ...(index > 0 ? ['OR'] : []),
-      '(deps @> jsonb_build_array(',
+    let targets = cardURLs.flatMap((url, index) => [
+      ...(index > 0 ? [','] : []),
+      '(',
       param(url),
-      '::text) OR relationship_deps @> jsonb_build_array(',
-      param(url),
-      '::text))',
+      '::text)',
     ]);
     let rows = (await query(this.#dbAdapter, [
-      'SELECT DISTINCT url FROM boxel_index WHERE realm_url =',
+      'SELECT DISTINCT i.url AS from_url, t.target AS to_url',
+      'FROM boxel_index i JOIN (VALUES',
+      ...targets,
+      ') AS t(target) ON (i.deps @> jsonb_build_array(t.target)',
+      'OR i.relationship_deps @> jsonb_build_array(t.target))',
+      'WHERE i.realm_url =',
       param(this.url),
-      "AND type = 'instance' AND is_deleted IS NOT TRUE AND (",
-      ...conditions,
-      ')',
-    ])) as { url: string }[];
-    return rows.map(({ url }) => url);
+      "AND i.type = 'instance' AND i.is_deleted IS NOT TRUE",
+    ])) as { from_url: string; to_url: string }[];
+    return rows.map(({ from_url, to_url }) => ({ from: from_url, to: to_url }));
   }
 
   // The realm an explain's target belongs to, reached on the realm server's

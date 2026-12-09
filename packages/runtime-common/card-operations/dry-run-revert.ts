@@ -1,6 +1,11 @@
 import { createTwoFilesPatch } from 'diff';
 import { computeContentHash } from '../content-hash.ts';
-import { isPartialWritePath, type LocalPath } from '../paths.ts';
+import {
+  isCaptureServingPath,
+  isPartialWritePath,
+  type LocalPath,
+} from '../paths.ts';
+import { StagedFile } from '../staged-file.ts';
 import type {
   RealmHistoryReader,
   TreeFileAtRevision,
@@ -40,7 +45,8 @@ import {
 // not with the repo's HEAD, so a write recording hasn't reached yet can't make
 // it stale. A file history kept only the size of (a size-only entry) can't be
 // restored: the plan leaves it as it is and says so in
-// `warnings.notRestorable`, as it does a file larger than the realm stores.
+// `warnings.notRestorable`, as it does a file larger than the realm stores and
+// a file under a path the realm reserves against writes.
 //
 // `dryRunRevert` answers with the plan, its diffs, advisory warnings and a
 // preview token. The token pins a fingerprint of every file under the path as
@@ -56,9 +62,11 @@ export interface RevertAccess {
   listFiles(path: string): Promise<string[]>;
   readFile(path: string): Promise<Uint8Array | undefined>;
   fileExists(path: string): Promise<boolean>;
-  // The cards whose index rows link to any of `cardURLs`, or undefined where
-  // the index can't say.
-  cardsLinkingTo(cardURLs: string[]): Promise<string[] | undefined>;
+  // Each card whose index row links to one of `cardURLs`, paired with the
+  // URL it links to, or undefined where the index can't say.
+  cardsLinkingTo(
+    cardURLs: string[],
+  ): Promise<{ from: string; to: string }[] | undefined>;
   // Whether index passes for the realm are still pending, so what the index
   // says about links may be behind the files.
   indexBehind(): Promise<boolean>;
@@ -106,7 +114,7 @@ export type PlannedChange =
 export interface NotRestorable {
   path: string;
   size: number;
-  reason: 'content-not-kept' | 'too-large';
+  reason: 'content-not-kept' | 'too-large' | 'reserved';
 }
 
 export interface RevertPlan {
@@ -222,6 +230,19 @@ export async function buildRevertPlan(
     then: TreeFileAtRevision,
     current: Uint8Array | undefined,
   ) {
+    // Every other way into the realm refuses to write here, so a revert
+    // doesn't either. Removing such a file stays allowed, as it does
+    // everywhere.
+    if (isCaptureServingPath(path as LocalPath)) {
+      notRestorable.push({ path, size: then.size, reason: 'reserved' });
+      return;
+    }
+    // A file that isn't a card is held to the file ceiling whatever its
+    // bytes, so its size alone can rule it out before any of it is read.
+    if (!path.endsWith('.json') && !fitsAsFile(path, then.size)) {
+      notRestorable.push({ path, size: then.size, reason: 'too-large' });
+      return;
+    }
     let content = await contentAtRevision(
       history.reader,
       realmId,
@@ -247,52 +268,98 @@ export async function buildRevertPlan(
       ...(current ? { current } : {}),
     });
   }
+
+  function fitsAsFile(path: string, size: number): boolean {
+    try {
+      revert.batch.assertWriteSize(
+        path as LocalPath,
+        new StagedFile('', size, '', ''),
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
 }
 
-// Refuses a plan the caller may not carry out, before anything mutates. A
-// caller the realm lets write may revert anything. A caller admitted only
-// through a grant may revert only the files that grant covers, and never the
-// realm's authorization cards or a path the realm ignores, which history keeps
-// from them (see `HistoryVisibility`). A policy the revert restores takes
-// effect only once it is written, so it never authorizes the revert itself:
-// the decision was made against the policy in force now.
-export async function assertPlanAuthorized(
-  core: OperationCore,
-  request: OperationRequest,
-  plan: RevertPlan,
-  decision: GateDecision | undefined,
-): Promise<void> {
-  // A file the plan restores is judged by the content it would hold too, so
-  // a policy card deleted since the revision isn't written back.
-  let planned = new Map(plan.changes.map((change) => [change.path, change]));
-  let visibility = new HistoryVisibility(core, decision, async (_, path) => {
-    let change = planned.get(path);
-    return change &&
-      change.action !== 'delete' &&
-      typeof change.content === 'string'
-      ? change.content
-      : undefined;
-  });
-  if (!visibility.grantOnly) {
-    return;
+// What a caller may revert and be told about. A caller the realm lets write
+// may revert and see anything. A caller admitted only through a grant may
+// revert only the files that grant covers, and never the realm's authorization
+// cards or a path the realm ignores, which history keeps from them (see
+// `HistoryVisibility`), and is told only about those files. A policy the
+// revert restores takes effect only once it is written, so it never authorizes
+// the revert itself: the decision was made against the policy in force now.
+export class RevertScope {
+  #visibility: HistoryVisibility;
+  #decision: GateDecision | undefined;
+
+  constructor(
+    core: OperationCore,
+    plan: RevertPlan,
+    decision: GateDecision | undefined,
+  ) {
+    // A file the plan restores is judged by the content it would hold too,
+    // so a policy card deleted since the revision isn't written back.
+    let planned = new Map(plan.changes.map((change) => [change.path, change]));
+    this.#visibility = new HistoryVisibility(
+      core,
+      decision,
+      async (_, path) => {
+        let change = planned.get(path);
+        return change &&
+          change.action !== 'delete' &&
+          typeof change.content === 'string'
+          ? change.content
+          : undefined;
+      },
+    );
+    this.#decision = decision;
   }
-  for (let { path } of [...plan.changes, ...plan.notRestorable]) {
-    if (
-      (await visibility.hidesAt(path, ['planned'])) ||
-      (decision?.kind === 'granted' &&
-        !grantCoversPath(decision.grant, { path, kind: 'file' }))
-    ) {
-      throw new OperationFailure({
-        id: new URL(path, core.realmURL).href,
-        status: 403,
-        code: 'operation-not-permitted',
-        title: 'Operation not permitted',
-        detail:
-          `operation "${request.name}" would change ${path}, which this ` +
-          `caller may not change, so nothing was reverted`,
-        meta: { operation: request.name, path },
-      });
+
+  // Whether the caller may change, and hear about, `path`.
+  async covers(path: string): Promise<boolean> {
+    if (!this.#visibility.grantOnly) {
+      return true;
     }
+    return (
+      !(await this.#visibility.hidesAt(path, ['planned'])) &&
+      (this.#decision?.kind !== 'granted' ||
+        grantCoversPath(this.#decision.grant, { path, kind: 'file' }))
+    );
+  }
+
+  // Refuses a plan the caller may not carry out, before anything mutates.
+  // The refusal names no path: the one refused may be one the caller isn't
+  // allowed to learn about.
+  async assertAuthorized(
+    request: OperationRequest,
+    plan: RevertPlan,
+  ): Promise<void> {
+    for (let { path } of plan.changes) {
+      if (!(await this.covers(path))) {
+        throw new OperationFailure({
+          status: 403,
+          code: 'operation-not-permitted',
+          title: 'Operation not permitted',
+          detail:
+            `operation "${request.name}" would change a file this caller ` +
+            `may not change, so nothing was reverted; revert a path the ` +
+            `caller's grant covers`,
+          meta: { operation: request.name },
+        });
+      }
+    }
+  }
+
+  // The plan's `notRestorable` entries the caller may hear about.
+  async visibleNotRestorable(plan: RevertPlan): Promise<NotRestorable[]> {
+    let visible: NotRestorable[] = [];
+    for (let entry of plan.notRestorable) {
+      if (await this.covers(entry.path)) {
+        visible.push(entry);
+      }
+    }
+    return visible;
   }
 }
 
@@ -439,7 +506,8 @@ export async function dryRunRevertOperation(
         ? historyUnavailable()
         : { history: { kind: plan.kind } };
     }
-    await assertPlanAuthorized(core, request, plan, decision);
+    let scope = new RevertScope(core, plan, decision);
+    await scope.assertAuthorized(request, plan);
     let visibility = new HistoryVisibility(core, decision);
     let budget = DIFF_BUDGET_BYTES;
     let diffsTruncated = false;
@@ -466,7 +534,7 @@ export async function dryRunRevertOperation(
       budget -= diff.length;
       return { path: change.path, action: change.action, diff };
     });
-    let links = await linkWarnings(core, revert, plan);
+    let links = await linkWarnings(core, revert, plan, scope);
     let pending = await visiblePending(recording.pending, visibility);
     return {
       history: {
@@ -476,7 +544,7 @@ export async function dryRunRevertOperation(
         plan: planned,
         ...(diffsTruncated ? { diffsTruncated: true } : {}),
         warnings: {
-          notRestorable: plan.notRestorable,
+          notRestorable: await scope.visibleNotRestorable(plan),
           brokenLinks: links.brokenLinks,
           ...(links.incomplete ? { incomplete: true } : {}),
         },
@@ -530,11 +598,13 @@ function diffOf(change: PlannedChange): string | 'binary' {
 // card linking to a card that won't exist afterwards, and a card the plan
 // leaves alone linking to one it removes. A link to a card the plan restores
 // is satisfied. The second half reads the index, so it is `incomplete` while
-// index passes for the realm are pending.
+// index passes for the realm are pending. A link either end of which the
+// caller may not hear about is left out.
 async function linkWarnings(
   core: OperationCore,
   revert: RevertAccess,
   plan: RevertPlan,
+  scope: RevertScope,
 ): Promise<{
   brokenLinks: { from: string; to: string }[];
   incomplete: boolean;
@@ -567,32 +637,40 @@ async function linkWarnings(
         continue;
       }
       let path = cardPathIn(realm, linked);
-      if (path && !(await existsAfter(path))) {
+      if (path && !(await existsAfter(path)) && (await scope.covers(path))) {
         brokenLinks.push({ from: change.path, to: path });
       }
     }
   }
 
-  let removed = plan.changes
-    .filter(({ action, path }) => action === 'delete' && path.endsWith('.json'))
-    .map(({ path }) => path);
+  // Each removed card by the URLs a link to it may name: with and without
+  // its `.json`.
+  let removed = new Map<string, string>();
+  for (let { action, path } of plan.changes) {
+    if (action === 'delete' && path.endsWith('.json')) {
+      let url = new URL(path, realm).href;
+      removed.set(url, path);
+      removed.set(url.slice(0, -'.json'.length), path);
+    }
+  }
   let linking =
-    removed.length > 0
-      ? await revert.cardsLinkingTo(
-          removed.flatMap((path) => {
-            let url = new URL(path, realm).href;
-            return [url, url.slice(0, -'.json'.length)];
-          }),
-        )
-      : [];
-  for (let href of linking ?? []) {
-    let from = cardPathIn(realm, new URL(href));
-    if (!from || planned.has(from) || !(await existsAfter(from))) {
+    removed.size > 0 ? await revert.cardsLinkingTo([...removed.keys()]) : [];
+  let seen = new Set<string>();
+  for (let link of linking ?? []) {
+    let from = cardPathIn(realm, new URL(link.from));
+    let to = removed.get(link.to);
+    if (
+      !from ||
+      !to ||
+      planned.has(from) ||
+      seen.has(`${from}\0${to}`) ||
+      !(await existsAfter(from)) ||
+      !(await scope.covers(from))
+    ) {
       continue;
     }
-    for (let to of removed) {
-      brokenLinks.push({ from, to });
-    }
+    seen.add(`${from}\0${to}`);
+    brokenLinks.push({ from, to });
   }
   return {
     brokenLinks,
@@ -623,7 +701,13 @@ function cardPathIn(realm: string, url: URL): string | undefined {
   if (!href.startsWith(realm)) {
     return undefined;
   }
-  let path = decodeURIComponent(href.slice(realm.length));
+  let path: string;
+  try {
+    path = decodeURIComponent(href.slice(realm.length));
+  } catch {
+    // A malformed escape names no file the realm could hold.
+    return undefined;
+  }
   if (path === '' || path.endsWith('/')) {
     return undefined;
   }
