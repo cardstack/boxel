@@ -917,7 +917,7 @@ export default class InteractSubmode extends Component {
       return false;
     }
     let paths = await this.capabilities.grantedPaths(realmURL, ref, 'create');
-    if (!paths || paths === 'none') {
+    if (!this.capabilities.grantsCreateDirectory(paths)) {
       return false;
     }
     this.createFileModalShown = true;
@@ -928,11 +928,13 @@ export default class InteractSubmode extends Component {
       { displayName, ref },
     );
     if (url) {
+      // Opened to read, not to edit: the store saves edits only in a realm
+      // this session may write, and a grant to create doesn't make it one.
       // assumption: take actions in the right-most stack
       this.viewCard(
         this.rightMostStackIndex,
         url.href.replace(/\.json$/, ''),
-        'edit',
+        'isolated',
       );
     }
     return true;

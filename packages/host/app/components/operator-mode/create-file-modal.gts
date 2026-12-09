@@ -9,7 +9,7 @@ import { tracked } from '@glimmer/tracking';
 import { and, eq, not, or } from '@cardstack/pretui/helpers';
 import { ignoredByPasswordManagers } from '@cardstack/pretui/password-managers';
 import camelCase from 'camelcase';
-import { restartableTask, enqueueTask } from 'ember-concurrency';
+import { restartableTask, enqueueTask, timeout } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
 import focusTrap from 'ember-focus-trap/modifiers/focus-trap';
 import onKeyMod from 'ember-keyboard/modifiers/on-key';
@@ -149,6 +149,10 @@ export interface FileType {
 
 const TEXT_FILE_EXTENSIONS = ['.txt', '.md'];
 
+// How long typing in the directory field pauses before the realm is asked
+// whether the card can be created there.
+const DIRECTORY_CHECK_DELAY_MS = 300;
+
 function textFileExtensionFromInput(input: string) {
   let lower = input.toLowerCase();
   return TEXT_FILE_EXTENSIONS.find((extension) => lower.endsWith(extension));
@@ -220,12 +224,15 @@ export default class CreateFileModal extends Component<Signature> {
                   {{#if this.grantedDirectories.length}}
                     <div
                       class='granted-directories'
+                      role='group'
+                      aria-labelledby='granted-directories-label'
                       data-test-granted-directories
                     >
-                      <span>You can create this card in</span>
+                      <span id='granted-directories-label'>You can create this
+                        card in</span>
                       {{#each this.grantedDirectories as |granted|}}
                         <Button
-                          @kind='text-only'
+                          @kind='secondary'
                           @size='extra-small'
                           @disabled={{this.isCreateRunning}}
                           {{on 'click' (fn this.setDirectory granted)}}
@@ -552,7 +559,7 @@ export default class CreateFileModal extends Component<Signature> {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: var(--boxel-sp-5xs) var(--boxel-sp-xxs);
+        gap: var(--boxel-sp-2xs);
         margin: var(--boxel-sp-xs) 0 0 calc(8rem + var(--horizontal-gap));
         color: var(--muted-foreground);
         font: var(--boxel-font-sm);
@@ -588,7 +595,7 @@ export default class CreateFileModal extends Component<Signature> {
   @tracked private fileNameError: string | undefined;
   @tracked private selectedTextFileExtension = '.txt';
   // The directory a card instance is created in, once the user has chosen
-  // one; until then it is `defaultDirectory`.
+  // one; until then the `directory` getter works out where it starts.
   @tracked private chosenDirectory: string | undefined;
   @tracked private saveError: CardErrorJSONAPI | undefined;
   @tracked private currentRequest:
@@ -857,7 +864,9 @@ export default class CreateFileModal extends Component<Signature> {
     return (
       (!this.selectedSpecResource && !this.definitionClass) ||
       !this.selectedRealmURL ||
-      (this.createsThroughPolicy && this.createAllowed !== true) ||
+      (this.createsThroughPolicy &&
+        (this.createAllowed === undefined ||
+          this.createAllowed === 'refused')) ||
       this.createCardInstance.isRunning
     );
   }
@@ -900,19 +909,42 @@ export default class CreateFileModal extends Component<Signature> {
     return this.directory.trim().replace(/^\/+/, '').replace(/\/+$/, '');
   }
 
-  // Whether the realm says this session may create the card in the chosen
-  // directory: undefined while it is being asked. Asked only where the
-  // policy decides, since a writer may create anywhere.
-  private get createAllowed(): boolean | undefined {
-    let ref = this.instanceTypeRef;
-    if (!this.createsThroughPolicy || !ref) {
-      return undefined;
-    }
-    let directory = this.localDirectory;
-    return this.capabilities.canInvoke('create', ref, {
-      realm: ensureTrailingSlash(this.selectedRealmURL!),
-      ...(directory ? { directory: `${directory}/` } : {}),
-    });
+  // What the realm says about creating the card in the chosen directory:
+  // `allowed`, `refused`, or `unanswered` where it didn't answer, which
+  // leaves the create to the realm to decide. Undefined while it is being
+  // asked, and where the policy doesn't decide, since a writer may create
+  // anywhere. Asked once typing pauses, and nothing is held for the
+  // directories typed along the way.
+  private createAllowedResource = trackedFunction(
+    this,
+    async (): Promise<'allowed' | 'refused' | 'unanswered' | undefined> => {
+      let ref = this.instanceTypeRef;
+      let realmURL = this.selectedRealmURL;
+      if (!this.createsThroughPolicy || !ref || !realmURL) {
+        return undefined;
+      }
+      let directory = this.localDirectory;
+      await timeout(DIRECTORY_CHECK_DELAY_MS);
+      try {
+        let [answer] = await this.capabilities.check(
+          ensureTrailingSlash(realmURL),
+          [
+            {
+              target: { module: ref.module, name: ref.name },
+              operation: 'create',
+              ...(directory ? { directory: `${directory}/` } : {}),
+            },
+          ],
+        );
+        return answer?.allowed ? 'allowed' : 'refused';
+      } catch {
+        return 'unanswered';
+      }
+    },
+  );
+
+  private get createAllowed() {
+    return this.createAllowedResource.value ?? undefined;
   }
 
   // The directories this session's grants let it create the card in, as
@@ -978,7 +1010,7 @@ export default class CreateFileModal extends Component<Signature> {
   }
 
   private get directoryError() {
-    return this.createsThroughPolicy && this.createAllowed === false
+    return this.createsThroughPolicy && this.createAllowed === 'refused'
       ? "You can't create this card in this directory."
       : undefined;
   }

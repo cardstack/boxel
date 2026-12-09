@@ -694,12 +694,13 @@ module('Acceptance | interact submode | create-file tests', function (hooks) {
     function (hooks) {
       // The test realms judge no request by permissions, so the realm's answers
       // about creating a card are given here as a policy granting a create of
-      // any type under `grantedUnder` would give them to a caller who may read
-      // the realm. Undefined grants creates nowhere.
-      let grantedUnder: string | undefined;
+      // any type under each of `granted` would give them to a caller who may
+      // read the realm. A path that doesn't end in `/` names one file, so no
+      // create is aimed at it. Empty grants creates nowhere.
+      let granted: string[];
 
       hooks.beforeEach(function () {
-        grantedUnder = 'blog/';
+        granted = ['blog/'];
         setRealmPermissions({
           [baseRealm.url]: ['read'],
           [testRealmURL]: ['read'],
@@ -723,12 +724,15 @@ module('Acceptance | interact submode | create-file tests', function (hooks) {
                   ...check,
                   allowed:
                     check.operation === 'create' &&
-                    grantedUnder !== undefined &&
-                    (check.directory ?? '').startsWith(grantedUnder),
+                    granted.some(
+                      (path) =>
+                        path.endsWith('/') &&
+                        (check.directory ?? '').startsWith(path),
+                    ),
                 })),
                 grantedPaths: (body.grantedPaths ?? []).map((question) => ({
                   ...question,
-                  paths: grantedUnder ? [grantedUnder] : 'none',
+                  paths: granted.length ? granted : 'none',
                 })),
               }),
               { headers: { 'content-type': 'application/json' } },
@@ -794,24 +798,38 @@ module('Acceptance | interact submode | create-file tests', function (hooks) {
           id?.startsWith(`${testRealmURL}blog/Person/`),
           `the card is stored under blog/: ${id}`,
         );
-      });
-
-      test('where no grant lets the user create, the New menu creates in a realm they may write, as before', async function (assert) {
-        grantedUnder = undefined;
-        await visitOperatorMode({
-          submode: 'interact',
-          stacks: [[{ id: `${testRealmURL}index`, format: 'isolated' }]],
-        });
-        await click('[data-test-new-file-button]');
-        await click('[data-test-boxel-menu-item-text="Choose a card type..."]');
-        await click(`[data-test-item-button="${testRealmURL}spec/person"]`);
-        await click('[data-test-card-chooser-go-button]');
-
         assert
-          .dom('[data-test-create-file-modal][data-test-ready]')
-          .doesNotExist();
-        await assertCardCreated(assert, 'Person', userRealm, 0, 1);
+          .dom(
+            `[data-test-stack-card-index="1"] [data-test-card-format="isolated"]`,
+          )
+          .exists(
+            'it opens to read, since edits save only in a realm the user may write',
+          );
       });
+
+      for (let [where, paths] of [
+        ['no grant', []],
+        ['only a grant on one file', ['blog/welcome.json']],
+      ] as const) {
+        test(`where ${where} lets the user create, the New menu creates in a realm they may write, as before`, async function (assert) {
+          granted = [...paths];
+          await visitOperatorMode({
+            submode: 'interact',
+            stacks: [[{ id: `${testRealmURL}index`, format: 'isolated' }]],
+          });
+          await click('[data-test-new-file-button]');
+          await click(
+            '[data-test-boxel-menu-item-text="Choose a card type..."]',
+          );
+          await click(`[data-test-item-button="${testRealmURL}spec/person"]`);
+          await click('[data-test-card-chooser-go-button]');
+
+          assert
+            .dom('[data-test-create-file-modal][data-test-ready]')
+            .doesNotExist();
+          await assertCardCreated(assert, 'Person', userRealm, 0, 1);
+        });
+      }
     },
   );
 });

@@ -813,7 +813,7 @@ export default class CodeSubmode extends Component<Signature> {
           definitionClass.ref,
           'create',
         );
-        if (paths && paths !== 'none') {
+        if (this.capabilities.grantsCreateDirectory(paths)) {
           destinationRealm = new URL(openRealm);
           let browsing =
             this.operatorModeStateService.codePathRelativeToRealm ?? '';
@@ -836,7 +836,11 @@ export default class CodeSubmode extends Component<Signature> {
       this.isCreateModalOpen = false;
       if (url) {
         await this.operatorModeStateService.updateCodePath(url);
-        this.setCardPreviewFormat('edit');
+        // The store saves edits only in a realm this session may write, so a
+        // card created through a policy grant is previewed to read.
+        this.setCardPreviewFormat(
+          this.realm.canWrite(destinationRealm.href) ? 'edit' : 'isolated',
+        );
       }
     },
   );

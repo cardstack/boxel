@@ -1602,16 +1602,21 @@ export class TestCard extends Animal {
         );
       }
 
+      // The directories a policy grants this user creates of any type in.
+      // Empty, as a deployed realm with no policy grants none.
+      let grantedDirectories: string[];
+
       hooks.beforeEach(async function () {
+        grantedDirectories = [];
         setRealmPermissions({
           [baseRealm.url]: ['read'],
           [testRealmURL2]: ['read', 'write'],
           [testRealmURL]: ['read'],
         });
         // The test realms judge no request by permissions, so they would tell
-        // a user who may only read one that a create is granted everywhere. A
-        // deployed realm with no policy grants such a user no create, so the
-        // realm answers its path questions here as a deployed one would.
+        // a user who may only read one that a create is granted everywhere.
+        // The realm answers its capability questions here as a deployed one
+        // with `grantedDirectories`' grants would.
         getService('network').mount(
           async (req: Request) => {
             if (
@@ -1620,15 +1625,25 @@ export class TestCard extends Animal {
             ) {
               return null;
             }
-            let { grantedPaths = [] } = (await req.json()) as {
+            let { checks = [], grantedPaths = [] } = (await req.json()) as {
+              checks?: { operation: string; directory?: string }[];
               grantedPaths?: { operation: string }[];
             };
             return new Response(
               JSON.stringify({
-                checks: [],
+                checks: checks.map((check) => ({
+                  ...check,
+                  allowed:
+                    check.operation === 'create' &&
+                    grantedDirectories.some((directory) =>
+                      (check.directory ?? '').startsWith(directory),
+                    ),
+                })),
                 grantedPaths: grantedPaths.map((question) => ({
                   ...question,
-                  paths: 'none',
+                  paths: grantedDirectories.length
+                    ? grantedDirectories
+                    : 'none',
                 })),
               }),
               { headers: { 'content-type': 'application/json' } },
@@ -1671,6 +1686,51 @@ export class TestCard extends Animal {
         await waitFor(`[data-test-action-button="Create Instance"]`);
         await click('[data-test-action-button="Create Instance"]');
         await assertRealmDropDownIsCorrect(assert);
+      });
+
+      test('where a grant lets the user create the type, an instance is created in the read only realm, in a granted directory', async function (assert) {
+        grantedDirectories = ['blog/'];
+        await visitOperatorMode(`${testRealmURL}pet.gts`);
+        await waitFor(`[data-test-action-button="Create Instance"]`);
+        await click('[data-test-action-button="Create Instance"]');
+        await waitFor('[data-test-create-file-modal][data-test-ready]');
+        assert
+          .dom('[data-test-selected-realm]')
+          .containsText('Test Workspace A', 'it creates in the open realm');
+        assert
+          .dom('[data-test-directory-input]')
+          .hasValue(
+            'blog/',
+            'the browsed directory is outside the grant, so it opens in the granted one',
+          );
+        await waitUntil(
+          () =>
+            !document
+              .querySelector('[data-test-create-card-instance]')
+              ?.hasAttribute('disabled'),
+        );
+        await click('[data-test-create-card-instance]');
+        await waitFor('[data-test-create-file-modal]', { count: 0 });
+
+        let url = (
+          document.querySelector(
+            '[data-test-card-url-bar-input]',
+          ) as HTMLInputElement
+        ).value;
+        assert.true(
+          url.startsWith(`${testRealmURL}blog/Pet/`),
+          `the card is stored under blog/: ${url}`,
+        );
+        await waitFor(
+          '[data-test-code-mode-card-renderer-body] [data-test-card-format]',
+        );
+        assert
+          .dom(
+            '[data-test-code-mode-card-renderer-body] [data-test-card-format="isolated"]',
+          )
+          .exists(
+            'it is previewed to read, since edits save only in a realm the user may write',
+          );
       });
     },
   );
