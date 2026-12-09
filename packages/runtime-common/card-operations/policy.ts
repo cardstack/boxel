@@ -2,6 +2,7 @@ import stableStringify from 'safe-stable-stringify';
 
 import { isResolvedCodeRef } from '../card-document-shape.ts';
 import { now } from '../clock.ts';
+import { realmPathRef } from '../constants.ts';
 import type { CodeRef, ResolvedCodeRef } from '../code-ref.ts';
 import { computeContentHash } from '../content-hash.ts';
 import { isFilterRefersToNonexistentTypeError } from '../definition-lookup.ts';
@@ -12,6 +13,7 @@ import { logger } from '../log.ts';
 import {
   parsePathSpecifier,
   pathLimitOf,
+  pathSpecifierMatches,
   pathSpecifiersOverlap,
   type PathSpecifier,
 } from '../path-specifier.ts';
@@ -20,6 +22,11 @@ import { PRERENDERED_HTML_FORMATS } from '../prerendered-html-format.ts';
 import { rri } from '../realm-identifiers.ts';
 import { chainType } from './adoption-chain.ts';
 import { carriesBuiltIn } from './dispatch.ts';
+import {
+  resolveDeclaredDirectory,
+  type DeclaredDirectory,
+} from './create-placement.ts';
+import { createLanding } from './executors.ts';
 import {
   compilePolicyFilter,
   pathsFilterReads,
@@ -53,12 +60,14 @@ import {
 import {
   ANONYMOUS_ELIGIBLE_OPERATIONS,
   isDefinitionFreeBaseOperation,
+  isRealmPathOperation,
   isWrite,
   linkStrategyOf,
   readLinkStrategyOf,
   policyIssueSeverity,
   unshareableFormatsOf,
   type BaseOperation,
+  type OperationDefinition,
   type OperationQueryFilterTemplate,
   type PolicyIssue,
   type PolicyIssueCode,
@@ -319,6 +328,11 @@ export interface PolicyCompileEnvironment {
   // Set for a published realm: the policy keeps only its grants on a
   // `callApi` whose every credential slot takes a key shared with the realm.
   sharedKeyCallsOnly?: boolean;
+  // The governed realm's settings, as `realmConfig()` reads them, which say
+  // where a declared create stores its cards. They follow the index pass of
+  // the realm's `realm.json`. Without it, no grant is checked against a
+  // declared create's directory.
+  realmSettings?(): Promise<Record<string, unknown>>;
 }
 
 // The environment the cache needs beyond compiling: which card the realm's
@@ -820,6 +834,11 @@ interface Compilation {
   // whose `read` or `query` grants the code check judged by the realm's own
   // types under it (`module-not-granted`).
   subtypes: { targetType: ResolvedCodeRef; keys: string[] }[];
+  // The realm settings compiling read, each as `stableStringify` writes its
+  // value (`undefined` where the realm doesn't set it), to check a grant on a
+  // declared create against the directory the setting names. A revalidation
+  // that finds any of them changed compiles again.
+  settings?: Map<string, string | undefined>;
   // The realm's `instanceTypeKeys`, read before `subtypes` was. A
   // revalidation that finds them unchanged skips reading `subtypes` again,
   // and one that reads it again and finds it unchanged records the keys it
@@ -853,6 +872,85 @@ interface Refresh {
   inputs: string[];
   // Every realm whose index moved while this ran.
   moved: string[];
+}
+
+// Where a declared create stores a card for a caller who can't read the
+// realm, described for an issue, with which of the rule's and the grant's
+// paths don't cover it; or undefined where both do, or where the realm's
+// settings name no directory a create can use, which refuses every such
+// create anyway. A create that names the type it mints lands its card where
+// the create itself places it, `<directory>/<type directory>/`, worked out
+// with the same path math. One that doesn't lands it under the type the
+// caller's document adopts, which may be any type under the rule's, so its
+// paths miss only where they share no path with `<directory>/`.
+//
+// Only the declarations of the rule's own type are read, so a descendant
+// that declares its own create with a directory is not checked here.
+async function missedDeclaredDirectory(
+  declared: DeclaredDirectory,
+  mints: CodeRef | undefined,
+  specifiers: { rule?: PathSpecifier; grant?: PathSpecifier },
+  settings: Record<string, unknown> | undefined,
+  env: PolicyCompileEnvironment,
+): Promise<{ where: string; rule: boolean; grant: boolean } | undefined> {
+  if (!settings) {
+    return undefined;
+  }
+  let resolved = resolveDeclaredDirectory(declared, settings);
+  if (!resolved.ok) {
+    return undefined;
+  }
+  let misses: (specifier: PathSpecifier | undefined) => boolean;
+  let directory: string;
+  if (mints) {
+    let landing = createLanding(
+      mints,
+      undefined,
+      resolved.directory,
+      new RealmPaths(new URL(env.realmURL)),
+      { mintIds: true },
+    );
+    if (!landing) {
+      return undefined;
+    }
+    let typeDirectory = landing.directory;
+    directory = typeDirectory;
+    misses = (specifier) =>
+      !!specifier &&
+      !pathSpecifierMatches(specifier, typeDirectory, 'directory');
+  } else {
+    directory = `${resolved.directory}/`;
+    let parsed = parsePathSpecifier([directory]);
+    if (!parsed.ok) {
+      return undefined;
+    }
+    let under = parsed.specifier;
+    misses = (specifier) =>
+      !!specifier && !pathSpecifiersOverlap(specifier, under);
+  }
+  let rule = misses(specifiers.rule);
+  let grant = misses(specifiers.grant);
+  if (!rule && !grant) {
+    return undefined;
+  }
+  let where = `\`${directory}\``;
+  return {
+    where: resolved.fromSetting
+      ? `${where}, from the realm setting \`${declared.setting}\``
+      : `${where}, from its default directory, since the realm doesn't set \`${declared.setting}\``,
+    rule,
+    grant,
+  };
+}
+
+// A realm setting's value as a compilation records it.
+function settingValue(
+  settings: Record<string, unknown>,
+  setting: string,
+): string | undefined {
+  return Object.prototype.hasOwnProperty.call(settings, setting)
+    ? stableStringify(settings[setting])
+    : undefined;
 }
 
 function readsFrom(inputs: string[], realmURL: string): boolean {
@@ -902,6 +1000,14 @@ async function stillCurrent(
       : (await fingerprintedEntry(codeRef, env))?.fingerprint;
     if (current !== fingerprint) {
       return false;
+    }
+  }
+  if (compilation.settings && env.realmSettings) {
+    let settings = await env.realmSettings();
+    for (let [setting, value] of compilation.settings) {
+      if (settingValue(settings, setting) !== value) {
+        return false;
+      }
     }
   }
   if (
@@ -1106,6 +1212,7 @@ async function compileDocument(
   let subtypes: Compilation['subtypes'] = [];
   let heldTypes: string | undefined;
   let awaitingLocalType: true | undefined;
+  let settings: Compilation['settings'];
   let policyRules: CompiledPolicyRule[] = [];
   // The paths of the grants whose `where` can never hold for a signed-in
   // caller, as `actor() == "anonymous"` can't.
@@ -1134,6 +1241,7 @@ async function compileDocument(
     subtypes,
     heldTypes,
     ...(awaitingLocalType ? { awaitingLocalType } : {}),
+    ...(settings ? { settings } : {}),
   });
   // The policy as a whole did not compile, for the reason recorded. It has no
   // rules.
@@ -1155,6 +1263,29 @@ async function compileDocument(
       inputs,
       subtypes,
     };
+  };
+
+  // The governed realm's settings, read once, the first time a grant needs
+  // one. Recorded as an input, so the governed realm's index moving, as it
+  // does when `realm.json` changes, has the compilation checked again, and
+  // each setting a grant reads is recorded with its value.
+  let realmSettings: Promise<Record<string, unknown>> | undefined;
+  let readSetting = async (setting: string) => {
+    if (!env.realmSettings) {
+      return undefined;
+    }
+    if (!realmSettings) {
+      let configURL = new URL('realm.json', env.realmURL).href;
+      if (!inputs.includes(configURL)) {
+        inputs.push(configURL);
+        onInput(configURL);
+      }
+      realmSettings = env.realmSettings();
+    }
+    let all = await realmSettings;
+    settings ??= new Map();
+    settings.set(setting, settingValue(all, setting));
+    return all;
   };
 
   // A type's definition entry, recorded as an input of this compilation: a
@@ -1463,7 +1594,11 @@ async function compileDocument(
       // A grant is matched on the name a caller invokes, so a name the type
       // does not answer would match no invocation of it. Recorded, so a
       // misspelled operation is not a grant that silently never admits.
-      let granted = grantedOperation(definition, operation);
+      let granted = grantedOperation(
+        definition,
+        operation,
+        env.typeKey(resolved) === env.typeKey(realmPathRef),
+      );
       if (!granted) {
         issue(
           'unknown-operation',
@@ -1532,6 +1667,15 @@ async function compileDocument(
       if (paths === 'invalid') {
         continue;
       }
+      // A create that declares where it stores its cards, and doesn't let a
+      // caller choose: the one whose grants' paths must cover that directory.
+      let declaredCreate: OperationDefinition | undefined =
+        granted.base === 'create' && !isDefinitionFreeBaseOperation(operation)
+          ? ownOperation(definition, operation)
+          : undefined;
+      let declaredDirectory = declaredCreate?.allowCreationPath
+        ? undefined
+        : declaredCreate?.directory;
       // A target has to be under both the rule's paths and the grant's, so a
       // grant whose paths share none with its rule's admits nothing. It is
       // kept, since leaving it out would admit nothing either, and recorded,
@@ -1549,6 +1693,42 @@ async function compileDocument(
           )}), and a target has to be under both, so this grant never applies`,
         );
         outsidePolicyRulePaths.add(grantPath);
+      } else if ((policyRulePaths || paths) && declaredDirectory) {
+        let missed = await missedDeclaredDirectory(
+          declaredDirectory,
+          declaredCreate?.of,
+          { rule: policyRulePaths, grant: paths },
+          await readSetting(declaredDirectory.setting),
+          env,
+        );
+        if (missed) {
+          // The paths to change are the ones that miss: a grant's paths can't
+          // widen past its rule's, so where only the rule's miss, the fix is
+          // on the rule. The issue stays on the grant, so whatever reads a
+          // grant's issues, as explain and validate do, finds it there.
+          let [path, whose, fix] = !missed.grant
+            ? [
+                `${grantPath}.operation`,
+                `This grant's rule's paths don't`,
+                `Change the rule's paths`,
+              ]
+            : missed.rule
+              ? [
+                  `${grantPath}.paths`,
+                  `Neither this grant's paths nor its rule's`,
+                  `Change the paths here and on the rule`,
+                ]
+              : [
+                  `${grantPath}.paths`,
+                  `This grant's paths don't`,
+                  `Change the paths here`,
+                ];
+          issue(
+            'grant-misses-declared-directory',
+            path,
+            `\`${operation}\` stores the cards of callers who can't read the realm in ${missed.where}. ${whose} cover it, so such a caller can never create through this grant.\n\n${fix}, or the realm setting \`${declaredDirectory.setting}\` on the realm's config card, so they agree`,
+          );
+        }
       }
       let where = readPredicate(grant?.where);
       if (where === 'malformed') {
@@ -1562,6 +1742,21 @@ async function compileDocument(
       let outcome = where ? await compilePredicate(where.source) : undefined;
       if (outcome && 'problem' in outcome) {
         issue(outcome.code, `${grantPath}.where`, outcome.problem);
+        continue;
+      }
+      // A path has nothing for a condition to read: a history operation's
+      // grant is judged on the caller, the realm's settings and the policy
+      // card alone.
+      if (
+        outcome &&
+        isRealmPathOperation(granted.base) &&
+        !readsNothingOfTheCard(outcome.body)
+      ) {
+        issue(
+          'path-grant-reads-target',
+          `${grantPath}.where`,
+          `\`${operation}\` reads a path in the realm, which has no fields for \`where\` to read, so this grant is left out.\n\nA condition on it can use only \`actor()\`, \`realmConfig()\` and \`policy()\`.`,
+        );
         continue;
       }
       // Only a grant whose `where` names the caller who isn't signed in admits
@@ -2093,7 +2288,13 @@ function admittingBase(
   definition: Definition,
   grant: CompiledOperationGrant,
 ): BaseOperation | undefined {
-  let granted = grantedOperation(definition, grant.operation);
+  // The compile keeps a history grant only on a rule whose type is
+  // `RealmPath`, so a kept one is carried.
+  let granted = grantedOperation(
+    definition,
+    grant.operation,
+    isRealmPathOperation(grant.operation),
+  );
   if (!granted) {
     return undefined;
   }
@@ -2147,9 +2348,14 @@ function splitTypeKey(key: string): ResolvedCodeRef | undefined {
 // built-in behavior its kind carries. Undefined when it reaches neither. A
 // stored-bytes read is never a declaration's, since the realm answers it
 // before reading any definition.
+// `isRealmPath` says whether the rule's type is `RealmPath` itself, judged by
+// the key of the type the rule resolved to, since `RealmPath` is no card and
+// records no adoption chain. It alone carries the history operations; a type
+// of that name in some other module carries none.
 function grantedOperation(
   definition: Definition,
   name: string,
+  isRealmPath: boolean,
 ):
   | {
       base: BaseOperation;
@@ -2177,7 +2383,10 @@ function grantedOperation(
         declared.callApi?.slots.some(({ key }) => key !== 'userKey') ?? false,
     };
   }
-  return carriesBuiltIn(definition.type, name)
+  let carried = isRealmPathOperation(name)
+    ? isRealmPath
+    : carriesBuiltIn(definition.type, name);
+  return carried
     ? {
         base: name as BaseOperation,
         nonGrantable: false,

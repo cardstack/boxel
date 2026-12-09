@@ -185,6 +185,10 @@ const DECLARABLE_BY: Record<BaseOperationName, readonly Definition['type'][]> =
     // Reached only through a declaration: a card with a request to send says
     // what it is.
     callApi: ['card-def'],
+    // Answered by name from the realm's history, with no definition read, as
+    // `readSource` is, so nothing may build on either.
+    readHistory: [],
+    readAtRevision: [],
   };
 
 function declarableBases(
