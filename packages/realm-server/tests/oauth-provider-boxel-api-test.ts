@@ -1081,6 +1081,18 @@ module(basename(import.meta.filename), function (hooks) {
       assert.notStrictEqual(unwritten.text, '# Changed by a tab');
     });
 
+    test('from an /mcp grant’s command meets /mcp’s route map, which maps no write', async function (assert) {
+      let { token } = await tabToken(OWNER, { resource: OAUTH_TEST_MCP });
+      assert.strictEqual((await readCardWith(token)).status, 200);
+      let refused = await writeSourceWith(token);
+      assert.strictEqual(refused.status, 401, refused.text);
+      let unwritten = await request()
+        .get('/notes.md')
+        .set('Accept', SupportedMimeType.CardSource)
+        .set('Authorization', token);
+      assert.notStrictEqual(unwritten.text, '# Changed by a tab');
+    });
+
     test('from an /mcp grant is refused on its next use once the app is disconnected', async function (assert) {
       let { token, grantId } = await tabToken(OWNER, {
         resource: OAUTH_TEST_MCP,

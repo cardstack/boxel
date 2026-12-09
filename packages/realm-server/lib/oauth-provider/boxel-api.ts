@@ -73,8 +73,8 @@ export function tabTokenResource(
 }
 
 // How a refusal's log and telemetry name the resource whose route map refused
-// a caller, by its identifier: `Boxel API` for the Boxel API, as every such
-// line always has, and any other by its URL.
+// a caller, by its identifier: `Boxel API` for the Boxel API, and any other
+// by its URL.
 export function resourceLabel(api: BoxelApi, resource: string): string {
   return resource === api.resource.id ? 'Boxel API' : resource;
 }

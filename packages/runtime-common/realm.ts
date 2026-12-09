@@ -15424,7 +15424,7 @@ export class Realm {
       return refuse({ code: 'token-refused' }, result.reason);
     }
     let { caller } = result;
-    // A Boxel API tab token is described as it always was; one for another
+    // A Boxel API tab token's line names no resource; one for another
     // resource names it.
     let tabDescribed = tabPurpose
       ? `, ${tabPurpose} tab token${resource === oauth.resource ? '' : ` for ${resource}`}`
