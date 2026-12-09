@@ -77,6 +77,10 @@ const JSON_FILE_DEF = {
   name: 'JsonFileDef',
 };
 const FILE_DEF = { module: rri('@cardstack/base/card-api'), name: 'FileDef' };
+const TS_FILE_DEF = {
+  module: rri('@cardstack/base/ts-file-def'),
+  name: 'TsFileDef',
+};
 const TEXT_FILE_DEF = {
   module: rri('@cardstack/base/text-file-def'),
   name: 'TextFileDef',
@@ -155,10 +159,13 @@ const EDUCATION_RULES: Rule[] = [
   },
 ];
 
-// Every file's update, which reaches a file whose extension names no file
-// def of its own, such as a stylesheet.
+// Every data file's update, which reaches a file whose extension names no
+// file def of its own, such as a stylesheet, and a script's. A rule on
+// `FileDef` never reaches module source, so the script is granted by its own
+// rule.
 const FILE_RULES: Rule[] = [
   { targetType: FILE_DEF, grants: [{ operation: 'update' }] },
+  { targetType: TS_FILE_DEF, grants: [{ operation: 'update' }] },
 ];
 
 function policyCard(rules: Rule[]) {
@@ -289,9 +296,12 @@ module(basename(import.meta.filename), function (hooks) {
               body: 'The library opens at eight',
             }),
           },
+          // The Org admin reads Education, so it can ask the Org's policy
+          // what it decides there.
           permissions: {
             [ADMIN]: ['read', 'write', 'realm-owner'],
             [READER]: ['read'],
+            [ORG_ADMIN]: ['read'],
           },
         },
         {
@@ -1013,7 +1023,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(
         before.status,
         204,
-        `a grant on FileDef updates a script no automation has switched on: ${status(before)}`,
+        `a grant on TsFileDef updates a script no automation has switched on: ${status(before)}`,
       );
       await writeSource('scripts/nightly.js', AUTH.admin(), SCRIPT);
 
