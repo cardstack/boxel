@@ -602,7 +602,11 @@ export class RenderRunner {
     auth: string;
     command: string;
     commandInput?: Record<string, unknown> | null;
-    opts?: { timeoutMs?: number; simulateTimeoutMs?: number };
+    opts?: {
+      timeoutMs?: number;
+      tabWaitMs?: number;
+      simulateTimeoutMs?: number;
+    };
     priority?: number;
     signal?: AbortSignal;
   }): Promise<{
@@ -615,15 +619,57 @@ export class RenderRunner {
     log.info(
       `running command ${command ?? '<unknown>'}, nonce=${this.#nonce} affinity=${affinityKey}`,
     );
+    let isRun = renderSessionOf(auth).kind === 'run';
 
-    const { page, reused, launchMs, waits, pageId, release } =
-      await this.#getPageForAffinity(
+    // A command given `tabWaitMs` waits no longer than that for a tab. When
+    // the wait runs out it answers that it never got one, rather than leaving
+    // its caller to give up on a request that says nothing of why. An
+    // automation run gives what is left of its time limit, past which its
+    // script couldn't start.
+    let tabWaitLimitMs = opts?.tabWaitMs;
+    let tabWaitStart = Date.now();
+    let tabWaitOver =
+      tabWaitLimitMs !== undefined ? new AbortController() : undefined;
+    let tabWaitTimer = tabWaitOver
+      ? setTimeout(
+          () => tabWaitOver.abort('the command waited out its tabWaitMs'),
+          tabWaitLimitMs,
+        )
+      : undefined;
+    tabWaitTimer?.unref?.();
+    let pageInfo: Awaited<ReturnType<PagePool['getPage']>>;
+    try {
+      pageInfo = await this.#getPageForAffinity(
         affinityKey,
         auth,
         'command',
-        signal,
+        tabWaitOver
+          ? AbortSignal.any(
+              signal ? [signal, tabWaitOver.signal] : [tabWaitOver.signal],
+            )
+          : signal,
         priority,
       );
+    } catch (e) {
+      if (
+        e instanceof PrerenderCancelledError &&
+        tabWaitOver?.signal.aborted &&
+        !signal?.aborted
+      ) {
+        return this.#commandWaitedOutItsTabWait({
+          heldByAnotherRun: isRun && e.waitedForTabHolder,
+          affinityKey,
+          affinityType,
+          affinityValue,
+          command,
+          waitedMs: Date.now() - tabWaitStart,
+        });
+      }
+      throw e;
+    } finally {
+      clearTimeout(tabWaitTimer);
+    }
+    const { page, reused, launchMs, waits, pageId, release } = pageInfo;
     const poolInfo: PoolInfo = {
       pageId: pageId ?? 'unknown',
       affinityType,
@@ -640,7 +686,6 @@ export class RenderRunner {
     // storage is cleared of any. Every other command takes its sessions from
     // storage.
     let sessionsInMemory = sessionsGoInMemory(auth);
-    let isRun = renderSessionOf(auth).kind === 'run';
     const markTimeout = (status?: RunCommandResponse['status']) => {
       if (!poolInfo.timedOut && status === 'unusable') {
         poolInfo.timedOut = true;
@@ -927,6 +972,62 @@ export class RenderRunner {
       }
       release();
     }
+  }
+
+  // The answer of a command that waited out its `tabWaitMs` without a tab.
+  // `heldByAnotherRun` is true for a run that was queued behind the holder of
+  // its affinity's tab: a run affinity has one tab, so the holder was another
+  // run of the same realm and identity. A command that waited for anything
+  // else (a render slot, a fresh tab, file admission) had no tab free.
+  #commandWaitedOutItsTabWait({
+    heldByAnotherRun,
+    affinityKey,
+    affinityType,
+    affinityValue,
+    command,
+    waitedMs,
+  }: {
+    heldByAnotherRun: boolean;
+    affinityKey: string;
+    affinityType: AffinityType;
+    affinityValue: string;
+    command: string;
+    waitedMs: number;
+  }): { response: RunCommandResponse; timings: Timings; pool: PoolInfo } {
+    log.warn(
+      `command ${command} got no tab within its tabWaitMs: waited ${waitedMs}ms affinity=${affinityKey} heldByAnotherRun=${heldByAnotherRun}`,
+    );
+    return {
+      response: {
+        status: 'error',
+        error: heldByAnotherRun
+          ? `waited ${waitedMs} ms for a tab while another run of the same realm and identity held it`
+          : `waited ${waitedMs} ms for a tab while the prerender server had no tab free for it`,
+        tabWait: { waitedMs, heldByAnotherRun },
+      },
+      // The whole wait is the call's launch. Only a wait behind another run
+      // in the tab's queue is tab-queue time: `getPage` threw, so a wait that
+      // ran out elsewhere has no measure of its stages.
+      timings: {
+        launchMs: waitedMs,
+        renderMs: 0,
+        waits: {
+          semaphoreMs: 0,
+          admissionMs: 0,
+          tabQueueMs: heldByAnotherRun ? waitedMs : 0,
+          tabStartupMs: 0,
+          tabProbeMs: 0,
+        },
+      },
+      pool: {
+        pageId: 'unknown',
+        affinityType,
+        affinityValue,
+        reused: false,
+        evicted: false,
+        timedOut: false,
+      },
+    };
   }
 
   async runCaptureAttempt({

@@ -2420,10 +2420,22 @@ The run goes to its realm's **run affinity**, `realm:<realm>#run:<identity>`
 prerender server takes a realm affinity for `/run-command` only when the
 whole of the auth is one run token, so no other session reaches a run's tab
 and a run's token reaches no other tab. The pool holds a run affinity to one
-tab (`isRunAffinityKey`), so runs of one realm and identity take turns on that
-tab and never hold more than one of the tabs index renders also draw on. The
-tab is a warm one, never one the run starts itself (ADR 025 §1.2); see the
-`prerender-sizing` skill.
+tab per prerender server (`isRunAffinityKey`), so on one server runs of one
+realm and identity take turns on that tab. The manager routes a run by its run
+affinity (`routingAffinityKeyOf`), not by its realm: each server reports its
+run tabs' vacancy under the run affinity's own key, and the manager counts the
+runs it has sent each server and not yet seen answered. So a run goes to a
+server where its run tab is idle, or one with room for a tab, before it queues
+behind a busy run tab. The tab is a warm one, never one the run starts itself
+(ADR 025 §1.2); see the `prerender-sizing` skill.
+
+**A run that gets no tab in time.** The worker sends `tabWaitMs`, what is left
+of the run's time limit, with the call. The prerender server stops waiting
+for a tab when it passes and answers `tabWait: { waitedMs, heldByAnotherRun }`
+(`heldByAnotherRun` when the run waited in its tab's queue behind another run
+of the same realm and identity). The run fails as `run-failed`, which doesn't
+count toward pausing the automation, with a message that it waited for a tab,
+and no tab time is charged.
 
 **The token reaches the tab in memory.** A run's token MUST NOT be written
 anywhere the tab keeps state (ADR 026 §1.2), so the run's sessions never go

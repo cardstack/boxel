@@ -210,6 +210,26 @@ resolving has been measured. The platform MUST NOT store the addresses a card
 had before. When an address moves, the author adds a redirect route from the
 old path.
 
+### 1.10. Status pages are rules, not routes
+
+A top-level rule whose `path` is `404` or `500` names a **status page**: its
+`card` is the id of the card the site shows with that status. A route's path
+starts with `/`, so neither can be one. A status page MUST NOT be a route: it
+serves no path, and it takes no part in matching, in a card's address or in
+the sitemap. Its card MUST be in the routing realm, and it MUST pass the
+validation of §1.5 like a route.
+
+A path that serves nothing MUST get the 404 page with status 404. On a host
+URL, a page whose card is in an error state in the index MUST get the 500
+page with status 500, and only where the visitor may read that card. A
+status page's stored markup goes through the same checks as any page's, and
+the page names no canonical address. The host app shows a status page only
+in place of the page's own card, not in place of a stacked card. It MUST
+show the 500 page for the state the server answers 500 for and no other: a
+read that failed for another reason, such as a realm server that can't
+answer for now, keeps the platform's view. A realm that names no status page
+gets the platform's own view.
+
 ## 2. Rationale
 
 Exact paths need one rule per card [1] (ADR 015 §3). Neither form computes,
@@ -295,6 +315,13 @@ blog-sized realm [10]. Old addresses aren't stored: a table of them needs
 storage and cleanup, and two cards can claim the same old address over time.
 A hand-written redirect is explicit [10].
 
+A status page is a rule in the same list as the routes so that it goes
+through the one validation and is stored with the tree, and so that an
+author sets it where the site's addresses are set. Its path is the status
+code, without `/`, because no address can have that path, and because
+frameworks that route their error pages name them by code, as Rails does
+[21].
+
 ## 3. Considered options
 
 - **Two declarative forms with a shared resolver and route walk (chosen).**
@@ -338,6 +365,15 @@ A hand-written redirect is explicit [10].
   to its routes (as Ember engines' `externalRoutes`).** Deferred until a
   shared card must link to a page that isn't a card, such as a search page
   or a cart [10].
+- **A status page as a field of its own on the realm config.** It reads
+  clearly, but it needs a validation and a storage path apart from the
+  routes [21].
+- **A status page as a rule with a `statusCode` and no path.** Every other
+  rule has a path, so validation and the editor would need a rule without
+  one [21].
+- **A status page as a card at a fixed id (`./404`).** No config, but a
+  realm can hold such a card by accident, and the page is found by a magic
+  name [21].
 
 ## 4. Sources
 
@@ -374,6 +410,9 @@ A hand-written redirect is explicit [10].
     the cards that read the routes, not the whole realm.
 20. Matic Jurglic, 2026-12-03: chose not to find HTML stored before renders
     recorded their reads of the routes, because only test cards had links.
+21. Matic Jurglic, 2026-12-07: chose the status code as a reserved path in
+    the routing rules for the 404 and 500 pages, over the three options in
+    Considered options.
 
 ## 5. Remediation
 

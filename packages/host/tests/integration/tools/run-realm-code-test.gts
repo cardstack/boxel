@@ -1275,12 +1275,22 @@ return messages;`,
     );
   });
 
-  test('the tool description names the call that indexes a card that is not indexed, and rules out editing the card for it', function (assert) {
+  test('the tool description names the call that indexes a card that is not indexed, for a user who can write, and the calls the run refuses without direct access', function (assert) {
     let { description } = new RunRealmCodeTool(
       getService('tool-service').toolContext,
     );
     assert.true(
-      description.includes("realm.index.invalidate('<card path>.json')"),
+      description.includes(
+        "where the user can write, run realm.index.invalidate('<card path>.json')",
+      ),
+      description,
+    );
+    assert.true(
+      description.includes(
+        'The run refuses some calls before they start: realm.images.generate ' +
+          'and realm.index.* without direct write access to the workspace, ' +
+          'and realm.fs.list without direct read access',
+      ),
       description,
     );
     assert.true(
@@ -4369,8 +4379,8 @@ return refused;`,
         JSON.parse(result.scriptResult!),
         `Card is not indexed: ${testRealmURL}Pet/unindexed. Its file ` +
           `Pet/unindexed.json is in the workspace, and the workspace is not ` +
-          `indexing, so reading the card again will not find it. You can ` +
-          `only read this workspace, so tell the user that ` +
+          `indexing, so reading the card again will not find it. You can't ` +
+          `write this workspace directly, so tell the user that ` +
           `Pet/unindexed.json needs indexing again by someone who can ` +
           `write to it`,
       );

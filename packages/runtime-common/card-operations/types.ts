@@ -1195,6 +1195,27 @@ export interface PolicyExplanation {
   // Present for a question asked about a caller who isn't signed in: the
   // rate limit a grant that sets none counts such callers against.
   anonymous?: ExplainedAnonymousAccess;
+  // Present for a question about a create of a type, asked where nothing is
+  // stored yet: where the realm would store the card, worked out as the create
+  // would work it out for the actor.
+  placement?: ExplainedPlacement;
+}
+
+// Where a create would store its card, as an explain reports it.
+export interface ExplainedPlacement {
+  // Realm-relative: the card's file where its path is fixed, as a creation
+  // path fixes it, and otherwise the directory it lands in, where the realm
+  // picks its id. Absent where the realm can't place the card, which
+  // `refusal` then explains.
+  path?: string;
+  kind?: 'file' | 'directory';
+  // What decided the path: the default path at the realm's root, a directory
+  // the question named, a creation path it named, or the directory the create
+  // declares.
+  from: 'default' | 'directory' | 'creation-path' | 'declared-directory';
+  // For a declared directory: the realm setting it is read from, and whether
+  // the realm sets it, or the declaration's default applied.
+  setting?: { name: string; set: boolean };
 }
 
 // How a realm treats callers who aren't signed in, as an explain reports it.
@@ -1264,7 +1285,12 @@ export type PolicyExplanationDecision =
   // Deciding it fails: the policy would not load, or a predicate threw. The
   // invocation would be refused with a 500, and so would every other
   // invocation that reached the same fault.
-  | 'failed';
+  | 'failed'
+  // Asked about a path where nothing is stored yet: no grant admits it
+  // whatever the card, and a grant whose `where` reads the card matches its
+  // type and paths, so the answer depends on the card the caller would send or
+  // the card that would be there. Never the answer about a stored target.
+  | 'depends-on-card';
 
 export type PolicyExplanationReason =
   // The realm's ACL allows the actor this operation's lane, so the policy is
@@ -1321,7 +1347,9 @@ export type PolicyExplanationReason =
   // with a 401 before it runs.
   | 'reads-actor'
   // The realm names a policy it cannot load.
-  | 'policy-unloadable';
+  | 'policy-unloadable'
+  // The decision is `depends-on-card`.
+  | 'depends-on-card';
 
 export interface ExplainedPolicyRule {
   targetType: { module: string; name: string };
@@ -1428,7 +1456,11 @@ export type ExplainedGrantOutcome =
   // evaluate, by failing to load the evaluator or to read the settings or
   // index row the predicate reads, where another grant admitted the
   // invocation. Where none did, the explain fails as the gate did.
-  | 'not-evaluated';
+  | 'not-evaluated'
+  // Asked about a path where nothing is stored yet: the grant's type and
+  // paths match, and its `where` reads the card, which there isn't one of to
+  // read, so it wasn't evaluated.
+  | 'depends-on-card';
 
 // A validate's answer: what the policy card it was invoked on compiles to, or,
 // invoked on a realm's config card, what the card its pointer names compiles

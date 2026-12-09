@@ -151,6 +151,9 @@ function stub(opts: StubOptions = {}): {
     async lookupDefinition(codeRef) {
       return 'name' in codeRef ? definitions[codeRef.name] : undefined;
     },
+    async lookupAdoptionChain() {
+      return undefined;
+    },
     async realmConfig() {
       settingsReads++;
       return settings;

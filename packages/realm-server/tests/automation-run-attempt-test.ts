@@ -49,6 +49,7 @@ import {
   type AutomationMilestoneEvent,
 } from '@cardstack/runtime-common/automation-run-milestones';
 import { AUTOMATION_FAILURES_BEFORE_PAUSE } from '@cardstack/runtime-common/automations';
+import { AUTOMATION_TAB_GRACE_MS } from '@cardstack/runtime-common/automation-run-command';
 import { runOverlayFiles } from '@cardstack/runtime-common/run-overlay';
 import type { MeteredCharges } from '@cardstack/runtime-common/metered-charges';
 import {
@@ -501,6 +502,58 @@ module(basename(import.meta.filename), function (hooks) {
       'the run token is redacted from the message',
     );
     assert.ok(after?.errorMessage?.includes('[REDACTED]'));
+  });
+
+  test('a run gives its tab call what is left of its time limit to wait for a tab, and one that never gets a tab fails as a platform failure, saying why', async function (assert) {
+    let run = await newRun();
+    let calls: TabCall[] = [];
+    let events: AutomationRunEvent[] = [];
+    setAutomationRunTelemetrySink((event) => events.push(event));
+    try {
+      await attempt(
+        run,
+        stubTab(calls, {
+          answer: () => ({
+            status: 'error',
+            error:
+              'waited 120000 ms for a tab while another run of the same realm and identity held it',
+            tabWait: { waitedMs: 120_000, heldByAnotherRun: true },
+          }),
+        }),
+      );
+    } finally {
+      setAutomationRunTelemetrySink(undefined);
+    }
+    let script = events.find((e) => e.kind === 'script') as
+      | Extract<AutomationRunEvent, { kind: 'script' }>
+      | undefined;
+    assert.true(
+      script?.tabWaitHeldByAnotherRun,
+      "the run's script event says another run held its tab",
+    );
+    let tabWaitMs = calls[0].args.tabWaitMs ?? 0;
+    let timeoutMs = calls[0].args.timeoutMs ?? 0;
+    assert.true(
+      tabWaitMs > 290_000,
+      `the tab call may wait for a tab up to the run's time limit: ${tabWaitMs}`,
+    );
+    assert.true(tabWaitMs <= 300_000, 'and no longer');
+    assert.strictEqual(
+      timeoutMs - tabWaitMs,
+      AUTOMATION_TAB_GRACE_MS,
+      'and runs no longer than that plus the grace',
+    );
+    let after = await getAutomationRun(dbAdapter, run.id);
+    assert.strictEqual(
+      after?.errorReason,
+      'run-failed',
+      "a run that never got a tab doesn't count toward pausing the automation",
+    );
+    assert.strictEqual(
+      after?.errorMessage,
+      `The run waited 120 s for a tab while another run in this workspace, acting as ${OWNER}, held the tab. The run's time limit passed before the run's script could start. A run started after the other run ends gets a tab.`,
+    );
+    assert.strictEqual(after?.prerenderTabMs, 0, 'the run held no tab time');
   });
 
   test('a commit whose answer is lost is sent again, and the run completes', async function (assert) {

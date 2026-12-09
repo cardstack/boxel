@@ -22,7 +22,8 @@
 //    Bloom filters, so a path-filtered `git log` reads one file instead of a
 //    tree per commit. It also runs on its own after every
 //    `COMMIT_GRAPH_EVERY` revisions, so a busy realm's graph stays current
-//    between passes.
+//    between passes. The filters are version 2, and a chain with a layer of
+//    another version is rewritten whole (`writeCommitGraph`).
 // 3. `git prune --expire=<prune expiry>` removes the loose objects HEAD
 //    doesn't reach that are older than the expiry. The expiry protects an
 //    object another task is writing for a commit it hasn't made yet, as two
@@ -63,14 +64,24 @@
 // what made it due, how it ended, each step's duration, and the object
 // counts before and after.
 
-import { readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import {
+  open,
+  readdir,
+  readFile,
+  stat,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { promisify } from 'node:util';
 import { logger } from '@cardstack/runtime-common';
 import { MAIN_REF, readMain, repoPath, runGit } from './repo-format.ts';
 import type { BackgroundKind } from './background.ts';
 
 const log = logger('realm-historian:maintenance');
+const execFileAsync = promisify(execFile);
 
 // How old an object HEAD doesn't reach must be before prune removes it.
 export const DEFAULT_PRUNE_EXPIRY_MS = 60 * 60_000;
@@ -99,6 +110,9 @@ const STALE_AFTER_MS = 60 * 60_000;
 // kept pass the prune expiry. Git reads no file of this name, and a clone
 // doesn't copy it.
 const PRUNE_AFTER_FILE = 'realm-historian-prune-after';
+
+// The changed-path Bloom filter version the commit-graph is written with.
+export const BLOOM_FILTER_VERSION = 2;
 
 const COMMIT_GRAPH_LOCK = [
   'objects',
@@ -390,23 +404,133 @@ export async function maintainRepo(
 // Adds the commits HEAD reaches that the commit-graph lacks, as a new layer
 // with changed-path Bloom filters, merging layers as git's split strategy
 // decides.
+//
+// The filters are version 2, which hash a non-ASCII path the same way on
+// every git build and CPU, so the realm server's git reads the filters this
+// git writes (git 2.46 and later; an older git writes version 1 whatever it
+// is asked). Git disables the filters of every layer whose version differs
+// from the newest layer's, so a chain holding an older layer is rewritten
+// whole, as one version 2 layer. So is a chain that names a layer file that
+// is gone or can't be read, which git otherwise only warns about.
+//
+// With a git before 2.46 a chain is rewritten only for a layer that is gone
+// or can't be read: a rewrite for its version would leave version 1 behind
+// and repeat on every write.
 export async function writeCommitGraph(
   gitDir: string,
   { signal }: { signal?: AbortSignal } = {},
 ): Promise<void> {
   await removeStaleLock(join(gitDir, ...COMMIT_GRAPH_LOCK));
+  let writesVersion = await gitWritesBloomFilterVersion();
+  let rewrite = (await bloomFilterVersions(gitDir)).some(
+    (version) =>
+      version === 0 || (writesVersion && version !== BLOOM_FILTER_VERSION),
+  );
   await runGit(
     gitDir,
     [
+      '-c',
+      `commitGraph.changedPathsVersion=${BLOOM_FILTER_VERSION}`,
       'commit-graph',
       'write',
       '--reachable',
-      '--split',
+      rewrite ? '--split=replace' : '--split',
       '--changed-paths',
       '--no-progress',
     ],
     { signal },
   );
+}
+
+// Whether the git on PATH writes `BLOOM_FILTER_VERSION` filters, from its
+// version: git 2.46 added `commitGraph.changedPathsVersion`. Asked once per
+// process.
+let writesBloomFilterVersion: Promise<boolean> | undefined;
+
+function gitWritesBloomFilterVersion(): Promise<boolean> {
+  return (writesBloomFilterVersion ??= (async () => {
+    let { stdout } = await execFileAsync('git', ['--version']);
+    let [, major, minor] = /(\d+)\.(\d+)/.exec(stdout) ?? [];
+    let writes =
+      Number(major) > 2 || (Number(major) === 2 && Number(minor) >= 46);
+    if (!writes) {
+      log.warn(
+        `${stdout.trim()} writes only version 1 Bloom filters; commit-graphs need git 2.46 or later for version ${BLOOM_FILTER_VERSION}`,
+      );
+    }
+    return writes;
+  })());
+}
+
+// The Bloom filter version of each commit-graph file that has filters: a
+// non-split `objects/info/commit-graph` first, then each layer of the chain,
+// oldest first. A file that is gone, when the chain names it, or that can't
+// be read as a commit-graph reads as version 0.
+export async function bloomFilterVersions(gitDir: string): Promise<number[]> {
+  let info = join(gitDir, 'objects', 'info');
+  let directory = join(info, 'commit-graphs');
+  let chain = await ifPresent(
+    readFile(join(directory, 'commit-graph-chain'), 'utf8'),
+    '',
+  );
+  let versions: number[] = [];
+  let single = await graphBloomFilterVersion(join(info, 'commit-graph'));
+  if (single !== undefined && single !== null) {
+    versions.push(single);
+  }
+  for (let layer of chain.split('\n').filter(Boolean)) {
+    let version = await graphBloomFilterVersion(
+      join(directory, `graph-${layer}.graph`),
+    );
+    if (version !== null) {
+      versions.push(version ?? 0);
+    }
+  }
+  return versions;
+}
+
+// The version in the header of a commit-graph file's Bloom Data chunk
+// (`BDAT`), read without reading the rest of the file: undefined when the
+// file is gone, null when it has no Bloom filters, and 0 when its header,
+// chunk table or chunk lies outside the file or isn't a commit-graph's.
+async function graphBloomFilterVersion(
+  path: string,
+): Promise<number | null | undefined> {
+  let file = await ifPresent(open(path, 'r'), undefined);
+  if (!file) {
+    return undefined;
+  }
+  try {
+    let { size } = await file.stat();
+    let read = async (position: number, length: number) => {
+      if (position + length > size) {
+        return undefined;
+      }
+      let buffer = Buffer.alloc(length);
+      let { bytesRead } = await file.read(buffer, 0, length, position);
+      return bytesRead === length ? buffer : undefined;
+    };
+    // The signature, versions, chunk count and base graph count, then one
+    // 12-byte entry (id, offset) per chunk and a terminating entry.
+    let header = await read(0, 8);
+    if (!header || header.toString('latin1', 0, 4) !== 'CGPH') {
+      return 0;
+    }
+    let chunkCount = header[6];
+    let table = await read(8, (chunkCount + 1) * 12);
+    if (!table) {
+      return 0;
+    }
+    for (let i = 0; i < chunkCount; i++) {
+      if (table.toString('latin1', i * 12, i * 12 + 4) === 'BDAT') {
+        let data = await read(Number(table.readBigUInt64BE(i * 12 + 4)), 4);
+        return data ? data.readUInt32BE(0) : 0;
+      }
+    }
+    return null;
+  } finally {
+    await file.close();
+  }
 }
 
 // Whether the repo needs a pass: HEAD has moved since the last complete

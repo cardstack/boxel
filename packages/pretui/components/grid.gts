@@ -1,6 +1,8 @@
 // Pretui — Grid: a fitted-format card grid, a thin wrap of boxel-ui GridContainer.
 import Component from '@glimmer/component';
+// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
 import { GridContainer as BoxelGridContainer } from '@cardstack/boxel-ui/components';
+// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
 import type { FittedFormatId } from '@cardstack/boxel-ui/helpers';
 
 // ── Grid — WRAPS boxel-ui ────────────────────────────────────────────────

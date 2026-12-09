@@ -30,6 +30,28 @@ degraded: a lost lease, a query failure or an unhandled error logs the reason
 and exits non-zero, and SIGTERM finishes the step in progress, releases the
 lease and exits 0.
 
+## Deploying
+
+realm-historian runs as its own ECS service, `boxel-realm-historian-<env>`,
+from the image `Dockerfile` builds, staging only for now. The image installs
+the package's dependencies and runs it unbuilt. `scripts/start-staging.sh` and
+`scripts/start-production.sh` start it against the realm server's EFS file
+system, mounted at `/persistent`: realms under `/persistent/realms` (and
+bootstrap realms at their own paths), history under
+`/persistent/realm-history`, with `/health` on port 4214 for the container
+health check.
+
+The release phase deploys it once the migrations have run
+(`deploy-realm-historian` in `.github/workflows/deploy-release.yml`). The old
+and new tasks overlap during a rollout. The old task releases its shard lease
+on SIGTERM, and the new task takes the shard over on its next claim.
+
+The image and the realm server's image build the same git, from a pinned
+release, with `docker/build-git.sh`: Debian's git is too old for Bloom
+filters with several path filters (see [Maintenance](#maintenance)). The
+build fails unless that git uses version 2 Bloom filters for a `git log`
+with two path filters.
+
 ## Local development
 
 `mise run dev` starts realm-historian (`mise-tasks/services/realm-historian`),
@@ -276,7 +298,12 @@ A pass runs four steps:
 2. `git commit-graph write --reachable --split --changed-paths` keeps a
    commit-graph with changed-path Bloom filters, so a path-filtered `git log`
    doesn't read a tree per commit. It also runs on its own after every 100
-   revisions.
+   revisions. The filters are version 2
+   (`commitGraph.changedPathsVersion=2`), which hash a non-ASCII path the
+   same way on every git build and CPU. Git ignores the filters of a layer
+   whose version differs from the newest layer's, so a chain with a version 1
+   layer, as an older realm-historian wrote, is rewritten whole
+   (`--split=replace`).
 3. `git prune --expire=1.hour.ago` removes captured objects no revision uses.
    The hour protects objects another task is writing during a lease handover.
    A pass that leaves younger ones runs again an hour later. It records that

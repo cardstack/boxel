@@ -609,8 +609,10 @@ import type {
   CoarseRefusal,
   Method,
   RefusedIdentity,
+  RegisteredRoute,
   Route,
   RouteDescription,
+  RouteDescriptor,
 } from './router.ts';
 import {
   ArchivedRealmError,
@@ -621,16 +623,26 @@ import {
   CoarsePermissionInsufficient,
   Router,
   RunActsAsNoDirectWriter,
+  routeFlagsOf,
   SupportedMimeType,
   isCoarseRefusal,
   routedPath,
 } from './router.ts';
 import {
+  clearanceOf,
   oauthRequester,
   refusalOf,
   runRequester,
+  wordedRefusal,
+  type Clearance,
 } from './realm-procedures/clearance.ts';
-import type { Refusal, RefusalReason } from './realm-procedures/refusal.ts';
+import {
+  coarseRefusalKindOf,
+  isRefusal,
+  refusalKindOf,
+  type Refusal,
+  type RefusalReason,
+} from './realm-procedures/refusal.ts';
 import { httpResponseFor } from './realm-procedures/http.ts';
 import { parseQuery } from './query.ts';
 import type { Readable } from 'stream';
@@ -809,6 +821,7 @@ import {
 } from './job-utils.ts';
 import {
   admitsRoute,
+  exceedsCeiling,
   isOAuthAccessTokenShaped,
   realmPermissionCeiling,
   realmPermissionScopes,
@@ -1580,7 +1593,7 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 // The hashed scoped-CSS serve consumes it too, and asks the gate nothing: a
 // stylesheet goes with the markup that references it, so every caller the
 // realm's policy judges is served it, and it applies the archived seal itself
-// (see `#routeRequest`).
+// (see `#chooseRoute`).
 const CONSUMES_COARSE_OUTCOME = { consumesCoarseOutcome: true } as const;
 // Marks the routes left to the realm ACL by decision (see
 // `CONSUMES_COARSE_OUTCOME` for why each is, and `RouteOptions.aclOnly`).
@@ -1619,10 +1632,38 @@ const SEARCH_ROUTE = {
   admitsVerifiedNonReaders: true,
   anonymous: ANONYMOUS_SEARCH,
 } as const;
-// The capability check's path, named here because two places read it: the
-// route below, and the permission the realm derives from the request's method,
-// which this path is the one `POST` exception to.
-const CAPABILITIES_PATH = '_capabilities';
+// The descriptors of the operations the realm registers more than once,
+// under two methods or two media types that are one operation.
+//
+// The realm info, under `GET` and `QUERY`.
+const INFO_READ: RouteDescriptor = {
+  name: 'info.read',
+  level: 'read',
+  posture: APPLIES_ARCHIVED_SEAL,
+};
+// The search, under `GET` and `QUERY`.
+const SEARCH_READ: RouteDescriptor = {
+  name: 'search.read',
+  level: 'read',
+  posture: SEARCH_ROUTE,
+};
+// The operations envelope, under the media type that carries its extension
+// and the plain JSON:API one it extends: a `POST` may write, and a `QUERY`
+// may only read (see the routes).
+const OPERATIONS_WRITE: RouteDescriptor = {
+  name: 'operations.write',
+  level: 'write',
+  posture: {
+    ...APPLIES_ARCHIVED_SEAL,
+    anonymous: ANONYMOUS_OPERATIONS,
+    takesRunWrites: true,
+  },
+};
+const OPERATIONS_READ: RouteDescriptor = {
+  name: 'operations.read',
+  level: 'read',
+  posture: { ...APPLIES_ARCHIVED_SEAL, anonymous: ANONYMOUS_OPERATIONS },
+};
 // Marks the routes that serve the file tree, which no policy grant reaches:
 // the directory listing, and the card+source read and its `HEAD` wherever
 // `GRANTABLE_BYTES` does not lift it. The fallback file and module serve is one
@@ -2891,11 +2932,14 @@ function writeSizeType(
     : 'file';
 }
 
-// Why a path is not a caller's to write to, or undefined when it is. Both
-// reservations answer here so every surface that chooses a write destination —
+// The path the realm's permissions routes answer at (see `#chooseRoute`).
+const PERMISSIONS_PATH = '_permissions';
+
+// Why a path is not a caller's to write to, or undefined when it is. Every
+// reservation answers here so every surface that chooses a write destination —
 // a direct write, an `/_atomic` operation, a batch entry — refuses the same
 // set. Removals stay admitted everywhere: they are the recovery path for
-// anything already stored under either name.
+// anything already stored under a reserved name.
 function reservedWriteDestination(localPath: LocalPath): string | undefined {
   if (isCaptureServingPath(localPath)) {
     return (
@@ -2907,6 +2951,12 @@ function reservedWriteDestination(localPath: LocalPath): string | undefined {
     return (
       `'${PARTIAL_WRITE_SUFFIX}' names a file the realm is part-way through ` +
       `writing, and cannot be written to`
+    );
+  }
+  if (localPath === PERMISSIONS_PATH) {
+    return (
+      `'${PERMISSIONS_PATH}' is reserved for the realm's permissions and ` +
+      `cannot be written to`
     );
   }
   return undefined;
@@ -3641,7 +3691,11 @@ export type RequestContext = {
 
 // What answers a request once it is routed: the answer itself, not yet run,
 // and whether it consumes the realm ACL's recorded outcome.
-interface RequestDispatch {
+export interface RequestDispatch {
+  // The name the route that answers declares in its descriptor (see
+  // `RouteDescriptor`), which says what the call does whichever route or
+  // media type it came by. The level the call was judged at is `Cleared`'s.
+  name: string;
   consumesCoarseOutcome: boolean;
   // The route that answers, as its router registered it, which an OAuth
   // token's scopes are matched against (ADR 021 §1.3): a router route, or the
@@ -3681,6 +3735,31 @@ interface RequestDispatch {
   handle: () => Promise<ResponseWithNodeStream>;
 }
 
+// What Clear answers for a call (`Realm.clear`). Both carry the level the
+// call was judged at and the context the pipeline filled while judging it,
+// which the route reads. A cleared call carries the
+// dispatch that answers it. A refused call carries its refusal as a value,
+// and the dispatch only if the call was routed before it was refused.
+export type Cleared =
+  | {
+      outcome: Clearance;
+      dispatch: RequestDispatch;
+      level: RequiredPermission;
+      requestContext: RequestContext;
+    }
+  | {
+      outcome: Refusal;
+      dispatch?: RequestDispatch;
+      level: RequiredPermission;
+      requestContext: RequestContext;
+    };
+
+export function isRefused(
+  cleared: Cleared,
+): cleared is Extract<Cleared, { outcome: Refusal }> {
+  return isRefusal(cleared.outcome);
+}
+
 // A route as `Realm.routeDescriptions` lists it: a router route, the hashed
 // stylesheet serve under its path prefix, or the fallback file and module
 // serve for one method, which answers whatever path and media type no router
@@ -3691,6 +3770,8 @@ export type DispatchDescription =
       method: Method;
       mimeType: '*';
       path: '*' | `/${typeof SCOPED_CSS_SERVING_PREFIX}*`;
+      name: string;
+      level: RequiredPermission;
       consumesCoarseOutcome: boolean;
       coarseReadOnly: boolean;
       appliesArchivedSeal: boolean;
@@ -3707,6 +3788,138 @@ const SCOPED_CSS_SERVE = {
   method: 'GET' as const,
   mimeType: '*' as const,
   path: `/${SCOPED_CSS_SERVING_PREFIX}*` as const,
+};
+
+// Which route answers a request, chosen from its method, path and media type
+// alone (`#chooseRoute`): the route's descriptor, which names the level the
+// call asks for, and what the choice is, for binding it to the request
+// (`#bindRoute`), which is what reads the request's context. `route` and
+// `described` are what `Realm.routeFor` reports (see `RequestDispatch`).
+type RouteChoice = { descriptor: RouteDescriptor } & (
+  | { kind: 'capture' }
+  | { kind: 'stylesheet'; described: typeof SCOPED_CSS_SERVE }
+  // A file the realm is part-way through writing. A creation write to it is
+  // a write to a reserved path, which a run is refused with `reservedWrite`.
+  | { kind: 'partial-write-path'; reservedWrite?: string }
+  // A creation write to a reserved path, refused with `reservedWrite`.
+  | { kind: 'reserved-path'; reservedWrite: string }
+  | { kind: 'route'; matched: Route; route: RegisteredRoute }
+  | { kind: 'bare-probe' }
+  | {
+      kind: 'fallback';
+      route: { method: string; mimeType: '*'; path: '*' };
+    }
+);
+
+// How a request enters a dispatch made on its path alone, which declares a
+// descriptor per entry mode rather than one per route: a `HEAD`; a `GET`; a
+// write, which is each method that changes what the realm stores; or any
+// other method, which the realm reads for.
+type EntryMode = 'head' | 'get' | 'write' | 'other';
+function entryModeOf(method: string): EntryMode {
+  if (method === 'HEAD') {
+    return 'head';
+  }
+  if (method === 'GET') {
+    return 'get';
+  }
+  if (['PUT', 'PATCH', 'POST', 'DELETE'].includes(method)) {
+    return 'write';
+  }
+  return 'other';
+}
+
+// The descriptors of the dispatches made on a request's path alone, which no
+// router route registers (see `#chooseRoute`). Each catch-all declares one
+// per entry mode.
+//
+// The capture serve: a `GET` only, which the ACL alone admits a caller to.
+const CAPTURE_SERVE: RouteDescriptor = {
+  name: 'capture.serve',
+  level: 'read',
+  posture: {},
+};
+// The hashed stylesheet serve: a `GET` only, which consumes the ACL's
+// outcome and applies the archived seal itself (see `#bindRoute`).
+const STYLESHEET_SERVE: RouteDescriptor = {
+  name: 'stylesheet.serve',
+  level: 'read',
+  posture: { ...APPLIES_ARCHIVED_SEAL, anonymous: ANONYMOUS_STYLESHEET },
+};
+// A file the realm is part-way through writing, which is never served: its
+// `HEAD` is coarse-read-only, as the fallback serve's is.
+const PARTIAL_WRITE_PATH: Record<EntryMode, RouteDescriptor> = {
+  head: {
+    name: 'partial-write-path.head',
+    level: 'read',
+    posture: COARSE_READ_ONLY,
+  },
+  get: { name: 'partial-write-path.read', level: 'read', posture: {} },
+  other: { name: 'partial-write-path.read', level: 'read', posture: {} },
+  write: { name: 'partial-write-path.write', level: 'write', posture: {} },
+};
+// A creation write to a reserved path, refused as a bad request, and the
+// same write from an automation run, refused as the run's commit refuses it.
+const RESERVED_PATH_REFUSAL: RouteDescriptor = {
+  name: 'reserved-path.refuse',
+  level: 'write',
+  posture: {},
+};
+const RUN_RESERVED_PATH_REFUSAL: RouteDescriptor = {
+  name: 'reserved-path.refuse-run',
+  level: 'write',
+  posture: { takesRunWrites: true },
+};
+// A request to the permissions path that the permissions routes don't
+// answer: it asks for administer whatever it is, as those routes do, and
+// only the ACL admits a caller to it. A `GET`, a `HEAD`, a `DELETE` or any
+// other method reaches the route that claims it, or the file serve, so an
+// administrator can read or remove a file stored there before the path was
+// reserved; a creation write is refused.
+const PERMISSIONS_PATH_CATCH_ALL: Record<EntryMode, RouteDescriptor> = {
+  head: {
+    name: 'permissions-path.head',
+    level: 'administer',
+    posture: ACL_ONLY,
+  },
+  get: {
+    name: 'permissions-path.read',
+    level: 'administer',
+    posture: ACL_ONLY,
+  },
+  write: {
+    name: 'permissions-path.write',
+    level: 'administer',
+    posture: ACL_ONLY,
+  },
+  other: {
+    name: 'permissions-path.other',
+    level: 'administer',
+    posture: ACL_ONLY,
+  },
+};
+const PERMISSIONS_PATH_REFUSAL: RouteDescriptor = {
+  name: 'permissions-path.refuse',
+  level: 'administer',
+  posture: ACL_ONLY,
+};
+// The health probe sent with no `Accept` its routes answer (see
+// `#isBareReadinessProbe`): coarse-read-only, as the fallback serve is, and
+// let through an archived realm's seal, but met by the ACL like any read.
+const BARE_READINESS_PROBE: RouteDescriptor = {
+  name: 'readiness.probe',
+  level: 'read',
+  posture: { ...COARSE_READ_ONLY, ...OPERATIONAL_ENDPOINT },
+};
+// The fallback file and module serve, which answers whatever path and media
+// type no router route claimed: a `GET` or a `HEAD` serves stored bytes a
+// `readSource` grant can reach, a write changes the realm, and any other
+// method is read for.
+const UNROUTED: Record<EntryMode, RouteDescriptor> = {
+  head: { name: 'unrouted.head', level: 'read', posture: GRANTABLE_BYTES },
+  get: { name: 'unrouted.read', level: 'read', posture: GRANTABLE_BYTES },
+  write: { name: 'unrouted.write', level: 'write', posture: {} },
+  other: { name: 'unrouted.other', level: 'read', posture: {} },
 };
 
 type CoarseAdmission = (
@@ -4439,61 +4652,64 @@ export class Realm {
         '/_info',
         SupportedMimeType.RealmInfo,
         this.realmInfo.bind(this),
-        APPLIES_ARCHIVED_SEAL,
+        INFO_READ,
       )
       .query(
         '/_info',
         SupportedMimeType.RealmInfo,
         this.realmInfo.bind(this),
-        APPLIES_ARCHIVED_SEAL,
+        INFO_READ,
       )
       // These read the realm's modules, or answer for the whole realm at
       // once, so they are answered on the realm ACL alone (see
       // `CONSUMES_COARSE_OUTCOME`).
-      .query('/_lint', SupportedMimeType.JSON, this.lint.bind(this), ACL_ONLY)
-      .get(
-        '/_mtimes',
-        SupportedMimeType.Mtimes,
-        this.realmMtimes.bind(this),
-        ACL_ONLY,
-      )
+      .query('/_lint', SupportedMimeType.JSON, this.lint.bind(this), {
+        name: 'lint.check',
+        level: 'read',
+        posture: ACL_ONLY,
+      })
+      .get('/_mtimes', SupportedMimeType.Mtimes, this.realmMtimes.bind(this), {
+        name: 'mtimes.read',
+        level: 'read',
+        posture: ACL_ONLY,
+      })
       // Admits every verified user the ACL refuses (see `SEARCH_ROUTE`).
       .get(
         '/_search',
         SupportedMimeType.CardJson,
         this.searchEntriesResponse.bind(this),
-        SEARCH_ROUTE,
+        SEARCH_READ,
       )
       .query(
         '/_search',
         SupportedMimeType.CardJson,
         this.searchEntriesResponse.bind(this),
-        SEARCH_ROUTE,
+        SEARCH_READ,
       )
       // Answered on the realm ACL alone, as `_lint` and `_mtimes` are.
       .get(
         '/_types',
         SupportedMimeType.CardTypeSummary,
         this.fetchCardTypeSummary.bind(this),
-        ACL_ONLY,
+        { name: 'types.read', level: 'read', posture: ACL_ONLY },
       )
       .get(
         '/_dependencies',
         SupportedMimeType.JSONAPI,
         this.getDependencies.bind(this),
-        ACL_ONLY,
+        { name: 'dependencies.read', level: 'read', posture: ACL_ONLY },
       )
       .get(
         '/_publishability',
         SupportedMimeType.JSONAPI,
         this.publishability.bind(this),
-        ACL_ONLY,
+        { name: 'publishability.read', level: 'read', posture: ACL_ONLY },
       )
       .get(
         '/_indexing-errors',
         SupportedMimeType.JSONAPI,
         this.indexingErrors.bind(this),
-        ACL_ONLY,
+        { name: 'indexing-errors.read', level: 'read', posture: ACL_ONLY },
       )
       // The realm's validated host routes, which answer for the whole realm
       // at once, so they are answered on the realm ACL alone too.
@@ -4501,19 +4717,23 @@ export class Realm {
         '/_host-routes',
         SupportedMimeType.JSON,
         this.hostRoutes.bind(this),
-        ACL_ONLY,
+        { name: 'host-routes.read', level: 'read', posture: ACL_ONLY },
       )
       .get(
         '/_card-dependencies',
         SupportedMimeType.CardDependencies,
         this.getCardDependencies.bind(this),
-        ACL_ONLY,
+        { name: 'card-dependencies.read', level: 'read', posture: ACL_ONLY },
       )
       .post(
         '/_session',
         SupportedMimeType.Session,
         this.createSession.bind(this),
-        OPERATIONAL_ENDPOINT,
+        {
+          name: 'session.create',
+          level: 'write',
+          posture: OPERATIONAL_ENDPOINT,
+        },
       )
       // Signs the URLs of the capture serve, which the realm ACL alone admits
       // a caller to, so it is answered on the ACL alone too.
@@ -4521,21 +4741,23 @@ export class Realm {
         '/_sign-capture-urls',
         SupportedMimeType.JSON,
         this.signCaptureURLs.bind(this),
-        ACL_ONLY,
+        { name: 'capture-urls.sign', level: 'read', posture: ACL_ONLY },
       )
       // The administration routes, here and below, do not act on a card, and
       // are answered on the realm ACL alone (see `CONSUMES_COARSE_OUTCOME`).
+      // The permissions are the realm owner's alone to see and change, so
+      // both ask for administer.
       .get(
         '/_permissions',
         SupportedMimeType.Permissions,
         this.getRealmPermissions.bind(this),
-        ACL_ONLY,
+        { name: 'permissions.read', level: 'administer', posture: ACL_ONLY },
       )
       .patch(
         '/_permissions',
         SupportedMimeType.Permissions,
         this.patchRealmPermissions.bind(this),
-        ACL_ONLY,
+        { name: 'permissions.update', level: 'administer', posture: ACL_ONLY },
       )
       // An automation card's switched-on state, payer and each trigger's runs
       // left, for the card's view. A caller who isn't a direct writer,
@@ -4545,7 +4767,11 @@ export class Realm {
         '/_automation-status',
         SupportedMimeType.JSON,
         this.automationStatus.bind(this),
-        AUTOMATION_VIEW_ROUTE,
+        {
+          name: 'automation-status.read',
+          level: 'read',
+          posture: AUTOMATION_VIEW_ROUTE,
+        },
       )
       // Every automation in the realm, with its state, next run, payer, cap,
       // spend this month and last result, for the realm config's Automations
@@ -4556,7 +4782,11 @@ export class Realm {
         '/_automations',
         SupportedMimeType.JSON,
         this.automationList.bind(this),
-        AUTOMATION_VIEW_ROUTE,
+        {
+          name: 'automations.read',
+          level: 'read',
+          posture: AUTOMATION_VIEW_ROUTE,
+        },
       )
       // The switched-on automations in other realms whose runs read this
       // realm, for the realm config's Automations section. A caller who isn't
@@ -4566,7 +4796,11 @@ export class Realm {
         '/_automations-reading',
         SupportedMimeType.JSON,
         this.automationReaderList.bind(this),
-        AUTOMATION_VIEW_ROUTE,
+        {
+          name: 'automations-reading.read',
+          level: 'read',
+          posture: AUTOMATION_VIEW_ROUTE,
+        },
       )
       // An automation's runs, newest first, a page at a time, for the
       // Automation card's isolated view. A caller who isn't a direct writer,
@@ -4576,7 +4810,11 @@ export class Realm {
         '/_automation-runs',
         SupportedMimeType.JSON,
         this.automationRunList.bind(this),
-        AUTOMATION_VIEW_ROUTE,
+        {
+          name: 'automation-runs.read',
+          level: 'read',
+          posture: AUTOMATION_VIEW_ROUTE,
+        },
       )
       // The incoming webhooks an automation card's webhook trigger may name,
       // for the card's editor. A caller who isn't a direct writer, including
@@ -4586,13 +4824,21 @@ export class Realm {
         '/_automation-webhooks',
         SupportedMimeType.JSON,
         this.automationWebhooks.bind(this),
-        AUTOMATION_VIEW_ROUTE,
+        {
+          name: 'automation-webhooks.read',
+          level: 'read',
+          posture: AUTOMATION_VIEW_ROUTE,
+        },
       )
       .get(
         READINESS_CHECK_PATH,
         SupportedMimeType.RealmInfo,
         this.readinessCheck.bind(this),
-        OPERATIONAL_ENDPOINT,
+        {
+          name: 'readiness.read',
+          level: 'read',
+          posture: OPERATIONAL_ENDPOINT,
+        },
       )
       // Each write in the batch is judged by the policy gate as the operation
       // it amounts to, for a caller the realm ACL declined (see
@@ -4602,7 +4848,11 @@ export class Realm {
         '/_atomic',
         SupportedMimeType.JSONAPI,
         this.handleAtomicOperations.bind(this),
-        { ...APPLIES_ARCHIVED_SEAL, takesRunWrites: true },
+        {
+          name: 'atomic.write',
+          level: 'write',
+          posture: { ...APPLIES_ARCHIVED_SEAL, takesRunWrites: true },
+        },
       )
       // An automation run's commit of its overlay, which is where a run's
       // staged writes reach the realm. It is answered on the realm ACL alone:
@@ -4613,7 +4863,11 @@ export class Realm {
         RUN_COMMIT_PATH,
         SupportedMimeType.JSONAPI,
         this.commitRunOverlay.bind(this),
-        { ...ACL_ONLY, takesRunWrites: true },
+        {
+          name: 'run.commit',
+          level: 'write',
+          posture: { ...ACL_ONLY, takesRunWrites: true },
+        },
       )
       // Whether the realm would commit a run's files now, asked of every
       // realm a run writes before any of them commits. It writes nothing.
@@ -4621,7 +4875,11 @@ export class Realm {
         RUN_COMMIT_CHECK_PATH,
         SupportedMimeType.JSONAPI,
         this.checkRunCommit.bind(this),
-        { ...ACL_ONLY, takesRunWrites: true },
+        {
+          name: 'run-commit.check',
+          level: 'write',
+          posture: { ...ACL_ONLY, takesRunWrites: true },
+        },
       )
       // An automation run's admission of the operations its automation
       // declares, asked by the worker with the run's token before the script
@@ -4631,7 +4889,7 @@ export class Realm {
         RUN_ADMISSION_PATH,
         SupportedMimeType.JSONAPI,
         this.admitRunOperations.bind(this),
-        ACL_ONLY,
+        { name: 'run-operations.admit', level: 'read', posture: ACL_ONLY },
       )
       // An automation run's script lines: its console, activity, milestones
       // and uncaught error, which the run's tab sends as they happen. They go
@@ -4640,7 +4898,11 @@ export class Realm {
         RUN_LOG_PATH,
         SupportedMimeType.JSONAPI,
         this.appendScriptRunLog.bind(this),
-        { ...ACL_ONLY, takesRunWrites: true },
+        {
+          name: 'run-log.append',
+          level: 'write',
+          posture: { ...ACL_ONLY, takesRunWrites: true },
+        },
       )
       // Whether an automation run is still running, which the run's tab asks
       // while its script runs. `Realm.handleAutomation` admits the call only
@@ -4651,7 +4913,7 @@ export class Realm {
         RUN_STATE_PATH,
         SupportedMimeType.JSONAPI,
         this.runState.bind(this),
-        ACL_ONLY,
+        { name: 'run-state.read', level: 'read', posture: ACL_ONLY },
       )
       // The worker's request, after an index pass over this realm, to check
       // its automations' key approvals in full. Answered on the realm ACL
@@ -4660,7 +4922,11 @@ export class Realm {
         FOLLOW_AUTOMATION_KEY_APPROVALS_PATH,
         SupportedMimeType.JSONAPI,
         this.followAutomationKeyApprovalsOnRequest.bind(this),
-        ACL_ONLY,
+        {
+          name: 'automation-key-approvals.follow',
+          level: 'write',
+          posture: ACL_ONLY,
+        },
       )
       // The operations envelope, under the media type that carries its
       // extension and under the plain JSON:API one it extends. Both reach the
@@ -4670,10 +4936,10 @@ export class Realm {
       // through to a path nothing serves, and answering "no such route" to a
       // request that named this one.
       //
-      // The method chooses the permission the realm checks, so the two verbs
-      // are what separates a batch that may write from one that may not:
-      // `POST` needs realm write, `QUERY` needs realm read, and a `QUERY`
-      // carrying a write is refused by the handler.
+      // Each verb's descriptor names the level, so the two verbs are what
+      // separates a batch that may write from one that may not: `POST`
+      // needs realm write, `QUERY` needs realm read, and a `QUERY` carrying
+      // a write is refused by the handler.
       //
       // An automation run sends its `callApi` entries and its write
       // operations here as a `POST`, so the route takes a run's writes: the
@@ -4683,68 +4949,72 @@ export class Realm {
         '/_operations',
         SupportedMimeType.BoxelOperations,
         this.handleOperations.bind(this),
-        {
-          ...APPLIES_ARCHIVED_SEAL,
-          anonymous: ANONYMOUS_OPERATIONS,
-          takesRunWrites: true,
-        },
+        OPERATIONS_WRITE,
       )
       .query(
         '/_operations',
         SupportedMimeType.BoxelOperations,
         this.handleOperations.bind(this),
-        { ...APPLIES_ARCHIVED_SEAL, anonymous: ANONYMOUS_OPERATIONS },
+        OPERATIONS_READ,
       )
       .post(
         '/_operations',
         SupportedMimeType.JSONAPI,
         this.handleOperations.bind(this),
-        {
-          ...APPLIES_ARCHIVED_SEAL,
-          anonymous: ANONYMOUS_OPERATIONS,
-          takesRunWrites: true,
-        },
+        OPERATIONS_WRITE,
       )
       .query(
         '/_operations',
         SupportedMimeType.JSONAPI,
         this.handleOperations.bind(this),
-        { ...APPLIES_ARCHIVED_SEAL, anonymous: ANONYMOUS_OPERATIONS },
+        OPERATIONS_READ,
       )
       // What the policy gate would decide, asked ahead of the call, so a view
       // can hide a control its caller may not use rather than render every
       // one and let the refusal arrive after the click. It consumes the ACL's
       // outcome for the same reason the envelope does: the question is
-      // interesting exactly for the caller the ACL declined.
+      // interesting exactly for the caller the ACL declined. A `POST` because
+      // it carries a body, and the body is a list of questions. It writes
+      // nothing, so its level is read: asking for write would refuse a caller
+      // who may read the realm the answer to "may I read this card?", and
+      // would make the check unaskable in a realm with no policy, where every
+      // answer is the ACL's own and there is nothing to hide. Both lanes are
+      // settled inside the handler, which probes write for itself.
       .post(
         '/_capabilities',
         SupportedMimeType.JSON,
         this.handleCapabilities.bind(this),
-        { ...APPLIES_ARCHIVED_SEAL, anonymous: ANONYMOUS_CAPABILITY_CHECK },
+        {
+          name: 'capabilities.check',
+          level: 'read',
+          posture: {
+            ...APPLIES_ARCHIVED_SEAL,
+            anonymous: ANONYMOUS_CAPABILITY_CHECK,
+          },
+        },
       )
       .post(
         '/_cancel-indexing-job',
         SupportedMimeType.JSON,
         this.cancelIndexingJob.bind(this),
-        ACL_ONLY,
+        { name: 'indexing-job.cancel', level: 'write', posture: ACL_ONLY },
       )
-      .post(
-        '/_reindex',
-        SupportedMimeType.JSON,
-        this.queueReindex.bind(this),
-        ACL_ONLY,
-      )
+      .post('/_reindex', SupportedMimeType.JSON, this.queueReindex.bind(this), {
+        name: 'reindex.queue',
+        level: 'write',
+        posture: ACL_ONLY,
+      })
       .post(
         '/_full-reindex',
         SupportedMimeType.JSON,
         this.queueFullReindex.bind(this),
-        ACL_ONLY,
+        { name: 'full-reindex.queue', level: 'write', posture: ACL_ONLY },
       )
       .post(
         '/_invalidate',
         SupportedMimeType.JSONAPI,
         this.invalidateURLs.bind(this),
-        ACL_ONLY,
+        { name: 'urls.invalidate', level: 'write', posture: ACL_ONLY },
       )
       // An automation run's create and patch are staged in its overlay, and
       // its card removal is refused with the reason (see `#runRemovalRefusal`).
@@ -4753,46 +5023,56 @@ export class Realm {
         SupportedMimeType.CardJson,
         this.createCard.bind(this),
         {
-          ...APPLIES_ARCHIVED_SEAL,
-          anonymous: ANONYMOUS_CARD_CREATE,
-          takesRunWrites: true,
+          name: 'card.create',
+          level: 'write',
+          posture: {
+            ...APPLIES_ARCHIVED_SEAL,
+            anonymous: ANONYMOUS_CARD_CREATE,
+            takesRunWrites: true,
+          },
         },
       )
       .get('/.*', SupportedMimeType.CardJson, this.getCard.bind(this), {
-        ...APPLIES_ARCHIVED_SEAL,
-        anonymous: ANONYMOUS_CARD_READ,
+        name: 'card.read',
+        level: 'read',
+        posture: {
+          ...APPLIES_ARCHIVED_SEAL,
+          anonymous: ANONYMOUS_CARD_READ,
+        },
       })
       // The card+html, file-meta+html and markdown reads serve what the index
       // holds for a path without running an operation, so they are answered
       // on the realm ACL alone, as the file-meta read below is: a caller a
       // policy grant admits reads the card through the card+json read or the
       // search (see `CONSUMES_COARSE_OUTCOME`).
-      .get(
-        '/.*',
-        SupportedMimeType.CardHtml,
-        this.getCardHtml.bind(this),
-        ACL_ONLY,
-      )
+      .get('/.*', SupportedMimeType.CardHtml, this.getCardHtml.bind(this), {
+        name: 'card-html.read',
+        level: 'read',
+        posture: ACL_ONLY,
+      })
       .get(
         '/.*',
         SupportedMimeType.FileMetaHtml,
         this.getFileMetaHtml.bind(this),
-        ACL_ONLY,
+        { name: 'file-meta-html.read', level: 'read', posture: ACL_ONLY },
       )
-      .get(
-        '/.*',
-        SupportedMimeType.Markdown,
-        this.getCardMarkdown.bind(this),
-        ACL_ONLY,
-      )
+      .get('/.*', SupportedMimeType.Markdown, this.getCardMarkdown.bind(this), {
+        name: 'card-markdown.read',
+        level: 'read',
+        posture: ACL_ONLY,
+      })
       .patch(
         '/.+(?<!.json)',
         SupportedMimeType.CardJson,
         this.patchCardInstance.bind(this),
         {
-          ...APPLIES_ARCHIVED_SEAL,
-          anonymous: ANONYMOUS_CARD_UPDATE,
-          takesRunWrites: true,
+          name: 'card.update',
+          level: 'write',
+          posture: {
+            ...APPLIES_ARCHIVED_SEAL,
+            anonymous: ANONYMOUS_CARD_UPDATE,
+            takesRunWrites: true,
+          },
         },
       )
       .delete(
@@ -4800,9 +5080,13 @@ export class Realm {
         SupportedMimeType.CardJson,
         this.removeCard.bind(this),
         {
-          ...APPLIES_ARCHIVED_SEAL,
-          anonymous: ANONYMOUS_CARD_DELETE,
-          takesRunWrites: true,
+          name: 'card.delete',
+          level: 'write',
+          posture: {
+            ...APPLIES_ARCHIVED_SEAL,
+            anonymous: ANONYMOUS_CARD_DELETE,
+            takesRunWrites: true,
+          },
         },
       )
       // The card+source write, its octet-stream spelling and the card+source
@@ -4813,7 +5097,11 @@ export class Realm {
         '/.*',
         SupportedMimeType.CardSource,
         this.upsertCardSource.bind(this),
-        { ...APPLIES_ARCHIVED_SEAL, takesRunWrites: true },
+        {
+          name: 'source.write',
+          level: 'write',
+          posture: { ...APPLIES_ARCHIVED_SEAL, takesRunWrites: true },
+        },
       )
       // The octet-stream spelling of the card+source write: the same one-file
       // `update` operation, sent as bytes rather than text.
@@ -4821,37 +5109,44 @@ export class Realm {
         '/.*',
         SupportedMimeType.OctetStream,
         this.upsertBinaryFile.bind(this),
-        { ...APPLIES_ARCHIVED_SEAL, takesRunWrites: true },
+        {
+          name: 'binary.write',
+          level: 'write',
+          posture: { ...APPLIES_ARCHIVED_SEAL, takesRunWrites: true },
+        },
       )
-      .get(
-        '/.*',
-        SupportedMimeType.FileMeta,
-        this.getFileMeta.bind(this),
-        ACL_ONLY,
-      )
+      .get('/.*', SupportedMimeType.FileMeta, this.getFileMeta.bind(this), {
+        name: 'file-meta.read',
+        level: 'read',
+        posture: ACL_ONLY,
+      })
       .head(
         '/.*',
         SupportedMimeType.CardSource,
         this.getSourceOrRedirect.bind(this),
-        GRANTABLE_BYTES,
+        { name: 'source.head', level: 'read', posture: GRANTABLE_BYTES },
       )
       .get(
         '/.*',
         SupportedMimeType.CardSource,
         this.getSourceOrRedirect.bind(this),
-        GRANTABLE_BYTES,
+        { name: 'source.read', level: 'read', posture: GRANTABLE_BYTES },
       )
       .delete(
         '/.+',
         SupportedMimeType.CardSource,
         this.removeCardSource.bind(this),
-        { ...APPLIES_ARCHIVED_SEAL, takesRunWrites: true },
+        {
+          name: 'source.delete',
+          level: 'write',
+          posture: { ...APPLIES_ARCHIVED_SEAL, takesRunWrites: true },
+        },
       )
       .get(
         '.*/',
         SupportedMimeType.DirectoryListing,
         this.getDirectoryListing.bind(this),
-        COARSE_READ_ONLY,
+        { name: 'directory.list', level: 'read', posture: COARSE_READ_ONLY },
       );
 
     // Realm discovery: a `HEAD` on any path, in any `Accept` bucket without a
@@ -4879,9 +5174,17 @@ export class Realm {
             READINESS_CHECK_PATH,
             mimeType as SupportedMimeType,
             discovery,
-            OPERATIONAL_ENDPOINT,
+            {
+              name: 'readiness.head',
+              level: 'read',
+              posture: OPERATIONAL_ENDPOINT,
+            },
           )
-          .head('/.*', mimeType as SupportedMimeType, discovery);
+          .head('/.*', mimeType as SupportedMimeType, discovery, {
+            name: 'discovery.head',
+            level: 'read',
+            posture: {},
+          });
       }
     });
     // card+json is the one bucket where a `HEAD` is a read: a caller permitted
@@ -4893,15 +5196,20 @@ export class Realm {
     // a card, so a `HEAD` of it keeps the discovery answer instead of
     // reporting that the realm has no card there. Registered first, since the
     // catch-all below would otherwise claim it.
-    this.#router.head('/_search', SupportedMimeType.CardJson, async () => {
-      let requestContext = await this.createRequestContext();
-      return this.realmIdentityResponse(requestContext);
-    });
+    this.#router.head(
+      '/_search',
+      SupportedMimeType.CardJson,
+      async () => {
+        let requestContext = await this.createRequestContext();
+        return this.realmIdentityResponse(requestContext);
+      },
+      { name: 'search.head', level: 'read', posture: {} },
+    );
     this.#router.head(
       '/.*',
       SupportedMimeType.CardJson,
       this.headCard.bind(this),
-      CONSUMES_COARSE_OUTCOME,
+      { name: 'card.head', level: 'read', posture: CONSUMES_COARSE_OUTCOME },
     );
   }
 
@@ -8314,7 +8622,7 @@ export class Realm {
           return;
         }
 
-        // Same reservation `internalHandle` enforces for direct writes,
+        // Same reservation `Realm.clear` enforces for direct writes,
         // read from the one place it is stated.
         let reserved = reservedWriteDestination(localPath);
         if (reserved) {
@@ -9673,6 +9981,11 @@ export class Realm {
         transformed,
         batchEntry: {
           ...batchEntryFor(entry, definition),
+          // An update sent as an operation may name a type the card extends:
+          // its caller may know the card only by the type a grant names.
+          ...(definition.base === 'update'
+            ? { acceptsExtendedType: true }
+            : {}),
           // A create is staged in the directory the realm placed it in when
           // the gate judged it.
           ...(transformed.directory === undefined
@@ -10726,6 +11039,31 @@ export class Realm {
           }
           return await this.#requestDefinitionLookup.lookupDefinition(absolute);
         },
+        lookupAdoptionChain: async (codeRef, relativeTo) => {
+          let absolute = codeRefWithAbsoluteIdentifier(
+            codeRef,
+            relativeTo,
+            undefined,
+            this.#virtualNetwork,
+          );
+          if (!isResolvedCodeRef(absolute)) {
+            return undefined;
+          }
+          try {
+            return (
+              await this.#requestDefinitionLookup.lookupDefinitionEntry(
+                absolute,
+              )
+            ).types;
+          } catch (err: unknown) {
+            // A definition that can't be read just now is retried by the
+            // caller; one that doesn't exist leaves no chain to name.
+            if (isOperationFailure(err) && err.error.status === 503) {
+              throw err;
+            }
+            return undefined;
+          }
+        },
         // The same parse every card response reads its realm info from, minus
         // the half that response carries. An executor never opens the realm's
         // config document itself, for the reason it opens nothing else.
@@ -10809,6 +11147,44 @@ export class Realm {
     this.#perfLog.debug(
       `realm server ${this.url} startup in ${Date.now() - startTime} ms`,
     );
+  }
+
+  // Builds the realm's index again from scratch, as a boot does for a new
+  // index, after Postgres emptied its unlogged tables (`boxel_index` and
+  // `realm_generations` among them) in a crash recovery or a failover, which
+  // leaves this process running with no boot to notice. Resolves once the
+  // pass is queued, and rejects when it could not be; `indexing()` waits for
+  // the pass itself.
+  async rebuildLostIndex(): Promise<void> {
+    if (this.#skipBootIndex) {
+      return;
+    }
+    this.#log.warn(
+      `Realm ${this.url} lost its index in a database crash; indexing it from scratch`,
+    );
+    // Fresh: a pass that was running during the crash lost the rows it had
+    // staged (the pending tables are unlogged too), so it must not stand in
+    // for this one, which queues behind it instead and commits last.
+    let { published, completed } = this.#realmIndexUpdater.publishFullIndex(
+      this.#fromScratchIndexPriority,
+      { realmEvents: true, freshPass: true },
+    );
+    completed.then(
+      () => {
+        this.clearRealmIndexCaches();
+        this.broadcastRealmEvent({
+          eventName: 'index',
+          indexType: 'full',
+          realmURL: this.url,
+        });
+      },
+      (e: any) => {
+        this.#log.error(
+          `Realm ${this.url} failed indexing: error running from-scratch-index: ${e?.message}`,
+        );
+      },
+    );
+    await published;
   }
 
   // A changed root ignore file: the from-scratch pass rereads the rules and,
@@ -11049,22 +11425,67 @@ export class Realm {
       request.headers.delete('X-HTTP-Method-Override');
     }
 
-    let localPath = this.paths.local(new URL(request.url));
-    let requiredPermission: RequiredPermission = 'read';
-    if (localPath === '_permissions') {
-      requiredPermission = 'administer';
-    } else if (localPath === CAPABILITIES_PATH) {
-      // A `POST` because it carries a body, and the body is a list of
-      // questions. It writes nothing, so deriving its permission from the
-      // method the way every other `POST` does would refuse a caller who may
-      // read the realm the answer to "may I read this card?" — and would make
-      // the check unaskable in a realm with no policy, where every answer is
-      // the ACL's own and there is nothing to hide. Both lanes are settled
-      // inside the handler, which probes write for itself.
-      requiredPermission = 'read';
-    } else if (['PUT', 'PATCH', 'POST', 'DELETE'].includes(request.method)) {
-      requiredPermission = 'write';
+    let cleared = await this.clear(request, { isLocal, automation, search });
+    let { requestContext, level } = cleared;
+    if (isRefused(cleared)) {
+      // Answered through the one mapper, so a refusal's bytes are the same
+      // whether Clear decided it or a procedure returned it (ADR 055 §1.4).
+      // An OAuth refusal is worded with this resource's own challenge.
+      let oauth = this.#oauth;
+      return httpResponseFor(cleared.outcome, {
+        requestContext,
+        ...(oauth ? { challenge: (options) => oauth.challenge(options) } : {}),
+      });
     }
+    try {
+      return await this.#anonymous.charge(
+        request,
+        requestContext,
+        await cleared.dispatch.handle(),
+      );
+    } catch (e) {
+      // A refusal a handler threw as one of the refusal classes is answered
+      // as the value it is, through the same mapper. Anything else is no
+      // refusal and goes on up.
+      let refusal = refusalOf(requestContext, level, e);
+      if (!refusal) {
+        throw e;
+      }
+      return httpResponseFor(refusal, { requestContext });
+    }
+  }
+
+  // Clear: the one place the realm admits or refuses a call (ADR 056 §1.1).
+  // It chooses the route the call names, takes the level the call asks for
+  // from that route's descriptor, binds the route to the call once its run
+  // is admitted, and runs every check in one fixed order, which the refusal
+  // matrix records:
+  // run admission as one unit; OAuth admission (lookup, route map, scope,
+  // ceiling, assume-user); the run-write gate; the capture-URL token or the
+  // ACL, whose decision is recorded; the archived seal; policy and anonymous
+  // admission for a caller the ACL declined; a non-reader's `HEAD`; the
+  // index being available; and the anonymous budget. It answers with the
+  // clearance the call runs under and the dispatch that answers it, or with
+  // a refusal as a value, never a response (ADR 056 §1.2). The context it
+  // fills is what the route reads.
+  //
+  // `isLocal` is a realm-internal dispatch, which the ACL does not judge and
+  // no credential reaches. `automation` is a call carrying a run token
+  // (`handleAutomation`), admitted as the run or refused.
+  async clear(
+    request: Request,
+    {
+      isLocal,
+      automation = false,
+      search,
+    }: { isLocal: boolean; automation?: boolean } & InProcessRequestOptions,
+  ): Promise<Cleared> {
+    let localPath = this.paths.local(new URL(request.url));
+    // Choose: which route answers, from the method, path and media type
+    // alone, so the level is the route's own (ADR 055 §1.2) and is known
+    // before the run is admitted, which needs it.
+    let choice = this.#chooseRoute(request, localPath);
+    let level = choice.descriptor.level;
 
     let requestContext = await this.createRequestContext();
     if (isLocal) {
@@ -11073,40 +11494,46 @@ export class Realm {
     if (search) {
       requestContext.inProcessSearch = search;
     }
+    let dispatch: RequestDispatch | undefined;
+    let refused = (outcome: Refusal): Cleared => ({
+      outcome,
+      level,
+      requestContext,
+      ...(dispatch ? { dispatch } : {}),
+    });
 
     try {
       if (automation) {
-        requestContext.automationRun = await this.#admitRunCall(
-          request,
-          requiredPermission,
-        );
+        requestContext.automationRun = await this.#admitRunCall(request, level);
       }
-      let dispatch = this.#routeRequest(request, localPath, requestContext);
+      // Bind: the dispatch that answers, which reads the context the run
+      // admission filled.
+      dispatch = this.#bindRoute(choice, request, localPath, requestContext);
       if (!isLocal && !automation) {
         let oauthRefusal = await this.#admitOAuthToken(
           request,
           requestContext,
           dispatch,
-          requiredPermission,
+          level,
         );
         if (oauthRefusal) {
-          return oauthRefusal;
+          return refused(oauthRefusal);
         }
       }
       // A run's writes are staged, never written to the realm while it runs
       // (ADR 027 §1.2), so a run's write reaches only a route that stages
       // it, or one that answers why it can't (a card or file removal). Any
       // other route that would change the realm refuses the run here.
-      if (
-        requestContext.automationRun &&
-        requiredPermission === 'write' &&
-        !dispatch.takesRunWrites
-      ) {
+      let run = requestContext.automationRun;
+      if (run && level === 'write' && !dispatch.takesRunWrites) {
         this.#log.warn(
-          `run-token call ${request.method} ${maskLoggedURL(request.url)} refused: run ${requestContext.automationRun.runId} wrote through a route that doesn't stage its writes`,
+          `run-token call ${request.method} ${maskLoggedURL(request.url)} refused: run ${run.runId} wrote through a route that doesn't stage its writes`,
         );
+        // Refused before the permission check records whom the run acts as,
+        // so the refusal carries the run and that person itself.
         throw new AuthorizationError(
           "An automation run's writes are staged until the run commits them together, and this route doesn't stage its write",
+          { requester: runRequester(run), effectiveUser: run.actsAs },
         );
       }
       if (!isLocal) {
@@ -11131,7 +11558,7 @@ export class Realm {
           await this.#recordCoarsePermission(
             request,
             requestContext,
-            requiredPermission,
+            level,
             dispatch,
           );
         }
@@ -11165,11 +11592,14 @@ export class Realm {
         // rather than by the route: a route that would answer this caller with
         // a read a grant admits would then run that read in a sealed realm.
         if (requestContext.coarseAllowed && (await this.#isSealed(dispatch))) {
-          if (
-            request.method === 'HEAD' &&
-            !(await this.#readProbe(request, requestContext)).allowed
-          ) {
-            return this.realmIdentityResponse(requestContext);
+          if (request.method === 'HEAD') {
+            let discovery = await this.#headForNonReader(
+              request,
+              requestContext,
+            );
+            if (discovery) {
+              return refused(discovery);
+            }
           }
           throw new ArchivedRealmError(`Realm ${this.url} is archived`);
         }
@@ -11182,7 +11612,7 @@ export class Realm {
       if (requestContext.coarseAllowed === false) {
         if (
           !dispatch.consumesCoarseOutcome ||
-          requiredPermission === 'administer' ||
+          level === 'administer' ||
           !(await this.#admitsDespiteCoarseRefusal(
             request,
             requestContext,
@@ -11192,11 +11622,11 @@ export class Realm {
           let answer = await this.#refusalUnderPolicy(
             request,
             dispatch,
-            requiredPermission,
+            level,
             requestContext,
           );
           if (answer) {
-            return answer;
+            return refused(answer);
           }
           throw (
             requestContext.coarseRefusal ??
@@ -11226,48 +11656,59 @@ export class Realm {
       if (!isLocal && request.method === 'HEAD' && dispatch.coarseReadOnly) {
         let answer = await this.#headForNonReader(request, requestContext);
         if (answer) {
-          return answer;
+          return refused(answer);
         }
       }
       if (!this.#realmIndexQueryEngine) {
-        return systemError({
-          requestContext,
-          message: 'search index is not available',
-        });
+        let message = 'search index is not available';
+        return refused(
+          wordedRefusal(
+            requestContext,
+            'final',
+            systemError({ requestContext, message }),
+            message,
+          ),
+        );
       }
       // A caller admitted without a session whose address has no budget left
       // is answered before the request runs (see `AnonymousAdmission.callerFor`).
       let turnedAway = this.#anonymous.turnedAway(requestContext);
       if (turnedAway) {
-        return turnedAway;
+        return refused(
+          wordedRefusal(
+            requestContext,
+            'unauthenticated',
+            turnedAway,
+            `the caller was admitted without a session, and its address is turned away: ${requestContext.anonymousCaller?.turnedAway?.kind}`,
+          ),
+        );
       }
-      return await this.#anonymous.charge(
-        request,
+      return {
+        outcome: clearanceOf(requestContext, level),
+        dispatch,
+        level,
         requestContext,
-        await dispatch.handle(),
-      );
+      };
     } catch (e) {
-      // A refusal the pipeline or a handler threw as one of the refusal
-      // classes is answered as the value it is, through the one mapper, so
-      // its bytes are the same whether it was thrown here or returned by a
-      // procedure (ADR 055 §1.4). Anything else is no refusal and goes on up.
-      let refusal = refusalOf(requestContext, requiredPermission, e);
+      // A refusal a check threw as one of the refusal classes is the value
+      // it is, naming the caller the decision was about. Anything
+      // else is no refusal and goes on up.
+      let refusal = refusalOf(requestContext, level, e);
       if (!refusal) {
         throw e;
       }
-      return httpResponseFor(refusal, { requestContext });
+      return refused(refusal);
     }
   }
 
-  // Picks what answers an external or internal request, without running it.
-  // Every answer the realm gives past its authorization check is chosen here,
-  // so each one says whether it consumes the ACL's recorded outcome and the
-  // terminal assertion in `internalHandle` sees all of them.
-  #routeRequest(
-    request: Request,
-    localPath: LocalPath,
-    requestContext: RequestContext,
-  ): RequestDispatch {
+  // Chooses which route answers a request, from its method, path and media
+  // type alone: no permission, credential or run is read here, so the level
+  // the choice names is known before any of them is judged. Every answer the
+  // realm gives past its authorization check is chosen here, so each one
+  // says whether it consumes the ACL's recorded outcome and the terminal
+  // assertion in `Realm.clear` sees all of them. `#bindRoute` turns the
+  // choice into the dispatch that answers.
+  #chooseRoute(request: Request, localPath: LocalPath): RouteChoice {
     // Capture serving dispatches on the path prefix, not the router
     // table: the router keys routes on the Accept header, and the browser
     // requests this route must serve (`<img>` loads, og:image fetches)
@@ -11279,15 +11720,7 @@ export class Realm {
     // over a private realm's captures; no consumer of this route (image
     // loads, crawlers) sends HEAD.
     if (request.method === 'GET' && isCaptureServingPath(localPath)) {
-      return {
-        consumesCoarseOutcome: false,
-        handle: () =>
-          this.serveCapture(
-            request,
-            requestContext,
-            withoutCaptureServingPrefix(localPath),
-          ),
-      };
+      return { kind: 'capture', descriptor: CAPTURE_SERVE };
     }
     // Hashed scoped-CSS serving also dispatches on the path rather than
     // the router table: the request is a module load (`loader.import` of a
@@ -11319,26 +11752,130 @@ export class Realm {
       isHashedScopedCSSRequest(localPath)
     ) {
       return {
-        ...APPLIES_ARCHIVED_SEAL,
-        anonymous: ANONYMOUS_STYLESHEET,
+        kind: 'stylesheet',
+        descriptor: STYLESHEET_SERVE,
         described: SCOPED_CSS_SERVE,
-        handle: () => this.serveHashedScopedCSS(request, requestContext),
       };
     }
+    // A creation write to a reserved path is refused, whichever route the
+    // request names: as a bad request, or for an automation run as the run's
+    // commit refuses it (see `#bindRoute`, which knows whether the request
+    // is a run's).
+    let reservedWrite = ['PUT', 'PATCH', 'POST'].includes(request.method)
+      ? reservedWriteDestination(localPath)
+      : undefined;
+    // The permissions path belongs to the permissions routes. Any other
+    // request to it, including one a catch-all route takes for a card or a
+    // file, asks for administer as they do: a creation write is refused, and
+    // anything else reaches the route that claims it, or the file serve.
+    if (localPath === PERMISSIONS_PATH) {
+      let matched = this.#router.lookupRoute(request);
+      if (matched && matched.registered.path === `/${PERMISSIONS_PATH}`) {
+        return {
+          kind: 'route',
+          descriptor: matched.descriptor,
+          matched,
+          route: matched.registered,
+        };
+      }
+      if (reservedWrite) {
+        return {
+          kind: 'reserved-path',
+          descriptor: PERMISSIONS_PATH_REFUSAL,
+          reservedWrite,
+        };
+      }
+      let descriptor = PERMISSIONS_PATH_CATCH_ALL[entryModeOf(request.method)];
+      if (matched) {
+        return {
+          kind: 'route',
+          descriptor,
+          matched,
+          route: matched.registered,
+        };
+      }
+      return {
+        kind: 'fallback',
+        descriptor,
+        route: { method: request.method, mimeType: '*', path: '*' },
+      };
+    }
+    // A file the realm is part-way through assembling, or one a write that
+    // died left behind. It is never indexed, so serving it would hand back
+    // content the realm does not otherwise acknowledge exists.
+    if (isPartialWritePath(localPath)) {
+      return {
+        kind: 'partial-write-path',
+        descriptor: PARTIAL_WRITE_PATH[entryModeOf(request.method)],
+        ...(reservedWrite ? { reservedWrite } : {}),
+      };
+    }
+    // The capture serve above claims the whole `_capture/` subtree, so a
+    // realm file stored under it could never be read back — it would
+    // index, list, and answer every GET as an uncaptured miss. Refuse
+    // creation writes up front so the collision surfaces at write time
+    // (the `/_atomic` precheck enforces the same reservation for its
+    // operation hrefs). DELETE stays admitted as the recovery path for
+    // anything already stored there.
+    if (reservedWrite) {
+      return {
+        kind: 'reserved-path',
+        descriptor: RESERVED_PATH_REFUSAL,
+        reservedWrite,
+      };
+    }
+    let matched = this.#router.lookupRoute(request);
+    if (matched) {
+      return {
+        kind: 'route',
+        descriptor: matched.descriptor,
+        matched,
+        route: matched.registered,
+      };
+    }
+    // The health probe sent with no `Accept` its routes answer. It is told
+    // nothing is there, in the words the file serve uses for a path that
+    // holds nothing, rather than handed to that serve: an archived realm's
+    // seal lets this probe through, and the file serve would read what the
+    // realm stores at the probe's path. Coarse-read-only, as that serve is,
+    // so a caller the ACL refuses is answered as it would answer them.
+    if (this.#isBareReadinessProbe(request)) {
+      return { kind: 'bare-probe', descriptor: BARE_READINESS_PROBE };
+    }
+    // The raw file serve and the transpiled module serve, both of which read
+    // the stored bytes through the `readSource` operation, and any other
+    // method no route claimed.
+    return {
+      kind: 'fallback',
+      descriptor: UNROUTED[entryModeOf(request.method)],
+      route: { method: request.method, mimeType: '*', path: '*' },
+    };
+  }
+
+  // Binds a route choice to the request it answers, without running it: the
+  // dispatch, with the flags the choice's posture generates, the context the
+  // handler reads, and for an automation run's write, the answer the run
+  // gets. The context is read only here, so the choice itself needs none.
+  #bindRoute(
+    choice: RouteChoice,
+    request: Request,
+    localPath: LocalPath,
+    requestContext: RequestContext,
+  ): RequestDispatch {
+    let { name } = choice.descriptor;
     // A run's write to a reserved path is refused as the run's commit
     // refuses it (see `#runFileRefusal`), whichever route the request names.
     // The route takes the run's write, so the refusal is this answer rather
     // than the run gate's.
-    let runReserved =
-      this.#runOverlay(requestContext) &&
-      ['PUT', 'PATCH', 'POST'].includes(request.method)
-        ? reservedWriteDestination(localPath)
+    let reservedWrite =
+      choice.kind === 'partial-write-path' || choice.kind === 'reserved-path'
+        ? choice.reservedWrite
         : undefined;
-    if (runReserved) {
-      let detail = runReserved;
+    if (reservedWrite && this.#runOverlay(requestContext)) {
+      let detail = reservedWrite;
       return {
-        consumesCoarseOutcome: false,
-        takesRunWrites: true,
+        name: RUN_RESERVED_PATH_REFUSAL.name,
+        ...routeFlagsOf(RUN_RESERVED_PATH_REFUSAL.posture),
         handle: async () =>
           createResponse({
             body: JSON.stringify({
@@ -11359,99 +11896,92 @@ export class Realm {
           }),
       };
     }
-    // A file the realm is part-way through assembling, or one a write that
-    // died left behind. It is never indexed, so serving it would hand back
-    // content the realm does not otherwise acknowledge exists. Its `HEAD` is
-    // coarse-read-only, as the fallback serve's is, so a caller who may not
-    // read the realm gets the discovery answer here as on every other path.
-    if (isPartialWritePath(localPath)) {
-      return {
-        consumesCoarseOutcome: false,
-        coarseReadOnly: request.method === 'HEAD',
-        handle: async () => notFound(request, requestContext),
-      };
-    }
-    // The GET dispatch above claims the whole `_capture/` subtree, so a
-    // realm file stored under it could never be read back — it would
-    // index, list, and answer every GET as an uncaptured miss. Refuse
-    // creation writes up front so the collision surfaces at write time
-    // (the `/_atomic` precheck enforces the same reservation for its
-    // operation hrefs). DELETE stays admitted as the recovery path for
-    // anything already stored there.
-    let reserved = ['PUT', 'PATCH', 'POST'].includes(request.method)
-      ? reservedWriteDestination(localPath)
-      : undefined;
-    if (reserved) {
-      return {
-        consumesCoarseOutcome: false,
-        handle: async () => badRequest({ message: reserved, requestContext }),
-      };
-    }
-    let route = this.#router.lookupRoute(request);
-    if (route) {
-      let matched: Route = route;
-      let serve = () => this.#router.handle(request, requestContext, matched);
-      if (matched.grantableBytes && namesGrantableBytes(localPath)) {
+    let flags = routeFlagsOf(choice.descriptor.posture);
+    switch (choice.kind) {
+      case 'capture':
         return {
-          ...this.#grantableBytesDispatch(request, requestContext, serve),
-          route: matched.registered,
+          name,
+          ...flags,
+          handle: () =>
+            this.serveCapture(
+              request,
+              requestContext,
+              withoutCaptureServingPrefix(localPath),
+            ),
+        };
+      case 'stylesheet':
+        return {
+          name,
+          ...flags,
+          described: choice.described,
+          handle: () => this.serveHashedScopedCSS(request, requestContext),
+        };
+      case 'partial-write-path':
+        return {
+          name,
+          ...flags,
+          handle: async () => notFound(request, requestContext),
+        };
+      case 'reserved-path': {
+        let message = choice.reservedWrite;
+        return {
+          name,
+          ...flags,
+          handle: async () => badRequest({ message, requestContext }),
         };
       }
-      return {
-        route: matched.registered,
-        consumesCoarseOutcome: matched.consumesCoarseOutcome,
-        coarseReadOnly: matched.coarseReadOnly,
-        appliesArchivedSeal: matched.appliesArchivedSeal,
-        admitsVerifiedNonReaders: matched.admitsVerifiedNonReaders,
-        operationalEndpoint: matched.operationalEndpoint,
-        answersWithoutCredentials: matched.operationalEndpoint,
-        takesRunWrites: matched.takesRunWrites,
-        ...(matched.anonymous ? { anonymous: matched.anonymous } : {}),
-        handle: serve,
-      };
+      case 'route': {
+        let { matched, route } = choice;
+        let serve = () => this.#router.handle(request, requestContext, matched);
+        if (flags.grantableBytes && namesGrantableBytes(localPath)) {
+          return {
+            ...this.#grantableBytesDispatch(request, requestContext, serve),
+            name,
+            route,
+          };
+        }
+        return {
+          name,
+          route,
+          ...flags,
+          answersWithoutCredentials: flags.operationalEndpoint,
+          handle: serve,
+        };
+      }
+      case 'bare-probe':
+        return {
+          name,
+          ...flags,
+          handle: async () =>
+            notFound(
+              request,
+              requestContext,
+              `${this.#virtualNetwork.unresolveURL(request.url)} not found`,
+            ),
+        };
+      case 'fallback': {
+        // A `GET` or a `HEAD` of a file or a card's document is divided from
+        // the rest as the card+source read's is: it consumes the ACL's
+        // outcome, and the gate decides its read. Nothing else here consumes
+        // it, so a caller the ACL refused is refused as it refused them, and
+        // for a `GET` and a `HEAD` that refusal is the one a coarse-read-only
+        // route gives.
+        let serve = () => this.fallbackHandle(request, requestContext);
+        if (flags.grantableBytes && namesGrantableBytes(localPath)) {
+          return {
+            ...this.#grantableBytesDispatch(request, requestContext, serve),
+            name,
+            route: choice.route,
+          };
+        }
+        return {
+          name,
+          route: choice.route,
+          ...flags,
+          handle: serve,
+        };
+      }
     }
-    // The health probe sent with no `Accept` its routes answer. It is told
-    // nothing is there, in the words the file serve uses for a path that
-    // holds nothing, rather than handed to that serve: an archived realm's
-    // seal lets this probe through, and the file serve would read what the
-    // realm stores at the probe's path. Coarse-read-only, as that serve is,
-    // so a caller the ACL refuses is answered as it would answer them.
-    if (this.#isBareReadinessProbe(request)) {
-      return {
-        consumesCoarseOutcome: false,
-        coarseReadOnly: true,
-        operationalEndpoint: true,
-        handle: async () =>
-          notFound(
-            request,
-            requestContext,
-            `${this.#virtualNetwork.unresolveURL(request.url)} not found`,
-          ),
-      };
-    }
-    // The raw file serve and the transpiled module serve, both of which read
-    // the stored bytes through the `readSource` operation, and any other
-    // method no route claimed. A `GET` or a `HEAD` of a file or a card's
-    // document is divided from the rest as the card+source read's is: it
-    // consumes the ACL's outcome, and the gate decides its read. Nothing else
-    // here consumes it, so a caller the ACL refused is refused as it refused
-    // them, and for a `GET` and a `HEAD` that refusal is the one a
-    // coarse-read-only route gives.
-    let serve = () => this.fallbackHandle(request, requestContext);
-    let reads = request.method === 'GET' || request.method === 'HEAD';
-    let fallbackRoute = { method: request.method, mimeType: '*', path: '*' };
-    if (reads && namesGrantableBytes(localPath)) {
-      return {
-        ...this.#grantableBytesDispatch(request, requestContext, serve),
-        route: fallbackRoute,
-      };
-    }
-    return {
-      route: fallbackRoute,
-      consumesCoarseOutcome: false,
-      coarseReadOnly: reads,
-      handle: serve,
-    };
   }
 
   // What answers a byte route's read of a path whose bytes a `readSource`
@@ -11475,7 +12005,7 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
     serve: () => Promise<ResponseWithNodeStream>,
-  ): RequestDispatch {
+  ): Omit<RequestDispatch, 'name'> {
     return {
       consumesCoarseOutcome: true,
       anonymous: ANONYMOUS_BYTES_READ,
@@ -11524,7 +12054,7 @@ export class Realm {
 
   // The realm ACL's decision on an external request, recorded on the request
   // context. The decision is the one `checkPermission` makes; an ACL refusal
-  // is kept to be answered after routing (see `internalHandle`), while a
+  // is kept to be answered after routing (see `Realm.clear`), while a
   // credential the realm cannot accept is still refused here. `dispatch` is
   // what will answer the request, which decides whether it needs credentials
   // at all.
@@ -11573,7 +12103,7 @@ export class Realm {
   // refusal on it, and the gate refuses whatever no grant admits. The hashed
   // stylesheet serve resolves no operation, and serves whoever is admitted
   // here, since a stylesheet goes with the markup a grant serves (see
-  // `#routeRequest`). So a caller is admitted only where a policy has them to
+  // `#chooseRoute`). So a caller is admitted only where a policy has them to
   // judge:
   //
   // - The realm names a policy. A realm with none answers every refusal
@@ -11687,12 +12217,15 @@ export class Realm {
   //   route, is told nothing is there. That is what such a caller is told of
   //   a card no grant admits, and of a card that does not exist, so the
   //   routes no grant reaches say no more than the ones a grant might.
+  //
+  // The answer is the ACL's refusal, with the kind it has at this level,
+  // carried as the response the policy words it with.
   async #refusalUnderPolicy(
     request: Request,
     dispatch: RequestDispatch,
     requiredPermission: RequiredPermission,
     requestContext: RequestContext,
-  ): Promise<Response | undefined> {
+  ): Promise<Refusal | undefined> {
     let refusal = requestContext.coarseRefusal;
     let unauthenticated =
       refusal instanceof CoarseAuthenticationRequired &&
@@ -11703,15 +12236,20 @@ export class Realm {
       requiredPermission === 'read';
     if (
       requiredPermission === 'administer' ||
+      !refusal ||
       !(unauthenticated || unreadable) ||
       (await this.getRealmPolicy()) === undefined
     ) {
       return undefined;
     }
-    if (!unauthenticated) {
-      return notFound(request, requestContext);
-    }
-    return this.#authenticationRequired(requestContext);
+    return wordedRefusal(
+      requestContext,
+      coarseRefusalKindOf(refusal, requiredPermission),
+      unauthenticated
+        ? this.#authenticationRequired(requestContext)
+        : notFound(request, requestContext),
+      refusal.message,
+    );
   }
 
   // What a realm with a policy tells a request that authenticated nobody and
@@ -11740,15 +12278,24 @@ export class Realm {
   // a caller is given the discovery answer instead, as a `HEAD` of a card they
   // may not read is, so the route says nothing about the path. That answer
   // carries the realm-identity headers, which are all a client discovering
-  // the realm before it holds credentials reads.
+  // the realm before it holds credentials reads. The refusal is the read
+  // probe's, with its kind, carried as that answer.
   async #headForNonReader(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response | undefined> {
+  ): Promise<Refusal | undefined> {
     let probe = await this.#readProbe(request, requestContext);
-    return probe.allowed
-      ? undefined
-      : this.realmIdentityResponse(requestContext);
+    if (probe.allowed) {
+      return undefined;
+    }
+    return wordedRefusal(
+      requestContext,
+      refusalKindOf(probe.refusal, 'read') ?? 'final',
+      this.realmIdentityResponse(requestContext),
+      probe.refusal instanceof Error
+        ? probe.refusal.message
+        : 'the caller may not read the realm',
+    );
   }
 
   // What a byte route tells a caller the realm ACL would not let read the
@@ -11814,40 +12361,34 @@ export class Realm {
     );
   }
 
-  // Every route with whether it consumes the realm ACL's recorded outcome,
-  // for checking that set without reaching each route: the router's routes,
-  // the hashed stylesheet serve, then the fallback file and module serve per
-  // method. The stylesheet serve is the one path-prefix dispatch in
-  // `#routeRequest` that consumes it; the others consume nothing and are not
-  // listed.
+  // Every route with its name, the level it asks for and whether it consumes
+  // the realm ACL's recorded outcome, for checking that set without reaching
+  // each route: the router's routes, the hashed stylesheet serve, then the
+  // fallback file and module serve per method. The stylesheet serve is the
+  // one path-prefix dispatch in `#chooseRoute` that consumes it; the others
+  // consume nothing and are not listed.
   routeDescriptions(): DispatchDescription[] {
+    let describe = <
+      At extends Pick<DispatchDescription, 'method' | 'mimeType' | 'path'>,
+    >(
+      { name, level, posture }: RouteDescriptor,
+      at: At,
+    ): At & Omit<RouteDescription, 'method' | 'mimeType' | 'path'> => ({
+      ...at,
+      name,
+      level,
+      ...routeFlagsOf(posture),
+    });
     return [
       ...this.#router.routes(),
-      {
-        ...SCOPED_CSS_SERVE,
-        consumesCoarseOutcome: true,
-        coarseReadOnly: false,
-        appliesArchivedSeal: true,
-        admitsVerifiedNonReaders: false,
-        grantableBytes: false,
-        operationalEndpoint: false,
-        aclOnly: false,
-        takesRunWrites: false,
-        anonymous: ANONYMOUS_STYLESHEET,
-      },
-      ...ROUTER_METHODS.map((method) => ({
-        method,
-        mimeType: '*' as const,
-        path: '*' as const,
-        consumesCoarseOutcome: false,
-        coarseReadOnly: method === 'GET' || method === 'HEAD',
-        appliesArchivedSeal: false,
-        admitsVerifiedNonReaders: false,
-        grantableBytes: method === 'GET' || method === 'HEAD',
-        operationalEndpoint: false,
-        aclOnly: false,
-        takesRunWrites: false,
-      })),
+      describe(STYLESHEET_SERVE, SCOPED_CSS_SERVE),
+      ...ROUTER_METHODS.map((method) =>
+        describe(UNROUTED[entryModeOf(method)], {
+          method,
+          mimeType: '*' as const,
+          path: '*' as const,
+        }),
+      ),
     ];
   }
 
@@ -11856,15 +12397,34 @@ export class Realm {
   // to. Undefined for a dispatch on the request's path that the list leaves
   // out (a capture, a reserved or partially written path), and for a request
   // the realm redirects or reads as another method before it dispatches.
-  async routeFor(
+  routeFor(
     request: Request,
-  ): Promise<{ method: string; mimeType: string; path: string } | undefined> {
-    let dispatch = this.#routeRequest(
+  ): { method: string; mimeType: string; path: string } | undefined {
+    let choice = this.#chooseRoute(
       request,
       this.paths.local(new URL(request.url)),
-      await this.createRequestContext(),
     );
-    return dispatch.route ?? dispatch.described;
+    switch (choice.kind) {
+      case 'route':
+      case 'fallback':
+        return choice.route;
+      case 'stylesheet':
+        return choice.described;
+      default:
+        return undefined;
+    }
+  }
+
+  // The name and level of the descriptor `request` would be judged under,
+  // without running it: a router route's, or that of a dispatch made on the
+  // request's path alone (a capture, a hashed stylesheet, a reserved or
+  // partially written path, the bare health probe, the fallback serve).
+  descriptorFor(request: Request): { name: string; level: RequiredPermission } {
+    let { name, level } = this.#chooseRoute(
+      request,
+      this.paths.local(new URL(request.url)),
+    ).descriptor;
+    return { name, level };
   }
 
   // Requests for the root of the realm without a trailing slash aren't
@@ -13225,7 +13785,7 @@ export class Realm {
   // the only public reference — MediaCache hashes surface solely as ETags —
   // so a re-capture changes what the URL serves, never the URL itself.
   //
-  // Beyond realm read (enforced by internalHandle before dispatch), the
+  // Beyond realm read (enforced by `Realm.clear` before dispatch), the
   // captured instance or file must be live: this gives per-instance ACLs a
   // place to land, and captures of a deleted source stop serving the moment
   // its index tombstone appears, ahead of GC reclaiming their artifacts. The
@@ -13250,7 +13810,7 @@ export class Realm {
     );
     let searchParams = new URL(request.url).searchParams;
     // The capture-URL token is an authorization credential, not addressing —
-    // verified upstream in internalHandle. Dropped here so it reaches neither
+    // verified upstream in `Realm.clear`. Dropped here so it reaches neither
     // the `name=` exclusivity check nor the capture-spec parse (which refuses
     // unknown params by name), and so it can never enter the ledger identity.
     searchParams.delete(CAPTURE_URL_TOKEN_PARAM);
@@ -15123,43 +15683,38 @@ export class Realm {
   // realm also gets rather than falling back to an anonymous read; one whose
   // scopes don't reach the route or the permission it needs, `403
   // insufficient_scope`. Undefined when the request carries no OAuth token,
-  // or carries one that was admitted.
+  // or carries one that was admitted; otherwise the refusal as a value,
+  // which Clear answers with, and which the pipeline words through the one
+  // mapper with this resource's own challenge.
   async #admitOAuthToken(
     request: Request,
     requestContext: RequestContext,
     dispatch: RequestDispatch,
     requiredPermission: RequiredPermission,
-  ): Promise<Response | undefined> {
+  ): Promise<Refusal | undefined> {
     let oauth = this.#oauth;
     if (!oauth) {
       return undefined;
     }
-    // The refusal as a value, answered through the one mapper, which words
-    // the challenge with this resource's own. Every OAuth refusal is final:
-    // the token's scopes only narrow what its user may do (ADR 021 §1.5),
-    // and neither the realm's policy nor its anonymous admission is asked
-    // about a token the realm refused, on a public realm as on any other. A
-    // refusal after the lookup keeps the caller it refused. The message is
-    // the value's, for whatever reads the refusal in process: the response
-    // words every OAuth reason from its code alone.
+    // Every OAuth refusal is final: the token's scopes only narrow what its
+    // user may do (ADR 021 §1.5), and neither the realm's policy nor its
+    // anonymous admission is asked about a token the realm refused, on a
+    // public realm as on any other. A refusal after the lookup keeps the
+    // caller it refused. The message is the value's, for whatever reads the
+    // refusal in process: the response words every OAuth reason from its
+    // code alone.
     let refuse = (
       reason: RefusalReason,
       message: string,
       caller?: NonNullable<RequestContext['oauthCaller']>,
-    ): Response => {
-      let refusal: Refusal = {
-        refusal: true,
-        kind: 'final',
-        reason,
-        requester: caller ? oauthRequester(caller) : { kind: 'unidentified' },
-        ...(caller ? { effectiveUser: caller.user } : {}),
-        message,
-      };
-      return httpResponseFor(refusal, {
-        requestContext,
-        challenge: (options) => oauth.challenge(options),
-      });
-    };
+    ): Refusal => ({
+      refusal: true,
+      kind: 'final',
+      reason,
+      requester: caller ? oauthRequester(caller) : { kind: 'unidentified' },
+      ...(caller ? { effectiveUser: caller.user } : {}),
+      message,
+    });
     let notInHeader = () => {
       this.#log.info(
         `OAuth token refused for ${request.method} ${maskLoggedURL(request.url)}: not in the header`,
@@ -15281,11 +15836,7 @@ export class Realm {
         oauthCaller,
       );
     }
-    if (
-      requiredPermission === 'administer' ||
-      !permissionCeiling ||
-      (requiredPermission === 'write' && permissionCeiling !== 'write')
-    ) {
+    if (exceedsCeiling(permissionCeiling, requiredPermission)) {
       let message = `requires ${requiredPermission}, scopes allow ${permissionCeiling ?? 'nothing'}`;
       this.#log.info(`OAuth token refused for ${described}: ${message}`);
       this.#oauthRefused(oauth, caller, 'insufficient-scope');
@@ -15398,8 +15949,10 @@ export class Realm {
   // caller's user, with that user's effective permissions, read fresh, as a
   // session's user is. Its grant was checked by the lookup, against the
   // user's OAuth cutoff, so `isSessionRevoked` is never asked about it (ADR
-  // 021 §1.9). A probe for more than its scopes allow is refused outright,
-  // so no policy can admit it either.
+  // 021 §1.9). The ceiling its scopes set is decided by Clear before the ACL
+  // is asked (`exceedsCeiling`, ADR 056 §1.4), and a re-ask reads that record
+  // (`#permissionProbe`), so this asks only the ACL. A new ask after Clear
+  // goes through `#permissionProbe`, never here directly.
   async #checkOAuthCallerPermission(
     request: Request,
     requestContext: RequestContext,
@@ -15408,16 +15961,16 @@ export class Realm {
     warnRefusal: (message: string) => void,
   ): Promise<void> {
     let described = `${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')})`;
+    // Every caller has applied the ceiling before asking here, at this level,
+    // so this is not reached. It asserts that rather than deciding again: an
+    // ask that skipped the ceiling fails as a fault, never with the ACL's yes.
+    // The `administer` test narrows the level to the two the ACL answers.
     if (
       requiredPermission === 'administer' ||
-      !caller.permissionCeiling ||
-      (requiredPermission === 'write' && caller.permissionCeiling !== 'write')
+      exceedsCeiling(caller.permissionCeiling, requiredPermission)
     ) {
-      warnRefusal(
-        `auth failed for ${described}, OAuth client ${caller.clientId} for user ${caller.user} asked for ${requiredPermission}, which its scopes don't allow`,
-      );
-      throw new AuthorizationError(
-        'This OAuth token does not allow this action',
+      throw new Error(
+        `OAuth client ${caller.clientId} asked the ACL for ${requiredPermission} past its ceiling (${caller.permissionCeiling ?? 'nothing'}) without the ceiling being applied`,
       );
     }
     let realmPermissionChecker = new RealmPermissionChecker(
@@ -21835,6 +22388,14 @@ export class Realm {
     requestContext: RequestContext,
     action: 'read' | 'write',
   ): Promise<{ allowed: true } | { allowed: false; refusal: unknown }> {
+    // An OAuth caller's ceiling is Clear's decision (ADR 056 §1.4), recorded
+    // on the context when Clear admitted the call at its own level. A re-ask
+    // for more reads that record: it is refused outright, as a refusal the
+    // policy never judges, so a read-only token is never told it may write.
+    let { oauthCaller } = requestContext;
+    if (oauthCaller && exceedsCeiling(oauthCaller.permissionCeiling, action)) {
+      return { allowed: false, refusal: oauthCeilingRefusal() };
+    }
     try {
       await this.checkPermission(request, requestContext, action, {
         probe: true,
@@ -23871,8 +24432,10 @@ export class Realm {
   // whose type read may pass. In both cases a read starts an index of
   // realm.json that stores the whole tree. The commit that stores a tree
   // with other routes than the one before it has the stored HTML that read
-  // the routes rendered again (`Batch.renderAgainAtCommit`). The validation's warnings
-  // are for the server's log, not for a reader.
+  // the routes rendered again (`Batch.renderAgainAtCommit`). The answer also
+  // holds the validation's warnings, one for every route dropped or in
+  // doubt, so whoever wrote the routes can be told which of them the realm
+  // doesn't serve. A reader that only resolves paths ignores them.
   //
   // When the index can't be read, this answers 503 with `Retry-After`, as a
   // page does, never an empty tree: a reader would take that for a realm
@@ -23882,14 +24445,20 @@ export class Realm {
     requestContext: RequestContext,
   ): Promise<Response> {
     let routes: HostRoutesValidation['routes'];
+    let warnings: HostRoutesValidation['warnings'];
     try {
       // A render stores the addresses it works out from this answer. The
       // kept tree is dropped when this process hears of an index swap, which
       // can be after the swap's HTML job starts to render, so a render reads
       // the index.
-      ({ routes } = isDuringPrerenderRequest(request)
-        ? await this.#readHostRoutes()
-        : await this.getHostRoutes());
+      // A caller that asks with `noCache` reads the index for the same
+      // reason: it asks about a write whose index event it has just seen,
+      // and that event can reach it before this process hears of the swap.
+      ({ routes, warnings } =
+        isDuringPrerenderRequest(request) ||
+        new URL(request.url).searchParams.has('noCache')
+          ? await this.#readHostRoutes()
+          : await this.getHostRoutes());
     } catch (e) {
       if (!(e instanceof HostRoutesReadError)) {
         throw e;
@@ -23909,7 +24478,7 @@ export class Realm {
       });
     }
     return createResponse({
-      body: JSON.stringify({ routes }),
+      body: JSON.stringify({ routes, warnings }),
       init: {
         headers: {
           'content-type': SupportedMimeType.JSON,
@@ -24943,7 +25512,11 @@ export class Realm {
         // realm for a long time, so an index of realm.json reads it again.
         this.#indexRealmConfigForHostRoutes();
       }
-      return { routes: stored.routes, warnings: stored.warnings };
+      return {
+        routes: stored.routes,
+        warnings: stored.warnings,
+        ...(stored.statusCards ? { statusCards: stored.statusCards } : {}),
+      };
     }
     // An index written before the index stored host routes. Its rules are
     // validated without type definitions, so each field-match route is
@@ -26444,6 +27017,13 @@ export class Realm {
       } ${request.headers.get('Accept') ?? ''}`,
     );
   }
+}
+
+// The refusal an OAuth caller gets for asking more than its ceiling after
+// Clear. One class and one wording, since `#capabilityLanes` branches on the
+// class to keep such a refusal from the policy.
+function oauthCeilingRefusal(): AuthorizationError {
+  return new AuthorizationError('This OAuth token does not allow this action');
 }
 
 function visibilityOf(permissions: RealmPermissions): RealmVisibility {

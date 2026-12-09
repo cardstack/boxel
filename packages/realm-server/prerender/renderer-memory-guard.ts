@@ -44,6 +44,12 @@ export const RENDERER_MEMORY_GUARD_LIMIT_FRACTION = 0.75;
 // in a task near its limit is the one consuming it.
 export const RENDERER_MEMORY_GUARD_MIN_RENDERER_MB = 2_048;
 
+const LIMIT_SOURCE_LABELS: Record<MemoryLimit['source'], string> = {
+  cgroup: "container's cgroup limit",
+  task: "task's memory (--taskMemoryMb)",
+  machine: "machine's memory",
+};
+
 export interface RendererKill {
   pid: number;
   rendererMB: number;
@@ -117,7 +123,7 @@ export class RendererMemoryGuard {
         // Logged once: the guard acts relative to this limit, so a wrong one
         // makes it act too early or never, and this line is what shows it.
         log.info(
-          `prerender-memory-guard limitMB=${limitMB} (from the ${source === 'cgroup' ? "container's cgroup limit" : "machine's memory"}); acts at ${Math.round(limitMB * this.#limitFraction)}MB on a renderer of at least ${this.#minRendererMB}MB`,
+          `prerender-memory-guard limitMB=${limitMB} (from the ${LIMIT_SOURCE_LABELS[source]}); acts at ${Math.round(limitMB * this.#limitFraction)}MB on a renderer of at least ${this.#minRendererMB}MB`,
         );
       }
       let threshold = this.#limitMB * this.#limitFraction;

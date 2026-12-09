@@ -17,6 +17,7 @@ import { isCardErrorJSONAPI } from '@cardstack/runtime-common/error';
 import type { Loader } from '@cardstack/runtime-common/loader';
 
 import OperatorMode from '@cardstack/host/components/operator-mode/container';
+import { METHOD_REACH } from '@cardstack/host/lib/realm-runner/surfaces';
 import type CapabilitiesService from '@cardstack/host/services/capabilities';
 import InvokeCardOperationTool from '@cardstack/host/tools/invoke-card-operation';
 import RunRealmCodeTool from '@cardstack/host/tools/run-realm-code';
@@ -96,6 +97,9 @@ const CLASSROOM_MODULE = `
       set: { title: params('title') },
     };
 
+    // A patch of the classroom's fields, under a name a policy can grant.
+    @operation static revise = { base: 'update' };
+
     static isolated = class Isolated extends Component<typeof this> {
       @tracked renamed = false;
       get mayRename() {
@@ -118,6 +122,12 @@ const CLASSROOM_MODULE = `
         {{#if this.renamed}}<span data-test-renamed>Renamed</span>{{/if}}
       </template>
     };
+  }
+
+  // A classroom with benches. A grant on classrooms reaches it, and names
+  // its type as the classroom's.
+  export class Lab extends Classroom {
+    @field benches = contains(StringField);
   }
 
   // A student's place in a course. A school starts with none, so enrolling
@@ -197,6 +207,42 @@ const classroomPolicy: LooseSingleCardDocument = {
             { operation: 'read' },
             { operation: 'rename', where: TEACHES },
           ],
+        },
+      ],
+    },
+    meta: { adoptsFrom: REALM_POLICY },
+  },
+};
+
+// Lets a teacher rename their own classroom, and grants nobody a read of one,
+// so the classroom a rename acts on is one the caller can't load.
+const classroomRenameOnlyPolicy: LooseSingleCardDocument = {
+  data: {
+    type: 'card',
+    attributes: {
+      cardInfo: { name: 'Classrooms' },
+      rules: [
+        {
+          targetType: { module: `${DEFINITIONS}classroom`, name: 'Classroom' },
+          grants: [{ operation: 'rename', where: TEACHES }],
+        },
+      ],
+    },
+    meta: { adoptsFrom: REALM_POLICY },
+  },
+};
+
+// Lets any signed-in caller revise a classroom, a lab among them, and grants
+// nobody a read of one.
+const classroomReviseOnlyPolicy: LooseSingleCardDocument = {
+  data: {
+    type: 'card',
+    attributes: {
+      cardInfo: { name: 'Classrooms' },
+      rules: [
+        {
+          targetType: { module: `${DEFINITIONS}classroom`, name: 'Classroom' },
+          grants: [{ operation: 'revise' }],
         },
       ],
     },
@@ -1150,6 +1196,139 @@ return { title: card.attributes.title, source, exists };`,
     );
   });
 
+  // A script that makes each call the run-realm-code description can name,
+  // by its method. A method missing here fails the tests below, so a call
+  // the description comes to name gets a script before they pass.
+  const CALL_BY_METHOD: Record<string, string> = {
+    'images.generate': `realm.images.generate({ prompt: 'a cat', path: 'cat.png' })`,
+    'index.invalidate': `realm.index.invalidate('classrooms/room-204.json')`,
+    'index.reindex': `realm.index.reindex()`,
+    'index.fullReindex': `realm.index.fullReindex()`,
+    'index.cancelJob': `realm.index.cancelJob()`,
+    'fs.list': `realm.fs.list('')`,
+  };
+
+  // The methods a name in the description stands for: realm.<namespace>.*
+  // is each method of the namespace the runner has.
+  function methodsNamed(name: string): string[] {
+    let named = name.slice('realm.'.length);
+    return named.endsWith('.*')
+      ? Object.keys(METHOD_REACH).filter((method) =>
+          method.startsWith(named.slice(0, -1)),
+        )
+      : [named];
+  }
+
+  // The calls the run-realm-code description says the run refuses without
+  // direct write access, and without direct read access, each as the calls
+  // a script makes.
+  function describedRefusals() {
+    let { description } = new RunRealmCodeTool(
+      getService('tool-service').toolContext,
+    );
+    // The description leaves out the clause of a table that marks nothing,
+    // so each clause is read on its own and a missing one names no calls.
+    // A sentence that is there but doesn't parse throws, so a rewording
+    // fails rather than naming no calls.
+    let refusals = description.match(
+      /The run refuses some calls before they start: (.+?) \(the context says/,
+    )?.[1];
+    if (!refusals && description.includes('before they start')) {
+      throw new Error(`the refused calls don't parse: ${description}`);
+    }
+    let parts = refusals ? refusals.split(', and ') : [];
+    let clause = (access: string) =>
+      parts
+        .map(
+          (part) =>
+            part.match(
+              new RegExp(`^(.+) without direct ${access} access`),
+            )?.[1],
+        )
+        .find((names) => names) ?? '';
+    for (let part of parts) {
+      if (!/ without direct (write|read) access/.test(part)) {
+        throw new Error(`a refusal clause doesn't parse: ${part}`);
+      }
+    }
+    let calls = (names: string) =>
+      (names ? names.split(/, | and /) : []).flatMap((name) =>
+        methodsNamed(name).map((method) => {
+          let script = CALL_BY_METHOD[method];
+          if (!script) {
+            throw new Error(
+              `no script makes realm.${method}, which the description names as ${name}`,
+            );
+          }
+          return script;
+        }),
+      );
+    return { write: calls(clause('write')), read: calls(clause('read')) };
+  }
+
+  // Makes each call in its own try, so one refusal doesn't stop the rest, and
+  // answers each call's error message, or 'ran'.
+  async function outcomesInSchool(calls: string[]): Promise<string[]> {
+    return await runInSchool(
+      `let outcomes = [];\n` +
+        calls
+          .map(
+            (call) =>
+              `try { await ${call}; outcomes.push('ran'); } catch (e) { outcomes.push(e.message); }`,
+          )
+          .join('\n') +
+        `\nreturn outcomes;`,
+    );
+  }
+
+  let methodOf = (call: string) =>
+    call.slice('realm.'.length, call.indexOf('('));
+
+  test('a user who can only read is refused, before it starts, each call the run-realm-code description says needs direct write access', async function (assert) {
+    let { write, read } = describedRefusals();
+
+    await setupSchool({ enforcePermissions: true, readableByTestUser: true });
+    let asReader = await outcomesInSchool([...write, ...read]);
+    assert.deepEqual(
+      asReader,
+      [
+        ...write.map(
+          (call) =>
+            `You can only read this workspace; realm.${methodOf(call)} was not run`,
+        ),
+        ...read.map(() => 'ran'),
+      ],
+      'a reader is refused each call the description says needs write access, and makes the ones that need only read access',
+    );
+  });
+
+  test('a user the realm admits only through its policy is refused, before it starts, each call the run-realm-code description says needs direct access', async function (assert) {
+    let { write, read } = describedRefusals();
+
+    await setupSchool({ enforcePermissions: true });
+    await signInToSchoolAfresh();
+    let asPolicyOnly = await outcomesInSchool([...write, ...read]);
+    assert.deepEqual(
+      asPolicyOnly,
+      [
+        ...write.map(
+          (call) =>
+            `You can't write this workspace directly; realm.${methodOf(call)} ` +
+            `was not run. A change the realm's policy grants runs as an ` +
+            `operation, with realm.operations.invoke`,
+        ),
+        ...read.map(
+          (call) =>
+            `You can't read this workspace directly; realm.${methodOf(call)} ` +
+            `was not run. Read what the realm's policy grants with ` +
+            `realm.cards.get (a read grant), realm.cards.search (a query ` +
+            `grant) or realm.fs.readText (a readSource grant)`,
+        ),
+      ],
+      'a user the realm admits only through its policy is refused each of them',
+    );
+  });
+
   test('neither the Realm Runner nor the AI context reads realm info as the sign of a policy once the session that said a policy judges the user is gone', async function (assert) {
     await setupSchool({ enforcePermissions: true });
     await signInToSchoolAfresh();
@@ -1399,6 +1578,191 @@ return { title: card.attributes.title, source, exists };`,
     assert.true(
       refusal instanceof OperationsError,
       `the plain create, which the policy does not grant, is refused by the realm: ${String(refusal)}`,
+    );
+  });
+
+  test("a Realm Runner script runs a rename the policy grants on a classroom it doesn't let the user read, named with its type, and the realm refuses one it does not grant", async function (assert) {
+    let adapter = await setupSchool({
+      enforcePermissions: true,
+      policy: classroomRenameOnlyPolicy,
+    });
+    await signInToSchoolAfresh();
+
+    let { untyped, conflicting, renamed, refused } = await runInSchool(
+      `const type = { module: '${DEFINITIONS}classroom', name: 'Classroom' };
+let untyped;
+try {
+  await realm.operations.invoke('classrooms/room-204', 'rename', { title: 'Renamed' });
+} catch (e) {
+  untyped = e.message;
+}
+let conflicting;
+try {
+  await realm.operations.invokeBatchOperation([
+    { path: 'classrooms/room-204', type, operation: 'rename', payload: { title: 'One' } },
+    { path: 'classrooms/room-204', type: { module: type.module, name: 'Lab' }, operation: 'rename', payload: { title: 'Two' } },
+  ]);
+} catch (e) {
+  conflicting = e.message;
+}
+let [renamed] = await realm.operations.invokeBatchOperation([
+  { path: 'classrooms/room-204', type, operation: 'rename', payload: { title: 'Renamed' } },
+]);
+let refused;
+try {
+  await realm.operations.invoke('classrooms/room-205', 'rename', { title: 'Renamed' }, { type });
+} catch (e) {
+  refused = e.message;
+}
+return { untyped, conflicting, renamed: renamed.id, refused };`,
+    );
+    assert.true(
+      /did not load.*give the card's type/.test(untyped),
+      `without its type, the classroom the user can't read is refused before anything is sent, saying to name the type: ${untyped}`,
+    );
+    assert.true(
+      /give it different types/.test(conflicting),
+      `a batch naming one unreadable classroom with two types is refused before anything is sent: ${conflicting}`,
+    );
+    assert.strictEqual(
+      renamed,
+      ROOM_204,
+      'named with its type, the rename the policy grants runs, and answers the classroom it wrote',
+    );
+    assert.strictEqual(
+      await storedTitle(adapter, 'classrooms/room-204.json'),
+      'Renamed',
+      'and lands',
+    );
+    assert.true(
+      /no such target/.test(refused),
+      `the realm refuses the rename it does not grant: ${refused}`,
+    );
+    assert.strictEqual(
+      await storedTitle(adapter, 'classrooms/room-205.json'),
+      'Room 205',
+      'and nothing was written',
+    );
+  });
+
+  test("the AI assistant runs a rename the policy grants on a classroom it doesn't let the user read, named with its type, and the realm refuses one it does not grant", async function (assert) {
+    let adapter = await setupSchool({
+      enforcePermissions: true,
+      policy: classroomRenameOnlyPolicy,
+    });
+    await signInToSchoolAfresh();
+
+    let tool = new InvokeCardOperationTool(
+      getService('tool-service').toolContext,
+    );
+    // The type as the AI context names it, from the policy's rule.
+    let type = { module: `${DEFINITIONS}classroom`, name: 'Classroom' };
+
+    // The plain create mints the card's own type, which the named type may
+    // only be one it extends, so it is pointed at the type instead.
+    let createRefusal: unknown;
+    try {
+      await tool.execute({
+        cardId: ROOM_204,
+        type,
+        operation: 'create',
+        payload: { title: 'Room 300' },
+      } as any);
+    } catch (e) {
+      createRefusal = e;
+    }
+    assert.true(
+      /on the type itself/.test(String(createRefusal)),
+      `the plain create through a classroom the user can't read is refused before anything is sent: ${String(createRefusal)}`,
+    );
+
+    let result = await tool.execute({
+      cardId: ROOM_204,
+      type,
+      operation: 'rename',
+      payload: { title: 'Renamed' },
+    } as any);
+    assert.strictEqual(
+      result.cardId,
+      ROOM_204,
+      'the rename the policy grants runs, and answers the classroom it wrote',
+    );
+    assert.strictEqual(
+      await storedTitle(adapter, 'classrooms/room-204.json'),
+      'Renamed',
+      'and lands',
+    );
+
+    let refusal: unknown;
+    try {
+      await tool.execute({
+        cardId: ROOM_205,
+        type,
+        operation: 'rename',
+        payload: { title: 'Renamed' },
+      } as any);
+    } catch (e) {
+      refusal = e;
+    }
+    assert.true(
+      refusal instanceof OperationsError,
+      `the rename the policy does not grant is refused by the realm: ${String(refusal)}`,
+    );
+    assert.strictEqual(
+      await storedTitle(adapter, 'classrooms/room-205.json'),
+      'Room 205',
+      'and nothing was written',
+    );
+  });
+
+  test("the AI assistant runs an update the policy grants on classrooms on a lab it doesn't let the user read, named with the classroom's type, and the lab stays a lab", async function (assert) {
+    let adapter = await setupSchool({
+      enforcePermissions: true,
+      policy: classroomReviseOnlyPolicy,
+      contents: {
+        'labs/lab-1.json': {
+          data: {
+            type: 'card',
+            attributes: { title: 'Lab 1', teacherIds: [], benches: '12' },
+            meta: {
+              adoptsFrom: {
+                module: rri(`${DEFINITIONS}classroom`),
+                name: 'Lab',
+              },
+            },
+          },
+        },
+      },
+    });
+    await signInToSchoolAfresh();
+
+    let tool = new InvokeCardOperationTool(
+      getService('tool-service').toolContext,
+    );
+    // The type as the AI context names it, from the policy's rule: the
+    // classroom, which the lab extends.
+    let result = await tool.execute({
+      cardId: `${SCHOOL}labs/lab-1`,
+      type: { module: `${DEFINITIONS}classroom`, name: 'Classroom' },
+      operation: 'revise',
+      payload: { attributes: { title: 'Chemistry lab' } },
+    } as any);
+
+    assert.strictEqual(
+      result.cardId,
+      `${SCHOOL}labs/lab-1`,
+      'the update the policy grants runs, and answers the lab it wrote',
+    );
+    let file = await adapter.openFile('labs/lab-1.json');
+    let { attributes, meta } = JSON.parse(file!.content as string).data;
+    assert.deepEqual(
+      {
+        title: attributes.title,
+        benches: attributes.benches,
+        type: meta.adoptsFrom.name,
+      },
+      { title: 'Chemistry lab', benches: '12', type: 'Lab' },
+      'the patch lands, and the lab keeps its own type and fields',
     );
   });
 });

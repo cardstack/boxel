@@ -16,8 +16,6 @@ interface Signature {
   };
 }
 
-// content-tag misparses angle brackets inside regex literals in .gts files,
-// so we use RegExp constructor instead.
 const AMP_RE = new RegExp('&', 'g');
 const LT_RE = new RegExp('<', 'g');
 const GT_RE = new RegExp('>', 'g');
@@ -33,10 +31,8 @@ function escapeHtml(unsafe: string): string {
     .replace(APOS_RE, '&#039;');
 }
 
-// content-tag misparses HTML tag literals in .gts files,
-// so we build span wrappers dynamically.
 function spanWrap(cls: string, content: string): string {
-  return `<${'span'} class="${cls}">${content}</${'span'}>`;
+  return `<span class="${cls}">${content}</span>`;
 }
 
 const KEY_RE = /(&quot;)((?:[^&]|&(?!quot;))*)(&quot;)\s*:/g;
@@ -58,7 +54,7 @@ function highlightJson(json: string): string {
   let placeholders: string[] = [];
 
   // Use a runtime-constructed sentinel to avoid control characters in regex
-  // literals (no-control-regex) and content-tag parse issues with regex literals.
+  // literals (no-control-regex).
   let PH = String.fromCharCode(0xe000);
   escaped = escaped.replace(KEY_RE, (_m, q1, inner, q2) => {
     let html = `${spanWrap('json-key', `${q1}${inner}${q2}`)}:`;
@@ -83,7 +79,6 @@ function highlightJson(json: string): string {
   escaped = escaped.replace(NULL_RE, () => spanWrap('json-null', 'null'));
 
   // Restore placeholders with the actual highlighted HTML.
-  // content-tag misparses regex literals in .gts files; use RegExp constructor.
   let PLACEHOLDER_RE = new RegExp(`${PH}PH(\\d+)${PH}`, 'g');
   escaped = escaped.replace(PLACEHOLDER_RE, (_m, idx) => placeholders[idx]);
 

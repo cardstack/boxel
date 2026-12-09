@@ -221,6 +221,31 @@ export function requesterOf(context: RequestContext): Requester {
   return { kind: 'unidentified' };
 }
 
+// A refusal the realm words as a finished response rather than as a reason
+// of its own (the policy-worded not-found and sign-in answers, a
+// non-reader's `HEAD`, the anonymous budget, the index being unavailable),
+// carried through the `http` escape hatch (ADR 055 §1.3, ADR 056 §1.2)
+// with the kind the decision had and the caller it was about, so an
+// in-process reader learns as much of it as the realm knows, and the mapper
+// answers the response unchanged.
+export function wordedRefusal(
+  context: RequestContext,
+  kind: RefusalKind,
+  response: Response,
+  message: string,
+): Refusal {
+  return {
+    refusal: true,
+    kind,
+    reason: { code: 'http', response },
+    requester: requesterOf(context),
+    ...(context.authenticatedUser
+      ? { effectiveUser: context.authenticatedUser }
+      : {}),
+    message,
+  };
+}
+
 // The requester an OAuth caller is, whether the realm admitted the caller
 // (and recorded it on the request context) or refused it after the lookup:
 // the user via its token or a tab's, with the client, and the limits the
