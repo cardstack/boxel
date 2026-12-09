@@ -428,6 +428,7 @@ module('timeline handler', () => {
               listingId: 'http://localhost:4201/test/Listing/1',
               listingName: 'My Listing',
               branchName: 'a1b2c3-my-listing',
+              realms: ['http://localhost:4201/alice-specs/'],
             },
             realm: 'http://localhost:4201/test/',
             userId: '@alice:localhost',
@@ -443,6 +444,16 @@ module('timeline handler', () => {
       publishedJobs.length,
       2,
       'enqueues collect-files and create-pr-card jobs for pr-listing-create',
+    );
+    assert.deepEqual(
+      (publishedJobs[0] as any).args.realms,
+      ['http://localhost:4201/alice-specs/'],
+      'the collect command holds sessions for the realms the trigger names',
+    );
+    assert.strictEqual(
+      (publishedJobs[1] as any).args.realms,
+      null,
+      "the bot's own create-pr-card command names none",
     );
     assert.strictEqual(
       createdBranches.length,

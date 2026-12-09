@@ -19,6 +19,9 @@ export interface EnqueueRunCommandOptions {
   realmURL: string;
   command: string;
   commandInput: Record<string, any> | null;
+  // Realms besides `realmURL` the command holds a session for, each held to
+  // `runAs`'s permissions there.
+  realms?: string[] | null;
   concurrencyGroup?: string;
 }
 
@@ -43,6 +46,7 @@ export function makeEnqueueRunCommand(
     realmURL,
     command,
     commandInput,
+    realms,
     concurrencyGroup,
   }) {
     let job = await enqueueRunCommandJob(
@@ -52,7 +56,7 @@ export function makeEnqueueRunCommand(
         runAs,
         command,
         commandInput,
-        realms: null,
+        realms: realms ?? null,
         dedupeKey: null,
       },
       queuePublisher,

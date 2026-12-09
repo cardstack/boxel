@@ -3,9 +3,11 @@ import { service } from '@ember/service';
 import { isCardInstance, rri } from '@cardstack/runtime-common';
 
 import HostBaseTool from '../lib/host-base-tool';
+import { realmsASubmissionReads } from '../utils/submission-realms';
 
 import SendBotTriggerEventTool from './bot-requests/send-bot-trigger-event';
 
+import type NetworkService from '../services/network';
 import type RealmService from '../services/realm';
 import type StoreService from '../services/store';
 import type * as BaseToolModule from '@cardstack/base/command';
@@ -26,6 +28,7 @@ export default class RetrySubmissionWorkflowTool extends HostBaseTool<
 > {
   @service declare private store: StoreService;
   @service declare private realm: RealmService;
+  @service declare private network: NetworkService;
 
   description =
     'Retry a failed submission workflow by re-emitting the bot trigger event into the original room.';
@@ -69,6 +72,11 @@ export default class RetrySubmissionWorkflowTool extends HostBaseTool<
       );
     }
 
+    let realms = await realmsASubmissionReads(listingId, {
+      network: this.network,
+      realm: this.realm,
+    });
+
     // Snapshot the prior failedStep so we can restore it if the send fails
     // — without it, the optimistic clear below would hide the Retry button
     // (canRetry requires prCreationError || failedStep) and strand the user.
@@ -95,6 +103,7 @@ export default class RetrySubmissionWorkflowTool extends HostBaseTool<
           workflowCardUrl: workflowCardId,
           workflowCardRealm:
             this.realm.realmOf(rri(workflowCardId)) ?? undefined,
+          ...(realms.length ? { realms } : {}),
         },
       });
     } catch (sendError: any) {
