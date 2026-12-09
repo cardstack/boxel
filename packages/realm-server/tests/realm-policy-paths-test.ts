@@ -1517,6 +1517,35 @@ module(basename(import.meta.filename), function (hooks) {
       }
     });
 
+    test('_capabilities tells a caller who can’t read the realm no create of theirs lands in a directory, granted or not', async function (assert) {
+      let pairs = [
+        { target: POST, operation: 'create', directory: 'blog/' },
+        { target: POST, operation: 'create', directory: 'drafts/' },
+      ];
+      let response = await request
+        .post(`${path(EDUCATION)}_capabilities`)
+        .set('Accept', SupportedMimeType.JSON)
+        .set('Content-Type', SupportedMimeType.JSON)
+        .set('Authorization', AUTH.teacher())
+        .send({ checks: pairs });
+      assert.strictEqual(response.status, 200, response.text);
+      let answers = (response.body as { checks: CapabilityAnswer[] }).checks;
+      assert.deepEqual(
+        answers.map(({ allowed, reason }) => [allowed, reason]),
+        [
+          [false, undefined],
+          [false, undefined],
+        ],
+        'inside the grant’s paths and outside them answer alike',
+      );
+      let created = await postCard('blog/', AUTH.teacher(), 'Aimed');
+      assert.notStrictEqual(
+        created.status,
+        201,
+        'the create agrees with the check',
+      );
+    });
+
     test('_capabilities refuses a pair that aims a stored card, or names two places', async function (assert) {
       for (let check of [
         { target: IN_BLOG, operation: 'update', directory: 'blog/' },

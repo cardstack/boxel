@@ -271,6 +271,13 @@ async function decide(
     };
   };
   try {
+    // A caller the realm places cards for never chooses where one lands (ADR
+    // 038 §1.4): the create route refuses one aimed beneath the realm's root.
+    // So a pair aimed at a directory asks about a create they can't make, and
+    // judging it there would tell them which directories a grant covers.
+    if (bare && (check.directory ?? '') !== '') {
+      return refused('operation-not-permitted');
+    }
     let target = targetFor(core, check.target);
     // A write the realm declines outright is judged and told as a
     // non-reader's, whatever the ACL says of this caller's reads. An
