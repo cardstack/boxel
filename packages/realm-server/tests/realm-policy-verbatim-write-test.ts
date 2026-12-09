@@ -195,46 +195,51 @@ function classroom(title: string, teacherIds: string[]) {
 const SCRIPT = "await realm.fs.writeText('imported.txt', 'done');\n";
 const AUTOMATION = `${EDUCATION}automations/nightly`;
 
-const AUTOMATION_CARD = JSON.stringify({
-  data: {
-    type: 'card',
-    attributes: {
-      cardInfo: { name: 'Nightly import' },
-      triggers: [
-        {
-          kind: 'cron',
-          label: 'nightly',
-          expression: '30 2 * * *',
-          timeZone: 'America/Chicago',
-          untilDate: null,
-          untilTime: null,
-          count: null,
-          date: null,
-          time: null,
-          webhookPath: null,
+function automationCard({
+  script = '../scripts/nightly.js',
+  expression = '30 2 * * *',
+}: { script?: string; expression?: string } = {}) {
+  return JSON.stringify({
+    data: {
+      type: 'card',
+      attributes: {
+        cardInfo: { name: 'Nightly import' },
+        triggers: [
+          {
+            kind: 'cron',
+            label: 'nightly',
+            expression,
+            timeZone: 'America/Chicago',
+            untilDate: null,
+            untilTime: null,
+            count: null,
+            date: null,
+            time: null,
+            webhookPath: null,
+          },
+        ],
+        operations: [],
+        caps: {
+          callApiCalls: 0,
+          responseBytes: 0,
+          resolveCalls: 0,
+          aiCredits: 0,
+          writes: 5,
+          seconds: 300,
+          dailyCredits: 50,
+          monthlyCredits: 500,
         },
-      ],
-      operations: [],
-      caps: {
-        callApiCalls: 0,
-        responseBytes: 0,
-        resolveCalls: 0,
-        aiCredits: 0,
-        writes: 5,
-        seconds: 300,
-        dailyCredits: 50,
-        monthlyCredits: 500,
+        params: [],
+        batchedAI: false,
+        batchDeadlineMinutes: null,
       },
-      params: [],
-      batchedAI: false,
-      batchDeadlineMinutes: null,
+      relationships: {
+        script: { links: { self: script } },
+      },
+      meta: { adoptsFrom: automationRef },
     },
-    relationships: {
-      script: { links: { self: '../scripts/nightly.js' } },
-    },
-    meta: { adoptsFrom: automationRef },
-  },
-});
+  });
+}
 
 module(basename(import.meta.filename), function (hooks) {
   let education: Realm;
@@ -274,7 +279,7 @@ module(basename(import.meta.filename), function (hooks) {
             'data/schedule.json': JSON.stringify({ day: 'Friday' }),
             'minutes.txt': 'Approved',
             'scripts/nightly.js': SCRIPT,
-            'automations/nightly.json': AUTOMATION_CARD,
+            'automations/nightly.json': automationCard(),
             'classrooms/room-204.json': classroom('Room 204', [TEACHER]),
             'classrooms/room-205.json': classroom('Room 205', [COLLEAGUE]),
             'bulletins/b1.json': card(relative.bulletin, {
@@ -1095,6 +1100,111 @@ module(basename(import.meta.filename), function (hooks) {
         `a direct writer still changes the script: ${status(admin)}`,
       );
       assert.strictEqual(await stored('scripts/nightly.js'), '// admin\n');
+
+      let explained = await request
+        .post(`${new URL(ORG).pathname}_operations`)
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .set('Accept', SupportedMimeType.BoxelOperations)
+        .set('Content-Type', SupportedMimeType.BoxelOperations)
+        .set(
+          'Authorization',
+          `Bearer ${createJWT(org, ORG_ADMIN, ['read', 'write', 'realm-owner'])}`,
+        )
+        .send(
+          JSON.stringify({
+            'boxel:operations': [
+              {
+                op: 'invoke',
+                'boxel:name': 'explain',
+                href: `${ORG}policies/files`,
+                data: {
+                  actor: TEACHER,
+                  target: `${EDUCATION}scripts/nightly.js`,
+                  operation: 'update',
+                },
+              },
+            ],
+          }),
+        );
+      assert.strictEqual(explained.status, 200, status(explained));
+      let explanation = (
+        explained.body as {
+          'atomic:results': { decision: string; reason: string }[];
+        }
+      )['atomic:results'][0];
+      assert.deepEqual(
+        [explanation.decision, explanation.reason],
+        ['denied', 'automation-script'],
+        'an explain names why the grant does not admit the update',
+      );
+    });
+
+    test('a card that doesn’t read as a declaration keeps its script closed to a grant', async function (assert) {
+      await pointAt('policies/files');
+      await switchOn();
+      await education.write(
+        'automations/nightly.json',
+        automationCard({ expression: 'not a schedule' }),
+      );
+      await education.indexing();
+      let written = await writeSource(
+        'scripts/nightly.js',
+        AUTH.teacher(),
+        '// grantee\n',
+      );
+      assert.strictEqual(
+        written.status,
+        404,
+        `the automation stays switched on and runs the script once its card reads again: ${status(written)}`,
+      );
+      assert.strictEqual(await stored('scripts/nightly.js'), SCRIPT);
+
+      // A card whose index row is an error carries no document there; its
+      // stored document still names the script.
+      let unindexable = JSON.parse(automationCard()) as {
+        data: { meta: { adoptsFrom: unknown } };
+      };
+      unindexable.data.meta.adoptsFrom = {
+        module: '../missing-module',
+        name: 'Missing',
+      };
+      await education.write(
+        'automations/nightly.json',
+        JSON.stringify(unindexable),
+      );
+      await education.indexing();
+      let erroring = await writeSource(
+        'scripts/nightly.js',
+        AUTH.teacher(),
+        '// grantee\n',
+      );
+      assert.strictEqual(
+        erroring.status,
+        404,
+        `so is a card whose index row is an error: ${status(erroring)}`,
+      );
+      assert.strictEqual(await stored('scripts/nightly.js'), SCRIPT);
+    });
+
+    test('a script link spelled with a query names the file a write targets', async function (assert) {
+      await pointAt('policies/files');
+      await education.write(
+        'automations/nightly.json',
+        automationCard({ script: '../scripts/nightly.js?v=1' }),
+      );
+      await education.indexing();
+      await switchOn();
+      let written = await writeSource(
+        'scripts/nightly.js',
+        AUTH.teacher(),
+        '// grantee\n',
+      );
+      assert.strictEqual(
+        written.status,
+        404,
+        `the run reads scripts/nightly.js, so the write is refused: ${status(written)}`,
+      );
+      assert.strictEqual(await stored('scripts/nightly.js'), SCRIPT);
     });
   });
 });

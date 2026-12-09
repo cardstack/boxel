@@ -10593,6 +10593,14 @@ export class Realm {
               virtualNetwork: this.#virtualNetwork,
               realmURL: this.url,
               fileURL: url.href,
+              readCardDocument: async (cardURL) => {
+                let card = new URL(`${cardURL}.json`);
+                return this.paths.inRealm(card)
+                  ? await this.operationCore.readFileAsText(
+                      this.paths.local(card),
+                    )
+                  : undefined;
+              },
             }),
         },
         targetRealm: (href) => this.#targetRealm(href),

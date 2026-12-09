@@ -26,6 +26,7 @@
 import {
   automationRef,
   readAutomationDeclaration,
+  readAutomationScript,
 } from './automation-declaration.ts';
 import { approvalsStillMatch } from './automation-key-approval.ts';
 import type { ReportAutomationChange } from './automation-change-events.ts';
@@ -41,7 +42,9 @@ import { trimExecutableExtension } from './executable-extensions.ts';
 import type { DefinitionLookup } from './definition-lookup.ts';
 import { internalKeyFor } from './index.ts';
 import { IndexQueryEngine } from './index-query-engine.ts';
+import { RealmPaths } from './paths.ts';
 import { ri, type RealmResourceIdentifier } from './realm-identifiers.ts';
+import type { CardResource } from './resource-types.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 
 export interface AutomationIndexHookArgs {
@@ -196,9 +199,23 @@ export function automationTouchedBy({
 }
 
 // Answers whether a switched-on automation in the realm at `realmURL` names
-// the file at `fileURL` as its script, as its card is indexed. Every
-// automation with a row counts, whatever its state: a paused one runs the
-// script again once a direct writer resumes it.
+// the file at `fileURL` (a served URL) as its script. Every automation with a
+// row counts, whatever its state: a paused one runs the script again once a
+// direct writer resumes it.
+//
+// The script is the one the card links, read on its own (see
+// `readAutomationScript`) from two places, and either one naming the file is
+// enough:
+//
+// - the card's index row, including one whose latest visit was withheld,
+//   which still holds the document an earlier visit recorded;
+// - the card's stored document (`readCardDocument`), which names the script
+//   a run will read next, even while the card's index row is an error or
+//   lags an edit. Only a direct writer writes an automation card (ADR 028
+//   §1.2), so what it stores is what an administrator chose.
+//
+// So a card that doesn't read as a declaration, which keeps its automation
+// switched on, never leaves its script open to a grant.
 //
 // The `automations` table is server-only, so a realm on another database has
 // no switched-on automations.
@@ -208,12 +225,16 @@ export async function switchedOnAutomationNamesScript({
   virtualNetwork,
   realmURL,
   fileURL,
+  readCardDocument,
 }: {
   dbAdapter: DBAdapter;
   definitionLookup: DefinitionLookup;
   virtualNetwork: VirtualNetwork;
   realmURL: string;
   fileURL: string;
+  // The stored document of the card at a served URL, as text, or undefined
+  // when nothing is stored there.
+  readCardDocument: (cardURL: string) => Promise<string | undefined>;
 }): Promise<boolean> {
   if (dbAdapter.kind !== 'pg') {
     return false;
@@ -225,17 +246,74 @@ export async function switchedOnAutomationNamesScript({
   if (automations.length === 0) {
     return false;
   }
-  let scriptOf = indexedScriptOf({
+  // A script is compared by the stored file it reads, as the realm reads it
+  // (`RealmPaths.local`), so a link spelled with a query, a fragment or
+  // percent-encoding names the same file as the path a write targets.
+  let paths = new RealmPaths(new URL(realmURL));
+  let localOf = (href: string): string | undefined => {
+    try {
+      return paths.local(new URL(href));
+    } catch {
+      return undefined;
+    }
+  };
+  let target = localOf(fileURL);
+  if (target === undefined) {
+    return false;
+  }
+  let engine = new IndexQueryEngine(
     dbAdapter,
     definitionLookup,
     virtualNetwork,
-  });
-  for (let { automationId } of automations) {
-    if ((await scriptOf(automationId)) === fileURL) {
-      return true;
+  );
+  let names = (
+    url: string,
+    instance: Pick<CardResource, 'id' | 'relationships'> | null | undefined,
+  ) => {
+    if (!instance) {
+      return false;
     }
+    let script = readAutomationScript(
+      { url, realmURL, instance },
+      virtualNetwork,
+    );
+    return (
+      script !== undefined &&
+      localOf(virtualNetwork.toURLHref(script)) === target
+    );
+  };
+  let answers = await Promise.all(
+    automations.map(async ({ automationId }) => {
+      let cardURL = virtualNetwork.toURLHref(automationId);
+      let [indexed, stored] = await Promise.all([
+        engine.getInstanceSource(new URL(cardURL)),
+        readCardDocument(cardURL),
+      ]);
+      return (
+        names(cardURL, indexed?.instance) ||
+        names(cardURL, storedCardResource(stored))
+      );
+    }),
+  );
+  return answers.some(Boolean);
+}
+
+// The `data` resource of a stored card document, or undefined for text that
+// isn't one.
+function storedCardResource(
+  text: string | undefined,
+): Pick<CardResource, 'id' | 'relationships'> | undefined {
+  if (text === undefined) {
+    return undefined;
   }
-  return false;
+  try {
+    let data = (JSON.parse(text) as { data?: unknown }).data;
+    return data && typeof data === 'object'
+      ? (data as Pick<CardResource, 'id' | 'relationships'>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // The URL of the script an automation's card names, as the card is indexed.
