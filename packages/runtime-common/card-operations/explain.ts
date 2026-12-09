@@ -73,6 +73,7 @@ import {
   EXPLAIN_CAP,
   OperationFailure,
   isDefinitionFreeBaseOperation,
+  isRealmPathOperation,
   isOperationFailure,
   refusalForNonReader,
   refusalSeenBy,
@@ -285,11 +286,21 @@ export async function explainOperation(
     target = canonicalizeTarget(
       targetCore,
       { kind: 'instance', url: realm.url.href },
-      {
-        rootNamesIndexCard: !isDefinitionFreeBaseOperation(question.operation),
-      },
+      isRealmPathOperation(question.operation)
+        ? { rootNamesIndexCard: false, keepsDirectory: true }
+        : {
+            rootNamesIndexCard: !isDefinitionFreeBaseOperation(
+              question.operation,
+            ),
+          },
     );
-    if (target.kind !== 'instance' || !(await exists(targetCore, target))) {
+    // A history operation reads a path whatever it holds now, a deleted one
+    // included, so its target needn't exist.
+    if (
+      target.kind !== 'instance' ||
+      (!isRealmPathOperation(question.operation) &&
+        !(await exists(targetCore, target)))
+    ) {
       throw noSuchTarget();
     }
   }

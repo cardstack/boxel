@@ -14,11 +14,11 @@ import { now } from '../clock.ts';
 import { logger } from '../log.ts';
 import type { CardResource } from '../resource-types.ts';
 import { extensionOfName } from '../file-def-code-ref.ts';
-import { baseFileRef } from '../constants.ts';
+import { baseFileRef, realmPathRef, realmPathTypeKey } from '../constants.ts';
 import { isModuleSource, policyFileDefCodeRef } from '../policy-file-def.ts';
 import { routesForField } from '../searchable-routes.ts';
 import { chainType } from './adoption-chain.ts';
-import { localPathFor, pathsFor } from './dispatch.ts';
+import { localPathFor, pathsFor, realmPathOf } from './dispatch.ts';
 import type { OperationCore, OperationScope } from './dispatch.ts';
 import type { AnonymousRateLimit } from '../anonymous-access.ts';
 import { ANONYMOUS_ACTOR } from './anonymous-actor.ts';
@@ -56,6 +56,7 @@ import {
 import {
   OperationFailure,
   isDefinitionFreeBaseOperation,
+  isRealmPathOperation,
   isWrite,
   travelsAsWrite,
   type BaseOperation,
@@ -249,6 +250,11 @@ export type GateSubject =
   // document is addressed through one of those extensions too. Every other
   // behavior treats this as unmatched.
   | { kind: 'file'; url: URL }
+  // A path in the realm that a history operation reads: a file, a directory
+  // (its URL ends in `/`) or the realm's root, whatever it holds now. It is
+  // matched on `RealmPath` alone, so only a rule naming `RealmPath` grants
+  // one, and a grant's `where` reads nothing of it.
+  | { kind: 'path'; url: URL }
   // A target no rule is matched against: a URL that does not parse.
   | { kind: 'unmatched' };
 
@@ -652,6 +658,9 @@ async function decide(
   if (base === 'explain' || base === 'validate') {
     return refuse('non-grantable');
   }
+  if (isRealmPathOperation(base)) {
+    return await decidePath(core, subject, name, base, scope, loaded, notes);
+  }
   if (subject.kind === 'unmatched' || !core.policy) {
     return refuse('unmatchable-target');
   }
@@ -901,6 +910,129 @@ async function decide(
   return 'grant' in admission
     ? { kind: 'granted', grant: admission }
     : admission;
+}
+
+// The gate's decision on a history operation, which reads a path rather than
+// a card or a file. It is matched on `RealmPath` alone, with no index row and
+// no bytes read: the path is all it needs, and a path may hold nothing now.
+// A grant's `where` reads nothing of the target, which the compile ensures,
+// so a condition is judged against the caller and the realm's settings.
+// Nothing here is a write, so nothing is left to a lock. A caller who isn't
+// signed in is never admitted: no grant opens a history operation to one.
+async function decidePath(
+  core: OperationCore,
+  subject: GateSubject,
+  name: string,
+  base: BaseOperation,
+  scope: GateScope,
+  loaded: LoadedPolicy | undefined,
+  notes: DecisionNotes | undefined,
+): Promise<GateDecision | GateRefusal> {
+  let { trace } = scope;
+  let refuse = (refusal: GateTraceRefusal): typeof GATE_REFUSED => {
+    trace?.refused(refusal);
+    notes?.refused(refusal);
+    return GATE_REFUSED;
+  };
+  if (
+    subject.kind !== 'path' ||
+    !core.policy ||
+    scope.caller.kind === 'anonymous'
+  ) {
+    return refuse('unmatchable-target');
+  }
+  let target = targetPathOf(core, subject, base);
+  if (!target) {
+    return refuse('unmatchable-target');
+  }
+  // No grant reaches the realm's config card or the card its policy key
+  // names, as `decide` holds for every other operation, so neither's history
+  // is opened by a grant whose paths cover it.
+  if (
+    target.kind === 'file' &&
+    (namesRealmConfigCard(core, subject.url) ||
+      (await namesPolicyCard(core.policy, subject.url)))
+  ) {
+    return refuse('authorization-infrastructure');
+  }
+  let { policy } = loaded ?? (await loadPolicy(core));
+  if (!policy) {
+    return refuse('no-grant');
+  }
+  let named = grantsNaming(policy, name);
+  if (named.length === 0) {
+    return refuse('no-grant');
+  }
+  if (!named.some((entry) => grantCoversPath(entry, target))) {
+    return refuse('outside-paths');
+  }
+  // Nor a path the realm ignores, whatever a grant's paths say.
+  if (await ignoresTarget(core, target)) {
+    return refuse('unmatchable-target');
+  }
+  let types = await realmPathTypeKeys(core.policy);
+  notes?.typed(types[0]);
+  let matched = await matchingGrants(
+    policy,
+    types,
+    name,
+    core.policy,
+    notes ? notes.alongside(trace) : trace,
+  );
+  let typeMatched = matched.length;
+  matched = matched.filter((entry) => {
+    let covers = grantCoversPath(entry, target);
+    if (!covers) {
+      trace?.outsidePaths(entry.grant);
+    }
+    return covers;
+  });
+  if (typeMatched > 0 && matched.length === 0) {
+    return refuse('outside-paths');
+  }
+  if (matched.length === 0) {
+    return refuse('no-grant');
+  }
+  let matchedOn: MatchedOn = { base, targetType: types[0] };
+  let unconditional = matched.find(({ grant }) => !grant.where);
+  if (unconditional) {
+    return { kind: 'granted', grant: unconditional, matchedOn };
+  }
+  let admission = await firstHolding(
+    core,
+    matched,
+    { input: undefined, instance: { id: subject.url.href } },
+    scope,
+    'gate',
+    notes,
+  );
+  return 'grant' in admission
+    ? { kind: 'granted', grant: admission, matchedOn }
+    : admission;
+}
+
+// The keys a history grant is matched on: `RealmPath`'s, as the index would
+// record them, and the one the policy compile keys its rules by. `RealmPath`
+// is no card, so no adoption chain records them. The gate, the granted-paths
+// listing and the capability check all match on these, so they agree.
+export async function realmPathTypeKeys(
+  access: OperationPolicyAccess,
+): Promise<string[]> {
+  let types = await access.typeKeys(realmPathRef);
+  return types.includes(realmPathTypeKey)
+    ? types
+    : [realmPathTypeKey, ...types];
+}
+
+// Whether `ref` is `RealmPath` itself, judged by the key of the ref as it
+// resolves, as the policy compile judges a rule's type. A type of that name
+// in some other module is not.
+export async function isRealmPathRef(
+  access: OperationPolicyAccess,
+  ref: ResolvedCodeRef,
+): Promise<boolean> {
+  let [key] = await access.typeKeys(ref);
+  return (await realmPathTypeKeys(access)).includes(key);
 }
 
 // What a decision left to the write lock was matched on, so the lock's record
@@ -2255,6 +2387,14 @@ export function targetPathOf(
         : undefined;
     return landing ? landingTarget(landing) : undefined;
   }
+  if (subject.kind === 'path') {
+    try {
+      let { path, directory } = realmPathOf(core, subject.url);
+      return { path, kind: directory ? 'directory' : 'file' };
+    } catch {
+      return undefined;
+    }
+  }
   if (subject.kind !== 'card' && subject.kind !== 'file') {
     return undefined;
   }
@@ -2973,7 +3113,20 @@ export async function storedCardChain(
   localPath: LocalPath,
 ): Promise<string[] | 'not-a-card' | undefined> {
   let content = await core.readFileAsText(localPath);
-  let resource = content === undefined ? undefined : cardResourceIn(content);
+  return content === undefined
+    ? 'not-a-card'
+    : await contentCardChain(core, localPath, content);
+}
+
+// The adoption chain of a card whose stored content at `localPath` is
+// `content`, judged as `storedCardChain` judges the bytes on disk. History
+// reads judge a file's content at a revision with it.
+export async function contentCardChain(
+  core: OperationCore,
+  localPath: LocalPath,
+  content: string,
+): Promise<string[] | 'not-a-card' | undefined> {
+  let resource = cardResourceIn(content);
   if (!resource) {
     return 'not-a-card';
   }
