@@ -20200,9 +20200,9 @@ export class Realm {
     // for a patch that changed nothing.
     let answerFromEcho = skipsIndexWait(request) || run !== undefined;
 
-    // A body that is not JSON is the caller's mistake, answered as the other
-    // bodies this route cannot use are; so is JSON that is not an object,
-    // which has no `data` to read.
+    // A body that isn't JSON is the caller's mistake, and gets a 400 like the
+    // other bodies this route can't use. JSON that isn't an object has no
+    // `data`, so it falls through to the not-a-card-document 400.
     let body: unknown;
     try {
       body = await request.json();
