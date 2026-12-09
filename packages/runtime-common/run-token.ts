@@ -41,8 +41,8 @@ export interface RunTokenClaim {
   // The most files the run may write, in every realm together: the
   // automation's `writes` cap.
   writesCap: number;
-  // Set on a token that finishes a commit decided for every realm together
-  // (ADR 026 §1.6): it admits only `/_run-commit`, for a realm of that
+  // Set on the apply token, which finishes a commit decided for every realm
+  // together (ADR 026 §1.6): it admits only `/_run-commit`, for a realm of that
   // commit whose batch hasn't landed, whether or not the run is still
   // running, and expires on its own clock rather than the run's time limit.
   applyOnly?: true;
@@ -52,8 +52,8 @@ export interface RunTokenClaim {
   // `/_run-commit-check`, under every check a run token's call takes. The
   // run's tab never holds it, and those routes refuse the token the tab
   // holds, so page code in the tab holds no token that commits the run's
-  // writes. (`/_run-commit` also admits an `applyOnly` token, which the
-  // worker mints for a decided commit and the tab never holds either.)
+  // writes. (`/_run-commit` also admits the apply token, `applyOnly`, which
+  // the worker mints for a decided commit and the tab never holds either.)
   commit?: true;
 }
 
