@@ -1,6 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
+import { SupportedMimeType } from '@cardstack/runtime-common';
 import { createJWT as createRealmServerJWT } from '../../utils/jwt.ts';
 import { realmSecretSeed, insertUser } from '../helpers/index.ts';
 import { endGrant } from '../../lib/oauth-provider/grants.ts';
@@ -651,15 +652,19 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       );
 
       // ...and nowhere a session goes.
-      for (let [method, path] of [
-        ['get', `${testRealmURL.pathname}_permissions`],
-        ['post', '/_realm-auth'],
-        ['get', '/_user'],
-        ['post', '/_run-command'],
-        ['post', '/_request-forward'],
-      ] as ['get' | 'post', string][]) {
+      for (let [method, path, accept] of [
+        [
+          'get',
+          `${testRealmURL.pathname}_permissions`,
+          SupportedMimeType.Permissions,
+        ],
+        ['post', '/_realm-auth', 'application/json'],
+        ['get', '/_user', 'application/json'],
+        ['post', '/_run-command', 'application/json'],
+        ['post', '/_request-forward', 'application/json'],
+      ] as ['get' | 'post', string, string][]) {
         let refused = await context.request[method](path)
-          .set('Accept', 'application/json')
+          .set('Accept', accept)
           .set('Authorization', tabToken);
         assert.true(
           [401, 403].includes(refused.status),
