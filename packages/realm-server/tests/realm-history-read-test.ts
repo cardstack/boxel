@@ -24,6 +24,7 @@ import { GitRealmHistoryReader } from '@cardstack/realm-historian/src/reader';
 import {
   createJWT,
   setupPermissionedRealmCached,
+  testRealmServerMatrixUserId,
   testRealmURLFor,
   waitUntil,
   withRealmPath,
@@ -57,6 +58,8 @@ module(basename(import.meta.filename), function () {
       permissions: {
         [writer]: ['read', 'write'],
         [reader]: ['read'],
+        // A user the test Matrix server has a profile for.
+        [testRealmServerMatrixUserId]: ['read', 'write'],
       },
       fileSystem: {},
       history: {
@@ -188,12 +191,12 @@ module(basename(import.meta.filename), function () {
       return `Bearer ${createJWT(testRealm, user, permissions)}`;
     }
 
-    async function write(path: string, content: string) {
+    async function write(path: string, content: string, author = writer) {
       let response = await request
         .post(`/${path}`)
         .set('Accept', SupportedMimeType.CardSource)
         .set('Content-Type', 'text/plain;charset=UTF-8')
-        .set('Authorization', auth(writer, ['read', 'write']))
+        .set('Authorization', auth(author, ['read', 'write']))
         .send(content);
       if (response.status !== 204) {
         throw new Error(`writing ${path} answered ${response.status}`);
@@ -296,6 +299,22 @@ module(basename(import.meta.filename), function () {
 
       let tooMany = await operations('readHistory', '/', { limit: 501 });
       assert.strictEqual(tooMany.status, 400, 'a limit above 500 is refused');
+    });
+
+    test("an answer names its authors' display names from their Matrix profiles", async function (assert) {
+      startHistorian();
+      await write('authored.txt', 'one\n', testRealmServerMatrixUserId);
+      await recorded();
+      let answer = await history('readHistory', '/authored.txt');
+      assert.strictEqual(
+        answer.revisions[0].author,
+        testRealmServerMatrixUserId,
+      );
+      assert.strictEqual(
+        typeof answer.authors[testRealmServerMatrixUserId],
+        'string',
+        `the author's display name is read: ${JSON.stringify(answer.authors)}`,
+      );
     });
 
     test('every answer says how far recording has got, and lists the writes still pending', async function (assert) {

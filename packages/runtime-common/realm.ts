@@ -10351,6 +10351,18 @@ export class Realm {
       recording: (path) => readRecordingStatus(this.#dbAdapter, this.url, path),
       displayNames: async (users) => {
         let names = new Map<string, string>();
+        // A profile lookup is authenticated, and answers nothing until the
+        // client has logged in, which nothing else may have done yet.
+        if (users.length > 0 && !this.#matrixClient.isLoggedIn()) {
+          try {
+            await this.#matrixClient.login();
+          } catch (e: unknown) {
+            this.#log.warn(
+              `history read could not log in to look up authors' display names: ${e instanceof Error ? e.message : String(e)}`,
+            );
+            return names;
+          }
+        }
         await Promise.all(
           users.map(async (user) => {
             let name = await this.#matrixClient.getDisplayName(user);
