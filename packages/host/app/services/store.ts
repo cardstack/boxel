@@ -1089,7 +1089,7 @@ export default class StoreService extends Service implements StoreInterface {
   // This method creates a new instance in the store and return the new card ID
   async create(
     doc: LooseSingleCardDocument,
-    opts?: TrackedCreateOptions,
+    opts?: TrackedCreateOptions & { clientRequestId?: string },
   ): Promise<string | CardErrorJSONAPI> {
     let adoptsFrom = doc.data.meta?.adoptsFrom;
     let waiterLabel = `create ${
@@ -1109,6 +1109,7 @@ export default class StoreService extends Service implements StoreInterface {
         opts: {
           localDir: opts?.localDir,
           dependencyTrackingContext: opts?.dependencyTrackingContext,
+          clientRequestId: opts?.clientRequestId,
         },
       });
       if (isCardInstance(cardOrError)) {
@@ -4212,6 +4213,8 @@ export default class StoreService extends Service implements StoreInterface {
       noCache?: boolean;
       localDir?: string;
       dependencyTrackingContext?: RuntimeDependencyTrackingContext;
+      // Sent with the save of a new card.
+      clientRequestId?: string;
       // Answer a card the realm cannot serve right now with the realm's answer
       // (the awaiting-index error, or the 503 it turns a read away with)
       // rather than an instance built from its stored source. For a caller
@@ -4250,6 +4253,7 @@ export default class StoreService extends Service implements StoreInterface {
           let maybeError = await this.persistAndUpdate(newInstance, {
             realm,
             localDir: opts?.localDir,
+            clientRequestId: opts?.clientRequestId,
           });
           if (!isCardInstance(maybeError)) {
             return maybeError;

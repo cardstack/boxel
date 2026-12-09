@@ -4,6 +4,7 @@ import type { RenderingTestContext } from '@ember/test-helpers';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
+import { aiToolContext } from '@cardstack/host/lib/host-base-tool';
 import type NetworkService from '@cardstack/host/services/network';
 
 import RealmService from '@cardstack/host/services/realm';
@@ -85,8 +86,12 @@ module('Integration | tools | write-text-file', function (hooks) {
   test('marks a file the AI assistant writes with its room and tool call', async function (assert) {
     let recorded = recordWrites();
     try {
-      let tool = new WriteTextFileTool(getService('tool-service').toolContext);
-      tool.aiToolCall = { roomId: '!room:localhost', toolCallId: 'call-7' };
+      let tool = new WriteTextFileTool(
+        aiToolContext(getService('tool-service').toolContext, {
+          roomId: '!room:localhost',
+          toolCallId: 'call-7',
+        }),
+      );
       await tool.execute({
         path: 'ai.txt',
         content: 'From the assistant',

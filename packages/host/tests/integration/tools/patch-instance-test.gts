@@ -20,6 +20,7 @@ import {
 import { APP_BOXEL_ACTIVE_LLM } from '@cardstack/runtime-common/matrix-constants';
 import type { RealmIndexQueryEngine } from '@cardstack/runtime-common/realm-index-query-engine';
 
+import { aiToolContext } from '@cardstack/host/lib/host-base-tool';
 import type ToolService from '@cardstack/host/services/tool-service';
 import PatchCardInstanceTool from '@cardstack/host/tools/patch-card-instance';
 
@@ -622,10 +623,13 @@ module('Integration | tools | patch-instance', function (hooks) {
         ['hassan', 'call-1'],
         ['jade', 'call-2'],
       ]) {
-        let tool = new PatchCardInstanceTool(toolService.toolContext, {
-          cardType: PersonDef,
-        });
-        tool.aiToolCall = { roomId, toolCallId: toolCallId! };
+        let tool = new PatchCardInstanceTool(
+          aiToolContext(toolService.toolContext, {
+            roomId,
+            toolCallId: toolCallId!,
+          }),
+          { cardType: PersonDef },
+        );
         await tool.execute({
           cardId: `${testRealmURL}Person/${name}`,
           patch: { attributes: { name: `${name}!` } },
@@ -673,10 +677,13 @@ module('Integration | tools | patch-instance', function (hooks) {
     let saved = false;
     this.onSave(() => (saved = true));
     try {
-      let tool = new PatchCardInstanceTool(toolService.toolContext, {
-        cardType: PersonDef,
-      });
-      tool.aiToolCall = { roomId, toolCallId: 'call-1' };
+      let tool = new PatchCardInstanceTool(
+        aiToolContext(toolService.toolContext, {
+          roomId,
+          toolCallId: 'call-1',
+        }),
+        { cardType: PersonDef },
+      );
       await tool.execute({
         cardId: `${testRealmURL}Person/hassan`,
         patch: { attributes: { name: 'Paper' } },

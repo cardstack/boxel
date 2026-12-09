@@ -20,6 +20,25 @@ export interface ResultAttachment {
   contentSize?: number;
 }
 
+const AI_TOOL_CALL = Symbol('ai-tool-call');
+
+export interface AiToolCall {
+  roomId: string;
+  toolCallId: string;
+}
+
+// A tool context for running a tool that answers the AI assistant's
+// `aiToolCall`. A tool hands its own context to each tool it builds, so every
+// write of the run, however deep, is marked as the assistant's.
+export function aiToolContext(
+  context: ToolContext,
+  aiToolCall: AiToolCall,
+): ToolContext {
+  let result = { ...context, [AI_TOOL_CALL]: aiToolCall };
+  setOwner(result, getOwner(context)!);
+  return result;
+}
+
 // A call in a tool's input that makes the tool wait for the user's click, and
 // the reason the approval panel shows for it.
 export interface ClickReason {
@@ -38,10 +57,12 @@ export default abstract class HostBaseTool<
 
   @service declare protected loaderService: LoaderService;
 
-  // The AI assistant's tool call this run answers, which the tool service
-  // sets when it runs the tool for a room. A tool that writes marks its
+  // The AI assistant's tool call this run answers, from the context the tool
+  // service runs it with (`aiToolContext`). A tool that writes marks its
   // writes with it, so the realm records them as the assistant's.
-  aiToolCall?: { roomId: string; toolCallId: string };
+  get aiToolCall(): AiToolCall | undefined {
+    return (this.toolContext as { [AI_TOOL_CALL]?: AiToolCall })[AI_TOOL_CALL];
+  }
 
   // Marks a write this run sends as the assistant's when the run answers a
   // tool call, and answers the client request id to send it with:
