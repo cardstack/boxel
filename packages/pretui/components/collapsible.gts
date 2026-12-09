@@ -140,9 +140,9 @@ export class Collapsible extends Component<CollapsibleSignature> {
         data-test-pretui-collapsible-trigger
         {{on 'click' this.toggle}}
       >
-        {{! The caret and the label sit on a shared baseline, so a label
-            that wraps keeps the caret beside its first line; the pair is
-            centred in the trigger as one. }}
+        {{! The caret is centered on the label's line box, so it stays level
+            with whatever the label holds (text, an icon, or both); the pair
+            is centered in the trigger as one. The label never wraps. }}
         <span class='pretui-collapsible-head'>
           {{#unless @hideCaret}}
             <span class='pretui-collapsible-caret' aria-hidden='true'></span>
@@ -236,7 +236,7 @@ export class Collapsible extends Component<CollapsibleSignature> {
         }
         .pretui-collapsible-head {
           display: inline-flex;
-          align-items: baseline;
+          align-items: center;
           gap: 0.5em;
           min-inline-size: 0;
         }
@@ -252,10 +252,7 @@ export class Collapsible extends Component<CollapsibleSignature> {
           block-size: 0.45em;
           border-inline-end: 1.5px solid currentColor;
           border-block-end: 1.5px solid currentColor;
-          /* The caret's empty box sits on the text baseline, so the closed
-             pose lifts it onto the label's optical center (and shifts it
-             left by 0.14em). */
-          transform: rotate(-45deg) translate(-0.02em, -0.18em);
+          transform: rotate(-45deg) translate(-0.1em, -0.1em);
           color: var(--muted-foreground);
           transition: transform var(--pretui-dur-snap, 180ms)
             var(--pretui-ease-snap, ease);
