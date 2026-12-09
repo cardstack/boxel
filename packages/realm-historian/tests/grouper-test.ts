@@ -18,7 +18,7 @@ const T0 = Date.parse('2026-11-10T12:00:00.000Z');
 const ALICE = '@alice:localhost';
 const BOB = '@bob:localhost';
 const CAROL = '@carol:localhost';
-const OUTAGE_MS = 20 * 60_000;
+const OUTAGE_MS = 40 * 60_000;
 const LIMITS = DEFAULT_GROUPING_LIMITS;
 
 // The time `seconds` after T0, in milliseconds since the epoch.
@@ -48,7 +48,7 @@ interface RunOptions {
 // `delayMs` says otherwise, with the wall clock ticking every 100 ms from the
 // first event and the clock checked on every tick, `graceMs` behind it.
 // `backlog` hands every event over at once, as a task catching up after an
-// outage does, and checks the clock only after the last, 20 minutes on.
+// outage does, and checks the clock only after the last, 40 minutes on.
 function runGrouper(
   events: ChangeEvent[],
   mode: 'live' | 'backlog',
@@ -514,11 +514,11 @@ module('grouper', (hooks) => {
       );
       let whole = groupOf(...events);
       assert.deepEqual(deadline(whole, LIMITS), {
-        at: at(87 + 20 * 60),
+        at: at(87 + 35 * 60),
         reason: 'push-timeout',
       });
       assert.strictEqual(
-        closedByClock(whole, at(87 + 20 * 60 - 0.001), LIMITS),
+        closedByClock(whole, at(87 + 35 * 60 - 0.001), LIMITS),
         undefined,
       );
     });
@@ -547,7 +547,7 @@ module('grouper', (hooks) => {
 
     test('an abandoned push closes at the push timeout after its latest write', (assert) => {
       let group = groupOf(pushEvent(0, 'P'), pushEvent(3, 'P'));
-      let timeout = 3 + 20 * 60;
+      let timeout = 3 + 35 * 60;
       assert.strictEqual(
         closedByClock(group, at(timeout - 0.001), LIMITS),
         undefined,
@@ -563,15 +563,15 @@ module('grouper', (hooks) => {
       );
     });
 
-    test("a push's next batch, up to boxel-cli's 15-minute request timeout after its last, joins the same group", (assert) => {
+    test("a push's next batch, up to two of boxel-cli's 15-minute requests after its last, joins the same group", (assert) => {
       let group = groupOf(pushEvent(0, 'P'), pushEvent(3, 'P'));
       assert.deepEqual(
-        reasons(group, pushEvent(3 + 15 * 60, 'P'), LIMITS),
+        reasons(group, pushEvent(3 + 30 * 60, 'P'), LIMITS),
         {},
-        'a batch 15 minutes after the last stays in the push',
+        'a batch 30 minutes after the last stays in the push',
       );
       assert.deepEqual(
-        reasons(group, event(3 + 15 * 60), LIMITS),
+        reasons(group, event(3 + 30 * 60), LIMITS),
         { closeBefore: 'author' },
         "another writer's event still closes the push group at once",
       );
@@ -744,7 +744,7 @@ module('grouper', (hooks) => {
         // timeout.
         pushEvent(200, 'Q'),
         pushEvent(203, 'Q'),
-        pushEvent(1500, 'Q', { final: true }),
+        pushEvent(2400, 'Q', { final: true }),
       ];
     }
 
