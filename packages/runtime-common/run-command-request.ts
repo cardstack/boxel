@@ -12,7 +12,8 @@ import { isAutomationCommand } from './automation-run-command.ts';
 // Everything a run-command invocation needs to reach the prerenderer.
 export interface PreparedRunCommand {
   // The runner's full matrix user id. Also the prerender page-pool affinity
-  // value, so commands run by the same user share a tab.
+  // value, so commands run by the same user, holding sessions for the same
+  // realms, share a tab.
   userId: string;
   // Per-realm JWT bundle covering the realm the command runs against and the
   // realms its caller named, and no other realm.

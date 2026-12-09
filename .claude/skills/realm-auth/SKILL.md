@@ -101,9 +101,11 @@ references that other packages can't resolve.
 A **tab token** is what the prerender tab of a command or capture an OAuth app
 starts holds in place of the user's sessions (ADR 021 §1.5;
 `packages/runtime-common/oauth-tab-token.ts` and
-`packages/realm-server/lib/oauth-tab-token.ts`). `/_run-command` and the
-worker's capture task mint one per realm the user's sessions would have
-covered, all naming the user and the OAuth grant, never the access token. Its
+`packages/realm-server/lib/oauth-tab-token.ts`). `/_run-command` mints one
+for the command's realm and for each realm its caller names in `realms`, the
+same realms an ordinary command's sessions cover (`prepareRunCommand`); the
+worker's capture task mints one per realm the user's sessions would have
+covered. Each names the user and the OAuth grant, never the access token. Its
 `permissions` claim is only what the host reads; a realm reads the user's
 permissions fresh. A realm (`Realm.#admitOAuthToken`) and
 `multiRealmAuthorization` verify it under `oauthTabTokenSecret(seed)`, check
