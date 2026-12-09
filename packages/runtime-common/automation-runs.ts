@@ -182,11 +182,12 @@ export interface AutomationRun extends AutomationRunCounts {
   // The tab time the run's passes took before its current one, which comes
   // off the time limit its current pass gets: its passes share one limit.
   passesTabMs: number;
-  // Whether the run has sent anything out of the realm since it last went to
-  // waiting, or since it started: a `callApi` call or an AI request, each
-  // counted against its cap (`countAutomationRunCall`). A later pass
-  // replays only the journal its last batch saved, so holding a pass that
-  // has sent one would send it again (ADR 030 §1.6).
+  // Whether the run has sent anything out of the realm that its journal
+  // doesn't hold: a `callApi` call or an AI request, each counted against
+  // its cap (`countAutomationRunCall`), since the run started, last went to
+  // waiting, or last kept its journal (`keepRunJournalAndBase`). A later
+  // pass replays only the journal, so holding a pass that has sent one would
+  // send it again (ADR 030 §1.6).
   passSentOut: boolean;
   // When the attempt that owns the run admitted it (see
   // `automation-admission.ts`). Each attempt admits the run again before it
@@ -1311,6 +1312,9 @@ export async function keepRunJournalAndBase(
     let [row] = await txQuery([
       'UPDATE automation_runs SET overlay_base_attempt =',
       param(attempt),
+      // The journal now holds everything the pass sent, so its next pass
+      // sends none of it again.
+      ', pass_sent_out = false',
       'WHERE id =',
       param(id),
       "AND state = 'running' AND commit_started_at IS NULL AND attempt =",

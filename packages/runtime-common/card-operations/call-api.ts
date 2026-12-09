@@ -1793,7 +1793,9 @@ export async function callApiOperation(
   // on without the call would commit a batch that is missing what it was
   // for. The run records the share or key it ended on. A slot refused for a
   // key approval the run lacks stops it the same way, as admission would
-  // have: it ends, or, when it has waited on a batch, goes back to waiting.
+  // have: it ends, or, when it has waited on a batch and its pass has sent
+  // nothing out of the realm since its journal was kept, goes back to
+  // waiting.
   let refuseCredential = async (
     failure: OperationFailure,
     url?: string,

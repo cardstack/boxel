@@ -868,10 +868,11 @@ answers (`isSessionRevoked` against the token's issue time). The hold drops
 the pass's staged files, logs a held line, and keeps the base and journal
 its last batch left; the next pass's admission then pauses the automation
 or ends the run while the refusal stands. It holds only while the commit is
-unclaimed and the pass has sent nothing out of the realm since the run last
-waited (`automation_runs.pass_sent_out`, set by every counted `callApi` or
-AI request, `countAutomationRunCall`, and cleared by each wait): the
-journal lives in the tab until the next batch saves it, so a held pass
+unclaimed and the pass has sent nothing out of the realm that the run's
+journal doesn't hold (`automation_runs.pass_sent_out`, set by every counted
+`callApi` or AI request, `countAutomationRunCall`, and cleared by each wait
+and by a batch submit keeping the journal, `keepRunJournalAndBase`): the
+journal lives in the tab until a batch submit keeps it, so a held pass
 that had sent one would send it again (§1.6). Any other run ends, as a
 first pass does.
 

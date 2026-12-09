@@ -1,9 +1,9 @@
-// Whether the run's current pass has sent anything out of the realm since
-// the run last went to waiting: a `callApi` call or an AI request at the
-// normal price. A later pass replays only the journal its last batch saved,
-// so a pass that is held after sending one would send it again (ADR 030
-// §1.6). A refusal mid-pass holds only a pass that hasn't, and ends any
-// other.
+// Whether the run's current pass has sent anything out of the realm that the
+// run's journal doesn't hold: a `callApi` call or an AI request since the
+// run last went to waiting or a batch submit last kept its journal. A later
+// pass replays only that journal, so a pass that is held after sending one
+// would send it again (ADR 030 §1.6). A refusal mid-pass holds only a pass
+// that hasn't, and ends any other.
 
 exports.shorthands = undefined;
 
