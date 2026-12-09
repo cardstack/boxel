@@ -46,6 +46,11 @@ export interface CaptureOAuthArgs extends JSONTypes.Object {
   // The Matrix user id of the grant's user.
   user: string;
   grantId: string;
+  // The OAuth resource the grant was checked against, which its tab tokens
+  // name. A job queued before jobs named one has none: only a Boxel API
+  // caller could queue one then, and a token naming no resource reads as the
+  // Boxel API. `| null` for the JSONTypes index-signature reason below.
+  resource: string | null;
   // The access token's scopes when the capture was asked for.
   scopes: string[];
 }
@@ -297,6 +302,7 @@ const capture: Task<CaptureArgs, CapturePrerenderResponse> = ({
               userId: renderUser,
               permissions: allUserPermissions,
               grantId: oauth.grantId,
+              resource: oauth.resource ?? undefined,
               scopes: oauth.scopes,
               purpose: 'capture',
               permissionCeiling: 'read',

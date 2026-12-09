@@ -137,11 +137,14 @@ export default function handleRunCommand({
         );
       }
       let { grantId, scopes } = oauthCaller;
+      // The ceiling above is set only when the Boxel API is.
+      let resource = boxelApi!.resource.id;
       createAuth = (authUserId, permissions) =>
         createOAuthTabAuth({
           userId: authUserId,
           permissions,
           grantId,
+          resource,
           scopes,
           purpose: 'run-command',
           permissionCeiling,

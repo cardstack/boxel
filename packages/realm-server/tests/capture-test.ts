@@ -250,9 +250,12 @@ module(basename(import.meta.filename), function () {
         jobArgs.runAs,
         oauthCaptureReader('@someone:localhost'),
       );
+      // No Boxel API is wired in here, so the job names no resource, which
+      // its tab tokens read as the Boxel API.
       assert.deepEqual(jobArgs.oauth, {
         user: '@someone:localhost',
         grantId: 'grant-1',
+        resource: null,
         scopes: ['boxel:read'],
       });
       assert.strictEqual(
