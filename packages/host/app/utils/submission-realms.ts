@@ -27,8 +27,9 @@ const LINKED_FIELDS = ['specs', 'skills', 'examples', 'supportingCards'];
 //
 // It reads the listing's specs, skills, examples and supporting cards, every
 // card those link to in turn, and the modules they adopt from or a spec
-// points at. Realms the submitter's tab doesn't know, and the base realm,
-// are left out: neither needs a session the submitter holds.
+// points at. Realms the submitter's tab doesn't know, and public realms such
+// as the base realm and the catalog, are left out: neither needs a session
+// the submitter holds.
 export async function realmsASubmissionReads(
   listingId: string,
   { network, realm }: { network: NetworkService; realm: RealmService },
@@ -40,7 +41,11 @@ export async function realmsASubmissionReads(
       return;
     }
     let realmURL = await realm.findRealmURLOf(url);
-    if (realmURL && realmURL !== listingRealm) {
+    if (
+      realmURL &&
+      realmURL !== listingRealm &&
+      !baseRealm.inRealm(rri(realmURL))
+    ) {
       realms.add(realmURL);
     }
   };
@@ -91,7 +96,18 @@ export async function realmsASubmissionReads(
       }
     }
   }
-  return [...realms].sort().slice(0, MAX_SUBMISSION_REALMS);
+  let privateRealms: string[] = [];
+  for (let realmURL of [...realms].sort()) {
+    try {
+      await realm.ensureRealmMeta(realmURL);
+    } catch {
+      // A realm whose info doesn't load is kept: it may still be private.
+    }
+    if (!realm.isPublic(realmURL)) {
+      privateRealms.push(realmURL);
+    }
+  }
+  return privateRealms.slice(0, MAX_SUBMISSION_REALMS);
 }
 
 interface CardDoc {
