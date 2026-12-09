@@ -57,13 +57,13 @@ export interface GroupingLimits {
 // close to 30 minutes apart. The push timeout is longer than that, so one
 // push stays one revision. A push that stops to ask its user to confirm a
 // policy change can outlast it, and is then recorded as two revisions.
-// Another writer's event still closes a push group
-// at once. A push that ends with no final event waits out the timeout: one
-// its client abandoned, and one whose last request was refused, changed
-// nothing, or got no answer. Every function requires its limits as an
-// argument, so a task can run with others, and a caller hands the same limits
-// to each: the next event and the clock agree on a group's deadline only when
-// they measure it with the same limits.
+// Another writer's event still closes a push group at once. A push that ends
+// with no final event waits out the timeout: one its client abandoned, and
+// one whose last request was refused, changed nothing, or got no answer.
+// Every function requires its limits as an argument, so a task can run with
+// others, and a caller hands the same limits to each: the next event and the
+// clock agree on a group's deadline only when they measure it with the same
+// limits.
 export const DEFAULT_GROUPING_LIMITS: GroupingLimits = {
   quietPeriodMs: 2_000,
   maxAgeMs: 30_000,
