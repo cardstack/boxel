@@ -1226,6 +1226,8 @@ function refusalReason(
       return 'query-lane';
     case 'authorization-infrastructure':
       return 'authorization-infrastructure';
+    case 'automation-script':
+      return 'automation-script';
     case 'unmatchable-target':
       return 'unmatchable-target';
     case 'no-grant':

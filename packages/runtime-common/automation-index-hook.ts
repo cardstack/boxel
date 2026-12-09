@@ -177,6 +177,79 @@ export function automationTouchedBy({
 }): (automationId: RealmResourceIdentifier) => Promise<boolean> {
   let touchedFiles = new Set(touched);
   let touchedCards = new Set(touched.map((url) => url.replace(/\.json$/, '')));
+  let scriptOf = indexedScriptOf({
+    dbAdapter,
+    definitionLookup,
+    virtualNetwork,
+  });
+  return async (automationId) => {
+    let cardURL = virtualNetwork.toURLHref(automationId);
+    if (touchedCards.has(cardURL)) {
+      return true;
+    }
+    if (touchedFiles.size === 0) {
+      return false;
+    }
+    let script = await scriptOf(automationId);
+    return script !== undefined && touchedFiles.has(script);
+  };
+}
+
+// Answers whether a switched-on automation in the realm at `realmURL` names
+// the file at `fileURL` as its script, as its card is indexed. Every
+// automation with a row counts, whatever its state: a paused one runs the
+// script again once a direct writer resumes it.
+//
+// The `automations` table is server-only, so a realm on another database has
+// no switched-on automations.
+export async function switchedOnAutomationNamesScript({
+  dbAdapter,
+  definitionLookup,
+  virtualNetwork,
+  realmURL,
+  fileURL,
+}: {
+  dbAdapter: DBAdapter;
+  definitionLookup: DefinitionLookup;
+  virtualNetwork: VirtualNetwork;
+  realmURL: string;
+  fileURL: string;
+}): Promise<boolean> {
+  if (dbAdapter.kind !== 'pg') {
+    return false;
+  }
+  let automations = await automationsInRealm(
+    dbAdapter,
+    ri(virtualNetwork.unresolveURL(realmURL)),
+  );
+  if (automations.length === 0) {
+    return false;
+  }
+  let scriptOf = indexedScriptOf({
+    dbAdapter,
+    definitionLookup,
+    virtualNetwork,
+  });
+  for (let { automationId } of automations) {
+    if ((await scriptOf(automationId)) === fileURL) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The URL of the script an automation's card names, as the card is indexed.
+// Undefined when the index holds no readable card for it, or the card doesn't
+// read as a declaration.
+function indexedScriptOf({
+  dbAdapter,
+  definitionLookup,
+  virtualNetwork,
+}: {
+  dbAdapter: DBAdapter;
+  definitionLookup: DefinitionLookup;
+  virtualNetwork: VirtualNetwork;
+}): (automationId: RealmResourceIdentifier) => Promise<string | undefined> {
   let engine = new IndexQueryEngine(
     dbAdapter,
     definitionLookup,
@@ -189,15 +262,9 @@ export function automationTouchedBy({
   );
   return async (automationId) => {
     let cardURL = virtualNetwork.toURLHref(automationId);
-    if (touchedCards.has(cardURL)) {
-      return true;
-    }
-    if (touchedFiles.size === 0) {
-      return false;
-    }
     let card = await engine.getInstanceSource(new URL(cardURL));
     if (!card?.instance || card.failureWithheld) {
-      return false;
+      return undefined;
     }
     let read = readAutomationDeclaration(
       {
@@ -208,9 +275,8 @@ export function automationTouchedBy({
       },
       { automationTypeKey, virtualNetwork },
     );
-    return (
-      read.ok &&
-      touchedFiles.has(virtualNetwork.toURLHref(read.declaration.script))
-    );
+    return read.ok
+      ? virtualNetwork.toURLHref(read.declaration.script)
+      : undefined;
   };
 }

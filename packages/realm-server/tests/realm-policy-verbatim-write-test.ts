@@ -4,13 +4,27 @@ import supertest from 'supertest';
 import type { Test, SuperTest, Response } from 'supertest';
 import { basename, join } from 'path';
 import { dirSync } from 'tmp';
-import { rri, SupportedMimeType } from '@cardstack/runtime-common';
+import {
+  internalKeyFor,
+  ri,
+  rri,
+  SupportedMimeType,
+} from '@cardstack/runtime-common';
 import type {
   QueuePublisher,
   QueueRunner,
   Realm,
 } from '@cardstack/runtime-common';
 import type { LocalPath } from '@cardstack/runtime-common/paths';
+import {
+  automationRef,
+  readAutomationDeclaration,
+} from '@cardstack/runtime-common/automation-declaration';
+import {
+  pauseAutomation,
+  switchOnAutomation,
+  type AutomationActorOptions,
+} from '@cardstack/runtime-common/automations';
 import type { PgAdapter } from '@cardstack/postgres';
 import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
 import type { RealmHttpServer as Server } from '../server.ts';
@@ -178,11 +192,56 @@ function classroom(title: string, teacherIds: string[]) {
   return card(relative.classroom, { title, teacherIds });
 }
 
+const SCRIPT = "await realm.fs.writeText('imported.txt', 'done');\n";
+const AUTOMATION = `${EDUCATION}automations/nightly`;
+
+const AUTOMATION_CARD = JSON.stringify({
+  data: {
+    type: 'card',
+    attributes: {
+      cardInfo: { name: 'Nightly import' },
+      triggers: [
+        {
+          kind: 'cron',
+          label: 'nightly',
+          expression: '30 2 * * *',
+          timeZone: 'America/Chicago',
+          untilDate: null,
+          untilTime: null,
+          count: null,
+          date: null,
+          time: null,
+          webhookPath: null,
+        },
+      ],
+      operations: [],
+      caps: {
+        callApiCalls: 0,
+        responseBytes: 0,
+        resolveCalls: 0,
+        aiCredits: 0,
+        writes: 5,
+        seconds: 300,
+        dailyCredits: 50,
+        monthlyCredits: 500,
+      },
+      params: [],
+      batchedAI: false,
+      batchDeadlineMinutes: null,
+    },
+    relationships: {
+      script: { links: { self: '../scripts/nightly.js' } },
+    },
+    meta: { adoptsFrom: automationRef },
+  },
+});
+
 module(basename(import.meta.filename), function (hooks) {
   let education: Realm;
   let org: Realm;
   let request: SuperTest<Test>;
   let server: Server;
+  let db: PgAdapter;
 
   setupCatalogTestSubset(hooks);
 
@@ -214,6 +273,8 @@ module(basename(import.meta.filename), function (hooks) {
             'styles.css': 'body { color: black; }',
             'data/schedule.json': JSON.stringify({ day: 'Friday' }),
             'minutes.txt': 'Approved',
+            'scripts/nightly.js': SCRIPT,
+            'automations/nightly.json': AUTOMATION_CARD,
             'classrooms/room-204.json': classroom('Room 204', [TEACHER]),
             'classrooms/room-205.json': classroom('Room 205', [COLLEAGUE]),
             'bulletins/b1.json': card(relative.bulletin, {
@@ -245,6 +306,7 @@ module(basename(import.meta.filename), function (hooks) {
       runner,
       matrixURL,
     });
+    db = dbAdapter;
     server = result.testRealmHttpServer;
     request = supertest(server);
     education = result.realms.find((realm) => realm.url === EDUCATION)!;
@@ -879,6 +941,160 @@ module(basename(import.meta.filename), function (hooks) {
         `a grant on FileDef updates a stylesheet: ${status(response)}`,
       );
       assert.strictEqual(await stored('styles.css'), 'body { color: blue; }');
+    });
+  });
+
+  // A run acts as its automation's payer, a direct writer, so a grant never
+  // changes the script a switched-on automation runs (ADR 028 §1.2).
+  module('a switched-on automation’s script', function () {
+    function options(): AutomationActorOptions {
+      return {
+        matrixServerName: 'localhost',
+        virtualNetwork: createVirtualNetwork(),
+      };
+    }
+
+    async function switchOn() {
+      let virtualNetwork = createVirtualNetwork();
+      let entry = await education.realmIndexQueryEngine.instance(
+        new URL(AUTOMATION),
+      );
+      if (entry?.type !== 'instance') {
+        throw new Error(`the automation card is not indexed: ${entry?.type}`);
+      }
+      let read = readAutomationDeclaration(
+        {
+          url: AUTOMATION,
+          realmURL: entry.realmURL,
+          types: entry.types,
+          instance: entry.instance,
+        },
+        {
+          automationTypeKey: internalKeyFor(
+            automationRef,
+            undefined,
+            virtualNetwork,
+          ),
+          virtualNetwork,
+        },
+      );
+      if (!read.ok) {
+        throw new Error(
+          `the automation card doesn't read: ${JSON.stringify(read.problems)}`,
+        );
+      }
+      let result = await switchOnAutomation(
+        db,
+        {
+          automationId: rri(AUTOMATION),
+          realm: ri(EDUCATION),
+          user: ADMIN,
+          declaration: read.declaration,
+        },
+        options(),
+      );
+      if (!result.ok) {
+        throw new Error(`expected switch-on, got ${result.reason}`);
+      }
+    }
+
+    test('a grant that covers the script writes it only until the automation is switched on', async function (assert) {
+      await pointAt('policies/files');
+      let before = await writeSource(
+        'scripts/nightly.js',
+        AUTH.teacher(),
+        '// before\n',
+      );
+      assert.strictEqual(
+        before.status,
+        204,
+        `a grant on FileDef updates a script no automation has switched on: ${status(before)}`,
+      );
+      await writeSource('scripts/nightly.js', AUTH.admin(), SCRIPT);
+
+      await switchOn();
+      let source = await writeSource(
+        'scripts/nightly.js',
+        AUTH.teacher(),
+        '// grantee\n',
+      );
+      assert.strictEqual(
+        source.status,
+        404,
+        `a card+source write is refused: ${status(source)}`,
+      );
+      let bytes = await writeBytes(
+        'scripts/nightly.js',
+        AUTH.teacher(),
+        '// grantee\n',
+      );
+      assert.strictEqual(
+        bytes.status,
+        404,
+        `so is an octet-stream write: ${status(bytes)}`,
+      );
+      let viaAtomic = await atomic(AUTH.teacher(), {
+        op: 'update',
+        href: './scripts/nightly.js',
+        text: '// grantee\n',
+      });
+      assert.strictEqual(
+        viaAtomic.status,
+        404,
+        `and /_atomic: ${status(viaAtomic)}`,
+      );
+      let enveloped = await operations(AUTH.teacher(), {
+        op: 'invoke',
+        'boxel:name': 'update',
+        href: `${EDUCATION}scripts/nightly.js`,
+        data: { content: '// grantee\n' },
+      });
+      assert.strictEqual(
+        enveloped.status,
+        404,
+        `and the operations envelope: ${status(enveloped)}`,
+      );
+      assert.strictEqual(
+        await stored('scripts/nightly.js'),
+        SCRIPT,
+        'the script is untouched',
+      );
+
+      let other = await writeSource('styles.css', AUTH.teacher(), 'b {}');
+      assert.strictEqual(
+        other.status,
+        204,
+        `the same grant still updates a file no automation names: ${status(other)}`,
+      );
+
+      let paused = await pauseAutomation(
+        db,
+        { automationId: rri(AUTOMATION), user: ADMIN },
+        options(),
+      );
+      assert.true(paused.ok, 'the automation pauses');
+      let whilePaused = await writeSource(
+        'scripts/nightly.js',
+        AUTH.teacher(),
+        '// grantee\n',
+      );
+      assert.strictEqual(
+        whilePaused.status,
+        404,
+        `a paused automation runs its script again once resumed, so the write is still refused: ${status(whilePaused)}`,
+      );
+
+      let admin = await writeSource(
+        'scripts/nightly.js',
+        AUTH.admin(),
+        '// admin\n',
+      );
+      assert.strictEqual(
+        admin.status,
+        204,
+        `a direct writer still changes the script: ${status(admin)}`,
+      );
+      assert.strictEqual(await stored('scripts/nightly.js'), '// admin\n');
     });
   });
 });
