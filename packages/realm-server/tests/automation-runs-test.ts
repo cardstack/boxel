@@ -9,6 +9,7 @@ import {
   automationRunStep,
   cancelAutomationRun,
   claimAutomationRunCommit,
+  countAutomationRunCall,
   createAutomationRun,
   finishAutomationRun,
   getAutomationRun,
@@ -23,6 +24,7 @@ import {
   ri,
   rri,
   startAutomationRunAttempt,
+  stopAutomationRunNotADirectWriter,
   type AutomationRun,
   type DBAdapter,
 } from '@cardstack/runtime-common';
@@ -426,6 +428,72 @@ module(basename(import.meta.filename), function () {
         (await getAutomationRun(dbAdapter, first.id))?.passesTabMs,
         0,
         'a running run’s tab time counts toward its passes only once it waits',
+      );
+    });
+
+    test('a refusal ends a run that has waited on a batch once its pass has sent a call out of the realm, which its next pass would send again', async function (assert) {
+      let run = await startedRun(1);
+      await dbAdapter.execute(
+        `UPDATE automation_runs SET overlay_base_attempt = 1 WHERE id = $1`,
+        { bind: [run.id] },
+      );
+      assert.false(
+        (await getAutomationRun(dbAdapter, run.id))?.passSentOut,
+        'nothing is sent yet',
+      );
+      let counted = await countAutomationRunCall(
+        dbAdapter,
+        run.id,
+        1,
+        'callApiCalls',
+        10,
+      );
+      assert.strictEqual(counted.kind, 'counted');
+      assert.true(
+        (await getAutomationRun(dbAdapter, run.id))?.passSentOut,
+        'a counted call marks the pass as having sent one',
+      );
+      assert.strictEqual(
+        await holdWaitedAutomationRunOnRefusal(dbAdapter, run.id, 1, {
+          reason: 'not-a-direct-writer',
+          message: 'refused',
+        }),
+        undefined,
+        'a pass that has sent a call is not held',
+      );
+      let stopped = await stopAutomationRunNotADirectWriter(
+        dbAdapter,
+        run.id,
+        1,
+      );
+      assert.deepEqual(
+        [stopped?.state, stopped?.errorReason],
+        ['error', 'not-a-direct-writer'],
+        'the run ends instead',
+      );
+
+      let resolving = await newRun(`${SLOT}-resolving`);
+      await startAutomationRunAttempt(dbAdapter, resolving.id, 1);
+      await dbAdapter.execute(
+        `UPDATE automation_runs SET overlay_base_attempt = 1 WHERE id = $1`,
+        { bind: [resolving.id] },
+      );
+      await countAutomationRunCall(
+        dbAdapter,
+        resolving.id,
+        1,
+        'resolveCalls',
+        10,
+      );
+      let [paused] = await holdWaitedAutomationRuns(
+        dbAdapterQuerier(dbAdapter),
+        AUTOMATION,
+        { runId: resolving.id },
+      );
+      assert.deepEqual(
+        [paused?.state, paused?.passSentOut],
+        ['waiting', false],
+        'going back to waiting starts the next pass with nothing sent',
       );
     });
 

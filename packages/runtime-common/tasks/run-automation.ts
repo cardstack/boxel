@@ -883,14 +883,17 @@ async function attemptRun(
   }
   if (
     waited &&
-    (await isSessionRevoked(dbAdapter, run.actsAs, tokenIssuedBy))
+    (await isSessionRevoked(dbAdapter, run.actsAs, tokenIssuedBy)) &&
+    !(await getAutomationRun(dbAdapter, runId))?.passSentOut
   ) {
     // The sessions of the person the run acts as were revoked while the pass
     // ran, so the realm server refused the pass's calls, and would refuse
     // its commit: its tab stopped the script, or the script caught the
     // refusal. The run waits with its batch's results rather than ending
     // (ADR 030 §1.5); its next pass's admission refuses the revocation, and
-    // pauses its automation or ends it.
+    // pauses its automation or ends it. A pass that has sent a `callApi`
+    // call or an AI request isn't held, since its next pass would send it
+    // again (ADR 030 §1.6): it ends as a first pass does.
     return await hold(
       'session-revoked',
       'Boxel revoked the sessions of the person the run acts as while its pass ran',

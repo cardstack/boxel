@@ -123,6 +123,15 @@ resume MUST start each run the pause held: at once when its batch has
 reached a final state or its deadline has passed, and otherwise as §1.2
 says.
 
+A refusal during a later pass that only a person can fix (a key approval
+the script needs, or the run's identity losing direct write or its
+sessions) MUST put the run back to waiting in the same way, while the
+pass's commit is unclaimed and the pass has sent nothing out of the realm
+since the run last waited: no `callApi` call and no AI request. A pass
+that has sent one MUST end, since its next pass would send it again
+(§1.6). The run's next pass MUST be admitted as any later pass is, so a
+refusal that still stands pauses its automation or ends it.
+
 A resume MUST make the person who resumed the automation the identity of each
 run it holds, from the resume on: the run's later passes act as that person,
 and the run's charge, which covers all its passes, is billed to them. The

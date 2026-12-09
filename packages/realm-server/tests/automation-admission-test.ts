@@ -46,6 +46,7 @@ import {
   type RunCommandArgs,
   type SpendCharge,
   type VirtualNetwork,
+  countAutomationRunCall,
 } from '@cardstack/runtime-common';
 import type { AutomationAdmissionChecks } from '@cardstack/runtime-common/automation-admission';
 import {
@@ -1962,6 +1963,51 @@ module(basename(import.meta.filename), function (hooks) {
       ['not-a-direct-writer'],
       'the run’s log says why the pass was held, once',
     );
+  });
+
+  test('a later pass whose person’s sessions are revoked after it sent a call out of the realm ends the run, since its next pass would send the call again', async function (assert) {
+    await switchOn(BATCHED);
+    let run = await pendAgain(
+      await waitOnBatch(await newRun(BATCHED, { trigger: 'nightly' })),
+    );
+
+    let result = await attempt(run, {
+      reservationId: 8,
+      answer: async (input) => {
+        // The pass makes a `callApi` call, which its journal holds only
+        // until the pass ends, and then the revocation refuses its calls.
+        let counted = await countAutomationRunCall(
+          dbAdapter,
+          run.id,
+          8,
+          'callApiCalls',
+          10,
+        );
+        assert.strictEqual(counted.kind, 'counted');
+        await query(dbAdapter, [
+          `INSERT INTO users (matrix_user_id, sessions_revoked_at)
+             VALUES (`,
+          param(OWNER),
+          `, EXTRACT(EPOCH FROM now())::bigint + 10)
+             ON CONFLICT (matrix_user_id)
+             DO UPDATE SET sessions_revoked_at = EXCLUDED.sessions_revoked_at`,
+        ]);
+        return {
+          state: 'error',
+          reason: 'stopped',
+          message: 'The run stopped running',
+          ...(input.replayFrom ? { replayedFrom: input.replayFrom } : {}),
+        } as AutomationScriptOutcome;
+      },
+    });
+
+    assert.deepEqual([result.state, result.reason], ['error', 'stopped']);
+    assert.strictEqual(
+      (await getAutomationRun(dbAdapter, run.id))?.state,
+      'error',
+      'the run ends rather than waiting',
+    );
+    assert.deepEqual(await heldLines(run.id), [], 'nothing says it was held');
   });
 
   test('a first pass whose person’s sessions are revoked while its script runs still ends the run', async function (assert) {

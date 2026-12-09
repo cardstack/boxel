@@ -455,7 +455,8 @@ export function automationRunCallApiMeter({
     async stopOnKeyApproval(refusal) {
       // A run that has waited on a batch goes back to waiting rather than
       // ending, so its batch's results are still read once its automation is
-      // active again (ADR 030 §1.5).
+      // active again (ADR 030 §1.5), unless its pass has already sent
+      // something out of the realm that its next pass would send again.
       let held = await holdWaitedAutomationRunOnRefusal(
         dbAdapter,
         run.runId,

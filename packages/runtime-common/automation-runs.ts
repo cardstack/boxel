@@ -35,9 +35,11 @@
 // base its last batch left, until its automation is active again (ADR 030
 // §1.5). So does a refusal while its script runs: a key approval it needs,
 // or the person it acts as losing direct write or their sessions
-// (`holdWaitedAutomationRunOnRefusal`). Its next pass's admission then asks
-// again, and pauses its automation, holds it, or ends it as it would any
-// later pass.
+// (`holdWaitedAutomationRunOnRefusal`), unless the pass has already sent a
+// `callApi` call or an AI request, which its next pass would send again
+// (`passSentOut`, ADR 030 §1.6). Its next pass's admission then asks again,
+// and pauses its automation, holds it, or ends it as it would any later
+// pass.
 
 import { v4 as uuidv4 } from '@lukeed/uuid';
 
@@ -180,6 +182,12 @@ export interface AutomationRun extends AutomationRunCounts {
   // The tab time the run's passes took before its current one, which comes
   // off the time limit its current pass gets: its passes share one limit.
   passesTabMs: number;
+  // Whether the run has sent anything out of the realm since it last went to
+  // waiting, or since it started: a `callApi` call or an AI request, each
+  // counted against its cap (`countAutomationRunCall`). A later pass
+  // replays only the journal its last batch saved, so holding a pass that
+  // has sent one would send it again (ADR 030 §1.6).
+  passSentOut: boolean;
   // When the attempt that owns the run admitted it (see
   // `automation-admission.ts`). Each attempt admits the run again before it
   // runs the script, so this is the latest admission; an attempt that takes
@@ -1178,11 +1186,14 @@ export async function holdWaitedAutomationRuns(
 // of `attempt`, which owns it, found its automation paused or waiting for a
 // key approval (ADR 030 §1.5), or once the pass's tab couldn't read the
 // answers of a batch that completed. Refused unless the run is running and
-// `attempt` owns it.
+// `attempt` owns it, and with `unlessSentOut`, refused once the pass has
+// sent anything out of the realm (`passSentOut`), which its next pass would
+// send again.
 export async function returnAutomationRunToWaiting(
   dbAdapter: DBAdapter,
   id: string,
   attempt: number,
+  { unlessSentOut = false }: { unlessSentOut?: boolean } = {},
 ): Promise<AutomationRun | undefined> {
   return await dbAdapter.withTransaction(async (txQuery) => {
     let [row] = await txQuery([
@@ -1192,6 +1203,7 @@ export async function returnAutomationRunToWaiting(
       param(id),
       "AND state = 'running' AND commit_started_at IS NULL AND overlay_base_attempt IS NOT NULL AND attempt =",
       param(attempt),
+      ...(unlessSentOut ? ['AND NOT pass_sent_out'] : []),
       'RETURNING *',
     ]);
     if (!row) {
@@ -1209,18 +1221,22 @@ export async function returnAutomationRunToWaiting(
 // losing direct write or their sessions. Ending it would leave its batch's
 // results unread (ADR 030 §1.5). The pass's staged files are dropped, as a
 // pause drops them, and the realm server refuses the pass's next call, which
-// stops its tab. The run's next pass is admitted as any later pass is, which
-// pauses its automation and holds it again, or ends it, while the refusal
-// still stands. Returns the run when it was held: undefined for a run that
-// never waited, one `attempt` doesn't own, or one whose commit is claimed,
-// which the caller ends as before.
+// stops its tab. The run's next pass replays the journal its last batch
+// saved, and is admitted as any later pass is, which pauses its automation
+// and holds it again, or ends it, while the refusal still stands. Returns
+// the run when it was held: undefined for a run that never waited, one
+// `attempt` doesn't own, one whose commit is claimed, or one whose pass has
+// sent a `callApi` call or an AI request since its last batch, which its
+// next pass would send again (ADR 030 §1.6). The caller ends each of those.
 export async function holdWaitedAutomationRunOnRefusal(
   dbAdapter: DBAdapter,
   id: string,
   attempt: number,
   { reason, message }: { reason: string; message: string },
 ): Promise<AutomationRun | undefined> {
-  let held = await returnAutomationRunToWaiting(dbAdapter, id, attempt);
+  let held = await returnAutomationRunToWaiting(dbAdapter, id, attempt, {
+    unlessSentOut: true,
+  });
   if (held) {
     await logRunPlatformLine(dbAdapter, id, {
       kind: 'admission',
@@ -1322,7 +1338,7 @@ export async function keepRunJournalAndBase(
 // run holds nothing against its identity's balance. The attempt stays, which
 // keeps an attempt that ran it from taking it again.
 const WAITING_RUN: Expression = [
-  "state = 'waiting', pass_started_at = NULL, admitted_at = NULL, script_ended_at = NULL, passes_tab_ms = prerender_tab_ms,",
+  "state = 'waiting', pass_started_at = NULL, admitted_at = NULL, script_ended_at = NULL, passes_tab_ms = prerender_tab_ms, pass_sent_out = false,",
   'version_key = NULL, version_call_api_calls = NULL, version_capability_key = NULL, version_caps = NULL, version_operations = NULL,',
   'credit_hold_released_at = CASE WHEN cost_ceiling_credits IS NULL THEN credit_hold_released_at ELSE now() END',
 ];
@@ -1424,7 +1440,9 @@ export type AutomationRunCallCount =
 // `counter`, for the attempt that owns it: a batch of AI requests counts each
 // of its requests. The check and the count are one statement, so two calls
 // racing for a run's last call can't both make it, and calls that would pass
-// the cap together are none of them counted.
+// the cap together are none of them counted. A counted call is about to be
+// sent out of the realm, so it marks the pass as having sent one
+// (`passSentOut`).
 export async function countAutomationRunCall(
   dbAdapter: DBAdapter,
   id: string,
@@ -1448,7 +1466,7 @@ export async function countAutomationRunCall(
     dbAdapter,
     id,
     attempt,
-    [`${column} = ${column} +`, param(calls)],
+    [`${column} = ${column} +`, param(calls), ', pass_sent_out = true'],
     [`AND ${column} +`, param(calls), '<=', param(cap)],
   );
   if (run) {
@@ -1539,9 +1557,10 @@ export async function runActsAsDirectWriter(
 export const NOT_A_DIRECT_WRITER_REASON = 'not-a-direct-writer';
 
 // Stops a run that a call refused because the person it acts as is not a
-// direct writer of its realm. A run that has waited on a batch goes back to
-// waiting (`holdWaitedAutomationRunOnRefusal`); any other run ends as an
-// error with reason `not-a-direct-writer`. Either way the run stops running,
+// direct writer of its realm. A run that has waited on a batch, and whose
+// pass has sent nothing out of the realm since, goes back to waiting
+// (`holdWaitedAutomationRunOnRefusal`); any other run ends as an error with
+// reason `not-a-direct-writer`. Either way the run stops running,
 // rather than the call alone being refused, so every later call answers that
 // the run is not running, which is what stops the script in its tab, and a
 // run that catches the refusal can't keep its tab busy until its time limit.
@@ -1927,6 +1946,7 @@ function runFromRow(row: Record<string, PgPrimitive>): AutomationRun {
         ? null
         : Number(row.overlay_base_attempt),
     passesTabMs: Number(row.passes_tab_ms ?? 0),
+    passSentOut: Boolean(row.pass_sent_out),
     admittedAt: iso(row.admitted_at),
     scriptEndedAt: iso(row.script_ended_at),
     commitStartedAt: iso(row.commit_started_at),
