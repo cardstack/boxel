@@ -330,6 +330,8 @@ import {
   type RealmHistoryReader,
   type WriteContext,
 } from './realm-history.ts';
+import { readRecordingStatus } from './realm-history-status.ts';
+import type { OperationHistoryAccess } from './card-operations/read-history.ts';
 import {
   forgetAutomationFiles,
   recordAutomationFiles,
@@ -544,6 +546,8 @@ import {
   isOperationFailure,
   isSourceResult,
   isWrite,
+  isRealmPathOperation,
+  travelsAsWrite,
   refusalForNonReader,
   refusalSeenBy,
   AUTHENTICATION_REQUIRED,
@@ -9341,22 +9345,30 @@ export class Realm {
             meta: { entry: write.entry.position },
           });
         }
-        // A request sent outside the realm is made on the realm's behalf,
-        // which needs the authority a write does.
-        let outbound = resolved.find(
-          ({ definition }) => definition.base === 'callApi',
+        // What writes nothing and still needs the realm's write authority
+        // (see `requiredAccess`): a request sent outside the realm on its
+        // behalf, and a read of its history.
+        let needsWrite = resolved.find(({ definition }) =>
+          travelsAsWrite(definition.base),
         );
-        if (outbound) {
+        if (needsWrite) {
           throw new OperationFailure({
-            ...(outbound.entry.href ? { id: outbound.entry.href } : {}),
+            ...(needsWrite.entry.href ? { id: needsWrite.entry.href } : {}),
             status: 400,
             code: 'wrong-entry-point',
-            title: 'Outside request in a read-only batch',
+            title:
+              needsWrite.definition.base === 'callApi'
+                ? 'Outside request in a read-only batch'
+                : 'Operation needs write in a read-only batch',
             detail:
-              `operation "${outbound.entry.name}" sends a request to an ` +
-              `outside service on the realm's behalf, and a QUERY batch is ` +
-              `authorized to read; send it as a POST`,
-            meta: { entry: outbound.entry.position },
+              needsWrite.definition.base === 'callApi'
+                ? `operation "${needsWrite.entry.name}" sends a request to an ` +
+                  `outside service on the realm's behalf, and a QUERY batch is ` +
+                  `authorized to read; send it as a POST`
+                : `operation "${needsWrite.entry.name}" needs the realm's ` +
+                  `write permission, and a QUERY batch is authorized to ` +
+                  `read; send it as a POST`,
+            meta: { entry: needsWrite.entry.position },
           });
         }
       }
@@ -9705,7 +9717,15 @@ export class Realm {
       // exact URL — so resolving the raw spelling would report a declared
       // operation as unknown on a card whose type declares it, and would leave
       // the entry's result carrying an id no other surface spells that way.
-      let target = canonicalizeTarget(core, targetFor(entry, this.url));
+      // A history operation reads a path, so the realm's root stays the
+      // root and a directory keeps its trailing slash.
+      let target = canonicalizeTarget(
+        core,
+        targetFor(entry, this.url),
+        isRealmPathOperation(entry.name)
+          ? { rootNamesIndexCard: false, keepsDirectory: true }
+          : {},
+      );
       let canonical =
         target.kind === 'instance' && target.url !== entry.href
           ? { ...entry, href: target.url }
@@ -10600,9 +10620,46 @@ export class Realm {
         },
         readsRealmOf: (href, caller) => this.#readsRealmOf(href, caller),
         ...(this.#callApi ? { callApi: this.#callApi } : {}),
+        ...(this.#history?.reader
+          ? { history: this.#operationHistory(this.#history.reader) }
+          : {}),
       };
     }
     return this.#operationCore;
+  }
+
+  // What the history operations read: the realm's repo through `reader`, how
+  // far recording has got from the change journal, and authors' display
+  // names from their Matrix profiles as they are now.
+  #operationHistory(reader: RealmHistoryReader): OperationHistoryAccess {
+    return {
+      reader,
+      recording: (path) => readRecordingStatus(this.#dbAdapter, this.url, path),
+      displayNames: async (users) => {
+        let names = new Map<string, string>();
+        // A profile lookup is authenticated, and answers nothing until the
+        // client has logged in, which nothing else may have done yet.
+        if (users.length > 0 && !this.#matrixClient.isLoggedIn()) {
+          try {
+            await this.#matrixClient.login();
+          } catch (e: unknown) {
+            this.#log.warn(
+              `history read could not log in to look up authors' display names: ${e instanceof Error ? e.message : String(e)}`,
+            );
+            return names;
+          }
+        }
+        await Promise.all(
+          users.map(async (user) => {
+            let name = await this.#matrixClient.getDisplayName(user);
+            if (name) {
+              names.set(user, name);
+            }
+          }),
+        );
+        return names;
+      },
+    };
   }
 
   // The realm an explain's target belongs to, reached on the realm server's

@@ -20,9 +20,11 @@ import {
   actingUserResolver,
   authorizationCardIds,
   fileDefKeyFor,
+  isRealmPathRef,
   matchingGrants,
   nonGrantableInChain,
   reachesPolicyCard,
+  realmPathTypeKeys,
   settleForSearch,
   storedCardChain,
   type MatchedGrant,
@@ -35,6 +37,7 @@ import {
 import type { LocalPath } from '../paths.ts';
 import {
   isDefinitionFreeBaseOperation,
+  isRealmPathOperation,
   isWrite,
   unresolvableAsUndefined,
   type OperationDefinition,
@@ -134,6 +137,16 @@ export async function grantedPaths(
   let types = entry?.types;
   if (!types) {
     return NONE;
+  }
+  // `RealmPath` is no card, so it records no adoption chain, and a history
+  // operation is matched on the keys the gate matches it on.
+  if (
+    isRealmPathOperation(operation) &&
+    types.length === 0 &&
+    resolved &&
+    (await isRealmPathRef(core.policy, resolved))
+  ) {
+    types = await realmPathTypeKeys(core.policy);
   }
   // What `operation` resolves to on the type: its own declaration, or the
   // built-in behavior of that name. A name that is neither resolves to
