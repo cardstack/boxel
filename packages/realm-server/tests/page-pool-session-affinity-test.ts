@@ -9,6 +9,7 @@ import {
   isRunAffinityKey,
   realmAffinityKeyOf,
   renderSessionOf,
+  routingAffinityKeyOf,
   toAffinityKey,
 } from '../prerender/affinity.ts';
 import { buildCreatePrerenderAuth } from '../prerender/auth.ts';
@@ -256,8 +257,18 @@ module(basename(import.meta.filename), function (hooks) {
       );
       for (let auth of [realmAuthorityAuth, user1Auth, anonymousAuth]) {
         assert.false(isRunAffinityKey(realmKeyFor(auth)));
+        assert.strictEqual(
+          routingAffinityKeyOf(realmKeyFor(auth)),
+          REALM_KEY,
+          "another session's requests route by the realm",
+        );
       }
       assert.strictEqual(realmAffinityKeyOf(key), REALM_KEY);
+      assert.strictEqual(
+        routingAffinityKeyOf(key),
+        key,
+        'a run routes by its run affinity',
+      );
     });
 
     test('a run token beside any other session is unreadable', function (assert) {
@@ -529,5 +540,49 @@ module(basename(import.meta.filename), function (hooks) {
     user1Capture.release();
     (await user2Capture).release();
     assert.true(user2Admitted, 'the second capture runs once the first ends');
+  });
+
+  test("an automation run's idle tab reports idle while its realm's file renders wait for admission", async function (assert) {
+    // Two tabs per affinity leaves room for one file render at a time.
+    let previousTabMax = process.env.PRERENDER_AFFINITY_TAB_MAX;
+    process.env.PRERENDER_AFFINITY_TAB_MAX = '2';
+    let pool: PagePool;
+    try {
+      pool = makePool({
+        maxPages: 4,
+        browserManager: makeBrowserStub(),
+        fileAdmission: true,
+      });
+    } finally {
+      if (previousTabMax === undefined) {
+        delete process.env.PRERENDER_AFFINITY_TAB_MAX;
+      } else {
+        process.env.PRERENDER_AFFINITY_TAB_MAX = previousTabMax;
+      }
+    }
+    await pool.warmStandbys();
+    let runKey = realmKeyFor(runAuth(USER_1));
+    let run = await pool.getPage(runKey, 'command');
+    run.release();
+
+    let realmKey = realmKeyFor(realmAuthorityAuth);
+    let firstRender = await pool.getPage(realmKey, 'file');
+    let secondRender = pool.getPage(realmKey, 'file');
+    // Long enough for the second render to queue for admission.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    let snapshot = pool.getVacancySnapshot();
+    assert.false(
+      snapshot[realmKey]?.idle,
+      "the realm's own renders are queued for admission",
+    );
+    assert.deepEqual(
+      snapshot[runKey],
+      { idle: true, tabCount: 1 },
+      'the run tab is free for the next run, which takes no file admission',
+    );
+
+    firstRender.release();
+    (await secondRender).release();
   });
 });

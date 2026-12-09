@@ -1806,12 +1806,22 @@ export type RunCommandArgs = {
   // cover it, up to an automation run's longest time limit
   // (`MAX_RUN_SECONDS`).
   timeoutMs?: number;
+  // How long the command may wait for a tab, in ms. A command that gets no
+  // tab in that time answers with `tabWait` instead of running. An automation
+  // run gives what is left of its time limit: a script that starts past it
+  // couldn't run anyway.
+  tabWaitMs?: number;
 };
 
 export type RunCommandResponse = {
   status: 'ready' | 'error' | 'unusable';
   cardResultString?: string | null;
   error?: string | null;
+  // Set on a command that got no tab within its `tabWaitMs`, and so never
+  // ran. `heldByAnotherRun` is true for an automation run whose tab another
+  // run of the same realm and identity held, and false when the prerender
+  // server had no tab free for the command.
+  tabWait?: { waitedMs: number; heldByAnotherRun: boolean };
   // Server-observed timing meta — same channel as the visit /
   // module responses. Unused by most callers (command results
   // aren't persisted to `boxel_index`), but attached uniformly so

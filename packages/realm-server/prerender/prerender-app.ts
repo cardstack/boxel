@@ -519,6 +519,9 @@ export async function raceAgainstDrain<T>(
 export function buildPrerenderApp(options: {
   serverURL: string;
   maxPages?: number;
+  // The memory of the task this server runs in, in MiB, when the deployment
+  // names it (`--taskMemoryMb`).
+  taskMemoryMB?: number;
   // Default true. False keeps the page pool from sending the manager
   // affinity-eviction notices for a server that never registered.
   registerWithManager?: boolean;
@@ -558,6 +561,7 @@ export function buildPrerenderApp(options: {
     maxPages,
     serverURL: options.serverURL,
     registerWithManager: options.registerWithManager,
+    taskMemoryMB: options.taskMemoryMB,
   });
 
   // One reaction on the shutdown promise for the whole process. Requests take
@@ -659,6 +663,7 @@ export function buildPrerenderApp(options: {
     command: string;
     commandInput?: unknown;
     timeoutMs?: number;
+    tabWaitMs?: number;
   };
 
   type CaptureRouteArgs = RouteBaseArgs & {
@@ -804,6 +809,7 @@ export function buildPrerenderApp(options: {
     let commandValue = isNonEmptyString(command) ? command : undefined;
     let priority = parsePriority(attrs);
     let timeoutMs = commandTimeoutMs(attrs.timeoutMs);
+    let tabWaitMs = commandTimeoutMs(attrs.tabWaitMs);
     return {
       args:
         missing.length > 0
@@ -817,6 +823,7 @@ export function buildPrerenderApp(options: {
               renderOptions,
               ...(priority !== undefined ? { priority } : {}),
               ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+              ...(tabWaitMs !== undefined ? { tabWaitMs } : {}),
             },
       missing,
       missingMessage:
@@ -1182,8 +1189,17 @@ export function buildPrerenderApp(options: {
           command: args.command,
           commandInput: args.commandInput as Record<string, unknown> | null,
           ...(args.priority !== undefined ? { priority: args.priority } : {}),
-          ...(args.timeoutMs !== undefined
-            ? { opts: { timeoutMs: args.timeoutMs } }
+          ...(args.timeoutMs !== undefined || args.tabWaitMs !== undefined
+            ? {
+                opts: {
+                  ...(args.timeoutMs !== undefined
+                    ? { timeoutMs: args.timeoutMs }
+                    : {}),
+                  ...(args.tabWaitMs !== undefined
+                    ? { tabWaitMs: args.tabWaitMs }
+                    : {}),
+                },
+              }
             : {}),
           signal,
         }),
@@ -1878,6 +1894,9 @@ async function unregisterWithManager(serverURL: string) {
 export function createPrerenderHttpServer(options?: {
   maxPages?: number;
   port?: number;
+  // The memory of the task this server runs in, in MiB, when the deployment
+  // names it (`--taskMemoryMb`).
+  taskMemoryMB?: number;
   // Default true. Gates the process-wide uncaughtException AND
   // unhandledRejection handlers, both of which call process.exit(1). In tests
   // pass false so the qunit runner isn't torn down before teardown hooks can
@@ -1932,6 +1951,7 @@ export function createPrerenderHttpServer(options?: {
     getWarmedHostShellGeneration: () => warmedHostShellGeneration,
     awaitHostShellRecycle: () => hostShellRecycle,
     maxPages: options?.maxPages,
+    taskMemoryMB: options?.taskMemoryMB,
     serverURL,
     registerWithManager,
     isDraining: () => draining,

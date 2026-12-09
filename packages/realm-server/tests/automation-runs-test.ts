@@ -378,6 +378,30 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(automationRunStep(held!), 'script');
     });
 
+    test('a run that has waited on a batch, with its next pass queued, is in its script', async function (assert) {
+      let run = await startedRun(1);
+      await recordAutomationRunAdmitted(dbAdapter, run.id, 1, null);
+      await dbAdapter.execute(
+        `UPDATE automation_runs SET overlay_base_attempt = 1 WHERE id = $1`,
+        { bind: [run.id] },
+      );
+      await holdWaitedAutomationRuns(dbAdapterQuerier(dbAdapter), AUTOMATION);
+      // The tick queues the run's next pass: the run is pending again, with
+      // no admission, since a run that waits gives up its admission.
+      await dbAdapter.execute(
+        `UPDATE automation_runs SET state = 'pending', admitted_at = NULL WHERE id = $1`,
+        { bind: [run.id] },
+      );
+      let queued = await getAutomationRun(dbAdapter, run.id);
+      assert.strictEqual(queued?.state, 'pending');
+      assert.strictEqual(automationRunStep(queued!), 'script');
+      assert.strictEqual(
+        automationRunStep({ ...queued!, overlayBaseAttempt: null }),
+        'admission',
+        'a pending run that never waited on a batch is not in its script',
+      );
+    });
+
     test('an attempt that takes a run whose commit was claimed keeps when its script ended', async function (assert) {
       let run = await startedRun(1);
       let ended = await recordAutomationRunScriptEnded(dbAdapter, run.id, 1);

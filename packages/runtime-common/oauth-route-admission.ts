@@ -101,6 +101,24 @@ export function admitsRoute(
   return { admitted: false, scopes: admitting };
 }
 
+// Whether `level`, what a call asks of a realm, is more than `ceiling`, the
+// most the caller's scopes allow there (`realmPermissionCeiling`, capped for
+// a tab token by `oauthTabPermissionCeiling`). Nothing allows administering a
+// realm, and a caller whose scopes allow nothing is over every ceiling. The
+// one statement of the ceiling: Clear decides it here, and a re-ask after
+// Clear reads the ceiling Clear recorded through it rather than deciding
+// again (ADR 056 §1.3, §1.4).
+export function exceedsCeiling(
+  ceiling: 'read' | 'write' | undefined,
+  level: 'read' | 'write' | 'administer',
+): boolean {
+  return (
+    level === 'administer' ||
+    !ceiling ||
+    (level === 'write' && ceiling !== 'write')
+  );
+}
+
 function matches(mapped: OAuthRoute, route: SelectedRoute): boolean {
   let method = route.method.toUpperCase() as OAuthRouteMethod;
   if (route.on === 'realm') {

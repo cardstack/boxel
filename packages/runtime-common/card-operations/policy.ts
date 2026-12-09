@@ -11,6 +11,7 @@ import type { IndexedInstanceSource } from '../index-query-engine.ts';
 import { logger } from '../log.ts';
 import {
   parsePathSpecifier,
+  pathLimitOf,
   pathSpecifiersOverlap,
   type PathSpecifier,
 } from '../path-specifier.ts';
@@ -2359,11 +2360,7 @@ function readPaths(
     }
     return 'invalid';
   }
-  let { prefixes } = parsed.specifier;
-  return prefixes.length > 0 &&
-    !prefixes.some((prefix) => prefix.segments.length === 0)
-    ? parsed.specifier
-    : undefined;
+  return pathLimitOf(parsed.specifier);
 }
 
 // A specifier's prefixes as its author wrote them, for an issue's message:

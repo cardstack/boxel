@@ -26,6 +26,9 @@ export interface Config {
   activeRealms?: string[];
   activeRealmServers?: string[];
   realmPermissions?: Record<string, string[]>;
+  // Realms whose sessions carry the `policy` claim a realm mints when it
+  // names a policy.
+  realmsNamingPolicy?: string[];
   expiresInSec?: number;
   autostart?: boolean;
   now?: () => number;

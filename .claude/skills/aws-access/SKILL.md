@@ -425,12 +425,16 @@ The realm-server's persistent storage lives on EFS, mounted into the realm-serve
 ├── openrouter/               ← @cardstack/openrouter realm
 ├── software-factory/         ← software-factory realm
 ├── submissions/              ← submission realm
+├── realm-history/            ← realm-historian's repos (staging), one bare git repo per recorded realm
+│   └── <realm id>.git/
 └── realms/                   ← user realms root (--realmsRootPath)
     └── <username>/
         └── <realm-name>/     ← e.g. realms/buck/mar10/
 ```
 
 Public/system realms are direct children of `/persistent`; user-owned private realms live under `/persistent/realms/<username>/<realm-name>/`. Server.ts walks `realmsRootPath` (`/persistent/realms`) for two-level discovery (username → realm).
+
+`/persistent/realm-history/` holds the revision history realm-historian records, one bare repo per realm whose recording is on, named by the realm's `realm_registry` id. A maintenance pass runs `git update-server-info` on each repo, so a maintained repo clones read-only over git's dumb HTTP protocol straight from the tunnel, as `git clone http://localhost:$LOCAL_PORT/realm-history/<realm id>.git`. A repo whose `info/refs` is missing or older than HEAD hasn't had a pass since its last revision.
 
 ### Connecting
 
@@ -518,12 +522,13 @@ CloudWatch read access is part of the `boxel-claude-readonly` role's policy, so 
 
 The boxel deployed services all log to CloudWatch under predictable group names:
 
-| Group (staging)                       | Group (prod, verify with `describe-log-groups`) | What lives there                                                                                                                 |
-| ------------------------------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `ecs-boxel-realm-server-staging`      | `ecs-boxel-realm-server-production`             | Realm-server requests, indexer drive lines, prerender-client (manager) calls. The main place to grep `requestId=…`.              |
-| `ecs-boxel-prerender-server-staging`  | `ecs-boxel-prerender-server-production`         | Prerender-server endpoint logs (per-render breakdown), the periodic `prerender-queue-snapshot` line, page-pool warnings.         |
-| `ecs-boxel-prerender-manager-staging` | `ecs-boxel-prerender-manager-production`        | Manager proxy decisions (queueMs, target assignment).                                                                            |
-| `ecs-boxel-worker-staging`            | `ecs-boxel-worker-production`                   | Background worker / job queue (the realm-server itself runs the worker manager — there is no separate worker-manager log group). |
+| Group (staging)                       | Group (prod, verify with `describe-log-groups`) | What lives there                                                                                                                                                     |
+| ------------------------------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ecs-boxel-realm-server-staging`      | `ecs-boxel-realm-server-production`             | Realm-server requests, indexer drive lines, prerender-client (manager) calls. The main place to grep `requestId=…`.                                                  |
+| `ecs-boxel-prerender-server-staging`  | `ecs-boxel-prerender-server-production`         | Prerender-server endpoint logs (per-render breakdown), the periodic `prerender-queue-snapshot` line, page-pool warnings.                                             |
+| `ecs-boxel-prerender-manager-staging` | `ecs-boxel-prerender-manager-production`        | Manager proxy decisions (queueMs, target assignment).                                                                                                                |
+| `ecs-boxel-worker-staging`            | `ecs-boxel-worker-production`                   | Background worker / job queue (the realm-server itself runs the worker manager — there is no separate worker-manager log group).                                     |
+| `ecs-boxel-realm-historian-staging`   | none yet (staging only)                         | realm-historian: shard lease handovers (`holds shard`, `released shard(s)`), one `recorded <sha> for <realm>` line per revision, maintenance passes, stalled realms. |
 
 Cross-component grep is the bread-and-butter pattern: every request carries `requestId=<uuid>` through realm-server → manager → prerender-server, so a single `requestId` filter will collate the whole call.
 
