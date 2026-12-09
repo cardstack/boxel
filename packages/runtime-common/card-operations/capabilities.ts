@@ -27,14 +27,16 @@ import {
 } from './dispatch.ts';
 import { needsActor } from './envelope.ts';
 import { GateTrace } from './gate-trace.ts';
-import { storedWriteRefusal } from './gate.ts';
+import { isRealmPathRef, storedWriteRefusal } from './gate.ts';
 import { ANONYMOUS_ACTOR } from './anonymous-actor.ts';
 import { grantedPaths } from './granted-paths.ts';
 import { principalQueryScope, type SearchPrincipal } from './policy-query.ts';
 import {
   OperationFailure,
   isOperationFailure,
+  isRealmPathOperation,
   travelsAsWrite,
+  type BaseOperation,
   type OperationErrorCode,
   type OperationDefinition,
   type OperationTarget,
@@ -270,7 +272,7 @@ async function decide(
     };
   };
   try {
-    let target = targetFor(core, check.target);
+    let target = targetFor(core, check.target, check.operation);
     // A write the realm declines outright is judged and told as a
     // non-reader's, whatever the ACL says of this caller's reads. An
     // operation that does not resolve travels as a read would, and is told
@@ -421,7 +423,7 @@ async function signInReadiness(
   }
   let definition = await resolveOperation(
     core,
-    targetFor(core, check.target),
+    targetFor(core, check.target, check.operation),
     check.operation,
     scope.derive({ coarseDeclined: 'none' }),
   );
@@ -500,13 +502,22 @@ async function searchDecision(
 // The target as resolution reads it. An instance is canonicalized first, the
 // same way and in the same place an envelope entry is, so a trailing slash or
 // a query string names the card it hangs off here exactly as it does on the
-// call this check is asked ahead of.
+// call this check is asked ahead of. A history operation reads a path, so the
+// realm's root stays the root and a directory keeps its trailing slash, as
+// the envelope keeps them.
 function targetFor(
   core: OperationCore,
   target: string | ResolvedCodeRef,
+  operation: string,
 ): OperationTarget {
   return typeof target === 'string'
-    ? canonicalizeTarget(core, { kind: 'instance', url: target })
+    ? canonicalizeTarget(
+        core,
+        { kind: 'instance', url: target },
+        isRealmPathOperation(operation)
+          ? { rootNamesIndexCard: false, keepsDirectory: true }
+          : {},
+      )
     : { kind: 'type', codeRef: target, realm: core.realmURL };
 }
 
@@ -679,15 +690,24 @@ async function pathsFor(
   scope: OperationScope,
 ): Promise<GrantedPathsAnswer['paths']> {
   let definition: OperationDefinition;
-  try {
-    definition = await resolveOperation(
-      core,
-      { kind: 'type', codeRef: type, realm: core.realmURL },
-      operation,
-      scope,
-    );
-  } catch {
-    return 'none';
+  if (isRealmPathOperation(operation)) {
+    // A history operation runs on a path, never on a type, so it isn't
+    // resolved on one: `RealmPath` alone carries it.
+    if (!(await namesRealmPath(core, type))) {
+      return 'none';
+    }
+    definition = { base: operation as BaseOperation, deterministic: true };
+  } else {
+    try {
+      definition = await resolveOperation(
+        core,
+        { kind: 'type', codeRef: type, realm: core.realmURL },
+        operation,
+        scope,
+      );
+    } catch {
+      return 'none';
+    }
   }
   // An operation that reads `actor()` has no actor to read for a caller who
   // isn't signed in, so the realm refuses it to them wherever it would run.
@@ -720,6 +740,20 @@ async function pathsFor(
   return answer.kind === 'prefixes'
     ? answer.prefixes.map((prefix) => prefix.path)
     : answer.kind;
+}
+
+// Whether `type` is `RealmPath` itself, judged by the key of the ref as it
+// resolves, as the policy compile judges a rule's type. `RealmPath` is no
+// card, so it records no adoption chain to judge it by.
+async function namesRealmPath(
+  core: OperationCore,
+  type: CodeRef,
+): Promise<boolean> {
+  let resolved = core.resolveCodeRef(type, new URL(core.realmURL));
+  if (!resolved || !core.policy) {
+    return false;
+  }
+  return await isRealmPathRef(core.policy, resolved);
 }
 
 function invalidCapabilityRequest(detail: string): OperationFailure {
