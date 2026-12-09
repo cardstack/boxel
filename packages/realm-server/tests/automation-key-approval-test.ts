@@ -32,11 +32,20 @@ const capabilityBackfill =
   };
 
 // Runs the capability backfill over `rows`, as its SELECT returns them, and
-// answers the caps it writes for each automation, or none.
+// answers the capability key and caps it writes for each automation, or
+// none.
 async function backfillCaps(
   rows: Record<string, unknown>[],
-): Promise<Record<string, Record<string, number | null> | undefined>> {
-  let written: Record<string, Record<string, number | null>> = {};
+): Promise<
+  Record<
+    string,
+    { key: string; caps: Record<string, number | null> } | undefined
+  >
+> {
+  let written: Record<
+    string,
+    { key: string; caps: Record<string, number | null> }
+  > = {};
   await capabilityBackfill.up({
     db: {
       async query(sql, params) {
@@ -44,7 +53,10 @@ async function backfillCaps(
           return { rows };
         }
         if (/^\s*UPDATE/.test(sql)) {
-          written[String(params![2])] = JSON.parse(String(params![1]));
+          written[String(params![2])] = {
+            key: String(params![0]),
+            caps: JSON.parse(String(params![1])),
+          };
         }
         return { rows: [] };
       },
@@ -228,18 +240,25 @@ module(basename(import.meta.filename), function () {
       row('defaults', noSecondsOrMonthly, null),
       row('unnamed', noWritesOrDaily, null),
     ]);
+    // The SELECT can answer `version` as text, which the backfill parses
+    // before computing the key.
+    assert.strictEqual(
+      caps.snapshot?.key,
+      CAPABILITY_KEY,
+      'the capability key of the recorded version',
+    );
     assert.deepEqual(
-      caps.snapshot,
+      caps.snapshot?.caps,
       { ...snapshot, callApiCalls: 7 },
       'the approved callApiCalls, then the snapshot',
     );
     assert.deepEqual(
-      caps.held,
+      caps.held?.caps,
       { ...snapshot, callApiCalls: 7, writes: 6, dailyCredits: 10 },
       'a cap the snapshot doesn’t name comes from the latest run, credit caps included',
     );
     assert.deepEqual(
-      caps.defaults,
+      caps.defaults?.caps,
       { ...snapshot, callApiCalls: 7, seconds: 1200, monthlyCredits: null },
       'then the platform default',
     );

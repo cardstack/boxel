@@ -1,6 +1,6 @@
 // Every automation approval carries a capability key and caps, which is all
 // an approval is matched on (ADR 039 §1): an approval with no capability key
-// matches no version, so its key's owner would be asked again.
+// matches no version.
 //
 // Each approval with no capability key gets one, computed from its recorded
 // `version` exactly as `capabilityKeyOf` in
@@ -17,9 +17,11 @@
 //   `seconds`, and no limit for `dailyCredits` and `monthlyCredits`, which is
 //   what a card that leaves either unset asks for.
 //
-// An approval left with a cap none of those names keeps no capability, so
-// its key's owner is asked again: a ceiling it never recorded would
-// otherwise read as no limit.
+// An approval left with a cap none of those names keeps no capability: a
+// ceiling it never recorded would otherwise read as no limit. Its
+// automation's next run is refused `key-approval-ended` and the automation
+// waits for key approval; its key's owner is asked once a realm server
+// checks the automation.
 //
 // Both triggers that clear a capability its row's version doesn't describe
 // are dropped first. The approvals trigger clears an approval's

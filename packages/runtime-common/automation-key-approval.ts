@@ -372,7 +372,7 @@ export function capsWithin(
 
 // Whether an approval of `approved` matches the automation at `current`:
 // the same capability with no cap above its ceiling. A side with no
-// capability matches nothing, so its key's owner is asked again.
+// capability matches nothing.
 export function approvalMatches(
   approved: AutomationVersionKey,
   current: AutomationVersionKey,
