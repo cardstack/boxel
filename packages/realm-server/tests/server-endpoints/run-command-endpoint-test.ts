@@ -610,6 +610,16 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       assert.strictEqual(response.status, 400, response.text);
     });
 
+    test('rejects a request that names more realms than a command may hold', async function (assert) {
+      let response = await runCommandAs(commandWriterUserId, {
+        realms: Array.from(
+          { length: 33 },
+          (_, i) => new URL(`/realm-${i}/`, testRealmURL).href,
+        ),
+      });
+      assert.strictEqual(response.status, 400, response.text);
+    });
+
     test('rejects invalid JSON body', async function (assert) {
       let matrixUserId = '@run-cmd-test3:localhost';
       await insertUser(

@@ -8,7 +8,10 @@ import type {
   RunCommandResponse,
 } from '@cardstack/runtime-common';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
-import { prepareRunCommand } from '@cardstack/runtime-common/run-command-request';
+import {
+  MAX_NAMED_REALMS,
+  prepareRunCommand,
+} from '@cardstack/runtime-common/run-command-request';
 import { userInitiatedPriority } from '@cardstack/runtime-common/queue';
 import type { CreateOAuthTabAuth } from '@cardstack/runtime-common/oauth-tab-token';
 import { realmPermissionCeiling } from '@cardstack/runtime-common/oauth-route-admission';
@@ -122,6 +125,12 @@ export default function handleRunCommand({
       return sendResponseForBadRequest(
         ctxt,
         'realms must be an array of realm URLs',
+      );
+    }
+    if (realms != null && realms.length > MAX_NAMED_REALMS) {
+      return sendResponseForBadRequest(
+        ctxt,
+        `realms names at most ${MAX_NAMED_REALMS} realms`,
       );
     }
 

@@ -4,10 +4,16 @@ import {
   ensureFullMatrixUserId,
   ensureTrailingSlash,
   fetchEffectiveRealmPermissions,
+  param,
+  query,
   type DBAdapter,
   type RealmPermissions,
 } from './index.ts';
 import { isAutomationCommand } from './automation-run-command.ts';
+
+// The most realms a caller may name for one command. Each named realm costs a
+// permission lookup, and each distinct set of realms gets tabs of its own.
+export const MAX_NAMED_REALMS = 32;
 
 // Everything a run-command invocation needs to reach the prerenderer.
 export interface PreparedRunCommand {
@@ -85,6 +91,24 @@ export async function prepareRunCommand({
       context,
     };
   }
+  if (realms && realms.length > MAX_NAMED_REALMS) {
+    return {
+      ok: false,
+      error: `a command names at most ${MAX_NAMED_REALMS} realms`,
+      context,
+    };
+  }
+  let normalizedCommand = normalizeCommandSpecifier(
+    command,
+    normalizedRealmURL,
+  );
+  if (!normalizedCommand) {
+    return {
+      ok: false,
+      error: `invalid command specifier: ${command}`,
+      context,
+    };
+  }
   let runAsUserId = ensureFullMatrixUserId(runAs, matrixServerName);
   // The effective set each realm itself enforces: its `users` and `*` grants
   // unioned with the runner's own row. A session token is rejected when its
@@ -120,20 +144,23 @@ export async function prepareRunCommand({
     }
     permissions[url] = userPermissions;
   }
+  // The realm the command's module is served from: the tab loads the command
+  // from there, so it holds a session for it too when the runner can reach
+  // it. A runner who can't is left to the module load's own refusal.
+  let moduleRealm = await realmServingModule(dbAdapter, normalizedCommand);
+  if (moduleRealm && !permissions[moduleRealm]) {
+    let moduleRealmPermissions = await fetchEffectiveRealmPermissions(
+      dbAdapter,
+      new URL(moduleRealm),
+      runAsUserId,
+      matrixServerName,
+    );
+    if (moduleRealmPermissions.length > 0) {
+      permissions[moduleRealm] = moduleRealmPermissions;
+    }
+  }
   let auth = createPrerenderAuth(runAsUserId, permissions);
   let accessibleRealms = Object.keys(permissions);
-
-  let normalizedCommand = normalizeCommandSpecifier(
-    command,
-    normalizedRealmURL,
-  );
-  if (!normalizedCommand) {
-    return {
-      ok: false,
-      error: `invalid command specifier: ${command}`,
-      context,
-    };
-  }
 
   return {
     ok: true,
@@ -148,6 +175,33 @@ export async function prepareRunCommand({
         : undefined,
     },
   };
+}
+
+// The realm whose URL is the longest prefix of an absolute module URL, among
+// the realms that have permission rows; undefined for a prefix-form
+// specifier (such as `@cardstack/catalog/…`) or a URL no such realm serves.
+async function realmServingModule(
+  dbAdapter: DBAdapter,
+  moduleSpecifier: string,
+): Promise<string | undefined> {
+  let moduleURL: URL;
+  try {
+    moduleURL = new URL(moduleSpecifier);
+  } catch {
+    return undefined;
+  }
+  if (moduleURL.protocol !== 'http:' && moduleURL.protocol !== 'https:') {
+    return undefined;
+  }
+  let rows = (await query(dbAdapter, [
+    `SELECT DISTINCT realm_url FROM realm_user_permissions WHERE starts_with(`,
+    param(moduleURL.href),
+    `, realm_url)`,
+  ])) as { realm_url: string }[];
+  return rows
+    .map((row) => row.realm_url)
+    .filter((realmURL) => moduleURL.href.startsWith(realmURL))
+    .sort((a, b) => b.length - a.length)[0];
 }
 
 function normalizeCommandSpecifier(

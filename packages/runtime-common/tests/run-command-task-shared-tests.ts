@@ -29,6 +29,13 @@ function makeDBAdapter(
         ] as any;
       }
       let realmURL = opts?.bind?.[0];
+      if (/starts_with\(/i.test(sql) && typeof realmURL === 'string') {
+        return rows.filter(
+          (row) =>
+            typeof row.realm_url === 'string' &&
+            realmURL.startsWith(row.realm_url),
+        ) as any;
+      }
       if (/WHERE realm_url =/i.test(sql) && typeof realmURL === 'string') {
         return rows.filter((row) => row.realm_url === realmURL) as any;
       }
@@ -607,6 +614,100 @@ const tests = Object.freeze({
       result.error?.includes('http://localhost:4201/bob-private/'),
       `the error names the realm: ${result.error}`,
     );
+    assert.false(ranPrerender, 'the command never ran');
+  },
+  'holds a session for the realm its command module is served from': async (
+    assert,
+  ) => {
+    assert.expect(1);
+    let authCall:
+      | { userId: string; permissions: Record<string, unknown> }
+      | undefined;
+
+    let task = runCommand(
+      makeTaskArgs({
+        dbRows: [
+          {
+            username: '@alice:localhost',
+            realm_url: 'http://localhost:4201/experiments/',
+            read: true,
+            write: true,
+            realm_owner: false,
+          },
+          {
+            username: '@alice:localhost',
+            realm_url: 'http://localhost:4201/alice-tools/',
+            read: true,
+            write: false,
+            realm_owner: false,
+          },
+          {
+            username: '@alice:localhost',
+            realm_url: 'http://localhost:4201/alice-private/',
+            read: true,
+            write: true,
+            realm_owner: true,
+          },
+        ],
+        onCreatePrerenderAuth: (userId, permissions) => {
+          authCall = { userId, permissions };
+        },
+      }),
+    );
+
+    await task({
+      realmURL: 'http://localhost:4201/experiments/',
+      realmUsername: '@alice:localhost',
+      runAs: '@alice:localhost',
+      command: 'http://localhost:4201/alice-tools/commands/tidy/default',
+      commandInput: {},
+      realms: null,
+      dedupeKey: null,
+      jobInfo: { id: 11 } as any,
+    });
+
+    assert.deepEqual(authCall?.permissions, {
+      'http://localhost:4201/experiments/': ['read', 'write'],
+      'http://localhost:4201/alice-tools/': ['read'],
+    });
+  },
+
+  'refuses a command that names too many realms': async (assert) => {
+    assert.expect(2);
+    let ranPrerender = false;
+
+    let task = runCommand(
+      makeTaskArgs({
+        dbRows: [
+          {
+            username: '@alice:localhost',
+            realm_url: 'http://localhost:4201/experiments/',
+            read: true,
+            write: true,
+            realm_owner: false,
+          },
+        ],
+        onRunCommand: () => {
+          ranPrerender = true;
+        },
+      }),
+    );
+
+    let result = await task({
+      realmURL: 'http://localhost:4201/experiments/',
+      realmUsername: '@alice:localhost',
+      runAs: '@alice:localhost',
+      command: '@cardstack/catalog/commands/noop/default',
+      commandInput: {},
+      realms: Array.from(
+        { length: 33 },
+        (_, i) => `http://localhost:4201/realm-${i}/`,
+      ),
+      dedupeKey: null,
+      jobInfo: { id: 12 } as any,
+    });
+
+    assert.strictEqual(result.status, 'error');
     assert.false(ranPrerender, 'the command never ran');
   },
 } as SharedTests<{}>);

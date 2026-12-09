@@ -45,5 +45,13 @@ module(basename(import.meta.filename), function () {
     test('refuses a named realm the runner has no permissions in, naming it', async function (assert) {
       await runSharedTest(runCommandTaskTests, assert, {});
     });
+
+    test('holds a session for the realm its command module is served from', async function (assert) {
+      await runSharedTest(runCommandTaskTests, assert, {});
+    });
+
+    test('refuses a command that names too many realms', async function (assert) {
+      await runSharedTest(runCommandTaskTests, assert, {});
+    });
   });
 });
