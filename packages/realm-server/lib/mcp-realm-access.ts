@@ -10,8 +10,9 @@
 // (ADR 057 §1.2). This file only reshapes the procedure's answer into the
 // contract's, and its refusal into the connector's code. A call that fails
 // outright (the homeserver or the store did not answer) is refused
-// `unavailable`, worded as the route words its 503, and reported as the route
-// reports it (ADR 057 §1.2).
+// `unavailable`, worded as the route words its 503, and reported to Sentry. Its
+// `boxel:mcp` line names the user only by pseudonym and holds none of the
+// error's text, which can carry a Matrix ID (ADR 054 §1.3).
 
 import * as Sentry from '@sentry/node';
 import { logger } from '@cardstack/runtime-common';
@@ -28,6 +29,7 @@ import {
 } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type { ReachableRealm } from '@cardstack/runtime-common';
 import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
+import { pseudonym } from './oauth-provider/events.ts';
 import {
   listWorkspaces,
   type ListWorkspacesHost,
@@ -45,7 +47,7 @@ export function inProcessRealmAccess(
         outcome = await listWorkspaces({}, caller.requester, host);
       } catch (e: any) {
         log.error(
-          `could not read ${caller.oauthCaller.user}'s workspace list: ${e?.message ?? e}`,
+          `could not read the workspace list of user ${pseudonym(caller.oauthCaller.userId)}; the error is in Sentry`,
         );
         Sentry.captureException(e);
         return {

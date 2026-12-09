@@ -27,7 +27,12 @@ import {
   connectorRefusal,
   inProcessRealmAccess,
 } from '../lib/mcp-realm-access.ts';
-import type { RealmServerMcpCaller } from '../lib/mcp-telemetry.ts';
+import {
+  MCP_CHANNEL,
+  type RealmServerMcpCaller,
+} from '../lib/mcp-telemetry.ts';
+import { pseudonym } from '../lib/oauth-provider/events.ts';
+import { logLinesDuring } from './helpers/log-capture.ts';
 import {
   MCP_RESOURCE_PATH,
   buildRegistry,
@@ -81,7 +86,7 @@ function mcpHost(db: PgAdapter): ListWorkspacesHost {
 function oauthCaller(user: string, scopes: readonly string[]): OAuthCaller {
   return {
     user,
-    userId: 'unused',
+    userId: uuidv4(),
     grantId: 'unused',
     clientId: 'test-client',
     scopes,
@@ -278,13 +283,31 @@ module(basename(import.meta.filename), function (hooks) {
       ...mcpHost(db),
       matrixClient: unreachable,
     });
+    let caller = callerOf(user.userId, ['boxel:read']);
+    let answer: unknown;
+    let lines = await logLinesDuring([MCP_CHANNEL], async () => {
+      answer = await access.listWorkspaces({}, caller);
+    });
     let refusal = refusalIn(
-      await access.listWorkspaces({}, callerOf(user.userId, ['boxel:read'])),
+      answer as Awaited<ReturnType<typeof access.listWorkspaces>>,
     );
     assert.strictEqual(refusal.refused, 'unavailable');
     assert.strictEqual(
       refusal.message,
       'Your workspace list could not be read. Try again.',
+    );
+    let logged = lines.map(({ message }) => message).join('\n');
+    assert.true(
+      logged.includes(pseudonym(caller.oauthCaller.userId)),
+      'the failure is logged, naming the user by pseudonym',
+    );
+    assert.false(
+      logged.includes(user.userId),
+      'the log line holds no Matrix ID',
+    );
+    assert.false(
+      logged.includes('127.0.0.1:1'),
+      'and none of the error’s text',
     );
   });
 
