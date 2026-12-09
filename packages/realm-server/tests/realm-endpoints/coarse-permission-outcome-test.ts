@@ -1392,8 +1392,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         .set('Accept', SupportedMimeType.CardSource)
         .set('Authorization', auth('owner'));
       assert.strictEqual(read.status, 200, 'owner GET card+source: status');
+      let storedBytes = read.text ?? Buffer.from(read.body).toString('utf8');
       assert.strictEqual(
-        read.text ?? Buffer.from(read.body).toString('utf8'),
+        storedBytes,
         'stored before',
         'owner GET card+source: the stored bytes',
       );
