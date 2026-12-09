@@ -336,6 +336,11 @@ import {
 import { readRecordingStatus } from './realm-history-status.ts';
 import type { OperationHistoryAccess } from './card-operations/read-history.ts';
 import {
+  REVERT_PREVIEW_TTL,
+  revertPreviewSecret,
+  type RevertPreviewClaims,
+} from './card-operations/dry-run-revert.ts';
+import {
   forgetAutomationFiles,
   recordAutomationFiles,
   type AutomationRunWrite,
@@ -9380,17 +9385,28 @@ export class Realm {
       // (ADR 027 §1.2): its batch stages against the overlay's view of each
       // file and the overlay holds the result (see `#runBatchCore`). A run in
       // a realm it may only read has no overlay, so its batch writes nothing.
-      if (requestContext.automationRun && !run) {
-        let write = resolved.find(({ definition }) => isWrite(definition.base));
+      if (requestContext.automationRun) {
+        // A revert commits its own batch, removals among it, so a run makes
+        // none.
+        let reverts = resolved.find(
+          ({ definition }) => definition.base === 'revertHistory',
+        );
+        let write =
+          reverts ??
+          (run
+            ? undefined
+            : resolved.find(({ definition }) => isWrite(definition.base)));
         if (write) {
           throw new OperationFailure({
             ...(write.entry.href ? { id: write.entry.href } : {}),
             status: 403,
             code: 'run-write-not-staged',
             title: 'Forbidden',
-            detail:
-              `operation "${write.entry.name}" writes a realm the ` +
-              `automation run may only read`,
+            detail: reverts
+              ? `operation "${write.entry.name}" reverts files, and an ` +
+                `automation run can't make a revert`
+              : `operation "${write.entry.name}" writes a realm the ` +
+                `automation run may only read`,
             meta: { entry: write.entry.position },
           });
         }
@@ -9414,6 +9430,24 @@ export class Realm {
             `outside service, which cannot be undone, so it is sent in a ` +
             `batch of its own`,
           meta: { entry: sendsOutside.entry.position },
+        });
+      }
+
+      // A revert commits its own batch under its own locks, so it travels
+      // alone: beside other entries, the batch would no longer be one commit.
+      let reverting = resolved.find(
+        ({ definition }) => definition.base === 'revertHistory',
+      );
+      if (reverting && entries.length > 1) {
+        throw new OperationFailure({
+          ...(reverting.entry.href ? { id: reverting.entry.href } : {}),
+          status: 400,
+          code: 'invalid-params',
+          title: 'Revert in a batch',
+          detail:
+            `operation "${reverting.entry.name}" commits a revert of its ` +
+            `own, so it is sent in a batch of its own`,
+          meta: { entry: reverting.entry.position },
         });
       }
 
@@ -9540,6 +9574,9 @@ export class Realm {
                 : {}),
               ...(definition.base === 'callApi'
                 ? this.#callApiAnonymous(requestContext)
+                : {}),
+              ...(definition.base === 'revertHistory'
+                ? { writeContext: writeContextFromHeaders(request.headers) }
                 : {}),
             },
           );
@@ -10655,7 +10692,90 @@ export class Realm {
         );
         return names;
       },
+      revert: {
+        listFiles: (path) => this.#filesUnder(path),
+        readFile: async (path) => {
+          let file = await this.#adapter.openFile(path as LocalPath);
+          return file ? await fileContentToBytes(file) : undefined;
+        },
+        fileExists: (path) => this.#adapter.exists(path as LocalPath),
+        cardsLinkingTo: (cardURLs) => this.#cardsLinkingTo(cardURLs),
+        indexBehind: async () =>
+          (
+            (await indexLag(this.#dbAdapter, this.url)) ??
+            this.#realmIndexUpdater.indexLag()
+          ).pending > 0,
+        signPreview: (claims) =>
+          this.#adapter.createJWT(
+            claims as unknown as TokenClaims,
+            REVERT_PREVIEW_TTL,
+            revertPreviewSecret(this.#realmSecretSeed),
+          ),
+        verifyPreview: (token) =>
+          this.#adapter.verifyJWT(
+            token,
+            revertPreviewSecret(this.#realmSecretSeed),
+          ) as unknown as RevertPreviewClaims,
+        batch: this.batchCore,
+      },
     };
+  }
+
+  // Every file stored at or under `path` (`''` for the whole realm, a
+  // directory ending in `/`, or a file), as realm-relative paths. A revert
+  // restores what history holds, which is every file, so ignored paths are
+  // listed too.
+  async #filesUnder(path: string): Promise<string[]> {
+    if (path !== '' && !path.endsWith('/')) {
+      return (await this.#adapter.exists(path as LocalPath)) ? [path] : [];
+    }
+    let files: string[] = [];
+    let walk = async (directory: string) => {
+      if (
+        directory !== '' &&
+        !(await this.#adapter.exists(directory as LocalPath))
+      ) {
+        return;
+      }
+      for await (let entry of this.#adapter.readdir(directory as LocalPath)) {
+        let inner = join(directory, entry.name);
+        if (entry.kind === 'directory') {
+          await walk(inner);
+        } else if (entry.kind === 'file') {
+          files.push(inner);
+        }
+      }
+    };
+    await walk(path.replace(/\/$/, ''));
+    return files;
+  }
+
+  // Each card whose index row depends on one of `cardURLs`, paired with the
+  // URL it depends on, which is how a revert's dry run finds the links a
+  // removal would break. Undefined where there is no index database to ask.
+  async #cardsLinkingTo(
+    cardURLs: string[],
+  ): Promise<{ from: string; to: string }[] | undefined> {
+    if (this.#dbAdapter.kind !== 'pg' || cardURLs.length === 0) {
+      return this.#dbAdapter.kind === 'pg' ? [] : undefined;
+    }
+    let targets = cardURLs.flatMap((url, index) => [
+      ...(index > 0 ? [','] : []),
+      '(',
+      param(url),
+      '::text)',
+    ]);
+    let rows = (await query(this.#dbAdapter, [
+      'SELECT DISTINCT i.url AS from_url, t.target AS to_url',
+      'FROM boxel_index i JOIN (VALUES',
+      ...targets,
+      ') AS t(target) ON (i.deps @> jsonb_build_array(t.target)',
+      'OR i.relationship_deps @> jsonb_build_array(t.target))',
+      'WHERE i.realm_url =',
+      param(this.url),
+      "AND i.type = 'instance' AND i.is_deleted IS NOT TRUE",
+    ])) as { from_url: string; to_url: string }[];
+    return rows.map(({ from_url, to_url }) => ({ from: from_url, to: to_url }));
   }
 
   // The realm an explain's target belongs to, reached on the realm server's

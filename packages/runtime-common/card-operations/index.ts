@@ -208,6 +208,15 @@ export {
 } from './read-history.ts';
 export { readAtRevisionOperation } from './read-at-revision.ts';
 export {
+  dryRunRevertOperation,
+  REVERT_PREVIEW_SCOPE,
+  REVERT_PREVIEW_TTL,
+  revertPreviewSecret,
+  type RevertAccess,
+  type RevertPreviewClaims,
+} from './dry-run-revert.ts';
+export { revertHistoryOperation } from './revert-history.ts';
+export {
   assertTravelsInEnvelope,
   atEntry,
   batchEntryFor,

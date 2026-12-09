@@ -62,6 +62,7 @@ import {
 import {
   recordedVersionKey,
   type AutomationVersionKey,
+  type CurrentAutomationVersionKey,
 } from './automation-key-approval.ts';
 import type { DBAdapter } from './db.ts';
 import { hasPendingDecidedCommit } from './run-overlay.ts';
@@ -498,7 +499,10 @@ export async function startAutomationRunAttempt(
         if (base === null) {
           await clearRunMilestones(txQuery, id);
         }
-        if (started.admitted_at != null || started.version_key != null) {
+        if (
+          started.admitted_at != null ||
+          started.version_capability_key != null
+        ) {
           let [readmitting] = await txQuery([
             'UPDATE automation_runs SET admitted_at = NULL, version_key = NULL, version_call_api_calls = NULL, version_capability_key = NULL, version_caps = NULL, version_operations = NULL WHERE id =',
             param(id),
@@ -555,7 +559,7 @@ export async function recordAutomationRunVersion(
   dbAdapter: DBAdapter,
   id: string,
   attempt: number,
-  version: AutomationVersionKey,
+  version: CurrentAutomationVersionKey,
   operations: readonly AutomationOperationDeclaration[],
 ): Promise<AutomationRun | undefined> {
   return await updateOwned(dbAdapter, id, attempt, [
@@ -564,9 +568,9 @@ export async function recordAutomationRunVersion(
     ', version_call_api_calls =',
     param(version.callApiCalls),
     ', version_capability_key =',
-    param(version.capability?.key ?? null),
+    param(version.capability.key),
     ', version_caps =',
-    param(version.capability ? JSON.stringify(version.capability.caps) : null),
+    param(JSON.stringify(version.capability.caps)),
     '::jsonb',
     ', version_operations =',
     param(JSON.stringify(operations)),
@@ -1842,13 +1846,11 @@ function runFromRow(row: Record<string, PgPrimitive>): AutomationRun {
     scriptId: (row.script_id as RealmResourceIdentifier | null) ?? null,
     scriptHash: (row.script_hash as string | null) ?? null,
     version:
-      row.version_key == null
+      row.version_capability_key == null
         ? null
         : recordedVersionKey({
             capabilityKey: row.version_capability_key,
             caps: row.version_caps,
-            versionKey: row.version_key,
-            callApiCalls: row.version_call_api_calls,
           }),
     versionOperations: jsonColumn<AutomationOperationDeclaration[]>(
       row.version_operations,
