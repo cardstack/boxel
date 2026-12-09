@@ -44,7 +44,10 @@ export interface BoxelApi {
   // The resources a tab token may name (`oauth-tab-token.ts`): every one the
   // registry declares, the Boxel API among them, but a test's. A tab token
   // meets the route map of the resource it names, and its grant is checked
-  // against it, wherever the Boxel API's controllers accept one.
+  // against it, wherever the Boxel API's controllers accept one. Every
+  // resource is one on purpose: what a resource's tab tokens reach is decided
+  // in its route map, so one that maps no route a tab calls reaches nothing
+  // (ADR 021 §1.5).
   tabResources: readonly OAuthResource[];
 }
 
@@ -70,9 +73,10 @@ export function tabTokenResource(
 }
 
 // How a refusal's log and telemetry name the resource whose route map refused
-// a caller.
-function resourceLabel(api: BoxelApi, resource: OAuthResource): string {
-  return resource === api.resource ? 'Boxel API' : resource.id;
+// a caller, by its identifier: `Boxel API` for the Boxel API, as every such
+// line always has, and any other by its URL.
+export function resourceLabel(api: BoxelApi, resource: string): string {
+  return resource === api.resource.id ? 'Boxel API' : resource;
 }
 
 // The kind of credential a request presents. `session` is one of Boxel's
@@ -154,7 +158,7 @@ export function admitOAuthCaller(
   caller: OAuthCaller,
   resource: OAuthResource = api.resource,
 ): boolean {
-  let label = resourceLabel(api, resource);
+  let label = resourceLabel(api, resource.id);
   let admitted = admitsRoute(resource.scopes, caller, {
     method: ctxt.method,
     path: String(ctxt._matchedRoute ?? ''),
@@ -219,7 +223,7 @@ export function boxelApiForRealms(api: BoxelApi): RealmOAuthResource {
       ]),
     ),
     refused: (caller, reason, resource) => {
-      let label = resource === api.resource.id ? 'Boxel API' : resource;
+      let label = resourceLabel(api, resource);
       logCallerRefused(
         caller,
         clientIdForLogs(caller.clientId),

@@ -2,8 +2,8 @@
  * The tab token: what a prerender tab holds in place of the user's sessions
  * when an OAuth app (ADR 021) starts the work the tab does, a command or a
  * capture. The tab runs code the caller chose, so anything the tab holds can
- * reach the caller. A tab token reaches no further than the OAuth token
- * behind it (ADR 021 §1.5):
+ * reach the caller. A tab token reaches no further than the OAuth grant
+ * behind it, on the routes its resource maps (ADR 021 §1.5):
  *
  * - It names the user, the OAuth grant it was minted for and the resource
  *   that grant was checked against, never the OAuth token or its hash, so it
@@ -71,9 +71,9 @@ export type CreateOAuthTabAuth = (args: {
   permissions: Record<string, string[]>;
   grantId: string;
   // The OAuth resource the caller's grant was checked against. Left out, the
-  // tokens name none, which reads as the Boxel API: what work queued before
-  // its job named a resource was for, since only a Boxel API caller could
-  // queue it.
+  // tokens name none, which reads as the Boxel API: work whose resource is
+  // unknown can only be the Boxel API's, since only its controllers queue
+  // work for a tab token without naming one.
   resource?: string;
   scopes: readonly string[];
   purpose: OAuthTabPurpose;
@@ -137,8 +137,8 @@ export function oauthTabTokenOf(
  * The context of a verified tab token when its claims are well formed;
  * otherwise undefined. The signature and expiry are the verifier's to check
  * before this, and the grant is the caller's to check after. A token that
- * names no resource was minted before tab tokens named one, when only the
- * Boxel API's callers could mint them, so it names `boxelApiResource`.
+ * names no resource is the Boxel API's, `boxelApiResource`: only the Boxel
+ * API's controllers mint one without naming it.
  */
 export function oauthTabTokenContext(
   claims: {

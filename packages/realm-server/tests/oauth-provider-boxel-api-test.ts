@@ -209,9 +209,9 @@ module(basename(import.meta.filename), function (hooks) {
   }
 
   // A tab token as `/_run-command` or a capture mints one, for the realm
-  // under test, on a grant of its own for `resource`. The token names
-  // `names`, which is the grant's resource unless a test says otherwise, and
-  // no resource at all when it is undefined.
+  // under test, on a grant of its own for `resource`. The token's own
+  // resource claim is `claimResource`: the grant's resource unless a test
+  // says otherwise, and none at all when a test gives it as undefined.
   async function tabToken(
     user: string,
     {
@@ -227,10 +227,10 @@ module(basename(import.meta.filename), function (hooks) {
       lifetimeSeconds?: number;
       realm?: string;
       resource?: string;
-      names?: string;
+      claimResource?: string;
     } = {},
   ): Promise<{ token: string; grantId: string }> {
-    let names = 'names' in rest ? rest.names : resource;
+    let claimResource = 'claimResource' in rest ? rest.claimResource : resource;
     let { grantId } = await oauthToken(user, { scope, resource });
     let createOAuthTabAuth = buildCreateOAuthTabAuth(realmSecretSeed, {
       realmServerURL: REALM_URL,
@@ -243,7 +243,7 @@ module(basename(import.meta.filename), function (hooks) {
         userId: user,
         permissions: { [realm]: ['read', 'write', 'realm-owner'] },
         grantId,
-        ...(names ? { resource: names } : {}),
+        ...(claimResource ? { resource: claimResource } : {}),
         scopes: scope.split(' '),
         purpose,
         permissionCeiling: 'write',
@@ -1046,7 +1046,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.notStrictEqual(unwritten.text, '# Changed by a tab');
     });
 
-    test('an /mcp grant’s capture reads a realm and the federated reads as its grant’s user', async function (assert) {
+    test('from an /mcp grant’s capture reads a realm and the federated reads as its grant’s user', async function (assert) {
       let { token } = await tabToken(READER, {
         resource: OAUTH_TEST_MCP,
         scope: 'boxel:read',
@@ -1066,7 +1066,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(refused.status, 403, refused.text);
     });
 
-    test('an /mcp grant’s capture never writes, whatever its grant allows', async function (assert) {
+    test('from an /mcp grant’s capture never writes, whatever its grant allows', async function (assert) {
       let { token } = await tabToken(OWNER, {
         resource: OAUTH_TEST_MCP,
         purpose: 'capture',
@@ -1081,7 +1081,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.notStrictEqual(unwritten.text, '# Changed by a tab');
     });
 
-    test('an /mcp grant’s is refused on its next use once the app is disconnected', async function (assert) {
+    test('from an /mcp grant is refused on its next use once the app is disconnected', async function (assert) {
       let { token, grantId } = await tabToken(OWNER, {
         resource: OAUTH_TEST_MCP,
         purpose: 'capture',
@@ -1096,7 +1096,7 @@ module(basename(import.meta.filename), function (hooks) {
     test('is refused when it names a resource its grant doesn’t hold', async function (assert) {
       let namesMCP = await tabToken(OWNER, {
         resource: BOXEL_API,
-        names: OAUTH_TEST_MCP,
+        claimResource: OAUTH_TEST_MCP,
         purpose: 'capture',
       });
       assertNoCredential(assert, await readCardWith(namesMCP.token), 'realm');
@@ -1108,7 +1108,7 @@ module(basename(import.meta.filename), function (hooks) {
 
       let namesBoxelApi = await tabToken(OWNER, {
         resource: OAUTH_TEST_MCP,
-        names: BOXEL_API,
+        claimResource: BOXEL_API,
         purpose: 'capture',
       });
       assertNoCredential(
@@ -1124,7 +1124,7 @@ module(basename(import.meta.filename), function (hooks) {
 
       let namesNone = await tabToken(OWNER, {
         resource: OAUTH_TEST_MCP,
-        names: undefined,
+        claimResource: undefined,
         purpose: 'capture',
       });
       assertNoCredential(
@@ -1136,14 +1136,14 @@ module(basename(import.meta.filename), function (hooks) {
 
     test('is refused when it names a resource no tab token may name', async function (assert) {
       let { token } = await tabToken(OWNER, {
-        names: `${OAUTH_TEST_ISSUER}/elsewhere`,
+        claimResource: `${OAUTH_TEST_ISSUER}/elsewhere`,
       });
       assertNoCredential(assert, await readCardWith(token), 'realm');
       assertInvalidToken(assert, await federatedInfoWith(token), 'federated');
     });
 
-    test('one naming no resource is the Boxel API’s, as before tab tokens named one', async function (assert) {
-      let { token } = await tabToken(OWNER, { names: undefined });
+    test('naming no resource is the Boxel API’s', async function (assert) {
+      let { token } = await tabToken(OWNER, { claimResource: undefined });
       let read = await readCardWith(token);
       assert.strictEqual(read.status, 200, read.text);
       let federated = await federatedInfoWith(token);
@@ -1782,8 +1782,10 @@ module(basename(import.meta.filename), function (hooks) {
         }
       }
     });
+  });
 
-    test('`/mcp`’s maps only `/mcp` and what a tab reads, all of it registered', async function (assert) {
+  module('`/mcp`’s route map', function () {
+    test('maps only `/mcp` and what a tab reads, all of it registered', async function (assert) {
       let registry = buildRegistry(OAUTH_TEST_ISSUER);
       let mcp = registry.find(({ id }) => id === OAUTH_TEST_MCP);
       let boxelApiRead = boxelApiResource(

@@ -24,8 +24,9 @@ import {
   admitOAuthCaller,
   presentedCredential,
   refuseOAuthToken,
-  tabTokenResource,
   refusePresentation,
+  resourceLabel,
+  tabTokenResource,
   type BoxelApi,
 } from '../lib/oauth-provider/boxel-api.ts';
 import {
@@ -812,7 +813,7 @@ export function jwtMiddleware(
         }
         if (purpose !== 'run-command') {
           tabTokenLog.info(
-            `tab token refused: a ${purpose} tab token on a route that spends credits, Boxel API`,
+            `tab token refused: a ${purpose} tab token on a route that spends credits, ${resourceLabel(boxelApi, resource.id)}`,
           );
           refuseOAuthToken(ctxt, boxelApi);
           return;

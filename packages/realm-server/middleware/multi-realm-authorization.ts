@@ -52,8 +52,8 @@ import {
   admitOAuthCaller,
   presentedCredential,
   refuseOAuthToken,
-  tabTokenResource,
   refusePresentation,
+  tabTokenResource,
   type BoxelApi,
 } from '../lib/oauth-provider/boxel-api.ts';
 import {

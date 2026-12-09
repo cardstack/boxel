@@ -47,9 +47,10 @@ export interface CaptureOAuthArgs extends JSONTypes.Object {
   user: string;
   grantId: string;
   // The OAuth resource the grant was checked against, which its tab tokens
-  // name. A job queued before jobs named one has none: only a Boxel API
-  // caller could queue one then, and a token naming no resource reads as the
-  // Boxel API. `| null` for the JSONTypes index-signature reason below.
+  // name. `null`, or absent from the job, means the Boxel API: only its
+  // controllers queue a capture without naming one, and a token naming no
+  // resource reads as the Boxel API. `| null` for the JSONTypes
+  // index-signature reason below.
   resource: string | null;
   // The access token's scopes when the capture was asked for.
   scopes: string[];

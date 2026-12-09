@@ -242,13 +242,14 @@ when the work it was minted for is given up on. Each call that carries one
 MUST be judged as the OAuth caller its grant names, after the lookup's grant
 checks against the resource it names, read on that call. It MUST then meet
 that resource's route map and scope ceiling, and §1.6, as an OAuth token
-does. The Boxel API's controllers are the controllers of a tab token whatever
-resource it names; a resource whose grants may start a tab's work maps the
-routes the tab reaches, which only its tab tokens reach when no controller of
-those routes looks up its access tokens. A realm that can't admit a tab token, because it can't verify it (such as one
-another realm server minted), it names a resource the realm has no map for,
-or the grant it names fails the grant checks there, MUST judge it as a session that doesn't verify, which gains nothing a
-request with no credential lacks. A tab token for work that only reads, such as
+does. The Boxel API's controllers MUST be the controllers of a tab token,
+whatever resource it names. A resource whose grants may start a tab's work
+MUST map the routes the tab reaches; where no controller of those routes looks
+up that resource's access tokens, only its tab tokens reach them. A realm MUST
+judge a tab token it can't admit as a session that doesn't verify: one it
+can't verify (such as one another realm server minted), one naming a resource
+the realm has no map for, or one whose grant fails the grant checks there. Such
+a token gains nothing a request with no credential lacks. A tab token for work that only reads, such as
 a capture, MUST allow reading only, whatever its grant allows. A realm-server
 route MUST refuse a tab token, except the federated reads a tab makes through
 `multiRealmAuthorization`, and the routes that spend AI credits (§1.6), which
@@ -494,9 +495,10 @@ code the caller may have written, so whatever the tab holds can reach the
 caller. With the user's sessions there, an OAuth token would buy a day-long
 session that administers every realm the user can reach and that
 disconnecting the app doesn't end. A tab token reaches no further than the
-OAuth token behind it: the same routes, scopes and permissions, ended by the
-same disconnect. What code in the tab can do until it expires, the caller
-could already do with the token. A render's search is served markup a live
+grant behind it: the same scopes and realm permissions, on the routes its
+resource maps, ended by the same disconnect. What code in the tab can do
+until it expires, the grant's own resource already lets the caller do or
+read. A render's search is served markup a live
 caller isn't, because that markup becomes stored HTML the embedding card's
 own declarations govern. A tab marks every request it sends as a render's,
 and an access token's caller sets their own headers, so neither is trusted

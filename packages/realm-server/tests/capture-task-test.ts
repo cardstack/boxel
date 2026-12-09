@@ -571,7 +571,7 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test('an /mcp app’s names /mcp in its tab tokens', async function (assert) {
+    test('for an /mcp app names /mcp in its tab tokens', async function (assert) {
       const MCP = 'http://localhost:4201/mcp';
       const BOXEL_API = 'http://localhost:4201';
       const SEED = 'capture-task-test-seed';
@@ -606,7 +606,7 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test('one queued before captures named a resource mints tokens naming none, which read as the Boxel API', async function (assert) {
+    test('naming no resource mints tokens naming none, which read as the Boxel API', async function (assert) {
       const BOXEL_API = 'http://localhost:4201';
       const SEED = 'capture-task-test-seed';
       let minted: Parameters<CreateOAuthTabAuth>[0] | undefined;

@@ -130,15 +130,14 @@ export default function handleRunCommand({
         : undefined;
       // The route map admits only a scope that allows writing here, so this
       // refuses only a caller the map would have refused.
-      if (!permissionCeiling) {
+      if (!boxelApi || !permissionCeiling) {
         return sendResponseForForbiddenRequest(
           ctxt,
           'This OAuth token does not allow running commands',
         );
       }
       let { grantId, scopes } = oauthCaller;
-      // The ceiling above is set only when the Boxel API is.
-      let resource = boxelApi!.resource.id;
+      let resource = boxelApi.resource.id;
       createAuth = (authUserId, permissions) =>
         createOAuthTabAuth({
           userId: authUserId,

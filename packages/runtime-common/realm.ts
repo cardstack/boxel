@@ -15356,9 +15356,8 @@ export class Realm {
     // admit (minted by another realm server or for another realm, expired,
     // naming a resource the realm doesn't know, or whose grant is gone,
     // unknown here or doesn't hold that resource) is no credential here, and
-    // is judged as
-    // any session that doesn't verify is: a realm anyone may read answers it
-    // as it answers nobody, and any other refuses it. A tab reads realms on
+    // is judged as any session that doesn't verify is: a realm anyone may
+    // read answers it as it answers nobody, and any other refuses it. A tab reads realms on
     // other servers, such as the base realm, with the same tokens, and no
     // client stands behind it to restart an OAuth flow on a refusal.
     let tabToken = oauthTabTokenOf(header);
@@ -15425,7 +15424,12 @@ export class Realm {
       return refuse({ code: 'token-refused' }, result.reason);
     }
     let { caller } = result;
-    let described = `${request.method} ${maskLoggedURL(request.url)}, client ${caller.clientId}${tabPurpose ? `, ${tabPurpose} tab token${resource !== oauth.resource ? ` for ${resource}` : ''}` : ''}`;
+    // A Boxel API tab token is described as it always was; one for another
+    // resource names it.
+    let tabDescribed = tabPurpose
+      ? `, ${tabPurpose} tab token${resource === oauth.resource ? '' : ` for ${resource}`}`
+      : '';
+    let described = `${request.method} ${maskLoggedURL(request.url)}, client ${caller.clientId}${tabDescribed}`;
     // The scopes are a ceiling on what the realm requires of the caller,
     // over and above the route map, so a route the map admits can't be
     // reached for more than the token allows. Nothing admits administering
