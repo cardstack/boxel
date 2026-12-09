@@ -6,7 +6,11 @@ import {
   rri,
   toBranchName,
 } from '@cardstack/runtime-common';
-import type { LooseSingleCardDocument } from '@cardstack/runtime-common';
+import type {
+  LooseSingleCardDocument,
+  Query,
+  ResolvedCodeRef,
+} from '@cardstack/runtime-common';
 
 import type { Listing } from '@cardstack/runtime-common';
 
@@ -16,6 +20,7 @@ import { canonicalRealmIdentifier } from '../lib/realm-utils';
 import UseAiAssistantTool from './ai-assistant';
 import SendBotTriggerEventTool from './bot-requests/send-bot-trigger-event';
 import OpenInInteractModeTool from './open-in-interact-mode';
+import RetrySubmissionWorkflowTool from './retry-submission-workflow';
 
 import type MatrixService from '../services/matrix-service';
 import type NetworkService from '../services/network';
@@ -23,6 +28,33 @@ import type RealmService from '../services/realm';
 import type RealmServerService from '../services/realm-server';
 import type StoreService from '../services/store';
 import type * as BaseToolModule from '@cardstack/base/command';
+
+const SUBMISSION_WORKFLOW_CARD_REF: ResolvedCodeRef = {
+  module: rri(
+    `${CATALOG_REALM_PREFIX}submission-workflow-card/submission-workflow-card`,
+  ),
+  name: 'SubmissionWorkflowCard',
+};
+
+// Local view of the catalog's SubmissionWorkflowCard, whose definition this
+// repo doesn't build against.
+interface WorkflowCardView {
+  id?: string;
+  roomId?: string;
+  branchName?: string;
+  prCreationError?: string | null;
+  failedStep?: string | null;
+  prCard?: unknown;
+}
+
+function hasPrCard(card: WorkflowCardView): boolean {
+  try {
+    return !!card.prCard;
+  } catch {
+    // A link whose card isn't loaded yet still names a PrCard.
+    return true;
+  }
+}
 
 export default class CreateSubmissionWorkflowTool extends HostBaseTool<
   typeof BaseToolModule.CreateListingPRRequestInput
@@ -68,6 +100,25 @@ export default class CreateSubmissionWorkflowTool extends HostBaseTool<
 
     // Save the workflow card in the user's realm (where the listing lives)
     let workflowRealm = this.realm.realmOf(rri(listingId)) ?? realm;
+
+    // Submitting a listing again sends its changes to the submitter's earlier
+    // submission, whose pull request takes them as a new commit, instead of
+    // opening another pull request for the same listing.
+    let earlier = submittedBy
+      ? await this.findEarlierSubmission(listingId, submittedBy, workflowRealm)
+      : undefined;
+    if (earlier) {
+      await new OpenInInteractModeTool(this.toolContext).execute({
+        cardId: earlier.id,
+      });
+      // A run that hasn't finished takes no second run on the same branch.
+      if (!earlier.inProgress) {
+        await new RetrySubmissionWorkflowTool(this.toolContext).execute({
+          workflowCardId: earlier.id,
+        });
+      }
+      return;
+    }
 
     let catalogRealm = this.catalogRealm;
     if (!catalogRealm) {
@@ -116,12 +167,7 @@ export default class CreateSubmissionWorkflowTool extends HostBaseTool<
             prCard: { links: { self: null } },
           },
           meta: {
-            adoptsFrom: {
-              module: rri(
-                `${CATALOG_REALM_PREFIX}submission-workflow-card/submission-workflow-card`,
-              ),
-              name: 'SubmissionWorkflowCard',
-            },
+            adoptsFrom: SUBMISSION_WORKFLOW_CARD_REF,
           },
         },
       };
@@ -170,6 +216,33 @@ export default class CreateSubmissionWorkflowTool extends HostBaseTool<
         ...(submittedBy ? { submittedBy } : {}),
       },
     });
+  }
+
+  private async findEarlierSubmission(
+    listingId: string,
+    submittedBy: string,
+    workflowRealm: string,
+  ): Promise<{ id: string; inProgress: boolean } | undefined> {
+    let query: Query = {
+      filter: {
+        on: SUBMISSION_WORKFLOW_CARD_REF,
+        eq: { 'listing.id': listingId, submittedBy },
+      },
+      sort: [{ by: 'createdAt', direction: 'desc' }],
+    };
+    let [latest] = (await this.store.search(query, [workflowRealm])) as
+      | WorkflowCardView[]
+      | undefined[];
+    // A submission from before cards kept their room or branch cannot be sent
+    // again to the same pull request.
+    if (!latest?.id || !latest.roomId || !latest.branchName) {
+      return undefined;
+    }
+    return {
+      id: latest.id,
+      inProgress:
+        !latest.prCreationError && !latest.failedStep && !hasPrCard(latest),
+    };
   }
 
   private get catalogRealm(): string | undefined {

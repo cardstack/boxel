@@ -90,6 +90,7 @@ module('command runner', () => {
         html_url: 'https://example/pr/1',
       }),
       createBranch: async () => ({ ref: 'refs/heads/test', sha: 'abc123' }),
+      findPullRequest: async () => null,
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
       writeFilesToBranch: async () => ({ commitSha: 'def456' }),
     };
@@ -257,6 +258,7 @@ module('command runner', () => {
         createdBranches.push(params);
         return { ref: 'refs/heads/test', sha: 'abc123' };
       },
+      findPullRequest: async () => null,
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
       writeFilesToBranch: async (params) => {
         branchWrites.push(params);
@@ -550,6 +552,7 @@ module('command runner', () => {
 
     let githubClient: GitHubClient = {
       createBranch: async () => ({ ref: 'refs/heads/test', sha: 'abc123' }),
+      findPullRequest: async () => null,
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
       writeFilesToBranch: async () => ({ commitSha: 'def456' }),
       openPullRequest: async () => {
@@ -644,6 +647,7 @@ module('command runner', () => {
         createdBranches.push(params);
         return { ref: 'refs/heads/test', sha: 'abc123' };
       },
+      findPullRequest: async () => null,
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
       writeFilesToBranch: async (params) => {
         branchWrites.push(params);
@@ -751,6 +755,7 @@ module('command runner', () => {
         createdBranches.push(params);
         return { ref: 'refs/heads/test', sha: 'abc123' };
       },
+      findPullRequest: async () => null,
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
       writeFilesToBranch: async (params) => {
         branchWrites.push(params);
@@ -896,6 +901,7 @@ module('command runner', () => {
 
     let githubClient: GitHubClient = {
       createBranch: async () => ({ ref: 'refs/heads/test', sha: 'abc123' }),
+      findPullRequest: async () => null,
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
       writeFilesToBranch: async () => ({ commitSha: 'def456' }),
       openPullRequest: async () => ({
@@ -1116,6 +1122,7 @@ module('command runner', () => {
           createdBranches.push(params);
           return { ref: 'refs/heads/test', sha: 'abc123' };
         },
+        findPullRequest: async () => ({ number: 1, open: true }),
         writeFileToBranch: async () => ({ commitSha: 'def456' }),
         writeFilesToBranch: async (params) => {
           branchWrites.push(params);
@@ -1247,6 +1254,176 @@ module('command runner', () => {
     });
   }
 
+  test('pr-listing-retry of a submission whose pull request is settled moves it to a new branch and PrCard', async (assert) => {
+    let workflowCardUrl =
+      'http://localhost:4201/test/SubmissionWorkflowCard/abc-123';
+    let oldPrCardUrl = 'http://localhost:4201/submissions/PrCard/pr-1';
+    let newPrCardUrl = 'http://localhost:4201/submissions/PrCard/pr-2';
+    let linkedPrCard: string | null = oldPrCardUrl;
+    let publishedJobs: Array<{ args: Record<string, any> }> = [];
+
+    let queuePublisher: QueuePublisher = {
+      publish: async (job: any) => {
+        publishedJobs.push(job);
+        let command = (job.args.command as string | undefined) ?? '';
+        let input = job.args.commandInput as any;
+        let done: RunCommandResponse = {
+          status: 'ready',
+          cardResultString: null,
+        };
+        if (command.endsWith('/fetch-card-json/default')) {
+          done =
+            input.cardIdentifier === workflowCardUrl
+              ? {
+                  status: 'ready',
+                  cardResultString: JSON.stringify({
+                    data: {
+                      attributes: {
+                        document: {
+                          data: {
+                            id: workflowCardUrl,
+                            attributes: {
+                              roomId: '!abc123:localhost',
+                              title: 'Submit My Listing',
+                              branchName: 'a1b2c3-my-listing',
+                            },
+                            relationships: {
+                              listing: { links: { self: '../Listing/1' } },
+                              prCard: { links: { self: linkedPrCard } },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  }),
+                }
+              : fetchedCardResult(input.cardIdentifier);
+        } else if (command.endsWith('/patch-card-instance/default')) {
+          let self = input.patch.relationships?.prCard?.links?.self;
+          if (self !== undefined) {
+            linkedPrCard = self;
+          }
+        } else if (command.endsWith('/collect-submission-files/default')) {
+          done = {
+            status: 'ready',
+            cardResultString: JSON.stringify({
+              data: {
+                attributes: {
+                  allFileContents: [
+                    {
+                      filename: 'catalog/MyListing/listing.json',
+                      contents: '{"data":{"type":"card"}}',
+                    },
+                  ],
+                },
+              },
+            }),
+          };
+        } else if (command.endsWith('/create-pr-card/default')) {
+          done = {
+            status: 'ready',
+            cardResultString: JSON.stringify({ data: { id: newPrCardUrl } }),
+          };
+        }
+        return { id: publishedJobs.length, done: Promise.resolve(done) } as any;
+      },
+      destroy: async () => {},
+    };
+
+    let lookedUpHeads: string[] = [];
+    let createdBranches: { branch: string }[] = [];
+    let openedPRs: { head: string }[] = [];
+    let githubClient: GitHubClient = {
+      findPullRequest: async ({ head }) => {
+        lookedUpHeads.push(head);
+        return head === 'a1b2c3-my-listing' ? { number: 1, open: false } : null;
+      },
+      createBranch: async (params) => {
+        createdBranches.push(params);
+        return { ref: 'refs/heads/test', sha: 'abc123' };
+      },
+      writeFileToBranch: async () => ({ commitSha: 'def456' }),
+      writeFilesToBranch: async () => ({ commitSha: 'def456' }),
+      openPullRequest: async (params) => {
+        openedPRs.push(params);
+        return { number: 2, html_url: 'https://example/pr/2' };
+      },
+    };
+
+    let dbAdapter = {
+      kind: 'pg',
+      notify: async () => {},
+      isClosed: false,
+      execute: async (sql: string) =>
+        sql.includes('FROM bot_commands WHERE bot_id =')
+          ? [
+              {
+                command_filter: {
+                  type: 'matrix-event',
+                  event_type: 'app.boxel.bot-trigger',
+                  content_type: 'pr-listing-retry',
+                },
+                command:
+                  '@cardstack/catalog/commands/collect-submission-files/default',
+              },
+            ]
+          : [],
+      close: async () => {},
+      getColumnNames: async () => [],
+      withWriteLock: async (_url, fn) => fn(undefined),
+      withFileWriteLocks: async (_url, _paths, fn) => fn(() => {}),
+      withUserCostLock: async (_userId, fn) => fn(),
+      withTransaction: async (fn) => fn(async () => []),
+    } as DBAdapter;
+
+    let commandRunner = makeRunner(dbAdapter, queuePublisher, githubClient);
+    await commandRunner.maybeEnqueueCommand(
+      '@alice:localhost',
+      {
+        type: 'pr-listing-retry',
+        realm: 'http://localhost:4201/test/',
+        userId: '@alice:localhost',
+        input: { workflowCardUrl },
+      },
+      'bot-registration-retry',
+    );
+
+    assert.deepEqual(lookedUpHeads, ['a1b2c3-my-listing']);
+    let newBranch = createdBranches[0]?.branch;
+    assert.ok(
+      newBranch && /^[0-9a-f]{6}-my-listing$/.test(newBranch),
+      `pushes to a new submission branch (${newBranch})`,
+    );
+    assert.notStrictEqual(newBranch, 'a1b2c3-my-listing');
+    assert.deepEqual(
+      openedPRs.map((pr) => pr.head),
+      [newBranch],
+      'opens a pull request from the new branch',
+    );
+    let patches = publishedJobs
+      .filter((j) =>
+        (j.args.command as string).endsWith('/patch-card-instance/default'),
+      )
+      .map((j) => j.args.commandInput.patch);
+    assert.deepEqual(
+      patches[1],
+      {
+        attributes: { branchName: newBranch },
+        relationships: { prCard: { links: { self: null } } },
+      },
+      'records the new branch on the workflow card and unlinks the old PrCard',
+    );
+    let createPrCardJob = publishedJobs.find((j) =>
+      (j.args.command as string).endsWith('/create-pr-card/default'),
+    );
+    assert.strictEqual(
+      createPrCardJob?.args.commandInput.branchName,
+      newBranch,
+      'creates a PrCard for the new branch',
+    );
+    assert.strictEqual(linkedPrCard, newPrCardUrl, 'links the new PrCard');
+  });
+
   test('pr-listing-retry with a relative workflow card id fails before running any step', async (assert) => {
     let publishedJobs: Array<{ args: Record<string, any> }> = [];
     let queuePublisher: QueuePublisher = {
@@ -1261,6 +1438,7 @@ module('command runner', () => {
     };
     let githubClient: GitHubClient = {
       createBranch: async () => ({ ref: 'refs/heads/test', sha: 'abc123' }),
+      findPullRequest: async () => null,
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
       writeFilesToBranch: async () => ({ commitSha: 'def456' }),
       openPullRequest: async () => ({
@@ -1353,6 +1531,7 @@ module('command runner', () => {
 
     let githubClient: GitHubClient = {
       createBranch: async () => ({ ref: 'refs/heads/test', sha: 'abc123' }),
+      findPullRequest: async () => null,
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
       writeFilesToBranch: async () => ({ commitSha: 'def456' }),
       openPullRequest: async () => ({
@@ -1509,6 +1688,7 @@ module('command runner', () => {
       let openedPRs: unknown[] = [];
       let githubClient: GitHubClient = {
         createBranch: async () => ({ ref: 'refs/heads/test', sha: 'abc123' }),
+        findPullRequest: async () => null,
         writeFileToBranch: async () => ({ commitSha: 'def456' }),
         writeFilesToBranch: async () => ({ commitSha: 'def456' }),
         openPullRequest: async (params) => {
@@ -1647,6 +1827,7 @@ module('command runner', () => {
         createdBranches.push(params);
         return { ref: 'refs/heads/test', sha: 'abc123' };
       },
+      findPullRequest: async () => null,
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
       writeFilesToBranch: async () => ({ commitSha: 'def456' }),
       openPullRequest: async (params) => {
@@ -1853,6 +2034,7 @@ module('command runner', () => {
     }[] = [];
     let githubClient: GitHubClient = {
       createBranch: async () => ({ ref: 'refs/heads/test', sha: 'abc123' }),
+      findPullRequest: async () => null,
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
       writeFilesToBranch: async (params) => {
         branchWrites.push({ files: params.files });
@@ -2048,6 +2230,7 @@ module('command runner', () => {
     let branchWrites: unknown[] = [];
     let githubClient: GitHubClient = {
       createBranch: async () => ({ ref: 'refs/heads/test', sha: 'abc123' }),
+      findPullRequest: async () => null,
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
       writeFilesToBranch: async (params) => {
         branchWrites.push(params);
