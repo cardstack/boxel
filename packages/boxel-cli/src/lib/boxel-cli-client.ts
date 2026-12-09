@@ -51,8 +51,12 @@ import { describeFetchError } from './describe-fetch-error.ts';
 import { describeInsufficientScope } from './oauth-refusals.ts';
 import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
 import {
+  dryRunRealmRevert,
   findRealmRevision,
   readRealmHistory,
+  revertRealmPath,
+  type RevertAnswer,
+  type RevertPlanAnswer,
   type AtRevisionAnswer,
   type HistoryAnswer,
   type HistoryCallResult,
@@ -61,6 +65,8 @@ import {
 import { readAtRevision as coreReadAtRevision } from '../commands/realm/show.ts';
 
 export type {
+  RevertAnswer,
+  RevertPlanAnswer,
   AtRevisionAnswer,
   HistoryAnswer,
   HistoryCallResult,
@@ -521,6 +527,37 @@ export class BoxelCLIClient {
    */
   async findRevision(realmUrl: string, revision: string) {
     return findRealmRevision(realmUrl, revision, { profileManager: this.pm });
+  }
+
+  /**
+   * Preview reverting `path` to `revision`: the files it would write, create
+   * and delete, with diffs and warnings, and the `previewToken` that applies
+   * exactly this plan. Writes nothing.
+   */
+  async dryRunRevert(
+    realmUrl: string,
+    revision: string,
+    path = '/',
+  ): Promise<HistoryCallResult<RevertPlanAnswer>> {
+    return dryRunRealmRevert(realmUrl, revision, path, {
+      profileManager: this.pm,
+    });
+  }
+
+  /**
+   * Revert `path` to `revision` as one new revision, with the `previewToken`
+   * of a dry run, or `force` to revert over changes made since.
+   */
+  async revert(
+    realmUrl: string,
+    revision: string,
+    path: string,
+    options: { previewToken: string; force?: false } | { force: true },
+  ): Promise<HistoryCallResult<RevertAnswer>> {
+    return revertRealmPath(realmUrl, revision, path, {
+      ...options,
+      profileManager: this.pm,
+    });
   }
 
   /**

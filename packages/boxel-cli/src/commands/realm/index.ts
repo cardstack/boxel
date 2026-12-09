@@ -14,6 +14,7 @@ import { registerPullCommand } from './pull.ts';
 import { registerPushCommand } from './push.ts';
 import { registerRemoveCommand } from './remove.ts';
 import { registerRestoreCommand } from './restore.ts';
+import { registerRevertCommand } from './revert.ts';
 import { registerShowCommand } from './show.ts';
 import { registerStatusCommand } from './status.ts';
 import { registerSyncCommand } from './sync.ts';
@@ -42,6 +43,7 @@ export function registerRealmCommand(program: Command): void {
   registerPushCommand(realm);
   registerRemoveCommand(realm);
   registerRestoreCommand(realm);
+  registerRevertCommand(realm);
   registerShowCommand(realm);
   const sync = registerSyncCommand(realm);
   registerStatusCommand(sync);

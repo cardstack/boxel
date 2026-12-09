@@ -1,5 +1,5 @@
 ---
-description: A realm's revision history plus realm-indexing control. Use when the user wants to see who changed what in a realm and when (in the app, by the AI assistant, or with the CLI), see a revision's diff, read a file as it was at an earlier revision (including deleted files), wait for a realm to finish indexing, or cancel a running indexing job.
+description: A realm's revision history plus realm-indexing control. Use when the user wants to see who changed what in a realm and when (in the app, by the AI assistant, or with the CLI), see a revision's diff, read a file as it was at an earlier revision (including deleted files), undo a change by reverting a file, directory or realm to an earlier revision, wait for a realm to finish indexing, or cancel a running indexing job.
 ---
 
 # Realm history & indexing control
@@ -7,6 +7,7 @@ description: A realm's revision history plus realm-indexing control. Use when th
 Two related concerns under one skill:
 
 - **`boxel realm history`** / **`boxel realm show`**: read the realm's own **revision history** from the realm server. Every write to the realm is recorded, whoever made it: edits in the app, the AI assistant's changes, and anyone's `boxel realm push`. Each revision names its author (a Matrix user), the channel it came through (`host`, `ai-assistant`, `boxel-cli`, `api`, ...) and its time. Reading history needs **write access** to the realm, or a policy grant for it.
+- **`boxel realm revert`**: undo a change on the server, whoever made it, by restoring a file, a directory or the whole realm to how it was at a revision. It previews first and applies exactly what it previewed. Not to be confused with `boxel realm restore`, which brings back an archived realm.
 - **`boxel realm wait-for-ready`** / **`boxel realm cancel-indexing`**: observe and steer the realm-server's indexing pipeline.
 
 ## When the user asks to...
@@ -20,10 +21,13 @@ Two related concerns under one skill:
 | "what did revision X change?"                                     | `boxel realm show <revision> --realm <realm-url>`                                                   |
 | "what did this file look like before?" / "recover a deleted file" | `boxel realm show <revision> <path> --realm <realm-url>` (binary files: `-o <file>`)                |
 | "what was in this directory then?"                                | `boxel realm show <revision> <dir>/ --realm <realm-url>`                                            |
+| "undo that change" / "put this file back how it was"              | `boxel realm revert <revision> <path> --realm <realm-url>` (previews, asks, applies)                |
+| "what would reverting change?"                                    | add `--dry-run` (`--diff` for the diffs)                                                            |
+| "revert without asking"                                           | add `--yes` (required when not at a terminal)                                                       |
 | "wait until indexing finishes" / "is it done indexing?"           | `boxel realm wait-for-ready --realm <realm-url>`                                                    |
 | "cancel the current indexing job" / "stop the index"              | `boxel realm cancel-indexing --realm <realm-url>`                                                   |
 
-Both history commands take `--json` for the realm's answer as-is, which is what an agent should parse.
+`history`, `show` and `revert` take `--json` for the realm's answer as-is, which is what an agent should parse.
 
 ## Reading the history
 
@@ -34,14 +38,22 @@ Both history commands take `--json` for the realm's answer as-is, which is what 
 
 ## Typical sequencing
 
-Find out what an AI or a teammate changed, and recover the earlier version of a file:
+Find out what an AI or a teammate changed, look at it, and undo it:
 
 ```bash
 boxel realm history Cards/ --realm https://app.boxel.ai/owner/realm/ --limit 10
 boxel realm show 3f2a9c1e --realm https://app.boxel.ai/owner/realm/
-boxel realm show 9b7d0e44 Cards/person.gts --realm https://app.boxel.ai/owner/realm/ > person.gts
-boxel file write Cards/person.gts --realm https://app.boxel.ai/owner/realm/ < person.gts
+# 9b7d0e44 is the revision before the bad change
+boxel realm revert 9b7d0e44 Cards/ --realm https://app.boxel.ai/owner/realm/ --dry-run --diff
+boxel realm revert 9b7d0e44 Cards/ --realm https://app.boxel.ai/owner/realm/
 ```
+
+## Reverting
+
+- **History moves forward.** A revert writes each file under the path back to its content at the revision, brings back files deleted since, and removes files created since, as one new revision (`Revert <path> to <rev>`). The bad change stays in history, and a revert can itself be reverted.
+- **Preview, then apply exactly that.** `revert` asks the realm for a plan (the files it would write `M`, create `A` and delete `D`, with warnings) and applies it only if nothing under the path changed in between. If something did, it reverts nothing and says so: run it again to preview the current state. `--force` reverts over the change, and the revision records that it was forced.
+- **Warnings.** Files history kept only the size of, or that are too large, are left as they are and listed. Links that would be left pointing at a card the revert removes are listed too; check them before confirming.
+- **Pulling afterwards.** Run in a synced checkout of the realm (or with `--local-dir <dir>`), `revert` offers to pull the reverted files and removes the files it deleted. It warns first about local edits the pull would overwrite, and with `--yes` it doesn't pull over them. `--no-pull` skips the offer.
 
 `wait-for-ready` is the right call before any read that should see the latest writes, including `boxel search` and `boxel file read` against newly-pushed content.
 
@@ -49,7 +61,7 @@ boxel file write Cards/person.gts --realm https://app.boxel.ai/owner/realm/ < pe
 
 ### Local checkpoints (deprecated)
 
-`boxel realm history <local-dir>` without `--realm` still lists the local checkpoints in a synced directory's `.boxel-history/`, and `-m` / `-r` still create and restore them, with a deprecation notice. They see only what that one CLI synced, never changes made in the app or by the AI. Prefer the realm's history.
+Local checkpoints in a synced directory's `.boxel-history/` are deprecated and will be removed: `boxel realm history <local-dir>` without `--realm`, its `-m` and `-r`, `boxel realm milestone`, and the checkpoints `push`, `pull`, `sync`, `watch start` and `ingest-card` create. Each still works and prints a deprecation notice. They see only what that one CLI synced, never changes made in the app or by the AI, so use the realm's history and `revert` instead. **The realm's history can't hold work that was never pushed**: once local checkpoints are gone, nothing keeps a copy of unpushed local edits, so push (or commit to git) work you want to keep.
 
 <!-- generated:commands:start -->
 
@@ -90,6 +102,26 @@ Show one revision of a realm: with no path, who made it, how and when, and its d
 - `--realm <realm-url>` — The realm URL or @cardstack/<realm>/ identifier (required unless [path] is a full @cardstack/ identifier)
 - `-o, --output <file>` — Write the file's content to <file> instead of stdout
 - `--json` — Output the realm's answer as JSON
+
+### `boxel realm revert <revision> [path]`
+
+Revert a file, a directory or the whole realm to how it was at a revision, as one new revision. Previews the files it would write, create and delete, with warnings, asks to confirm, then applies exactly that preview: if anything under the path changed since, it reverts nothing unless --force. Deleted files come back. Afterwards, offers to pull the reverted files into the local checkout. (To bring back an archived realm, use `boxel realm restore`.)
+
+**Arguments:**
+
+- `<revision>` — The revision to revert to, from `boxel realm history`, or an abbreviation of at least 4 characters
+- `[path]` — A file, a directory ending in /, or a full @cardstack/ identifier (default: the whole realm)
+
+**Options:**
+
+- `--realm <realm-url>` — The realm URL or @cardstack/<realm>/ identifier (required unless [path] is a full @cardstack/ identifier)
+- `--dry-run` — Show what the revert would change, and stop
+- `--diff` — Show each file's diff in the preview
+- `-y, --yes` — Revert without asking to confirm
+- `--force` — Revert even if something under the path changed since the preview, overwriting that change
+- `--local-dir <dir>` — The local checkout to pull the reverted files into (default: the current directory, when it is a checkout of the realm)
+- `--no-pull` — Don't offer to pull the reverted files
+- `--json` — Output the realm's answers as JSON. Needs --dry-run or --yes, and never pulls
 
 ### `boxel realm wait-for-ready`
 

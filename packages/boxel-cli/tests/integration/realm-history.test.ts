@@ -13,6 +13,14 @@ import { runBoxel } from '../helpers/run-boxel.ts';
 
 let workspaceDir: string;
 
+// The local checkpoints deprecation notice, printed once per command.
+function deprecationNotices(stderr: string): number {
+  return (
+    stderr.split('Local checkpoints in .boxel-history/ are deprecated').length -
+    1
+  );
+}
+
 function writeFile(relPath: string, content: string): void {
   let full = path.join(workspaceDir, relPath);
   fs.mkdirSync(path.dirname(full), { recursive: true });
@@ -119,6 +127,8 @@ describe('realm history (integration)', () => {
       let cps = await new CheckpointManager(workspaceDir).getCheckpoints();
       expect(cps[0].message.trim()).toBe('before cleanup');
       expect(cps[0].source).toBe('manual');
+      expect(deprecationNotices(res.stderr)).toBe(1);
+      expect(res.stderr).toContain('unpushed local edits');
     });
 
     it('initializes the history repo on first use', async () => {
@@ -197,6 +207,7 @@ describe('realm history (integration)', () => {
         'original',
       );
       expect(fs.existsSync(path.join(workspaceDir, 'b.gts'))).toBe(false);
+      expect(deprecationNotices(res.stderr)).toBe(1);
     });
 
     it('restores by short hash', async () => {
