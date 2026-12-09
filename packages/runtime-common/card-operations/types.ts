@@ -1829,7 +1829,8 @@ export type OperationErrorCode =
   // Carries a 409, as the commit does. Nothing was staged.
   | 'path-clash'
   // An automation run's batch stages more files than the run's `writes` cap
-  // allows. Carries a 403, as the commit does. Nothing was staged.
+  // allows. Carries a 403, as the commit does. Nothing was staged, and the
+  // run has ended.
   | 'writes-cap'
   // Two entries of one parallel group stage a change to the same file. The
   // members of a parallel group are evaluated against the state the group

@@ -271,6 +271,7 @@ import {
 import {
   automationRunCallApiMeter,
   credentialRefusalOf,
+  endRunAtCap,
   readRunDeclaration,
   readRunLimits,
 } from './automation-run-limits.ts';
@@ -16221,7 +16222,10 @@ export class Realm {
   // these, and the run's `writes` cap and the overlay's byte bound hold for
   // the overlay as these files leave it. Answers undefined once every file
   // is staged, or why none was, with the status, code and detail the commit
-  // gives for the same file.
+  // gives for the same file. Files past the `writes` cap also end the run,
+  // as a call past one of its call caps does (`endRunAtCap`), so a script
+  // that catches the refusal can't go on to commit what it staged under the
+  // cap.
   async #stageRunFiles(
     requestContext: RequestContext,
     run: RunOverlayKey,
@@ -16267,13 +16271,21 @@ export class Realm {
       requestContext.automationRun!.writesCap,
     );
     switch (staged.kind) {
-      case 'over-cap':
+      case 'over-cap': {
+        let { runId, attempt, automationId } = requestContext.automationRun!;
+        await endRunAtCap(
+          this.#dbAdapter,
+          { runId, attempt, automationId },
+          'writes',
+          (id) => this.reportRunChange(id),
+        );
         return {
           status: 403,
           code: 'writes-cap',
           title: 'Writes cap reached',
-          detail: `This run may write at most ${staged.cap} files, and has written them all; ${paths} was not written`,
+          detail: `This run may write at most ${staged.cap} files, and has written them all; ${paths} was not written, and the run has ended`,
         };
+      }
       case 'over-bytes':
         return {
           status: 413,

@@ -228,12 +228,17 @@ module(basename(import.meta.filename), function (hooks) {
       (await stage(roster, token, 'two.txt', '2')).status,
       204,
     );
-    let over = await stage(roster, token, 'three.txt', '3');
-    assert.strictEqual(over.status, 403, 'a third file passes the cap');
     assert.strictEqual(
       (await stage(roster, token, 'two.txt', '2 again')).status,
       204,
       'rewriting a staged file isn’t another file',
+    );
+    let over = await stage(roster, token, 'three.txt', '3');
+    assert.strictEqual(over.status, 403, 'a third file passes the cap');
+    assert.strictEqual(
+      (await stage(own, token, 'one.txt', '1 again')).status,
+      401,
+      'the file past the cap ended the run, in every realm',
     );
   });
 

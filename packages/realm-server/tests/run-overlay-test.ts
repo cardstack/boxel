@@ -585,17 +585,51 @@ export class Memo extends CardDef {
     );
     assert.strictEqual((await writeText(token, 'a.txt', 'a')).status, 204);
     assert.strictEqual((await writeText(token, 'b.txt', 'b')).status, 204);
-    let refused = await writeText(token, 'c.txt', 'c');
-    assert.strictEqual(refused.status, 403);
-    assert.true(refused.text.includes('at most 2 files'), refused.text);
     assert.strictEqual(
       (await writeText(token, 'a.txt', 'a again')).status,
       204,
       'rewriting a staged file is not another file',
     );
+    let refused = await writeText(token, 'c.txt', 'c');
+    assert.strictEqual(refused.status, 403);
+    assert.true(refused.text.includes('at most 2 files'), refused.text);
     assert.deepEqual(
       (await overlayRows(run.id)).map((r) => r.path),
       ['a.txt', 'b.txt'],
+    );
+  });
+
+  test('a write past the writes cap ends the run, so its later calls are refused', async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+      { writesCap: 1 },
+    );
+    assert.strictEqual((await writeText(token, 'a.txt', 'a')).status, 204);
+    let refused = await writeText(token, 'b.txt', 'b');
+    assert.strictEqual(refused.status, 403, refused.text);
+    let [row] = (await dbAdapter.execute(
+      `SELECT state, error_reason, error_message FROM automation_runs WHERE id = '${run.id}'`,
+    )) as { state: string; error_reason: string; error_message: string }[];
+    assert.deepEqual(
+      row,
+      {
+        state: 'error',
+        error_reason: 'hit-a-cap',
+        error_message: 'The run hit its writes cap',
+      },
+      'the run ended at its writes cap',
+    );
+    assert.strictEqual(
+      (await writeText(token, 'a.txt', 'a again')).status,
+      401,
+      'a call after the run ended is refused as not running',
+    );
+    assert.strictEqual(
+      (await readText(session(), 'a.txt')).status,
+      404,
+      'nothing the run staged reached the realm',
     );
   });
 
