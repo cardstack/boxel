@@ -58,8 +58,14 @@ describe the resource and unit it prices, such as a vCPU-hour or a GB-month,
 not a provider's product.
 
 Our AWS deployment MUST hold these values as SSM parameters under
-`/${env}/boxel/`. The Terraform for each parameter MUST ignore changes to its
-value, so that a change needs only a console edit and a redeploy.
+`/${env}/boxel/`. The margin, the floor of the minimum balance, and the CPU
+and memory of the processes we size ourselves are ours to choose: the
+Terraform for each of them MUST ignore changes to its value, so that a change
+needs only a console edit and a redeploy. The unit rates, and the CPU and
+memory of a task whose shape another config sets, MAY instead be written by
+an apply from the provider's published price list and that task's shape. Such
+an apply MUST write a value only when it differs from the stored one, and
+MUST keep the stored value when the lookup fails.
 
 ### 1.3. A bad value stops new runs, never under-charges
 

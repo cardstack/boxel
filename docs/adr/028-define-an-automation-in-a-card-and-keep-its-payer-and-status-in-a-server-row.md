@@ -104,10 +104,10 @@ make-up run for a trigger whose due time passed with nothing enqueued, or
 whose run never finished with no live job left, and at most one make-up run
 per trigger. It MUST NOT enqueue a make-up run of a cron or one-time trigger,
 or the next pass of a run that waited on a batch, for an automation that is
-paused or waiting for key approval. A lost Preview or Run now is not a
-trigger's make-up run, and reconcile MAY enqueue it again whatever the
-automation's state. It MUST end, never enqueue again, a webhook run
-whose job is lost, and it MUST tell a webhook run by its slot, not by what
+paused or waiting for key approval. A lost Preview or Run now that hasn't
+waited on a batch is not a trigger's make-up run, and reconcile MAY enqueue
+it again whatever the automation's state. It MUST end, never enqueue again,
+a webhook run whose job is lost before it waited on a batch, and it MUST tell a webhook run by its slot, not by what
 the card says when reconcile runs.
 
 ## 2. Rationale
