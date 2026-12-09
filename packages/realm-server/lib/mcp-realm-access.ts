@@ -76,22 +76,24 @@ export function inProcessRealmAccess(
 }
 
 // A reachable realm as a workspace of the connection: its actions, already
-// held to the caller's ceiling, as the one level the connector names. A realm
-// the connection may do nothing in (the route lists it, with no actions) is
-// not a workspace of the connection.
+// held to the caller's ceiling, as the one level the connector names, where
+// `write` includes reading. A realm the connection may not read (the route
+// lists it with no actions, or with `write` alone, which the realm refuses to
+// grant) is not a workspace of the connection: every tool reads a workspace
+// before it writes to it.
 function workspaceOf({
   url,
   archived,
   actions,
 }: ReachableRealm): Workspace | undefined {
-  let permission: Workspace['permission'] | undefined = actions.includes(
-    'write',
-  )
-    ? 'write'
-    : actions.includes('read')
-      ? 'read'
-      : undefined;
-  return permission ? { url, archived, permission } : undefined;
+  if (!actions.includes('read')) {
+    return undefined;
+  }
+  return {
+    url,
+    archived,
+    permission: actions.includes('write') ? 'write' : 'read',
+  };
 }
 
 // A procedure's refusal as the connector's: the reason's code, named as the

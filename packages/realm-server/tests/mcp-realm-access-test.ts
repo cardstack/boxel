@@ -238,9 +238,9 @@ module(basename(import.meta.filename), function (hooks) {
   // token the handler lets reach the tool has a ceiling, and the ceiling
   // refusal above never answers a tool call.
   // A row that grants `write` without `read` is reachable to the route, with
-  // the one action. Under a read ceiling the procedure caps it to none, and a
-  // realm the connection may do nothing in is not a workspace of it.
-  test('a realm the connection may do nothing in, after the ceiling, is left out', async function (assert) {
+  // the one action. The realm refuses to grant it, and the connection can't
+  // read there under any ceiling, so it is not a workspace of the connection.
+  test('a realm the connection may not read is left out, under any ceiling', async function (assert) {
     let user = await registerListUser('mcp-write-only');
     await getOrCreateUser(db, user.userId);
     let { realm, grant } = realmsOf(db, `${SERVER}w${uuidv4()}`);
@@ -257,12 +257,8 @@ module(basename(import.meta.filename), function (hooks) {
         {},
         callerOf(user.userId, ['boxel:read', 'boxel:write']),
       ),
-      {
-        workspaces: [
-          { url: realm('scratch'), archived: false, permission: 'write' },
-        ],
-      },
-      'a write token: listed with the one action it has',
+      { workspaces: [] },
+      'a write token: it may write there but not read, so not listed',
     );
   });
 

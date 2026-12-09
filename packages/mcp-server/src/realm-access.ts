@@ -63,8 +63,8 @@ export type ListWorkspacesInput = Record<string, never>;
 
 // One workspace the caller can open on this realm server: what the route
 // lists as a reachable realm, with what the caller's connection may do there.
-// `write` includes reading. A realm the connection can do nothing in is not
-// a workspace of the connection, and is left out. The URL ends in `/`; the
+// `write` includes reading. A realm the connection can't read is not a
+// workspace of the connection, and is left out. The URL ends in `/`; the
 // workspace's index card is at `<url>index`.
 export interface Workspace {
   url: string;
