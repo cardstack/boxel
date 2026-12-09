@@ -25,6 +25,10 @@ import {
   switchOnAutomation,
   type AutomationActorOptions,
 } from '@cardstack/runtime-common/automations';
+import {
+  setPolicyDecisionSink,
+  type PolicyDecisionEvent,
+} from '@cardstack/runtime-common/card-operations';
 import type { PgAdapter } from '@cardstack/postgres';
 import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
 import type { RealmHttpServer as Server } from '../server.ts';
@@ -296,12 +300,9 @@ module(basename(import.meta.filename), function (hooks) {
               body: 'The library opens at eight',
             }),
           },
-          // The Org admin reads Education, so it can ask the Org's policy
-          // what it decides there.
           permissions: {
             [ADMIN]: ['read', 'write', 'realm-owner'],
             [READER]: ['read'],
-            [ORG_ADMIN]: ['read'],
           },
         },
         {
@@ -1111,41 +1112,18 @@ module(basename(import.meta.filename), function (hooks) {
       );
       assert.strictEqual(await stored('scripts/nightly.js'), '// admin\n');
 
-      let explained = await request
-        .post(`${new URL(ORG).pathname}_operations`)
-        .set('X-HTTP-Method-Override', 'QUERY')
-        .set('Accept', SupportedMimeType.BoxelOperations)
-        .set('Content-Type', SupportedMimeType.BoxelOperations)
-        .set(
-          'Authorization',
-          `Bearer ${createJWT(org, ORG_ADMIN, ['read', 'write', 'realm-owner'])}`,
-        )
-        .send(
-          JSON.stringify({
-            'boxel:operations': [
-              {
-                op: 'invoke',
-                'boxel:name': 'explain',
-                href: `${ORG}policies/files`,
-                data: {
-                  actor: TEACHER,
-                  target: `${EDUCATION}scripts/nightly.js`,
-                  operation: 'update',
-                },
-              },
-            ],
-          }),
-        );
-      assert.strictEqual(explained.status, 200, status(explained));
-      let explanation = (
-        explained.body as {
-          'atomic:results': { decision: string; reason: string }[];
-        }
-      )['atomic:results'][0];
+      // The refusal is this rule's, not a grant that doesn't reach the script.
+      let decisions: PolicyDecisionEvent[] = [];
+      setPolicyDecisionSink((event) => decisions.push(event));
+      try {
+        await writeSource('scripts/nightly.js', AUTH.teacher(), '// again\n');
+      } finally {
+        setPolicyDecisionSink(undefined);
+      }
       assert.deepEqual(
-        [explanation.decision, explanation.reason],
-        ['denied', 'automation-script'],
-        'an explain names why the grant does not admit the update',
+        decisions.map(({ outcome, reason }) => [outcome, reason]),
+        [['deny', 'automation-script']],
+        'the gate names the switched-on automation as the reason',
       );
     });
 
