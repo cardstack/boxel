@@ -50,7 +50,11 @@ import {
 } from '@cardstack/runtime-common/automation-run-milestones';
 import { AUTOMATION_FAILURES_BEFORE_PAUSE } from '@cardstack/runtime-common/automations';
 import { AUTOMATION_TAB_GRACE_MS } from '@cardstack/runtime-common/automation-run-command';
-import { runOverlayFiles } from '@cardstack/runtime-common/run-overlay';
+import {
+  RUN_COMMIT_CHECK_PATH,
+  RUN_COMMIT_PATH,
+  runOverlayFiles,
+} from '@cardstack/runtime-common/run-overlay';
 import type { MeteredCharges } from '@cardstack/runtime-common/metered-charges';
 import {
   addToCreditsLedger,
@@ -94,6 +98,7 @@ const SCRIPT_PATH = `${TEST_AUTOMATION_PATH}-script.js`;
 const REALM_USER = '@node-test_realm:localhost';
 const READER = '@attempt-reader:localhost';
 const SOURCE = 'application/vnd.card+source';
+const JSONAPI = 'application/vnd.api+json';
 
 const log = logger('automation-run-attempt-test');
 
@@ -428,6 +433,59 @@ module(basename(import.meta.filename), function (hooks) {
       firstStartedAt,
       'the next run is told when the last complete run started',
     );
+  });
+
+  test("page code in the run's tab can't commit the run's writes before its script finishes", async function (assert) {
+    let run = await newRun();
+    let calls: TabCall[] = [];
+    let script = stubTab(calls, {
+      writes: { 'out/result.txt': 'from the run' },
+      answer: { state: 'complete' },
+    });
+    let refusals: number[] = [];
+    let landedEarly: string | undefined;
+    let tab = {
+      async runCommand(args: RunCommandArgs) {
+        let answer = await script.runCommand(args);
+        // Card modules a run loads are page code in its tab, and reach the
+        // token the tab holds.
+        let token = (JSON.parse(args.auth) as Record<string, string>)[
+          realm.url
+        ];
+        for (let path of [RUN_COMMIT_PATH, RUN_COMMIT_CHECK_PATH]) {
+          let response = await virtualNetwork.fetch(
+            `${realm.url}${path.slice(1)}`,
+            {
+              method: 'POST',
+              headers: { Accept: JSONAPI, Authorization: `Bearer ${token}` },
+            },
+          );
+          refusals.push(response.status);
+          await response.body?.cancel();
+        }
+        landedEarly = await readFile('out/result.txt');
+        return answer;
+      },
+    } as unknown as Prerenderer;
+
+    let result = await attempt(run, tab);
+
+    assert.deepEqual(
+      refusals,
+      [403, 403],
+      "the realm refuses the tab's token at the commit and at the check",
+    );
+    assert.strictEqual(
+      landedEarly,
+      undefined,
+      'nothing reached the realm while the script ran',
+    );
+    assert.deepEqual(
+      result,
+      { state: 'complete' },
+      "the worker's commit lands",
+    );
+    assert.strictEqual(await readFile('out/result.txt'), 'from the run');
   });
 
   test('a script that throws commits nothing and records its line', async function (assert) {

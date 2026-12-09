@@ -108,6 +108,10 @@ export type MintRunToken = (args: {
   // commit's files. Such a token admits only `/_run-commit`, and outlasts
   // the run's time limit.
   applyOnly?: { attempt: number };
+  // Mints the token the worker commits the run's writes with once its script
+  // has finished instead: it admits only `/_run-commit` and
+  // `/_run-commit-check`, and the run's tab never holds it (ADR 025 §1.4).
+  commit?: boolean;
 }) => string;
 
 // The realms a run's cards' modules load from, which its token lets it read.
@@ -956,6 +960,31 @@ async function attemptRun(
       `${tag} recorded no script end: another attempt owns the run, or it ended`,
     );
   }
+  // The commit carries a token minted here, once the script has finished,
+  // which the tab never holds: the realms' commit routes admit only it, so
+  // page code in the run's tab can't commit the run's writes (ADR 025 §1.4).
+  let commitToken: string;
+  try {
+    commitToken = ctx.mintRunToken({
+      run,
+      realmURL,
+      readRealms: [],
+      grantedRealms,
+      writeRealms,
+      writesCap: caps.writes,
+      timeLimitSeconds,
+      commit: true,
+    });
+  } catch (e: any) {
+    // A tab that answers inside its grace past the run's time limit leaves
+    // no time to mint the token in, and the run's own token has expired
+    // too, so nothing is committed.
+    return await finishAfterCommit(ctx, tag, runId, attempt, {
+      state: 'error',
+      reason: 'not-running',
+      message: `Boxel couldn't mint the run's commit token, so it saved nothing: ${e?.message ?? e}`,
+    });
+  }
   return await commit(
     ctx,
     tag,
@@ -963,7 +992,7 @@ async function attemptRun(
     run,
     attempt,
     realmURL,
-    token,
+    commitToken,
     writeRealms,
   );
 }
@@ -1006,7 +1035,8 @@ async function commit(
   run: AutomationRun,
   attempt: number,
   realmURL: string,
-  token: string,
+  // The worker's commit token, which only the commit routes admit.
+  commitToken: string,
   writeRealms: string[],
 ): Promise<AutomationAttemptResult> {
   let staged = new Set(
@@ -1016,14 +1046,19 @@ async function commit(
     .map((realm) => ensureTrailingSlash(ctx.virtualNetwork.toURLHref(realm)))
     .filter((url) => staged.has(url));
   if (others.length === 0) {
-    let answer = await commitRealm(ctx, ids, realmURL, token, true);
+    let answer = await commitRealm(ctx, ids, realmURL, commitToken, true);
     return answer.ok
       ? await finish(ctx, tag, run.id, attempt, { state: 'complete' })
       : await finishAfterCommit(ctx, tag, run.id, attempt, answer.outcome);
   }
   let order = [...others, realmURL];
   for (let realm of order) {
-    let checked = await checkRealmCommit(ctx, realm, token, realm === realmURL);
+    let checked = await checkRealmCommit(
+      ctx,
+      realm,
+      commitToken,
+      realm === realmURL,
+    );
     if (!checked.ok) {
       await logRunPlatformLine(ctx.dbAdapter, run.id, {
         kind: 'commit',

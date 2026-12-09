@@ -26,6 +26,7 @@ import {
   mintRunCommitApplyToken,
 } from '../lib/run-token.ts';
 import {
+  runCommitTokenFor,
   createAutomationRunToken,
   createJWT,
   createVirtualNetwork,
@@ -150,7 +151,10 @@ module(basename(import.meta.filename), function (hooks) {
     let response = (await realm.handle(
       new Request(`${realm.url}${path.slice(1)}`, {
         method: 'POST',
-        headers: { Accept: JSONAPI, Authorization: `Bearer ${token}` },
+        headers: {
+          Accept: JSONAPI,
+          Authorization: `Bearer ${runCommitTokenFor(token)}`,
+        },
       }),
     ))!;
     let text = await response.text();

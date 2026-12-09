@@ -46,6 +46,12 @@ export interface RunTokenClaim {
   // commit whose batch hasn't landed, whether or not the run is still
   // running, and expires on its own clock rather than the run's time limit.
   applyOnly?: true;
+  // Set on the token the worker commits a run's writes with, minted once the
+  // run's script has finished (ADR 025 §1.4). It admits only `/_run-commit`
+  // and `/_run-commit-check`, under every check a run token's call takes.
+  // The run's tab never holds it, and those routes admit no other run
+  // token, so page code in the tab can't commit the run's writes.
+  commit?: true;
 }
 
 // What a verified run token says, in the shape a realm-server route or a
@@ -62,6 +68,7 @@ export interface RunTokenContext {
   writeRealms: string[];
   writesCap: number;
   applyOnly: boolean;
+  commit: boolean;
   iat: number;
   exp: number;
 }
@@ -151,6 +158,7 @@ export function runTokenContext(claims: {
     writeRealms,
     writesCap,
     applyOnly,
+    commit,
   } = run as Record<string, unknown>;
   grantedRealms ??= [];
   writeRealms ??= [];
@@ -183,6 +191,7 @@ export function runTokenContext(claims: {
     writeRealms: writeRealms as string[],
     writesCap,
     applyOnly: applyOnly === true,
+    commit: commit === true,
     iat,
     exp,
   };
