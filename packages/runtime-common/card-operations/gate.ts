@@ -955,10 +955,7 @@ async function decidePath(
   if (await ignoresTarget(core, target)) {
     return refuse('unmatchable-target');
   }
-  let types = await core.policy.typeKeys(realmPathRef);
-  if (!types.includes(realmPathTypeKey)) {
-    types = [realmPathTypeKey, ...types];
-  }
+  let types = await realmPathTypeKeys(core.policy);
   notes?.typed(types[0]);
   let matched = await matchingGrants(
     policy,
@@ -997,6 +994,30 @@ async function decidePath(
   return 'grant' in admission
     ? { kind: 'granted', grant: admission, matchedOn }
     : admission;
+}
+
+// The keys a history grant is matched on: `RealmPath`'s, as the index would
+// record them, and the one the policy compile keys its rules by. `RealmPath`
+// is no card, so no adoption chain records them. The gate, the granted-paths
+// listing and the capability check all match on these, so they agree.
+export async function realmPathTypeKeys(
+  access: OperationPolicyAccess,
+): Promise<string[]> {
+  let types = await access.typeKeys(realmPathRef);
+  return types.includes(realmPathTypeKey)
+    ? types
+    : [realmPathTypeKey, ...types];
+}
+
+// Whether `ref` is `RealmPath` itself, judged by the key of the ref as it
+// resolves, as the policy compile judges a rule's type. A type of that name
+// in some other module is not.
+export async function isRealmPathRef(
+  access: OperationPolicyAccess,
+  ref: ResolvedCodeRef,
+): Promise<boolean> {
+  let [key] = await access.typeKeys(ref);
+  return (await realmPathTypeKeys(access)).includes(key);
 }
 
 // What a decision left to the write lock was matched on, so the lock's record

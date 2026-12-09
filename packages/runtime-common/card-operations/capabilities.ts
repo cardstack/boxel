@@ -1,5 +1,4 @@
 import type { CodeRef, ResolvedCodeRef } from '../code-ref.ts';
-import { realmPathRef } from '../constants.ts';
 import { rri } from '../realm-identifiers.ts';
 import type { AnonymousRequest } from './anonymous-request.ts';
 import type { AnonymousCallApiCaller } from './call-api.ts';
@@ -28,7 +27,7 @@ import {
 } from './dispatch.ts';
 import { needsActor } from './envelope.ts';
 import { GateTrace } from './gate-trace.ts';
-import { storedWriteRefusal } from './gate.ts';
+import { isRealmPathRef, storedWriteRefusal } from './gate.ts';
 import { ANONYMOUS_ACTOR } from './anonymous-actor.ts';
 import { grantedPaths } from './granted-paths.ts';
 import { principalQueryScope, type SearchPrincipal } from './policy-query.ts';
@@ -754,9 +753,7 @@ async function namesRealmPath(
   if (!resolved || !core.policy) {
     return false;
   }
-  let [key] = await core.policy.typeKeys(resolved);
-  let [realmPathKey] = await core.policy.typeKeys(realmPathRef);
-  return key === realmPathKey;
+  return await isRealmPathRef(core.policy, resolved);
 }
 
 function invalidCapabilityRequest(detail: string): OperationFailure {
