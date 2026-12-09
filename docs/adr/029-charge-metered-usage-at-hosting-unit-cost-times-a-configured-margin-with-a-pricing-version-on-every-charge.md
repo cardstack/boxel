@@ -27,7 +27,7 @@ Automation runs cost the host compute, indexing, network and storage. A realm
 server recovers what its hosting provider charges for that usage, times one
 margin. A run's AI is billed at the AI provider's cost, like any other AI
 call. The prices and the margin are deployment configuration, so changing one
-is a configuration edit and a redeploy, never a release, and a realm server
+takes a configuration change and a redeploy, never a release, and a realm server
 on any provider prices at its own costs. Every charge records the pricing
 version it used and what it paid for, and a bad price never makes us charge
 less.
@@ -58,8 +58,14 @@ describe the resource and unit it prices, such as a vCPU-hour or a GB-month,
 not a provider's product.
 
 Our AWS deployment MUST hold these values as SSM parameters under
-`/${env}/boxel/`. The Terraform for each parameter MUST ignore changes to its
-value, so that a change needs only a console edit and a redeploy.
+`/${env}/boxel/`. The margin, the floor of the minimum balance, and the CPU
+and memory of the processes we size ourselves are ours to choose: the
+Terraform for each of them MUST ignore changes to its value, so that a change
+needs only a console edit and a redeploy. The unit rates, and the CPU and
+memory of a task whose shape another config sets, MAY instead be written by
+an apply from the provider's published price list and that task's shape. Such
+an apply MUST write a value only when it differs from the stored one, and
+MUST keep the stored value when the lookup fails.
 
 ### 1.3. A bad value stops new runs, never under-charges
 
@@ -147,8 +153,12 @@ ADR 003 §1.1 leaves to each provider.
 
 Prices change more often than code ships, and a release to change a price
 would couple billing to the release train. Configuration makes a change an
-operator's edit plus a redeploy. In our deployment, SSM with `ignore_changes`
-leaves Terraform owning only the starting value. SSM keeps a version history
+operator's edit plus a redeploy. In our deployment, the margin, the floor and
+the task shapes we size ourselves are ours to choose, so SSM with
+`ignore_changes` leaves Terraform owning only their starting values. The unit
+rates are what AWS charges us, and the worker's shape is whatever its task
+definition says, so an apply keeps those in step with the price list and the
+task, rather than trusting someone to copy each change by hand. SSM keeps a version history
 of each parameter and limits edits to the IAM roles allowed to make them, and
 each process reads its environment once, at start. Prices in the database
 would be one more mutable store with its own access and audit, read on the

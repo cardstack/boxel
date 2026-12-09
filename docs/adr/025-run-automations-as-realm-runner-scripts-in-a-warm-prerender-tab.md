@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: proposed
 date: 2026-11-10
 scope:
   - packages/host/app/lib/realm-runner/**
@@ -10,6 +10,7 @@ scope:
   - packages/realm-server/prerender/prerenderer.ts
   - packages/runtime-common/tasks/run-command.ts
   - packages/runtime-common/run-command-request.ts
+  - packages/runtime-common/realm.ts
 ---
 
 # 025. Run automations as Realm Runner scripts in a warm prerender tab
@@ -45,7 +46,9 @@ token.
 ### 1.2. Runs share warm tabs
 
 A run MUST run as a QuickJS worker in a prerender tab that is already open.
-A run MUST NOT start a tab or hold a tab for itself. A tab MUST serve runs of
+A run MUST NOT start a tab, and MUST NOT keep a tab once its script ends.
+A run MAY hold its realm and identity's tab for the length of its script,
+while other runs of that realm and identity queue for it. A tab MUST serve runs of
 only one realm and one identity at a time. Each run MUST get its own QuickJS
 worker (ADR 022 §1.2). The number of runs that one tab and one server
 take at a time SHOULD come from measured capacity.
@@ -137,3 +140,7 @@ ordinary file in the realm, which people can read, diff and edit.
   already run as system crons.
 - **One tab per run.** Start-up would cost more than most runs, and a
   server holds only about five tabs.
+
+## 4. Remediation
+
+Known gaps are listed in [remediation/025.md](remediation/025.md).
