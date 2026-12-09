@@ -79,6 +79,8 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
     await setupIntegrationTestRealm({
       mockMatrixUtils,
       realmURL: testRealm2URL,
+      // Private, so the walk names it: a public realm needs no session.
+      permissions: { '@testuser:localhost': ['read', 'write'] },
       contents: {
         'Thing/one.json': {
           data: {
