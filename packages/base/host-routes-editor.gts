@@ -1531,7 +1531,8 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
   // only a card the realm's policy opens to such a visitor, which the editor
   // cannot tell: with a policy the answer is `unknown`, with none it is `no`.
   // The realm's info on the loaded card says whether the realm has public
-  // read.
+  // read. The card gets that info when it loads, so the answer stays as it
+  // is until the card loads again, also after the realm gets public read.
   private get visitorRead(): 'yes' | 'no' | 'unknown' | undefined {
     let visibility = this.card?.[realmInfo]?.visibility;
     if (!visibility) {
@@ -1667,7 +1668,8 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
               >
                 Visitors who aren’t signed in can’t see this card, because this
                 workspace isn’t public. They see the standard page. To show this
-                card, make the workspace public.
+                card, make the workspace public, or add a policy that lets them
+                read it.
               </Alert>
             {{else if (eq this.visitorRead 'unknown')}}
               <Alert
@@ -1676,8 +1678,8 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
                 data-test-status-page-not-public='unknown'
               >
                 This workspace isn’t public. Visitors who aren’t signed in see
-                this card only if the workspace’s policy lets them read it.
-                Other visitors see the standard page.
+                this card only if the workspace’s policy lets them read it;
+                otherwise they see the standard page.
               </Alert>
             {{/if}}
           {{/each}}
