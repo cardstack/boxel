@@ -883,7 +883,7 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test('a caller who isn’t signed in is answered no for a create aimed at a directory, granted or not', async function (assert) {
+    test('a caller who isn’t signed in is answered no for a create aimed anywhere, granted or not', async function (assert) {
       let policy = await compile([
         {
           grants: [
@@ -914,11 +914,13 @@ module(basename(import.meta.filename), function () {
       );
       let { answers } = await checkCapabilities(
         stubCore(policy, { writers: ['@writer:localhost'] }),
-        ['blog/', 'drafts/'].map((directory) => ({
-          target: POST,
-          operation: 'create',
-          directory,
-        })),
+        [
+          { target: POST, operation: 'create', directory: 'blog/' },
+          { target: POST, operation: 'create', directory: 'drafts/' },
+          // A creation path the create doesn't allow them is placed by the
+          // realm too, not at the path it names.
+          { target: POST, operation: 'create', creationPath: 'blog/first' },
+        ],
         {
           caller: { kind: 'anonymous' },
           anonymousRequest,
@@ -932,6 +934,7 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(
         answers.map(({ allowed, reason }) => [allowed, reason]),
         [
+          [false, undefined],
           [false, undefined],
           [false, undefined],
         ],

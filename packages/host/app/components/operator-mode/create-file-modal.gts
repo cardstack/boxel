@@ -727,6 +727,7 @@ export default class CreateFileModal extends Component<Signature> {
     this.hasUserEditedFileName = false;
     this.selectedTextFileExtension = '.txt';
     this.chosenDirectory = undefined;
+    this.#typingDirectory = false;
     this.clearSaveError();
   }
 
@@ -763,6 +764,7 @@ export default class CreateFileModal extends Component<Signature> {
     this.clearSaveError();
     this.currentRequest = { ...this.currentRequest, realmURL: new URL(path) };
     this.chosenDirectory = undefined;
+    this.#typingDirectory = false;
   }
 
   @action private setDirectory(directory: string) {
