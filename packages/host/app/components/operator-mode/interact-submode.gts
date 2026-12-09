@@ -928,13 +928,14 @@ export default class InteractSubmode extends Component {
       { displayName, ref },
     );
     if (url) {
-      // Opened to read, not to edit: the store saves edits only in a realm
-      // this session may write, and a grant to create doesn't make it one.
+      // Opened to read where the card's realm isn't writable: the store
+      // saves edits only in a realm this session may write, and a grant to
+      // create doesn't make it one.
       // assumption: take actions in the right-most stack
       this.viewCard(
         this.rightMostStackIndex,
         url.href.replace(/\.json$/, ''),
-        'isolated',
+        this.realm.canWrite(url.href) ? 'edit' : 'isolated',
       );
     }
     return true;

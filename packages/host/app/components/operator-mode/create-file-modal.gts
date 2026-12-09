@@ -217,7 +217,7 @@ export default class CreateFileModal extends Component<Signature> {
                       @value={{this.directory}}
                       @state={{this.directoryInputState}}
                       @errorMessage={{this.directoryError}}
-                      @onInput={{this.setDirectory}}
+                      @onInput={{this.typeDirectory}}
                       {{ignoredByPasswordManagers}}
                     />
                   </FieldContainer>
@@ -766,9 +766,20 @@ export default class CreateFileModal extends Component<Signature> {
   }
 
   @action private setDirectory(directory: string) {
+    this.#typingDirectory = false;
     this.clearSaveError();
     this.chosenDirectory = directory;
   }
+
+  @action private typeDirectory(directory: string) {
+    this.setDirectory(directory);
+    this.#typingDirectory = true;
+  }
+
+  // Whether the directory last changed by a keystroke, which the realm is
+  // asked about only once typing pauses. Read alongside `chosenDirectory`,
+  // which is what makes a change rerun the check.
+  #typingDirectory = false;
 
   private includeRealm = (url: string) => {
     let opened = this.currentRequest?.openedInRealmURL;
@@ -924,7 +935,13 @@ export default class CreateFileModal extends Component<Signature> {
         return undefined;
       }
       let directory = this.localDirectory;
-      await timeout(DIRECTORY_CHECK_DELAY_MS);
+      if (this.#typingDirectory) {
+        await timeout(DIRECTORY_CHECK_DELAY_MS);
+        // A later keystroke started its own check, which asks instead.
+        if (directory !== this.localDirectory) {
+          return undefined;
+        }
+      }
       try {
         let [answer] = await this.capabilities.check(
           ensureTrailingSlash(realmURL),

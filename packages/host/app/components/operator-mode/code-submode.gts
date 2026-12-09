@@ -839,7 +839,7 @@ export default class CodeSubmode extends Component<Signature> {
         // The store saves edits only in a realm this session may write, so a
         // card created through a policy grant is previewed to read.
         this.setCardPreviewFormat(
-          this.realm.canWrite(destinationRealm.href) ? 'edit' : 'isolated',
+          this.realm.canWrite(url.href) ? 'edit' : 'isolated',
         );
       }
     },
