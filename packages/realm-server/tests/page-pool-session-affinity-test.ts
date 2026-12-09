@@ -103,9 +103,12 @@ function realmKeyFor(auth: string) {
 
 // Every standby gets a BrowserContext of its own, unless `sharedContexts`
 // says how many of the first standbys to put in one context together.
+// `contexts` lists every context made, with the pages opened in it and
+// whether it was closed.
 function makeBrowserStub(opts: { sharedContexts?: number } = {}) {
   let created = 0;
   let shared: any;
+  let contexts: { pagesOpened: number; closed: boolean }[] = [];
   let browser = {
     async createBrowserContext() {
       created++;
@@ -114,7 +117,10 @@ function makeBrowserStub(opts: { sharedContexts?: number } = {}) {
       }
       let context: any;
       context = {
+        pagesOpened: 0,
+        closed: false,
         async newPage() {
+          context.pagesOpened++;
           return {
             async goto() {},
             async waitForFunction() {
@@ -131,8 +137,11 @@ function makeBrowserStub(opts: { sharedContexts?: number } = {}) {
             on() {},
           };
         },
-        async close() {},
+        async close() {
+          context.closed = true;
+        },
       };
+      contexts.push(context);
       if (opts.sharedContexts && created <= opts.sharedContexts) {
         shared = context;
       }
@@ -140,6 +149,7 @@ function makeBrowserStub(opts: { sharedContexts?: number } = {}) {
     },
   };
   return {
+    contexts,
     async getBrowser() {
       return browser as any;
     },
@@ -491,6 +501,55 @@ module(basename(import.meta.filename), function (hooks) {
     );
     user.release();
     otherUser.release();
+  });
+
+  test("an automation run's affinity keeps no BrowserContext once its tab closes, and its next run takes a standby rather than open a page", async function (assert) {
+    let browserManager = makeBrowserStub();
+    let pool = makePool({ maxPages: 4, browserManager });
+    await pool.warmStandbys();
+
+    let ordinaryKey = realmKeyFor(user1Auth);
+    let ordinary = await pool.getPage(ordinaryKey, 'command');
+    let ordinaryContext = (ordinary.page as any).browserContext();
+    ordinary.release();
+    await pool.disposeAffinity(ordinaryKey, { retainSharedContext: true });
+    let ordinaryAgain = await pool.getPage(ordinaryKey, 'command');
+    assert.strictEqual(
+      (ordinaryAgain.page as any).browserContext(),
+      ordinaryContext,
+      "an ordinary affinity's next visit opens a page in the context it kept",
+    );
+    ordinaryAgain.release();
+
+    let runKey = realmKeyFor(runAuth(USER_1));
+    let run = await pool.getPage(runKey, 'command');
+    let runContext = (run.page as any).browserContext();
+    run.release();
+    // A canceled or timed-out run's tab is disposed this way.
+    await pool.disposeAffinity(runKey, { retainSharedContext: true });
+    assert.true(runContext.closed, "the run's BrowserContext is closed");
+    assert.notOk(
+      pool.getAffinityKeys().includes(runKey),
+      'the pool holds nothing for the run affinity',
+    );
+
+    let nextRun = await pool.getPage(runKey, 'command');
+    assert.notStrictEqual(
+      (nextRun.page as any).browserContext(),
+      runContext,
+      'the next run is on another context',
+    );
+    assert.strictEqual(
+      runContext.pagesOpened,
+      1,
+      "no page was opened in the run's old context",
+    );
+    assert.strictEqual(
+      (nextRun.page as any).browserContext().pagesOpened,
+      1,
+      'the next run is on the page its standby opened',
+    );
+    nextRun.release();
   });
 
   test("a realm's sessions share one file-admission cap, and a module render under realm authority still gets a tab", async function (assert) {
