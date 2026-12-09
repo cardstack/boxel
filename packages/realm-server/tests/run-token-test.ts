@@ -225,9 +225,14 @@ module(basename(import.meta.filename), function (hooks) {
       realm,
       OWNER,
     );
-    // This pass is a later one: an earlier pass's batch left its base.
+    // This pass is a later one: an earlier pass's batch left its base, and
+    // its wait left the job input the next pass starts from.
     await dbAdapter.execute(
       `UPDATE automation_runs SET overlay_base_attempt = attempt WHERE id = $1`,
+      { bind: [run.id] },
+    );
+    await dbAdapter.execute(
+      `INSERT INTO automation_run_journals (run_id, entries, chars, job_input) VALUES ($1, '[]'::jsonb, 0, jsonb_build_object('runId', $1::text))`,
       { bind: [run.id] },
     );
     assert.strictEqual((await read(token))!.status, 200);

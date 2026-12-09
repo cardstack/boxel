@@ -1187,14 +1187,15 @@ export async function holdWaitedAutomationRuns(
 // of `attempt`, which owns it, found its automation paused or waiting for a
 // key approval (ADR 030 §1.5), or once the pass's tab couldn't read the
 // answers of a batch that completed. Refused unless the run is running and
-// `attempt` owns it, and with `unlessSentOut`, refused once the pass has
-// sent anything out of the realm (`passSentOut`), which its next pass would
-// send again.
+// `attempt` owns it. With `midPass`, for a refusal while the pass runs, it
+// is also refused unless the run has gone to waiting before
+// (`HAS_WAITED`), and once the pass has sent anything out of the realm
+// (`passSentOut`), which its next pass would send again.
 export async function returnAutomationRunToWaiting(
   dbAdapter: DBAdapter,
   id: string,
   attempt: number,
-  { unlessSentOut = false }: { unlessSentOut?: boolean } = {},
+  { midPass = false }: { midPass?: boolean } = {},
 ): Promise<AutomationRun | undefined> {
   return await dbAdapter.withTransaction(async (txQuery) => {
     let [row] = await txQuery([
@@ -1204,7 +1205,7 @@ export async function returnAutomationRunToWaiting(
       param(id),
       "AND state = 'running' AND commit_started_at IS NULL AND overlay_base_attempt IS NOT NULL AND attempt =",
       param(attempt),
-      ...(unlessSentOut ? ['AND NOT pass_sent_out'] : []),
+      ...(midPass ? ['AND NOT pass_sent_out AND', ...HAS_WAITED] : []),
       'RETURNING *',
     ]);
     if (!row) {
@@ -1225,10 +1226,12 @@ export async function returnAutomationRunToWaiting(
 // stops its tab. The run's next pass replays the journal its last batch
 // saved, and is admitted as any later pass is, which pauses its automation
 // and holds it again, or ends it, while the refusal still stands. Returns
-// the run when it was held: undefined for a run that never waited, one
-// `attempt` doesn't own, one whose commit is claimed, or one whose pass has
-// sent a `callApi` call or an AI request since its last batch, which its
-// next pass would send again (ADR 030 §1.6). The caller ends each of those.
+// the run when it was held: undefined for a run that never waited (a first
+// pass that has submitted its batch hasn't: its worker waits it once the
+// tab answers), one `attempt` doesn't own, one whose commit is claimed, or
+// one whose pass has sent a `callApi` call or an AI request its journal
+// doesn't hold, which its next pass would send again (ADR 030 §1.6). The
+// caller ends each of those.
 export async function holdWaitedAutomationRunOnRefusal(
   dbAdapter: DBAdapter,
   id: string,
@@ -1236,7 +1239,7 @@ export async function holdWaitedAutomationRunOnRefusal(
   { reason, message }: { reason: string; message: string },
 ): Promise<AutomationRun | undefined> {
   let held = await returnAutomationRunToWaiting(dbAdapter, id, attempt, {
-    unlessSentOut: true,
+    midPass: true,
   });
   if (held) {
     await logRunPlatformLine(dbAdapter, id, {
@@ -1333,6 +1336,31 @@ export async function keepRunJournalAndBase(
     await saveRunJournal(txQuery, id, entries);
     return true;
   });
+}
+
+// Whether the run has gone to waiting on a batch: its wait kept the job
+// input its next pass starts from (`waitAutomationRun`). The base a batch
+// submit keeps (`overlay_base_attempt`) isn't enough, since a first pass
+// keeps it while it still runs.
+const HAS_WAITED: Expression = [
+  'EXISTS (SELECT 1 FROM automation_run_journals j WHERE j.run_id = automation_runs.id AND j.job_input IS NOT NULL)',
+];
+
+// Whether a refusal now, while the run's pass runs, would hold it rather
+// than end it (`holdWaitedAutomationRunOnRefusal`): it has gone to waiting
+// before, and its pass has sent nothing out of the realm its journal
+// doesn't hold.
+export async function automationRunHoldsOnRefusal(
+  dbAdapter: DBAdapter,
+  id: string,
+): Promise<boolean> {
+  let [row] = await query(dbAdapter, [
+    'SELECT 1 AS holds FROM automation_runs WHERE id =',
+    param(id),
+    'AND NOT pass_sent_out AND',
+    ...HAS_WAITED,
+  ]);
+  return Boolean(row);
 }
 
 // The columns of a run that waits: no pass going, so no time limit running;

@@ -867,8 +867,11 @@ the refused call, and for a revocation the worker holds it once the tab
 answers (`isSessionRevoked` against the token's issue time). The hold drops
 the pass's staged files, logs a held line, and keeps the base and journal
 its last batch left; the next pass's admission then pauses the automation
-or ends the run while the refusal stands. It holds only while the commit is
-unclaimed and the pass has sent nothing out of the realm that the run's
+or ends the run while the refusal stands. It holds only a run that has gone
+to waiting before (its journal has the `job_input` its wait kept: a first
+pass that has submitted its batch keeps `overlay_base_attempt` while it
+still runs, but hasn't waited), only while the commit is unclaimed, and
+only when the pass has sent nothing out of the realm that the run's
 journal doesn't hold (`automation_runs.pass_sent_out`, set by every counted
 `callApi` or AI request, `countAutomationRunCall`, and cleared by each wait
 and by a batch submit keeping the journal, `keepRunJournalAndBase`): the

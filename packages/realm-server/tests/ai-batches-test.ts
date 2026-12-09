@@ -1228,7 +1228,7 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(sent.length, 0, 'nothing went to OpenRouter');
     });
 
-    test('a run whose person loses direct write after it submitted a batch is refused its next batch call, which puts it back to waiting on that batch', async function (assert) {
+    test('a run whose person loses direct write mid-run is refused its next batch call, which ends the run', async function (assert) {
       await switchOn();
       let { token, run } = await runningRun();
       let submitted = await submit(token, twoRequests());
@@ -1243,9 +1243,9 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(refused.status, 403, refused.text);
       let row = await getAutomationRun(dbAdapter, run.id);
       assert.deepEqual(
-        [row?.state, row?.errorReason, row?.overlayBaseAttempt],
-        ['waiting', null, 1],
-        'the refused submit holds the run with the journal its batch kept, since its pass sent nothing since',
+        [row?.state, row?.errorReason],
+        ['error', 'not-a-direct-writer'],
+        'the refused submit ended the run: its first pass has submitted a batch, but the run has never waited',
       );
       let status = await request
         .get('/_ai-batches/batch_123')
@@ -1253,7 +1253,7 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(
         status.status,
         403,
-        `the held pass's token reads no batch: ${status.text}`,
+        `the ended run reads no batch: ${status.text}`,
       );
       assert.strictEqual(
         sent.length,

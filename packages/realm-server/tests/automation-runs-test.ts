@@ -388,6 +388,10 @@ module(basename(import.meta.filename), function () {
         `UPDATE automation_runs SET overlay_base_attempt = 1 WHERE id = $1`,
         { bind: [run.id] },
       );
+      await dbAdapter.execute(
+        `INSERT INTO automation_run_journals (run_id, entries, chars, job_input) VALUES ($1, '[]'::jsonb, 0, jsonb_build_object('runId', $1::text))`,
+        { bind: [run.id] },
+      );
       assert.strictEqual(
         await holdWaitedAutomationRunOnRefusal(dbAdapter, run.id, 1, {
           reason: 'not-a-direct-writer',
@@ -423,6 +427,20 @@ module(basename(import.meta.filename), function () {
         undefined,
         'a run that never waited on a batch is not held',
       );
+      // A first pass that has submitted its batch keeps the batch's base
+      // while it still runs, but hasn't waited yet.
+      await dbAdapter.execute(
+        `UPDATE automation_runs SET overlay_base_attempt = 1 WHERE id = $1`,
+        { bind: [first.id] },
+      );
+      assert.strictEqual(
+        await holdWaitedAutomationRunOnRefusal(dbAdapter, first.id, 1, {
+          reason: 'not-a-direct-writer',
+          message: 'refused',
+        }),
+        undefined,
+        'a first pass that kept its batch’s base is not held',
+      );
       await addAutomationRunTabTime(dbAdapter, first.id, 4_000);
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, first.id))?.passesTabMs,
@@ -435,6 +453,10 @@ module(basename(import.meta.filename), function () {
       let run = await startedRun(1);
       await dbAdapter.execute(
         `UPDATE automation_runs SET overlay_base_attempt = 1 WHERE id = $1`,
+        { bind: [run.id] },
+      );
+      await dbAdapter.execute(
+        `INSERT INTO automation_run_journals (run_id, entries, chars, job_input) VALUES ($1, '[]'::jsonb, 0, jsonb_build_object('runId', $1::text))`,
         { bind: [run.id] },
       );
       assert.false(

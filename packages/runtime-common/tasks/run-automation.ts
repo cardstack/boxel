@@ -51,6 +51,7 @@ import { chargeAutomationRun } from '../automation-run-charge.ts';
 import {
   addAutomationRunTabTime,
   finishAutomationRun,
+  automationRunHoldsOnRefusal,
   getAutomationRun,
   returnAutomationRunToWaiting,
   recordAutomationRunAdmitted,
@@ -884,7 +885,7 @@ async function attemptRun(
   if (
     waited &&
     (await isSessionRevoked(dbAdapter, run.actsAs, tokenIssuedBy)) &&
-    !(await getAutomationRun(dbAdapter, runId))?.passSentOut
+    (await automationRunHoldsOnRefusal(dbAdapter, runId))
   ) {
     // The sessions of the person the run acts as were revoked while the pass
     // ran, so the realm server refused the pass's calls, and would refuse
