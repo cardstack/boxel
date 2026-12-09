@@ -581,7 +581,7 @@ function readHistoryParams(request: OperationRequest) {
 // else is left out whole. One that changed something else is told in terms of
 // what is left: its message is written again from the changes that remain,
 // `Boxel-Superseded` and `Boxel-Includes-Superseded` keep only the paths that
-// remain, and `Boxel-Write-Count`, `Boxel-Operation-Ids` and
+// remain under the target, and `Boxel-Write-Count`, `Boxel-Operation-Ids` and
 // `Boxel-Correlation-Ids` are left out, since they count or name writes to the
 // paths that went too. On a filtered read every revision is told this way.
 async function visibleRevision(
@@ -606,11 +606,13 @@ async function visibleRevision(
   }
   let superseded = await visibleTrailerPaths(
     revision.trailers[TRAILERS.superseded],
+    target,
     visibility,
     (value) => value,
   );
   let includesSuperseded = await visibleTrailerPaths(
     revision.trailers[TRAILERS.includesSuperseded],
+    target,
     visibility,
     (value) => value.slice(value.indexOf(' ') + 1),
   );
@@ -657,14 +659,25 @@ async function visibleRevision(
   };
 }
 
+// The trailer values a caller may see. One admitted only through a grant sees
+// only the paths under the target they read, since the gate admitted them to
+// that target and no further.
 async function visibleTrailerPaths(
   values: string[] | undefined,
+  target: HistoryPath,
   visibility: HistoryVisibility,
   pathOf: (value: string) => string,
 ): Promise<string[]> {
   let visible: string[] = [];
   for (let value of values ?? []) {
-    if (!(await visibility.hides(pathOf(value)))) {
+    let path = pathOf(value);
+    if (
+      visibility.grantOnly &&
+      !(target.directory ? path.startsWith(target.path) : path === target.path)
+    ) {
+      continue;
+    }
+    if (!(await visibility.hides(path))) {
       visible.push(value);
     }
   }

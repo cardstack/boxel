@@ -926,13 +926,23 @@ async function decidePath(
   ) {
     return refuse('unmatchable-target');
   }
-  let { policy } = loaded ?? (await loadPolicy(core));
-  if (!policy) {
-    return refuse('no-grant');
-  }
   let target = targetPathOf(core, subject, base);
   if (!target) {
     return refuse('unmatchable-target');
+  }
+  // No grant reaches the realm's config card or the card its policy key
+  // names, as `decide` holds for every other operation, so neither's history
+  // is opened by a grant whose paths cover it.
+  if (
+    target.kind === 'file' &&
+    (namesRealmConfigCard(core, subject.url) ||
+      (await namesPolicyCard(core.policy, subject.url)))
+  ) {
+    return refuse('authorization-infrastructure');
+  }
+  let { policy } = loaded ?? (await loadPolicy(core));
+  if (!policy) {
+    return refuse('no-grant');
   }
   let named = grantsNaming(policy, name);
   if (named.length === 0) {
@@ -940,6 +950,10 @@ async function decidePath(
   }
   if (!named.some((entry) => grantCoversPath(entry, target))) {
     return refuse('outside-paths');
+  }
+  // Nor a path the realm ignores, whatever a grant's paths say.
+  if (await ignoresTarget(core, target)) {
+    return refuse('unmatchable-target');
   }
   let types = await core.policy.typeKeys(realmPathRef);
   if (!types.includes(realmPathTypeKey)) {

@@ -1,4 +1,5 @@
 import type { CodeRef, ResolvedCodeRef } from '../code-ref.ts';
+import { realmPathTypeKey } from '../constants.ts';
 import { rri } from '../realm-identifiers.ts';
 import type { AnonymousRequest } from './anonymous-request.ts';
 import type { AnonymousCallApiCaller } from './call-api.ts';
@@ -36,6 +37,8 @@ import {
   isOperationFailure,
   isRealmPathOperation,
   travelsAsWrite,
+  unresolvableAsUndefined,
+  type BaseOperation,
   type OperationErrorCode,
   type OperationDefinition,
   type OperationTarget,
@@ -689,15 +692,24 @@ async function pathsFor(
   scope: OperationScope,
 ): Promise<GrantedPathsAnswer['paths']> {
   let definition: OperationDefinition;
-  try {
-    definition = await resolveOperation(
-      core,
-      { kind: 'type', codeRef: type, realm: core.realmURL },
-      operation,
-      scope,
-    );
-  } catch {
-    return 'none';
+  if (isRealmPathOperation(operation)) {
+    // A history operation runs on a path, never on a type, so it isn't
+    // resolved on one: `RealmPath` alone carries it.
+    if (!(await namesRealmPath(core, type))) {
+      return 'none';
+    }
+    definition = { base: operation as BaseOperation, deterministic: true };
+  } else {
+    try {
+      definition = await resolveOperation(
+        core,
+        { kind: 'type', codeRef: type, realm: core.realmURL },
+        operation,
+        scope,
+      );
+    } catch {
+      return 'none';
+    }
   }
   // An operation that reads `actor()` has no actor to read for a caller who
   // isn't signed in, so the realm refuses it to them wherever it would run.
@@ -730,6 +742,22 @@ async function pathsFor(
   return answer.kind === 'prefixes'
     ? answer.prefixes.map((prefix) => prefix.path)
     : answer.kind;
+}
+
+// Whether `type` is `RealmPath` itself, judged by the first key of its
+// adoption chain as the gate keys it.
+async function namesRealmPath(
+  core: OperationCore,
+  type: CodeRef,
+): Promise<boolean> {
+  let resolved = core.resolveCodeRef(type, new URL(core.realmURL));
+  if (!resolved) {
+    return false;
+  }
+  let entry = await unresolvableAsUndefined(() =>
+    core.definitionLookup.lookupDefinitionEntry(resolved),
+  );
+  return entry?.types[0] === realmPathTypeKey;
 }
 
 function invalidCapabilityRequest(detail: string): OperationFailure {

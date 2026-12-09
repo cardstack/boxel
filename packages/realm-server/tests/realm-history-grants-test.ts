@@ -13,6 +13,7 @@ import {
   rri,
   SupportedMimeType,
   type Realm,
+  type RealmPermissions,
 } from '@cardstack/runtime-common';
 import { Historian } from '@cardstack/realm-historian/src/historian';
 import { Heartbeat } from '@cardstack/realm-historian/src/health';
@@ -52,6 +53,7 @@ module(basename(import.meta.filename), function (hooks) {
   const auditor = '@auditor:localhost';
   const stranger = '@stranger:localhost';
   const fileAuditor = '@file-auditor:localhost';
+  const otherWriter = '@other-writer:localhost';
   let historyRoot = mkdtempSync(join(tmpdir(), 'realm-history-grants-'));
   let testRealm: Realm;
   let request: RealmRequest;
@@ -102,7 +104,10 @@ module(basename(import.meta.filename), function (hooks) {
   setupCatalogTestSubset(hooks);
   setupPermissionedRealmCached(hooks, {
     realmURL,
-    permissions: { [writer]: ['read', 'write', 'realm-owner'] },
+    permissions: {
+      [writer]: ['read', 'write', 'realm-owner'],
+      [otherWriter]: ['read', 'write'],
+    },
     fileSystem: {
       'realm.json': realmConfigCardJSON({
         name: 'History',
@@ -144,6 +149,10 @@ module(basename(import.meta.filename), function (hooks) {
       param(realmId),
       '::uuid, true) ON CONFLICT (realm_id) DO UPDATE SET enabled = true',
     ]);
+    startHistorian();
+  });
+
+  function startHistorian() {
     historian = new Historian({
       db: dbAdapter,
       historyRoot,
@@ -167,7 +176,7 @@ module(basename(import.meta.filename), function (hooks) {
       },
     });
     historian.run().catch(() => {});
-  });
+  }
 
   hooks.afterEach(async function () {
     await historian?.stop();
@@ -195,19 +204,30 @@ module(basename(import.meta.filename), function (hooks) {
   }
 
   async function write(path: string, content: string) {
+    await put(path, content);
+    await recorded();
+  }
+
+  // Writes a file without waiting for it to be recorded.
+  async function put(path: string, content: string, author = writer) {
     let response = await request
       .post(`/${path}`)
       .set('Accept', SupportedMimeType.CardSource)
       .set('Content-Type', 'text/plain;charset=UTF-8')
       .set(
         'Authorization',
-        `Bearer ${createJWT(testRealm, writer, ['read', 'write', 'realm-owner'])}`,
+        `Bearer ${createJWT(
+          testRealm,
+          author,
+          author === writer
+            ? ['read', 'write', 'realm-owner']
+            : ['read', 'write'],
+        )}`,
       )
       .send(content);
     if (response.status !== 204) {
       throw new Error(`writing ${path} answered ${response.status}`);
     }
-    await recorded();
   }
 
   function invoke(
@@ -285,21 +305,20 @@ module(basename(import.meta.filename), function (hooks) {
     await write('docs/a.txt', 'one\n');
     let [revision] = (await answer(auditor, 'readHistory', '/docs/')).revisions;
 
-    let config = await answer(auditor, 'readAtRevision', '/realm.json', {
+    // No grant reaches either card, though the grant's paths cover both.
+    // The auditor may not read the realm, so each is answered as not found.
+    let config = await invoke(auditor, 'readAtRevision', '/realm.json', {
       revision: revision.id,
     });
-    assert.strictEqual(config.kind, 'path-not-found-at-revision');
-    assert.strictEqual(config.content, undefined, 'no content is answered');
+    assert.strictEqual(config.status, 404, 'the config card is refused');
 
-    let policy = await answer(
+    let policy = await invoke(
       auditor,
       'readAtRevision',
       '/policies/main.json',
-      {
-        revision: revision.id,
-      },
+      { revision: revision.id },
     );
-    assert.strictEqual(policy.kind, 'path-not-found-at-revision');
+    assert.strictEqual(policy.status, 404, 'so is the policy card');
 
     let root = await answer(auditor, 'readAtRevision', '/', {
       revision: revision.id,
@@ -396,6 +415,49 @@ module(basename(import.meta.filename), function (hooks) {
     );
   }
 
+  test('a superseded write outside the path read is left out of its trailer', async function (assert) {
+    await historian?.stop();
+    // One group of the writer's: a change under docs/ and one outside it,
+    // which another author replaces before it is recorded, so the group's
+    // revision lists it as superseded.
+    await put('docs/s.txt', 'one\n');
+    await put('private/b.txt', 'mine\n');
+    await put('private/b.txt', 'theirs\n', otherWriter);
+    startHistorian();
+    await recorded();
+
+    let ownerView = await request
+      .post('/_operations')
+      .set('Accept', OPERATIONS)
+      .set('Content-Type', OPERATIONS)
+      .set(
+        'Authorization',
+        `Bearer ${createJWT(testRealm, writer, ['read', 'write', 'realm-owner'])}`,
+      )
+      .send(
+        JSON.stringify({
+          'boxel:operations': [
+            { op: 'invoke', 'boxel:name': 'readHistory', href: '/docs/' },
+          ],
+        }),
+      );
+    let [mine] = ownerView.body['atomic:results'][0].revisions;
+    assert.deepEqual(
+      mine.trailers['Boxel-Superseded'],
+      ['private/b.txt'],
+      'a realm writer sees the superseded write',
+    );
+
+    let [seen] = (await answer(auditor, 'readHistory', '/docs/')).revisions;
+    assert.strictEqual(seen.id, mine.id, 'the auditor sees the revision');
+    assert.strictEqual(
+      seen.trailers['Boxel-Superseded'],
+      undefined,
+      'but not the write outside docs/',
+    );
+    assert.strictEqual(seen.message.split('\n')[0], 'Add docs/s.txt');
+  });
+
   test('a capability check judges a history operation on the path the call would read', async function (assert) {
     await write('docs/a.txt', 'one\n');
     let response = await request
@@ -415,6 +477,36 @@ module(basename(import.meta.filename), function (hooks) {
       [true, false],
       'a directory the grant covers is allowed, as invoking it is',
     );
+
+    let listed = async (
+      user: string,
+      permissions: RealmPermissions['user'],
+    ) => {
+      let answer = await request
+        .post('/_capabilities')
+        .set('Accept', SupportedMimeType.JSON)
+        .set('Content-Type', SupportedMimeType.JSON)
+        .set(
+          'Authorization',
+          `Bearer ${createJWT(testRealm, user, permissions)}`,
+        )
+        .send({
+          grantedPaths: [{ type: REALM_PATH, operation: 'readHistory' }],
+        });
+      assert.strictEqual(answer.status, 200);
+      return answer.body.grantedPaths[0].paths;
+    };
+    assert.deepEqual(
+      await listed(auditor, []),
+      ['docs/'],
+      'the paths a grant opens history under are listed',
+    );
+    assert.strictEqual(
+      await listed(writer, ['read', 'write', 'realm-owner']),
+      'every',
+      'a realm writer reads history everywhere',
+    );
+    assert.strictEqual(await listed(stranger, []), 'none');
   });
 
   test('every policy card stays hidden, one the pointer never named and one since deleted included', async function (assert) {

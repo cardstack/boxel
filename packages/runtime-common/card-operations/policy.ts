@@ -2,6 +2,7 @@ import stableStringify from 'safe-stable-stringify';
 
 import { isResolvedCodeRef } from '../card-document-shape.ts';
 import { now } from '../clock.ts';
+import { realmPathRef } from '../constants.ts';
 import type { CodeRef, ResolvedCodeRef } from '../code-ref.ts';
 import { computeContentHash } from '../content-hash.ts';
 import { isFilterRefersToNonexistentTypeError } from '../definition-lookup.ts';
@@ -1464,7 +1465,11 @@ async function compileDocument(
       // A grant is matched on the name a caller invokes, so a name the type
       // does not answer would match no invocation of it. Recorded, so a
       // misspelled operation is not a grant that silently never admits.
-      let granted = grantedOperation(definition, operation);
+      let granted = grantedOperation(
+        definition,
+        operation,
+        chain[0] === env.typeKey(realmPathRef),
+      );
       if (!granted) {
         issue(
           'unknown-operation',
@@ -2109,7 +2114,13 @@ function admittingBase(
   definition: Definition,
   grant: CompiledOperationGrant,
 ): BaseOperation | undefined {
-  let granted = grantedOperation(definition, grant.operation);
+  // The compile keeps a history grant only on a rule whose type is
+  // `RealmPath`, so a kept one is carried.
+  let granted = grantedOperation(
+    definition,
+    grant.operation,
+    isRealmPathOperation(grant.operation),
+  );
   if (!granted) {
     return undefined;
   }
@@ -2163,9 +2174,13 @@ function splitTypeKey(key: string): ResolvedCodeRef | undefined {
 // built-in behavior its kind carries. Undefined when it reaches neither. A
 // stored-bytes read is never a declaration's, since the realm answers it
 // before reading any definition.
+// `isRealmPath` says whether the rule's type is `RealmPath` itself, judged by
+// the first key of its adoption chain, which alone carries the history
+// operations. A type of that name in some other module carries none.
 function grantedOperation(
   definition: Definition,
   name: string,
+  isRealmPath: boolean,
 ):
   | {
       base: BaseOperation;
@@ -2194,7 +2209,7 @@ function grantedOperation(
     };
   }
   let carried = isRealmPathOperation(name)
-    ? namesRealmPath(definition)
+    ? isRealmPath
     : carriesBuiltIn(definition.type, name);
   return carried
     ? {
@@ -2206,21 +2221,6 @@ function grantedOperation(
         sendsSharedKey: false,
       }
     : undefined;
-}
-
-// Whether a definition is `RealmPath`'s, the one type that carries the
-// history operations. A rule names it by a ref the compile resolved, which
-// spells the base realm either by its prefix or by its URL.
-const REALM_PATH_MODULE =
-  /(?:^@cardstack\/base\/|\/base\/)realm-path(?:\.gts)?$/;
-
-function namesRealmPath(definition: Definition): boolean {
-  let { codeRef } = definition;
-  return (
-    isResolvedCodeRef(codeRef) &&
-    codeRef.name === 'RealmPath' &&
-    REALM_PATH_MODULE.test(codeRef.module)
-  );
 }
 
 // Whether an operation is a `callApi` every credential slot of which takes a
