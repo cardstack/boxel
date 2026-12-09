@@ -20,8 +20,9 @@
 // directory with no bootstrap realm registered at it, such as a realm
 // deployed for the first time, gets none either. The script exits 0 when it
 // handled every realm, whether or not each got an event, 1 when an append
-// failed for some realm, and 3 when the realm registry couldn't be read or the
-// database didn't answer in time, which fails every realm alike. The start
+// failed for some realm or the database answered but too slowly, and 3 when
+// the realm registry couldn't be read or the database never answered, which
+// fails every realm alike. The start
 // scripts log a failure and carry on, so history never holds up the realm
 // server, and after a 3 they skip the scans still to come.
 
@@ -96,9 +97,14 @@ if (!matrixServerName && realms.some((realm) => realm.botUsername)) {
 let source = args.source || undefined;
 let commit = args.commit || undefined;
 
+// Whether the database has answered a query. A database that answered and
+// then ran out of time, such as an append waiting on a lock, isn't
+// unavailable: the next realm's scan may still get through.
+let answered = false;
+
 setTimeout(() => {
   log.error(`gave up after ${TIMEOUT_MS} ms waiting for the database`);
-  process.exit(DATABASE_UNAVAILABLE);
+  process.exit(answered ? 1 : DATABASE_UNAVAILABLE);
 }, TIMEOUT_MS).unref();
 
 let db = new PgAdapter();
@@ -117,6 +123,7 @@ try {
        ORDER BY updated_at DESC LIMIT 1`,
       { bind: [directory] },
     );
+    answered = true;
     if (!row) {
       log.info(
         `no bootstrap realm is registered at ${directory}, so it gets no scan event`,

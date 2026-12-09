@@ -48,7 +48,13 @@ NODE_NO_WARNINGS=1 node "$SCRIPTS_DIR/../../realm-historian/scripts/scan.ts" \
   --commit="$COMMIT" \
   --realm="$REALM"
 STATUS=$?
+case "$STATUS" in
+  0) ;;
+  2) CAUSE="scan.ts refused its arguments" ;;
+  3) CAUSE="the database couldn't be read" ;;
+  *) CAUSE="appending the scan event failed" ;;
+esac
 if [ "$STATUS" -ne 0 ]; then
-  echo "[scan-deployed-realms] appending the scan event for $REALM failed, so realm history may record this deploy's changes as unattributed" >&2
+  echo "[scan-deployed-realms] no scan event for $REALM: $CAUSE (exit $STATUS), so realm history may record this deploy's changes as unattributed" >&2
   exit "$STATUS"
 fi
