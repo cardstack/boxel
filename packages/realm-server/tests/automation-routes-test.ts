@@ -2770,7 +2770,7 @@ module(basename(import.meta.filename), function (hooks) {
           { bind: [run.id] },
         );
         await dbAdapter.execute(
-          `INSERT INTO automation_run_journals (run_id, entries, chars, job_input) VALUES ($1, '[]'::jsonb, 0, jsonb_build_object('runId', $1::text))`,
+          `INSERT INTO automation_run_journals (run_id, entries, chars, job_input) VALUES ($1, '[]'::jsonb, 0, '{}'::jsonb)`,
           { bind: [run.id] },
         );
         await dbAdapter.execute(
