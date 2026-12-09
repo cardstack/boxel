@@ -6,7 +6,10 @@ import {
   isPlatformFailure,
 } from '@cardstack/host/lib/realm-runner/automation';
 import { RealmCallFailure } from '@cardstack/host/lib/realm-runner/runner';
-import { scriptOutcome } from '@cardstack/host/tools/run-automation';
+import {
+  runScriptEndOf,
+  scriptOutcome,
+} from '@cardstack/host/tools/run-automation';
 
 const noPlatformFailure = () => false;
 
@@ -125,5 +128,11 @@ module('Unit | run-automation outcome', function () {
       }),
       'a request aborted because the run stopped',
     );
+  });
+
+  test('the tool reports through the run channel a script that finished or sent a batch, and never one that errored', function (assert) {
+    assert.strictEqual(runScriptEndOf({ state: 'complete' }), 'complete');
+    assert.strictEqual(runScriptEndOf({ state: 'waiting' }), 'waiting');
+    assert.strictEqual(runScriptEndOf({ state: 'error' }), undefined);
   });
 });

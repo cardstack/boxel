@@ -9,8 +9,8 @@ const log = logger('prerenderer');
 // pool takes it and deletes the global once the tab reaches the standby
 // route, before the tab loads any card module. Page code a run loads can
 // write the page and its storage, and never sees the channel, so an
-// automation run's request goes in through it, and whether the run's script
-// finished comes out through it.
+// automation run's request goes in through it, and how the run's script
+// ended comes out through it.
 //
 // A call through a handle runs in the page, as a call to the host's object
 // with plain values: it reads none of the page's globals.
@@ -79,32 +79,27 @@ export async function deliverRunRequest(
   }
 }
 
-// Whether the run with `nonce` finished its script with every write staged,
-// as the host's automation tool reported it. Read once: the host forgets the
-// report as it answers.
-export async function readRunFinished(
+// How the run delivered under `requestId` ended its script, as the host's
+// automation tool reported it: `complete` or `waiting`, each with every
+// write the run made staged, or null when the tool reported neither. Read
+// once: the host forgets the report as it answers.
+export async function readRunEnd(
   page: Page,
-  nonce: string,
-): Promise<boolean> {
+  requestId: string,
+): Promise<'complete' | 'waiting' | null> {
   let channel = channels.get(page);
   if (!channel) {
-    return false;
+    return null;
   }
   try {
-    return (
-      (await channel.evaluate(
-        (host, runNonce) =>
-          (host as unknown as { finished(nonce: string): boolean }).finished(
-            runNonce,
-          ),
-        nonce,
-      )) === true
+    let end = await channel.evaluate(
+      (host: unknown, id: string) =>
+        (host as { ended(requestId: string): unknown }).ended(id),
+      requestId,
     );
+    return end === 'complete' || end === 'waiting' ? end : null;
   } catch (e) {
-    log.warn(
-      "couldn't read whether the run finished from its tab's channel",
-      e,
-    );
-    return false;
+    log.warn("couldn't read how the run ended from its tab's channel", e);
+    return null;
   }
 }

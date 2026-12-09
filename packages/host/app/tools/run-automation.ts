@@ -28,7 +28,7 @@ import {
 import { RunLogSink } from '../lib/realm-runner/run-log-sink';
 import { RunStateWatch } from '../lib/realm-runner/run-state-watch';
 import { RealmCallFailure, RealmScriptError } from '../lib/realm-runner/runner';
-import { reportRunFinished } from '../lib/run-channel';
+import { reportRunEnd } from '../lib/run-channel';
 import { claimsFromRawToken } from '../services/realm';
 
 import RunRealmCodeTool, {
@@ -246,12 +246,14 @@ export default class RunAutomationTool extends HostBaseTool<
     if (typeof scriptInput.replayFrom === 'string') {
       outcome.replayedFrom = scriptInput.replayFrom;
     }
-    // The script finished and every write it made is staged. The worker
-    // commits the run's writes only on this report, which it reads through
-    // the run channel: page code can write the answer the page shows, and
-    // can't make this report (ADR 025 §1.4).
-    if (outcome.state === 'complete') {
-      reportRunFinished(this);
+    // The pass ended with every write it made staged: its script finished,
+    // or it sent its AI requests as a batch. The worker commits the run's
+    // writes, or keeps them as the base of the run's next pass, only on this
+    // report, which it reads through the run channel: page code can write
+    // the answer the page shows, and can't make this report (ADR 025 §1.4).
+    let end = runScriptEndOf(outcome);
+    if (end) {
+      reportRunEnd(this, end);
     }
     let commandModule = await this.loadToolModule();
     return new commandModule.JsonCard({ json: outcome });
@@ -428,6 +430,18 @@ async function flushBefore(
   } finally {
     clearTimeout(timer);
   }
+}
+
+// How a pass's script ended, as the tool reports it through the run channel:
+// `complete` or `waiting`, the outcomes whose staged writes the worker
+// commits or keeps for the run's next pass. An error reports nothing, since
+// the worker keeps nothing of it.
+export function runScriptEndOf(
+  outcome: Pick<AutomationScriptOutcome, 'state'>,
+): 'complete' | 'waiting' | undefined {
+  return outcome.state === 'complete' || outcome.state === 'waiting'
+    ? outcome.state
+    : undefined;
 }
 
 // `scriptOutcome` for a run in this tab, with `platformFailed` read from

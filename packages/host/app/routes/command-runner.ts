@@ -25,7 +25,7 @@ import {
   COMMAND_REQUEST_TTL_MS,
 } from '@cardstack/runtime-common/command-request-storage';
 
-import { armRunFinish, takeDeliveredRunRequest } from '../lib/run-channel';
+import { armRunEnd, takeDeliveredRunRequest } from '../lib/run-channel';
 import { registerBoxelTransitionTo } from '../utils/register-boxel-transition';
 
 import type CardService from '../services/card-service';
@@ -154,7 +154,7 @@ export default class CommandRunnerRoute extends Route<CommandRunnerModel> {
       model,
       command,
       toolInput,
-      delivered ? params.nonce : undefined,
+      delivered ? params.request_id : undefined,
     );
     return model;
   }
@@ -203,8 +203,8 @@ export default class CommandRunnerRoute extends Route<CommandRunnerModel> {
     command: ResolvedCodeRef,
     toolInput: Record<string, unknown> | undefined,
     // Set for a request delivered through the run channel: the tool this
-    // route runs is the only one whose report that its run finished counts.
-    runNonce: string | undefined,
+    // route runs is the only one whose report of how its run ended counts.
+    runRequestId: string | undefined,
   ) {
     try {
       let ToolConstructor = (await getClass(
@@ -216,8 +216,8 @@ export default class CommandRunnerRoute extends Route<CommandRunnerModel> {
       }
 
       let toolInstance = new ToolConstructor(this.toolContext);
-      if (runNonce !== undefined) {
-        armRunFinish(toolInstance, runNonce);
+      if (runRequestId !== undefined) {
+        armRunEnd(toolInstance, runRequestId);
       }
       let resultCard: CardDef | undefined;
       if (toolInput) {

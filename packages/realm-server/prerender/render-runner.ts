@@ -81,11 +81,7 @@ import {
   type VisitMemory,
 } from './chrome-memory.ts';
 import { parsePostRenderResetMs, resetTabToStandby } from './tab-reset.ts';
-import {
-  deliverRunRequest,
-  hasRunChannel,
-  readRunFinished,
-} from './run-channel.ts';
+import { deliverRunRequest, hasRunChannel, readRunEnd } from './run-channel.ts';
 
 // Budget for reading an automation run's tab heap as its command ends. The
 // read sits between the script's answer and the worker's commit, inside the
@@ -710,13 +706,16 @@ export class RenderRunner {
       // tab slot if the caller aborted during the getPage handoff.
       throwIfAborted(signal, 'queued');
       if (isRun && !hasRunChannel(page)) {
-        // A run's request goes in, and whether its script finished comes
-        // out, only through the host's run channel, which page code can't
-        // reach (ADR 025 §1.4). A tab whose host offered none runs no
-        // automation.
+        // A run's request goes in, and how its script ended comes out, only
+        // through the host's run channel, which page code can't reach (ADR
+        // 025 §1.4). A tab whose host offered none runs no automation. The
+        // tab is retired, counted with the tabs retired after a throw, so
+        // the affinity's next run gets a fresh tab, which takes the channel
+        // as it boots, rather than this one again.
         log.warn(
-          `tab ${pageId} for ${affinityKey} has no run channel; it runs no automation`,
+          `tab ${pageId} for ${affinityKey} has no run channel; it runs no automation, and is retired`,
         );
+        await this.#retireUnresetTab(affinityKey, pageId, 'render-threw');
         return {
           response: {
             status: 'error',
@@ -931,10 +930,14 @@ export class RenderRunner {
       };
       if (isRun) {
         // The page's answer is only what the page shows, and page code can
-        // write it. Whether the run's script finished comes from the host's
-        // own report, through the run channel.
-        response.scriptFinished =
-          payload.status === 'ready' && (await readRunFinished(page, nonce));
+        // write it. How the run's script ended comes from the host's own
+        // report, through the run channel, keyed by this attempt's request.
+        // It is read whatever the page answered, so no report outlives its
+        // attempt.
+        let scriptEnded = await readRunEnd(page, requestId);
+        if (payload.status === 'ready' && scriptEnded) {
+          response.scriptEnded = scriptEnded;
+        }
       }
 
       if (payload.status !== 'ready') {

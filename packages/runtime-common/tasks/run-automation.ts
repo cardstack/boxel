@@ -134,9 +134,10 @@ export const BATCH_UNREADABLE_REASON = 'batch-unreadable';
 export const BATCH_NOT_DUE_REASON = 'batch-not-due';
 // Why a run that waited on a batch ended when its script changed meanwhile.
 export const SCRIPT_CHANGED_REASON = 'script-changed';
-// Why a run ended when its tab answered that its script finished, and the
-// host's report through the tab's run channel didn't say so.
-export const SCRIPT_NOT_FINISHED_REASON = 'script-not-finished';
+// Why a run ended when its tab answered that its script finished, or that it
+// sent a batch to wait on, and the host's report through the tab's run
+// channel didn't confirm it.
+export const SCRIPT_END_UNCONFIRMED_REASON = 'script-end-unconfirmed';
 
 // How many times a commit is sent again when a write was staged while it
 // started (`overlay-changed`).
@@ -364,6 +365,17 @@ async function attemptRun(
   let run = start.run;
   let fail = (reason: string, message: string) =>
     finish(ctx, tag, runId, attempt, { state: 'error', reason, message });
+  // The page answered how the script ended, and the host's own report
+  // through the tab's run channel didn't confirm it. Page code in the run's
+  // tab can write the page's answer while the script runs, so nothing the
+  // run staged lands, or becomes the base of a later pass (ADR 025 §1.4). A
+  // channel that couldn't be read, or a prerender server that sends no
+  // report, ends a run here too, so the message says only what is known.
+  let failUnconfirmedEnd = (claimed: string) =>
+    fail(
+      SCRIPT_END_UNCONFIRMED_REASON,
+      `The run's tab answered that its script ${claimed}, and Boxel couldn't confirm it, so nothing the run wrote was saved`,
+    );
   // An earlier run's commit decided for every realm together lands before
   // this run reads anything, so this run never works from realms missing
   // those writes, and its own writes never land under the older ones.
@@ -937,6 +949,9 @@ async function attemptRun(
     );
   }
   if (outcome.state === 'waiting') {
+    if (result?.scriptEnded !== 'waiting') {
+      return await failUnconfirmedEnd('sent its AI requests as a batch');
+    }
     // The pass sent the AI requests its script waits on as one batch: the
     // run waits on it, keeping what the pass staged as the base of its next
     // pass (ADR 030 §1.2).
@@ -969,15 +984,8 @@ async function attemptRun(
       scriptErrorText(outcome.message, outcome.line),
     );
   }
-  if (result?.scriptFinished !== true) {
-    // The page answered that the script finished, and the host's own report
-    // through the tab's run channel didn't say so. Page code in the run's tab
-    // can write the page's answer while the script runs, so nothing the run
-    // staged lands (ADR 025 §1.4).
-    return await fail(
-      SCRIPT_NOT_FINISHED_REASON,
-      "The run's tab answered that its script finished, and the script hadn't finished, so nothing the run wrote was saved",
-    );
+  if (result?.scriptEnded !== 'complete') {
+    return await failUnconfirmedEnd('finished');
   }
   if (dryRun) {
     // A Preview stops before the commit. Its finish keeps a copy of what it
