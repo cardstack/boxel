@@ -516,16 +516,27 @@ module(basename(import.meta.filename), function (hooks) {
 
   // What the policy card reports of itself when the IT admin asks it to
   // validate.
-  async function validation(): Promise<PolicyValidation> {
+  // Or, given Education's config card, what it reports through
+  // `validatePolicy` of the policy its pointer names, asked by the IT admin,
+  // who reads both realms that compiling reads.
+  async function validation(
+    card: string = POLICY_CARD,
+  ): Promise<PolicyValidation> {
+    let ofConfig = card.startsWith(EDUCATION);
     let response = await request
-      .post(`${path(ORG)}_operations`)
+      .post(`${path(ofConfig ? EDUCATION : ORG)}_operations`)
       .set('X-HTTP-Method-Override', 'QUERY')
       .set('Accept', SupportedMimeType.BoxelOperations)
       .set('Content-Type', SupportedMimeType.BoxelOperations)
-      .set('Authorization', AUTH.itAdmin())
+      .set(
+        'Authorization',
+        ofConfig ? bearer(education, IT_ADMIN, ['read']) : AUTH.itAdmin(),
+      )
       .send(
         JSON.stringify({
-          'boxel:operations': [invoke('validate', { href: POLICY_CARD })],
+          'boxel:operations': [
+            invoke(ofConfig ? 'validatePolicy' : 'validate', { href: card }),
+          ],
         }),
       );
     if (response.status !== 200) {
@@ -917,6 +928,47 @@ module(basename(import.meta.filename), function (hooks) {
         atRoot.status,
         404,
         'a grant on the root’s Submission/ doesn’t cover the declared directory the card lands in',
+      );
+    });
+
+    test('a realm.json change has the policy drop the issue on a grant that misses the declared directory, and record it again, while a validate of the policy card in Org judges it by no realm’s settings', async function (assert) {
+      await usePolicy([
+        {
+          targetType: SUBMISSION,
+          grants: [{ operation: 'submit', paths: ['inbox/'] }],
+        },
+      ]);
+      let missing = async () =>
+        (await compiled()).issues
+          .filter(({ code }) => code === 'grant-misses-declared-directory')
+          .map(({ path }) => path);
+      assert.deepEqual(
+        await missing(),
+        ['rules[0].grants[0].paths'],
+        'the default directory is outside the grant’s paths',
+      );
+
+      await useSettings({ submissionDirectory: 'inbox/' });
+      assert.deepEqual(await missing(), [], 'the setting moved it inside');
+      assert.false(
+        (await validation()).issues.some(
+          ({ code }) => code === 'grant-misses-declared-directory',
+        ),
+        'Org, which holds the card and doesn’t set the directory, is not the realm it governs',
+      );
+
+      await useSettings({ submissionDirectory: 'submissions/' });
+      assert.deepEqual(
+        await missing(),
+        ['rules[0].grants[0].paths'],
+        'moving it back records the issue again',
+      );
+      assert.deepEqual(
+        (await validation(`${EDUCATION}realm`)).issues
+          .filter(({ code }) => code === 'grant-misses-declared-directory')
+          .map(({ path }) => path),
+        ['rules[0].grants[0].paths'],
+        'a validate of Education’s config card judges the policy by Education’s settings',
       );
     });
 

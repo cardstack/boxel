@@ -18,6 +18,57 @@ const backfill =
   require('../../postgres/migrations/1796652020017_add-automation-key-approval-capability.js') as {
     capabilityKeyOf: (version: unknown) => string;
   };
+// The migration that gives every approval with no capability key one.
+const capabilityBackfill =
+  require('../../postgres/migrations/1796834030336_backfill-automation-key-approval-capability.js') as {
+    up: (pgm: {
+      db: {
+        query: (
+          sql: string,
+          params?: unknown[],
+        ) => Promise<{ rows: Record<string, unknown>[] }>;
+      };
+    }) => Promise<void>;
+  };
+
+// Runs the capability backfill over `rows`, as its SELECT returns them, and
+// answers the capability key and caps it writes for each automation, or
+// none.
+async function backfillCaps(
+  rows: Record<string, unknown>[],
+): Promise<
+  Record<
+    string,
+    { key: string; caps: Record<string, number | null> } | undefined
+  >
+> {
+  let written: Record<
+    string,
+    { key: string; caps: Record<string, number | null> }
+  > = {};
+  await capabilityBackfill.up({
+    db: {
+      async query(sql, params) {
+        if (/^\s*SELECT/.test(sql)) {
+          return { rows };
+        }
+        if (/^\s*UPDATE/.test(sql)) {
+          written[String(params![2])] = {
+            key: String(params![0]),
+            caps: JSON.parse(String(params![1])),
+          };
+        }
+        return { rows: [] };
+      },
+    },
+  });
+  return Object.fromEntries(
+    rows.map((row) => [
+      String(row.automation_id),
+      written[String(row.automation_id)],
+    ]),
+  );
+}
 
 const CAPS = {
   callApiCalls: 10,
@@ -121,20 +172,100 @@ module(basename(import.meta.filename), function () {
     );
   });
 
-  test('an approval with no capability matches on its version key', async function (assert) {
+  test('an approval matches on its capability, and one with no capability matches nothing', async function (assert) {
     let current = await versionKeyOf(VERSION);
-    let byVersionKey: AutomationVersionKey = { ...current, capability: null };
-    assert.true(approvalMatches(byVersionKey, current));
-    assert.false(
-      approvalMatches(byVersionKey, {
-        ...current,
-        versionKey: '0'.repeat(64),
-      }),
-      'another schedule is another version key',
+    assert.true(approvalMatches(current, current));
+    let rescheduled = await versionKeyOf({
+      ...VERSION,
+      triggers: VERSION.triggers.map((trigger) =>
+        trigger.webhookPath === null ? { ...trigger, count: null } : trigger,
+      ),
+    });
+    assert.notStrictEqual(rescheduled.versionKey, current.versionKey);
+    assert.true(
+      approvalMatches(current, rescheduled),
+      'the version key is not compared',
     );
-    assert.false(
-      approvalMatches(byVersionKey, { ...current, callApiCalls: 11 }),
-      'a higher callApiCalls cap',
+    let noCapability: AutomationVersionKey = { capability: null };
+    assert.false(approvalMatches(noCapability, current), 'an approval');
+    assert.false(approvalMatches(current, noCapability), 'a version');
+  });
+
+  test('the capability backfill takes each cap from the approval, the snapshot, the latest run, then the platform default', async function (assert) {
+    let version = { ...VERSION, caps: undefined };
+    let snapshot = {
+      callApiCalls: 99,
+      responseBytes: 100,
+      resolveCalls: 2,
+      aiCredits: 40,
+      writes: 5,
+      seconds: 300,
+      dailyCredits: 50,
+      monthlyCredits: null,
+    };
+    let held = {
+      callApiCalls: 8,
+      responseBytes: 101,
+      resolveCalls: 3,
+      aiCredits: 30,
+      writes: 6,
+      seconds: 200,
+      scriptCreditCaps: { dailyCredits: 10, monthlyCredits: 100 },
+    };
+    let row = (
+      automationId: string,
+      capsSnapshot: Record<string, unknown> | null,
+      heldCaps: Record<string, unknown> | null,
+    ) => ({
+      automation_id: automationId,
+      binding_id: `${automationId}-binding`,
+      version: JSON.stringify(version),
+      call_api_calls: 7,
+      caps_snapshot: capsSnapshot,
+      held_caps: heldCaps,
+    });
+    let {
+      writes: _writes,
+      dailyCredits: _daily,
+      ...noWritesOrDaily
+    } = snapshot;
+    let {
+      seconds: _seconds,
+      monthlyCredits: _monthly,
+      ...noSecondsOrMonthly
+    } = snapshot;
+    let caps = await backfillCaps([
+      row('snapshot', snapshot, held),
+      row('held', noWritesOrDaily, held),
+      row('defaults', noSecondsOrMonthly, null),
+      row('unnamed', noWritesOrDaily, null),
+    ]);
+    // The SELECT can answer `version` as text, which the backfill parses
+    // before computing the key.
+    assert.strictEqual(
+      caps.snapshot?.key,
+      CAPABILITY_KEY,
+      'the capability key of the recorded version',
+    );
+    assert.deepEqual(
+      caps.snapshot?.caps,
+      { ...snapshot, callApiCalls: 7 },
+      'the approved callApiCalls, then the snapshot',
+    );
+    assert.deepEqual(
+      caps.held?.caps,
+      { ...snapshot, callApiCalls: 7, writes: 6, dailyCredits: 10 },
+      'a cap the snapshot doesn’t name comes from the latest run, credit caps included',
+    );
+    assert.deepEqual(
+      caps.defaults?.caps,
+      { ...snapshot, callApiCalls: 7, seconds: 1200, monthlyCredits: null },
+      'then the platform default',
+    );
+    assert.strictEqual(
+      caps.unnamed,
+      undefined,
+      'a cap none of them names leaves the approval without a capability',
     );
   });
 });
