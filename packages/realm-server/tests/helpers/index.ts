@@ -2349,6 +2349,9 @@ export async function runTestRealmServerWithRealms({
     fileSystem?: Record<string, string | LooseSingleCardDocument>;
     permissions?: RealmPermissions;
     matrixConfig?: MatrixConfig;
+    // The change journal and history reader the realm's writes and history
+    // operations use; absent, the realm records no history.
+    history?: RealmHistory;
   }[];
   virtualNetwork: VirtualNetwork;
   publisher: QueuePublisher;
@@ -2437,6 +2440,7 @@ export async function runTestRealmServerWithRealms({
       enableFileWatcher,
       definitionLookup,
       mediaCacheAdapter,
+      ...(realmConfig.history ? { history: realmConfig.history } : {}),
       // Each realm is one of the Boxel API's controllers whenever the server
       // runs the OAuth provider, as in production.
       ...(oauthProvider

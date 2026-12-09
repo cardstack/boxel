@@ -1,40 +1,55 @@
 ---
-description: Local checkpoint history plus realm-indexing control. Use when the user wants to view / restore / create checkpoints in `.boxel-history/`, wait for a realm to finish indexing, or cancel a running indexing job.
+description: A realm's revision history plus realm-indexing control. Use when the user wants to see who changed what in a realm and when (in the app, by the AI assistant, or with the CLI), see a revision's diff, read a file as it was at an earlier revision (including deleted files), wait for a realm to finish indexing, or cancel a running indexing job.
 ---
 
 # Realm history & indexing control
 
 Two related concerns under one skill:
 
-- **`boxel realm history`** — manage **local** checkpoints stored in `.boxel-history/` inside the synced workspace directory. Checkpoints are created automatically by `boxel realm sync` and can be created manually. Restore rolls the local working tree back to a checkpoint.
-- **`boxel realm wait-for-ready`** / **`boxel realm cancel-indexing`** — observe and steer the realm-server's indexing pipeline.
+- **`boxel realm history`** / **`boxel realm show`**: read the realm's own **revision history** from the realm server. Every write to the realm is recorded, whoever made it: edits in the app, the AI assistant's changes, and anyone's `boxel realm push`. Each revision names its author (a Matrix user), the channel it came through (`host`, `ai-assistant`, `boxel-cli`, `api`, ...) and its time. Reading history needs **write access** to the realm, or a policy grant for it.
+- **`boxel realm wait-for-ready`** / **`boxel realm cancel-indexing`**: observe and steer the realm-server's indexing pipeline.
 
 ## When the user asks to...
 
-| Ask | Run |
-|---|---|
-| "show me the checkpoint history" | `boxel realm history <local-dir>` |
-| "create a manual checkpoint" | `boxel realm history <local-dir> -m "Before risky change"` |
-| "restore to checkpoint #3" | `boxel realm history <local-dir> -r 3` |
-| "wait until indexing finishes" / "is it done indexing?" | `boxel realm wait-for-ready --realm <realm-url>` |
-| "cancel the current indexing job" / "stop the index" | `boxel realm cancel-indexing --realm <realm-url>` |
+| Ask                                                               | Run                                                                                                 |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| "what changed in this realm?" / "who edited this?"                | `boxel realm history --realm <realm-url>`                                                           |
+| "history of one file" / "of a directory"                          | `boxel realm history Cards/person.gts --realm <realm-url>` (a directory ends in `/`)                |
+| "show me the diffs"                                               | add `--diff`                                                                                        |
+| "older revisions"                                                 | `--before <revision>`, which the listing prints for the next page; `--limit <n>` sets the page size |
+| "what did revision X change?"                                     | `boxel realm show <revision> --realm <realm-url>`                                                   |
+| "what did this file look like before?" / "recover a deleted file" | `boxel realm show <revision> <path> --realm <realm-url>` (binary files: `-o <file>`)                |
+| "what was in this directory then?"                                | `boxel realm show <revision> <dir>/ --realm <realm-url>`                                            |
+| "wait until indexing finishes" / "is it done indexing?"           | `boxel realm wait-for-ready --realm <realm-url>`                                                    |
+| "cancel the current indexing job" / "stop the index"              | `boxel realm cancel-indexing --realm <realm-url>`                                                   |
+
+Both history commands take `--json` for the realm's answer as-is, which is what an agent should parse.
+
+## Reading the history
+
+- **Newest first.** A write made in the last moments may not be recorded yet: it is listed above the revisions under **Not yet recorded**, with its author, channel and time, and becomes a revision within seconds. `Recorded through journal entry N` says how far recording has got.
+- **A push is one entry.** `boxel realm push` and `boxel realm sync` mark their writes with a push id. A push recorded as several revisions (a very large push, or one another writer's change landed in the middle of) is listed as one `Push <id>` entry holding its revisions, with the other writer's revision shown inside it, marked as made during the push.
+- **Replaced writes.** A write that a later write replaced before it was recorded shows as a change by its author whose content history did not keep (`content not kept`); there is no diff to show for it.
+- **Deleted files.** `boxel realm history <deleted-file>` lists its revisions ending in the delete (`D`). Read its content with `boxel realm show <earlier-revision> <deleted-file>`.
 
 ## Typical sequencing
 
-Before a destructive sync, snapshot the local state so you can roll back:
+Find out what an AI or a teammate changed, and recover the earlier version of a file:
 
 ```bash
-boxel realm history ./local-dir -m "Before bulk delete"
-boxel realm sync ./local-dir https://app.boxel.ai/owner/realm/ --prefer-local --delete
-boxel realm wait-for-ready --realm https://app.boxel.ai/owner/realm/
-# verify; if bad:
-boxel realm history ./local-dir -r 1
-boxel realm sync ./local-dir https://app.boxel.ai/owner/realm/ --prefer-local
+boxel realm history Cards/ --realm https://app.boxel.ai/owner/realm/ --limit 10
+boxel realm show 3f2a9c1e --realm https://app.boxel.ai/owner/realm/
+boxel realm show 9b7d0e44 Cards/person.gts --realm https://app.boxel.ai/owner/realm/ > person.gts
+boxel file write Cards/person.gts --realm https://app.boxel.ai/owner/realm/ < person.gts
 ```
 
-`wait-for-ready` is the right call before any read that should see the latest writes — including `boxel search` and `boxel file read` against newly-pushed content.
+`wait-for-ready` is the right call before any read that should see the latest writes, including `boxel search` and `boxel file read` against newly-pushed content.
 
 `cancel-indexing` is rarely needed. Use it when an indexing job is wedged on bad input and the user wants to clear the queue before pushing a fix.
+
+### Local checkpoints (deprecated)
+
+`boxel realm history <local-dir>` without `--realm` still lists the local checkpoints in a synced directory's `.boxel-history/`, and `-m` / `-r` still create and restore them, with a deprecation notice. They see only what that one CLI synced, never changes made in the app or by the AI. Prefer the realm's history.
 
 <!-- generated:commands:start -->
 
@@ -42,20 +57,39 @@ boxel realm sync ./local-dir https://app.boxel.ai/owner/realm/ --prefer-local
 
 _Generated from the boxel-cli Commander tree by_ `pnpm build:plugin`. _Edit prose outside the generated block — never inside it._
 
-### `boxel realm history <local-dir>`
+### `boxel realm history [path]`
 
-View, restore, or create local checkpoints stored under .boxel-history/
+List a realm's revisions, newest first: every change made in the app, by the AI assistant, or with the CLI, with who made it, how and when. Writes not yet recorded are listed above them. Without --realm, lists the local checkpoints of a workspace directory (deprecated)
 
 **Arguments:**
 
-- `<local-dir>` — The local workspace directory
+- `[path]` — A file, a directory ending in /, or a full @cardstack/ identifier (default: the whole realm). Without --realm, the local workspace directory whose checkpoints to list (deprecated)
 
 **Options:**
 
-- `-r, --restore <ref>` — Restore the workspace to a checkpoint (1-based index, short hash, or full hash)
-- `-m, --message <message>` — Create a manual checkpoint with the given message
+- `--realm <realm-url>` — The realm URL or @cardstack/<realm>/ identifier whose history to read (required unless [path] is a full @cardstack/ identifier)
+- `--limit <n>` — Maximum number of revisions to list (default: 20, at most 500), or of local checkpoints to list or consider for --restore (default: 100)
+- `--before <revision>` — List the revisions older than this one, to read the next page
+- `--diff` — Include each change's diff
+- `--json` — Output the realm's answer as JSON
+- `-r, --restore <ref>` — Deprecated. Restore the local workspace directory to a checkpoint (1-based index, short hash, or full hash)
+- `-m, --message <message>` — Deprecated. Create a manual checkpoint in the local workspace directory with the given message
 - `-y, --yes` — Skip the interactive confirmation prompt before --restore
-- `--limit <n>` — Maximum number of checkpoints to list or consider for --restore (default: 100)
+
+### `boxel realm show <revision> [path]`
+
+Show one revision of a realm: with no path, who made it, how and when, and its diff; with a file, the file's content at that revision; with a directory, its listing then. Deleted files can be read at the revisions before their delete
+
+**Arguments:**
+
+- `<revision>` — A revision id from `boxel realm history`, or an abbreviation of at least 4 characters
+- `[path]` — A file, a directory (/ for the realm's root), or a full @cardstack/ identifier. Omit to show the revision's diff
+
+**Options:**
+
+- `--realm <realm-url>` — The realm URL or @cardstack/<realm>/ identifier (required unless [path] is a full @cardstack/ identifier)
+- `-o, --output <file>` — Write the file's content to <file> instead of stdout
+- `--json` — Output the realm's answer as JSON
 
 ### `boxel realm wait-for-ready`
 
@@ -80,5 +114,7 @@ Cancel running indexing jobs for a realm (use --cancel-pending to also cancel qu
 
 ## Pitfalls
 
-- `boxel realm history` operates on a **local** directory (its `.boxel-history/`), not a realm URL. Don't pass a URL.
+- Pass the realm with `--realm` (or give a full `@cardstack/<realm>/<path>` identifier as the path). A path without `--realm` is read as a local checkpoint directory.
+- A refusal that says reading history needs write access means the active profile may only read the realm; switch to a profile that can write to it.
+- A realm that answers that it does not record revision history has recording turned off; there is nothing to list.
 - `wait-for-ready` polls. On a healthy realm it returns in seconds; on a stuck realm it can hang. If it doesn't return within a minute or two, check the realm-server logs.
