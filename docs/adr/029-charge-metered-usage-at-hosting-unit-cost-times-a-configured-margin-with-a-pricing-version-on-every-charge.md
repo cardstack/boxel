@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-10
 scope:
   - packages/billing/**
@@ -253,7 +253,3 @@ rows and some charges price two units.
 - **Billing from the provider's bill after the fact.** The bill comes monthly and
   per account, so it can't be tied to a run, shown when the run ends, or
   checked against a balance before the run starts.
-
-## 4. Remediation
-
-Known gaps are listed in [remediation/029.md](remediation/029.md).

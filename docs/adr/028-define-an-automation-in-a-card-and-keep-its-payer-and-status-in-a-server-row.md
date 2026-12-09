@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-10
 scope:
   - packages/runtime-common/**/*automation*
@@ -185,7 +185,3 @@ its body.
 - **The type in the base realm.** Base holds the card and field primitives
   that every realm is built from. `Automation` is a system card that platform
   code reads, like the policy cards, which live in the catalog.
-
-## 4. Remediation
-
-Known gaps are listed in [remediation/028.md](remediation/028.md).
