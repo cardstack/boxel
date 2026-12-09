@@ -48,9 +48,9 @@ export interface MintRunTokenOptions {
   // run's current pass started, which for a run that never waited on a batch
   // is when it first started (ADR 030 §1.2).
   timeLimitSeconds: number;
-  // Mints the token the worker commits the run's writes with once its script
-  // has finished, which admits only the commit routes, instead of the token
-  // the run's tab carries (see `RunTokenClaim.commit`).
+  // Mints the token the worker commits the run's writes with, which admits
+  // only the commit routes, instead of the token the run's tab carries (see
+  // `RunTokenClaim.commit`).
   commit?: boolean;
   // The current time, in milliseconds since the epoch.
   now?: number;
@@ -205,6 +205,7 @@ export function buildMintRunToken(realmSecretSeed: string): MintRunToken {
     timeLimitSeconds,
     applyOnly,
     commit,
+    now,
   }) =>
     applyOnly
       ? mintRunCommitApplyToken({
@@ -225,6 +226,7 @@ export function buildMintRunToken(realmSecretSeed: string): MintRunToken {
           writesCap,
           timeLimitSeconds,
           commit,
+          now,
           realmServerURL: `${new URL(realmURL).origin}/`,
         });
 }

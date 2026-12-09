@@ -488,6 +488,55 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(await readFile('out/result.txt'), 'from the run');
   });
 
+  test("a revocation of the run identity's sessions while its script runs refuses the commit", async function (assert) {
+    let run = await newRun();
+    let calls: TabCall[] = [];
+    let script = stubTab(calls, {
+      writes: { 'out/result.txt': 'from the run' },
+      answer: { state: 'complete' },
+    });
+    let tab = {
+      async runCommand(args: RunCommandArgs) {
+        let answer = await script.runCommand(args);
+        // Revoked in the second after the run's tokens were minted, once
+        // that second has begun: a token minted from here on is issued at
+        // or after the revocation, and only the run's own issue time refuses
+        // the commit.
+        let { iat } = JSON.parse(
+          Buffer.from(calls[0].token.split('.')[1], 'base64url').toString(),
+        ) as { iat: number };
+        while (Date.now() < (iat + 1) * 1000) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        await dbAdapter.execute(
+          `INSERT INTO users (matrix_user_id, sessions_revoked_at)
+             VALUES ($1, $2)
+             ON CONFLICT (matrix_user_id)
+             DO UPDATE SET sessions_revoked_at = EXCLUDED.sessions_revoked_at`,
+          { bind: [OWNER, iat + 1] },
+        );
+        return answer;
+      },
+    } as unknown as Prerenderer;
+
+    try {
+      let result = await attempt(run, tab);
+      assert.strictEqual(result.state, 'error', JSON.stringify(result));
+      assert.strictEqual(
+        await readFile('out/result.txt'),
+        undefined,
+        'nothing the run staged reached the realm',
+      );
+      let after = await getAutomationRun(dbAdapter, run.id);
+      assert.strictEqual(after?.committedAt, null, 'no commit is recorded');
+    } finally {
+      await dbAdapter.execute(
+        `UPDATE users SET sessions_revoked_at = NULL WHERE matrix_user_id = $1`,
+        { bind: [OWNER] },
+      );
+    }
+  });
+
   test('a script that throws commits nothing and records its line', async function (assert) {
     let run = await newRun();
     let result = await attempt(

@@ -15361,9 +15361,9 @@ export class Realm {
     }
     // A run's writes land only after its script has finished (ADR 025 §1.4).
     // Card modules the run loads are page code in its tab and can reach the
-    // token the tab holds, so the commit routes admit only the token the
-    // worker mints for the commit once the script has finished, which the
-    // tab never holds, and that token reaches nothing else.
+    // token the tab holds, so the commit routes refuse that token and admit
+    // the worker's commit token, which the tab never holds, and that token
+    // reaches nothing else.
     let localPath = this.paths.local(new URL(request.url));
     let atCommit =
       request.method === 'POST' &&

@@ -46,11 +46,14 @@ export interface RunTokenClaim {
   // commit whose batch hasn't landed, whether or not the run is still
   // running, and expires on its own clock rather than the run's time limit.
   applyOnly?: true;
-  // Set on the token the worker commits a run's writes with, minted once the
-  // run's script has finished (ADR 025 §1.4). It admits only `/_run-commit`
-  // and `/_run-commit-check`, under every check a run token's call takes.
-  // The run's tab never holds it, and those routes admit no other run
-  // token, so page code in the tab can't commit the run's writes.
+  // Set on the token the worker commits a run's writes with (ADR 025 §1.4),
+  // minted with the run token and at the same time, so a revocation of the
+  // identity's sessions refuses both. It admits only `/_run-commit` and
+  // `/_run-commit-check`, under every check a run token's call takes. The
+  // run's tab never holds it, and those routes refuse the token the tab
+  // holds, so page code in the tab holds no token that commits the run's
+  // writes. (`/_run-commit` also admits an `applyOnly` token, which the
+  // worker mints for a decided commit and the tab never holds either.)
   commit?: true;
 }
 

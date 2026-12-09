@@ -1061,14 +1061,16 @@ When the script finishes, the run commits its overlay with a `POST` to
 staged files for, carrying the worker's commit token and no body (ADR 027 §1.4): each
 other realm it writes, in the card's order, then its own realm, last
 (_Writes in another realm_). The worker mints the commit token
-(`mintRunToken` with `commit: true`) once the script has finished, with the
-run token's claims marked `commit`, and never hands it to the tab.
-`Realm.handleAutomation` admits it at `/_run-commit` and
-`/_run-commit-check` only, under every check a run token's call takes, and
-refuses the token the tab holds at both (403), so page code in the run's tab,
-which can reach that token, can't commit the run's writes before the script
-finishes (ADR 025 §1.4). The realm server's own run-token routes refuse the
-commit token (`verifyRunToken`). `Realm.commitRunOverlay` refuses anything but
+(`mintRunToken` with `commit: true`) beside the run token, with the same
+claims and issue time (`now`), so a revocation of the identity's sessions
+while the script runs refuses the commit as it refuses the run token. The
+worker keeps it and never hands it to the tab. `Realm.handleAutomation`
+admits it at `/_run-commit` and `/_run-commit-check` only, under every check
+a run token's call takes, and refuses the token the tab holds at both (403),
+so page code in the run's tab, which can reach that token, holds no token
+that commits (ADR 025 §1.4). The worker learns that the script finished from
+the tab's own answer, a gap ADR 025's remediation file lists. The realm server's own run-token routes refuse the commit token
+(`verifyRunToken`). `Realm.commitRunOverlay` refuses anything but
 the run's own call in its own realm or a realm in `run.writeRealms` (403
 `not-a-run`); the call was admitted as the run's identity under their
 current permissions. It reads the attempt's files staged for that realm and
@@ -2304,8 +2306,7 @@ for a run row its trigger has already made with `createAutomationRun`:
      finishes complete without a commit, which copies the staged files out
      as the Preview's batch and discards the overlay;
    - `complete`: commits with `POST /_run-commit` carrying the commit token
-     it mints once the script has finished (_Committing the overlay_; a run whose time limit passed
-     while the tab answered gets none and ends `not-running`), sent
+     it minted beside the run token (_Committing the overlay_), sent
      again up to three times on `overlay-changed` or when its answer is lost
      (the realm answers this attempt's commit again with the same success),
      and finishes complete on `200`. Any other answer finishes the run as an

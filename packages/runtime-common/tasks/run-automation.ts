@@ -108,10 +108,15 @@ export type MintRunToken = (args: {
   // commit's files. Such a token admits only `/_run-commit`, and outlasts
   // the run's time limit.
   applyOnly?: { attempt: number };
-  // Mints the token the worker commits the run's writes with once its script
-  // has finished instead: it admits only `/_run-commit` and
-  // `/_run-commit-check`, and the run's tab never holds it (ADR 025 §1.4).
+  // Mints the token the worker commits the run's writes with instead: it
+  // admits only `/_run-commit` and `/_run-commit-check`, and the run's tab
+  // never holds it (ADR 025 §1.4).
   commit?: boolean;
+  // When the token is minted, in milliseconds since the epoch; now when
+  // absent. The run token and its commit token share one, so a revocation of
+  // the identity's sessions after the run token was minted refuses the
+  // commit too.
+  now?: number;
 }) => string;
 
 // The realms a run's cards' modules load from, which its token lets it read.
@@ -633,6 +638,7 @@ async function attemptRun(
         access === 'write' && (!agreedWrites || agreedWrites.has(realm)),
     )
     .map(({ realm }) => realm as string);
+  let mintedAt = Date.now();
   let token = ctx.mintRunToken({
     run,
     realmURL,
@@ -641,6 +647,23 @@ async function attemptRun(
     writeRealms,
     writesCap: caps.writes,
     timeLimitSeconds,
+    now: mintedAt,
+  });
+  // The token the worker commits with: the run token's claims and issue
+  // time, admitted only at the realms' commit routes, which admit no token
+  // the tab holds. The worker keeps it and never hands it to the tab, so
+  // page code in the run's tab holds no token that commits the run's writes
+  // (ADR 025 §1.4).
+  let commitToken = ctx.mintRunToken({
+    run,
+    realmURL,
+    readRealms: [],
+    grantedRealms,
+    writeRealms,
+    writesCap: caps.writes,
+    timeLimitSeconds,
+    commit: true,
+    now: mintedAt,
   });
   let redact = (text: string) => text.split(token).join('[REDACTED]');
 
@@ -959,31 +982,6 @@ async function attemptRun(
     log.info(
       `${tag} recorded no script end: another attempt owns the run, or it ended`,
     );
-  }
-  // The commit carries a token minted here, once the script has finished,
-  // which the tab never holds: the realms' commit routes admit only it, so
-  // page code in the run's tab can't commit the run's writes (ADR 025 §1.4).
-  let commitToken: string;
-  try {
-    commitToken = ctx.mintRunToken({
-      run,
-      realmURL,
-      readRealms: [],
-      grantedRealms,
-      writeRealms,
-      writesCap: caps.writes,
-      timeLimitSeconds,
-      commit: true,
-    });
-  } catch (e: any) {
-    // A tab that answers inside its grace past the run's time limit leaves
-    // no time to mint the token in, and the run's own token has expired
-    // too, so nothing is committed.
-    return await finishAfterCommit(ctx, tag, runId, attempt, {
-      state: 'error',
-      reason: 'not-running',
-      message: `Boxel couldn't mint the run's commit token, so it saved nothing: ${e?.message ?? e}`,
-    });
   }
   return await commit(
     ctx,
