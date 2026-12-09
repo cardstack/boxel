@@ -15573,11 +15573,10 @@ export class Realm {
   // caller's user, with that user's effective permissions, read fresh, as a
   // session's user is. Its grant was checked by the lookup, against the
   // user's OAuth cutoff, so `isSessionRevoked` is never asked about it (ADR
-  // 021 §1.9). The ceiling its scopes set was decided by Clear before the
-  // ACL is asked (`exceedsCeiling`, ADR 056 §1.4), and a re-ask reads that
-  // record (`#permissionProbe`), so this asks only the ACL: a caller that
-  // asks it at a level the ceiling refuses gets the ACL's answer, not the
-  // ceiling's.
+  // 021 §1.9). The ceiling its scopes set is decided by Clear before the ACL
+  // is asked (`exceedsCeiling`, ADR 056 §1.4), and a re-ask reads that record
+  // (`#permissionProbe`), so this asks only the ACL. A new ask after Clear
+  // goes through `#permissionProbe`, never here directly.
   async #checkOAuthCallerPermission(
     request: Request,
     requestContext: RequestContext,
@@ -15586,11 +15585,17 @@ export class Realm {
     warnRefusal: (message: string) => void,
   ): Promise<void> {
     let described = `${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')})`;
-    if (requiredPermission === 'administer') {
-      // Narrows the level to the two the ACL answers. Every caller has applied
-      // the ceiling before asking here (Clear, or `#permissionProbe`), and it
-      // refuses administering, so this is not reached.
-      throw oauthCeilingRefusal();
+    // Every caller has applied the ceiling before asking here, at this level,
+    // so this is not reached. It asserts that rather than deciding again: an
+    // ask that skipped the ceiling fails as a fault, never with the ACL's yes.
+    // The `administer` test narrows the level to the two the ACL answers.
+    if (
+      requiredPermission === 'administer' ||
+      exceedsCeiling(caller.permissionCeiling, requiredPermission)
+    ) {
+      throw new Error(
+        `OAuth client ${caller.clientId} asked the ACL for ${requiredPermission} past its ceiling (${caller.permissionCeiling ?? 'nothing'}) without the ceiling being applied`,
+      );
     }
     let realmPermissionChecker = new RealmPermissionChecker(
       requestContext.permissions,
