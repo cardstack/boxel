@@ -7,7 +7,8 @@ import type Router from '@koa/router';
 // tag is read back from the router, so the server can list every route with
 // the guard it is registered behind (`RealmServer.routeDescriptions`). A tag
 // changes nothing a request sees: the function the router calls is the one
-// that was tagged.
+// that was tagged. It stands in for the posture a route's descriptor will
+// declare once realm-server routes register from one (ADR 055 §1.2).
 
 export interface RouteGuard {
   // The guard's name: a middleware factory's name (`jwtMiddleware`), or what
@@ -19,7 +20,15 @@ export interface RouteGuard {
 
 const guards = new WeakMap<object, RouteGuard>();
 
+// A function registered on several routes carries one tag for all of them,
+// so tagging it again as something else would silently relabel the others.
 export function tagGuard<F extends object>(fn: F, guard: RouteGuard): F {
+  let existing = guards.get(fn);
+  if (existing && JSON.stringify(existing) !== JSON.stringify(guard)) {
+    throw new Error(
+      `a guard tagged ${JSON.stringify(existing)} can't also be tagged ${JSON.stringify(guard)}`,
+    );
+  }
   guards.set(fn, guard);
   return fn;
 }

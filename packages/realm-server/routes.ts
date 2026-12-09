@@ -65,7 +65,7 @@ import {
 import type Koa from 'koa';
 import { runTokenOf } from '@cardstack/runtime-common/run-token';
 import { verifyRunToken } from './lib/run-token.ts';
-import { checksItself, tagGuard } from './lib/route-guards.ts';
+import { checksItself, guardOf, tagGuard } from './lib/route-guards.ts';
 import handleCreateUserRequest from './handlers/handle-create-user.ts';
 import handleClientTelemetry from './handlers/handle-client-telemetry.ts';
 import handleQueueStatusRequest from './handlers/handle-queue-status.ts';
@@ -553,7 +553,7 @@ export function createRoutes(args: CreateRoutesArgs) {
   );
   router.get(
     `${SECURE_SESSION_PATH}/google`,
-    checksItself('no credential', handleGoogleSignInStart(args)),
+    checksItself('secure origin page', handleGoogleSignInStart(args)),
   );
   router.post(
     `${SECURE_SESSION_PATH}/google`,
@@ -835,7 +835,7 @@ export function createRoutes(args: CreateRoutesArgs) {
     REQUEST_FORWARD_PATH,
     tagGuard(requestForwardGuard, {
       guard: 'run token or jwtMiddleware',
-      options: { admitsCommandTabTokens: true },
+      options: guardOf(requestForwardSession)?.options,
     }),
     handleRequestForward({
       dbAdapter: args.dbAdapter,

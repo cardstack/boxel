@@ -33,6 +33,7 @@ import {
 } from '../../lib/oauth-provider/registry.ts';
 import { admitsRoute } from '@cardstack/runtime-common/oauth-route-admission';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset.ts';
+import { testOAuthSecureOriginURL } from '../helpers/oauth-provider.ts';
 import {
   prepareCredentials,
   REALM_KINDS,
@@ -49,6 +50,10 @@ import {
 // sent with every credential. A route that names a realm is sent once for
 // each kind of realm. The last test fails when a posture has no sample. See
 // `harness.ts`.
+
+// The origin of the secure origin's pages, which the routes behind its
+// sign-in and connections pages answer only.
+const SECURE_ORIGIN = testOAuthSecureOriginURL.origin;
 
 interface ServerProbe extends Probe {
   // The route the probe lands on, as `RealmServer.routeDescriptions()` names
@@ -218,6 +223,7 @@ const SERVER_PROBES: ServerProbe[] = [
     path: SECURE_SESSION_PATH,
     contentType: SupportedMimeType.JSON,
     body: 'not json',
+    origin: SECURE_ORIGIN,
   },
   {
     label: `POST ${SECURE_SESSION_PATH}/google`,
@@ -226,6 +232,7 @@ const SERVER_PROBES: ServerProbe[] = [
     path: `${SECURE_SESSION_PATH}/google`,
     contentType: SupportedMimeType.JSON,
     body: 'not json',
+    origin: SECURE_ORIGIN,
   },
   {
     label: `POST ${SECURE_SESSIONS_PATH}/password-change`,
@@ -234,8 +241,11 @@ const SERVER_PROBES: ServerProbe[] = [
     path: `${SECURE_SESSIONS_PATH}/password-change`,
     contentType: SupportedMimeType.JSON,
     body: 'not json',
+    origin: SECURE_ORIGIN,
   },
   {
+    // A delivery without a `stripe-signature` header is answered 500 for
+    // every credential: the handler throws on the missing header.
     label: 'POST /_stripe-webhook',
     lands: 'POST /_stripe-webhook',
     method: 'POST',
@@ -321,6 +331,27 @@ const SERVER_PROBES: ServerProbe[] = [
     method: 'GET',
     path: OAUTH_CONNECTIONS_PATH,
     accept: SupportedMimeType.JSON,
+    origin: SECURE_ORIGIN,
+  },
+  {
+    // Without the secure origin's `Origin`, refused before Google is asked.
+    label: `GET ${SECURE_SESSION_PATH}/google`,
+    lands: `GET ${SECURE_SESSION_PATH}/google`,
+    method: 'GET',
+    path: `${SECURE_SESSION_PATH}/google`,
+  },
+  {
+    label: `GET ${OAUTH_AUTHORIZATION_PATH}/:uid`,
+    lands: `GET ${OAUTH_AUTHORIZATION_PATH}/:uid`,
+    method: 'GET',
+    path: `${OAUTH_AUTHORIZATION_PATH}/nope`,
+  },
+  {
+    // A ticket that was never issued, so spending it spends nothing.
+    label: `GET ${OAUTH_INTERACTION_PATH}/:uid/finish`,
+    lands: `GET ${OAUTH_INTERACTION_PATH}/:uid/finish`,
+    method: 'GET',
+    path: `${OAUTH_INTERACTION_PATH}/nope/finish?ticket=nope`,
   },
   {
     label: 'GET /_catalog-realms',

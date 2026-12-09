@@ -278,15 +278,12 @@ export function registerOAuthProviderRoutes(
   );
   router.get(
     `${OAUTH_INTERACTION_PATH}/:uid`,
-    checksItself(
-      'OAuth interaction cookie',
-      onIssuerHost(boxelOnly(handleInteraction)),
-    ),
+    checksItself('no credential', onIssuerHost(boxelOnly(handleInteraction))),
   );
   router.get(
     `${OAUTH_INTERACTION_PATH}/:uid/finish`,
     checksItself(
-      'OAuth interaction cookie',
+      'OAuth interaction cookie and consent ticket',
       onIssuerHost(boxelOnly(handleFinish)),
     ),
   );
@@ -299,7 +296,10 @@ export function registerOAuthProviderRoutes(
   );
   router.get(
     `${OAUTH_ERROR_PATH}/:ref`,
-    checksItself('no credential', onIssuerHost(boxelOnly(handleErrorDetails))),
+    checksItself(
+      'secure origin page',
+      onIssuerHost(boxelOnly(handleErrorDetails)),
+    ),
   );
   router.get(
     `${OAUTH_ERROR_PATH}/:ref/return`,

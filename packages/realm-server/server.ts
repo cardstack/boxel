@@ -49,7 +49,7 @@ import type Router from '@koa/router';
 import { createRoutes } from './routes.ts';
 import {
   describeRoutes,
-  routeFor,
+  routeFor as routeOnRouter,
   type RouteDescription,
 } from './lib/route-guards.ts';
 import { JobScopedSearchCache } from './job-scoped-search-cache.ts';
@@ -774,7 +774,8 @@ export class RealmServer {
   private googleSignIn: GoogleSignInConfig | undefined;
   private oauthProvider: OAuthProviderService | undefined;
   private cachedApp: ReturnType<RealmServer['buildApp']> | undefined;
-  private router: Router | undefined;
+  // Built with the app, by `buildApp`.
+  private appRouter: Router | undefined;
 
   constructor({
     serverURL,
@@ -1056,17 +1057,18 @@ export class RealmServer {
   // Every route the realm server registers, with the guard it is registered
   // behind (see `lib/route-guards.ts`).
   routeDescriptions(): RouteDescription[] {
-    return describeRoutes(this.routes());
+    return describeRoutes(this.builtRouter());
   }
 
   // The route a request with this method and path is dispatched to.
   routeFor(method: string, path: string): RouteDescription | undefined {
-    return routeFor(this.routes(), method, path);
+    return routeOnRouter(this.builtRouter(), method, path);
   }
 
-  private routes(): Router {
+  private builtRouter(): Router {
+    // Building the app builds its router.
     void this.app;
-    return this.router!;
+    return this.appRouter!;
   }
 
   private buildApp() {
@@ -1208,7 +1210,7 @@ export class RealmServer {
       .use(convertAcceptHeaderQueryParam)
       .use(methodOverrideSupport)
       .use(
-        (this.router = createRoutes({
+        (this.appRouter = createRoutes({
           dbAdapter: this.dbAdapter,
           definitionLookup: this.definitionLookup,
           mediaCacheAdapter: this.mediaCacheAdapter,

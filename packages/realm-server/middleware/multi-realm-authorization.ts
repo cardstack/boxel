@@ -417,7 +417,7 @@ export function multiRealmAuthorization(
   };
   return tagGuard(guard, {
     guard: 'multiRealmAuthorization',
-    options: { unreadableRealms },
+    options: { unreadableRealms, admitsOAuthTokens: boxelApi !== undefined },
   });
 }
 

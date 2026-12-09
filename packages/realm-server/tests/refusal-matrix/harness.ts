@@ -37,6 +37,8 @@ import type { PgAdapter } from '@cardstack/postgres';
 import { resetCatalogRealms } from '../../handlers/handle-fetch-catalog-realms.ts';
 import type { RealmHttpServer as Server, RealmServer } from '../../server.ts';
 import { monitoringAuthToken } from '../../utils/monitoring.ts';
+import { setPlatformSecret } from '../../lib/platform-secrets.ts';
+import { AI_BATCH_WEBHOOK_SECRET_NAME } from '../../lib/openrouter-batches.ts';
 import {
   aiBotDelegationSecret,
   closeServer,
@@ -92,6 +94,10 @@ export const REVOKED = '@matrix-revoked:localhost';
 // credential signs for.
 const WEBHOOK_PATH = 'refusal-matrix';
 const WEBHOOK_SECRET = 'refusal-matrix-webhook-secret';
+// The secrets two signed routes check, set so that a request reaches the
+// signature check rather than an answer that the route isn't configured.
+const INVITE_CHECK_SECRET = 'refusal-matrix-invite-check-secret';
+const AI_BATCH_WEBHOOK_SECRET = 'refusal-matrix-ai-batch-webhook-secret';
 
 export type RealmKind =
   | 'private'
@@ -245,6 +251,7 @@ export function setupMatrixServer(
       secureOriginURL: testOAuthSecureOriginURL,
       clientAddress: { trustedProxyHops: 0, infraAddresses: [] },
       oauthProvider: testOAuthProviderConfig(),
+      matrixInviteCheckSecret: INVITE_CHECK_SECRET,
     });
     let realms = Object.fromEntries(
       REALM_KINDS.map((kind) => [
@@ -309,6 +316,11 @@ export function setupMatrixServer(
           },
         );
       }
+      await setPlatformSecret(dbAdapter, {
+        name: AI_BATCH_WEBHOOK_SECRET_NAME,
+        value: AI_BATCH_WEBHOOK_SECRET,
+        note: 'the batch webhook signing secret',
+      });
       await insertIncomingWebhookRow(dbAdapter, {
         id: '00000000-0000-4000-8000-000000000001',
         username: OWNER,
@@ -350,6 +362,9 @@ export interface Probe {
   path: string;
   accept?: string;
   contentType?: string;
+  // The page the request says it comes from, for a route that answers only
+  // a page of one origin.
+  origin?: string;
   body?: string | ((realmURL: string) => string);
 }
 
@@ -1078,6 +1093,7 @@ export async function sendCell(
   let headers: Record<string, string> = {
     ...(probe.accept ? { Accept: probe.accept } : {}),
     ...(probe.contentType ? { 'Content-Type': probe.contentType } : {}),
+    ...(probe.origin ? { Origin: probe.origin } : {}),
     ...(probe.method === 'QUERY' ? { 'X-HTTP-Method-Override': 'QUERY' } : {}),
     ...presented.headers,
   };
@@ -1095,9 +1111,9 @@ export async function sendCell(
     })),
   ]);
 
-  // Each cell is answered as its caller's first request would be: otherwise a
-  // rate limit the cells before it spent (the OAuth provider's authorization
-  // and registration limits count every attempt from a network) refuses it.
+  // No rate limit carries over from the cells before: the OAuth provider's
+  // authorization and registration limits count every attempt from a network,
+  // and would otherwise refuse the later cells of a probe.
   await started.dbAdapter.execute('DELETE FROM rate_limit_buckets');
   await started.dbAdapter.execute('DELETE FROM rate_limit_budgets');
 

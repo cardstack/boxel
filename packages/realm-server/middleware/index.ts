@@ -886,7 +886,11 @@ export function jwtMiddleware(
   };
   return tagGuard(guard, {
     guard: 'jwtMiddleware',
-    options: { ...sessionOpts, admitsCommandTabTokens },
+    options: {
+      ...sessionOpts,
+      admitsCommandTabTokens,
+      admitsOAuthTokens: boxelApi !== undefined,
+    },
   });
 }
 
@@ -1010,7 +1014,10 @@ export function grafanaAuthorization(
       await next();
     });
   };
-  return tagGuard(guard, { guard: 'grafanaAuthorization' });
+  return tagGuard(guard, {
+    guard: 'grafanaAuthorization',
+    options: { checksGrafanaIdentity: grafanaIdentity !== undefined },
+  });
 }
 
 export async function sendResponseForBadRequest(
