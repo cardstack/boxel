@@ -298,7 +298,7 @@ module(`refusal-matrix/${basename(import.meta.filename)}`, function (hooks) {
       // Asks the realm where the probe's request goes, so a route added or
       // changed later that captures it fails here rather than leaving the
       // probe sampling some other posture.
-      let route = await realm.routeFor(
+      let route = realm.routeFor(
         new Request(
           new RealmPaths(new URL(realm.url)).fileURL(
             probe.path.replace(/^\//, ''),

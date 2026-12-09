@@ -100,6 +100,21 @@ class StubRoutingHostModeService extends StubHostModeService {
   }
 }
 
+// The card the realm's config names for a page that is not found arrives on
+// the same config meta tag, so stub the getter that reads it.
+class StubNotFoundCardHostModeService extends StubHostModeService {
+  get notFoundCardId() {
+    return `${testHostModeRealmURL}site-not-found`;
+  }
+}
+
+// The card for a page whose card failed arrives the same way.
+class StubErrorCardHostModeService extends StubHostModeService {
+  get errorCardId() {
+    return `${testHostModeRealmURL}site-error`;
+  }
+}
+
 // `hostModeOrigin` is visitor-controllable — it hands back the
 // `?hostModeOrigin=` query param verbatim whenever one is present — so a
 // redirect must never resolve a realm-relative target against it. This
@@ -337,6 +352,52 @@ module('Acceptance | host mode tests', function (hooks) {
               margin: 0;
               padding: 20px;
               color: white;
+            }
+          </style>
+        </template>
+      };
+    }
+
+    // An error page as a site's author would write one.
+    class SiteError extends CardDef {
+      static displayName = 'Site Error';
+      static isolated = class Isolated extends Component<typeof this> {
+        <template>
+          <div data-test-site-error>
+            <h1>This page did not load.</h1>
+            <p>Try again in a minute.</p>
+          </div>
+        </template>
+      };
+    }
+
+    // A not-found page as a site's author would write one.
+    class SiteNotFound extends CardDef {
+      static displayName = 'Site Not Found';
+      static isolated = class Isolated extends Component<typeof this> {
+        <template>
+          <div class='site-not-found' data-test-site-not-found>
+            <h1>We looked everywhere.</h1>
+            <p>That page is not on this site.</p>
+            <a href='/'>Back to the home page</a>
+          </div>
+          <style scoped>
+            .site-not-found {
+              height: 100%;
+              display: flex;
+              flex-direction: column;
+              align-items: center;
+              justify-content: center;
+              gap: var(--boxel-sp);
+              background-color: var(--background);
+              color: var(--foreground);
+            }
+            h1,
+            p {
+              margin: 0;
+            }
+            a {
+              color: var(--primary);
             }
           </style>
         </template>
@@ -584,6 +645,30 @@ module('Acceptance | host mode tests', function (hooks) {
       contents: {
         ...SYSTEM_CARD_FIXTURE_CONTENTS,
         'pet.gts': { Pet },
+        'site-not-found.gts': { SiteNotFound },
+        'site-error.gts': { SiteError },
+        'site-error.json': {
+          data: {
+            attributes: {},
+            meta: {
+              adoptsFrom: {
+                module: `${testHostModeRealmURL}site-error`,
+                name: 'SiteError',
+              },
+            },
+          },
+        },
+        'site-not-found.json': {
+          data: {
+            attributes: {},
+            meta: {
+              adoptsFrom: {
+                module: `${testHostModeRealmURL}site-not-found`,
+                name: 'SiteNotFound',
+              },
+            },
+          },
+        },
         'post.gts': { Post },
         'link-page.gts': { LinkPage },
         'Post/trail-runner.json': {
@@ -1757,6 +1842,134 @@ module('Acceptance | host mode tests', function (hooks) {
       end.remove();
       fakeContainer.remove();
     }
+  });
+
+  module("with a not-found card in the realm's config", function (hooks) {
+    hooks.beforeEach(function (this) {
+      useHostModeService(this, StubNotFoundCardHostModeService);
+    });
+
+    test("a path that holds no card shows the realm's not-found card", async function (assert) {
+      await visit('/test/products/agsdshjdshj');
+
+      await waitFor('[data-test-host-mode-not-found-card]');
+      assert
+        .dom(
+          `[data-test-host-mode-not-found-card="${testHostModeRealmURL}site-not-found"]`,
+        )
+        .exists();
+      assert
+        .dom('[data-test-site-not-found]')
+        .containsText('That page is not on this site.');
+      assert.strictEqual(
+        currentURL(),
+        '/test/products/agsdshjdshj',
+        'the address stays the one the visitor opened',
+      );
+      assert.false(
+        getPageTitle().startsWith('Card not found'),
+        `the title is not the platform's (${getPageTitle()})`,
+      );
+      assert
+        .dom('[data-test-host-mode-404]')
+        .doesNotExist("the platform's not-found page does not show");
+    });
+
+    test("a stacked card that is not found keeps the platform's not-found view", async function (assert) {
+      let missingCardId = `${testHostModeRealmURL}Pet/nobody`;
+      let hostModeStackValue = encodeURIComponent(
+        JSON.stringify([missingCardId]),
+      );
+      await visit(`/test/Pet/mango.json?hostModeStack=${hostModeStackValue}`);
+
+      let stackItem = `[data-test-host-mode-stack-item="${missingCardId}"]`;
+      await waitFor(`${stackItem} [data-test-host-mode-404]`);
+      assert.dom(`${stackItem} [data-test-host-mode-404]`).exists();
+      assert
+        .dom('[data-test-host-mode-not-found-card]')
+        .doesNotExist("the realm's not-found card is only for the page");
+    });
+  });
+
+  module("with an error card in the realm's config", function (hooks) {
+    hooks.beforeEach(function (this) {
+      useHostModeService(this, StubErrorCardHostModeService);
+    });
+
+    test("a card that fails to render shows the realm's error card", async function (assert) {
+      await visit('/test/BrokenCard/broken.json');
+
+      await waitFor('[data-test-host-mode-error-card]');
+      assert
+        .dom(
+          `[data-test-host-mode-error-card="${testHostModeRealmURL}site-error"]`,
+        )
+        .exists();
+      assert
+        .dom('[data-test-site-error]')
+        .containsText('This page did not load.');
+      assert.strictEqual(
+        currentURL(),
+        '/test/BrokenCard/broken.json',
+        'the address stays the one the visitor opened',
+      );
+      assert.false(
+        getPageTitle().startsWith('Error rendering'),
+        `the title is not the platform's (${getPageTitle()})`,
+      );
+      assert
+        .dom('[data-test-card-error]')
+        .doesNotExist("the platform's error view does not show");
+    });
+
+    // The realm's document for a card reports the card's current render
+    // error next to the card's data. The test realm records a template that
+    // throws as an index error, so the store's report is set here.
+    test("a card that loads while its render is recorded as failed shows the realm's error card", async function (assert) {
+      let store = getService('store') as StoreService;
+      let mangoId = `${testHostModeRealmURL}Pet/mango`;
+      let peekRenderError = store.peekRenderError.bind(store);
+      store.peekRenderError = (id: string) =>
+        id.replace(/\.json$/, '') === mangoId
+          ? { status: 500, message: 'the template failed' }
+          : peekRenderError(id);
+
+      await visit('/test/Pet/mango.json');
+
+      await waitFor('[data-test-host-mode-error-card]');
+      assert
+        .dom(
+          `[data-test-host-mode-error-card="${testHostModeRealmURL}site-error"]`,
+        )
+        .exists();
+      assert
+        .dom('[data-test-host-mode-card]')
+        .doesNotExist('the failed card does not render in its place');
+      assert.strictEqual(currentURL(), '/test/Pet/mango.json');
+    });
+
+    test("a path that holds no card keeps the platform's not-found view", async function (assert) {
+      await visit('/test/Pet/nobody.json');
+
+      await waitFor('[data-test-host-mode-404]');
+      assert
+        .dom('[data-test-host-mode-error-card]')
+        .doesNotExist('the error card is not the 404 page');
+    });
+
+    test("a stacked card that fails keeps the platform's error view", async function (assert) {
+      let brokenCardId = `${testHostModeRealmURL}BrokenCard/broken`;
+      let hostModeStackValue = encodeURIComponent(
+        JSON.stringify([brokenCardId]),
+      );
+      await visit(`/test/Pet/mango.json?hostModeStack=${hostModeStackValue}`);
+
+      let stackItem = `[data-test-host-mode-stack-item="${brokenCardId}"]`;
+      await waitFor(`${stackItem} [data-test-card-error]`);
+      assert
+        .dom('[data-test-host-mode-error-card]')
+        .doesNotExist("the realm's error card is only for the page");
+    });
   });
 
   module('with redirect routing rules', function (hooks) {

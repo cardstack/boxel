@@ -15,6 +15,7 @@ import {
   resolveRedirectTarget,
   rri,
   sanitizeHeadHTML,
+  type CardErrorJSONAPI,
   type HostRoute,
   type HostRoutingRule,
 } from '@cardstack/runtime-common';
@@ -43,6 +44,7 @@ import type OperatorModeStateService from '@cardstack/host/services/operator-mod
 import type RealmService from '@cardstack/host/services/realm';
 import type RealmServerService from '@cardstack/host/services/realm-server';
 import type SessionService from '@cardstack/host/services/session';
+import type StoreService from '@cardstack/host/services/store';
 
 // The routing realm's validated routes, the whole tree, as the realm server
 // injects them next to the fixed routing map, for a realm with any routes.
@@ -106,6 +108,7 @@ export default class HostModeService extends Service {
   @service declare realm: RealmService;
   @service declare realmServer: RealmServerService;
   @service declare session: SessionService;
+  @service declare private store: StoreService;
   @service declare private network: NetworkService;
 
   // The card the dynamic routes resolved the current page to, by canonical
@@ -369,6 +372,44 @@ export default class HostModeService extends Service {
           mount.mountPathname + fixed.path.replace(/^\//, ''),
         ) === canonical,
     );
+  }
+
+  // The card the realm's config names for a page that is not found, as the
+  // realm server injected it on the config meta tag. Undefined when the
+  // realm names none, and the app's own not-found page shows.
+  get notFoundCardId(): string | undefined {
+    let id = (config as { hostNotFoundCard?: unknown }).hostNotFoundCard;
+    return typeof id === 'string' && id ? id : undefined;
+  }
+
+  // The card the realm's config names for a page whose card failed to
+  // render, injected the same way. Undefined when the realm names none, and
+  // the app's own error view shows.
+  get errorCardId(): string | undefined {
+    let id = (config as { hostErrorCard?: unknown }).hostErrorCard;
+    return typeof id === 'string' && id ? id : undefined;
+  }
+
+  // The card the realm names for the page whose card is `cardId`, where the
+  // store read that card as `error`, or loaded it when there is none. The
+  // 404 page is for a card that is not found. The 500 page is for a card
+  // that failed: one whose index row records the error, or one that loads
+  // while its current render is recorded as failed, which is what the realm
+  // server answers 500 for. Any other error is neither: a card the visitor
+  // may not read, or a read the realm server could not answer for now.
+  statusCardIdFor(
+    cardId: string | null | undefined,
+    error: CardErrorJSONAPI | undefined,
+  ): string | undefined {
+    if (error) {
+      if (error.meta?.indexError) {
+        return this.errorCardId;
+      }
+      return error.status === 404 ? this.notFoundCardId : undefined;
+    }
+    return cardId && this.errorCardId && this.store.peekRenderError(cardId)
+      ? this.errorCardId
+      : undefined;
   }
 
   // The dynamic routes as the realm server injected them on the config meta
@@ -708,7 +749,14 @@ export default class HostModeService extends Service {
     return this.lastPublishedTimestamp(url) !== null;
   }
 
-  async updateHeadTemplate(cardURL?: string | null) {
+  // `statusPage` says the head is that of a realm's 404 or 500 page, shown
+  // in place of the page's own card. Such a page has no address to name, so
+  // the canonical link and og:url of the status page's card are left out, as
+  // the server leaves them out of the page it sends.
+  async updateHeadTemplate(
+    cardURL?: string | null,
+    opts?: { statusPage?: boolean },
+  ) {
     if (typeof document === 'undefined') {
       return;
     }
@@ -743,6 +791,17 @@ export default class HostModeService extends Service {
 
     if (requestId !== this.headUpdateRequestId) {
       return;
+    }
+
+    if (headHTML !== null && opts?.statusPage) {
+      let container = document.createElement('template');
+      container.innerHTML = headHTML;
+      for (let element of container.content.querySelectorAll(
+        'link[rel~="canonical" i], meta[property="og:url" i], meta[name="og:url" i]',
+      )) {
+        element.remove();
+      }
+      headHTML = container.innerHTML;
     }
 
     // Track whether the fetched head HTML contains a title
