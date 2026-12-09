@@ -122,6 +122,8 @@ export const BASE_OPERATIONS = [
   'callApi',
   'readHistory',
   'readAtRevision',
+  'dryRunRevert',
+  'revertHistory',
 ] as const;
 
 export type BaseOperationName = (typeof BASE_OPERATIONS)[number];
@@ -163,6 +165,8 @@ const CARRIED_BY: Record<BaseOperationName, readonly DefFamily[]> = {
   // A realm's history is read by path, whatever the path holds, or held once.
   readHistory: ['path'],
   readAtRevision: ['path'],
+  dryRunRevert: ['path'],
+  revertHistory: ['path'],
 };
 
 // The behaviors a def reaches only by declaring an operation built on them.
@@ -220,6 +224,8 @@ const NOT_DECLARABLE: readonly BaseOperationName[] = [
   'readSource',
   'readHistory',
   'readAtRevision',
+  'dryRunRevert',
+  'revertHistory',
 ];
 
 // The operations a card's write routes carry out: a card+json `POST`, `PATCH`
@@ -1042,6 +1048,8 @@ const CLAUSE_KEYS: Record<BaseOperationName, readonly string[]> = {
   // doesn't.
   readHistory: [],
   readAtRevision: [],
+  dryRunRevert: [],
+  revertHistory: [],
   // The parts of the request it sends.
   callApi: [
     'method',
