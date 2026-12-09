@@ -26,9 +26,10 @@
 //    call made in a person's name.
 // 6. The archived seal, where the route asks for it.
 //
-// Not yet: a run's admission (no realm-server Identify builds a run
-// requester yet, so a run is refused at step 1), several realms
-// (`authorizeRealms` still judges them), and the server as a target.
+// It admits no run: no realm-server Identify builds a run requester, so a
+// run is refused at step 1. It clears neither several realms, which
+// `authorizeRealms` judges, nor the server as a target, and throws for
+// either.
 
 import {
   fetchRealmPermissions,
@@ -43,6 +44,7 @@ import {
 } from '@cardstack/runtime-common/realm-permission-checker';
 import { AuthenticationErrorMessages } from '@cardstack/runtime-common/router';
 import {
+  realmPermissionCeiling,
   realmPermissionScopes,
   stepUpScopes,
   type OAuthScope,
@@ -145,7 +147,20 @@ export async function clear<R extends Requester = UserRequester>(
   // 4. The OAuth ceiling against the level.
   if (caller.kind === 'user' && caller.oauth) {
     let { ceiling } = caller.limits;
-    if (!reachesLevel(ceiling, level)) {
+    if (!ceilingReaches(ceiling, level)) {
+      let resourceScopes = host.oauthResource?.scopes ?? [];
+      // The refusal names the scopes to sign in again for (ADR 021 §1.3),
+      // unless the token's scopes already reach the level and the tab's
+      // purpose is what held it lower: a capture never writes, whatever its
+      // grant holds, so there is nothing to sign in again for. As the
+      // realm's Clear words it.
+      let scopeCeiling = realmPermissionCeiling(
+        resourceScopes,
+        caller.oauth.scopes,
+      );
+      let scopesAllow =
+        level !== 'administer' &&
+        (scopeCeiling === 'write' || scopeCeiling === level);
       return refusal(
         requester,
         'final',
@@ -153,7 +168,7 @@ export async function clear<R extends Requester = UserRequester>(
           code: 'ceiling-exceeded',
           scope: stepUpScopes(
             caller.oauth.scopes,
-            realmPermissionScopes(host.oauthResource?.scopes ?? [], level),
+            scopesAllow ? [] : realmPermissionScopes(resourceScopes, level),
           ),
         },
         `requires ${level}, scopes allow ${ceiling ?? 'nothing'}`,
@@ -254,10 +269,11 @@ function credentialRefusal(
   return undefined;
 }
 
-// Whether a ceiling lets the caller call at `level`: a `read` ceiling reads,
-// a `write` ceiling reads and writes, and no ceiling administers (ADR 021
-// §1.3: no scope admits administering a realm). No ceiling reaches nothing.
-function reachesLevel(
+// Whether an OAuth caller's ceiling lets it act at `level`: a `read`
+// ceiling reads, a `write` ceiling reads and writes, and no ceiling
+// administers (ADR 021 §1.3: no scope admits administering a realm). No
+// ceiling reaches nothing.
+export function ceilingReaches(
   ceiling: 'read' | 'write' | undefined,
   level: Level,
 ): boolean {

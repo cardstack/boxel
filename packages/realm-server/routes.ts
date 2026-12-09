@@ -519,10 +519,7 @@ export function createRoutes(args: CreateRoutesArgs) {
     '/_user-realms',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     cleared(listWorkspacesDescriptor, clearedDeps, callerTarget),
-    handleFetchWorkspaceList({
-      ...args,
-      challenge: clearedDeps.oauthResource?.challenge,
-    }),
+    handleFetchWorkspaceList(args),
   );
   router.patch(
     '/_user-realms',

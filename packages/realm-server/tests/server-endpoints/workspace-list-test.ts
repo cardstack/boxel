@@ -504,12 +504,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       });
       let deps = clearedDepsFor(context.dbAdapter, testRealmURL.origin);
       app.use(cleared(listWorkspacesDescriptor, deps, callerTarget));
-      app.use(
-        handleFetchWorkspaceList({
-          ...listWorkspacesHost(context.dbAdapter),
-          challenge: deps.oauthResource?.challenge,
-        }),
-      );
+      app.use(handleFetchWorkspaceList(listWorkspacesHost(context.dbAdapter)));
 
       let response = await supertest(app.callback()).get('/_user-realms');
       assert.strictEqual(response.status, 403, response.text);

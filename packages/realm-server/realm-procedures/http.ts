@@ -4,10 +4,9 @@
 // realm's own mapper (`runtime-common/realm-procedures/http.ts`) carries the
 // realm's headers and answers in the realm's wording, so it is not this one.
 //
-// The bytes are the ones the realm server's routes gave before Clear made
-// these refusals: an authentication refusal is the server's `401` JSON
-// error, a permission refusal its `403` one, each with the refusal's message,
-// which Clear worded as the route did. An OAuth refusal is answered as the
+// An authentication refusal is the server's `401` JSON error and a
+// permission refusal its `403` one, each with the refusal's message, which
+// Clear words as the route's posture asks. An OAuth refusal is answered as the
 // Boxel API's own admission answers it (`lib/oauth-provider/boxel-api.ts`),
 // with the resource's challenge. Nothing here logs: a refusal is logged where
 // it is decided.

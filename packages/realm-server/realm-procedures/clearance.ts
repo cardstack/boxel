@@ -11,6 +11,7 @@ import type { Level } from '@cardstack/runtime-common/realm-procedures/clearance
 import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { SecureSessionClient } from '../lib/secure-session.ts';
+import type { RealmsClearance } from './authorize-realms.ts';
 
 // A realm as `realm_registry` records it: the row a target reader found when
 // it resolved the realm the call names, so a procedure reads it from the
@@ -36,8 +37,8 @@ export type TargetKind = Target['kind'];
 // permission rows and what the caller may do there, as the ACL grants it
 // (the caller's own row, `*`, and `users` for a user with an account); and
 // whether the realm is archived, which Clear refuses only where the route
-// asks it to. A `realms` subject is what `authorizeRealms` grants, once the
-// federated routes are cleared here.
+// asks it to. A `realms` subject is what `authorizeRealms` grants for the
+// realms a call names.
 export type Subject =
   | { kind: 'caller' }
   | { kind: 'server' }
@@ -49,7 +50,7 @@ export type Subject =
       actions: RealmAction[];
       archived?: true;
     }
-  | { kind: 'realms'; readable: string[]; scoped: string[]; failed: string[] };
+  | ({ kind: 'realms' } & Omit<RealmsClearance, 'requester'>);
 
 // What Clear grants a realm-server call: who is calling, at what level, and
 // what it decided about the target, plus the live secure session where the

@@ -34,6 +34,7 @@ import {
   readWorkspaceList,
   type WorkspaceListDeps,
 } from '../../lib/workspace-list.ts';
+import { ceilingReaches } from '../clear.ts';
 import type {
   ServerOperationDescriptor,
   ServerProcedure,
@@ -92,9 +93,11 @@ export const listWorkspaces: ServerProcedure<
   return { realms, reachableRealms };
 };
 
-// Whether a ceiling lets the caller take `action`: a `read` ceiling reads,
-// a `write` ceiling reads and writes, and no ceiling administers (ADR 021
-// §1.3: no scope admits administering a realm).
+// Whether a ceiling lets the caller take `action` in a realm: the level the
+// action is, held to the ceiling as Clear holds a call (`ceilingReaches`).
+// Owning a realm is administering it, which no ceiling reaches.
 function reaches(ceiling: 'read' | 'write', action: RealmAction): boolean {
-  return action === 'read' || (action === 'write' && ceiling === 'write');
+  return (
+    (action === 'read' || action === 'write') && ceilingReaches(ceiling, action)
+  );
 }

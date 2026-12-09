@@ -9,6 +9,7 @@ scope:
   - packages/realm-server/routes.ts
   - packages/realm-server/server.ts
   - packages/realm-server/middleware/index.ts
+  - packages/realm-server/middleware/cleared.ts
   - packages/realm-server/handlers/**
   - packages/realm-server/lib/oauth-provider/serve.ts
 ---
@@ -37,7 +38,8 @@ adapter. The procedure MUST take typed input and a `Clearance`
 (`packages/realm-server/realm-procedures/clearance.ts`, ADR 056 §1.5), and
 MUST return its result or a `Refusal`
 (`realm-procedures/refusal.ts`). The adapter MUST decode the request into the
-procedure's input only after clearance, MUST call the procedure, and MUST
+procedure's input only after clearance (a realm-server route reads the realm
+it names before, as its target: ADR 056 §1.5), MUST call the procedure, and MUST
 encode the result or the refusal as the response. What stays HTTP-shaped (a
 redirect by extension, `If-None-Match` and `304`, the response cache, the
 headers) belongs to the adapter. A route that only carries another protocol
@@ -50,7 +52,8 @@ A procedure MUST declare an `OperationDescriptor`
 (`realm-procedures/procedure.ts`), or for a realm-server route a
 `ServerOperationDescriptor`
 (`packages/realm-server/realm-procedures/procedure.ts`), which also names the
-kind of target the call names, beside its code: its name, the level it
+kind of target the call names and whose posture words its refusals by the
+target rather than varying with the input, beside its code: its name, the level it
 needs (`read`, `write` or `administer`) and its posture, which is the set of
 route options that say how clearance's answer is treated. A posture that
 depends on what the call names MUST be a function of the input. The route's

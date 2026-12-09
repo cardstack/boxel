@@ -27,8 +27,7 @@ export type ServerProcedure<I, O, H, R extends Requester = UserRequester> = (
 ) => Promise<O | Refusal>;
 
 // How a realm-server route wants Clear to judge its caller, beside the level
-// it asks at. Each option names a check a handler made by hand before Clear
-// existed; a route sets only the ones it needs.
+// it asks at. A route sets only the options it needs.
 export interface ServerPosture {
   // Who may call at all: a user (the default), or a user or a caller who
   // presented no credential, judged by the target's `*` row.
@@ -48,8 +47,8 @@ export interface ServerPosture {
   // routes answer an archived realm differently, and an `administer` call is
   // never refused for it, since restoring a realm has to reach it.
   refuseArchived?: true;
-  // The sentences the route's refusals are worded with, so they stay those
-  // the route answered before Clear made them. Each has a default.
+  // The sentences the route's refusals are worded with, so each route keeps
+  // its own. Each has a default.
   messages?: {
     ownSession?: string;
     secureSession?: string;

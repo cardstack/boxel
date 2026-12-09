@@ -83,11 +83,15 @@ caller's requester, the operation's descriptor, the target the call names
 (its caller, one realm, several realms, or the server itself) and a host of
 collaborators. It MUST return a `ServerClearance` or a `Refusal`, and §1.2
 and §1.3 hold for it as for a realm's Clear. It MUST run its checks in this
-order: who may call; what the credential itself allows; a secure session;
-the OAuth ceiling against the level; the target's ACL decision; the archived
-seal. It MUST NOT ask a realm's policy: a realm-server call that a policy
-could admit reaches the realm, which judges it. Before Clear, only two
-steps MAY answer a call: the middleware that verifies the credential, for a
+order: who may call; what the credential itself allows; a secure session,
+where the route's posture asks for one; the OAuth ceiling against the level;
+the target's ACL decision; the archived seal. The seal MUST apply only where
+the route's posture asks for it, and never at `administer`, since restoring
+a realm has to reach it: routes answer an archived realm differently. Its
+steps do not include a run's admission, which the routes a run's token
+reaches still make themselves (Remediation). It MUST NOT ask a realm's
+policy: a realm-server call that a policy could admit reaches the realm,
+which judges it. Before Clear, only two steps MAY answer a call: the middleware that verifies the credential, for a
 credential that fails to verify or a route the OAuth route map doesn't admit
 (ADR 021 §1.3); and the reading of the target, for a realm that is malformed
 or not registered.

@@ -423,6 +423,24 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       assert.strictEqual(reader.message, 'requires write, scopes allow read');
     });
 
+    test('a tab held below what its scopes allow names no scope to sign in again for', async function (assert) {
+      // A capture's tab reads only, whatever its grant holds: signing in
+      // again could not help, as the realm's Clear words it.
+      let user = person('a');
+      let capture: Requester = {
+        kind: 'user',
+        bearer: user,
+        via: 'tab',
+        issuedAt: ISSUED_AT,
+        oauth: { clientId: 'boxel-cli', scopes: ['boxel:read', 'boxel:write'] },
+        limits: { ceiling: 'read', tabPurpose: 'capture' },
+      };
+      let refusal = await refused(capture, descriptor('write', 'caller'));
+      assert.strictEqual(refusal.kind, 'final');
+      assert.deepEqual(refusal.reason, { code: 'ceiling-exceeded', scope: [] });
+      assert.strictEqual(refusal.message, 'requires write, scopes allow read');
+    });
+
     test('no scope administers', async function (assert) {
       let user = person('a');
       let refusal = await refused(

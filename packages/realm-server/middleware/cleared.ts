@@ -7,9 +7,9 @@
 // with `clearanceOfRequest` and hands the procedure.
 //
 // A target reader reads only what names the target (a realm's URL, from the
-// query or the body), and answers a target that doesn't exist itself, as the
-// route did before Clear: the rest of the body is decoded after Clear, by
-// the adapter (ADR 055 §1.1).
+// query or the body), and answers a target that doesn't exist itself: the
+// rest of the body is decoded after Clear, by the adapter (ADR 055 §1.1,
+// ADR 056 §1.5).
 
 import type Koa from 'koa';
 import { param, query } from '@cardstack/runtime-common';
@@ -103,7 +103,7 @@ export const callerTarget: TargetReader = async () => ({ kind: 'caller' });
 // query or the body: a realm URL, normalised to its registered form (no
 // query or fragment, one trailing slash). A value that is no realm URL is
 // answered 400, and a realm `realm_registry` doesn't list 404, before Clear
-// runs, as the routes that name a realm answered them.
+// runs.
 export function realmTarget(
   extract: (ctxt: Koa.Context) => unknown | Promise<unknown>,
 ): TargetReader {
