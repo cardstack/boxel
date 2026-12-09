@@ -633,7 +633,7 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test("serves boxel-ui's design tokens and typefaces as boxel-ui has them", async function (assert) {
+    test("serves boxel-ui's design tokens and typeface as boxel-ui has them", async function (assert) {
       let stylesDir = dirname(
         createRequire(import.meta.url).resolve(
           '@cardstack/boxel-ui/styles/fonts.css',
@@ -643,7 +643,6 @@ module(basename(import.meta.filename), function () {
         ['variables.css', 'text/css'],
         ['theme.css', 'text/css'],
         ['IBMPlexSansVar-Roman.woff2', 'font/woff2'],
-        ['IBMPlexSerif-Bold.woff2', 'font/woff2'],
       ]) {
         let response = await request
           .get(`/secure/${name}`)
