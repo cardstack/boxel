@@ -570,6 +570,13 @@ export type PolicyIssueCode =
   // A grant whose `paths` share no path with its rule's. A target has to be
   // under both, so the grant admits nothing. It is kept.
   | 'grant-paths-outside-rule'
+  // A grant on a declared create whose paths, with its rule's, don't cover
+  // the directory the realm stores that create's cards in (its declared
+  // directory, as the realm's settings resolve it), on a create that doesn't
+  // let a caller name a creation path. A caller who can't read the realm
+  // always creates in that directory, so the grant never admits one. It is
+  // kept for callers who can read the realm and name a directory it covers.
+  | 'grant-misses-declared-directory'
   // A grant naming an operation its rule's type neither declares nor carries
   // as a built-in behavior. A grant matches the name a caller invokes, so such
   // a grant would match nothing.
@@ -704,6 +711,7 @@ export const ANONYMOUS_ELIGIBLE_OPERATIONS: readonly BaseOperationName[] = [
 // The codes that leave the part of the policy they are recorded against live.
 export const KEEPS_ITS_PART: ReadonlySet<PolicyIssueCode> = new Set([
   'grant-reaches-ungranted-type',
+  'grant-misses-declared-directory',
   'render-reaches-ungranted-type',
   'module-not-granted',
   'anonymous-write-without-acting-user',
