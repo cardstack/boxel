@@ -101,7 +101,7 @@ export async function clear<R extends Requester = UserRequester>(
   }
   if (target.kind === 'realms' || target.kind === 'server') {
     throw new Error(
-      `the realm server's Clear does not clear a ${target.kind} target yet (${descriptor.name})`,
+      `the realm server's Clear does not clear a ${target.kind} target (${descriptor.name})`,
     );
   }
 

@@ -179,19 +179,19 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       );
     });
 
-    test('several realms and the server are not cleared here yet', async function (assert) {
+    test('several realms and the server are refused as programming errors', async function (assert) {
       await assert.rejects(
         clearFor(session(person('a')), descriptor('read', 'realms'), {
           kind: 'realms',
           realms: [],
         }),
-        /does not clear a realms target yet/,
+        /does not clear a realms target/,
       );
       await assert.rejects(
         clearFor(session(person('a')), descriptor('read', 'server'), {
           kind: 'server',
         }),
-        /does not clear a server target yet/,
+        /does not clear a server target/,
       );
     });
   });

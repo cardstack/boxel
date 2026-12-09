@@ -26,6 +26,7 @@ import {
   listWorkspacesDescriptor,
   type ListWorkspacesHost,
 } from '../realm-procedures/procedures/list-workspaces.ts';
+import { pseudonym } from '../lib/oauth-provider/events.ts';
 
 const log = logger('realm-server');
 
@@ -215,7 +216,11 @@ async function answer(
   try {
     data = await read();
   } catch (e: any) {
-    log.error(`could not read ${user}'s ${what}: ${e?.message ?? e}`);
+    // The caller only by pseudonym, and the error only in Sentry: a Matrix
+    // ID and an error's text stay out of log lines (ADR 011, ADR 054).
+    log.error(
+      `could not read the ${what} of user ${pseudonym(user)}; the error is in Sentry`,
+    );
     Sentry.captureException(e);
     await sendResponseForError(
       ctxt,
