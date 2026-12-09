@@ -1,0 +1,840 @@
+import QUnit from 'qunit';
+const { module, test } = QUnit;
+import { basename } from 'path';
+import { randomUUID } from 'crypto';
+import Koa from 'koa';
+import supertest from 'supertest';
+import { v4 as uuidv4 } from 'uuid';
+import {
+  getOrCreateUser,
+  insertPermissions,
+  param,
+  query,
+  type RealmPermissions,
+} from '@cardstack/runtime-common';
+import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
+import type {
+  Requester,
+  UserRequester,
+} from '@cardstack/runtime-common/realm-procedures/requester';
+import type { PgAdapter } from '@cardstack/postgres';
+import { clear } from '../../realm-procedures/clear.ts';
+import type {
+  ServerClearance,
+  Target,
+} from '../../realm-procedures/clearance.ts';
+import type {
+  ServerOperationDescriptor,
+  ServerPosture,
+} from '../../realm-procedures/procedure.ts';
+import { answerRefusal } from '../../realm-procedures/http.ts';
+import {
+  callerTarget,
+  cleared,
+  clearanceOfRequest,
+  realmTarget,
+} from '../../middleware/cleared.ts';
+import { setRequester } from '../../middleware/index.ts';
+import { setupDB } from '../helpers/index.ts';
+import { clearedDepsFor } from '../helpers/workspace-list.ts';
+
+// ============================================================================
+// The realm server's Clear, step by step, with no server mounted: what each
+// step refuses and what it admits, for a call about its caller and a call
+// about one realm. Permission rows, accounts and secure sessions are written
+// to the database directly.
+// ============================================================================
+
+const SERVER = 'http://127.0.0.1:4444/';
+const ISSUED_AT = 1_700_000_000;
+const OTHER_REALM = `${SERVER}someone/other/`;
+
+function descriptor(
+  level: ServerOperationDescriptor['level'],
+  target: ServerOperationDescriptor['target'],
+  posture: ServerPosture = {},
+): ServerOperationDescriptor {
+  return { name: `test-${level}-${target}`, level, target, posture };
+}
+
+function session(user: string, more: Partial<UserRequester> = {}): Requester {
+  return {
+    kind: 'user',
+    bearer: user,
+    via: 'session',
+    issuedAt: ISSUED_AT,
+    limits: {},
+    ...more,
+  };
+}
+
+function oauth(
+  user: string,
+  scopes: string[],
+  ceiling?: 'read' | 'write',
+): Requester {
+  return {
+    kind: 'user',
+    bearer: user,
+    via: 'oauth',
+    issuedAt: ISSUED_AT,
+    oauth: { clientId: 'boxel-cli', scopes },
+    limits: ceiling ? { ceiling } : {},
+  };
+}
+
+// The realm a clearance's subject judged, or a failed test.
+function realmSubject(clearance: ServerClearance<Requester>) {
+  if (clearance.subject.kind !== 'realm') {
+    throw new Error(`not a realm subject: ${clearance.subject.kind}`);
+  }
+  return clearance.subject;
+}
+
+function person(name: string) {
+  return `@${name}-${uuidv4()}:localhost`;
+}
+
+module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
+  let db: PgAdapter;
+
+  setupDB(hooks, {
+    beforeEach: async (dbAdapter) => {
+      db = dbAdapter;
+    },
+  });
+
+  function clearFor(
+    requester: Requester,
+    d: ServerOperationDescriptor,
+    target: Target = { kind: 'caller' },
+  ) {
+    return clear<Requester>(requester, d, target, clearedDepsFor(db, SERVER));
+  }
+
+  async function cleared_(
+    requester: Requester,
+    d: ServerOperationDescriptor,
+    target?: Target,
+  ): Promise<ServerClearance<Requester>> {
+    let outcome = await clearFor(requester, d, target);
+    if (isRefusal(outcome)) {
+      throw new Error(`refused: ${outcome.kind}: ${outcome.message}`);
+    }
+    return outcome;
+  }
+
+  async function refused(
+    requester: Requester,
+    d: ServerOperationDescriptor,
+    target?: Target,
+  ) {
+    let outcome = await clearFor(requester, d, target);
+    if (!isRefusal(outcome)) {
+      throw new Error(`not refused: ${JSON.stringify(outcome)}`);
+    }
+    return outcome;
+  }
+
+  // A realm under this server with the rows given, as a target that names it.
+  async function realm(
+    permissions: RealmPermissions,
+    { path = `test/${uuidv4()}/`, archived = false } = {},
+  ): Promise<Extract<Target, { kind: 'realm' }>> {
+    let url = `${SERVER}${path}`;
+    await insertPermissions(db, new URL(url), permissions);
+    if (archived) {
+      await query(db, [
+        'INSERT INTO realm_metadata (url, archived_at) VALUES (',
+        param(url),
+        ', NOW())',
+      ]);
+    }
+    return {
+      kind: 'realm',
+      realm: url,
+      registry: { id: uuidv4(), diskId: uuidv4(), kind: 'source' },
+    };
+  }
+
+  async function secureSessionRow(
+    user: string,
+    { expired = false } = {},
+  ): Promise<string> {
+    let id = randomUUID();
+    await db.execute(
+      `INSERT INTO secure_sessions (id, user_id, client, sign_in_proof, expires_at)
+         VALUES ($1, $2, 'cli', $3, NOW() + interval '${expired ? '-1' : '1'} hour')`,
+      { bind: [id, user, `test:${id}`] },
+    );
+    return id;
+  }
+
+  module('its arguments', function () {
+    test('a target of another kind than the descriptor names is a wiring fault', async function (assert) {
+      let target = await realm({});
+      await assert.rejects(
+        clearFor(session(person('a')), descriptor('read', 'caller'), target),
+        /names a caller target, but was cleared for a realm/,
+      );
+    });
+
+    test('several realms and the server are not cleared here yet', async function (assert) {
+      await assert.rejects(
+        clearFor(session(person('a')), descriptor('read', 'realms'), {
+          kind: 'realms',
+          realms: [],
+        }),
+        /does not clear a realms target yet/,
+      );
+      await assert.rejects(
+        clearFor(session(person('a')), descriptor('read', 'server'), {
+          kind: 'server',
+        }),
+        /does not clear a server target yet/,
+      );
+    });
+  });
+
+  module('1. who may call', function () {
+    test('a route for users refuses everyone else, naming nobody', async function (assert) {
+      let d = descriptor('read', 'caller');
+      for (let requester of [
+        { kind: 'anonymous' },
+        { kind: 'unidentified' },
+        { kind: 'realm-internal' },
+        {
+          kind: 'run',
+          bearer: person('run'),
+          run: { id: uuidv4(), attempt: 1 },
+        },
+      ] as Requester[]) {
+        let refusal = await refused(requester, d);
+        assert.strictEqual(refusal.kind, 'unauthenticated', requester.kind);
+        assert.deepEqual(refusal.reason, { code: 'authentication-required' });
+        assert.strictEqual(refusal.message, 'a token is required');
+        assert.strictEqual(refusal.requester, requester, 'names its requester');
+      }
+    });
+
+    test('a user is cleared, as the effective user', async function (assert) {
+      let user = person('a');
+      let requester = session(user);
+      let clearance = await cleared_(requester, descriptor('read', 'caller'));
+      assert.deepEqual(clearance, {
+        requester,
+        effectiveUser: user,
+        level: 'read',
+        subject: { kind: 'caller' },
+      });
+    });
+
+    test('a route open to callers with no credential admits them, judged by the realm’s `*` row', async function (assert) {
+      let d = descriptor('read', 'realm', { callers: 'user-or-anonymous' });
+      let open = await realm({ '*': ['read'] });
+      let closed = await realm({ [person('owner')]: ['read', 'write'] });
+      let clearance = await cleared_({ kind: 'anonymous' }, d, open);
+      assert.strictEqual(clearance.effectiveUser, undefined);
+      assert.deepEqual(realmSubject(clearance).actions, ['read']);
+      let refusal = await refused({ kind: 'anonymous' }, d, closed);
+      assert.strictEqual(refusal.kind, 'unauthenticated');
+      assert.deepEqual(refusal.reason, { code: 'authentication-required' });
+      assert.strictEqual(
+        refusal.message,
+        `Authorization required for realm ${closed.realm}`,
+      );
+    });
+  });
+
+  module('2. what the credential allows', function () {
+    test('a delegated or realm-bound credential speaks for nobody on a call about its caller', async function (assert) {
+      let user = person('a');
+      let d = descriptor('read', 'caller');
+      for (let requester of [
+        session(user, {
+          via: 'delegated',
+          limits: { boundRealm: OTHER_REALM },
+        }),
+        session(user, { via: 'delegated', limits: { boundRealm: '' } }),
+        session(user, {
+          via: 'diagnostic',
+          limits: { boundRealm: OTHER_REALM },
+        }),
+      ]) {
+        let refusal = await refused(requester, d);
+        assert.strictEqual(refusal.kind, 'final');
+        assert.deepEqual(refusal.reason, { code: 'authentication-required' });
+        assert.strictEqual(refusal.message, 'Token invalid');
+        assert.strictEqual(refusal.effectiveUser, user);
+      }
+      await cleared_(session(user, { via: 'diagnostic' }), d);
+      assert.ok(true, 'an unbound diagnostic session reads as a session does');
+    });
+
+    test('a realm-bound credential reaches its own realm and no other', async function (assert) {
+      let user = person('a');
+      let own = await realm({ [user]: ['read'] });
+      let other = await realm({ [user]: ['read'] });
+      let requester = session(user, {
+        via: 'delegated',
+        limits: { boundRealm: own.realm },
+      });
+      let d = descriptor('read', 'realm');
+      await cleared_(requester, d, own);
+      let refusal = await refused(requester, d, other);
+      assert.strictEqual(refusal.kind, 'final');
+      assert.strictEqual(refusal.message, 'Token invalid');
+    });
+
+    test('a delegated or diagnostic session only reads', async function (assert) {
+      let user = person('a');
+      let target = await realm({ [user]: ['read', 'write'] });
+      for (let requester of [
+        session(user, {
+          via: 'delegated',
+          limits: { boundRealm: target.realm },
+        }),
+        session(user, { via: 'diagnostic' }),
+      ]) {
+        let refusal = await refused(
+          requester,
+          descriptor('write', 'realm'),
+          target,
+        );
+        assert.strictEqual(refusal.kind, 'final');
+        assert.deepEqual(refusal.reason, { code: 'forbidden' });
+        assert.strictEqual(
+          refusal.message,
+          `a ${(requester as UserRequester).via} session may only read`,
+        );
+      }
+    });
+
+    test('a route for the user’s own session refuses every other credential, in the route’s words', async function (assert) {
+      let user = person('a');
+      let d = descriptor('read', 'caller', {
+        ownSessionOnly: true,
+        messages: {
+          ownSession: 'keys are managed only in their owner’s own session',
+        },
+      });
+      for (let requester of [
+        oauth(user, ['boxel:read'], 'read'),
+        {
+          ...(oauth(user, ['boxel:read'], 'read') as UserRequester),
+          via: 'tab',
+        } as Requester,
+        session(user, { via: 'capture' }),
+        session(user, { via: 'diagnostic' }),
+        session(user, { limits: { realmAuthority: true } }),
+      ]) {
+        let refusal = await refused(requester, d);
+        assert.strictEqual(refusal.kind, 'final');
+        assert.deepEqual(refusal.reason, { code: 'forbidden' });
+        assert.strictEqual(
+          refusal.message,
+          'keys are managed only in their owner’s own session',
+        );
+      }
+      await cleared_(session(user), d);
+      let unworded = await refused(
+        oauth(user, ['boxel:read'], 'read'),
+        descriptor('read', 'caller', { ownSessionOnly: true }),
+      );
+      assert.strictEqual(
+        unworded.message,
+        'this can be done only in the user’s own session',
+        'the default wording',
+      );
+    });
+  });
+
+  module('3. a secure session', function () {
+    test('a route that needs one admits a live secure session, and records it', async function (assert) {
+      let user = person('a');
+      let id = await secureSessionRow(user);
+      let clearance = await cleared_(
+        session(user, { secureSession: id }),
+        descriptor('read', 'caller', { requiresSecureSession: true }),
+      );
+      assert.deepEqual(clearance.secureSession, { id, client: 'cli' });
+    });
+
+    test('it refuses any other session, in the route’s words', async function (assert) {
+      let user = person('a');
+      let d = descriptor('read', 'caller', {
+        requiresSecureSession: true,
+        messages: { secureSession: 'sign in on the secure origin first' },
+      });
+      let expired = await secureSessionRow(user, { expired: true });
+      let someoneElses = await secureSessionRow(person('b'));
+      for (let [label, requester] of [
+        ['none', session(user)],
+        ['expired', session(user, { secureSession: expired })],
+        ["another user's", session(user, { secureSession: someoneElses })],
+        ['unknown', session(user, { secureSession: randomUUID() })],
+        ['not an id', session(user, { secureSession: 'nope' })],
+      ] as const) {
+        let refusal = await refused(requester, d);
+        assert.strictEqual(refusal.kind, 'final', label);
+        assert.deepEqual(refusal.reason, { code: 'forbidden' }, label);
+        assert.strictEqual(
+          refusal.message,
+          'sign in on the secure origin first',
+          label,
+        );
+      }
+    });
+
+    test('a route that needs none records none', async function (assert) {
+      let user = person('a');
+      let id = await secureSessionRow(user);
+      let clearance = await cleared_(
+        session(user, { secureSession: id }),
+        descriptor('read', 'caller'),
+      );
+      assert.strictEqual(clearance.secureSession, undefined);
+    });
+  });
+
+  module('4. the OAuth ceiling against the level', function () {
+    test('a ceiling below the level is refused, naming the scopes that would reach it', async function (assert) {
+      let user = person('a');
+      let none = await refused(
+        oauth(user, ['boxel:spend-credit']),
+        descriptor('read', 'caller'),
+      );
+      assert.strictEqual(none.kind, 'final');
+      assert.deepEqual(none.reason, {
+        code: 'ceiling-exceeded',
+        scope: ['boxel:spend-credit', 'boxel:read', 'boxel:write'],
+      });
+      assert.strictEqual(none.message, 'requires read, scopes allow nothing');
+      assert.strictEqual(none.effectiveUser, user);
+
+      let reader = await refused(
+        oauth(user, ['boxel:read'], 'read'),
+        descriptor('write', 'caller'),
+      );
+      assert.deepEqual(reader.reason, {
+        code: 'ceiling-exceeded',
+        scope: ['boxel:read', 'boxel:write'],
+      });
+      assert.strictEqual(reader.message, 'requires write, scopes allow read');
+    });
+
+    test('no scope administers', async function (assert) {
+      let user = person('a');
+      let refusal = await refused(
+        oauth(user, ['boxel:read', 'boxel:write'], 'write'),
+        descriptor('administer', 'caller'),
+      );
+      assert.strictEqual(refusal.kind, 'final');
+      assert.deepEqual(refusal.reason, {
+        code: 'ceiling-exceeded',
+        scope: [],
+      });
+    });
+
+    test('a ceiling at or above the level is cleared', async function (assert) {
+      let user = person('a');
+      await cleared_(
+        oauth(user, ['boxel:read'], 'read'),
+        descriptor('read', 'caller'),
+      );
+      await cleared_(
+        oauth(user, ['boxel:write'], 'write'),
+        descriptor('write', 'caller'),
+      );
+      assert.ok(true);
+    });
+  });
+
+  module('5. the target realm', function () {
+    test('read and write are judged by the user’s own row, `*`, and `users` for a user with an account', async function (assert) {
+      let user = person('a');
+      let ownRead = await realm({ [user]: ['read'] });
+      let ownWrite = await realm({ [user]: ['read', 'write'] });
+      let everyone = await realm({ '*': ['read'] });
+      let signedIn = await realm({ users: ['read', 'write'] });
+      let none = await realm({ [person('owner')]: ['read', 'write'] });
+
+      let read = descriptor('read', 'realm');
+      let write = descriptor('write', 'realm');
+      await cleared_(session(user), read, ownRead);
+      await cleared_(session(user), write, ownWrite);
+      await cleared_(session(user), read, everyone);
+
+      let noAccount = await refused(session(user), read, signedIn);
+      assert.strictEqual(noAccount.kind, 'insufficient', 'no account yet');
+      await getOrCreateUser(db, user);
+      let clearance = await cleared_(session(user), write, signedIn);
+      assert.deepEqual(
+        clearance.subject,
+        {
+          kind: 'realm',
+          realm: signedIn.realm,
+          registry: signedIn.registry,
+          rows: { users: ['read', 'write'] },
+          actions: ['read', 'write'],
+        },
+        'the subject carries the rows and what the caller may do there',
+      );
+
+      let refusal = await refused(session(user), write, ownRead);
+      assert.strictEqual(refusal.kind, 'insufficient');
+      assert.deepEqual(refusal.reason, { code: 'forbidden' });
+      assert.strictEqual(
+        refusal.message,
+        `${user} does not have enough permission to write ${ownRead.realm}`,
+      );
+      assert.strictEqual(
+        (await refused(session(user), read, none)).kind,
+        'insufficient',
+      );
+    });
+
+    test('administering takes a person’s own write row, and its refusal is final, in the route’s words', async function (assert) {
+      let user = person('a');
+      let own = await realm({ [user]: ['read', 'write'] });
+      let shared = await realm({ users: ['read', 'write'], [user]: ['read'] });
+      await getOrCreateUser(db, user);
+      let d = descriptor('administer', 'realm', {
+        messages: {
+          forbidden: (caller) =>
+            `${caller} does not have enough permission to delete this realm`,
+        },
+      });
+      await cleared_(session(user), d, own);
+      let refusal = await refused(session(user), d, shared);
+      assert.strictEqual(refusal.kind, 'final');
+      assert.deepEqual(refusal.reason, { code: 'forbidden' });
+      assert.strictEqual(
+        refusal.message,
+        `${user} does not have enough permission to delete this realm`,
+      );
+    });
+
+    test('a bot administers only a realm in its own namespace', async function (assert) {
+      let bot = '@aibot:localhost';
+      let own = await realm(
+        { [bot]: ['read', 'write'] },
+        {
+          path: `aibot/${uuidv4().slice(0, 8)}/`,
+        },
+      );
+      let shared = await realm({ [bot]: ['read', 'write'] });
+      let d = descriptor('administer', 'realm');
+      await cleared_(session(bot), d, own);
+      assert.strictEqual(
+        (await refused(session(bot), d, shared)).kind,
+        'final',
+      );
+    });
+
+    test('a call in a person’s name takes a direct writer: no bot, no `users` row', async function (assert) {
+      let user = person('a');
+      let bot = '@aibot:localhost';
+      let target = await realm({
+        [user]: ['read', 'write'],
+        [bot]: ['read', 'write'],
+      });
+      let byUsersRow = await realm({ users: ['read', 'write'] });
+      await getOrCreateUser(db, user);
+      let d = descriptor('write', 'realm', {
+        asPerson: true,
+        messages: {
+          forbidden: (_caller, realmURL) =>
+            `only a direct writer of ${realmURL} can drive its automations`,
+        },
+      });
+      await cleared_(session(user), d, target);
+      for (let [requester, at] of [
+        [session(bot), target],
+        [session(user), byUsersRow],
+      ] as const) {
+        let refusal = await refused(requester, d, at);
+        assert.strictEqual(refusal.kind, 'insufficient');
+        assert.strictEqual(
+          refusal.message,
+          `only a direct writer of ${at.realm} can drive its automations`,
+        );
+      }
+    });
+  });
+
+  module('6. the archived seal', function () {
+    test('an archived realm is recorded, and refused only where the route asks', async function (assert) {
+      let user = person('a');
+      let target = await realm(
+        { [user]: ['read', 'write'] },
+        { archived: true },
+      );
+      let unsealed = await cleared_(
+        session(user),
+        descriptor('read', 'realm'),
+        target,
+      );
+      assert.true(realmSubject(unsealed).archived, 'recorded');
+
+      let sealed = descriptor('write', 'realm', {
+        refuseArchived: true,
+        messages: { archived: (r) => `${r} is archived; restore it first` },
+      });
+      let refusal = await refused(session(user), sealed, target);
+      assert.strictEqual(refusal.kind, 'final');
+      assert.deepEqual(refusal.reason, { code: 'archived' });
+      assert.strictEqual(
+        refusal.message,
+        `${target.realm} is archived; restore it first`,
+      );
+
+      await cleared_(
+        session(user),
+        descriptor('administer', 'realm', { refuseArchived: true }),
+        target,
+      );
+      assert.ok(true, 'administering reaches an archived realm, to restore it');
+    });
+
+    test('a realm that is not archived records nothing', async function (assert) {
+      let user = person('a');
+      let target = await realm({ [user]: ['read'] });
+      let clearance = await cleared_(
+        session(user),
+        descriptor('read', 'realm', { refuseArchived: true }),
+        target,
+      );
+      assert.false('archived' in realmSubject(clearance));
+    });
+  });
+
+  module('the cleared middleware and its target readers', function () {
+    function app(
+      d: ServerOperationDescriptor,
+      requester: Requester,
+      readTarget: Parameters<typeof cleared>[2],
+    ) {
+      let koa = new Koa();
+      koa.use(async (ctxt, next) => {
+        setRequester(ctxt, requester);
+        await next();
+      });
+      koa.use(cleared(d, clearedDepsFor(db, SERVER), readTarget));
+      koa.use(async (ctxt) => {
+        let clearance = clearanceOfRequest<Requester>(ctxt, d);
+        ctxt.body = {
+          subject: clearance.subject.kind,
+          realm:
+            clearance.subject.kind === 'realm'
+              ? clearance.subject.realm
+              : undefined,
+        };
+      });
+      return supertest(koa.callback());
+    }
+
+    test('a cleared call goes on with its clearance; a refused one is answered through the mapper', async function (assert) {
+      let user = person('a');
+      let d = descriptor('read', 'caller');
+      let ok = await app(d, session(user), callerTarget).get('/');
+      assert.strictEqual(ok.status, 200, ok.text);
+      assert.deepEqual(ok.body, { subject: 'caller' });
+
+      let no = await app(d, { kind: 'anonymous' }, callerTarget).get('/');
+      assert.strictEqual(no.status, 401);
+      assert.deepEqual(no.body, { errors: ['a token is required'] });
+    });
+
+    test('the realm reader normalises the URL, answers 400 and 404 itself, and hands Clear the registered realm', async function (assert) {
+      let user = person('a');
+      let target = await realm({ [user]: ['read'] });
+      await query(db, [
+        `INSERT INTO realm_registry (url, kind, disk_id, owner_username) VALUES (`,
+        param(target.realm),
+        `, 'source',`,
+        param(`disk-${uuidv4()}`),
+        `,`,
+        param(user),
+        `)`,
+      ]);
+      let d = descriptor('read', 'realm');
+      let reader = realmTarget((ctxt) => ctxt.query.realm);
+
+      let ok = await app(d, session(user), reader).get(
+        `/?realm=${encodeURIComponent(target.realm.replace(/\/$/, '') + '?x=1')}`,
+      );
+      assert.strictEqual(ok.status, 200, ok.text);
+      assert.deepEqual(ok.body, { subject: 'realm', realm: target.realm });
+
+      let bad = await app(d, session(user), reader).get('/?realm=nope');
+      assert.strictEqual(bad.status, 400);
+      assert.deepEqual(bad.body, {
+        errors: ['Invalid realm URL supplied: nope'],
+      });
+
+      let missing = `${SERVER}missing/${uuidv4()}/`;
+      let notFound = await app(d, session(user), reader).get(
+        `/?realm=${encodeURIComponent(missing)}`,
+      );
+      assert.strictEqual(notFound.status, 404);
+      assert.deepEqual(notFound.body, {
+        errors: [`Realm not found: ${missing}`],
+      });
+
+      let stranger = await app(d, session(person('b')), reader).get(
+        `/?realm=${encodeURIComponent(target.realm)}`,
+      );
+      assert.strictEqual(stranger.status, 403, 'then Clear judges it');
+    });
+
+    test('a clearance is read only for the operation it was granted for', async function (assert) {
+      let koa = new Koa();
+      let d = descriptor('read', 'caller');
+      koa.use(async (ctxt, next) => {
+        setRequester(ctxt, session(person('a')));
+        await next();
+      });
+      koa.use(cleared(d, clearedDepsFor(db, SERVER), callerTarget));
+      koa.use(async (ctxt) => {
+        try {
+          clearanceOfRequest(ctxt, descriptor('write', 'caller'));
+          ctxt.body = 'read';
+        } catch (e: any) {
+          ctxt.body = e.message;
+        }
+      });
+      let response = await supertest(koa.callback()).get('/');
+      assert.strictEqual(
+        response.text,
+        'the request was cleared for test-read-caller, not test-write-caller',
+      );
+    });
+  });
+
+  module('the refusal mapper', function () {
+    async function answered(
+      refusal: Parameters<typeof answerRefusal>[1],
+      challenge = clearedDepsFor(db, SERVER).oauthResource?.challenge,
+    ) {
+      let koa = new Koa();
+      koa.use(async (ctxt) => {
+        await answerRefusal(ctxt, refusal, challenge);
+      });
+      return await supertest(koa.callback()).get('/');
+    }
+
+    function refusalWith(
+      reason: Parameters<typeof answerRefusal>[1]['reason'],
+      message = 'the message',
+    ): Parameters<typeof answerRefusal>[1] {
+      return {
+        refusal: true,
+        kind: 'final',
+        reason,
+        requester: { kind: 'anonymous' },
+        message,
+      };
+    }
+
+    test('authentication and permission refusals are the server’s 401 and 403, with the message', async function (assert) {
+      let unauthenticated = await answered(
+        refusalWith({ code: 'authentication-required' }),
+      );
+      assert.strictEqual(unauthenticated.status, 401);
+      assert.deepEqual(unauthenticated.body, { errors: ['the message'] });
+      for (let code of [
+        'forbidden',
+        'not-a-direct-writer',
+        'archived',
+      ] as const) {
+        let response = await answered(refusalWith({ code }));
+        assert.strictEqual(response.status, 403, code);
+        assert.deepEqual(response.body, { errors: ['the message'] }, code);
+      }
+    });
+
+    test('a ceiling or scope refusal is the Boxel API’s 403 insufficient_scope, naming the scopes', async function (assert) {
+      let challenge = clearedDepsFor(db, SERVER).oauthResource!.challenge;
+      for (let code of ['ceiling-exceeded', 'insufficient-scope'] as const) {
+        let response = await answered(
+          refusalWith({ code, scope: ['boxel:read', 'boxel:write'] }),
+        );
+        assert.strictEqual(response.status, 403, code);
+        assert.deepEqual(response.body, {
+          error: 'insufficient_scope',
+          scope: 'boxel:read boxel:write',
+        });
+        assert.strictEqual(
+          response.headers['www-authenticate'],
+          challenge({
+            error: 'insufficient_scope',
+            scope: ['boxel:read', 'boxel:write'],
+          }),
+        );
+      }
+    });
+
+    test('a token refusal is 401 invalid_token, and one outside the header 400', async function (assert) {
+      let challenge = clearedDepsFor(db, SERVER).oauthResource!.challenge;
+      for (let code of [
+        'token-refused',
+        'route-not-mapped',
+        'assume-user',
+      ] as const) {
+        let response = await answered(refusalWith({ code }));
+        assert.strictEqual(response.status, 401, code);
+        assert.deepEqual(response.body, { error: 'invalid_token' });
+        assert.strictEqual(
+          response.headers['www-authenticate'],
+          challenge({ error: 'invalid_token' }),
+        );
+      }
+      let elsewhere = await answered(
+        refusalWith({ code: 'token-not-in-header' }),
+      );
+      assert.strictEqual(elsewhere.status, 400);
+      assert.strictEqual(
+        elsewhere.headers['www-authenticate'],
+        'Bearer error="invalid_request"',
+      );
+      let tooLarge = await answered(
+        refusalWith({ code: 'form-body-too-large' }),
+      );
+      assert.strictEqual(tooLarge.status, 413);
+      assert.deepEqual(tooLarge.body, { error: 'invalid_request' });
+    });
+
+    test('a refusal worded as a response is answered with it', async function (assert) {
+      let response = await answered(
+        refusalWith({
+          code: 'http',
+          response: new Response('gone', { status: 410 }),
+        }),
+      );
+      assert.strictEqual(response.status, 410);
+      assert.strictEqual(response.text, 'gone');
+    });
+
+    test('an OAuth refusal with no challenge to word it is a wiring fault', async function (assert) {
+      let koa = new Koa();
+      let thrown: string | undefined;
+      koa.use(async (ctxt) => {
+        try {
+          await answerRefusal(
+            ctxt,
+            refusalWith({ code: 'ceiling-exceeded', scope: [] }),
+          );
+        } catch (e: any) {
+          thrown = e.message;
+          ctxt.status = 500;
+        }
+      });
+      await supertest(koa.callback()).get('/');
+      assert.strictEqual(
+        thrown,
+        "an OAuth refusal (ceiling-exceeded) needs the resource's challenge to be worded",
+      );
+    });
+  });
+});

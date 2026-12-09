@@ -9,7 +9,6 @@ import {
 import {
   fetchRequestFromContext,
   requestUser,
-  requesterOfRequest,
   sendResponseForBadRequest,
   sendResponseForError,
   sendResponseForNotFound,
@@ -21,8 +20,11 @@ import {
   readDisplayName,
   type WorkspaceListDeps,
 } from '../lib/workspace-list.ts';
+import { clearanceOfRequest } from '../middleware/cleared.ts';
+import { answerRefusal } from '../realm-procedures/http.ts';
 import {
   listWorkspaces,
+  listWorkspacesDescriptor,
   type ListWorkspacesHost,
 } from '../realm-procedures/procedures/list-workspaces.ts';
 
@@ -30,23 +32,24 @@ const log = logger('realm-server');
 
 // `GET /_user-realms`: the caller's workspace list, for a caller that holds
 // no Matrix token of its own. The adapter over `listWorkspaces`, which says
-// what the list is: this only takes the requester the middleware built and
+// what the list is: the route's `cleared` middleware has admitted the caller
+// (`middleware/cleared.ts`), so this only takes the clearance it granted and
 // words the answer. Each reachable realm is answered as its URL and whether
 // it is archived, which is what released clients read; what the caller may
 // do there stays with the procedure's in-process callers.
 export function handleFetchWorkspaceList(
-  deps: ListWorkspacesHost,
+  deps: ListWorkspacesHost & { challenge?: ChallengeWording },
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
     // Read before `answer`, whose 503 is for a Matrix server or database that
-    // can't be read: a route wired without the middleware that identifies the
+    // can't be read: a route wired without the middleware that clears the
     // caller is a wiring fault, and throws as one.
-    let requester = requesterOfRequest(ctxt);
+    let clearance = clearanceOfRequest(ctxt, listWorkspacesDescriptor);
     await answer(
       ctxt,
       'workspace list',
       async (user) => {
-        let list = await listWorkspaces({}, requester, deps);
+        let list = await listWorkspaces({}, clearance, deps);
         if (list === undefined || isRefusal(list)) {
           return list;
         }
@@ -62,7 +65,7 @@ export function handleFetchWorkspaceList(
           },
         };
       },
-      deps.oauthResource?.challenge,
+      deps.challenge,
     );
   };
 }
@@ -228,29 +231,10 @@ async function answer(
     );
     return;
   }
-  // A refusal the procedure makes. An OAuth caller refused at its ceiling
-  // is answered as the Boxel API's own admission answers one (`403
-  // insufficient_scope`, the challenge and the body naming the step-up
-  // scopes), so the adapter words every refusal the procedure can make,
-  // whether or not the route's middleware lets one through today. Any other
-  // refusal is a 401 with the refusal's message.
+  // A refusal the procedure makes, worded as the realm server words every
+  // refusal (`realm-procedures/http.ts`).
   if (isRefusal(data)) {
-    if (data.reason.code === 'ceiling-exceeded') {
-      if (!challenge) {
-        throw new Error(
-          'a ceiling refusal needs the OAuth resource to word its challenge',
-        );
-      }
-      let { scope } = data.reason;
-      ctxt.status = 403;
-      ctxt.set(
-        'WWW-Authenticate',
-        challenge({ error: 'insufficient_scope', scope }),
-      );
-      ctxt.body = { error: 'insufficient_scope', scope: scope.join(' ') };
-      return;
-    }
-    await sendResponseForUnauthorizedRequest(ctxt, data.message);
+    await answerRefusal(ctxt, data, challenge);
     return;
   }
   if (!data) {

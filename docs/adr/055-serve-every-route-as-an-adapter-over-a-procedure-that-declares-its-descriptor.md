@@ -32,7 +32,10 @@ known gap, moved one at a time. The types are in
 
 Every realm route and every realm-server route MUST be a procedure plus an
 adapter. The procedure MUST take typed input and a `Clearance`
-(`realm-procedures/clearance.ts`) and MUST return its result or a `Refusal`
+(`realm-procedures/clearance.ts`), or for a realm-server route the
+`ServerClearance` the realm server's Clear grants
+(`packages/realm-server/realm-procedures/clearance.ts`, ADR 056 §1.5), and
+MUST return its result or a `Refusal`
 (`realm-procedures/refusal.ts`). The adapter MUST decode the request into the
 procedure's input only after clearance, MUST call the procedure, and MUST
 encode the result or the refusal as the response. What stays HTTP-shaped (a
@@ -44,7 +47,10 @@ worker manager's own page does no realm work of its own and is not bound.
 ### 1.2. The descriptor
 
 A procedure MUST declare an `OperationDescriptor`
-(`realm-procedures/procedure.ts`) beside its code: its name, the level it
+(`realm-procedures/procedure.ts`), or for a realm-server route a
+`ServerOperationDescriptor`
+(`packages/realm-server/realm-procedures/procedure.ts`), which also names the
+kind of target the call names, beside its code: its name, the level it
 needs (`read`, `write` or `administer`) and its posture, which is the set of
 route options that say how clearance's answer is treated. A posture that
 depends on what the call names MUST be a function of the input. The route's
@@ -82,10 +88,11 @@ keeps a malformed body from an unauthenticated caller a `401`, not a `400`.
 The rule binds every route, not only new ones, so that the state of the
 migration is visible where the code is: each existing route is listed as a
 gap, and the ticket that moves it removes its entry. A new route meets the
-rule from the day it is added, so nothing is built twice. The rule names a
-`Clearance` for realm-server routes too, though the realm server builds none
-yet: that is a listed gap, closed when the realm server clears its callers
-the way a realm does, rather than a second shape for half the routes.
+rule from the day it is added, so nothing is built twice. A realm-server
+procedure takes the realm server's own clearance rather than a realm's,
+since its call names its target instead of being about the realm that
+serves it (ADR 056 §1.5); either way, a procedure never admits its caller
+itself.
 
 ## 3. Considered options
 

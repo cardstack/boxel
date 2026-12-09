@@ -6,6 +6,10 @@ scope:
   - packages/runtime-common/realm-procedures/**
   - packages/runtime-common/anonymous-admission.ts
   - packages/runtime-common/oauth-route-admission.ts
+  - packages/realm-server/realm-procedures/**
+  - packages/realm-server/middleware/**
+  - packages/realm-server/handlers/**
+  - packages/realm-server/routes.ts
 ---
 
 # 056. Admit or refuse a realm call only in Clear
@@ -18,6 +22,8 @@ it verifies a credential or repeats a check; a route that needs the answer
 at another level asks the clearance it holds. So the connector and every
 other in-process caller get the same decision a route gets, from the same
 code, and a reader of the realm has one place to look for who may do what.
+The realm server has a Clear of its own, a free function that judges the
+target a call names and stops short of any realm's policy (§1.5).
 
 ## 1. Decision
 
@@ -69,6 +75,23 @@ shortcut, and its refusal MUST be final: neither the policy nor anonymous
 admission is asked about a token the ceiling refused, on a public realm as on
 any other.
 
+### 1.5. The realm server's Clear
+
+The realm server MUST admit or refuse a call only in its own Clear, `clear`
+(`packages/realm-server/realm-procedures/clear.ts`), a free function of the
+caller's requester, the operation's descriptor, the target the call names
+(its caller, one realm, several realms, or the server itself) and a host of
+collaborators. It MUST return a `ServerClearance` or a `Refusal`, and §1.2
+and §1.3 hold for it as for a realm's Clear. It MUST run its checks in this
+order: who may call; what the credential itself allows; a secure session;
+the OAuth ceiling against the level; the target's ACL decision; the archived
+seal. It MUST NOT ask a realm's policy: a realm-server call that a policy
+could admit reaches the realm, which judges it. Before Clear, only two
+steps MAY answer a call: the middleware that verifies the credential, for a
+credential that fails to verify or a route the OAuth route map doesn't admit
+(ADR 021 §1.3); and the reading of the target, for a realm that is malformed
+or not registered.
+
 ## 2. Rationale
 
 The realm's checks were spread through one long method, some refusing by
@@ -85,6 +108,16 @@ an in-process caller can act on; the bytes stay the HTTP mapper's (ADR 055
 The order is fixed because it is observable: which refusal a caller gets when
 several checks would refuse is part of what the realm promises (the refusal
 matrix records it), and a check moved earlier or later changes it.
+
+The realm server needs the same one place, for its own reasons. Its routes
+each checked the caller by hand, a realm at a time, in their own words, and
+the connector calls its procedures without HTTP. Its calls differ from a
+realm's in two ways that shape its Clear: a call names what it is about,
+rather than being about the realm that serves it, and no realm-server route
+asks a realm's policy, so its clearance stops at the coarse decision. It has
+no object whose private state the checks read, so a free function with a
+host (the database, the homeserver's name, the OAuth resource) is the plain
+shape, as `authorizeRealms` already was.
 
 ## 3. Considered options
 
@@ -105,6 +138,14 @@ matrix records it), and a check moved earlier or later changes it.
   moving the ACL into it would ask the policy about callers the ACL already
   admits, and would move the OAuth and run admissions, which no policy may
   override, into a place built to override.
+
+- **For the realm server, widen the realm's `Clearance` with a target, one
+  type for both servers.** Rejected: the policy gate's inputs, the deferred
+  seal and the admitted anonymous caller would be empty for every
+  realm-server call, and no procedure runs on both servers.
+- **For a call about one realm, ask that realm's own Clear.** Rejected: it
+  mounts every realm a call names, an archived realm must be administered
+  without being served, and administering a realm is not a realm route.
 
 ## 4. Remediation
 

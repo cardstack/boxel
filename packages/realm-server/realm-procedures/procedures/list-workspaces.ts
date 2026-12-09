@@ -17,13 +17,12 @@
 // credential can use reads `actions`. Nothing is cached, so a permission
 // removed between two calls is gone on the second.
 //
-// What the credential itself limits is refused here, as `jwtMiddleware`
-// refuses it on the route: a delegated session, and a credential good for
-// one realm, list nothing, since neither is a user's own session with this
-// server; and an OAuth token whose scopes read no realm is refused at its
-// ceiling. Revocation is not checked here: the provider's lookup applies a
-// grant's, and the session middleware a session's, when the requester is
-// built.
+// The procedure admits nobody itself: the realm server's Clear does, as the
+// descriptor below asks (`clear.ts`). A caller who isn't a user, a delegated
+// session, a credential good for one realm, and an OAuth token whose scopes
+// read no realm are refused there, before the procedure runs. Revocation is
+// settled earlier still: the provider's lookup applies a grant's, and the
+// session middleware a session's, when the requester is built.
 
 import {
   ensureTrailingSlash,
@@ -31,30 +30,20 @@ import {
   type RealmAction,
   type ReachableRealm,
 } from '@cardstack/runtime-common';
-import { AuthenticationErrorMessages } from '@cardstack/runtime-common/router';
-import {
-  realmPermissionScopes,
-  stepUpScopes,
-  type RealmOAuthResource,
-} from '@cardstack/runtime-common/oauth-route-admission';
-import type { OperationDescriptor } from '@cardstack/runtime-common/realm-procedures/procedure';
 import {
   readWorkspaceList,
   type WorkspaceListDeps,
 } from '../../lib/workspace-list.ts';
-import type { ServerProcedure } from '../procedure.ts';
+import type {
+  ServerOperationDescriptor,
+  ServerProcedure,
+} from '../procedure.ts';
 
 // The call names nothing but its caller.
 export type ListWorkspacesInput = Record<string, never>;
 
-export interface ListWorkspacesHost extends WorkspaceListDeps {
-  // The OAuth resource the caller's token is for, where there is one: its
-  // scopes, which a ceiling refusal names the step-up scopes from (ADR 021
-  // §1.3), and the challenge the adapter words that refusal with. The Boxel
-  // API's on the route, the connector's own at `/mcp`. Undefined without the
-  // provider, when no OAuth token reaches the procedure.
-  oauthResource?: Pick<RealmOAuthResource, 'scopes' | 'challenge'>;
-}
+// What the procedure reads the list and the permissions with.
+export type ListWorkspacesHost = WorkspaceListDeps;
 
 export interface WorkspaceList {
   realms: string[];
@@ -64,12 +53,15 @@ export interface WorkspaceList {
   reachableRealms: ReachableRealm[];
 }
 
-export const listWorkspacesDescriptor: OperationDescriptor<ListWorkspacesInput> =
-  {
-    name: 'listWorkspaces',
-    level: 'read',
-    posture: {},
-  };
+// The call names nothing but its caller, who must be a user: Clear refuses
+// a credential that is not the user's own with this server, and an OAuth
+// token whose ceiling reads nothing.
+export const listWorkspacesDescriptor: ServerOperationDescriptor = {
+  name: 'listWorkspaces',
+  level: 'read',
+  target: 'caller',
+  posture: { callers: 'user' },
+};
 
 // Undefined when this server keeps no list for the user: a user of another
 // homeserver, or the Matrix admin account (`readWorkspaceList`). That is not
@@ -78,49 +70,8 @@ export const listWorkspaces: ServerProcedure<
   ListWorkspacesInput,
   WorkspaceList | undefined,
   ListWorkspacesHost
-> = async (_input, requester, host) => {
-  if (requester.kind !== 'user') {
-    return {
-      refusal: true,
-      kind: 'unauthenticated',
-      reason: { code: 'authentication-required' },
-      requester,
-      message: 'a token is required',
-    };
-  }
-  let user = requester.bearer;
-  if (requester.via === 'delegated' || requester.limits.boundRealm) {
-    return {
-      refusal: true,
-      kind: 'final',
-      reason: { code: 'authentication-required' },
-      requester,
-      effectiveUser: user,
-      message: AuthenticationErrorMessages.TokenInvalid,
-    };
-  }
-  // The ceiling first, and its refusal is final: a token with no scope that
-  // reads a realm reads no workspace either, however many its user may
-  // open. Worded as the realm words it.
-  if (requester.oauth && !requester.limits.ceiling) {
-    return {
-      refusal: true,
-      kind: 'final',
-      reason: {
-        code: 'ceiling-exceeded',
-        scope: stepUpScopes(
-          requester.oauth.scopes,
-          realmPermissionScopes(
-            host.oauthResource?.scopes ?? [],
-            listWorkspacesDescriptor.level,
-          ),
-        ),
-      },
-      requester,
-      effectiveUser: user,
-      message: `requires ${listWorkspacesDescriptor.level}, scopes allow nothing`,
-    };
-  }
+> = async (_input, clearance, host) => {
+  let { bearer: user, limits } = clearance.requester;
   let realms = await readWorkspaceList(host, user);
   if (realms === undefined) {
     return undefined;
@@ -130,7 +81,8 @@ export const listWorkspaces: ServerProcedure<
     realmURLs: [...new Set(realms.map(ensureTrailingSlash))],
     matrixServerName: host.matrixClient.serverName,
   });
-  let { ceiling } = requester.limits;
+  // The ceiling shapes the answer: it admits nothing, which Clear did.
+  let { ceiling } = limits;
   if (ceiling) {
     reachableRealms = reachableRealms.map((realm) => ({
       ...realm,
