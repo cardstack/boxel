@@ -1,6 +1,6 @@
 ## What it is
 
-**OtpInput** under the name Mantine and Chakra use. The export is the same class — `import { PinInput } from './pin-input';` resolves to OtpInput — so the tile exists for a port of a Mantine `PinInput` or an agent whose first guess is that word. The contract and the depth, including a known focus defect, are on **OtpInput**; this page maps the Mantine and shadcn names onto it. For a code with a resend or expiry affordance, the surrounding form owns those.
+**OtpInput** under the name Mantine and Chakra use. The export is the same class — `import { PinInput } from './pin-input';` resolves to OtpInput — so the tile exists for a port of a Mantine `PinInput` or an agent whose first guess is that word. The contract and the depth are on **OtpInput**; this page maps the Mantine and shadcn names onto it. For a code with a resend or expiry affordance, the surrounding form owns those.
 
 ## The contract
 
@@ -20,13 +20,13 @@
 
 **Mantine `PinInput`** has `length`, `type` (`'number' | 'alphanumeric'` or a RegExp), `mask`, `placeholder`, `oneTimeCode` (sets `autocomplete`), `onComplete`, `error`, `size` and `radius`. **Chakra `PinInput`** is the same shape with `otp`, `manageFocus` and `placeholder`. **shadcn `InputOTP`** wraps input-otp: one hidden input over rendered slots, `maxLength`, `pattern`, and groups with separators.
 
-Where this is better: the emitted value is always dense, so a caller never compacts a string with holes, and completion is announced through a status region rather than carried by colour alone.
+Where this is better: the emitted value is always dense, so a caller never compacts a string with holes, and completion is announced through a status region rather than carried by color alone.
 
-Where it is thinner: no `placeholder`, no separator groups, no `error` state, no size or radius knobs, and the defect the OtpInput writeup records — every keystroke recreates the slot inputs and drops focus to the document, which makes keyboard entry close to unusable until it is fixed.
+Where it is thinner: no `placeholder`, no separator groups, no `error` state, and no size or radius knobs.
 
 ## Accessibility
 
-OtpInput's: the slots sit in a `role='group'` named by `@label`, each slot is named "Digit N of M", and completion is announced once, politely, through a visually hidden status region. The focus loss on every keystroke is an accessibility defect first, and it is the alias's too.
+OtpInput's: the slots sit in a `role='group'` named by `@label`, each slot is named "Digit N of M", and completion is announced once, politely, through a visually hidden status region.
 
 ## Theming
 

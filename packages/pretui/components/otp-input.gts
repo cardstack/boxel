@@ -3,6 +3,8 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
+import { schedule } from '@ember/runloop';
+import { modifier } from 'ember-modifier';
 
 // Transcribed from wa-otp-input: one-time passcodes, PINs, and other
 // fixed-length codes, one character per segment — auto-advance on entry,
@@ -23,7 +25,7 @@ import { fn } from '@ember/helper';
 // Backspace on the empty fill-edge segment splices the previous character;
 // Home/End reach the first/last segment; the focus ring rides --ring and
 // carries a transparent outline so it survives forced-colors; and completion
-// is never conveyed by ring colour alone — a polite live region says so.
+// is never conveyed by ring color alone — a polite live region says so.
 
 export type OtpInputType = 'numeric' | 'alpha' | 'alphanumeric';
 
@@ -78,7 +80,7 @@ export class OtpInput extends Component<OtpInputSignature> {
     return this.type === 'numeric' ? 'numeric' : 'text';
   }
   // Law 6 / a11y: `data-complete` paints a success-tinted ring, which is
-  // information carried by colour alone. The polite live region is the text
+  // information carried by color alone. The polite live region is the text
   // affordance beside it — it says the word once the last slot lands.
   get statusText() {
     return this.complete ? `${this.label} complete` : '';
@@ -119,10 +121,29 @@ export class OtpInput extends Component<OtpInputSignature> {
     }
     this.args.onValueChange?.(next);
   }
-  private focusSegment(from: EventTarget | null, index: number) {
-    let root = (from as HTMLElement | null)?.closest('.pretui-otp');
-    let seg = root?.querySelectorAll<HTMLInputElement>('.pretui-otp-seg')[index];
-    seg?.focus();
+  private segmentEls: (HTMLInputElement | undefined)[] = [];
+
+  registerSegment = modifier((el: HTMLInputElement, [index]: [number]) => {
+    this.segmentEls[index] = el;
+    return () => {
+      if (this.segmentEls[index] === el) {
+        this.segmentEls[index] = undefined;
+      }
+    };
+  });
+
+  private focusSegment(index: number) {
+    let el = this.segmentEls[index];
+    if (!el) return;
+    el.focus();
+    // An edit leaves the slot's caret collapsed and maxlength then blocks the
+    // next key, so select again after the render, unless focus has moved on
+    // (select() would pull it back).
+    schedule('afterRender', () => {
+      if ((el.getRootNode() as Document | ShadowRoot).activeElement === el) {
+        el.select();
+      }
+    });
   }
 
   handleFocus = (ev: Event) => {
@@ -135,6 +156,9 @@ export class OtpInput extends Component<OtpInputSignature> {
     if (!filtered) {
       // Rejected character (or native clear) — restore the slot's display.
       input.value = this.current[index] ?? '';
+      if ((input.getRootNode() as Document | ShadowRoot).activeElement === input) {
+        input.select();
+      }
       return;
     }
     // A multi-char burst (browser OTP autofill into the first input)
@@ -143,7 +167,7 @@ export class OtpInput extends Component<OtpInputSignature> {
     let { next, caret } = this.writeAt(index, chars);
     this.commit(next);
     input.value = next[index] ?? '';
-    this.focusSegment(input, caret);
+    this.focusSegment(caret);
   };
   handleKeyDown = (index: number, ev: Event) => {
     let e = ev as KeyboardEvent;
@@ -153,31 +177,32 @@ export class OtpInput extends Component<OtpInputSignature> {
       if (index < cur.length) {
         // filled slot — splice it out, caret walks back
         this.commit(cur.slice(0, index) + cur.slice(index + 1));
-        this.focusSegment(e.target, Math.max(index - 1, 0));
+        this.focusSegment(Math.max(index - 1, 0));
       } else if (index > 0) {
         // empty slot at the fill edge — Backspace eats the character
         // BEFORE the caret (one press, not two)
         this.commit(cur.slice(0, index - 1) + cur.slice(index));
-        this.focusSegment(e.target, index - 1);
+        this.focusSegment(index - 1);
       }
     } else if (e.key === 'Delete') {
       e.preventDefault();
       if (index < cur.length) {
         this.commit(cur.slice(0, index) + cur.slice(index + 1));
+        this.focusSegment(index);
       }
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
-      this.focusSegment(e.target, Math.max(index - 1, 0));
+      this.focusSegment(Math.max(index - 1, 0));
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
-      this.focusSegment(e.target, Math.min(index + 1, this.length - 1));
+      this.focusSegment(Math.min(index + 1, this.length - 1));
     } else if (e.key === 'Home') {
       e.preventDefault();
-      this.focusSegment(e.target, 0);
+      this.focusSegment(0);
     } else if (e.key === 'End') {
       // the fill edge, not the last slot — where the next character lands
       e.preventDefault();
-      this.focusSegment(e.target, Math.min(cur.length, this.length - 1));
+      this.focusSegment(Math.min(cur.length, this.length - 1));
     }
   };
   handlePaste = (index: number, ev: Event) => {
@@ -187,9 +212,8 @@ export class OtpInput extends Component<OtpInputSignature> {
     if (!filtered) return;
     let { next, caret } = this.writeAt(index, filtered);
     this.commit(next);
-    let input = e.target as HTMLInputElement;
-    input.value = next[index] ?? '';
-    this.focusSegment(input, caret);
+    (e.target as HTMLInputElement).value = next[index] ?? '';
+    this.focusSegment(caret);
   };
 
   <template>
@@ -203,7 +227,8 @@ export class OtpInput extends Component<OtpInputSignature> {
       data-test-pretui-otp-input
       ...attributes
     >
-      {{#each this.segments as |s|}}
+      {{! segments are rebuilt on every recompute; keying by index keeps each input, and its focus, across commits }}
+      {{#each this.segments key='index' as |s|}}
         <input
           class='pretui-otp-seg'
           type={{this.inputType}}
@@ -220,6 +245,8 @@ export class OtpInput extends Component<OtpInputSignature> {
           {{on 'input' (fn this.handleInput s.index)}}
           {{on 'keydown' (fn this.handleKeyDown s.index)}}
           {{on 'paste' (fn this.handlePaste s.index)}}
+          {{this.registerSegment s.index}}
+          data-test-pretui-otp-segment
         />
       {{/each}}
       <span class='pretui-vh' role='status'>{{this.statusText}}</span>

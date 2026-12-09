@@ -16,7 +16,7 @@ Segmented entry for a one-time code: N single-character slots that behave as one
 
 **The emitted value is always dense.** A click landing past the current value appends at the fill edge rather than leaving a hole, so `@onValueChange` never reports a string with gaps in it and a caller never has to compact one.
 
-**The slots are one field, not N fields.** They share a group label, and navigation keys move focus between them without editing the value.
+**The slots are one field, not N fields.** They share a group label, and navigation keys move focus between them without editing the value. A typed character, a paste or an autofill is written from the slot it lands on (or from the fill edge, when that slot is past the value), and focus moves to the slot after the last character written, or stays on the last slot at the end. Backspace steps focus back. After each edit, including a rejected character, the focused slot's character is selected, so the next key replaces it.
 
 **`@masked` is a display concern only** — the value the caller receives is unchanged.
 
@@ -26,17 +26,14 @@ Segmented entry for a one-time code: N single-character slots that behave as one
 
 Where Pretui is better: the dense-value guarantee, and the completion announcement below.
 
-Where it is thinner: no paste distribution across slots as a documented behaviour, no per-slot validation feedback, and no resend or expiry affordance — a one-time code usually needs both, and they belong to the surrounding form.
-
-**One known defect, and it is significant.** Every keystroke recreates the segment inputs, so the element the reader typed into is replaced and **focus is lost to the document** rather than walking forward to the next slot. Pinned by a KNOWN GAP test. Entering a code by keyboard requires re-focusing after every character, which is close to unusable with a screen reader. It also masks a second behaviour: where the caret lands after a click past the fill edge is unobservable while focus is being lost.
+Where it is thinner: no per-slot validation feedback, and no resend or expiry affordance — a one-time code usually needs both, and they belong to the surrounding form.
 
 ## Accessibility
 
 - **The slots sit in a `role='group'`** named by `@label`, which is Spectrum's segmented-input pattern — the group carries the meaning, the slots carry the characters.
 - **Each slot has its own name**, "Digit 1 of 6", so a reader always knows where they are in the code.
-- **Completion is announced once, politely** — "One-time code complete" — through a visually-hidden status region. Completion is otherwise carried by colour alone, and this is the text affordance beside it.
+- **Completion is announced once, politely** — "One-time code complete" — through a visually-hidden status region. Completion is otherwise carried by color alone, and this is the text affordance beside it.
 - **The status region says the word once the last slot lands**, and says nothing before that. A region that narrated every character would be unusable.
-- **The focus defect above is an accessibility defect first.** Losing focus to the document on every keystroke breaks keyboard entry entirely, and a screen-reader user has no way to recover position without re-navigating.
 
 ## Theming
 
