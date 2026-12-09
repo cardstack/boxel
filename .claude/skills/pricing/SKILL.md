@@ -185,7 +185,8 @@ never change one in the console.
 3. Check that every process logs `pricing check passed` with the same new
    pricing version.
 
-Apply the config when AWS changes a price or a task moves to another shape.
+Apply the config when AWS changes a price or the worker's task moves to
+another shape.
 Change the margin to change what we earn. Never lower the margin below 1: the
 check refuses it.
 
