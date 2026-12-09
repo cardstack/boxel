@@ -15575,7 +15575,9 @@ export class Realm {
   // user's OAuth cutoff, so `isSessionRevoked` is never asked about it (ADR
   // 021 §1.9). The ceiling its scopes set was decided by Clear before the
   // ACL is asked (`exceedsCeiling`, ADR 056 §1.4), and a re-ask reads that
-  // record (`#permissionProbe`), so this asks only the ACL.
+  // record (`#permissionProbe`), so this asks only the ACL: a caller that
+  // asks it at a level the ceiling refuses gets the ACL's answer, not the
+  // ceiling's.
   async #checkOAuthCallerPermission(
     request: Request,
     requestContext: RequestContext,
@@ -15585,12 +15587,10 @@ export class Realm {
   ): Promise<void> {
     let described = `${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')})`;
     if (requiredPermission === 'administer') {
-      // Not reached: Clear's ceiling refuses administering before the ACL is
-      // asked, and no re-ask asks for it. Kept so the ACL is asked only the
-      // levels it answers.
-      throw new AuthorizationError(
-        'This OAuth token does not allow this action',
-      );
+      // Narrows the level to the two the ACL answers. Every caller has applied
+      // the ceiling before asking here (Clear, or `#permissionProbe`), and it
+      // refuses administering, so this is not reached.
+      throw oauthCeilingRefusal();
     }
     let realmPermissionChecker = new RealmPermissionChecker(
       requestContext.permissions,
@@ -22013,12 +22013,7 @@ export class Realm {
     // policy never judges, so a read-only token is never told it may write.
     let { oauthCaller } = requestContext;
     if (oauthCaller && exceedsCeiling(oauthCaller.permissionCeiling, action)) {
-      return {
-        allowed: false,
-        refusal: new AuthorizationError(
-          'This OAuth token does not allow this action',
-        ),
-      };
+      return { allowed: false, refusal: oauthCeilingRefusal() };
     }
     try {
       await this.checkPermission(request, requestContext, action, {
@@ -26628,6 +26623,13 @@ export class Realm {
       } ${request.headers.get('Accept') ?? ''}`,
     );
   }
+}
+
+// The refusal an OAuth caller gets for asking more than its ceiling after
+// Clear. One class and one wording, since `#capabilityLanes` branches on the
+// class to keep such a refusal from the policy.
+function oauthCeilingRefusal(): AuthorizationError {
+  return new AuthorizationError('This OAuth token does not allow this action');
 }
 
 function visibilityOf(permissions: RealmPermissions): RealmVisibility {

@@ -5,6 +5,7 @@ scope:
   - packages/runtime-common/realm.ts
   - packages/runtime-common/realm-procedures/**
   - packages/runtime-common/anonymous-admission.ts
+  - packages/runtime-common/oauth-route-admission.ts
 ---
 
 # 056. Admit or refuse a realm call only in Clear

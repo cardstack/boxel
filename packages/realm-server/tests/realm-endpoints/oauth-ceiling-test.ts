@@ -51,6 +51,11 @@ const APP_USER = '@oauth-ceiling-app-user:localhost';
 const OWNER = '@oauth-ceiling-owner:localhost';
 
 type Kind = 'owned' | 'open' | 'policy';
+
+// The challenge a refusal for want of a write scope carries: the scope held
+// and the one that would admit the write.
+const INSUFFICIENT_SCOPE_CHALLENGE =
+  /error="insufficient_scope", .*scope="boxel:read boxel:write"/;
 const KINDS: Kind[] = ['owned', 'open', 'policy'];
 
 function realmURLOf(kind: Kind): string {
@@ -272,6 +277,16 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     return supertest(started!.server);
   }
 
+  // The same card write over HTTP, through the realm server.
+  function writeCard(kind: Kind, token: string) {
+    return http()
+      .post(`/${kind}/`)
+      .set('Accept', SupportedMimeType.CardJson)
+      .set('Content-Type', SupportedMimeType.CardJson)
+      .set('Authorization', `Bearer ${token}`)
+      .send(personCard('Van Gogh'));
+  }
+
   function writeSource(kind: Kind, token: string) {
     return http()
       .post(`/${kind}/notes.md`)
@@ -325,7 +340,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
 
   for (let kind of KINDS) {
     module(`on the ${kind} realm`, function () {
-      test('Clear refuses a write past the ceiling for good, before the ACL and the policy', async function (assert) {
+      test('a write past the ceiling is refused for good at Clear, before the ACL and the policy', async function (assert) {
         let before = consulted(gateStats(kind));
 
         let cleared = await clearCardWrite(kind, captureTabToken(kind));
@@ -357,6 +372,16 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
           `a boxel:write token's write is admitted on the ${kind} realm, so only the ceiling stood in the way`,
         );
 
+        // Over HTTP the refused write would otherwise run its route, where the
+        // policy realm's policy would judge it and the gate's counters move.
+        let response = await writeCard(kind, captureTabToken(kind));
+        assert.strictEqual(response.status, 403, response.text);
+        assert.true(
+          /error="insufficient_scope"/.test(
+            response.headers['www-authenticate'] ?? '',
+          ),
+          `the challenge says insufficient_scope: ${response.headers['www-authenticate']}`,
+        );
         assert.deepEqual(
           consulted(gateStats(kind)),
           before,
@@ -364,12 +389,12 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         );
       });
 
-      test('a boxel:read token’s write is refused over HTTP with the same bytes as before', async function (assert) {
+      test('a boxel:read token’s write is refused over HTTP by the route map, with an insufficient_scope challenge', async function (assert) {
         let before = consulted(gateStats(kind));
         let response = await writeSource(kind, readToken);
         assert.strictEqual(response.status, 403, response.text);
         assert.true(
-          /error="insufficient_scope", .*scope="boxel:read boxel:write"/.test(
+          INSUFFICIENT_SCOPE_CHALLENGE.test(
             response.headers['www-authenticate'] ?? '',
           ),
           `the challenge names the scope held and the one that would admit it: ${response.headers['www-authenticate']}`,
@@ -384,8 +409,12 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       test('a boxel:read token asking whether it may write is told no, without the policy', async function (assert) {
         let before = consulted(gateStats(kind));
         let [update] = await capabilities(kind, readToken, ['update']);
+        let told: { allowed: boolean; reason: string | undefined } = {
+          allowed: update.allowed,
+          reason: update.reason,
+        };
         assert.deepEqual(
-          { allowed: update.allowed, reason: update.reason },
+          told,
           kind === 'policy'
             ? // A caller the ACL lists nowhere is told one thing, with no
               // reason, however the answer was reached.
@@ -398,7 +427,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         let [granted] = await capabilities(kind, writeToken, ['update']);
         assert.true(
           granted.allowed,
-          `the same user with a boxel:write token may update on the ${kind} realm, so only the ceiling refused it`,
+          `the same user with a boxel:write token may update on the ${kind} realm, so only the ceiling refused it: DEBUG ${JSON.stringify({ granted, before, afterRead, afterWriteNow: consulted(gateStats(kind)) })}`,
         );
         let afterWrite = consulted(gateStats(kind));
 
@@ -416,11 +445,15 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             'the write token’s check did evaluate the policy’s grant',
           );
         } else {
-          assert.deepEqual(afterRead, before, 'the policy was never consulted');
+          assert.deepEqual(
+            afterRead,
+            before,
+            'nothing reached the policy: the ACL answers this realm',
+          );
           assert.deepEqual(
             afterWrite,
             afterRead,
-            'nor for the write token: the ACL admits it',
+            'for the write token too: the ACL admits it',
           );
         }
       });
@@ -439,7 +472,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     let write = await operations('owned', readToken, 'POST');
     assert.strictEqual(write.status, 403, write.text);
     assert.true(
-      /error="insufficient_scope", .*scope="boxel:read boxel:write"/.test(
+      INSUFFICIENT_SCOPE_CHALLENGE.test(
         write.headers['www-authenticate'] ?? '',
       ),
       'the same batch sent as a POST asks for a write, which the scopes refuse',
