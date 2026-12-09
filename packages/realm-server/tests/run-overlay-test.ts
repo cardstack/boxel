@@ -590,12 +590,17 @@ export class Memo extends CardDef {
       204,
       'rewriting a staged file is not another file',
     );
+    assert.deepEqual(
+      (await overlayRows(run.id)).map((r) => r.path),
+      ['a.txt', 'b.txt'],
+    );
     let refused = await writeText(token, 'c.txt', 'c');
     assert.strictEqual(refused.status, 403);
     assert.true(refused.text.includes('at most 2 files'), refused.text);
     assert.deepEqual(
-      (await overlayRows(run.id)).map((r) => r.path),
-      ['a.txt', 'b.txt'],
+      await overlayRows(run.id),
+      [],
+      'the file past the cap ended the run, which drops what it staged',
     );
   });
 
@@ -1586,8 +1591,9 @@ export class Mine extends Automation {}`;
     assert.strictEqual(second.status, 403, second.text);
     assert.strictEqual(second.json.errors?.[0]?.code, 'writes-cap');
     assert.deepEqual(
-      (await overlayRows(run.id)).map((row) => row.path),
-      ['logs/2026-11.jsonl'],
+      await overlayRows(run.id),
+      [],
+      'the write past the cap ended the run, which drops what it staged',
     );
   });
 
