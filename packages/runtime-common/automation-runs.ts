@@ -33,9 +33,11 @@
 // refuses for one of those (`holdWaitedAutomationRuns`,
 // `returnAutomationRunToWaiting`): the run goes back to waiting with the
 // base its last batch left, until its automation is active again (ADR 030
-// §1.5). A run that has waited and is refused while its script runs (a key
-// approval it needs, or its payer losing write access or sessions) is still
-// ended, not held: see `docs/adr/remediation/030.md`.
+// §1.5). So does a refusal while its script runs: a key approval it needs,
+// or the person it acts as losing direct write or their sessions
+// (`holdWaitedAutomationRunOnRefusal`). Its next pass's admission then asks
+// again, and pauses its automation, holds it, or ends it as it would any
+// later pass.
 
 import { v4 as uuidv4 } from '@lukeed/uuid';
 
@@ -1201,6 +1203,35 @@ export async function returnAutomationRunToWaiting(
   });
 }
 
+// Puts a run that has waited on a batch back to waiting once its pass is
+// refused for something only a person can fix (`reason`, said as
+// `message`): a key approval its script needs, or the person it acts as
+// losing direct write or their sessions. Ending it would leave its batch's
+// results unread (ADR 030 §1.5). The pass's staged files are dropped, as a
+// pause drops them, and the realm server refuses the pass's next call, which
+// stops its tab. The run's next pass is admitted as any later pass is, which
+// pauses its automation and holds it again, or ends it, while the refusal
+// still stands. Returns the run when it was held: undefined for a run that
+// never waited, one `attempt` doesn't own, or one whose commit is claimed,
+// which the caller ends as before.
+export async function holdWaitedAutomationRunOnRefusal(
+  dbAdapter: DBAdapter,
+  id: string,
+  attempt: number,
+  { reason, message }: { reason: string; message: string },
+): Promise<AutomationRun | undefined> {
+  let held = await returnAutomationRunToWaiting(dbAdapter, id, attempt);
+  if (held) {
+    await logRunPlatformLine(dbAdapter, id, {
+      kind: 'admission',
+      level: 'info',
+      message: `The run was held (${reason}): ${message}`,
+      data: { admitted: false, held: true, reason },
+    });
+  }
+  return held;
+}
+
 // Ends `attempt`'s pass on the batch it sent (ADR 030 §1.2): the run waits,
 // with nothing owning it, holding no credits and with no time limit running,
 // and the files the pass staged become the base its next pass starts from,
@@ -1309,7 +1340,10 @@ async function dropPassFiles(querier: Querier, run: AutomationRun) {
 
 // Adds the prerender tab time one attempt's script took to the run. The tab
 // was held whatever state the run is in by then, so the time is added in any
-// state, like the counts below.
+// state, like the counts below. A run that has waited on a batch and was put
+// back to waiting while the pass ran (`holdWaitedAutomationRunOnRefusal`)
+// adds it to its passes' tab time too, so its next pass gets only what is
+// left of its time limit.
 export async function addAutomationRunTabTime(
   dbAdapter: DBAdapter,
   id: string,
@@ -1327,6 +1361,9 @@ export async function addAutomationRunTabTime(
   await query(dbAdapter, [
     'UPDATE automation_runs SET prerender_tab_ms = prerender_tab_ms +',
     param(whole),
+    ", passes_tab_ms = CASE WHEN overlay_base_attempt IS NOT NULL AND state IN ('waiting', 'pending') THEN passes_tab_ms +",
+    param(whole),
+    'ELSE passes_tab_ms END',
     'WHERE id =',
     param(id),
   ]);
@@ -1501,18 +1538,28 @@ export async function runActsAsDirectWriter(
 // realm at one of its calls, or at its commit (ADR 026 §1.5).
 export const NOT_A_DIRECT_WRITER_REASON = 'not-a-direct-writer';
 
-// Ends a run that a call refused because the person it acts as is not a
-// direct writer of its realm: an error with reason `not-a-direct-writer`.
-// Ending the run, rather than refusing the call alone, makes every later call
-// answer that the run is not running, which is what stops the script in its
-// tab, so a run that catches the refusal can't keep its tab busy until its
-// time limit. Owner only, like any finish; a run that already finished, or
-// that another attempt took over, is left as it is.
-export async function endAutomationRunNotADirectWriter(
+// Stops a run that a call refused because the person it acts as is not a
+// direct writer of its realm. A run that has waited on a batch goes back to
+// waiting (`holdWaitedAutomationRunOnRefusal`); any other run ends as an
+// error with reason `not-a-direct-writer`. Either way the run stops running,
+// rather than the call alone being refused, so every later call answers that
+// the run is not running, which is what stops the script in its tab, and a
+// run that catches the refusal can't keep its tab busy until its time limit.
+// Owner only, like any finish; a run that already finished, or that another
+// attempt took over, is left as it is.
+export async function stopAutomationRunNotADirectWriter(
   dbAdapter: DBAdapter,
   id: string,
   attempt: number,
 ): Promise<AutomationRun | undefined> {
+  let held = await holdWaitedAutomationRunOnRefusal(dbAdapter, id, attempt, {
+    reason: NOT_A_DIRECT_WRITER_REASON,
+    message:
+      "The person this run acts as stopped being a direct writer of the automation's workspace, so the run waits with its batch's results until its next pass is admitted",
+  });
+  if (held) {
+    return held;
+  }
   return await finishAutomationRun(dbAdapter, id, attempt, {
     state: 'error',
     reason: NOT_A_DIRECT_WRITER_REASON,

@@ -5,6 +5,7 @@ import { randomUUID } from 'crypto';
 import {
   abandonAutomationRun,
   addAutomationRunCounts,
+  addAutomationRunTabTime,
   automationRunStep,
   cancelAutomationRun,
   claimAutomationRunCommit,
@@ -12,6 +13,7 @@ import {
   finishAutomationRun,
   getAutomationRun,
   holdWaitedAutomationRuns,
+  holdWaitedAutomationRunOnRefusal,
   dbAdapterQuerier,
   readJobEvent,
   recordAutomationRunAdmitted,
@@ -376,6 +378,55 @@ module(basename(import.meta.filename), function () {
         'its next pass runs the script again',
       );
       assert.strictEqual(automationRunStep(held!), 'script');
+    });
+
+    test('a refusal puts a run that has waited on a batch back to waiting, and the tab time its pass took counts toward its passes', async function (assert) {
+      let run = await startedRun(2);
+      await dbAdapter.execute(
+        `UPDATE automation_runs SET overlay_base_attempt = 1 WHERE id = $1`,
+        { bind: [run.id] },
+      );
+      assert.strictEqual(
+        await holdWaitedAutomationRunOnRefusal(dbAdapter, run.id, 1, {
+          reason: 'not-a-direct-writer',
+          message: 'refused',
+        }),
+        undefined,
+        'a replaced attempt is refused',
+      );
+      let held = await holdWaitedAutomationRunOnRefusal(dbAdapter, run.id, 2, {
+        reason: 'not-a-direct-writer',
+        message: 'refused',
+      });
+      assert.deepEqual(
+        [held?.state, held?.overlayBaseAttempt, held?.passesTabMs],
+        ['waiting', 1, 0],
+      );
+      // The pass's tab answers once the run is held.
+      await addAutomationRunTabTime(dbAdapter, run.id, 4_000);
+      let after = await getAutomationRun(dbAdapter, run.id);
+      assert.deepEqual(
+        [after?.prerenderTabMs, after?.passesTabMs],
+        [4_000, 4_000],
+        'its next pass gets what is left of its time limit',
+      );
+
+      let first = await newRun(`${SLOT}-another`);
+      await startAutomationRunAttempt(dbAdapter, first.id, 1);
+      assert.strictEqual(
+        await holdWaitedAutomationRunOnRefusal(dbAdapter, first.id, 1, {
+          reason: 'not-a-direct-writer',
+          message: 'refused',
+        }),
+        undefined,
+        'a run that never waited on a batch is not held',
+      );
+      await addAutomationRunTabTime(dbAdapter, first.id, 4_000);
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, first.id))?.passesTabMs,
+        0,
+        'a running run’s tab time counts toward its passes only once it waits',
+      );
     });
 
     test('a run that has waited on a batch, with its next pass queued, is in its script', async function (assert) {
