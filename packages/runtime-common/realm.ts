@@ -16277,7 +16277,11 @@ export class Realm {
           this.#dbAdapter,
           { runId, attempt, automationId },
           'writes',
-          (id) => this.reportRunChange(id),
+          // Not awaited: the refusal is answered under the files' write
+          // locks, and the event is a report the refusal doesn't depend on.
+          async (id) => {
+            void this.reportRunChange(id);
+          },
         );
         return {
           status: 403,
