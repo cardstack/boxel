@@ -423,4 +423,77 @@ module(basename(import.meta.filename), function (hooks) {
       'fused: the index visit follows render edges too',
     );
   });
+
+  // An invalidation that extends a pass stops at what the pass already
+  // holds: those nodes' dependents were walked when they joined it. `mid`
+  // joins the pass before `side` comes to depend on it, so `side` is
+  // reached only if the second walk goes through `mid`, which it must not.
+  // A fresh pass shows the edge is there to follow.
+  test('a prefixed realm stops at an instance the pass already holds', async function (assert) {
+    virtualNetwork.addRealmMapping('@fanout-test/realm/', testRealm);
+    await seed([
+      { path: 'hub.json', deps: [] },
+      { path: 'mid.json', deps: ['hub.json'] },
+      { path: 'leaf.json', deps: ['mid.json'] },
+      { path: 'side.json', deps: [] },
+    ]);
+    for (let splitPrerenderHtml of [false, true]) {
+      for (let table of ['boxel_index', 'prerendered_html']) {
+        await adapter.execute(
+          `UPDATE ${table} SET deps = '[]' WHERE url = $1`,
+          {
+            bind: [`${testRealm}side.json`],
+          },
+        );
+      }
+      let batch = await indexWriter.createBatch(
+        new URL(testRealm),
+        virtualNetwork,
+        undefined,
+        { splitPrerenderHtml },
+      );
+      await batch.invalidate([new URL('mid.json', testRealm)]);
+      for (let table of ['boxel_index', 'prerendered_html']) {
+        await adapter.execute(`UPDATE ${table} SET deps = $1 WHERE url = $2`, {
+          bind: [
+            JSON.stringify(['@fanout-test/realm/mid.json']),
+            `${testRealm}side.json`,
+          ],
+        });
+      }
+      let execute = adapter.execute.bind(adapter);
+      let statements = 0;
+      adapter.execute = (async (...args: Parameters<PgAdapter['execute']>) => {
+        statements++;
+        return await execute(...args);
+      }) as PgAdapter['execute'];
+      try {
+        await batch.invalidate([new URL('hub.json', testRealm)]);
+      } finally {
+        adapter.execute = execute;
+      }
+      let reached = [
+        ...batch.invalidations,
+        ...batch.renderOnlyInvalidations,
+      ].map((url) => url.slice(testRealm.length));
+      assert.deepEqual(
+        reached.sort(),
+        ['hub.json', 'leaf.json', 'mid.json'],
+        `split=${splitPrerenderHtml}: the walk stops at mid, which the pass holds`,
+      );
+      assert.ok(
+        statements <= ONE_QUERY_STATEMENTS,
+        `split=${splitPrerenderHtml}: one query (${statements} statements)`,
+      );
+      let fresh = await measure(
+        'prefixed-stop-at-pass',
+        'hub.json',
+        splitPrerenderHtml,
+      );
+      assert.ok(
+        fresh.reached.has('side.json'),
+        `split=${splitPrerenderHtml}: a fresh pass reaches side through mid`,
+      );
+    }
+  });
 });

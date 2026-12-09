@@ -3170,9 +3170,6 @@ export class Batch {
     let loaderEpochChanged = this.#adoptLoaderEpoch(conflicts.loaderEpoch);
     let staged = new Set(this.#invalidations);
     let renderOnly = new Set(this.#renderOnlyInvalidations);
-    // Recomputed against the set as it stands, so the walk stops at URLs the
-    // pass already holds instead of re-walking what its own fan-out reached.
-    this.#nodeResolvedInvalidations = undefined;
     let extended =
       conflicts.extend.length > 0
         ? await this.#fanOut(conflicts.extend.map((url) => new URL(url)))
@@ -5118,6 +5115,10 @@ export class Batch {
   // round continues the same pass.
   async #fanOut(urls: URL[]): Promise<Set<string>> {
     let start = Date.now();
+    // Recomputed against the set as it stands, so a fan-out that extends the
+    // pass stops at URLs the pass already holds instead of re-walking what an
+    // earlier fan-out reached.
+    this.#nodeResolvedInvalidations = undefined;
     this.#perfLog.debug(
       `${jobIdentity} starting invalidation of ${urls.map((u) => u.href).join()}`,
     );
