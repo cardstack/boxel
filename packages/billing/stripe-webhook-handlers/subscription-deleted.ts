@@ -1,4 +1,4 @@
-import type { DBAdapter, Querier } from '@cardstack/runtime-common';
+import type { DBAdapter } from '@cardstack/runtime-common';
 import { reportError } from '@cardstack/runtime-common';
 import type { StripeSubscriptionDeletedWebhookEvent } from './index.ts';
 import {
@@ -22,7 +22,7 @@ export async function handleSubscriptionDeleted(
   // it will be applied at the end of the billing period, not immediately. This means we can safely expire
   // all the plan allowance credits for the subscription that is being canceled (deleted).
 
-  await dbAdapter.withTransaction(async (txQuery) => {
+  let expired = await dbAdapter.withTransaction(async (txQuery) => {
     await insertStripeEvent(txQuery, event);
 
     let subscription = await getSubscriptionByStripeSubscriptionId(
@@ -69,21 +69,25 @@ export async function handleSubscriptionDeleted(
       subscriptionCycleId: currentSubscriptionCycle.id,
     });
 
-    // This happens when the payment method fails for a couple of times and then Stripe subscription gets expired.
-    if (newStatus === 'expired') {
-      await subscribeUserToFreePlan(txQuery, event.data.object.customer);
-    }
-
     await markStripeEventAsProcessed(txQuery, event.id);
+    return newStatus === 'expired';
   });
+
+  // This happens when the payment method fails for a couple of times and then Stripe subscription gets expired.
+  // It calls Stripe, so it runs after the commit: a rollback can't undo a
+  // subscription Stripe has already created, and Stripe's retry would create
+  // another.
+  if (expired) {
+    await subscribeUserToFreePlan(dbAdapter, event.data.object.customer);
+  }
 }
 
 async function subscribeUserToFreePlan(
-  txQuery: Querier,
+  dbAdapter: DBAdapter,
   stripeCustomerId: string,
 ) {
   let stripe = getStripe();
-  let freePlan = await getPlanByMonthlyPrice(txQuery, 0);
+  let freePlan = await getPlanByMonthlyPrice(dbAdapter, 0);
   if (!freePlan) {
     throw new Error('Free plan is not found');
   }
