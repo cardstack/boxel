@@ -4,7 +4,6 @@ import {
   ensureFullMatrixUserId,
   ensureTrailingSlash,
   fetchEffectiveRealmPermissions,
-  fetchUserPermissions,
   type DBAdapter,
   type RealmPermissions,
 } from './index.ts';
@@ -15,7 +14,8 @@ export interface PreparedRunCommand {
   // The runner's full matrix user id. Also the prerender page-pool affinity
   // value, so commands run by the same user share a tab.
   userId: string;
-  // Per-realm JWT bundle covering every realm the runner can reach.
+  // Per-realm JWT bundle covering the realm the command runs against and the
+  // realms its caller named, and no other realm.
   auth: string;
   // Absolute module specifier of the command's exported class.
   command: string;
@@ -38,12 +38,14 @@ export type PrepareRunCommandResult =
  * endpoint and the queued `run-command` job so both enforce the same gate
  * and accept the same command spellings.
  *
- * The auth bundle spans every realm the runner has permissions in, not just
- * the realm the command runs against: a card the command touches can link
- * across realms, and the Loader needs auth for each realm it fetches a
- * module from. The realm the command names is folded in explicitly because
- * the per-user enumeration omits published and archived realms, either of
- * which a command can legitimately be run against.
+ * The auth bundle holds a session for the realm the command runs against and
+ * for each realm in `realms`, which the caller names, and for no other realm.
+ * The command's modules run as page code in its tab and can read every
+ * session the tab holds, so a command never holds a session its caller didn't
+ * ask for: a realm the runner can reach but nobody named stays out of the
+ * tab. A public realm needs no session for the command to read it. A named
+ * realm the runner has no permissions in refuses the command, naming that
+ * realm, rather than running it with less than its caller asked for.
  */
 export async function prepareRunCommand({
   dbAdapter,
@@ -53,6 +55,7 @@ export async function prepareRunCommand({
   runAs,
   command,
   commandInput,
+  realms,
 }: {
   dbAdapter: DBAdapter;
   // The paired homeserver's server name, which a bare `runAs` localpart is on.
@@ -65,12 +68,15 @@ export async function prepareRunCommand({
   runAs: string;
   command: string;
   commandInput?: JSONTypes.Object | null;
+  // Further realms the command reads or writes, beyond the one it runs
+  // against. Each is held to the runner's own permissions there.
+  realms?: readonly string[] | null;
 }): Promise<PrepareRunCommandResult> {
   let normalizedRealmURL = ensureTrailingSlash(realmURL);
   let context = { command, realmURL: normalizedRealmURL };
   // The automation command runs only as an automation run, with the run's
-  // token in a tab of its own (ADR 025 §1.3), never with the user's sessions
-  // for every realm they can reach.
+  // token in a tab of its own (ADR 025 §1.3), never with the user's own
+  // sessions.
   if (isAutomationCommand(command)) {
     return {
       ok: false,
@@ -79,39 +85,42 @@ export async function prepareRunCommand({
     };
   }
   let runAsUserId = ensureFullMatrixUserId(runAs, matrixServerName);
-  // The effective set the realm itself enforces: its `users` and `*` grants
+  // The effective set each realm itself enforces: its `users` and `*` grants
   // unioned with the runner's own row. A session token is rejected when its
   // permissions claim differs from that union in either direction, so on a
   // realm that carries a shared grant the runner's row alone is not a mintable
   // set.
-  let userPermissions = await fetchEffectiveRealmPermissions(
-    dbAdapter,
-    new URL(normalizedRealmURL),
-    runAsUserId,
-    matrixServerName,
-  );
-  if (userPermissions.length === 0) {
-    return {
-      ok: false,
-      error: `${runAs} does not have permissions in ${normalizedRealmURL}`,
-      context,
-    };
+  let permissions: RealmPermissions = {};
+  for (let url of [
+    normalizedRealmURL,
+    ...(realms ?? []).map((realm) => ensureTrailingSlash(realm)),
+  ]) {
+    if (permissions[url]) {
+      continue;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return { ok: false, error: `invalid realm URL: ${url}`, context };
+    }
+    let userPermissions = await fetchEffectiveRealmPermissions(
+      dbAdapter,
+      parsed,
+      runAsUserId,
+      matrixServerName,
+    );
+    if (userPermissions.length === 0) {
+      return {
+        ok: false,
+        error: `${runAs} does not have permissions in ${url}`,
+        context,
+      };
+    }
+    permissions[url] = userPermissions;
   }
-
-  let allUserPermissions = await fetchUserPermissions(dbAdapter, {
-    userId: runAsUserId,
-    includePublicRealms: true,
-  });
-  // Only the realm the command names carries the effective set. The sibling
-  // entries come from the per-user enumeration, which reads each realm's own
-  // row and its `*` row but never unions the two, and does not consult `users`
-  // rows at all — so a realm reachable only through a `users` grant is missing
-  // from the bundle, a realm reachable only through `*` is present with `read`
-  // alone, and one where a shared grant widens the user's row is present with a
-  // claim the realm will reject.
-  allUserPermissions[normalizedRealmURL] = userPermissions;
-  let auth = createPrerenderAuth(runAsUserId, allUserPermissions);
-  let accessibleRealms = Object.keys(allUserPermissions);
+  let auth = createPrerenderAuth(runAsUserId, permissions);
+  let accessibleRealms = Object.keys(permissions);
 
   let normalizedCommand = normalizeCommandSpecifier(
     command,
@@ -131,8 +140,8 @@ export async function prepareRunCommand({
       userId: runAsUserId,
       auth,
       command: normalizedCommand,
-      // `accessibleRealms` lets a command discover which realms it may read
-      // without re-deriving the permission set itself.
+      // `accessibleRealms` names the realms the command holds a session for,
+      // so it needn't re-derive the permission set itself.
       commandInput: commandInput
         ? { ...commandInput, accessibleRealms }
         : undefined,

@@ -46,11 +46,16 @@ import {
  *     "attributes": {
  *       "realmURL": "https://realm.example/user/workspace/",
  *       "command": "@cardstack/boxel-host/commands/get-card-type-schema/default",
- *       "commandInput": { ... }
+ *       "commandInput": { ... },
+ *       "realms": ["https://realm.example/user/other-workspace/"]
  *     }
  *   }
  * }
  * ```
+ *
+ * The command's tab holds a session for `realmURL` and for each realm in the
+ * optional `realms`, and for no other realm the user can reach
+ * (`prepareRunCommand`).
  *
  * The `runAs` user is derived from the authenticated JWT, or from the grant
  * of the Boxel API OAuth token the request was admitted with. The command's
@@ -102,12 +107,22 @@ export default function handleRunCommand({
       );
     }
 
-    let { realmURL, command, commandInput } = attrs;
+    let { realmURL, command, commandInput, realms } = attrs;
     if (!realmURL || typeof realmURL !== 'string') {
       return sendResponseForBadRequest(ctxt, 'realmURL is required');
     }
     if (!command || typeof command !== 'string') {
       return sendResponseForBadRequest(ctxt, 'command is required');
+    }
+    if (
+      realms != null &&
+      (!Array.isArray(realms) ||
+        !realms.every((realm) => typeof realm === 'string'))
+    ) {
+      return sendResponseForBadRequest(
+        ctxt,
+        'realms must be an array of realm URLs',
+      );
     }
 
     // The authenticated user from JWT middleware
@@ -158,6 +173,7 @@ export default function handleRunCommand({
         runAs: userId,
         command,
         commandInput: commandInput ?? null,
+        realms: realms ?? null,
       });
       if (outcome.ok) {
         result = await prerenderer.runCommand({

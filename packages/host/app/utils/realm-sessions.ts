@@ -6,9 +6,9 @@ import { presentsAsOAuthTabToken } from '@cardstack/runtime-common/oauth-tab-tok
 import { SessionLocalStorageKey } from './local-storage-keys';
 
 // The realm sessions this tab holds, as the raw JSON map from realm URL to
-// session. An automation run's prerender tab, and the tab of a command or
-// capture an OAuth app starts, hold them in memory (see `inMemorySessions`);
-// every other tab holds them in local storage.
+// session. A command's prerender tab (an automation run's among them), and
+// the tab of a capture an OAuth app starts, hold them in memory (see
+// `inMemorySessions`); every other tab holds them in local storage.
 export function readRealmSessionsString(): string | null {
   let sessions = inMemorySessions();
   if (sessions) {

@@ -346,6 +346,7 @@ module('timeline handler', () => {
           realmUsername: '@alice:localhost',
           runAs: '@alice:localhost',
           dedupeKey: null,
+          realms: null,
           command: '@cardstack/boxel-host/commands/show-card/default',
           commandInput: {},
         },

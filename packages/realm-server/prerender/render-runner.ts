@@ -183,10 +183,11 @@ export function renderActorFor(auth: string): string | null {
     : null;
 }
 
-// Whether a tab is handed its sessions in the page's memory rather than in
-// localStorage: an automation run's token (ADR 026 §1.2), and an OAuth app's
-// tab tokens, which reach code the app chose. Anything a tab keeps in storage
-// its BrowserContext's other tabs can read.
+// Whether a capture's tab is handed its sessions in the page's memory rather
+// than in localStorage: an automation run's token (ADR 026 §1.2), and an
+// OAuth app's tab tokens, which reach code the app chose. Anything a tab
+// keeps in storage its BrowserContext's other tabs can read. A command's tab
+// always takes its sessions in memory (`runCommandAttempt`).
 export function sessionsGoInMemory(auth: string): boolean {
   let kind = renderSessionOf(auth).kind;
   return kind === 'run' || kind === 'oauth-tab';
@@ -679,13 +680,13 @@ export class RenderRunner {
       timedOut: false,
     };
     this.#pagePool.resetConsoleErrors(pageId);
-    // An automation run's token goes to the tab in memory only, never into
-    // anything the tab keeps (ADR 026 §1.2), and so do an OAuth app's tab
-    // tokens. The host drops them as the command answers, and a command that
-    // doesn't answer loses its tab. Such a tab holds no other session, so its
-    // storage is cleared of any. Every other command takes its sessions from
-    // storage.
-    let sessionsInMemory = sessionsGoInMemory(auth);
+    // A command's sessions go to the tab in memory only, never into anything
+    // the tab keeps (ADR 026 §1.2): an automation run's token, an OAuth app's
+    // tab tokens, and the sessions any other command holds for its realm and
+    // the realms its caller named. The host drops them as the command
+    // answers, and a command that doesn't answer loses its tab, so the next
+    // command in the tab never finds them. The tab holds no other session,
+    // so its storage is cleared of any.
     const markTimeout = (status?: RunCommandResponse['status']) => {
       if (!poolInfo.timedOut && status === 'unusable') {
         poolInfo.timedOut = true;
@@ -714,7 +715,6 @@ export class RenderRunner {
         page.evaluate(
           (
             sessionAuth,
-            inMemory,
             sessionsGlobal,
             actor,
             key,
@@ -725,13 +725,8 @@ export class RenderRunner {
             requestPrefix,
             abandonedBefore,
           ) => {
-            if (inMemory) {
-              localStorage.removeItem('boxel-session');
-              (globalThis as any)[sessionsGlobal] = JSON.parse(sessionAuth);
-            } else {
-              localStorage.setItem('boxel-session', sessionAuth);
-              delete (globalThis as any)[sessionsGlobal];
-            }
+            localStorage.removeItem('boxel-session');
+            (globalThis as any)[sessionsGlobal] = JSON.parse(sessionAuth);
             (globalThis as any).__boxelRenderActor = actor;
             // Other tabs sharing this browser context may have stored
             // requests their commands haven't read yet, so only a request
@@ -761,7 +756,6 @@ export class RenderRunner {
             );
           },
           auth,
-          sessionsInMemory,
           inMemorySessionsGlobal,
           renderActorFor(auth),
           requestKey,
@@ -854,12 +848,7 @@ export class RenderRunner {
           error: waitResult.error.message,
         };
         markTimeout(response.status);
-        await this.#closeUnansweredRunTab(
-          sessionsInMemory,
-          affinityKey,
-          poolInfo,
-          'timeout',
-        );
+        await this.#closeUnansweredCommandTab(affinityKey, poolInfo, 'timeout');
         let renderMs = Date.now() - renderStart;
         let resetMs = poolInfo.evicted
           ? undefined
@@ -941,12 +930,7 @@ export class RenderRunner {
         throw e;
       }
       log.error('Error running command in headless chrome:', e);
-      await this.#closeUnansweredRunTab(
-        sessionsInMemory,
-        affinityKey,
-        poolInfo,
-        'unusable',
-      );
+      await this.#closeUnansweredCommandTab(affinityKey, poolInfo, 'unusable');
       if (!poolInfo.evicted) {
         await this.#retireTabAfterThrow(affinityKey, pageId);
       }
@@ -3642,20 +3626,17 @@ export class RenderRunner {
     }
   }
 
-  // A run that didn't answer may still be running its script in the tab,
-  // holding its token in the page's memory: the host drops a run's sessions
-  // only as the run answers. Closing the tab ends both, so the pool never
+  // A command that didn't answer may still be running in the tab, holding
+  // its sessions in the page's memory: the host drops a command's sessions
+  // only as the command answers. Closing the tab ends both, so the pool never
   // hands that page to another visit.
-  async #closeUnansweredRunTab(
-    sessionsInMemory: boolean,
+  async #closeUnansweredCommandTab(
     affinityKey: string,
     poolInfo: PoolInfo,
     reason: 'timeout' | 'unusable',
   ) {
-    if (sessionsInMemory) {
-      await this.#evictAffinity(affinityKey, 'command-runner', reason);
-      poolInfo.evicted = true;
-    }
+    await this.#evictAffinity(affinityKey, 'command-runner', reason);
+    poolInfo.evicted = true;
   }
 
   async #evictAffinity(

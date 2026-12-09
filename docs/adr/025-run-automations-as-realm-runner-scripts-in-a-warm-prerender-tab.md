@@ -94,8 +94,8 @@ every call leaves the sandbox through one host function that checks it.
 
 The tab itself is not a safe place for arbitrary code. It has no egress
 controls: no request interception, no proxy and no `connect-src`. A
-`run-command` job also mints prerender auth for every realm its `runAs` user
-can reach (`prepareRunCommand`), because a card can link across realms. A
+`run-command` job also mints prerender auth for its realm and each realm its
+publisher names (`prepareRunCommand`), because a card can link across realms. A
 host command would run with that network and that reach, whoever chose it.
 A script acts only through the automation surface (§1.4): a pinned allowlist,
 writes held back to land together, and caps (§1.5). So an automation runs

@@ -33,5 +33,17 @@ module(basename(import.meta.filename), function () {
     test('runs for a runner whose only access is the wildcard grant', async function (assert) {
       await runSharedTest(runCommandTaskTests, assert, {});
     });
+
+    test('holds a session only for its own realm, not every realm the runner can reach', async function (assert) {
+      await runSharedTest(runCommandTaskTests, assert, {});
+    });
+
+    test('holds a session for each realm its caller names', async function (assert) {
+      await runSharedTest(runCommandTaskTests, assert, {});
+    });
+
+    test('refuses a named realm the runner has no permissions in, naming it', async function (assert) {
+      await runSharedTest(runCommandTaskTests, assert, {});
+    });
   });
 });

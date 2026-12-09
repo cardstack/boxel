@@ -52,6 +52,7 @@ export function makeEnqueueRunCommand(
         runAs,
         command,
         commandInput,
+        realms: null,
         dedupeKey: null,
       },
       queuePublisher,

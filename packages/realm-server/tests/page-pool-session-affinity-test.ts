@@ -335,14 +335,54 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(renderSessionOf(twoGrants).kind, 'unreadable');
     });
 
-    test('a user affinity is keyed by its user alone', function (assert) {
+    test("a command holding a user's own sessions is keyed by its user and the realms it holds them for", function (assert) {
+      let otherRealm = 'http://localhost:4202/test-2/';
+      let userKeyFor = (auth: string) =>
+        toAffinityKey({ affinityType: 'user', affinityValue: USER_1, auth });
+      let key = userKeyFor(user1Auth);
+      assert.true(
+        key.startsWith(`user:${USER_1}#realms:`),
+        'the key names the user and the realms',
+      );
       assert.strictEqual(
-        toAffinityKey({
-          affinityType: 'user',
-          affinityValue: USER_1,
-          auth: user1Auth,
-        }),
+        realmAffinityKeyOf(key),
         `user:${USER_1}`,
+        'it is reported to the manager as the user',
+      );
+      assert.strictEqual(
+        userKeyFor(createPrerenderAuth(USER_1, permissions)),
+        key,
+        'a command holding sessions for the same realm shares it',
+      );
+      let both = {
+        [REALM]: ['read' as const],
+        [otherRealm]: ['read' as const],
+      };
+      let bothReversed = {
+        [otherRealm]: ['read' as const],
+        [REALM]: ['read' as const],
+      };
+      assert.strictEqual(
+        userKeyFor(createPrerenderAuth(USER_1, both)),
+        userKeyFor(createPrerenderAuth(USER_1, bothReversed)),
+        'the order the realms are listed in does not matter',
+      );
+      assert.notStrictEqual(
+        userKeyFor(createPrerenderAuth(USER_1, both)),
+        key,
+        'a command holding a session for a further realm never shares it',
+      );
+      assert.notStrictEqual(
+        userKeyFor(
+          createPrerenderAuth(USER_1, { [otherRealm]: ['read' as const] }),
+        ),
+        key,
+        "a command holding another realm's session never shares it",
+      );
+      assert.notStrictEqual(
+        userKeyFor(oauthTabAuth(USER_1)),
+        key,
+        "an OAuth app's tab tokens never share it",
       );
     });
 

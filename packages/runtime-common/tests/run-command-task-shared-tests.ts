@@ -9,8 +9,9 @@ import type { SharedTests } from '../helpers/index.ts';
 import type { TaskArgs } from '../tasks/index.ts';
 import { runCommand } from '../tasks/run-command.ts';
 
-// `rows` answer the permission queries. A `users` grant asks the `users`
-// table whether the runner holds a Boxel account, answered from `accounts`.
+// `rows` answer the permission queries, held to the realm a query names. A
+// `users` grant asks the `users` table whether the runner holds a Boxel
+// account, answered from `accounts`.
 function makeDBAdapter(
   rows: Record<string, unknown>[],
   accounts: string[] = [],
@@ -26,6 +27,10 @@ function makeDBAdapter(
         return [
           { user_exists: accounts.includes(String(opts?.bind?.[0])) },
         ] as any;
+      }
+      let realmURL = opts?.bind?.[0];
+      if (/WHERE realm_url =/i.test(sql) && typeof realmURL === 'string') {
+        return rows.filter((row) => row.realm_url === realmURL) as any;
       }
       return rows as any;
     },
@@ -123,6 +128,7 @@ const tests = Object.freeze({
       runAs: '@alice:localhost',
       command: '@cardstack/boxel-host/commands/show-card/default',
       commandInput: {},
+      realms: null,
       dedupeKey: null,
       jobInfo: { id: 1 } as any,
     });
@@ -165,6 +171,7 @@ const tests = Object.freeze({
       runAs: '@alice:localhost',
       command: '   ',
       commandInput: {},
+      realms: null,
       dedupeKey: null,
       jobInfo: { id: 2 } as any,
     });
@@ -217,6 +224,7 @@ const tests = Object.freeze({
       runAs: '@alice',
       command: 'http://localhost:4200/commands/create-submission',
       commandInput: null,
+      realms: null,
       dedupeKey: null,
       jobInfo: { id: 3 } as any,
     });
@@ -272,6 +280,7 @@ const tests = Object.freeze({
       runAs: '@alice:localhost',
       command: '@cardstack/catalog/commands/create-submission/default',
       commandInput: { listingId: 'http://localhost:4201/catalog/AppListing/1' },
+      realms: null,
       dedupeKey: null,
       jobInfo: { id: 4 } as any,
     });
@@ -327,6 +336,7 @@ const tests = Object.freeze({
       runAs: '@alice:localhost',
       command: '@cardstack/catalog/commands/noop/default',
       commandInput: {},
+      realms: null,
       dedupeKey: null,
       jobInfo: { id: 5 } as any,
     });
@@ -377,6 +387,7 @@ const tests = Object.freeze({
         runAs: '@alice:localhost',
         command: '@cardstack/catalog/commands/noop/default',
         commandInput: {},
+        realms: null,
         dedupeKey: null,
         jobInfo: { id: 6 } as any,
       });
@@ -420,6 +431,7 @@ const tests = Object.freeze({
       runAs: '@alice:localhost',
       command: '@cardstack/catalog/commands/noop/default',
       commandInput: {},
+      realms: null,
       dedupeKey: null,
       jobInfo: { id: 7 } as any,
     });
@@ -431,6 +443,171 @@ const tests = Object.freeze({
         'http://localhost:4201/experiments/': ['read'],
       },
     });
+  },
+
+  // The command's modules run as page code that can read every session its
+  // tab holds, so the tab holds one only for the realm the command runs
+  // against and the realms its caller named.
+  'holds a session only for its own realm, not every realm the runner can reach':
+    async (assert) => {
+      assert.expect(2);
+      let authCall:
+        | { userId: string; permissions: Record<string, unknown> }
+        | undefined;
+      let prerenderCall: { commandInput?: Record<string, any> | null } = {};
+
+      let task = runCommand(
+        makeTaskArgs({
+          dbRows: [
+            {
+              username: '@alice:localhost',
+              realm_url: 'http://localhost:4201/experiments/',
+              read: true,
+              write: true,
+              realm_owner: false,
+            },
+            {
+              username: '@alice:localhost',
+              realm_url: 'http://localhost:4201/alice-private/',
+              read: true,
+              write: true,
+              realm_owner: true,
+            },
+          ],
+          onCreatePrerenderAuth: (userId, permissions) => {
+            authCall = { userId, permissions };
+          },
+          onRunCommand: (args) => {
+            prerenderCall = args;
+          },
+        }),
+      );
+
+      await task({
+        realmURL: 'http://localhost:4201/experiments/',
+        realmUsername: '@alice:localhost',
+        runAs: '@alice:localhost',
+        command: '@cardstack/catalog/commands/noop/default',
+        commandInput: {},
+        realms: null,
+        dedupeKey: null,
+        jobInfo: { id: 8 } as any,
+      });
+
+      assert.deepEqual(authCall?.permissions, {
+        'http://localhost:4201/experiments/': ['read', 'write'],
+      });
+      assert.deepEqual(prerenderCall.commandInput?.accessibleRealms, [
+        'http://localhost:4201/experiments/',
+      ]);
+    },
+
+  'holds a session for each realm its caller names': async (assert) => {
+    assert.expect(2);
+    let authCall:
+      | { userId: string; permissions: Record<string, unknown> }
+      | undefined;
+    let prerenderCall: { commandInput?: Record<string, any> | null } = {};
+
+    let task = runCommand(
+      makeTaskArgs({
+        dbRows: [
+          {
+            username: '@alice:localhost',
+            realm_url: 'http://localhost:4201/experiments/',
+            read: true,
+            write: true,
+            realm_owner: false,
+          },
+          {
+            username: '@alice:localhost',
+            realm_url: 'http://localhost:4201/alice-private/',
+            read: true,
+            write: false,
+            realm_owner: false,
+          },
+          {
+            username: '@alice:localhost',
+            realm_url: 'http://localhost:4201/alice-other/',
+            read: true,
+            write: true,
+            realm_owner: true,
+          },
+        ],
+        onCreatePrerenderAuth: (userId, permissions) => {
+          authCall = { userId, permissions };
+        },
+        onRunCommand: (args) => {
+          prerenderCall = args;
+        },
+      }),
+    );
+
+    await task({
+      realmURL: 'http://localhost:4201/experiments/',
+      realmUsername: '@alice:localhost',
+      runAs: '@alice:localhost',
+      command: '@cardstack/catalog/commands/noop/default',
+      commandInput: {},
+      // Named without its trailing slash, and the command's own realm again.
+      realms: [
+        'http://localhost:4201/alice-private',
+        'http://localhost:4201/experiments/',
+      ],
+      dedupeKey: null,
+      jobInfo: { id: 9 } as any,
+    });
+
+    assert.deepEqual(authCall?.permissions, {
+      'http://localhost:4201/experiments/': ['read', 'write'],
+      'http://localhost:4201/alice-private/': ['read'],
+    });
+    assert.deepEqual(prerenderCall.commandInput?.accessibleRealms, [
+      'http://localhost:4201/experiments/',
+      'http://localhost:4201/alice-private/',
+    ]);
+  },
+
+  'refuses a named realm the runner has no permissions in, naming it': async (
+    assert,
+  ) => {
+    assert.expect(3);
+    let ranPrerender = false;
+
+    let task = runCommand(
+      makeTaskArgs({
+        dbRows: [
+          {
+            username: '@alice:localhost',
+            realm_url: 'http://localhost:4201/experiments/',
+            read: true,
+            write: true,
+            realm_owner: false,
+          },
+        ],
+        onRunCommand: () => {
+          ranPrerender = true;
+        },
+      }),
+    );
+
+    let result = await task({
+      realmURL: 'http://localhost:4201/experiments/',
+      realmUsername: '@alice:localhost',
+      runAs: '@alice:localhost',
+      command: '@cardstack/catalog/commands/noop/default',
+      commandInput: {},
+      realms: ['http://localhost:4201/bob-private/'],
+      dedupeKey: null,
+      jobInfo: { id: 10 } as any,
+    });
+
+    assert.strictEqual(result.status, 'error');
+    assert.true(
+      result.error?.includes('http://localhost:4201/bob-private/'),
+      `the error names the realm: ${result.error}`,
+    );
+    assert.false(ranPrerender, 'the command never ran');
   },
 } as SharedTests<{}>);
 
