@@ -2934,11 +2934,11 @@ function writeSizeType(
 // The path the realm's permissions routes answer at (see `#chooseRoute`).
 const PERMISSIONS_PATH = '_permissions';
 
-// Why a path is not a caller's to write to, or undefined when it is. Both
-// reservations answer here so every surface that chooses a write destination —
+// Why a path is not a caller's to write to, or undefined when it is. Every
+// reservation answers here so every surface that chooses a write destination —
 // a direct write, an `/_atomic` operation, a batch entry — refuses the same
 // set. Removals stay admitted everywhere: they are the recovery path for
-// anything already stored under either name.
+// anything already stored under a reserved name.
 function reservedWriteDestination(localPath: LocalPath): string | undefined {
   if (isCaptureServingPath(localPath)) {
     return (
@@ -11748,6 +11748,13 @@ export class Realm {
         described: SCOPED_CSS_SERVE,
       };
     }
+    // A creation write to a reserved path is refused, whichever route the
+    // request names: as a bad request, or for an automation run as the run's
+    // commit refuses it (see `#bindRoute`, which knows whether the request
+    // is a run's).
+    let reservedWrite = ['PUT', 'PATCH', 'POST'].includes(request.method)
+      ? reservedWriteDestination(localPath)
+      : undefined;
     // The permissions path belongs to the permissions routes. Any other
     // request to it, including one a catch-all route takes for a card or a
     // file, asks for administer as they do: a creation write is refused, and
@@ -11762,14 +11769,11 @@ export class Realm {
           route: matched.registered,
         };
       }
-      let reserved = ['PUT', 'PATCH', 'POST'].includes(request.method)
-        ? reservedWriteDestination(localPath)
-        : undefined;
-      if (reserved) {
+      if (reservedWrite) {
         return {
           kind: 'reserved-path',
           descriptor: PERMISSIONS_PATH_REFUSAL,
-          reservedWrite: reserved,
+          reservedWrite,
         };
       }
       let descriptor = PERMISSIONS_PATH_CATCH_ALL[entryModeOf(request.method)];
@@ -11787,13 +11791,6 @@ export class Realm {
         route: { method: request.method, mimeType: '*', path: '*' },
       };
     }
-    // A creation write to a reserved path is refused, whichever route the
-    // request names: as a bad request, or for an automation run as the run's
-    // commit refuses it (see `#bindRoute`, which knows whether the request
-    // is a run's).
-    let reservedWrite = ['PUT', 'PATCH', 'POST'].includes(request.method)
-      ? reservedWriteDestination(localPath)
-      : undefined;
     // A file the realm is part-way through assembling, or one a write that
     // died left behind. It is never indexed, so serving it would hand back
     // content the realm does not otherwise acknowledge exists.
