@@ -884,14 +884,14 @@ check, and `exp` is when the run's time limit passes.
 
 ### The run overlay
 
-A run's writes don't reach the realm while it runs (ADR 027 §1.2). Three
-routes stage them: the card+source write and its octet-stream spelling, the
-operations envelope (`_operations`) and the atomic write (`_atomic`). Every
-other run-token write (any `PUT`, `PATCH`, `POST` or `DELETE`) to a route
-without `takesRunWrites` is refused with 403 before the route runs, and logged
-as `run-token call <method> <url> refused: … wrote through a route that
-doesn't stage its writes`. So `fs.delete` and the card+json writes are refused
-for a run (see `docs/adr/remediation/027.md`). Each staged write lands in the
+A run's writes don't reach the realm while it runs (ADR 027 §1.2). The
+routes with `takesRunWrites` stage them: the card+source write and its
+octet-stream spelling, the card+source `DELETE`, the card+json create, patch
+and `DELETE`, the operations envelope (`_operations`) and the atomic write
+(`_atomic`). Every other run-token write (any `PUT`, `PATCH`, `POST` or
+`DELETE`) to a route without `takesRunWrites` is refused with 403 before the
+route runs, and logged as `run-token call <method> <url> refused: … wrote
+through a route that doesn't stage its writes`. Each staged write lands in the
 run's **overlay**, `run_overlay_files` in Postgres, one row per file keyed by
 run, attempt, realm (`granted_realm`: '' for the automation's own realm, or
 the URL of another realm the run writes) and realm-local path, with the bytes
@@ -919,14 +919,28 @@ What goes through it, for a run-token call in the run's own realm
   its commit stages the batch's result with `stageRunOverlayFiles`, in one
   transaction, instead of writing the realm. So the operation runs against
   the overlay's view of the file, and a second `appendLine` adds to what the
-  first staged. A `delete` operation is refused (403 `run-write-not-staged`),
-  since the overlay can't hold a removal; a result the overlay refuses
-  answers with the status and code below (`run-write-refused` where the
-  commit has no code for it). A `callApi` entry still
+  first staged. A `delete` operation stages the card's removal (below). A
+  result the overlay refuses answers with the status and code below
+  (`run-write-refused` where the commit has no code for it). A `callApi` entry still
   runs at once and isn't staged. The envelope still resolves each entry, and
   runs its `read` and `readSource` entries, against the realm and its index:
   a declared operation on a card created in this run doesn't resolve, and a
   read entry answers the realm's version (`docs/adr/remediation/027.md`).
+- **Removals** (the card+json `DELETE`, the card+source `DELETE` behind
+  `realm.fs.delete`, and a `delete` operation): each stages the file's
+  removal, an overlay row with `removed` set and no bytes, instead of
+  removing it. A `delete` the card's type declares as something else, such as
+  a soft delete, is carried out through `#runBatchCore` and stages its result
+  instead. A removal counts against the `writes` cap as a write does, and a
+  later write at the path replaces it, as a removal replaces a staged write.
+  The run may not remove what it may not write, judged by what the realm
+  stores at the path (`Realm.#runMayNotRemove`): `realm.json`, a module or a
+  file at a module's name, the realm's policy card, and a RealmPolicy or
+  automation card (403 `forbidden-path`). A path the run doesn't see is 404.
+  The commit sends each removal as a `delete` entry with `rawSource` set,
+  which removes the file verbatim in the same batch as the run's writes, and
+  removes nothing where the realm no longer holds the file. A Preview keeps
+  its removals with its batch, listed with `removed: true` and no bytes.
 
 Every staged write meets the same checks (`Realm.#stageRunFiles`), and they
 include every check the commit makes of a file on its own, in the commit's
@@ -972,18 +986,20 @@ read of a file and its commit.
 And the run's reads:
 
 - **File reads** (`realm.fs.readText`, `exists`): a card+source `GET` or
-  `HEAD` of a path the attempt staged answers with the staged bytes; any other
-  path reads the realm as usual.
+  `HEAD` of a path the attempt staged answers with the staged bytes, and of a
+  path it staged the removal of answers 404, as do the raw file read and the
+  file-meta read; any other path reads the realm as usual.
 - **Listings** (`realm.fs.list`): a directory listing adds the files the
   attempt staged under it, and the directories they make, beside the realm's
-  own entries. A directory only staged files make is listed for the run.
+  own entries, and leaves out each file it staged the removal of. A
+  directory only staged files make is listed for the run.
 - **`cards.get`**: a card+json `GET` of a card the attempt staged answers
   with the staged document (`Realm.#stagedCardResource`): its resource with
   the card's id, its own link, its type's module resolved against the card,
   and `realmURL` and `realmInfo`, never cached. It has no computed fields
   and no expanded links, since staged files aren't indexed. A card the run
   created is read this way too. A staged `.json` that isn't a card document
-  answers 422, never the realm's version.
+  answers 422, never the realm's version, and a card the run removed answers 404.
 - **Operations** (`operations.invoke`, `operations.invokeBatchOperation`):
   `handleOperations` resolves a run's batch against `Realm.#runOperationCore`,
   the realm's operation core with each card the attempt staged answered from
@@ -1000,15 +1016,19 @@ And the run's reads:
   that isn't a card document is no card to an entry, and a `read` of it
   answers 422, as the card+json `GET` does. A transform program reads a
   staged card as not indexed (`#runBatchCore`'s `indexedCardValues`), so it
-  never sees the realm row's computed or linked values. An entry that finds
-  its targets with a query searches the index, as `cards.search` does.
+  never sees the realm row's computed or linked values. A card or file the
+  attempt staged the removal of isn't there to any entry. An entry that finds
+  its targets with a query searches the index, as `cards.search` does, and
+  leaves out what the run removed.
 - **`cards.search`** runs on the index, and answers each card the attempt
   staged as staged (`Realm.#withStagedCards`): its attributes,
   relationships and type come from the staged document, and the rest of what
   the search answered for it stays. Its attributes are the staged ones, so a
   staged hit carries no computed fields; read it with `cards.get`, which
   computes them from the staged values. A hit whose staged file isn't a card
-  document keeps the index's version. Which cards match, and their order, are
+  document keeps the index's version. A card or file the attempt staged the
+  removal of is left out (`Realm.#withoutRunRemovals`), with the page's counts
+  still the index's. Which cards match, and their order, are
   the index's, so **a search won't find a card created in this run, and
   won't match on a value this run changed**; a card it returns staged may no
   longer match the query. This is the decided shape (ADR 027 §1.3), not a

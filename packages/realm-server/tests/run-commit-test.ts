@@ -170,6 +170,87 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  async function removeFile(token: string, path: string) {
+    let response = (await realm.handle(
+      new Request(`${realmURL.href}${path}`, {
+        method: 'DELETE',
+        headers: { Accept: SOURCE, Authorization: `Bearer ${token}` },
+      }),
+    ))!;
+    return response.status;
+  }
+
+  test('a commit removes each file the run staged the removal of, in the same batch as its writes', async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+    );
+    assert.strictEqual(await stage(token, 'kept.txt', 'written'), 204);
+    assert.strictEqual(await removeFile(token, 'notes.txt'), 204);
+    assert.strictEqual(await stage(token, 'scratch.txt', 'only staged'), 204);
+    assert.strictEqual(
+      await removeFile(token, 'scratch.txt'),
+      204,
+      'a run removes a file only it staged',
+    );
+    let before = await latestIndexJobId();
+
+    let committed = await commit(token);
+    assert.strictEqual(committed.status, 200, JSON.stringify(committed.json));
+    assert.deepEqual(committed.json.data.attributes.files, [
+      'kept.txt',
+      'notes.txt',
+      'scratch.txt',
+    ]);
+    assert.strictEqual(
+      (await read(session(), 'notes.txt')).status,
+      404,
+      'the realm’s file is removed',
+    );
+    assert.strictEqual(
+      (await read(session(), 'scratch.txt')).status,
+      404,
+      'a removal of a file the realm never held removes nothing',
+    );
+    assert.deepEqual(await read(session(), 'kept.txt'), {
+      status: 200,
+      text: 'written',
+    });
+    assert.strictEqual(
+      (await latestIndexJobId()) - before,
+      1,
+      'the writes and the removal land in one index pass',
+    );
+    assert.strictEqual(await overlayCount(run.id), 0, 'the overlay is gone');
+  });
+
+  test('a removal and an empty file are told apart when a commit is claimed', async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+    );
+    let key = { runId: run.id, attempt: 1, grantedRealm: '' };
+    assert.strictEqual(await stage(token, 'empty.txt', ''), 204);
+    let read1 = await runOverlayFiles(dbAdapter, key);
+    assert.strictEqual(await removeFile(token, 'empty.txt'), 204);
+    let read2 = await runOverlayFiles(dbAdapter, key);
+    assert.deepEqual(
+      read2.map(({ path, removed }) => ({ path, removed })),
+      [{ path: 'empty.txt', removed: true }],
+    );
+    assert.deepEqual(
+      await claimRunOverlayCommit(dbAdapter, key, realm.url, read1),
+      { kind: 'overlay-changed' },
+      'the removal staged after the read refuses the claim',
+    );
+    assert.deepEqual(
+      await claimRunOverlayCommit(dbAdapter, key, realm.url, read2),
+      { kind: 'claimed', decided: false },
+    );
+  });
+
   test('the files a commit creates are recorded as its run’s automation’s, and a file it only changes is not', async function (assert) {
     let { token, run } = await createAutomationRunToken(
       dbAdapter,

@@ -11,6 +11,12 @@
 // realm's limit for its kind, so a run's overlay holds at most that many
 // files of that size, and the overlay is gone when the run ends.
 //
+// A row can stage a removal instead (`removed`): it holds no bytes, the run's
+// reads find nothing at its path, and the run's commit removes the file. A
+// removal counts against the `writes` cap as a write does. Staging a write at
+// a path the run removed replaces the removal, as staging a removal replaces
+// a write.
+//
 // A run that may write another realm its card names (ADR 026 §1.6) stages
 // those writes in the same overlay, each row naming the realm it is for
 // (`granted_realm`, '' for the automation's own realm). Each realm reads and
@@ -75,14 +81,32 @@ export type RunOverlayStageResult =
   // which no realm can hold.
   | { kind: 'path-clash'; path: string; clash: string };
 
-// One staged file, as the overlay holds it.
+// What the attempt staged at one path: a file's bytes, or the file's
+// removal.
+export type RunOverlayEntry =
+  | { kind: 'file'; content: Uint8Array<ArrayBuffer> }
+  | { kind: 'removed' };
+
+// One path to stage, as `stageRunOverlayFiles` takes it: the file's new
+// bytes, or `removed` to stage the file's removal.
+export type RunOverlayChange =
+  | { path: string; content: Uint8Array; removed?: undefined }
+  | { path: string; removed: true; content?: undefined };
+
+// One staged path, as the overlay holds it. A staged removal has `removed`
+// set and empty `content`.
 export interface RunOverlayFile {
   path: string;
   content: Uint8Array<ArrayBuffer>;
-  // The MD5 of the content, as Postgres computes it, which a commit's claim
-  // compares to the files it read.
+  removed: boolean;
+  // The MD5 of the content, as Postgres computes it, or `removed` for a
+  // staged removal, which a commit's claim compares to the files it read.
   md5: string;
 }
+
+// The hash a commit's claim compares a staged path by. A removal and an empty
+// file hold the same bytes, so a removal hashes apart from any content.
+const STAGED_HASH = "CASE WHEN removed THEN 'removed' ELSE md5(content) END";
 
 // The most bytes an attempt's overlay holds, all its staged files together.
 // The overlay is stored inline and its commit reads every staged file into
@@ -126,18 +150,25 @@ export type RunOverlayStageFilesResult =
 // Stages every one of `files` in the attempt's overlay for the key's realm,
 // or none of them: one transaction holds the run's row lock for the checks
 // and every insert. The checks are `stageRunOverlayFile`'s, applied to the
-// overlay as these files leave it: the files it holds in every realm, these
+// overlay as these files leave it: the paths it holds in every realm, these
 // included, stay within `writesCap`, and their bytes within `maxBytes`. A
-// path named twice stages its last content. A path clashes only with a path
-// staged for the same realm.
+// change with `removed` set stages the file's removal, which holds no bytes.
+// A path named twice stages its last change. A path clashes only with a path
+// staged for the same realm, a removal included.
 export async function stageRunOverlayFiles(
   dbAdapter: DBAdapter,
   key: RunOverlayKey,
-  files: { path: string; content: Uint8Array }[],
+  files: RunOverlayChange[],
   writesCap: number,
   maxBytes = RUN_OVERLAY_MAX_BYTES,
 ): Promise<RunOverlayStageFilesResult> {
-  let byPath = new Map(files.map(({ path, content }) => [path, content]));
+  // A removal maps to undefined: it stages no bytes.
+  let byPath = new Map<string, Uint8Array | undefined>(
+    files.map(({ path, content, removed }) => [
+      path,
+      removed ? undefined : content,
+    ]),
+  );
   return await dbAdapter.withTransaction(async (txQuery) => {
     let [run] = await txQuery([
       'SELECT state, attempt, commit_started_at FROM automation_runs WHERE id =',
@@ -187,14 +218,14 @@ export async function stageRunOverlayFiles(
       )
       .reduce((sum, row) => sum + Number(row.size), 0);
     for (let content of byPath.values()) {
-      bytes += content.byteLength;
+      bytes += content?.byteLength ?? 0;
     }
     if (bytes > maxBytes) {
       return { kind: 'over-bytes', limit: maxBytes } as const;
     }
     for (let [path, content] of byPath) {
       await txQuery([
-        'INSERT INTO run_overlay_files (run_id, attempt, granted_realm, path, content, size) VALUES (',
+        'INSERT INTO run_overlay_files (run_id, attempt, granted_realm, path, content, size, removed) VALUES (',
         param(key.runId),
         ',',
         param(key.attempt),
@@ -203,25 +234,28 @@ export async function stageRunOverlayFiles(
         ',',
         param(path),
         ', decode(',
-        param(toBase64(content)),
+        param(toBase64(content ?? new Uint8Array())),
         ", 'base64'),",
-        param(content.byteLength),
-        ') ON CONFLICT (run_id, attempt, granted_realm, path) DO UPDATE SET content = EXCLUDED.content, size = EXCLUDED.size, updated_at = now()',
+        param(content?.byteLength ?? 0),
+        ',',
+        param(content === undefined),
+        ') ON CONFLICT (run_id, attempt, granted_realm, path) DO UPDATE SET content = EXCLUDED.content, size = EXCLUDED.size, removed = EXCLUDED.removed, updated_at = now()',
       ]);
     }
     return { kind: 'staged', created } as const;
   });
 }
 
-// The bytes the attempt staged at `path` for the key's realm, or undefined
-// when it staged nothing there.
+// What the attempt staged at `path` for the key's realm: the file's bytes,
+// its removal, or undefined when it staged nothing there. A removal means the
+// run reads nothing at `path`, whatever the realm holds there.
 export async function readRunOverlayFile(
   dbAdapter: DBAdapter,
   key: RunOverlayKey,
   path: string,
-): Promise<Uint8Array<ArrayBuffer> | undefined> {
+): Promise<RunOverlayEntry | undefined> {
   let [row] = await query(dbAdapter, [
-    "SELECT encode(content, 'base64') AS content FROM run_overlay_files WHERE run_id =",
+    "SELECT encode(content, 'base64') AS content, removed FROM run_overlay_files WHERE run_id =",
     param(key.runId),
     'AND attempt =',
     param(key.attempt),
@@ -230,16 +264,41 @@ export async function readRunOverlayFile(
     'AND path =',
     param(path),
   ]);
-  return row ? fromBase64(String(row.content)) : undefined;
+  if (!row) {
+    return undefined;
+  }
+  return row.removed === true
+    ? { kind: 'removed' }
+    : { kind: 'file', content: fromBase64(String(row.content)) };
 }
 
-// The realm-local paths the attempt staged for the key's realm under the
-// directory `dir` (a realm-local path with no leading or trailing slash; ''
-// for the realm root), at any depth, in path order.
+// The realm-local paths the attempt staged a file at for the key's realm
+// under the directory `dir` (a realm-local path with no leading or trailing
+// slash; '' for the realm root), at any depth, in path order. A path it
+// staged a removal at isn't among them (see `runOverlayRemovedPathsUnder`).
 export async function runOverlayPathsUnder(
   dbAdapter: DBAdapter,
   key: RunOverlayKey,
   dir: string,
+): Promise<string[]> {
+  return await stagedPathsUnder(dbAdapter, key, dir, false);
+}
+
+// The realm-local paths the attempt staged a removal at for the key's realm
+// under the directory `dir`, as `runOverlayPathsUnder` reads `dir`.
+export async function runOverlayRemovedPathsUnder(
+  dbAdapter: DBAdapter,
+  key: RunOverlayKey,
+  dir: string,
+): Promise<string[]> {
+  return await stagedPathsUnder(dbAdapter, key, dir, true);
+}
+
+async function stagedPathsUnder(
+  dbAdapter: DBAdapter,
+  key: RunOverlayKey,
+  dir: string,
+  removed: boolean,
 ): Promise<string[]> {
   let rows = await query(dbAdapter, [
     'SELECT path FROM run_overlay_files WHERE run_id =',
@@ -248,19 +307,21 @@ export async function runOverlayPathsUnder(
     param(key.attempt),
     'AND granted_realm =',
     param(key.grantedRealm),
+    removed ? 'AND removed' : 'AND NOT removed',
     ...(dir ? ['AND starts_with(path,', param(`${dir}/`), ')'] : []),
     'ORDER BY path',
   ]);
   return rows.map((row) => String(row.path));
 }
 
-// Every file the attempt staged for the key's realm, in path order.
+// Every path the attempt staged for the key's realm, a file or a removal, in
+// path order.
 export async function runOverlayFiles(
   dbAdapter: DBAdapter,
   key: RunOverlayKey,
 ): Promise<RunOverlayFile[]> {
   let rows = await query(dbAdapter, [
-    "SELECT path, encode(content, 'base64') AS content, md5(content) AS md5 FROM run_overlay_files WHERE run_id =",
+    `SELECT path, encode(content, 'base64') AS content, removed, ${STAGED_HASH} AS md5 FROM run_overlay_files WHERE run_id =`,
     param(key.runId),
     'AND attempt =',
     param(key.attempt),
@@ -271,6 +332,7 @@ export async function runOverlayFiles(
   return rows.map((row) => ({
     path: String(row.path),
     content: fromBase64(String(row.content)),
+    removed: row.removed === true,
     md5: String(row.md5),
   }));
 }
@@ -319,9 +381,8 @@ export async function countRunOverlayFiles(
 // committed, and the realm has never claimed its commit before; only while
 // every realm that claimed before it has landed, and, for the automation's
 // own realm, every other realm the attempt staged files for; and only when
-// the attempt's
-// overlay still holds exactly `files` for the key's realm, compared by path
-// and content hash. The first realm to claim also claims the run's commit
+// the attempt's overlay still holds exactly `files` for the key's realm,
+// compared by path and staged hash (a removal's apart from any content). The first realm to claim also claims the run's commit
 // (`commit_started_at`), which stops the run staging anything else and stops
 // a retry taking the run over. The run's row is locked for the checks and
 // the claim, so the files read are the files the batch sends.
@@ -457,7 +518,7 @@ export async function claimRunOverlayCommit(
       } as const;
     }
     let rows = await txQuery([
-      'SELECT path, md5(content) AS md5 FROM run_overlay_files WHERE run_id =',
+      `SELECT path, ${STAGED_HASH} AS md5 FROM run_overlay_files WHERE run_id =`,
       param(key.runId),
       'AND attempt =',
       param(key.attempt),

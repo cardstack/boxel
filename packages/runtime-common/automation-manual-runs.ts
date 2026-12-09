@@ -211,6 +211,8 @@ export interface StagedRunFile {
   // Local to the file's realm.
   path: string;
   size: number;
+  // Set when the Preview staged the file's removal, which has no bytes.
+  removed?: true;
   // The URL another realm the run writes is served at, when the file was
   // staged there (ADR 026 §1.6); absent for the automation's own realm.
   realm?: string;
@@ -640,13 +642,14 @@ async function listAutomationPreviewFiles(
   runId: string,
 ): Promise<StagedRunFile[]> {
   let rows = await query(dbAdapter, [
-    'SELECT granted_realm, path, size FROM automation_preview_files WHERE run_id =',
+    'SELECT granted_realm, path, size, removed FROM automation_preview_files WHERE run_id =',
     param(runId),
     'ORDER BY granted_realm, path',
   ]);
   return rows.map((row) => ({
     path: String(row.path),
     size: Number(row.size),
+    ...(row.removed === true ? { removed: true as const } : {}),
     ...(row.granted_realm ? { realm: String(row.granted_realm) } : {}),
   }));
 }
@@ -659,7 +662,8 @@ export type AutomationPreviewFileRead =
 // run's realm: at `path` in the automation's own realm, or in `stagedRealm`,
 // another realm the Preview wrote (the URL it is served at). `missing` when
 // there's no such run, or the Preview kept no file there (it staged none
-// there, or a later Preview replaced its batch).
+// there, it staged the file's removal, or a later Preview replaced its
+// batch).
 export async function readAutomationPreviewFile(
   dbAdapter: DBAdapter,
   {
@@ -691,6 +695,7 @@ export async function readAutomationPreviewFile(
     param(stagedRealm ?? ''),
     'AND path =',
     param(path),
+    'AND NOT removed',
   ]);
   return row
     ? { ok: true, content: fromBase64(String(row.content)) }
