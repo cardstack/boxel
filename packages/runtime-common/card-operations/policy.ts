@@ -1468,7 +1468,7 @@ async function compileDocument(
       let granted = grantedOperation(
         definition,
         operation,
-        chain[0] === env.typeKey(realmPathRef),
+        env.typeKey(resolved) === env.typeKey(realmPathRef),
       );
       if (!granted) {
         issue(
@@ -2175,8 +2175,9 @@ function splitTypeKey(key: string): ResolvedCodeRef | undefined {
 // stored-bytes read is never a declaration's, since the realm answers it
 // before reading any definition.
 // `isRealmPath` says whether the rule's type is `RealmPath` itself, judged by
-// the first key of its adoption chain, which alone carries the history
-// operations. A type of that name in some other module carries none.
+// the key of the type the rule resolved to, since `RealmPath` is no card and
+// records no adoption chain. It alone carries the history operations; a type
+// of that name in some other module carries none.
 function grantedOperation(
   definition: Definition,
   name: string,
