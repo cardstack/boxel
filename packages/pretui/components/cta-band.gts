@@ -187,16 +187,16 @@ export class CtaBand extends Component<CtaBandSignature> {
           --pretui-tone-on: var(--primary-foreground);
         }
         .pretui-cta[data-tone='info'] {
-          --pretui-tone: var(--pretui-info, var(--boxel-blue));
-          --pretui-tone-on: var(--pretui-on-info, var(--background));
+          --pretui-tone: var(--info);
+          --pretui-tone-on: var(--info-foreground);
         }
         .pretui-cta[data-tone='success'] {
-          --pretui-tone: var(--success, var(--boxel-success));
-          --pretui-tone-on: var(--pretui-on-success, var(--background));
+          --pretui-tone: var(--success);
+          --pretui-tone-on: var(--success-foreground);
         }
         .pretui-cta[data-tone='warning'] {
-          --pretui-tone: var(--warning, var(--boxel-warning));
-          --pretui-tone-on: var(--pretui-on-warning, var(--background));
+          --pretui-tone: var(--warning);
+          --pretui-tone-on: var(--warning-foreground);
         }
         .pretui-cta[data-tone='danger'] {
           --pretui-tone: var(--destructive);
@@ -214,11 +214,7 @@ export class CtaBand extends Component<CtaBandSignature> {
         .pretui-cta[data-appearance='accent'] {
           background: var(--pretui-tone);
           --pretui-band-ink: var(--pretui-tone-on);
-          --pretui-band-ink-quiet: color-mix(
-            in oklch,
-            var(--pretui-tone-on) 72%,
-            var(--pretui-tone)
-          );
+          --pretui-band-ink-quiet: var(--pretui-tone-on);
           box-shadow: 0 0 0 1px
               color-mix(in oklch, var(--pretui-tone) 70%, var(--border)),
             var(--pretui-edge-highlight, inset 0 1px 0 rgb(255 255 255 / 0.14));
@@ -261,6 +257,12 @@ export class CtaBand extends Component<CtaBandSignature> {
           );
           box-shadow: 0 0 0 1px
             color-mix(in oklch, var(--pretui-tone) 40%, var(--border));
+        }
+        /* 60% amber into a light foreground falls below 4.5:1 on the dark
+           tinted surface; the theme's ink holds in both modes. */
+        .pretui-cta[data-tone='attention'][data-appearance='filled'],
+        .pretui-cta[data-tone='attention'][data-appearance='filled-outlined'] {
+          --pretui-band-ink: var(--attention-ink);
         }
         .pretui-cta[data-appearance='plain'] {
           background: transparent;

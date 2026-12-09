@@ -44,7 +44,7 @@ No APG pattern. What matters is the name.
 
 ## Theming
 
-`--pretui-mark-hue` (set from the tone: `--destructive` by default, or `--primary`, `--pretui-info`, `--success`, `--warning`, `--attention`, `--muted-foreground`), `--pretui-badge-ink` (the number, default `--card`), `--pretui-badge-ring` (the separating ring, default `--card`), `--foreground` (ink on warning and attention hues), `--font-sans` and `--text-ui-xs`.
+`--pretui-mark-hue` (set from the tone: `--destructive` by default, or `--primary`, `--info`, `--success`, `--warning`, `--attention`, `--muted-foreground`), `--pretui-badge-ink` (the number; defaults to the tone's foreground partner, such as `--destructive-foreground`, or `--card` on the neutral hue; a caller that sets its own `--pretui-mark-hue` sets this too), `--pretui-badge-ring` (the separating ring, default `--card`), `--font-sans` and `--text-ui-xs`.
 
 The ring mixes against `--card`, so the mark reads as cut out of the control in any theme. The 1.125rem height, the 0.5rem dot and the half-out corner offset are fixed.
 

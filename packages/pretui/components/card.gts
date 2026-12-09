@@ -337,16 +337,16 @@ export class Card extends Component<CardSignature> {
           --pretui-tone-on: var(--primary-foreground);
         }
         .pretui-card[data-tone='info'] {
-          --pretui-tone: var(--pretui-info, var(--boxel-blue));
-          --pretui-tone-on: var(--pretui-on-info, var(--background));
+          --pretui-tone: var(--info);
+          --pretui-tone-on: var(--info-foreground);
         }
         .pretui-card[data-tone='success'] {
-          --pretui-tone: var(--success, var(--boxel-success));
-          --pretui-tone-on: var(--pretui-on-success, var(--background));
+          --pretui-tone: var(--success);
+          --pretui-tone-on: var(--success-foreground);
         }
         .pretui-card[data-tone='warning'] {
-          --pretui-tone: var(--warning, var(--boxel-warning));
-          --pretui-tone-on: var(--pretui-on-warning, var(--background));
+          --pretui-tone: var(--warning);
+          --pretui-tone-on: var(--warning-foreground);
         }
         .pretui-card[data-tone='danger'] {
           --pretui-tone: var(--destructive);

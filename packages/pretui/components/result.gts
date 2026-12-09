@@ -26,11 +26,11 @@ const STATUSES: readonly ResultStatus[] = [
 // page is information, a refused one a warning, a server failure danger.
 const HUES: Record<ResultStatus, string> = {
   success: 'var(--success)',
-  info: 'var(--pretui-info)',
+  info: 'var(--info)',
   warning: 'var(--warning)',
   danger: 'var(--destructive)',
   '403': 'var(--warning)',
-  '404': 'var(--pretui-info)',
+  '404': 'var(--info)',
   '500': 'var(--destructive)',
 };
 

@@ -324,6 +324,7 @@ export default class AiAssistantPanel extends Component<Signature> {
         --pretui-primary-ink: var(--boxel-highlight);
         --pretui-link: var(--boxel-highlight);
         --success: var(--boxel-highlight);
+        --success-foreground: var(--boxel-dark);
         --success-ink: var(--boxel-highlight);
         --destructive: var(--boxel-danger);
         --destructive-ink: color-mix(
