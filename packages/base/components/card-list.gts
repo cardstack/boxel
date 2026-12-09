@@ -18,6 +18,7 @@ import TriangleAlert from '@cardstack/boxel-icons/triangle-alert';
 
 import { cn } from '@cardstack/boxel-ui/helpers';
 
+import { FormatDate } from '@cardstack/pretui/components/format-date';
 import { Pagination } from '@cardstack/pretui/components/pagination';
 
 import {
@@ -50,6 +51,10 @@ interface Signature {
     format: Format;
     cards?: BoxComponent[];
     viewOption?: string;
+    // The `meta` timestamp to caption each result with (the date of the active
+    // sort). Asking for it adds a sparse `item` to each row, since prerendered
+    // HTML carries no dates.
+    dateKey?: 'lastModified' | 'resourceCreatedAt';
     // Page controls, 1-based, for a query that names a `page.size`. The
     // controls render only when `onPageChange` is passed and the results span
     // more than one page; the caller owns the page and puts it on the query.
@@ -86,7 +91,10 @@ export default class CardList extends Component<Signature> {
   // matches the default, so this is behavior-preserving there while keeping a
   // non-`fitted` caller working. Only read under `{{#if @query}}`.
   private get searchResultsQuery(): SearchEntryWireQuery {
-    let query = searchEntryWireQueryFromQuery(this.args.query!);
+    let query = searchEntryWireQueryFromQuery(
+      this.args.query!,
+      this.args.dateKey ? { fields: ['html', 'item.cardTitle'] } : undefined,
+    );
     if (!isValidPrerenderedHtmlFormat(this.args.format)) {
       return { ...query, realms: this.args.realms };
     }
@@ -102,6 +110,14 @@ export default class CardList extends Component<Signature> {
       },
     };
   }
+
+  private entryDate = (
+    entry: RenderableSearchEntryLike,
+  ): number | undefined => {
+    let key = this.args.dateKey;
+    let value = key ? entry.item?.meta?.[key] : undefined;
+    return typeof value === 'number' ? value : undefined;
+  };
 
   private get listClass(): string {
     let view = this.args.viewOption;
@@ -256,6 +272,7 @@ export default class CardList extends Component<Signature> {
                   instance-error=entry.isError
                   clickable=(if this.cardCrudFunctions.viewCard true false)
                   fallback=(this.shouldRenderFallback entry)
+                  dated=(if (this.entryDate entry) true false)
                 }}
                 data-test-instance-error={{entry.isError}}
                 data-test-cards-grid-item={{removeFileExtension entry.id}}
@@ -333,6 +350,16 @@ export default class CardList extends Component<Signature> {
                 {{else}}
                   <entry.component />
                 {{/if}}
+                {{#let (this.entryDate entry) as |date|}}
+                  {{#if date}}
+                    <FormatDate
+                      class='card-date'
+                      @date={{date}}
+                      @dateStyle='medium'
+                      data-test-card-date
+                    />
+                  {{/if}}
+                {{/let}}
               </li>
             {{else}}
               {{#if results.isLoading}}
@@ -413,6 +440,18 @@ export default class CardList extends Component<Signature> {
         gap: var(--boxel-sp) var(--boxel-sp-lg);
         width: var(--item-width);
         height: var(--item-height);
+      }
+      /* The card keeps its cell size; the sort's date takes a row under it. */
+      .boxel-card-list-item.dated {
+        display: grid;
+        grid-template-rows: var(--item-height) auto;
+        gap: var(--boxel-sp-4xs);
+        height: auto;
+      }
+      .card-date {
+        font-size: var(--boxel-font-size-xs);
+        line-height: var(--boxel-line-height-xs);
+        color: var(--muted-foreground);
       }
       .boxel-card-list-item.clickable {
         cursor: pointer;

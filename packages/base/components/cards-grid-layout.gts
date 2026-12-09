@@ -144,6 +144,16 @@ export default class CardsGridLayout extends Component<Signature> {
     this.contentElement?.scrollTo({ top: 0 });
   };
 
+  // The date worth showing on each card is the one the list is sorted by.
+  private get dateKey(): 'lastModified' | 'resourceCreatedAt' | undefined {
+    let by = this.args.activeSort?.sort[0]?.by;
+    return by === 'lastModified'
+      ? 'lastModified'
+      : by === 'createdAt'
+        ? 'resourceCreatedAt'
+        : undefined;
+  }
+
   <template>
     <section class='boxel-cards-grid-layout' ...attributes>
       {{#unless (eq @displaySidebar false)}}
@@ -275,6 +285,7 @@ export default class CardsGridLayout extends Component<Signature> {
             @format={{@format}}
             @cards={{@activeFilter.cards}}
             @viewOption={{@activeViewId}}
+            @dateKey={{this.dateKey}}
             @page={{@page}}
             @onPageChange={{if @onPageChange this.changePage}}
             inert={{if @isContentInert true false}}
