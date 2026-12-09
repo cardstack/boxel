@@ -1690,6 +1690,7 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
                   @realmURL={{this.configRealmURL}}
                   @items={{@fields.hostRoutingRules}}
                   @createRule={{this.createRoutingRule}}
+                  @context={{@context}}
                 />
               {{else}}
                 <Field />

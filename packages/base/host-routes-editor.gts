@@ -61,6 +61,7 @@ import {
   parseCardIdPattern,
   parseRedirectTargetTemplate,
   parseRoutePathPattern,
+  RealmPaths,
   redirectTargetHasParam,
   REDIRECT_STATUS_CODES,
   DEFAULT_REDIRECT_STATUS,
@@ -132,6 +133,36 @@ const KIND_DESCRIPTIONS: Record<RouteKind, string> = {
   'field-match':
     'The address holds a field value, such as a slug. The route shows the card whose field has that value, so one route serves many cards.',
 };
+
+// A top-level rule whose path is one of these names a status page, not an
+// address: its `card` is the id of the card the site shows with that
+// status. A real address starts with `/`, so neither can be one. The editor
+// shows these rules as `StatusPageField`s, never as routes.
+type StatusPagePath = '404' | '500';
+
+const STATUS_PAGES: {
+  status: StatusPagePath;
+  label: string;
+  hint: string;
+}[] = [
+  {
+    status: '404',
+    label: 'Not found page',
+    hint: 'Visitors see this card when an address has no page. With no card, they see the standard “not found” page.',
+  },
+  {
+    status: '500',
+    label: 'Error page',
+    hint: 'Visitors see this card when a page has an error. With no card, they see the standard error page.',
+  },
+];
+
+function statusPageOf(
+  rule: RoutingRuleField | undefined,
+): StatusPagePath | undefined {
+  let path = rule?.path?.trim();
+  return STATUS_PAGES.find((page) => page.status === path)?.status;
+}
 
 // Which form a route has, from its data alone, as the server reads it: a
 // redirect target wins, then a card id template, then a field match, and a
@@ -490,9 +521,41 @@ class HostRoutesEditorState {
     }
   }
 
+  // The routes: every top-level rule but the status pages.
+  @cached
   get rules(): RoutingRuleField[] {
-    return this.read().rules;
+    return this.read().rules.filter((rule) => !statusPageOf(rule));
   }
+
+  // The rule that names a status page. The server reads the first one.
+  // An arrow function, as `statusPageWarnings` is: a template calls it.
+  statusPageRule = (status: StatusPagePath): RoutingRuleField | undefined => {
+    return this.read().rules.find((rule) => statusPageOf(rule) === status);
+  };
+
+  // The status page rules and what validation says about them. The status
+  // pages are validated apart from the routes, which they take no part in.
+  @cached
+  private get statusPageValidation() {
+    let rules = this.read().rules.filter((rule) => statusPageOf(rule));
+    let validation =
+      rules.length > 0
+        ? this.validate(rules.map((rule) => this.rawRule(rule)))
+        : undefined;
+    return { rules, warnings: validation?.warnings ?? [] };
+  }
+
+  // What validation says about one status page, ready to show.
+  statusPageWarnings = (status: StatusPagePath): string[] => {
+    let { rules, warnings } = this.statusPageValidation;
+    return warnings
+      .filter(
+        (warning) =>
+          (warning.code as string) === 'invalid-status-page' &&
+          statusPageOf(rules[warning.position[0]!]) === status,
+      )
+      .map((warning) => warning.message);
+  };
 
   get realmURL(): URL | undefined {
     return this.read().realmURL;
@@ -1197,6 +1260,7 @@ interface HostRoutesEditorSignature {
     realmURL: URL | undefined;
     items: any;
     createRule: () => RoutingRuleField;
+    context: CardContext | undefined;
   };
 }
 
@@ -1208,12 +1272,52 @@ export class HostRoutesEditor extends GlimmerComponent<HostRoutesEditorSignature
     realmURL: this.args.realmURL,
   }));
 
+  private guid = guidFor(this);
+
   @provide(HostRoutesEditorContextName)
   get routesEditor(): HostRoutesEditorState {
     return this.state;
   }
 
+  private get allRules(): RoutingRuleField[] {
+    return this.args.config.hostRoutingRules ?? [];
+  }
+
+  // The row component of each route. `@items` has one for every rule, the
+  // status pages too.
+  @cached
+  private get routeItems(): unknown[] {
+    let rules = this.allRules;
+    return [...this.args.items].filter(
+      (_item, index) => !statusPageOf(rules[index]),
+    );
+  }
+
+  // The route list knows only the routes. The status pages are kept, after
+  // the routes: their place among the rules has no meaning.
   @action private setRules(rules: RoutingRuleField[]) {
+    this.args.config.hostRoutingRules = [
+      ...rules,
+      ...this.allRules.filter((rule) => statusPageOf(rule)),
+    ];
+  }
+
+  // Names the card of a status page, or with no card removes the page. A
+  // rule that names the page already keeps everything else it holds: only
+  // its `card` changes. With no card, every rule that names the page goes.
+  @action private setStatusPage(status: StatusPagePath, card?: string) {
+    let named = this.allRules.find((rule) => statusPageOf(rule) === status);
+    if (card && named) {
+      named.card = card;
+      return;
+    }
+    let rules = this.allRules.filter((rule) => statusPageOf(rule) !== status);
+    if (card) {
+      let rule = this.args.createRule();
+      rule.path = status;
+      rule.card = card;
+      rules.push(rule);
+    }
     this.args.config.hostRoutingRules = rules;
   }
 
@@ -1256,14 +1360,44 @@ export class HostRoutesEditor extends GlimmerComponent<HostRoutesEditorSignature
           card an address on your published site, such as /about.</p>
       {{/if}}
       <RouteList
-        @items={{@items}}
+        @items={{this.routeItems}}
         @rules={{this.state.rules}}
         @onChange={{this.setRules}}
         @createRule={{@createRule}}
         @addLabel='Add route'
       />
+      <section
+        class='status-pages'
+        aria-labelledby='{{this.guid}}-status-pages'
+        data-test-status-pages
+      >
+        <h3 class='status-pages-title' id='{{this.guid}}-status-pages'>Status
+          pages</h3>
+        {{#each STATUS_PAGES as |page|}}
+          <StatusPageField
+            @page={{page}}
+            @rule={{this.state.statusPageRule page.status}}
+            @warnings={{this.state.statusPageWarnings page.status}}
+            @realmURL={{@realmURL}}
+            @context={{@context}}
+            @onChange={{fn this.setStatusPage page.status}}
+          />
+        {{/each}}
+      </section>
     </div>
     <style scoped>
+      .status-pages {
+        container-type: inline-size;
+        display: grid;
+        gap: var(--boxel-sp-xs);
+        padding-top: var(--boxel-sp-sm);
+        border-top: 1px solid var(--border);
+      }
+      .status-pages-title {
+        font-size: var(--boxel-font-size-sm);
+        font-weight: 600;
+        color: var(--foreground);
+      }
       .empty {
         font-size: var(--boxel-font-size-sm);
         color: var(--muted-foreground);
@@ -1278,6 +1412,282 @@ export class HostRoutesEditor extends GlimmerComponent<HostRoutesEditorSignature
         align-items: center;
         gap: var(--boxel-sp-2xs);
         font-size: var(--boxel-font-size-sm);
+      }
+    </style>
+  </template>
+}
+
+interface StatusPageFieldSignature {
+  Args: {
+    page: (typeof STATUS_PAGES)[number];
+    rule: RoutingRuleField | undefined;
+    warnings: string[];
+    realmURL: URL | undefined;
+    context: CardContext | undefined;
+    // The id of the chosen card, relative to the realm, or nothing to
+    // remove the page.
+    onChange: (card?: string) => void;
+  };
+}
+
+// One status page: the card the site shows with that status, chosen from
+// the realm's cards with the card chooser.
+class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
+  private guid = guidFor(this);
+
+  private get cardId(): string | undefined {
+    return this.args.rule?.card?.trim() || undefined;
+  }
+
+  // The card's URL: the id is relative to the realm, and the file name of
+  // the card is taken as its id.
+  private get cardURL(): string | undefined {
+    let { realmURL } = this.args;
+    if (!this.cardId || !realmURL) {
+      return undefined;
+    }
+    try {
+      return resolveRRIReference(this.cardId, realmURL).replace(/\.json$/, '');
+    } catch {
+      return undefined;
+    }
+  }
+
+  // Read when the field first needs the card, and again when the context
+  // changes: the context can come after the field does.
+  @cached
+  private get cardResource() {
+    return this.args.context?.getCard(this, () => this.cardURL);
+  }
+
+  private get card(): CardDef | undefined {
+    return this.cardURL ? this.cardResource?.card : undefined;
+  }
+
+  // The rule names a card, and the card cannot be loaded.
+  private get cardMissing(): boolean {
+    return Boolean(
+      this.cardId &&
+      !this.card &&
+      (!this.cardURL || this.cardResource?.cardError),
+    );
+  }
+
+  // The rule names the page and no card.
+  private get cardNotNamed(): boolean {
+    return Boolean(this.args.rule && !this.cardId);
+  }
+
+  // What the rule holds besides its card, by the names realm.json has for
+  // them. The field shows none of it, and "Remove" removes it with the rule.
+  private get otherFields(): string | undefined {
+    let { rule } = this.args;
+    if (!rule) {
+      return undefined;
+    }
+    let slot = instanceSlot(rule);
+    let names = [
+      ...(['name', 'redirectTo', 'statusCode', 'parent'] as const).filter(
+        (key) => rule[key] != null && !isBlank(rule[key]),
+      ),
+      ...(['type', 'where', 'match'] as const).filter((key) => {
+        let value = rule[key] as object | null | undefined;
+        return value != null && Object.keys(value).length > 0;
+      }),
+      ...(slot && slot.kind !== 'not-set' ? ['instance'] : []),
+      ...((rule.routes ?? []).length > 0 ? ['routes'] : []),
+    ];
+    return names.length > 0 ? names.join(', ') : undefined;
+  }
+
+  @action private choose() {
+    this.chooseTask.perform();
+  }
+
+  // "Remove" is shown only while the page has a card, so it goes away with
+  // the card. The focus moves to the button that is left.
+  @action private remove(event: Event) {
+    let field = (event.currentTarget as Element | null)?.closest(
+      '[data-status-page]',
+    );
+    this.args.onChange();
+    schedule('afterRender', () => {
+      field
+        ?.querySelector<HTMLButtonElement>('[data-status-page-choose]')
+        ?.focus();
+    });
+  }
+
+  // The same chooser a route's card has, locked to this realm: a status
+  // page's card must be in the realm.
+  private chooseTask = restartableTask(async () => {
+    let realm = this.args.realmURL;
+    let cardId = await chooseCard(
+      { filter: { type: baseCardRef } },
+      { consumingRealm: realm, lockConsumingRealm: realm != null },
+    );
+    if (!cardId || !realm) {
+      return;
+    }
+    let paths = new RealmPaths(realm);
+    if (!paths.inRealm(rri(cardId))) {
+      return;
+    }
+    this.args.onChange(`./${paths.local(rri(cardId)).replace(/\.json$/, '')}`);
+  });
+
+  <template>
+    <PermissionsConsumer as |permissions|>
+      <div
+        class='status-page'
+        data-status-page
+        data-test-status-page={{@page.status}}
+      >
+        <span class='form-label' id='{{this.guid}}-label'>{{@page.label}}</span>
+        <div class='form-value'>
+          <div
+            class='card-picker'
+            role='group'
+            aria-labelledby='{{this.guid}}-label'
+          >
+            {{#if this.card}}
+              <div class='card-slot' data-test-status-page-card>
+                {{#let (getComponent this.card) as |Card|}}
+                  <Card @format='fitted' @displayContainer={{true}} />
+                {{/let}}
+              </div>
+            {{else if @rule}}
+              <code class='card-id' data-test-status-page-card-id>
+                {{if this.cardId this.cardId 'No card'}}
+              </code>
+            {{else if (not permissions.canWrite)}}
+              <span class='none' data-test-status-page-none>Standard page</span>
+            {{/if}}
+            {{#if permissions.canWrite}}
+              <div class='card-actions'>
+                <Button
+                  @tone='neutral'
+                  @appearance='outlined'
+                  @size='s'
+                  @icon={{unless @rule PlusIcon}}
+                  @busy={{this.chooseTask.isRunning}}
+                  @disabled={{not @realmURL}}
+                  {{on 'click' this.choose}}
+                  data-status-page-choose
+                  data-test-status-page-choose
+                >
+                  {{if @rule 'Change card' 'Choose card'}}
+                </Button>
+                {{#if @rule}}
+                  <Button
+                    @tone='neutral'
+                    @appearance='plain'
+                    @size='s'
+                    aria-label='Remove the card of the {{@page.label}}'
+                    {{on 'click' this.remove}}
+                    data-test-status-page-remove
+                  >
+                    Remove
+                  </Button>
+                {{/if}}
+              </div>
+            {{/if}}
+          </div>
+          {{#each @warnings as |warning|}}
+            <Alert @tone='warning' role='status' data-test-status-page-warning>
+              {{warning}}
+            </Alert>
+          {{else}}
+            {{#if this.cardMissing}}
+              <Alert
+                @tone='warning'
+                role='status'
+                data-test-status-page-missing
+              >
+                This card can’t be loaded, so visitors see the standard page.
+                Choose another card.
+              </Alert>
+            {{else if this.cardNotNamed}}
+              <Alert
+                @tone='warning'
+                role='status'
+                data-test-status-page-no-card
+              >
+                This page has no card, so visitors see the standard page. Choose
+                a card.
+              </Alert>
+            {{/if}}
+          {{/each}}
+          {{#if this.otherFields}}
+            <Alert
+              @tone='warning'
+              role='status'
+              data-test-status-page-other-fields
+            >
+              In realm.json, this rule also sets
+              {{this.otherFields}}. The site uses only the card, and “Remove”
+              removes the whole rule.
+            </Alert>
+          {{/if}}
+          <span class='hint' data-test-status-page-hint>{{@page.hint}}</span>
+        </div>
+      </div>
+    </PermissionsConsumer>
+    <style scoped>
+      .status-page {
+        display: grid;
+        grid-template-columns: 8.5rem minmax(0, 1fr);
+        gap: var(--boxel-sp-2xs) var(--boxel-sp-sm);
+        align-items: start;
+        min-width: 0;
+      }
+      .form-label {
+        font-size: var(--boxel-font-size-sm);
+        font-weight: 600;
+        color: var(--foreground);
+        padding-top: var(--boxel-sp-2xs);
+      }
+      .form-value {
+        display: grid;
+        gap: var(--boxel-sp-5xs);
+        min-width: 0;
+      }
+      .card-picker {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--boxel-sp-xs);
+        min-width: 0;
+      }
+      .card-slot {
+        flex: 1 1 16rem;
+        min-width: 0;
+        height: 4rem;
+        container-type: size;
+      }
+      .card-actions {
+        display: flex;
+        gap: var(--boxel-sp-2xs);
+      }
+      .card-id {
+        font-family: var(--font-mono);
+        font-size: var(--boxel-font-size-sm);
+        min-width: 0;
+        overflow-wrap: break-word;
+      }
+      .none,
+      .hint {
+        font-size: var(--boxel-font-size-xs);
+        line-height: var(--boxel-line-height-xs);
+        color: var(--muted-foreground);
+      }
+      .none {
+        padding-top: var(--boxel-sp-2xs);
+      }
+      @container (max-width: 34rem) {
+        .status-page {
+          grid-template-columns: minmax(0, 1fr);
+        }
       }
     </style>
   </template>
