@@ -35,7 +35,7 @@ A tool MUST reach Boxel only through the `RealmAccess` it is handed in its
 realm server's implementation (`packages/realm-server/lib/mcp-realm-access.ts`)
 MUST serve each call through the procedure the call's route shares, with
 the requester the `/mcp` controller built, so the call and the route give one
-answer for one user. A call no implementation serves yet MUST be refused
+answer for one user. A call an implementation does not serve MUST be refused
 `not-implemented` as a value (`realmAccessWith`), never left undefined.
 Every implementation MUST pass the contract suite
 (`src/realm-access-contract.ts`).

@@ -3,22 +3,21 @@
 // caller and returning its result or a `RealmRefusal` as a value (ADR 057
 // §1.1). Whoever mounts the handler implements it: the realm server does so
 // in its own process, over the procedures its routes share, so a call and its
-// route give one answer for one caller; a later standalone server would do so
-// over HTTP, mapping each call to its route, which is why every input and
-// result mirrors the route's request and response.
+// route give one answer for one caller; a standalone server would do so over
+// HTTP, mapping each call to its route, which is why every input and result
+// mirrors the route's request and response.
 //
 // The types here import nothing from the realm's code (ADR 053 §1.2), so they
-// are the contract, not a view of an implementation. Each call's types are
-// settled when the realm serves it through a procedure. Until then they
-// mirror the route's bodies as they are, under the route's name, and a call
-// no implementation serves yet is refused `not-implemented`.
+// are the contract, not a view of an implementation. Each call's input and
+// result mirror its route's bodies, under the route's name, and a call an
+// implementation does not serve is refused `not-implemented`.
 
 import type { McpCaller } from './types.ts';
 
 // Why a call was refused, as a code a tool passes on to the model (ADR 057
 // §1.2). The first nine are the refusals a realm or the realm server makes,
 // named as the connector names them; `not-implemented` is this contract's own,
-// for a call the implementation doesn't serve yet; `unavailable` is for a
+// for a call the implementation does not serve; `unavailable` is for a
 // call the implementation could not make at all.
 export const REALM_REFUSAL_CODES = [
   'authentication-required',
@@ -77,11 +76,10 @@ export interface WorkspaceList {
   workspaces: Workspace[];
 }
 
-// --- The other calls, typed from their routes' bodies as they are ----------
+// --- The other calls, typed from their routes' bodies ----------------------
 //
-// Each is settled when its route is served through a procedure and the first
-// tool that needs it is built; a change then is a change to this file and the
-// contract suite alone. A JSON:API body is carried as it is.
+// A change to one is a change to this file and the contract suite alone. A
+// JSON:API body is carried as it is.
 
 export interface JsonApiResource {
   id?: string;
@@ -375,7 +373,7 @@ export function realmAccessWith<C extends McpCaller>(
       implementation ??
       (async (): Promise<RealmRefusal> => ({
         refused: 'not-implemented',
-        message: `${call} is not available yet`,
+        message: `${call} is not supported by this server`,
       }));
   }
   return access as RealmAccess<C>;
