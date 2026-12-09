@@ -2186,6 +2186,65 @@ return 'done';`,
       );
       assert.deepEqual(sourceRequests, [], 'nothing is fetched');
     });
+
+    test('falls back to realm-server /_download-external when browser CORS blocks direct fetch', async function (assert) {
+      let corsBlockedURL = 'https://r2-nocors.example/outputs/cat.png';
+      let proxiedRequests: Array<{ url: string; maxBytes?: number }> = [];
+      let realmServer = getService('realm-server');
+      let originalDownloadExternal = realmServer.downloadExternal;
+
+      getService('network').virtualNetwork.mount(
+        async (req: Request) => {
+          if (req.url === corsBlockedURL) {
+            throw new TypeError('Failed to fetch');
+          }
+          return null;
+        },
+        { prepend: true },
+      );
+
+      realmServer.downloadExternal = async (args) => {
+        proxiedRequests.push({ url: args.url, maxBytes: args.maxBytes });
+        return new Response(pngBytes, {
+          status: 200,
+          headers: { 'Content-Type': 'image/png' },
+        });
+      };
+
+      try {
+        let command = new RunRealmCodeTool(
+          getService('tool-service').toolContext,
+        );
+        let result = await command.execute({
+          realm: testRealmURL,
+          roomId: '!room:example.com',
+          code: `return await realm.fs.download('${corsBlockedURL}', 'images/cat.png');`,
+        });
+
+        assert.deepEqual(JSON.parse(result.scriptResult!), {
+          path: 'images/cat.png',
+          size: pngBytes.byteLength,
+          saved: true,
+        });
+        assert.strictEqual(
+          proxiedRequests.length,
+          1,
+          'falls back to realmServer.downloadExternal once',
+        );
+        assert.strictEqual(proxiedRequests[0].url, corsBlockedURL);
+        let saved = await getService('network').authedFetch(
+          new URL('images/cat.png', testRealmURL),
+        );
+        assert.strictEqual(saved.status, 200);
+        assert.deepEqual(
+          Array.from(new Uint8Array(await saved.arrayBuffer())),
+          Array.from(pngBytes),
+          'the realm holds the server-proxied bytes',
+        );
+      } finally {
+        realmServer.downloadExternal = originalDownloadExternal;
+      }
+    });
   });
 
   test('resolves paths against the realm root', async function (assert) {
