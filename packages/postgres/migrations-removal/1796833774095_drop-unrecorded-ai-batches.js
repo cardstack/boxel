@@ -1,7 +1,9 @@
 // Drops `unrecorded_ai_batches`. The batch settle job doesn't read
 // OpenRouter's batch list, so nothing writes or reads the table. A submit
-// whose batch never got an `ai_batches` row is reported from
-// `ai_batch_submits`, which records each submit before it is sent.
+// that may have left a batch with no `ai_batches` row is reported to Sentry
+// under the `ai-batch-submit` tag: by the submit handler when it can't learn
+// the outcome, or by the settle job from `ai_batch_submits` when a process
+// stop cut the submit off.
 //
 // `down()` recreates the table empty, with the columns it had before the
 // drop. Its rows aren't restored.
