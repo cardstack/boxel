@@ -469,7 +469,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.strictEqual(timings.renderMs, 0, 'it held no tab time');
     assert.true(
-      timings.waits.tabQueueMs >= 100,
+      timings.waits.tabQueueMs >= 100 - TIMER_SLACK_MS,
       `the wait behind the other run is tab-queue time: ${timings.waits.tabQueueMs} ms`,
     );
 

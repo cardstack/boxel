@@ -118,19 +118,20 @@ module('consumer', (hooks) => {
     // newer one inserts its event first, so the lower seq belongs to the
     // newer xid.
     let olderSeq!: number;
+    let newer!: ReturnType<typeof openTransaction>;
     let older = openTransaction(async (tx) => {
       await tx([`SELECT pg_current_xact_id()`]);
       await sleep(50);
       let newerSeq!: number;
-      let newer = openTransaction(async (newerTx) => {
+      newer = openTransaction(async (newerTx) => {
         newerSeq = await insertEvent(newerTx, other, 'newer.json');
       });
       await sleep(50);
       olderSeq = await insertEvent(tx, realm, 'older.json');
       assert.true(olderSeq > newerSeq, 'the older xid got the later seq');
-      // The older transaction commits first; the newer one stays open.
-      setTimeout(() => newer.commit(), 300);
     });
+    // The older transaction commits first; the newer one stays open until
+    // the test commits it below.
     await older.commit();
 
     assert.strictEqual(
@@ -144,7 +145,7 @@ module('consumer', (hooks) => {
       olderSeq,
       'the position is past the lower seq that is still in flight',
     );
-    await sleep(400);
+    await newer.commit();
     assert.strictEqual(
       await consumer.poll(),
       1,
