@@ -64,9 +64,9 @@ export function heldOAuthTabTokens(): Record<string, string> | undefined {
 
 // The in-memory sessions the tab hands its auth service worker, for the one
 // request the worker asks about, so the images and other assets a command
-// fetches without its own Authorization header still load. Every prerender
-// tab has a browser context, and so a worker, of its own, and a command's
-// tab only ever serves commands holding sessions for the same realms
+// fetches without its own Authorization header still load. A prerender
+// affinity has one browser context, and so one worker, and a command's
+// affinity only ever serves commands holding sessions for the same realms
 // (`toAffinityKey` in the prerender server), so the worker never answers
 // another command's request with them. A run's token is never among them: it
 // stays in the page (ADR 026 §1.2). Undefined when the tab holds none.

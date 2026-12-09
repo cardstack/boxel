@@ -53,5 +53,9 @@ module(basename(import.meta.filename), function () {
     test('refuses a command that names too many realms', async function (assert) {
       await runSharedTest(runCommandTaskTests, assert, {});
     });
+
+    test('leaves out a named realm this realm server does not serve', async function (assert) {
+      await runSharedTest(runCommandTaskTests, assert, {});
+    });
   });
 });

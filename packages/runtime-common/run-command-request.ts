@@ -4,6 +4,7 @@ import {
   ensureFullMatrixUserId,
   ensureTrailingSlash,
   fetchEffectiveRealmPermissions,
+  fetchRealmPermissions,
   param,
   query,
   type DBAdapter,
@@ -51,8 +52,10 @@ export type PrepareRunCommandResult =
  * session the tab holds, so a command never holds a session its caller didn't
  * ask for: a realm the runner can reach but nobody named stays out of the
  * tab. A public realm needs no session for the command to read it. A named
- * realm the runner has no permissions in refuses the command, naming that
- * realm, rather than running it with less than its caller asked for.
+ * realm this realm server serves but the runner has no permissions in
+ * refuses the command, naming that realm, rather than running it with less
+ * than its caller asked for. A named realm this realm server doesn't serve
+ * is left out.
  */
 export async function prepareRunCommand({
   dbAdapter,
@@ -136,6 +139,15 @@ export async function prepareRunCommand({
       matrixServerName,
     );
     if (userPermissions.length === 0) {
+      // A realm this realm server holds no permissions for is one it
+      // doesn't serve, such as a public realm on another realm server: a
+      // session minted here would reach nothing there, so it is left out.
+      if (
+        url !== normalizedRealmURL &&
+        Object.keys(await fetchRealmPermissions(dbAdapter, parsed)).length === 0
+      ) {
+        continue;
+      }
       return {
         ok: false,
         error: `${runAs} does not have permissions in ${url}`,

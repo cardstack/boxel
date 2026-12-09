@@ -591,6 +591,13 @@ const tests = Object.freeze({
             write: true,
             realm_owner: false,
           },
+          {
+            username: '@bob:localhost',
+            realm_url: 'http://localhost:4201/bob-private/',
+            read: true,
+            write: true,
+            realm_owner: true,
+          },
         ],
         onRunCommand: () => {
           ranPrerender = true;
@@ -709,6 +716,53 @@ const tests = Object.freeze({
 
     assert.strictEqual(result.status, 'error');
     assert.false(ranPrerender, 'the command never ran');
+  },
+  'leaves out a named realm this realm server does not serve': async (
+    assert,
+  ) => {
+    assert.expect(2);
+    let authCall:
+      | { userId: string; permissions: Record<string, unknown> }
+      | undefined;
+    let prerenderCall: { commandInput?: Record<string, any> | null } = {};
+
+    let task = runCommand(
+      makeTaskArgs({
+        dbRows: [
+          {
+            username: '@alice:localhost',
+            realm_url: 'http://localhost:4201/experiments/',
+            read: true,
+            write: true,
+            realm_owner: false,
+          },
+        ],
+        onCreatePrerenderAuth: (userId, permissions) => {
+          authCall = { userId, permissions };
+        },
+        onRunCommand: (args) => {
+          prerenderCall = args;
+        },
+      }),
+    );
+
+    await task({
+      realmURL: 'http://localhost:4201/experiments/',
+      realmUsername: '@alice:localhost',
+      runAs: '@alice:localhost',
+      command: '@cardstack/catalog/commands/noop/default',
+      commandInput: {},
+      realms: ['https://elsewhere.example/public/'],
+      dedupeKey: null,
+      jobInfo: { id: 13 } as any,
+    });
+
+    assert.deepEqual(authCall?.permissions, {
+      'http://localhost:4201/experiments/': ['read', 'write'],
+    });
+    assert.deepEqual(prerenderCall.commandInput?.accessibleRealms, [
+      'http://localhost:4201/experiments/',
+    ]);
   },
 } as SharedTests<{}>);
 

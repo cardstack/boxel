@@ -23,13 +23,14 @@ const LINKED_FIELDS = ['specs', 'skills', 'examples', 'supportingCards'];
 // `collect-submission-files` command reads when it gathers a listing's
 // files. That command holds a session only for the listing's realm and the
 // realms its trigger names, so the submitter's tab, which can already read
-// all of them, names them.
+// all of them, names them. The command also strips these realms' URLs from
+// its files' paths in the PR, so a public realm is named too, though it
+// needs no session.
 //
 // It reads the listing's specs, skills, examples and supporting cards, every
 // card those link to in turn, and the modules they adopt from or a spec
-// points at. Realms the submitter's tab doesn't know, and public realms such
-// as the base realm and the catalog, are left out: neither needs a session
-// the submitter holds.
+// points at. Realms the submitter's tab doesn't know are left out, and so is
+// the base realm, whose modules a submission never copies.
 export async function realmsASubmissionReads(
   listingId: string,
   { network, realm }: { network: NetworkService; realm: RealmService },
@@ -96,18 +97,7 @@ export async function realmsASubmissionReads(
       }
     }
   }
-  let privateRealms: string[] = [];
-  for (let realmURL of [...realms].sort()) {
-    try {
-      await realm.ensureRealmMeta(realmURL);
-    } catch {
-      // A realm whose info doesn't load is kept: it may still be private.
-    }
-    if (!realm.isPublic(realmURL)) {
-      privateRealms.push(realmURL);
-    }
-  }
-  return privateRealms.slice(0, MAX_SUBMISSION_REALMS);
+  return [...realms].sort().slice(0, MAX_SUBMISSION_REALMS);
 }
 
 interface CardDoc {

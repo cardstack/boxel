@@ -27,6 +27,7 @@ import { setupMockMatrix } from '../../helpers/mock-matrix';
 import { setupRenderingTest } from '../../helpers/setup';
 
 const testRealm2URL = 'http://test-realm/test2/';
+const testRealm3URL = 'http://test-realm/test3/';
 
 class StubRealmService extends RealmService {
   get defaultReadableRealm() {
@@ -43,7 +44,7 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
 
   let mockMatrixUtils = setupMockMatrix(hooks, {
     loggedInAs: '@testuser:localhost',
-    activeRealms: [testRealmURL, testRealm2URL],
+    activeRealms: [testRealmURL, testRealm2URL, testRealm3URL],
     autostart: true,
   });
 
@@ -57,6 +58,7 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
     class Listing extends CardDef {
       @field name = contains(StringField);
       @field specs = linksToMany(CardDef);
+      @field examples = linksToMany(CardDef);
     }
 
     await setupIntegrationTestRealm({
@@ -70,6 +72,7 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
             attributes: { name: 'Linked Listing' },
             relationships: {
               'specs.0': { links: { self: `${testRealm2URL}Thing/one` } },
+              'examples.0': { links: { self: `${testRealm3URL}Thing/two` } },
             },
             meta: { adoptsFrom: { module: '../listing', name: 'Listing' } },
           },
@@ -79,7 +82,7 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
     await setupIntegrationTestRealm({
       mockMatrixUtils,
       realmURL: testRealm2URL,
-      // Private, so the walk names it: a public realm needs no session.
+      // A private realm the submitter can read.
       permissions: { '@testuser:localhost': ['read', 'write'] },
       contents: {
         'Thing/one.json': {
@@ -96,9 +99,29 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
         },
       },
     });
+    // A public realm: the walk names it too, since the collect command
+    // strips its URL from the files' paths.
+    await setupIntegrationTestRealm({
+      mockMatrixUtils,
+      realmURL: testRealm3URL,
+      contents: {
+        'Thing/two.json': {
+          data: {
+            type: 'card',
+            attributes: {},
+            meta: {
+              adoptsFrom: {
+                module: '@cardstack/base/card-api',
+                name: 'CardDef',
+              },
+            },
+          },
+        },
+      },
+    });
   });
 
-  test('names the other realms a listing links into in the trigger input', async function (assert) {
+  test('names the other realms a listing links into in the trigger input, public or not', async function (assert) {
     createAndJoinRoom({
       sender: '@testuser:localhost',
       name: 'room-test',
@@ -124,8 +147,8 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
     assert.ok(isBotTriggerEvent(trigger));
     assert.deepEqual(
       (trigger.content.input as Record<string, unknown>).realms,
-      [testRealm2URL],
-      "the trigger names the realm of the listing's spec, and not the listing's own",
+      [testRealm2URL, testRealm3URL],
+      "the trigger names the realms of the listing's spec and example, and not the listing's own",
     );
   });
 

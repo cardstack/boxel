@@ -591,6 +591,9 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
     });
 
     test("a named realm the user can't reach refuses the command", async function (assert) {
+      await insertPermissions(context.dbAdapter, otherRealmURL, {
+        '@someone-else:localhost': ['read', 'write', 'realm-owner'],
+      });
       let response = await runCommandAs(commandWriterUserId, {
         realms: [otherRealmURL.href],
       });
