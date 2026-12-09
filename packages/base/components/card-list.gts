@@ -116,7 +116,8 @@ export default class CardList extends Component<Signature> {
   ): number | undefined => {
     let key = this.args.dateKey;
     let value = key ? entry.item?.meta?.[key] : undefined;
-    return typeof value === 'number' ? value : undefined;
+    // The index stamps these in epoch seconds.
+    return typeof value === 'number' ? value * 1000 : undefined;
   };
 
   private get listClass(): string {
@@ -356,6 +357,7 @@ export default class CardList extends Component<Signature> {
                       class='card-date'
                       @date={{date}}
                       @dateStyle='medium'
+                      @timeStyle='short'
                       data-test-card-date
                     />
                   {{/if}}
