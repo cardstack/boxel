@@ -2302,6 +2302,7 @@ export type {
   RealmEventDelivery,
   FileRef,
   RealmIndexCounts,
+  RealmHostURL,
   RealmInfo,
   TokenClaims,
   RealmSession,

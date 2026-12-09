@@ -11,6 +11,7 @@ import { setContextResponse } from '../middleware/index.ts';
 import { getMultiRealmAuthorization } from '../middleware/multi-realm-authorization.ts';
 import { resolveRealmsForFederatedRequest } from '../lib/realm-routing.ts';
 import type { RealmRegistryReconciler } from '../lib/realm-registry-reconciler.ts';
+import { hostURLsOfRealms } from '../lib/realm-host-urls.ts';
 import { getPublicReadableRealms } from '../utils/realm-readability.ts';
 
 const log = logger('realm-server');
@@ -18,10 +19,13 @@ const log = logger('realm-server');
 export default function handleRealmInfo({
   dbAdapter,
   reconciler,
+  serverURL,
 }: {
   dbAdapter: DBAdapter;
   reconciler: RealmRegistryReconciler;
+  serverURL: string;
 }): (ctxt: Koa.Context) => Promise<void> {
+  let protocol = new URL(serverURL).protocol;
   return async function (ctxt: Koa.Context) {
     let { realmList } = getMultiRealmAuthorization(ctxt);
     let consumingRealm = sanitizeConsumingRealmHeader(
@@ -33,6 +37,15 @@ export default function handleRealmInfo({
         consumingRealm,
       }),
     ]);
+
+    // Anyone who may read a realm's info may see its host URLs: a realm is
+    // mounted only when a visitor who isn't signed in can read its home page
+    // (ADR 033 §1.6, §1.9).
+    let hostURLs = await hostURLsOfRealms(
+      dbAdapter,
+      realmInstances.flatMap((realm) => (realm ? [realm.url] : [])),
+      protocol,
+    );
 
     let data: { id: string; type: 'realm-info'; attributes: RealmInfo }[] = [];
 
@@ -46,7 +59,11 @@ export default function handleRealmInfo({
         // The detailed variant: this endpoint feeds the host's workspace
         // chooser, which renders each realm's index counts and timestamps.
         let info = await realm.getDetailedRealmInfo();
-        data.push({ id: realmURL, type: 'realm-info', attributes: info });
+        data.push({
+          id: realmURL,
+          type: 'realm-info',
+          attributes: { ...info, hostURLs: hostURLs.get(realm.url) ?? [] },
+        });
       } catch (error) {
         log.warn(`Failed to fetch realm info for ${realmURL}: ${error}`);
       }

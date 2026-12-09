@@ -1129,6 +1129,12 @@ export type RealmInfo = {
   // `RealmIndexCounts` and `Realm#getIndexCounts`.
   createdAt?: string | null;
   updatedAt?: string | null;
+  // The addresses the realm is served at besides its own URL (ADR 033), the
+  // canonical one marked. Served by `/_federated-info` only, read for the
+  // whole batch there (ADR 033 §1.9). Kept out of the info stamped on card
+  // responses, whose ETags fold that info in, so a mount leaves the realm's
+  // cards' validators as they were.
+  hostURLs?: RealmHostURL[];
   // The realm's own settings, which a card operation reads with
   // `realmConfig("key")`. It is on this type because the overlays that read
   // the config document assign it here alongside the realm's name — but
@@ -1168,6 +1174,13 @@ export type RealmInfo = {
   // forcing every RealmInfo fixture to update.
   realmExtensionModules?: ResolvedCodeRef[] | null;
 };
+
+// One of a realm's host URLs as `/_federated-info` serves it: the full URL,
+// ending in `/`, and whether it is the realm's canonical host URL.
+export interface RealmHostURL {
+  url: string;
+  isCanonical: boolean;
+}
 
 // Counts behind a favorite workspace tile's Cards / Files / Definitions row.
 // Kept out of `RealmInfo` because they're the expensive half to compute — an
