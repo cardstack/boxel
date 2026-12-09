@@ -15359,30 +15359,6 @@ export class Realm {
         withRow: (run) => (refused = runRefusedIdentity(context, run)),
       });
     }
-    // A run's writes land only after its script has finished (ADR 025 §1.4).
-    // Card modules the run loads are page code in its tab and can reach the
-    // token the tab holds, so the commit routes refuse that token and admit
-    // the worker's commit token, which the tab never holds, and that token
-    // reaches nothing else.
-    let localPath = this.paths.local(new URL(request.url));
-    let atCommit =
-      request.method === 'POST' &&
-      (localPath === RUN_COMMIT_PATH.slice(1) ||
-        localPath === RUN_COMMIT_CHECK_PATH.slice(1));
-    if (context.commit && !atCommit) {
-      return refuse(
-        `run ${context.runId}'s commit token reaches only ${RUN_COMMIT_PATH} and ${RUN_COMMIT_CHECK_PATH}`,
-      );
-    }
-    if (!context.commit && atCommit) {
-      this.#log.warn(
-        `run-token call ${described} refused: run ${context.runId}'s token isn't its commit token`,
-      );
-      throw new AuthorizationError(
-        "Only Boxel commits an automation run's writes, once the run's script has finished",
-        refused,
-      );
-    }
     let realmURL = this.#sameRealmSpelling(this.url);
     let ownRealm =
       realmURL !== undefined &&
@@ -15518,6 +15494,31 @@ export class Realm {
       );
       throw new AuthorizationError(
         'The person this automation run acts as is not a realm administrator of this workspace',
+        refused,
+      );
+    }
+    // A run's writes land only after its script has finished (ADR 025 §1.4).
+    // Card modules the run loads are page code in its tab and can reach the
+    // token the tab holds, so the commit routes refuse that token and admit
+    // the worker's commit token, which the tab never holds, and that token
+    // reaches nothing else. Both come after every check above, so a token
+    // those refuse is refused the same way at every route.
+    let localPath = this.paths.local(new URL(request.url));
+    let atCommit =
+      request.method === 'POST' &&
+      (localPath === RUN_COMMIT_PATH.slice(1) ||
+        localPath === RUN_COMMIT_CHECK_PATH.slice(1));
+    if (context.commit && !atCommit) {
+      return refuse(
+        `run ${context.runId}'s commit token reaches only ${RUN_COMMIT_PATH} and ${RUN_COMMIT_CHECK_PATH}`,
+      );
+    }
+    if (!context.commit && atCommit) {
+      this.#log.warn(
+        `run-token call ${described} refused: run ${context.runId}'s token isn't its commit token`,
+      );
+      throw new AuthorizationError(
+        "Only Boxel commits an automation run's writes, once the run's script has finished",
         refused,
       );
     }
