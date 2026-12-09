@@ -25,7 +25,7 @@ import {
   OAUTH_REGISTRATION_PATH,
   OAUTH_TOKEN_PATH,
 } from '../../lib/oauth-provider/provider.ts';
-import type { RouteDescription } from '../../lib/route-guards.ts';
+import type { RouteDescription, RouteGuard } from '../../lib/route-guards.ts';
 import {
   boxelApiResource,
   buildRegistry,
@@ -444,11 +444,17 @@ function oauthLevelOf(route: RouteDescription): string {
   );
 }
 
-// A route's posture as the matrix tells postures apart: its guard, the
-// options the guard is built with, and the level an OAuth token is admitted
-// to it at.
+// A route's posture as the matrix tells postures apart: the guards its chain
+// runs, the options each is built with, and the level an OAuth token is
+// admitted to it at.
 function postureOf(route: RouteDescription): string {
-  let { guard, options = {} } = route.guard ?? { guard: 'no guard' };
+  let guards = route.guards.length
+    ? route.guards.map(describeGuard).join(' + ')
+    : 'no guard';
+  return `${guards} · OAuth ${oauthLevelOf(route)}`;
+}
+
+function describeGuard({ guard, options = {} }: RouteGuard): string {
   let set = Object.entries(options).filter(([, value]) => value !== undefined);
   let shown = set.length
     ? ` ${set
@@ -458,7 +464,7 @@ function postureOf(route: RouteDescription): string {
         )
         .join(', ')}`
     : '';
-  return `${guard}${shown} · OAuth ${oauthLevelOf(route)}`;
+  return `${guard}${shown}`;
 }
 
 // A route as a probe's `lands` names it.
@@ -512,7 +518,7 @@ module(`refusal-matrix/${basename(import.meta.filename)}`, function (hooks) {
     let { realmServer } = matrix.current();
     let routes = realmServer.routeDescriptions();
     assert.deepEqual(
-      routes.filter((route) => !route.guard).map(routeKey),
+      routes.filter((route) => route.guards.length === 0).map(routeKey),
       [],
       'every route is registered behind a tagged guard (see `lib/route-guards.ts`)',
     );

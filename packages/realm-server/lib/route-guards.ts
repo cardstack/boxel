@@ -33,10 +33,68 @@ export function tagGuard<F extends object>(fn: F, guard: RouteGuard): F {
   return fn;
 }
 
+// What a route's handler checks itself, when no guard middleware stands in
+// front of it. Each is a posture of its own, which the refusal matrix samples
+// once, so a label is added here only for a check no existing label names.
+export type HandlerCheck =
+  // Answers anyone.
+  | 'no credential'
+  // Answers only a request from a page of the secure origin (its `Origin`).
+  | 'secure origin page'
+  // A realm-server session, read by the handler rather than by
+  // `jwtMiddleware`.
+  | 'session'
+  // A realm-server session if there is one; a request without one is
+  // answered too.
+  | 'optional session'
+  // A session of the secure origin's window, from that origin's pages.
+  | 'secure window session'
+  // An automation run's token.
+  | 'run token'
+  // The monitoring token.
+  | 'monitoring token'
+  // The realm server's own secret seed, as the deploy sends it.
+  | 'realm server secret seed'
+  // The homeserver's shared secret for the invite check.
+  | 'invite-check secret'
+  // The ai-bot's HMAC over the request body.
+  | 'ai-bot delegation signature'
+  // A worker's HMAC over the request body.
+  | 'worker request signature'
+  // An incoming webhook's signature, by the secret of the webhook it names.
+  | 'incoming webhook signature'
+  // Stripe's signature over a webhook delivery.
+  | 'Stripe signature'
+  // OpenRouter's signature over a batch webhook delivery.
+  | 'OpenRouter webhook signature'
+  // A Matrix OpenID challenge, answered through the session room.
+  | 'Matrix OpenID challenge'
+  // A Matrix access token in the body.
+  | 'Matrix access token'
+  // An email and password in the body.
+  | 'password'
+  // A Google ID token in the body.
+  | 'Google ID token'
+  // An OAuth access token, by the controller of the resource it is for.
+  | 'OAuth access token'
+  // An OAuth client's own authentication, at the token, revocation and
+  // device endpoints.
+  | 'OAuth client'
+  // An authorization request's client and redirect URI.
+  | 'OAuth authorization request'
+  // Open dynamic client registration.
+  | 'open client registration'
+  // The interaction cookie the provider set when a flow started.
+  | 'OAuth interaction cookie'
+  // The interaction cookie, together with a consent ticket in the URL.
+  | 'OAuth interaction cookie and consent ticket';
+
 // Tags a route's handler that checks the request's credential itself, since
-// no middleware in front of it does. `checks` says what it checks:
-// `no credential` for a route that answers anyone.
-export function checksItself<F extends object>(checks: string, handler: F): F {
+// no middleware in front of it does.
+export function checksItself<F extends object>(
+  checks: HandlerCheck,
+  handler: F,
+): F {
   return tagGuard(handler, { guard: `handler checks: ${checks}` });
 }
 
@@ -53,9 +111,10 @@ export interface RouteDescription {
   // The path pattern it is registered with, as the router matches it. Every
   // realm-server route is registered with a string.
   path: string;
-  // The first tagged function in the route's middleware chain, or undefined
-  // when nothing in it is tagged.
-  guard: RouteGuard | undefined;
+  // Every tagged function in the route's middleware chain, in the order the
+  // chain runs them; empty when nothing in it is tagged. A check in the chain
+  // that isn't tagged is not listed.
+  guards: RouteGuard[];
 }
 
 type Layer = Router['stack'][number];
@@ -93,8 +152,8 @@ function describeLayer(layer: Layer): RouteDescription {
   return {
     methods,
     path: String(layer.path),
-    guard: layer.stack
+    guards: layer.stack
       .map((fn) => guardOf(fn))
-      .find((guard) => guard !== undefined),
+      .filter((guard) => guard !== undefined),
   };
 }
