@@ -427,7 +427,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         let [granted] = await capabilities(kind, writeToken, ['update']);
         assert.true(
           granted.allowed,
-          `the same user with a boxel:write token may update on the ${kind} realm, so only the ceiling refused it: DEBUG ${JSON.stringify({ granted, before, afterRead, afterWriteNow: consulted(gateStats(kind)) })}`,
+          `the same user with a boxel:write token may update on the ${kind} realm, so only the ceiling refused it`,
         );
         let afterWrite = consulted(gateStats(kind));
 
