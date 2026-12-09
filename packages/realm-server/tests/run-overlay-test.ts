@@ -898,6 +898,91 @@ export class Mine extends Automation {}`;
     assert.deepEqual(await removalRows(run.id), [], 'nothing is staged');
   });
 
+  test('a run may not remove a RealmPolicy card or an automation card the realm stores', async function (assert) {
+    for (let [path, module, name] of [
+      [
+        'guards/policy',
+        '@cardstack/catalog/realm-policy/realm-policy',
+        'RealmPolicy',
+      ],
+      [
+        'guards/nightly',
+        '@cardstack/catalog/automation/automation',
+        'Automation',
+      ],
+    ]) {
+      await realm.write(
+        `${path}.json`,
+        JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: {},
+            meta: { adoptsFrom: { module, name } },
+          },
+        }),
+      );
+    }
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+    );
+    for (let [path, named] of [
+      ['guards/policy', 'a RealmPolicy card'],
+      ['guards/nightly', 'an automation card'],
+    ]) {
+      for (let accept of [SOURCE, SupportedMimeType.CardJson]) {
+        let refused = await remove(token, path, accept);
+        assert.strictEqual(refused.status, 403, `${path}: ${refused.text}`);
+        assert.ok(
+          refused.text.includes(`An automation run may not remove ${named}`),
+          refused.text,
+        );
+      }
+    }
+    assert.deepEqual(await removalRows(run.id), [], 'nothing is staged');
+  });
+
+  test('a run’s card read leaves a linked card it removed out of the document', async function (assert) {
+    await realm.write(
+      'friend.gts',
+      `import { CardDef, field, linksTo } from 'https://cardstack.com/base/card-api';
+import { Person } from './person';
+export class Friend extends CardDef {
+  @field pal = linksTo(Person);
+}`,
+    );
+    await realm.write(
+      'friends/bo.json',
+      JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: {},
+          relationships: { pal: { links: { self: '../people/ada' } } },
+          meta: { adoptsFrom: { module: '../friend', name: 'Friend' } },
+        },
+      }),
+    );
+    let linked = (text: string) =>
+      ((JSON.parse(text).included ?? []) as { id: string }[]).some((r) =>
+        r.id.endsWith('people/ada'),
+      );
+    let { token } = await createAutomationRunToken(dbAdapter, realm, OWNER);
+    let before = await readCard(token, 'friends/bo');
+    assert.strictEqual(before.status, 200, before.text);
+    assert.true(linked(before.text), 'the linked card is included');
+
+    let removed = await remove(token, 'people/ada', SupportedMimeType.CardJson);
+    assert.strictEqual(removed.status, 204, removed.text);
+    let after = await readCard(token, 'friends/bo');
+    assert.strictEqual(after.status, 200, after.text);
+    assert.false(linked(after.text), 'the run’s read leaves it out');
+    assert.true(
+      linked((await readCard(session(), 'friends/bo')).text),
+      'everyone else’s read still includes it',
+    );
+  });
+
   test('a removal counts against the writes cap', async function (assert) {
     let { token, run } = await createAutomationRunToken(
       dbAdapter,

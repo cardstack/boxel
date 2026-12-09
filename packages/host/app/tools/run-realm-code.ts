@@ -4662,7 +4662,8 @@ export default class RunRealmCodeTool extends HostBaseTool<
     "(a complete Preview's [{ path, size, realm?, removed? }], realm naming " +
     'another workspace the file was staged in, removed true for a file the ' +
     "Preview would remove), committedPaths? (a Run now's saved " +
-    'paths in its own workspace), committedRealms? ([{ realm, paths }] ' +
+    'paths in its own workspace), removedPaths? (the paths it removed ' +
+    'there), committedRealms? ([{ realm, paths }] ' +
     'saved in other workspaces), pendingRealms? (workspaces a run still ' +
     'saving, errorReason commit-pending, has yet to reach: read the run ' +
     'again later, and never rerun it for that), unbatchedAI? ({ reason, ' +

@@ -16301,7 +16301,7 @@ export class Realm {
     // refused for both reasons is refused here for the one the commit gives.
     for (let [index, { path, removed }] of files.entries()) {
       let refusal = removed
-        ? await this.#runRemovalRefusal(path)
+        ? await this.#runRemovalRefusal(path, run.grantedRealm !== '')
         : await this.#runFileRefusal(path, texts[index]);
       if (refusal) {
         return refusal;
@@ -17989,25 +17989,32 @@ export class Realm {
         .json()
         .catch(() => undefined)) as
         | {
-            data?: { attributes?: { files?: string[] } };
+            data?: { attributes?: { files?: string[]; removed?: string[] } };
             errors?: { code?: string; detail?: string }[];
           }
         | undefined;
       let ms = Date.now() - startedAt;
       if (response.ok) {
         let files = body?.data?.attributes?.files ?? [];
+        let removed = body?.data?.attributes?.removed ?? [];
+        let count = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`;
+        let saved =
+          files.length === 0
+            ? `The commit${where} saved no files`
+            : `The commit${where} saved ${count(files.length)}: ${files.join(', ')}`;
         await logRunPlatformLine(this.#dbAdapter, run.runId, {
           kind: 'commit',
           level: 'info',
           message:
-            files.length === 0
-              ? `The commit${where} saved no files`
-              : `The commit${where} saved ${files.length} ${files.length === 1 ? 'file' : 'files'}: ${files.join(', ')}`,
+            removed.length === 0
+              ? saved
+              : `${saved}, and removed ${count(removed.length)}: ${removed.join(', ')}`,
           data: {
             ...named,
             status: response.status,
             files: files.length,
             paths: files,
+            ...(removed.length > 0 ? { removedPaths: removed } : {}),
             ms,
           },
         });
@@ -18049,10 +18056,16 @@ export class Realm {
         },
         requestContext,
       });
-    let committed = (files: string[]) =>
+    // `files` are the paths the commit saved, and `removed` the paths it
+    // removed.
+    let committed = (files: string[], removed: string[] = []) =>
       createResponse({
         body: JSON.stringify({
-          data: { type: 'run-commit', id: runId, attributes: { files } },
+          data: {
+            type: 'run-commit',
+            id: runId,
+            attributes: { files, removed },
+          },
         }),
         init: {
           status: 200,
@@ -18262,7 +18275,10 @@ export class Realm {
         `run ${runId} committed, but counting its writes or discarding its overlay failed: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    return committed(files.map((f) => f.path));
+    return committed(
+      files.filter((f) => !f.removed).map((f) => f.path),
+      files.filter((f) => f.removed).map((f) => f.path),
+    );
   }
 
   // Why this realm would refuse to commit the run's files, or undefined when
@@ -18309,7 +18325,7 @@ export class Realm {
     );
     for (let [index, { path, removed }] of files.entries()) {
       let refused = removed
-        ? await this.#runRemovalRefusal(path)
+        ? await this.#runRemovalRefusal(path, !call.ownRealm)
         : await this.#runFileRefusal(path, texts[index]);
       if (refused) {
         return new RunCommitRefusal(
@@ -18450,12 +18466,23 @@ export class Realm {
   }
 
   // Why a run's staging and its commit refuse to remove the file at `path`, a
-  // reason that concerns that file alone: a reserved path, or a file a run
-  // may not remove (`#runMayNotRemove`). Undefined when there is no such
-  // reason.
+  // reason that concerns that file alone: a realm the automation names
+  // (`namedRealm`), a reserved path, or a file a run may not remove
+  // (`#runMayNotRemove`). Undefined when there is no such reason.
   async #runRemovalRefusal(
     path: LocalPath,
+    namedRealm: boolean,
   ): Promise<RunFileRefusal | undefined> {
+    // A realm the automation names takes a run's writes but no removals
+    // (ADR 026 §1.6).
+    if (namedRealm) {
+      return {
+        status: 403,
+        code: 'forbidden-path',
+        title: 'Forbidden',
+        detail: `An automation run may not remove ${path}: it may remove files only in its automation's own realm`,
+      };
+    }
     let reserved = reservedWriteDestination(path);
     if (reserved) {
       return {
@@ -18479,17 +18506,35 @@ export class Realm {
 
   // What a run may not remove at `path`, named for a person, or undefined
   // when it may (ADR 026 §1.4): what it may not write, judged by what the
-  // realm stores there. That is `realm.json`, any module or file a module's
-  // name would resolve to, the card the realm's policy pointer names, and any
-  // card the realm stores as a RealmPolicy or an automation. A removal leaves
-  // nothing to judge, so a card is judged by its stored type alone.
+  // realm stores there. A removal leaves nothing to judge, so a card is
+  // judged by its stored type alone.
   async #runMayNotRemove(path: LocalPath): Promise<string | undefined> {
+    let protectedPath = await this.#runProtectedPath(path);
+    if (protectedPath || !path.endsWith('.json')) {
+      return protectedPath;
+    }
+    return await this.#runProtectedCard(path, [
+      (await this.readFileAsText(path))?.content,
+    ]);
+  }
+
+  // The paths a run may neither write nor remove, whatever they hold, named
+  // for a person: `realm.json`, any module or file a module's name would
+  // resolve to, and the card the realm's policy pointer names.
+  async #runProtectedPath(path: LocalPath): Promise<string | undefined> {
     if (path === 'realm.json') {
       return 'realm.json';
     }
+    // Whether a card is a RealmPolicy or an automation is settled by the
+    // module its class comes from, and the type lookup reads modules from
+    // the index, which a staged module never reaches. A run that could write
+    // a module could make a new or existing card an automation where no
+    // check sees it, so a run writes no module at all.
     if (executableExtensions.some((extension) => path.endsWith(extension))) {
       return 'a module';
     }
+    // A module's name resolves to the file at that exact path before the
+    // module it names, so a file there would be served in the module's place.
     for (let extension of executableExtensions) {
       if (await this.#adapter.exists(path + extension)) {
         return 'a module';
@@ -18512,16 +18557,26 @@ export class Realm {
         // A pointer that names nothing protects no path.
       }
     }
-    let stored = (await this.readFileAsText(path))?.content;
-    if (stored === undefined) {
-      return undefined;
-    }
-    let types = await this.#adoptedTypes(path, stored);
-    if (types && this.#isTypeOrNone(types, 'policy')) {
-      return 'a RealmPolicy card';
-    }
-    if (types && this.#isTypeOrNone(types, 'automation')) {
-      return 'an automation card';
+    return undefined;
+  }
+
+  // Whether any of `contents`, each a card document at `path`, is a card a
+  // run may neither write nor remove: a RealmPolicy or an automation.
+  async #runProtectedCard(
+    path: LocalPath,
+    contents: (string | undefined)[],
+  ): Promise<string | undefined> {
+    for (let content of contents) {
+      if (content === undefined) {
+        continue;
+      }
+      let types = await this.#adoptedTypes(path, content);
+      if (types && this.#isTypeOrNone(types, 'policy')) {
+        return 'a RealmPolicy card';
+      }
+      if (types && this.#isTypeOrNone(types, 'automation')) {
+        return 'an automation card';
+      }
     }
     return undefined;
   }
@@ -18567,40 +18622,9 @@ export class Realm {
     path: LocalPath,
     text: string | undefined,
   ): Promise<string | undefined> {
-    if (path === 'realm.json') {
-      return 'realm.json';
-    }
-    // Whether a card is a RealmPolicy or an automation is settled by the
-    // module its class comes from, and the type lookup below reads modules
-    // from the index, which a staged module never reaches. A run that could
-    // write a module could make a new or existing card an automation where
-    // no check sees it, so a run writes no module at all.
-    if (executableExtensions.some((extension) => path.endsWith(extension))) {
-      return 'a module';
-    }
-    // A module's name resolves to the file at that exact path before the
-    // module it names, so a file there would be served in the module's place.
-    for (let extension of executableExtensions) {
-      if (await this.#adapter.exists(path + extension)) {
-        return 'a module';
-      }
-    }
-    if (!path.endsWith('.json')) {
-      return undefined;
-    }
-    let policy = await this.getRealmPolicy();
-    if (policy) {
-      let cardURL = this.paths.fileURL(path.slice(0, -'.json'.length)).href;
-      try {
-        if (
-          new URL(this.#virtualNetwork.toURL(policy.card).href, this.url)
-            .href === cardURL
-        ) {
-          return "the realm's policy card";
-        }
-      } catch {
-        // A pointer that names nothing protects no path.
-      }
+    let protectedPath = await this.#runProtectedPath(path);
+    if (protectedPath || !path.endsWith('.json')) {
+      return protectedPath;
     }
     // Readers of a stored document decode it leniently, turning a bad byte
     // into U+FFFD and dropping a leading byte-order mark, so bytes that don't
@@ -18612,20 +18636,10 @@ export class Realm {
     if (!(await this.#runCardTypeJudged(path, text))) {
       return 'a card whose type the realm has no definition for';
     }
-    let stored = (await this.readFileAsText(path))?.content;
-    for (let content of [text, stored]) {
-      if (content === undefined) {
-        continue;
-      }
-      let types = await this.#adoptedTypes(path, content);
-      if (types && this.#isTypeOrNone(types, 'policy')) {
-        return 'a RealmPolicy card';
-      }
-      if (types && this.#isTypeOrNone(types, 'automation')) {
-        return 'an automation card';
-      }
-    }
-    return undefined;
+    return await this.#runProtectedCard(path, [
+      text,
+      (await this.readFileAsText(path))?.content,
+    ]);
   }
 
   // Whether the type a run's card names is one the index has judged, so the
@@ -19376,7 +19390,10 @@ export class Realm {
       if (!path) {
         // A path the run may not remove is refused as such even where it
         // holds nothing, as the realm's own removal refuses it.
-        let refusal = await this.#runRemovalRefusal(localName);
+        let refusal = await this.#runRemovalRefusal(
+          localName,
+          run.grantedRealm !== '',
+        );
         if (refusal) {
           return this.#sourceWriteRefusal(
             new OperationFailure({
@@ -23017,16 +23034,33 @@ export class Realm {
         return response;
       }
       servedAnonymous(requestContext);
+      // A run reads its own removals: a linked card it removed isn't among
+      // the document's `included`, as a search leaves it out. That document
+      // is the run's alone, so it carries no validator and isn't kept.
+      let runBody =
+        run &&
+        (await runOverlayRemovedPathsUnder(this.#dbAdapter, run, '')).length > 0
+          ? JSON.stringify(
+              await this.#withoutRunRemovals(run, JSON.parse(assembly.body)),
+              null,
+              2,
+            )
+          : undefined;
       return createResponse({
-        body: assembly.body,
+        body: runBody ?? assembly.body,
         varyOn: LINK_SHAPE_VARY,
         init: {
           headers: {
             'content-type': SupportedMimeType.CardJson,
-            'cache-control': assembly.projected
-              ? PROJECTED_CARD_JSON_CACHE_CONTROL
-              : cacheControl,
-            ...(assembly.etag ? { etag: assembly.etag } : {}),
+            'cache-control':
+              runBody !== undefined
+                ? 'no-store'
+                : assembly.projected
+                  ? PROJECTED_CARD_JSON_CACHE_CONTROL
+                  : cacheControl,
+            ...(assembly.etag && runBody === undefined
+              ? { etag: assembly.etag }
+              : {}),
             ...etagSuppressedHeader(assembly.etagSuppressed),
             ...(assembly.lastModified != null
               ? {

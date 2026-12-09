@@ -199,8 +199,8 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(refused.status, 403);
   });
 
-  test('a realm the card gives write refuses what the run’s own realm refuses', async function (assert) {
-    let { token } = await startRun();
+  test('a realm the card gives write refuses what the run’s own realm refuses, and any removal', async function (assert) {
+    let { token, run } = await startRun();
     for (let path of ['realm.json', 'thing.gts']) {
       let refused = await stage(roster, token, path, '{}');
       assert.strictEqual(refused.status, 403, `${path} is refused`);
@@ -211,14 +211,20 @@ module(basename(import.meta.filename), function (hooks) {
         headers: { Accept: SOURCE, Authorization: `Bearer ${token}` },
       }),
     ))!;
-    assert.true(
-      removal.status >= 400,
-      `a delete is refused (${removal.status})`,
+    let refusal = await removal.text();
+    assert.strictEqual(removal.status, 403, refusal);
+    assert.ok(
+      refusal.includes(
+        "it may remove files only in its automation's own realm",
+      ),
+      refusal,
     );
-    assert.deepEqual(await read(roster, session(roster), 'people.txt'), {
-      status: 200,
-      text: 'Ada\n',
-    });
+    assert.deepEqual(
+      await read(roster, token, 'people.txt'),
+      { status: 200, text: 'Ada\n' },
+      'the run still reads the file',
+    );
+    assert.deepEqual(await overlayRows(run.id), [], 'nothing is staged');
   });
 
   test('the writes cap counts the files staged in every realm together', async function (assert) {

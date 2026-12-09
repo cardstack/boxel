@@ -287,6 +287,10 @@ export interface AutomationRunReport {
   // its commit line records them. Absent when the run's log dropped that
   // line at its cap; the row's `writes` still counts them.
   committedPaths?: string[];
+  // A run whose commit landed: the realm-local paths the commit removed, as
+  // its commit line records them. Absent when it removed none, or when the
+  // log dropped that line at its cap.
+  removedPaths?: string[];
   // The other realms the run's commit saved files in, in the order they
   // committed, whether or not the automation's own realm committed after
   // them. Absent when there are none.
@@ -366,6 +370,10 @@ export async function readAutomationRunReport(
     let paths = committedPathsOf(runLog.lines);
     if (paths) {
       report.committedPaths = paths;
+    }
+    let removed = removedPathsOf(runLog.lines);
+    if (removed) {
+      report.removedPaths = removed;
     }
   }
   let realms = await committedRealmsOf(dbAdapter, run, runLog.lines, options);
@@ -448,6 +456,7 @@ export interface AutomationRunSummary {
   stagedFilesDropped?: { at: string; reason: PreviewFilesDropReason };
   stagedFilesKeptUntil?: string;
   committedPaths?: string[];
+  removedPaths?: string[];
   committedRealms?: CommittedRealm[];
   pendingRealms?: string[];
 }
@@ -559,6 +568,10 @@ export async function readAutomationRunSummary(
     let paths = committedPathsOf(commitLines);
     if (paths) {
       summary.committedPaths = paths;
+    }
+    let removed = removedPathsOf(commitLines);
+    if (removed) {
+      summary.removedPaths = removed;
     }
   }
   let realms = await committedRealmsOf(dbAdapter, run, commitLines, options);
@@ -740,17 +753,30 @@ async function runCreditsByKind(
 
 type CommitLine = Pick<RunLogLine, 'source' | 'kind' | 'data'>;
 
-// The paths the run's landed commit saved, from its successful commit line,
-// or undefined when the log has no such line (dropped past the log's cap).
-function committedPathsOf(lines: CommitLine[]): string[] | undefined {
-  let line = lines.find(
+// The successful commit line of the run's own realm, or undefined when the
+// log has no such line (dropped past the log's cap).
+function ownCommitLine(lines: CommitLine[]): CommitLine | undefined {
+  return lines.find(
     (l) =>
       l.source === 'platform' &&
       l.kind === 'commit' &&
       l.data?.realm === undefined &&
       Array.isArray(l.data?.paths),
   );
-  return line?.data?.paths as string[] | undefined;
+}
+
+// The paths the run's landed commit saved, from its successful commit line.
+function committedPathsOf(lines: CommitLine[]): string[] | undefined {
+  return ownCommitLine(lines)?.data?.paths as string[] | undefined;
+}
+
+// The paths the run's landed commit removed, from its successful commit
+// line, or undefined when it removed none.
+function removedPathsOf(lines: CommitLine[]): string[] | undefined {
+  let removed = ownCommitLine(lines)?.data?.removedPaths;
+  return Array.isArray(removed) && removed.length > 0
+    ? (removed as string[])
+    : undefined;
 }
 
 // The realms of the run's decided commit whose batch hasn't landed.

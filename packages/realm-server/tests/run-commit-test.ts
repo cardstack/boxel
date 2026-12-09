@@ -3,6 +3,7 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 import type { Readable } from 'stream';
 import type { PgAdapter } from '@cardstack/postgres';
+import { readAutomationRunReport } from '@cardstack/runtime-common/automation-manual-runs';
 import {
   finishAutomationRun,
   getAutomationRun,
@@ -20,6 +21,7 @@ import { getAutomationStorage } from '@cardstack/runtime-common/automation-files
 import {
   createAutomationRunToken,
   createJWT,
+  createVirtualNetwork,
   realmSecretSeed,
   setupPermissionedRealmCached,
 } from './helpers/index.ts';
@@ -198,11 +200,11 @@ module(basename(import.meta.filename), function (hooks) {
 
     let committed = await commit(token);
     assert.strictEqual(committed.status, 200, JSON.stringify(committed.json));
-    assert.deepEqual(committed.json.data.attributes.files, [
-      'kept.txt',
-      'notes.txt',
-      'scratch.txt',
-    ]);
+    assert.deepEqual(
+      committed.json.data.attributes,
+      { files: ['kept.txt'], removed: ['notes.txt', 'scratch.txt'] },
+      'the commit answers what it saved apart from what it removed',
+    );
     assert.strictEqual(
       (await read(session(), 'notes.txt')).status,
       404,
@@ -229,6 +231,27 @@ module(basename(import.meta.filename), function (hooks) {
       'the writes and the removal land in one index pass',
     );
     assert.strictEqual(await overlayCount(run.id), 0, 'the overlay is gone');
+
+    let reported = await readAutomationRunReport(
+      dbAdapter,
+      { runId: run.id, user: OWNER },
+      { matrixServerName: 'localhost', virtualNetwork: createVirtualNetwork() },
+    );
+    assert.true(reported.ok, 'the run reports');
+    if (reported.ok) {
+      assert.deepEqual(reported.report.committedPaths, ['kept.txt']);
+      assert.deepEqual(reported.report.removedPaths, [
+        'notes.txt',
+        'scratch.txt',
+      ]);
+      let line = reported.report.log.lines.find(
+        (l) => l.source === 'platform' && l.kind === 'commit',
+      );
+      assert.strictEqual(
+        line?.message,
+        'The commit saved 1 file: kept.txt, and removed 2 files: notes.txt, scratch.txt',
+      );
+    }
   });
 
   test('a removal and an empty file are told apart when a commit is claimed', async function (assert) {
