@@ -931,7 +931,7 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
-    test('a realm.json change has the policy drop a grant that misses the declared directory, and record it again, while a validate of the policy card in Org judges it by no realm’s settings', async function (assert) {
+    test('a realm.json change has the policy drop the issue on a grant that misses the declared directory, and record it again, while a validate of the policy card in Org judges it by no realm’s settings', async function (assert) {
       await usePolicy([
         {
           targetType: SUBMISSION,

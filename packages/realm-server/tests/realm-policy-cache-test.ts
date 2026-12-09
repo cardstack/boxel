@@ -415,6 +415,8 @@ module(basename(import.meta.filename), function (hooks) {
     rulePaths?: string[];
     grantPaths?: string[];
     allowCreationPath?: true;
+    // A create that doesn't name the type it mints.
+    withoutOf?: true;
   }) {
     let card = `${ORG}policies/submissions`;
     let submission: ResolvedCodeRef = {
@@ -431,7 +433,7 @@ module(basename(import.meta.filename), function (hooks) {
         submit: {
           base: 'create',
           deterministic: true,
-          of: submission,
+          ...(options.withoutOf ? {} : { of: submission }),
           directory: {
             setting: 'submissionDirectory',
             default: 'submissions/',
@@ -566,6 +568,49 @@ module(basename(import.meta.filename), function (hooks) {
         assert.deepEqual(await directoryIssues(cache), []);
       });
 
+      test('records nothing while the setting isn’t a directory, and the issue once it is', async function (assert) {
+        let { cache, state } = declaredDirectorySetup({
+          grantPaths: ['blog/'],
+        });
+        state.settings = { submissionDirectory: 'inbox' };
+        assert.deepEqual(
+          await directoryIssues(cache),
+          [],
+          'the create refuses on its own, naming the setting',
+        );
+
+        state.settings = { submissionDirectory: 'inbox/' };
+        noteRealmIndexMoved(EDUCATION);
+        await until(
+          () => cache.stats.compiles === 2,
+          'the corrected setting recompiles the policy',
+        );
+        assert.deepEqual(await directoryIssues(cache), [
+          { path: 'rules[0].grants[0].paths', names: 'inbox/Submission/' },
+        ]);
+      });
+
+      test('a create that names no type it mints is judged on its directory, since the card may land under any type beneath the rule’s', async function (assert) {
+        assert.deepEqual(
+          await directoryIssues(
+            declaredDirectorySetup({
+              withoutOf: true,
+              grantPaths: ['submissions/Survey/'],
+            }).cache,
+          ),
+          [],
+          'a grant on a descendant’s type directory under it',
+        );
+        assert.deepEqual(
+          await directoryIssues(
+            declaredDirectorySetup({ withoutOf: true, grantPaths: ['blog/'] })
+              .cache,
+          ),
+          [{ path: 'rules[0].grants[0].paths', names: 'submissions/' }],
+          'a grant that shares no path with it',
+        );
+      });
+
       test('a rule’s paths cover the directory for a grant with none, and a rule elsewhere doesn’t', async function (assert) {
         assert.deepEqual(
           await directoryIssues(
@@ -579,7 +624,7 @@ module(basename(import.meta.filename), function (hooks) {
           ),
           [
             {
-              path: 'rules[0].paths',
+              path: 'rules[0].grants[0].operation',
               names: 'submissions/Submission/',
             },
           ],

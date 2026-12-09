@@ -876,11 +876,17 @@ interface Refresh {
 // realm, described for an issue, with which of the rule's and the grant's
 // paths don't cover it; or undefined where both do, or where the realm's
 // settings name no directory a create can use, which refuses every such
-// create anyway. The card lands where the create itself places it,
-// `<directory>/<type directory>/`, worked out with the same path math.
+// create anyway. A create that names the type it mints lands its card where
+// the create itself places it, `<directory>/<type directory>/`, worked out
+// with the same path math. One that doesn't lands it under the type the
+// caller's document adopts, which may be any type under the rule's, so its
+// paths miss only where they share no path with `<directory>/`.
+//
+// Only the declarations of the rule's own type are read, so a descendant
+// that declares its own create with a directory is not checked here.
 async function missedDeclaredDirectory(
   declared: DeclaredDirectory,
-  mints: CodeRef,
+  mints: CodeRef | undefined,
   specifiers: { rule?: PathSpecifier; grant?: PathSpecifier },
   settings: Record<string, unknown> | undefined,
   env: PolicyCompileEnvironment,
@@ -892,19 +898,34 @@ async function missedDeclaredDirectory(
   if (!resolved.ok) {
     return undefined;
   }
-  let landing = createLanding(
-    mints,
-    undefined,
-    resolved.directory,
-    new RealmPaths(new URL(env.realmURL)),
-    { mintIds: true },
-  );
-  if (!landing) {
-    return undefined;
+  let misses: (specifier: PathSpecifier | undefined) => boolean;
+  let directory: string;
+  if (mints) {
+    let landing = createLanding(
+      mints,
+      undefined,
+      resolved.directory,
+      new RealmPaths(new URL(env.realmURL)),
+      { mintIds: true },
+    );
+    if (!landing) {
+      return undefined;
+    }
+    let typeDirectory = landing.directory;
+    directory = typeDirectory;
+    misses = (specifier) =>
+      !!specifier &&
+      !pathSpecifierMatches(specifier, typeDirectory, 'directory');
+  } else {
+    directory = `${resolved.directory}/`;
+    let parsed = parsePathSpecifier([directory]);
+    if (!parsed.ok) {
+      return undefined;
+    }
+    let under = parsed.specifier;
+    misses = (specifier) =>
+      !!specifier && !pathSpecifiersOverlap(specifier, under);
   }
-  let directory = landing.directory;
-  let misses = (specifier: PathSpecifier | undefined) =>
-    !!specifier && !pathSpecifierMatches(specifier, directory, 'directory');
   let rule = misses(specifiers.rule);
   let grant = misses(specifiers.grant);
   if (!rule && !grant) {
@@ -1669,7 +1690,7 @@ async function compileDocument(
       } else if ((policyRulePaths || paths) && declaredDirectory) {
         let missed = await missedDeclaredDirectory(
           declaredDirectory,
-          declaredCreate?.of ?? resolved,
+          declaredCreate?.of,
           { rule: policyRulePaths, grant: paths },
           await readSetting(declaredDirectory.setting),
           env,
@@ -1677,10 +1698,11 @@ async function compileDocument(
         if (missed) {
           // The paths to change are the ones that miss: a grant's paths can't
           // widen past its rule's, so where only the rule's miss, the fix is
-          // on the rule.
+          // on the rule. The issue stays on the grant, so whatever reads a
+          // grant's issues, as explain and validate do, finds it there.
           let [path, whose, fix] = !missed.grant
             ? [
-                `${policyRulePath}.paths`,
+                `${grantPath}.operation`,
                 `This grant's rule's paths don't`,
                 `Change the rule's paths`,
               ]
