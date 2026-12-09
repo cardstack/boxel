@@ -217,8 +217,14 @@ module(basename(import.meta.filename), function (hooks) {
       status: 200,
       text: 'written',
     });
+    let [{ n: passes }] = (await dbAdapter.execute(
+      `SELECT count(*)::int AS n FROM jobs
+         WHERE job_type = 'incremental-index' AND id > $1
+           AND (concurrency_group = $2 OR lane_family = $2)`,
+      { bind: [before, `indexing:${realm.url}`] },
+    )) as { n: number }[];
     assert.strictEqual(
-      (await latestIndexJobId()) - before,
+      passes,
       1,
       'the writes and the removal land in one index pass',
     );

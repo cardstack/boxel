@@ -19317,6 +19317,21 @@ export class Realm {
         }
       }
       if (!path) {
+        // A path the run may not remove is refused as such even where it
+        // holds nothing, as the realm's own removal refuses it.
+        let refusal = await this.#runRemovalRefusal(localName);
+        if (refusal) {
+          return this.#sourceWriteRefusal(
+            new OperationFailure({
+              status: refusal.status,
+              code: refusal.code ?? 'run-write-refused',
+              title: refusal.title,
+              detail: refusal.detail,
+            }),
+            request,
+            requestContext,
+          );
+        }
         return notFound(request, requestContext, `${localName} not found`);
       }
       return await this.#runSourceRemoval(request, requestContext, run, path);

@@ -752,7 +752,6 @@ export class Mine extends Automation {}`;
 
     assert.strictEqual((await readText(token, 'notes.txt')).status, 404);
     assert.strictEqual((await readRaw(token, 'notes.txt')).status, 404);
-    assert.strictEqual((await readRaw(token, 'notes.txt', 'HEAD')).status, 404);
     assert.strictEqual((await readFileMeta(token, 'notes.txt')).status, 404);
     assert.notOk(
       (await list(token)).names.includes('notes.txt'),

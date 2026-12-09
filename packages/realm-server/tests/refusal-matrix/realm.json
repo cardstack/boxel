@@ -2135,16 +2135,6 @@
       ],
       "telemetry": []
     },
-    "1f398558a8": {
-      "status": 403,
-      "headers": "07d75f3e30",
-      "body": "{\"errors\":[{\"status\":\"403\",\"code\":\"run-write-not-staged\",\"title\":\"Forbidden\",\"detail\":\"an automation run may not remove no-such-card: its writes are staged until it commits, and a staged write can't remove a file\"}]}",
-      "logs": [
-        "info realm:requests: <-- DELETE application/vnd.card+json <realm>/no-such-card",
-        "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "1f3cae0c49": {
       "status": 403,
       "headers": "3bcb7a3ddd",
@@ -10415,16 +10405,6 @@
       ],
       "telemetry": []
     },
-    "d67981dc0b": {
-      "status": 403,
-      "headers": "005260b2a8",
-      "body": "{\"errors\":[{\"status\":\"403\",\"code\":\"run-write-not-staged\",\"title\":\"Forbidden\",\"detail\":\"an automation run may not remove no-such-card: its writes are staged until it commits, and a staged write can't remove a file\"}]}",
-      "logs": [
-        "info realm:requests: <-- DELETE application/vnd.card+json <realm>/no-such-card",
-        "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "d714514f56": {
       "status": 401,
       "headers": "ba1724bd59",
@@ -14270,7 +14250,7 @@
         "automation run token: another realm": "8abd6b0cc2",
         "automation run token: finished run": "768ea2de8f",
         "automation run token: may only read this realm": "4a66e268aa",
-        "automation run token: this realm": "1f398558a8",
+        "automation run token: this realm": "9b78284e61",
         "capture-URL token: reader": "378089c197",
         "delegated session: reader, another realm": "a199c77759",
         "delegated session: reader, this realm": "5f829ed1f8",
@@ -15322,7 +15302,7 @@
         "automation run token: another realm": "a5eee0314c",
         "automation run token: finished run": "768ea2de8f",
         "automation run token: may only read this realm": "4a66e268aa",
-        "automation run token: this realm": "1f398558a8",
+        "automation run token: this realm": "9b78284e61",
         "capture-URL token: reader": "6ac1fa8bfa",
         "delegated session: reader, another realm": "df87f0436c",
         "delegated session: reader, this realm": "5f829ed1f8",
@@ -16374,7 +16354,7 @@
         "automation run token: another realm": "0d159ff802",
         "automation run token: finished run": "113e6ab4ca",
         "automation run token: may only read this realm": "4a66e268aa",
-        "automation run token: this realm": "d67981dc0b",
+        "automation run token: this realm": "32610d8fec",
         "capture-URL token: reader": "04f48c0cda",
         "delegated session: reader, another realm": "e6f42f66a0",
         "delegated session: reader, this realm": "5f829ed1f8",
