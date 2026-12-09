@@ -5864,7 +5864,8 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
   ): Promise<Response> {
-    let json: { data?: { attributes?: { urls?: unknown } } };
+    // JSON `null` parses, but has no `data` to read the urls from.
+    let json: { data?: { attributes?: { urls?: unknown } } } | null;
     try {
       json = await request.json();
     } catch (e: any) {
@@ -5874,7 +5875,7 @@ export class Realm {
       });
     }
 
-    let rawURLs = json.data?.attributes?.urls;
+    let rawURLs = json?.data?.attributes?.urls;
     if (rawURLs === undefined) {
       return badRequest({
         message: `The request body was missing urls`,
@@ -19628,7 +19629,12 @@ export class Realm {
         requestContext,
       });
     }
-    let { data: primaryResource, included: maybeIncluded } = json;
+    // JSON that isn't an object, such as `null`, has no `data`.
+    let {
+      data: primaryResource,
+      included: maybeIncluded,
+    }: Record<string, any> =
+      json !== null && typeof json === 'object' ? json : {};
     if (!isCardResource(primaryResource)) {
       return badRequest({
         message: `Request body is not valid card JSON-API`,
@@ -24650,7 +24656,10 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
   ): Promise<Response> {
-    let json: { data?: { attributes?: { permissions?: RealmPermissions } } };
+    // JSON `null` parses, but has no `data` to read the permissions from.
+    let json: {
+      data?: { attributes?: { permissions?: RealmPermissions } };
+    } | null;
     try {
       json = await request.json();
     } catch (e: any) {
@@ -24659,7 +24668,7 @@ export class Realm {
         requestContext,
       });
     }
-    let patch = json.data?.attributes?.permissions;
+    let patch = json?.data?.attributes?.permissions;
     if (!patch) {
       return badRequest({
         message: `The request body was missing permissions`,

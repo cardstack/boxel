@@ -2337,6 +2337,24 @@ module(basename(import.meta.filename), function () {
           );
         });
 
+        test('a POST whose body is JSON null is a 400', async function (assert) {
+          let response = await request
+            .post('/')
+            .set('Accept', 'application/vnd.card+json')
+            .set('Content-Type', 'application/vnd.card+json')
+            .send('null');
+
+          assert.strictEqual(
+            response.status,
+            400,
+            `HTTP 400 status: ${response.text}`,
+          );
+          assert.strictEqual(
+            response.body.errors[0].message,
+            'Request body is not valid card JSON-API',
+          );
+        });
+
         test('a local id no resource in the payload creates is refused', async function (assert) {
           let response = await request
             .post('/')
