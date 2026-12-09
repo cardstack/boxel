@@ -54,6 +54,9 @@ module(basename(import.meta.filename), function (hooks) {
   const stranger = '@stranger:localhost';
   const fileAuditor = '@file-auditor:localhost';
   const otherWriter = '@other-writer:localhost';
+  // Each may read the realm and not write it; only the first holds a grant.
+  const readingAuditor = '@reading-auditor:localhost';
+  const reader = '@reader:localhost';
   let historyRoot = mkdtempSync(join(tmpdir(), 'realm-history-grants-'));
   let testRealm: Realm;
   let request: RealmRequest;
@@ -73,7 +76,7 @@ module(basename(import.meta.filename), function (hooks) {
               {
                 operation: 'readHistory',
                 paths: ['docs/'],
-                where: `actor() == "${auditor}"`,
+                where: `actor() == "${auditor}" or actor() == "${readingAuditor}"`,
               },
               {
                 operation: 'readAtRevision',
@@ -95,6 +98,15 @@ module(basename(import.meta.filename), function (hooks) {
           },
           // Not a type that carries history: left out.
           { targetType: CARD_DEF, grants: [{ operation: 'readHistory' }] },
+          // A type named RealmPath in the realm's own module carries no
+          // history either.
+          {
+            targetType: {
+              module: `${realmURL.href}lookalike/realm-path`,
+              name: 'RealmPath',
+            },
+            grants: [{ operation: 'readHistory' }],
+          },
         ],
       },
       meta: { adoptsFrom: REALM_POLICY },
@@ -107,8 +119,13 @@ module(basename(import.meta.filename), function (hooks) {
     permissions: {
       [writer]: ['read', 'write', 'realm-owner'],
       [otherWriter]: ['read', 'write'],
+      [readingAuditor]: ['read'],
+      [reader]: ['read'],
     },
     fileSystem: {
+      'lookalike/realm-path.gts': `import { BaseDef } from '@cardstack/base/card-api';
+export class RealmPath extends BaseDef {}
+`,
       'realm.json': realmConfigCardJSON({
         name: 'History',
         policy: `${realmURL.href}policies/main`,
@@ -494,19 +511,25 @@ module(basename(import.meta.filename), function (hooks) {
           grantedPaths: [{ type: REALM_PATH, operation: 'readHistory' }],
         });
       assert.strictEqual(answer.status, 200);
-      return answer.body.grantedPaths[0].paths;
+      return answer.body.grantedPaths?.[0].paths;
     };
     assert.deepEqual(
-      await listed(auditor, []),
+      await listed(readingAuditor, ['read']),
       ['docs/'],
       'the paths a grant opens history under are listed',
+    );
+    assert.strictEqual(
+      await listed(reader, ['read']),
+      'none',
+      'a reader no grant names reads history nowhere',
     );
     assert.strictEqual(
       await listed(writer, ['read', 'write', 'realm-owner']),
       'every',
       'a realm writer reads history everywhere',
     );
-    assert.strictEqual(await listed(stranger, []), 'none');
+    // A caller who may not read the realm is given no list (ADR 038 §1.7).
+    assert.strictEqual(await listed(auditor, []), undefined);
   });
 
   test('every policy card stays hidden, one the pointer never named and one since deleted included', async function (assert) {
@@ -606,6 +629,10 @@ module(basename(import.meta.filename), function (hooks) {
     assert.true(
       codes.includes('unknown-operation rules[1].grants[0].operation'),
       `a CardDef rule can't grant readHistory: ${codes}`,
+    );
+    assert.true(
+      codes.includes('unknown-operation rules[2].grants[0].operation'),
+      `a look-alike RealmPath can't grant readHistory: ${codes}`,
     );
   });
 });

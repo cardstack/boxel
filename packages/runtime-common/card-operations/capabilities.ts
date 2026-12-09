@@ -1,5 +1,5 @@
 import type { CodeRef, ResolvedCodeRef } from '../code-ref.ts';
-import { realmPathTypeKey } from '../constants.ts';
+import { realmPathRef } from '../constants.ts';
 import { rri } from '../realm-identifiers.ts';
 import type { AnonymousRequest } from './anonymous-request.ts';
 import type { AnonymousCallApiCaller } from './call-api.ts';
@@ -37,7 +37,6 @@ import {
   isOperationFailure,
   isRealmPathOperation,
   travelsAsWrite,
-  unresolvableAsUndefined,
   type BaseOperation,
   type OperationErrorCode,
   type OperationDefinition,
@@ -744,20 +743,20 @@ async function pathsFor(
     : answer.kind;
 }
 
-// Whether `type` is `RealmPath` itself, judged by the first key of its
-// adoption chain as the gate keys it.
+// Whether `type` is `RealmPath` itself, judged by the key of the ref as it
+// resolves, as the policy compile judges a rule's type. `RealmPath` is no
+// card, so it records no adoption chain to judge it by.
 async function namesRealmPath(
   core: OperationCore,
   type: CodeRef,
 ): Promise<boolean> {
   let resolved = core.resolveCodeRef(type, new URL(core.realmURL));
-  if (!resolved) {
+  if (!resolved || !core.policy) {
     return false;
   }
-  let entry = await unresolvableAsUndefined(() =>
-    core.definitionLookup.lookupDefinitionEntry(resolved),
-  );
-  return entry?.types[0] === realmPathTypeKey;
+  let [key] = await core.policy.typeKeys(resolved);
+  let [realmPathKey] = await core.policy.typeKeys(realmPathRef);
+  return key === realmPathKey;
 }
 
 function invalidCapabilityRequest(detail: string): OperationFailure {
