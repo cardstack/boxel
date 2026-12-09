@@ -1822,6 +1822,12 @@ export type RunCommandResponse = {
   // run of the same realm and identity held, and false when the prerender
   // server had no tab free for the command.
   tabWait?: { waitedMs: number; heldByAnotherRun: boolean };
+  // Set on an automation run's answer: true only when the host's automation
+  // tool reported, through the tab's run channel, that the run's script
+  // finished with every write it made staged. The rest of the answer is what
+  // the page shows, which page code in the tab can write; this is not, and
+  // the worker commits the run's writes only when it is true (ADR 025 §1.4).
+  scriptFinished?: boolean;
   // Server-observed timing meta — same channel as the visit /
   // module responses. Unused by most callers (command results
   // aren't persisted to `boxel_index`), but attached uniformly so

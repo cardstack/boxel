@@ -81,6 +81,11 @@ import {
   type VisitMemory,
 } from './chrome-memory.ts';
 import { parsePostRenderResetMs, resetTabToStandby } from './tab-reset.ts';
+import {
+  deliverRunRequest,
+  hasRunChannel,
+  readRunFinished,
+} from './run-channel.ts';
 
 // Budget for reading an automation run's tab heap as its command ends. The
 // read sits between the script's answer and the worker's commit, inside the
@@ -704,12 +709,32 @@ export class RenderRunner {
       // check lives inside the try so `finally { release() }` frees the
       // tab slot if the caller aborted during the getPage handoff.
       throwIfAborted(signal, 'queued');
+      if (isRun && !hasRunChannel(page)) {
+        // A run's request goes in, and whether its script finished comes
+        // out, only through the host's run channel, which page code can't
+        // reach (ADR 025 §1.4). A tab whose host offered none runs no
+        // automation.
+        log.warn(
+          `tab ${pageId} for ${affinityKey} has no run channel; it runs no automation`,
+        );
+        return {
+          response: {
+            status: 'error',
+            error:
+              "The run's tab has no run channel to its host, so it runs no automation",
+          },
+          timings: { launchMs, renderMs: 0, waits },
+          pool: poolInfo,
+        };
+      }
       renderStart = Date.now();
       let createdAt = Date.now();
       let requestId = commandRequestId(createdAt, randomUUID());
       let nonce = String(this.#nonce);
       let requestKey = `${COMMAND_REQUEST_STORAGE_KEY_PREFIX}${requestId}`;
-      storageKey = requestKey;
+      // A run's request goes through its tab's run channel, where page code
+      // can't rewrite it; any other command's goes through storage.
+      storageKey = isRun ? undefined : requestKey;
       await abortable(signal, () =>
         page.evaluate(
           (
@@ -750,21 +775,23 @@ export class RenderRunner {
                 localStorage.removeItem(stored);
               }
             }
-            localStorage.setItem(
-              key,
-              JSON.stringify({
-                command: commandToRun,
-                input,
-                nonce: requestNonce,
-                createdAt,
-              }),
-            );
+            if (key) {
+              localStorage.setItem(
+                key,
+                JSON.stringify({
+                  command: commandToRun,
+                  input,
+                  nonce: requestNonce,
+                  createdAt,
+                }),
+              );
+            }
           },
           auth,
           sessionsInMemory,
           inMemorySessionsGlobal,
           renderActorFor(auth),
-          requestKey,
+          storageKey ?? null,
           command,
           commandInput ?? null,
           nonce,
@@ -773,6 +800,21 @@ export class RenderRunner {
           createdAt - COMMAND_REQUEST_TTL_MS,
         ),
       );
+      if (isRun) {
+        let delivered = await abortable(signal, () =>
+          deliverRunRequest(page, requestId, nonce, {
+            command,
+            input: commandInput ?? null,
+            nonce,
+            createdAt,
+          }),
+        );
+        if (!delivered) {
+          throw new Error(
+            "The run's request couldn't be delivered through its tab's run channel",
+          );
+        }
+      }
       await abortable(signal, () =>
         transitionTo(page, 'command-runner', requestId, nonce),
       );
@@ -887,6 +929,13 @@ export class RenderRunner {
         status: payload.status,
         cardResultString: payload.cardResultString ?? undefined,
       };
+      if (isRun) {
+        // The page's answer is only what the page shows, and page code can
+        // write it. Whether the run's script finished comes from the host's
+        // own report, through the run channel.
+        response.scriptFinished =
+          payload.status === 'ready' && (await readRunFinished(page, nonce));
+      }
 
       if (payload.status !== 'ready') {
         let consoleErrorSummary =

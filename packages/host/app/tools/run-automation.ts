@@ -28,6 +28,7 @@ import {
 import { RunLogSink } from '../lib/realm-runner/run-log-sink';
 import { RunStateWatch } from '../lib/realm-runner/run-state-watch';
 import { RealmCallFailure, RealmScriptError } from '../lib/realm-runner/runner';
+import { reportRunFinished } from '../lib/run-channel';
 import { claimsFromRawToken } from '../services/realm';
 
 import RunRealmCodeTool, {
@@ -244,6 +245,13 @@ export default class RunAutomationTool extends HostBaseTool<
     }
     if (typeof scriptInput.replayFrom === 'string') {
       outcome.replayedFrom = scriptInput.replayFrom;
+    }
+    // The script finished and every write it made is staged. The worker
+    // commits the run's writes only on this report, which it reads through
+    // the run channel: page code can write the answer the page shows, and
+    // can't make this report (ADR 025 §1.4).
+    if (outcome.state === 'complete') {
+      reportRunFinished(this);
     }
     let commandModule = await this.loadToolModule();
     return new commandModule.JsonCard({ json: outcome });

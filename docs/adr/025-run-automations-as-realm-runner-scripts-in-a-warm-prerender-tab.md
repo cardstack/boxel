@@ -118,6 +118,12 @@ spreads a burst over warm tabs instead.
 Runs share a tab only with runs of the same realm and identity, because the
 modules a run's cards load run as page code in the tab, and can reach
 whatever the tab holds for any run in it.
+That page code can write the page and its storage, so the worker hears that
+a run's script finished through a channel to the host that the prerender
+server takes as the tab boots, before any card module loads, and never from
+the page. Page code shares the host's JavaScript realm, so code that rewrites
+the built-ins or host classes the host runs on can change what the host does. That is the same reach: such code can already stage any write with the
+run's token, which the tab holds.
 
 The assistant already writes Realm Runner scripts, so a description of an
 automation produces code that the platform already runs. The script is an

@@ -1068,8 +1068,9 @@ worker keeps it and never hands it to the tab. `Realm.handleAutomation`
 admits it at `/_run-commit` and `/_run-commit-check` only, under every check
 a run token's call takes, and refuses the token the tab holds at both (403),
 so page code in the run's tab, which can reach that token, holds no token
-that commits (ADR 025 §1.4). The worker learns that the script finished from
-the tab's own answer, a gap ADR 025's remediation file lists. The realm server's own run-token routes refuse the commit token
+that commits (ADR 025 §1.4). The worker commits only when the answer's
+`scriptFinished` is true, which comes from the host through the tab's run
+channel, not from the page (_The tab_). The realm server's own run-token routes refuse the commit token
 (`verifyRunToken`). `Realm.commitRunOverlay` refuses anything but
 the run's own call in its own realm or a realm in `run.writeRealms` (403
 `not-a-run`); the call was admitted as the run's identity under their
@@ -2305,6 +2306,9 @@ for a run row its trigger has already made with `createAutomationRun`:
    - `complete`, Preview (the row's `dry_run`, or the job's `dryRun`):
      finishes complete without a commit, which copies the staged files out
      as the Preview's batch and discards the overlay;
+   - `complete` without `scriptFinished` (_The run channel_), a Preview's
+     too: finishes the run as an error, `script-not-finished`, and nothing
+     it staged lands;
    - `complete`: commits with `POST /_run-commit` carrying the commit token
      it minted beside the run token (_Committing the overlay_), sent
      again up to three times on `overlay-changed` or when its answer is lost
@@ -2476,6 +2480,28 @@ sessions in place of its own. A tab never serves another affinity (ADR 051).
 
 To check a tab by hand after a run, read `localStorage` and
 `globalThis.__boxelInMemorySessions` in it: neither holds the run's token.
+
+**The run channel.** The modules a run's cards load are page code in the
+tab: they can write the result element the command runner's wait reads, and
+the tab's `localStorage`. So a run's request, and whether its script
+finished, never go through either (ADR 025 §1.4). The host offers a channel
+object as `globalThis.__boxelRunChannel` (`RUN_CHANNEL_GLOBAL`) as it boots
+(`host/app/lib/run-channel.ts`, imported from `app.ts`). Once a new tab
+reaches the standby route, before it loads any card module, the pool takes
+a handle to it and deletes the global (`takeRunChannel` in
+`prerender/run-channel.ts`, from `#loadStandbyPage`). `runCommandAttempt`
+delivers a run's request through that handle (`deliverRunRequest`) instead
+of storing it. The `command-runner` route takes a delivered request
+(`takeDeliveredRunRequest`) and arms the tool it constructs (`armRunFinish`).
+The automation tool reports `reportRunFinished(this)` when its outcome is
+`complete`, after the script ended and every write it made was staged. A
+tool page code constructs is never armed, so its report reaches nothing. Once
+the page answers `ready`, `runCommandAttempt` reads `finished(nonce)` through
+the handle (`readRunFinished`, read once) into the answer's
+`scriptFinished`. A `complete` outcome without it ends the run as
+`script-not-finished` (`SCRIPT_NOT_FINISHED_REASON`), and nothing it staged
+lands. A tab whose host offered no channel runs no automation: the attempt
+answers `error` before the run's token reaches the tab.
 
 While the script runs, the tool's `RunStateWatch` asks the realm every 2 s
 whether the run is still running, and stops the script once it isn't: a

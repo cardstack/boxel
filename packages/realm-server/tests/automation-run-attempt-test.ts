@@ -50,6 +50,7 @@ import {
 } from '@cardstack/runtime-common/automation-run-milestones';
 import { AUTOMATION_FAILURES_BEFORE_PAUSE } from '@cardstack/runtime-common/automations';
 import { AUTOMATION_TAB_GRACE_MS } from '@cardstack/runtime-common/automation-run-command';
+import { SCRIPT_NOT_FINISHED_REASON } from '@cardstack/runtime-common/tasks/run-automation';
 import {
   RUN_COMMIT_CHECK_PATH,
   RUN_COMMIT_PATH,
@@ -192,6 +193,9 @@ module(basename(import.meta.filename), function (hooks) {
         }
         return {
           status: 'ready',
+          // As the host's report through the tab's run channel says of a
+          // script that finished.
+          scriptFinished: answer.state === 'complete',
           cardResultString: JSON.stringify({
             data: { type: 'card', attributes: { json: answer } },
           }),
@@ -486,6 +490,44 @@ module(basename(import.meta.filename), function (hooks) {
       "the worker's commit lands",
     );
     assert.strictEqual(await readFile('out/result.txt'), 'from the run');
+  });
+
+  test("page code that writes a complete answer while the run's script runs commits nothing", async function (assert) {
+    let run = await newRun();
+    // The script has staged its first write and hasn't finished, and page
+    // code in its tab writes the result element: the page answers
+    // `complete`, and the host's automation tool has reported nothing
+    // through the tab's run channel.
+    let result = await attempt(
+      run,
+      stubTab([], {
+        writes: { 'out/result.txt': 'from the run' },
+        answer: () => ({
+          status: 'ready',
+          scriptFinished: false,
+          cardResultString: JSON.stringify({
+            data: {
+              type: 'card',
+              attributes: { json: { state: 'complete' } },
+            },
+          }),
+        }),
+      }),
+    );
+
+    assert.strictEqual(result.state, 'error', JSON.stringify(result));
+    assert.strictEqual(
+      (result as { reason?: string }).reason,
+      SCRIPT_NOT_FINISHED_REASON,
+    );
+    assert.strictEqual(
+      await readFile('out/result.txt'),
+      undefined,
+      'nothing the run staged reached the realm',
+    );
+    let after = await getAutomationRun(dbAdapter, run.id);
+    assert.strictEqual(after?.committedAt, null, 'no commit is recorded');
+    assert.strictEqual(after?.errorReason, SCRIPT_NOT_FINISHED_REASON);
   });
 
   test("a revocation of the run identity's sessions while its script runs refuses the commit", async function (assert) {
@@ -997,6 +1039,7 @@ module(basename(import.meta.filename), function (hooks) {
       stubTab([], {
         answer: () => ({
           status: 'ready',
+          scriptFinished: true,
           cardResultString: JSON.stringify({
             data: {
               type: 'card',
@@ -1047,6 +1090,7 @@ module(basename(import.meta.filename), function (hooks) {
       stubTab([], {
         answer: () => ({
           status: 'ready',
+          scriptFinished: true,
           cardResultString: JSON.stringify({
             data: {
               type: 'card',
@@ -1178,6 +1222,7 @@ module(basename(import.meta.filename), function (hooks) {
           }
           return {
             status: 'ready',
+            scriptFinished: true,
             cardResultString: JSON.stringify({
               data: {
                 type: 'card',

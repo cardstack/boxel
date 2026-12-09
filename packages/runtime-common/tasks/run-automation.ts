@@ -134,6 +134,9 @@ export const BATCH_UNREADABLE_REASON = 'batch-unreadable';
 export const BATCH_NOT_DUE_REASON = 'batch-not-due';
 // Why a run that waited on a batch ended when its script changed meanwhile.
 export const SCRIPT_CHANGED_REASON = 'script-changed';
+// Why a run ended when its tab answered that its script finished, and the
+// host's report through the tab's run channel didn't say so.
+export const SCRIPT_NOT_FINISHED_REASON = 'script-not-finished';
 
 // How many times a commit is sent again when a write was staged while it
 // started (`overlay-changed`).
@@ -964,6 +967,16 @@ async function attemptRun(
     return await fail(
       outcome.reason,
       scriptErrorText(outcome.message, outcome.line),
+    );
+  }
+  if (result?.scriptFinished !== true) {
+    // The page answered that the script finished, and the host's own report
+    // through the tab's run channel didn't say so. Page code in the run's tab
+    // can write the page's answer while the script runs, so nothing the run
+    // staged lands (ADR 025 §1.4).
+    return await fail(
+      SCRIPT_NOT_FINISHED_REASON,
+      "The run's tab answered that its script finished, and the script hadn't finished, so nothing the run wrote was saved",
     );
   }
   if (dryRun) {
