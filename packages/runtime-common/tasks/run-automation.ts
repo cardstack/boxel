@@ -845,10 +845,14 @@ async function attemptRun(
       timeoutMs: remainingMs + AUTOMATION_TAB_GRACE_MS,
       tabWaitMs: remainingMs,
     });
-    tabMs = Math.max(
-      0,
-      Math.min(renderTabMs(result?.meta, tabStartedAt), remainingMs),
-    );
+    // A call answered with `tabWait` got no tab, so it held none: the wait
+    // for a tab is not tab time, whatever measure the answer carries.
+    tabMs = result?.tabWait
+      ? 0
+      : Math.max(
+          0,
+          Math.min(renderTabMs(result?.meta, tabStartedAt), remainingMs),
+        );
     await addTabTime(ctx, runId, tabMs);
     outcome = outcomeOf(result, redact, run.actsAs);
   } catch (e: any) {

@@ -158,7 +158,9 @@ module(basename(import.meta.filename), function (hooks) {
       answer,
     }: {
       writes?: Record<string, string>;
-      answer: (() => RunCommandResponse) | AutomationScriptOutcome;
+      answer:
+        | (() => RunCommandResponse | Promise<RunCommandResponse>)
+        | AutomationScriptOutcome;
     },
   ): Prerenderer {
     return {
@@ -183,7 +185,7 @@ module(basename(import.meta.filename), function (hooks) {
           }
         }
         if (typeof answer === 'function') {
-          return answer();
+          return await answer();
         }
         return {
           status: 'ready',
@@ -553,6 +555,43 @@ module(basename(import.meta.filename), function (hooks) {
       after?.errorMessage,
       `The run waited 120 s for a tab while another run in this workspace, acting as ${OWNER}, held the tab. The run's time limit passed before the run's script could start. A run started after the other run ends gets a tab.`,
     );
+    assert.strictEqual(after?.prerenderTabMs, 0, 'the run held no tab time');
+  });
+
+  test('a tab call that never gets a tab adds no tab time, however long the call takes and whatever measure its answer lacks', async function (assert) {
+    let run = await newRun();
+    let events: AutomationRunEvent[] = [];
+    setAutomationRunTelemetrySink((event) => events.push(event));
+    try {
+      await attempt(
+        run,
+        stubTab([], {
+          // The call outlasts several clock ticks and its answer carries no
+          // timings, so the wall clock around it is not 0 ms.
+          answer: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            return {
+              status: 'error',
+              error:
+                'waited 120000 ms for a tab while the prerender server had no tab free for it',
+              tabWait: { waitedMs: 120_000, heldByAnotherRun: false },
+            };
+          },
+        }),
+      );
+    } finally {
+      setAutomationRunTelemetrySink(undefined);
+    }
+    let script = events.find((e) => e.kind === 'script') as
+      | Extract<AutomationRunEvent, { kind: 'script' }>
+      | undefined;
+    assert.strictEqual(
+      script?.tabMs,
+      0,
+      "the run's script event reports no tab time",
+    );
+    let after = await getAutomationRun(dbAdapter, run.id);
+    assert.strictEqual(after?.errorReason, 'run-failed');
     assert.strictEqual(after?.prerenderTabMs, 0, 'the run held no tab time');
   });
 
