@@ -11,9 +11,10 @@
 //
 // While the global is set, the host reads and writes the tab's sessions here
 // and nowhere else, and drops them, with the realms that hold them, before
-// the command answers. The one exception is a tab token, which the tab gives its
-// auth service worker for the one request the worker asks about
-// (`heldOAuthTabTokens` in the host).
+// the command answers. The one exception is the tab's own auth service
+// worker, which the tab answers for the one request the worker asks about,
+// with any of these sessions but a run's token (`sessionsForWorkerRequests`
+// in the host).
 export const inMemorySessionsGlobal = '__boxelInMemorySessions';
 
 export function inMemorySessions(): Record<string, string> | undefined {

@@ -250,8 +250,8 @@ async function requestTokenFromClient(requestURL, initiatingClientId) {
         settled = true;
         clearTimeout(timer);
         if (reply && reply.realmURL && reply.token) {
-          // A tab that holds its sessions in memory (an OAuth app's
-          // prerender tab) gives a token for this request only: it is used
+          // A tab that holds its sessions in memory (a command's prerender
+          // tab) gives a token for this request only: it is used
           // and not kept, so the page asks again for the next one.
           if (!reply.forThisRequestOnly) {
             realmTokens.set(reply.realmURL, reply.token);

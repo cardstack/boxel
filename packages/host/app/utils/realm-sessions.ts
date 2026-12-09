@@ -2,6 +2,7 @@ import window from 'ember-window-mock';
 
 import { inMemorySessions } from '@cardstack/runtime-common/in-memory-sessions';
 import { presentsAsOAuthTabToken } from '@cardstack/runtime-common/oauth-tab-token';
+import { presentsAsRunToken } from '@cardstack/runtime-common/run-token';
 
 import { SessionLocalStorageKey } from './local-storage-keys';
 
@@ -40,18 +41,14 @@ export function writeRealmSessions(sessions: Record<string, string>): void {
 }
 
 // Whether the tab holds its sessions in memory. Such a tab hands them to no
-// one else, except that an OAuth app's tab answers its own auth service
-// worker's ask with a tab token (`heldOAuthTabTokens`).
+// one else, except that it answers its own auth service worker's ask with one
+// (`sessionsForWorkerRequests`).
 export function realmSessionsAreInMemory(): boolean {
   return inMemorySessions() !== undefined;
 }
 
 // The tab tokens an OAuth app's tab holds in memory (`oauth-tab-token.ts`),
-// or undefined when the tab holds none. The tab hands one to its browser
-// context's auth service worker for the one request the worker asks about,
-// so its images draw (ADR 021 §1.5): that context serves no other render.
-// A run's sessions are never among them, since a run's tab is not kept apart
-// from other renders and its token stays in the page (ADR 026 §1.2).
+// or undefined when the tab holds none.
 export function heldOAuthTabTokens(): Record<string, string> | undefined {
   let sessions = inMemorySessions();
   if (!sessions) {
@@ -63,4 +60,25 @@ export function heldOAuthTabTokens(): Record<string, string> | undefined {
     ),
   );
   return Object.keys(tokens).length > 0 ? tokens : undefined;
+}
+
+// The in-memory sessions the tab hands its auth service worker, for the one
+// request the worker asks about, so the images and other assets a command
+// fetches without its own Authorization header still load. Every prerender
+// tab has a browser context, and so a worker, of its own, and a command's
+// tab only ever serves commands holding sessions for the same realms
+// (`toAffinityKey` in the prerender server), so the worker never answers
+// another command's request with them. A run's token is never among them: it
+// stays in the page (ADR 026 §1.2). Undefined when the tab holds none.
+export function sessionsForWorkerRequests():
+  | Record<string, string>
+  | undefined {
+  let sessions = inMemorySessions();
+  if (!sessions) {
+    return undefined;
+  }
+  let forWorker = Object.fromEntries(
+    Object.entries(sessions).filter(([, token]) => !presentsAsRunToken(token)),
+  );
+  return Object.keys(forWorker).length > 0 ? forWorker : undefined;
 }
