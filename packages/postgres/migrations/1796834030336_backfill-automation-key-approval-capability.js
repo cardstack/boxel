@@ -10,7 +10,9 @@
 // - the approved `call_api_calls`, for `callApiCalls`;
 // - its automation's caps snapshot (the caps its payer last agreed to);
 // - the held caps of the automation's latest admitted run, which are the
-//   card's caps, lowered to the snapshot where it names them;
+//   card's caps, lowered to the snapshot where it names them: its per-run
+//   caps at the top level, and the credit caps its script was told under
+//   `scriptCreditCaps`;
 // - the platform's default: the longest run the platform allows for
 //   `seconds`, and no limit for `dailyCredits` and `monthlyCredits`, which is
 //   what a card that leaves either unset asks for.
@@ -19,9 +21,13 @@
 // its key's owner is asked again: a ceiling it never recorded would
 // otherwise read as no limit.
 //
-// The two triggers that cleared an approval's or a run's capability when it
-// was written with a version that had none are dropped first, so the backfill
-// sticks. Every version written carries its capability.
+// Both triggers that clear a capability its row's version doesn't describe
+// are dropped first. The approvals trigger clears an approval's
+// capability on any write of a `version` with no `caps`, which every
+// approval this backfills has, so it would undo the backfill. The runs
+// trigger clears a run's capability when its `version_key` is cleared, and
+// every write that sets or clears a run's `version_key` writes its
+// capability columns too.
 //
 // The tables are server-only, and excluded from the SQLite schema dump.
 
@@ -81,7 +87,8 @@ exports.up = async (pgm) => {
   `);
   for (let row of rows) {
     let snapshot = jsonObject(row.caps_snapshot);
-    let held = jsonObject(row.held_caps);
+    let heldCaps = jsonObject(row.held_caps);
+    let held = { ...heldCaps, ...jsonObject(heldCaps.scriptCreditCaps) };
     let caps = {};
     for (let name of CAP_NAMES) {
       if (name === 'callApiCalls' && row.call_api_calls != null) {
