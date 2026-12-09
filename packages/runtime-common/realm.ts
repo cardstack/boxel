@@ -20200,7 +20200,22 @@ export class Realm {
     // for a patch that changed nothing.
     let answerFromEcho = skipsIndexWait(request) || run !== undefined;
 
-    let { data: patch, included: maybeIncluded } = await request.json();
+    // A body that is not JSON is the caller's mistake, answered as the other
+    // bodies this route cannot use are; so is JSON that is not an object,
+    // which has no `data` to read.
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch (e: any) {
+      return await admission.answer(
+        badRequest({
+          message: `The request body was not json: ${e.message}`,
+          requestContext,
+        }),
+      );
+    }
+    let { data: patch, included: maybeIncluded }: Record<string, any> =
+      body !== null && typeof body === 'object' ? body : {};
     if (!isCardResource(patch)) {
       return await admission.answer(
         badRequest({
