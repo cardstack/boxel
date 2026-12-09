@@ -101,7 +101,7 @@ the next tick finds the same run and the same job.
 
 A reconcile pass MUST run at startup and periodically. It MUST enqueue a
 make-up run for a trigger whose due time passed with nothing enqueued, or
-whose run never finished with no live job left, and at most one make-up run
+whose run never started and has no live job left, and at most one make-up run
 per trigger. It MUST NOT enqueue a make-up run of a cron or one-time trigger,
 or the next pass of a run that waited on a batch, for an automation that is
 paused or waiting for key approval. A lost Preview or Run now that hasn't
