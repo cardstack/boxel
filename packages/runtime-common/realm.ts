@@ -25136,7 +25136,11 @@ export class Realm {
         // realm for a long time, so an index of realm.json reads it again.
         this.#indexRealmConfigForHostRoutes();
       }
-      return { routes: stored.routes, warnings: stored.warnings };
+      return {
+        routes: stored.routes,
+        warnings: stored.warnings,
+        ...(stored.statusCards ? { statusCards: stored.statusCards } : {}),
+      };
     }
     // An index written before the index stored host routes. Its rules are
     // validated without type definitions, so each field-match route is
