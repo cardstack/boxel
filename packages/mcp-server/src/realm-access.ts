@@ -7,7 +7,7 @@
 // over HTTP, mapping each call to its route, which is why every input and
 // result mirrors the route's request and response.
 //
-// The types here import nothing from the realm's code (ADR 053 §1.5), so they
+// The types here import nothing from the realm's code (ADR 053 §1.2), so they
 // are the contract, not a view of an implementation. Each call's types are
 // settled when the realm serves it through a procedure. Until then they
 // mirror the route's bodies as they are, under the route's name, and a call
@@ -20,19 +20,6 @@ import type { McpCaller } from './types.ts';
 // named as the connector names them; `not-implemented` is this contract's own,
 // for a call the implementation doesn't serve yet; `unavailable` is for a
 // call the implementation could not make at all.
-export type RealmRefusalCode =
-  | 'authentication-required'
-  | 'forbidden'
-  | 'read-only-session'
-  | 'ceiling-exceeded'
-  | 'not-found'
-  | 'archived'
-  | 'rate-limited'
-  | 'version-conflict'
-  | 'invalid-input'
-  | 'not-implemented'
-  | 'unavailable';
-
 export const REALM_REFUSAL_CODES = [
   'authentication-required',
   'forbidden',
@@ -45,10 +32,13 @@ export const REALM_REFUSAL_CODES = [
   'invalid-input',
   'not-implemented',
   'unavailable',
-] as const satisfies readonly RealmRefusalCode[];
+] as const;
+
+export type RealmRefusalCode = (typeof REALM_REFUSAL_CODES)[number];
 
 // A refusal as a value: the code, and a message worded for the model. No
-// result of any call has a `refused` key, so the key alone tells them apart.
+// result of any call has a `refused` key holding one of the codes, which is
+// how a refusal is told from a result.
 export interface RealmRefusal {
   refused: RealmRefusalCode;
   message: string;
@@ -61,7 +51,9 @@ export function isRealmRefusal(value: unknown): value is RealmRefusal {
     typeof value === 'object' &&
     value !== null &&
     'refused' in value &&
-    typeof (value as { refused: unknown }).refused === 'string'
+    (REALM_REFUSAL_CODES as readonly unknown[]).includes(
+      (value as { refused: unknown }).refused,
+    )
   );
 }
 
@@ -147,7 +139,7 @@ export interface ListDirectoryInput {
   url: string;
 }
 
-// The definition route (R5): a card or field definition by its module URL
+// The definition route: a card or field definition by its module URL
 // and exported name.
 export interface ReadDefinitionInput {
   module: string;
@@ -207,6 +199,7 @@ export interface WriteResult {
 // Card `DELETE` and source `DELETE`, by URL.
 export interface DeleteInput {
   url: string;
+  ifMatch?: string;
 }
 
 // A call that answers nothing beyond having been done.
@@ -229,7 +222,7 @@ export interface CheckCapabilitiesInput {
 
 export type Capabilities = Record<string, unknown>;
 
-// `_indexing-errors` (R1).
+// `_indexing-errors`.
 export interface IndexingErrorsInput {
   realm: string;
 }
@@ -246,8 +239,17 @@ export interface CreateWorkspaceInput {
 // `/_capture`: a card rendered to an image or a document, by the capture
 // URL's parts.
 export interface CaptureInput {
-  url: string;
+  realm: string;
+  cardId?: string;
+  fileURL?: string;
   format?: string;
+  includeBase64?: boolean;
+  captureSpec?: {
+    viewport?: { width: number; height: number };
+    deviceScaleFactor?: number;
+    fullPage?: boolean;
+    clip?: { x: number; y: number; width: number; height: number };
+  };
 }
 
 export interface CaptureResult {

@@ -3,12 +3,19 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import { getOrCreateUser, param, query } from '@cardstack/runtime-common';
+import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
+import {
+  REFUSAL_REASON_CODES,
+  type Refusal,
+  type RefusalReason,
+} from '@cardstack/runtime-common/realm-procedures/refusal';
 import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { PgAdapter } from '@cardstack/postgres';
 import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';
 import {
   isRealmRefusal,
   type RealmRefusal,
+  type RealmRefusalCode,
 } from '@cardstack/mcp-server/src/realm-access';
 import {
   realmAccessContract,
@@ -16,7 +23,10 @@ import {
   type WorkspaceSeed,
 } from '@cardstack/mcp-server/src/realm-access-contract';
 import { listWorkspacesTool } from '@cardstack/mcp-server/src/tools/list-workspaces';
-import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
+import {
+  connectorRefusal,
+  inProcessRealmAccess,
+} from '../lib/mcp-realm-access.ts';
 import type { RealmServerMcpCaller } from '../lib/mcp-telemetry.ts';
 import {
   MCP_RESOURCE_PATH,
@@ -29,7 +39,11 @@ import {
 } from '../lib/oauth-provider/resource.ts';
 import type { ListWorkspacesHost } from '../realm-procedures/procedures/list-workspaces.ts';
 import { requesterFromOAuthCaller } from '../realm-procedures/requester.ts';
-import { ensureMatrixAdminUser, setupDB } from './helpers/index.ts';
+import {
+  ensureMatrixAdminUser,
+  realmSecretSeed,
+  setupDB,
+} from './helpers/index.ts';
 import {
   listWorkspacesHost,
   realmsOf,
@@ -86,6 +100,17 @@ function callerOf(
     scopes,
     oauthCaller: caller,
     requester: requesterFromOAuthCaller(caller, MCP),
+  };
+}
+
+// A refusal as a procedure returns one, for the mapping alone.
+function refusalWith(reason: RefusalReason): Refusal {
+  return {
+    refusal: true,
+    kind: 'final',
+    reason,
+    requester: callerOf('@mcp-mapping:localhost', ['boxel:read']).requester,
+    message: reason.code === 'archived' ? 'the realm is archived' : reason.code,
   };
 }
 
@@ -207,6 +232,123 @@ module(basename(import.meta.filename), function (hooks) {
   // The tool needs `boxel:read`, which carries a realm permission, so every
   // token the handler lets reach the tool has a ceiling, and the ceiling
   // refusal above never answers a tool call.
+  // A row that grants `write` without `read` is reachable to the route, with
+  // the one action. Under a read ceiling the procedure caps it to none, and a
+  // realm the connection may do nothing in is not a workspace of it.
+  test('a realm the connection may do nothing in, after the ceiling, is left out', async function (assert) {
+    let user = await registerListUser('mcp-write-only');
+    await getOrCreateUser(db, user.userId);
+    let { realm, grant } = realmsOf(db, `${SERVER}w${uuidv4()}`);
+    await grant('scratch', { [user.userId]: ['write'] });
+    await setWorkspaceListOf(user, [realm('scratch')]);
+    let access = inProcessRealmAccess(mcpHost(db));
+    assert.deepEqual(
+      await access.listWorkspaces({}, callerOf(user.userId, ['boxel:read'])),
+      { workspaces: [] },
+      'a read token: nothing to do there, so not listed',
+    );
+    assert.deepEqual(
+      await access.listWorkspaces(
+        {},
+        callerOf(user.userId, ['boxel:read', 'boxel:write']),
+      ),
+      {
+        workspaces: [
+          { url: realm('scratch'), archived: false, permission: 'write' },
+        ],
+      },
+      'a write token: listed with the one action it has',
+    );
+  });
+
+  // The route answers a list it could not read (the homeserver did not
+  // answer) with a 503 and a generic message, and reports the cause. The
+  // access answers `unavailable` the same way, so neither the client nor the
+  // model sees the homeserver's text.
+  test('a workspace list the homeserver did not answer is refused unavailable, without the error’s text', async function (assert) {
+    let user = await registerListUser('mcp-unavailable');
+    await getOrCreateUser(db, user.userId);
+    let unreachable = new MatrixClient({
+      matrixURL: new URL('http://127.0.0.1:1/'),
+      serverName: 'localhost',
+      username: 'unused',
+      seed: realmSecretSeed,
+    });
+    let access = inProcessRealmAccess({
+      ...mcpHost(db),
+      matrixClient: unreachable,
+    });
+    let refusal = refusalIn(
+      await access.listWorkspaces({}, callerOf(user.userId, ['boxel:read'])),
+    );
+    assert.strictEqual(refusal.refused, 'unavailable');
+    assert.strictEqual(
+      refusal.message,
+      'Your workspace list could not be read. Try again.',
+    );
+  });
+
+  // The one mapping every call the access serves names its refusals by:
+  // each reason the procedures can give, and each status the realm's routes
+  // answer a caller with, to the connector's code.
+  test('names every procedure refusal by the connector’s code', function (assert) {
+    let expected: Record<RefusalReason['code'], RealmRefusalCode> = {
+      'authentication-required': 'authentication-required',
+      'token-refused': 'authentication-required',
+      'token-not-in-header': 'invalid-input',
+      'form-body-too-large': 'invalid-input',
+      forbidden: 'forbidden',
+      'not-a-direct-writer': 'forbidden',
+      'route-not-mapped': 'forbidden',
+      'insufficient-scope': 'forbidden',
+      'assume-user': 'forbidden',
+      archived: 'archived',
+      'ceiling-exceeded': 'ceiling-exceeded',
+      http: 'unavailable',
+    };
+    for (let code of REFUSAL_REASON_CODES) {
+      let reason = (
+        code === 'http'
+          ? { code, response: new Response(null, { status: 500 }) }
+          : code === 'insufficient-scope' || code === 'ceiling-exceeded'
+            ? { code, scope: ['boxel:write'] }
+            : { code }
+      ) as RefusalReason;
+      assert.strictEqual(
+        connectorRefusal(refusalWith(reason)).refused,
+        expected[code],
+        code,
+      );
+    }
+    let byStatus: Record<number, RealmRefusalCode> = {
+      400: 'invalid-input',
+      401: 'authentication-required',
+      403: 'forbidden',
+      404: 'not-found',
+      409: 'version-conflict',
+      412: 'version-conflict',
+      413: 'invalid-input',
+      415: 'invalid-input',
+      422: 'invalid-input',
+      429: 'rate-limited',
+      500: 'unavailable',
+      502: 'unavailable',
+    };
+    for (let [status, code] of Object.entries(byStatus)) {
+      let response = new Response(null, { status: Number(status) });
+      assert.strictEqual(
+        connectorRefusal(refusalWith({ code: 'http', response })).refused,
+        code,
+        `HTTP ${status}`,
+      );
+    }
+    assert.strictEqual(
+      connectorRefusal(refusalWith({ code: 'archived' })).message,
+      'the realm is archived',
+      'the message is the procedure’s',
+    );
+  });
+
   test('every /mcp token holding the tool’s scope has a ceiling', function (assert) {
     assert.strictEqual(listWorkspacesTool.scope, 'boxel:read');
     let names = MCP.scopes.map(({ name }) => name);

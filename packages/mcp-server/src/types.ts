@@ -3,9 +3,9 @@
 // it can run in the realm server's process or as a service of its own (ADR 053
 // §1.2).
 //
-// Each collaborator declares only the calls the server's tools make. The
-// realm calls are `RealmAccess` (`realm-access.ts`); the others are empty
-// until a tool makes one.
+// The realm calls are `RealmAccess` (`realm-access.ts`), the whole contract a
+// tool may use, served call by call; the other collaborators are empty until
+// a tool needs one.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { RealmAccess } from './realm-access.ts';
@@ -36,7 +36,8 @@ export interface McpCaller {
 }
 
 // What the handler hands each tool call besides its arguments: the
-// collaborators a tool reaches Boxel through. Today only the realm calls.
+// collaborators a tool reaches Boxel through: the realm calls, and another
+// collaborator once a tool needs it.
 export interface ToolContext<C extends McpCaller = McpCaller> {
   realmAccess: RealmAccess<C>;
 }

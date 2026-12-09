@@ -2,9 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import { v4 as uuidv4 } from 'uuid';
-import supertest from 'supertest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
   getOrCreateUser,
@@ -22,6 +20,7 @@ import {
 import {
   OAUTH_TEST_MCP,
   OAUTH_TEST_SERVER_URL,
+  connectMcpClient,
   mintOAuthToken,
   startOAuthProviderServer,
 } from './helpers/oauth-provider-flow.ts';
@@ -92,47 +91,9 @@ module(basename(import.meta.filename), function (hooks) {
     return token;
   }
 
-  // A fetch that sends each request to the test's realm server in process,
-  // as the issuer's host, for the MCP SDK's client.
-  async function inProcessFetch(
-    url: string | URL,
-    init: RequestInit = {},
-  ): Promise<Response> {
-    let { pathname, search } = new URL(url);
-    let method = (init.method ?? 'GET').toLowerCase() as
-      | 'get'
-      | 'post'
-      | 'delete';
-    let request = supertest(server!)
-      [method](`${pathname}${search}`)
-      .set('Host', OAUTH_TEST_SERVER_URL.host);
-    new Headers(init.headers).forEach((value, name) => {
-      request = request.set(name, value);
-    });
-    let response = init.body
-      ? await request.send(String(init.body))
-      : await request;
-    let headers = new Headers();
-    for (let [name, value] of Object.entries(response.headers)) {
-      for (let one of [value].flat()) {
-        headers.append(name, String(one));
-      }
-    }
-    return new Response(response.text ? response.text : null, {
-      status: response.status,
-      headers,
-    });
-  }
-
   async function mcpClient(token: string): Promise<Client> {
-    let client = new Client({ name: 'mcp-test-client', version: '1.0.0' });
+    let client = await connectMcpClient(server!, token);
     clients.push(client);
-    await client.connect(
-      new StreamableHTTPClientTransport(new URL(OAUTH_TEST_MCP), {
-        fetch: inProcessFetch,
-        requestInit: { headers: { Authorization: `Bearer ${token}` } },
-      }),
-    );
     return client;
   }
 
@@ -215,10 +176,10 @@ module(basename(import.meta.filename), function (hooks) {
       param(user.userId),
     ]);
     assert.deepEqual(
-      (await listWorkspaces(writer)).structuredContent,
+      (await listWorkspaces(reader)).structuredContent,
       {
         workspaces: [
-          { url: realm('own'), archived: false, permission: 'write' },
+          { url: realm('own'), archived: false, permission: 'read' },
         ],
       },
       'gone on the next call',

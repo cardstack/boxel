@@ -4,6 +4,8 @@ date: 2026-12-08
 scope:
   - packages/mcp-server/src/tools.ts
   - packages/mcp-server/src/tools/**
+  - packages/mcp-server/src/tool-results.ts
+  - packages/mcp-server/src/types.ts
   - packages/mcp-server/src/realm-access.ts
   - packages/mcp-server/src/realm-access-contract.ts
   - packages/realm-server/lib/mcp-realm-access.ts
@@ -40,11 +42,17 @@ Every implementation MUST pass the contract suite
 ### 1.2. The realm decides
 
 A tool MUST NOT repeat a permission, policy, version, archived or size check
-the realm or the realm server makes: the procedure decides, and the
-implementation holds what it answers to the caller's ceiling. A tool MUST pass
-a refusal on as its code and message (`refusedResult`), marked `isError`, so
-the model reads why rather than a bare failure. A tool MUST NOT word a
-refusal of its own for something the realm would decide.
+the realm or the realm server makes: the procedure decides, and the procedure
+holds what it answers to the caller's ceiling. So a tool gives a caller what
+the realm gives that caller, no more and no less: a workspace a user reaches
+only through a policy grant answers a tool as it answers the app. A tool MUST
+pass a refusal on as its code and message (`refusedResult`), marked
+`isError`, so the model reads why rather than a bare failure. A tool MUST NOT
+word a refusal of its own for something the realm would decide. An
+implementation MUST answer a call it could not make at all (a store or a
+homeserver that did not answer) as the refusal `unavailable`, worded for the
+model, never as the underlying error's text, and MUST report the error where
+the realm server reports one.
 
 ### 1.3. Few and general
 
@@ -85,7 +93,10 @@ added to a procedure applies to both, and a tool cannot widen what the realm
 would refuse. Typing `RealmAccess` in the MCP package, with nothing imported
 from the realm's code, keeps the package runnable on its own and makes a
 later HTTP implementation a mapping rather than a rewrite; the contract suite
-is what holds the two to the same answers. Few general tools keep the model's
+is what holds the two to the same answers. The tools are held to a stricter
+import rule than the package (ADR 053 §1.2 allows `runtime-common`): a tool
+that imported a realm type would be a view of the realm server's
+implementation, which the standalone implementation could not serve. Few general tools keep the model's
 tool list short enough to choose from, and the annotations let a client decide
 whether to ask the user before a tool runs.
 

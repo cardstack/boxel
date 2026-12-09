@@ -22,9 +22,5 @@ export function refusedResult(
 ): CallToolResult {
   report.refused = refusal.refused;
   let { refused, message } = refusal;
-  return {
-    isError: true,
-    structuredContent: { refused, message },
-    content: [{ type: 'text', text: JSON.stringify({ refused, message }) }],
-  };
+  return { isError: true, ...toolResult({ refused, message }) };
 }

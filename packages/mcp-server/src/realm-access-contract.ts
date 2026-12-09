@@ -1,5 +1,5 @@
 // The contract every `RealmAccess` implementation keeps, as tests written
-// once and run against each (spec RA3): the realm server's in-process one,
+// once and run against each (ADR 057 §1.1): the realm server's in-process one,
 // under QUnit, and the in-memory reference one in this package, under
 // node:test, which proves the suite itself. So a later implementation, over
 // HTTP say, is held to the same answers.

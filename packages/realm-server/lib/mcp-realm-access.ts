@@ -2,14 +2,19 @@
 // in process: each call the connector's tools make is served through the
 // procedure the route shares (ADR 057 §1.1), with the requester the `/mcp`
 // controller built for the caller, so a tool and the route give one answer
-// for one user. Today only `listWorkspaces` is served; every other call is
-// refused `not-implemented` as a value (`realmAccessWith`).
+// for one user. The calls served are the ones named below; every other call
+// is refused `not-implemented` as a value (`realmAccessWith`).
 //
 // Nothing here decides a permission: the procedure holds each workspace's
 // actions to the caller's ceiling, and refuses what the credential can't do
 // (ADR 057 §1.2). This file only reshapes the procedure's answer into the
-// contract's, and its refusal into the connector's code.
+// contract's, and its refusal into the connector's code. A call that fails
+// outright (the homeserver or the store did not answer) is refused
+// `unavailable`, worded as the route words its 503, and reported as the route
+// reports it (ADR 057 §1.2).
 
+import * as Sentry from '@sentry/node';
+import { logger } from '@cardstack/runtime-common';
 import {
   realmAccessWith,
   type RealmAccess,
@@ -22,20 +27,34 @@ import {
   type Refusal,
 } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type { ReachableRealm } from '@cardstack/runtime-common';
-import type { RealmServerMcpCaller } from './mcp-telemetry.ts';
+import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
 import {
   listWorkspaces,
   type ListWorkspacesHost,
 } from '../realm-procedures/procedures/list-workspaces.ts';
+
+const log = logger(MCP_CHANNEL);
 
 export function inProcessRealmAccess(
   host: ListWorkspacesHost,
 ): RealmAccess<RealmServerMcpCaller> {
   return realmAccessWith<RealmServerMcpCaller>({
     async listWorkspaces(_input, caller) {
-      let outcome = await listWorkspaces({}, caller.requester, host);
+      let outcome;
+      try {
+        outcome = await listWorkspaces({}, caller.requester, host);
+      } catch (e: any) {
+        log.error(
+          `could not read ${caller.oauthCaller.user}'s workspace list: ${e?.message ?? e}`,
+        );
+        Sentry.captureException(e);
+        return {
+          refused: 'unavailable',
+          message: 'Your workspace list could not be read. Try again.',
+        };
+      }
       if (isRefusal(outcome)) {
-        return refusalOf(outcome);
+        return connectorRefusal(outcome);
       }
       // The route answers this 404: this server keeps no list for the user.
       if (outcome === undefined) {
@@ -76,8 +95,9 @@ function workspaceOf({
 // A procedure's refusal as the connector's: the reason's code, named as the
 // contract names it, with the message the procedure worded. Every call the
 // access serves maps its refusals here, so the connector names a refusal one
-// way.
-export function refusalOf(refusal: Refusal): RealmRefusal {
+// way. A reason that carries more than its code (the scopes a step-up needs)
+// keeps it only in the message, which the procedure worded with it.
+export function connectorRefusal(refusal: Refusal): RealmRefusal {
   return { refused: codeOf(refusal), message: refusal.message };
 }
 
@@ -85,9 +105,12 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
   switch (reason.code) {
     case 'authentication-required':
     case 'token-refused':
+      return 'authentication-required';
+    // A token sent where the route doesn't take one, or a body too large to
+    // read: the request was malformed, not unauthenticated (ADR 021 §1.5).
     case 'token-not-in-header':
     case 'form-body-too-large':
-      return 'authentication-required';
+      return 'invalid-input';
     case 'forbidden':
     case 'not-a-direct-writer':
     case 'route-not-mapped':
@@ -104,15 +127,25 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
 }
 
 // A refusal the realm words only as a response (ADR 055's remediation lists
-// it), named by its status.
+// it), named by its status: the statuses the realm's routes answer a caller's
+// request with, and `unavailable` for any other, since a status this map
+// doesn't name is one the realm didn't choose for the caller.
 function codeOfStatus(status: number): RealmRefusalCode {
   switch (status) {
+    case 400:
+    case 413:
+    case 415:
+    case 422:
+      return 'invalid-input';
     case 401:
       return 'authentication-required';
     case 403:
       return 'forbidden';
     case 404:
       return 'not-found';
+    case 409:
+    case 412:
+      return 'version-conflict';
     case 429:
       return 'rate-limited';
     default:

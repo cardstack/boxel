@@ -30,16 +30,11 @@ never holds a token.
 ## Tools
 
 The server's own tools are listed in `src/tools.ts`, one module each under
-`src/tools/`. Each is a thin wrapper over one call of `RealmAccess`
-(`src/realm-access.ts`), the interface the tools reach Boxel through: one
-typed call per route-shaped operation, taking the verified caller and
-returning its result or a refusal as a value. The realm server implements it
-in its own process over the procedures its routes share
-(`packages/realm-server/lib/mcp-realm-access.ts`), and a call it doesn't
-serve yet is refused `not-implemented`. The contract every implementation
-keeps is a test suite written once (`src/realm-access-contract.ts`), run here
-against an in-memory reference implementation and in the realm server against
-the in-process one. ADR 057 has the rules a tool follows.
+`src/tools/`. Each is a thin wrapper over `RealmAccess` (`src/realm-access.ts`),
+the interface the tools reach Boxel through, which the realm server implements
+in its own process (`packages/realm-server/lib/mcp-realm-access.ts`) and
+which the contract suite (`src/realm-access-contract.ts`) holds every
+implementation to. ADR 057 has the rules a tool and an implementation follow.
 
 - `boxel_list_workspaces` (`boxel:read`): the workspaces the signed-in user
   can open through the connection, each with its URL, whether it is archived,
