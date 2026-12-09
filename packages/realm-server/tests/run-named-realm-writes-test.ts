@@ -4,7 +4,8 @@ import { basename } from 'path';
 import type { Readable } from 'stream';
 import type { PgAdapter } from '@cardstack/postgres';
 import { getAutomationRun } from '@cardstack/runtime-common';
-import type { Realm } from '@cardstack/runtime-common';
+import type { Realm, RealmAdapter } from '@cardstack/runtime-common';
+import type { JobEventContent } from '@cardstack/base/matrix-event';
 import {
   readAutomationRunReport,
   readAutomationPreviewFile,
@@ -49,6 +50,9 @@ const ownURL = new URL('http://127.0.0.1:4444/named-writes-own/');
 const rosterURL = new URL('http://127.0.0.1:4445/named-writes-roster/');
 const calendarURL = new URL('http://127.0.0.1:4446/named-writes-calendar/');
 const OWNER = '@owner:localhost';
+// A direct writer of the automation's realm who isn't one of the roster
+// realm's.
+const OWN_WRITER = '@own-writer:localhost';
 const SOURCE = 'application/vnd.card+source';
 const JSONAPI = 'application/vnd.api+json';
 
@@ -56,6 +60,7 @@ module(basename(import.meta.filename), function (hooks) {
   let own: Realm;
   let roster: Realm;
   let calendar: Realm;
+  let rosterAdapter: RealmAdapter;
   let dbAdapter: PgAdapter;
 
   setupPermissionedRealmsCached(hooks, {
@@ -64,6 +69,7 @@ module(basename(import.meta.filename), function (hooks) {
         realmURL: ownURL.href,
         permissions: {
           [OWNER]: ['read', 'write'],
+          [OWN_WRITER]: ['read', 'write'],
           '@node-test_realm:localhost': ['read', 'realm-owner'],
         },
         fileSystem: { 'notes.txt': 'own notes' },
@@ -87,6 +93,7 @@ module(basename(import.meta.filename), function (hooks) {
     ],
     onRealmSetup(args) {
       [own, roster, calendar] = args.realms.map(({ realm }) => realm);
+      rosterAdapter = args.realms[1].realmAdapter;
       dbAdapter = args.dbAdapter;
     },
   });
@@ -720,5 +727,107 @@ module(basename(import.meta.filename), function (hooks) {
     let { token } = await startRun();
     let refused = await commit(calendar, token);
     assert.strictEqual(refused.status, 403);
+  });
+
+  // The `job` events the roster realm sends while `fn` runs: the realm each
+  // is about, the writers it goes to, and the event as it reads when it is
+  // sent.
+  async function rosterJobEvents(fn: () => Promise<void>) {
+    let sent: {
+      realmURL: string;
+      recipients: string[] | undefined;
+      event: JobEventContent | undefined;
+    }[] = [];
+    let original = rosterAdapter.broadcastRealmEvent.bind(rosterAdapter);
+    rosterAdapter.broadcastRealmEvent = (async (
+      event,
+      realmUrl,
+      matrixClient,
+      db,
+      delivery,
+    ) => {
+      if (event.eventName !== 'job') {
+        return await original(event, realmUrl, matrixClient, db, delivery);
+      }
+      let refreshed = await delivery?.refresh?.();
+      sent.push({
+        realmURL: realmUrl,
+        recipients: delivery?.recipients ? [...delivery.recipients] : undefined,
+        event: refreshed?.event as JobEventContent | undefined,
+      });
+    }) as RealmAdapter['broadcastRealmEvent'];
+    try {
+      await fn();
+      // The realm reports a run's end without waiting on the report.
+      for (let i = 0; i < 50 && sent.length === 0; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    } finally {
+      rosterAdapter.broadcastRealmEvent = original;
+    }
+    return sent;
+  }
+
+  test('a run the roster realm ends at its writes cap is reported to the automation’s realm', async function (assert) {
+    let { token, run } = await startRun(1);
+    assert.strictEqual(
+      (await stage(roster, token, 'one.txt', '1')).status,
+      204,
+    );
+    let sent = await rosterJobEvents(async () => {
+      let over = await stage(roster, token, 'two.txt', '2');
+      assert.strictEqual(over.status, 403, 'the second file passes the cap');
+    });
+    assert.strictEqual(
+      (await getAutomationRun(dbAdapter, run.id))?.state,
+      'error',
+    );
+    assert.strictEqual(sent.length, 1, 'one event for the run’s end');
+    assert.strictEqual(
+      sent[0].realmURL,
+      own.url,
+      'about the automation’s realm',
+    );
+    assert.deepEqual(
+      sent[0].recipients,
+      [OWN_WRITER, OWNER].sort(),
+      'to the direct writers of the automation’s realm',
+    );
+    assert.strictEqual(sent[0].event?.realmURL, own.url);
+    assert.strictEqual(sent[0].event?.runId, run.id);
+    assert.strictEqual(sent[0].event?.state, 'error');
+  });
+
+  test('a run the roster realm ends because its person is no longer a direct writer is reported to the automation’s realm', async function (assert) {
+    let { token, run } = await startRun();
+    await dbAdapter.execute(
+      `UPDATE realm_user_permissions SET write = false
+         WHERE realm_url = $1 AND username = $2`,
+      { bind: [own.url, OWNER] },
+    );
+    let sent = await rosterJobEvents(async () => {
+      let refused = await stage(roster, token, 'people.txt', 'Ada\nGrace\n');
+      assert.true(
+        refused.status >= 400,
+        `the write is refused (${refused.status})`,
+      );
+    });
+    assert.notStrictEqual(
+      (await getAutomationRun(dbAdapter, run.id))?.state,
+      'running',
+      'the run ended',
+    );
+    assert.strictEqual(sent.length, 1, 'one event for the run’s end');
+    assert.strictEqual(
+      sent[0].realmURL,
+      own.url,
+      'about the automation’s realm',
+    );
+    assert.deepEqual(
+      sent[0].recipients,
+      [OWN_WRITER],
+      'to the realm’s remaining direct writers',
+    );
+    assert.strictEqual(sent[0].event?.realmURL, own.url);
   });
 });
