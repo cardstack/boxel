@@ -63,6 +63,7 @@
       "published-realm-shared-key-test",
       "realm-card-write-override-test",
       "realm-endpoints/clear-test",
+      "realm-endpoints/oauth-ceiling-test",
       "realm-endpoints/search-test",
       "realm-event-watchers-test",
       "realm-policy-activation-test",
