@@ -13,7 +13,6 @@ import {
   ri,
   rri,
   startAutomationRunAttempt,
-  SupportedMimeType,
   VirtualNetwork,
   type AutomationRun,
 } from '@cardstack/runtime-common';
@@ -621,7 +620,7 @@ module(basename(import.meta.filename), function (hooks) {
     let response = (await realm.handle(
       new Request(`${realmURL.href}_permissions`, {
         headers: {
-          Accept: SupportedMimeType.Permissions,
+          Accept: 'application/json',
           Authorization: `Bearer ${token}`,
         },
       }),

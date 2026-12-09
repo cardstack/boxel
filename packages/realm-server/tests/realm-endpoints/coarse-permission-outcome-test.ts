@@ -420,6 +420,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       fixture: 'simple',
       permissions: {
         owner: ['read', 'write', 'realm-owner'],
+        writer: ['read', 'write'],
         reader: ['read'],
         '@node-test_realm:localhost': ['read', 'realm-owner'],
       },
@@ -697,6 +698,52 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           'unrouted.other',
           'read',
           'any other method no route claims',
+        ],
+        [
+          at('GET', '_permissions', {
+            Accept: SupportedMimeType.Permissions,
+          }),
+          'permissions.read',
+          'administer',
+          'the permissions read',
+        ],
+        [
+          at('HEAD', '_permissions', { Accept: 'application/json' }),
+          'permissions-path.head',
+          'administer',
+          "a HEAD of the permissions path its routes don't answer",
+        ],
+        [
+          at('GET', '_permissions', { Accept: SupportedMimeType.CardJson }),
+          'permissions-path.read',
+          'administer',
+          "a GET of the permissions path its routes don't answer",
+        ],
+        [
+          at('PUT', '_permissions', { Accept: 'text/plain' }),
+          'permissions-path.refuse',
+          'administer',
+          'a creation write to the permissions path',
+        ],
+        [
+          at('POST', '_permissions', {
+            Accept: SupportedMimeType.CardSource,
+          }),
+          'permissions-path.refuse',
+          'administer',
+          'a creation write a catch-all route would otherwise take',
+        ],
+        [
+          at('DELETE', '_permissions', { Accept: 'text/plain' }),
+          'permissions-path.write',
+          'administer',
+          'a removal at the permissions path',
+        ],
+        [
+          at('OPTIONS', '_permissions'),
+          'permissions-path.other',
+          'administer',
+          'any other method at the permissions path',
         ],
       ];
       for (let [actual, name, level, label] of cases) {
@@ -1208,6 +1255,126 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       );
     });
 
+    // Administering a realm is a person's own write (ADR 024 §1.3), so the
+    // writer and the owner both pass the ACL here and meet the reservation.
+    test('the permissions path asks for administer of every request, and stores no file', async function (assert) {
+      let auth = (user: 'reader' | 'writer' | 'owner') =>
+        `Bearer ${createJWT(
+          testRealm,
+          user,
+          user === 'owner'
+            ? ['read', 'write', 'realm-owner']
+            : user === 'writer'
+              ? ['read', 'write']
+              : ['read'],
+        )}`;
+      let reads: { label: string; send: () => Test }[] = [
+        {
+          label: 'GET application/json',
+          send: () =>
+            request.get('/_permissions').set('Accept', 'application/json'),
+        },
+        {
+          label: 'GET card+json',
+          send: () =>
+            request
+              .get('/_permissions')
+              .set('Accept', SupportedMimeType.CardJson),
+        },
+        {
+          label: 'GET card+source',
+          send: () =>
+            request
+              .get('/_permissions')
+              .set('Accept', SupportedMimeType.CardSource),
+        },
+      ];
+      let writes: { label: string; send: () => Test }[] = [
+        {
+          label: 'card+source write',
+          send: () =>
+            request
+              .post('/_permissions')
+              .set('Accept', SupportedMimeType.CardSource)
+              .send('planted'),
+        },
+        {
+          label: 'octet-stream write',
+          send: () =>
+            request
+              .post('/_permissions')
+              .set('Accept', SupportedMimeType.OctetStream)
+              .set('Content-Type', SupportedMimeType.OctetStream)
+              .send(Buffer.from('planted')),
+        },
+        {
+          label: 'a write no route claims',
+          send: () =>
+            request
+              .put('/_permissions')
+              .set('Accept', 'text/plain')
+              .set('Content-Type', 'text/plain')
+              .send('planted'),
+        },
+      ];
+      for (let { label, send } of reads) {
+        assertRefusal(
+          assert,
+          await send().set('Authorization', auth('reader')),
+          { status: 403, body: INSUFFICIENT },
+          `reader ${label}`,
+        );
+      }
+      for (let { label, send } of writes) {
+        assertRefusal(
+          assert,
+          await send().set('Authorization', auth('reader')),
+          { status: 403, body: INSUFFICIENT },
+          `reader ${label}`,
+        );
+      }
+      for (let user of ['writer', 'owner'] as const) {
+        for (let { label, send } of writes) {
+          let response = await send().set('Authorization', auth(user));
+          assert.strictEqual(response.status, 400, `${user} ${label}: status`);
+          assert.strictEqual(
+            response.body.errors?.[0]?.message,
+            "'_permissions' is reserved for the realm's permissions and cannot be written to",
+            `${user} ${label}: refused as reserved`,
+          );
+        }
+      }
+      let atomic = await request
+        .post('/_atomic')
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .set('Authorization', auth('writer'))
+        .send(
+          JSON.stringify({
+            'atomic:operations': [
+              {
+                op: 'add',
+                href: '_permissions',
+                data: {
+                  type: 'source',
+                  attributes: { content: 'planted' },
+                  meta: {},
+                },
+              },
+            ],
+          }),
+        );
+      assert.strictEqual(atomic.status, 422, 'writer /_atomic: status');
+      assert.strictEqual(
+        atomic.body.errors?.[0]?.title,
+        'Reserved path',
+        'writer /_atomic: refused as a reserved path',
+      );
+      assert.false(
+        existsSync(join(testRealmPath, '_permissions')),
+        'nothing is written at _permissions',
+      );
+    });
+
     test('every consuming route hands an admitted caller to the policy gate', async function (assert) {
       // Some consumers answer an admitted caller with something other than a
       // refusal, and each is pinned on its own. The search hands them to the
@@ -1401,22 +1568,16 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           { status: 403, body: INSUFFICIENT },
           'admitting: a write no route claims falls to the fallback and is refused',
         );
-        // The level is the route's, not the path's: `_permissions` reached
-        // through the card+json catch-all is the card read, judged at read,
-        // which finds no card there. The permissions themselves are served
-        // only under their own media type, at administer (above).
-        let permissionsAsCard = await request
-          .get('/_permissions')
-          .set('Accept', SupportedMimeType.CardJson)
-          .set('Authorization', readerAuth());
-        assert.strictEqual(
-          permissionsAsCard.status,
-          404,
-          'admitting: _permissions reached through the card+json catch-all is the card read, which finds no card',
-        );
-        assert.notOk(
-          permissionsAsCard.body?.data,
-          'admitting: and serves no permissions',
+        // The permissions path asks for administer of whatever reaches it,
+        // a card read through the card+json catch-all included.
+        assertRefusal(
+          assert,
+          await request
+            .get('/_permissions')
+            .set('Accept', SupportedMimeType.CardJson)
+            .set('Authorization', readerAuth()),
+          { status: 403, body: INSUFFICIENT },
+          'admitting: reader GET card+json /_permissions',
         );
 
         let before = testRealm.__testOnlyPolicyGateStats().policyLoads;

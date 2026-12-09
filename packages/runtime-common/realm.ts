@@ -2931,6 +2931,9 @@ function writeSizeType(
     : 'file';
 }
 
+// The path the realm's permissions routes answer at (see `#chooseRoute`).
+const PERMISSIONS_PATH = '_permissions';
+
 // Why a path is not a caller's to write to, or undefined when it is. Both
 // reservations answer here so every surface that chooses a write destination —
 // a direct write, an `/_atomic` operation, a batch entry — refuses the same
@@ -2947,6 +2950,12 @@ function reservedWriteDestination(localPath: LocalPath): string | undefined {
     return (
       `'${PARTIAL_WRITE_SUFFIX}' names a file the realm is part-way through ` +
       `writing, and cannot be written to`
+    );
+  }
+  if (localPath === PERMISSIONS_PATH) {
+    return (
+      `'${PERMISSIONS_PATH}' is reserved for the realm's permissions and ` +
+      `cannot be written to`
     );
   }
   return undefined;
@@ -3859,6 +3868,38 @@ const RUN_RESERVED_PATH_REFUSAL: RouteDescriptor = {
   name: 'reserved-path.refuse-run',
   level: 'write',
   posture: { takesRunWrites: true },
+};
+// A request to the permissions path that the permissions routes don't
+// answer: it asks for administer whatever it is, as those routes do, and
+// only the ACL admits a caller to it. A `GET`, a `HEAD`, a `DELETE` or any
+// other method reaches the file serve, so an owner can read or remove a file
+// stored there before the path was reserved; a creation write is refused.
+const PERMISSIONS_PATH_CATCH_ALL: Record<EntryMode, RouteDescriptor> = {
+  head: {
+    name: 'permissions-path.head',
+    level: 'administer',
+    posture: ACL_ONLY,
+  },
+  get: {
+    name: 'permissions-path.read',
+    level: 'administer',
+    posture: ACL_ONLY,
+  },
+  write: {
+    name: 'permissions-path.write',
+    level: 'administer',
+    posture: ACL_ONLY,
+  },
+  other: {
+    name: 'permissions-path.other',
+    level: 'administer',
+    posture: ACL_ONLY,
+  },
+};
+const PERMISSIONS_PATH_REFUSAL: RouteDescriptor = {
+  name: 'permissions-path.refuse',
+  level: 'administer',
+  posture: ACL_ONLY,
 };
 // The health probe sent with no `Accept` its routes answer (see
 // `#isBareReadinessProbe`): coarse-read-only, as the fallback serve is, and
@@ -11704,6 +11745,36 @@ export class Realm {
         kind: 'stylesheet',
         descriptor: STYLESHEET_SERVE,
         described: SCOPED_CSS_SERVE,
+      };
+    }
+    // The permissions path belongs to the permissions routes. Any other
+    // request to it, including one a catch-all route would otherwise take
+    // for a card or a file, asks for administer as they do: a creation write
+    // is refused, and anything else reaches the file serve.
+    if (localPath === PERMISSIONS_PATH) {
+      let matched = this.#router.lookupRoute(request);
+      if (matched && matched.registered.path === `/${PERMISSIONS_PATH}`) {
+        return {
+          kind: 'route',
+          descriptor: matched.descriptor,
+          matched,
+          route: matched.registered,
+        };
+      }
+      let reserved = ['PUT', 'PATCH', 'POST'].includes(request.method)
+        ? reservedWriteDestination(localPath)
+        : undefined;
+      if (reserved) {
+        return {
+          kind: 'reserved-path',
+          descriptor: PERMISSIONS_PATH_REFUSAL,
+          reservedWrite: reserved,
+        };
+      }
+      return {
+        kind: 'fallback',
+        descriptor: PERMISSIONS_PATH_CATCH_ALL[entryModeOf(request.method)],
+        route: { method: request.method, mimeType: '*', path: '*' },
       };
     }
     // A creation write to a reserved path is refused, whichever route the

@@ -125,7 +125,7 @@ const PERMISSIONS: Probe = {
   label: 'GET /_permissions',
   method: 'GET',
   path: '/_permissions',
-  accept: SupportedMimeType.Permissions,
+  accept: SupportedMimeType.JSON,
 };
 const READINESS: Probe = {
   label: 'GET /_readiness-check',
@@ -702,11 +702,12 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         {
           outcome: 'refused',
           kind: 'final',
-          code: 'route-not-mapped',
+          code: 'ceiling-exceeded',
+          scope: [],
           requester: `user:oauth:${OWNER}`,
           effectiveUser: OWNER,
         },
-        'no scope maps the routes that administer a realm, so a token never reaches them',
+        'nothing admits administering a realm, so the refusal names no scope',
       );
       await expect(
         assert,
