@@ -612,7 +612,6 @@ import type {
   Route,
   RouteDescription,
   RouteDescriptor,
-  RouteOptions,
 } from './router.ts';
 import {
   ArchivedRealmError,
@@ -623,6 +622,7 @@ import {
   CoarsePermissionInsufficient,
   Router,
   RunActsAsNoDirectWriter,
+  routeFlagsOf,
   SupportedMimeType,
   isCoarseRefusal,
   routedPath,
@@ -1631,6 +1631,38 @@ const SEARCH_ROUTE = {
   admitsVerifiedNonReaders: true,
   anonymous: ANONYMOUS_SEARCH,
 } as const;
+// The descriptors of the operations the realm registers more than once,
+// under two methods or two media types that are one operation.
+//
+// The realm info, under `GET` and `QUERY`.
+const INFO_READ: RouteDescriptor = {
+  name: 'info.read',
+  level: 'read',
+  posture: APPLIES_ARCHIVED_SEAL,
+};
+// The search, under `GET` and `QUERY`.
+const SEARCH_READ: RouteDescriptor = {
+  name: 'search.read',
+  level: 'read',
+  posture: SEARCH_ROUTE,
+};
+// The operations envelope, under the media type that carries its extension
+// and the plain JSON:API one it extends: a `POST` may write, and a `QUERY`
+// may only read (see the routes).
+const OPERATIONS_WRITE: RouteDescriptor = {
+  name: 'operations.write',
+  level: 'write',
+  posture: {
+    ...APPLIES_ARCHIVED_SEAL,
+    anonymous: ANONYMOUS_OPERATIONS,
+    takesRunWrites: true,
+  },
+};
+const OPERATIONS_READ: RouteDescriptor = {
+  name: 'operations.read',
+  level: 'read',
+  posture: { ...APPLIES_ARCHIVED_SEAL, anonymous: ANONYMOUS_OPERATIONS },
+};
 // Marks the routes that serve the file tree, which no policy grant reaches:
 // the directory listing, and the card+source read and its `HEAD` wherever
 // `GRANTABLE_BYTES` does not lift it. The fallback file and module serve is one
@@ -3650,11 +3682,10 @@ export type RequestContext = {
 // What answers a request once it is routed: the answer itself, not yet run,
 // and whether it consumes the realm ACL's recorded outcome.
 export interface RequestDispatch {
-  // The name of the route that answers, from its descriptor (see
-  // `RouteDescriptor`), and the level the call was judged at, which is the
-  // descriptor's.
+  // The name the route that answers declares in its descriptor (see
+  // `RouteDescriptor`), which says what the call does whichever route or
+  // media type it came by. The level the call was judged at is `Cleared`'s.
   name: string;
-  level: RequiredPermission;
   consumesCoarseOutcome: boolean;
   // The route that answers, as its router registered it, which an OAuth
   // token's scopes are matched against (ADR 021 §1.3): a router route, or the
@@ -3786,21 +3817,6 @@ function entryModeOf(method: string): EntryMode {
     return 'write';
   }
   return 'other';
-}
-
-// The dispatch flags a posture generates, as `Router.setRoute` generates a
-// route's from its descriptor's posture.
-function dispatchFlagsOf(posture: RouteOptions) {
-  return {
-    consumesCoarseOutcome: posture.consumesCoarseOutcome === true,
-    coarseReadOnly: posture.coarseReadOnly === true,
-    appliesArchivedSeal: posture.appliesArchivedSeal === true,
-    admitsVerifiedNonReaders: posture.admitsVerifiedNonReaders === true,
-    operationalEndpoint: posture.operationalEndpoint === true,
-    grantableBytes: posture.grantableBytes === true,
-    takesRunWrites: posture.takesRunWrites === true,
-    ...(posture.anonymous ? { anonymous: posture.anonymous } : {}),
-  };
 }
 
 // The descriptors of the dispatches made on a request's path alone, which no
@@ -4589,16 +4605,18 @@ export class Realm {
     this.#router = new Router(new URL(url))
       // Answers a signed-in caller the realm hands to its policy, as well as
       // one its ACL lets read it (see `CONSUMES_COARSE_OUTCOME`).
-      .get('/_info', SupportedMimeType.RealmInfo, this.realmInfo.bind(this), {
-        name: 'info.read',
-        level: 'read',
-        posture: APPLIES_ARCHIVED_SEAL,
-      })
-      .query('/_info', SupportedMimeType.RealmInfo, this.realmInfo.bind(this), {
-        name: 'info.read',
-        level: 'read',
-        posture: APPLIES_ARCHIVED_SEAL,
-      })
+      .get(
+        '/_info',
+        SupportedMimeType.RealmInfo,
+        this.realmInfo.bind(this),
+        INFO_READ,
+      )
+      .query(
+        '/_info',
+        SupportedMimeType.RealmInfo,
+        this.realmInfo.bind(this),
+        INFO_READ,
+      )
       // These read the realm's modules, or answer for the whole realm at
       // once, so they are answered on the realm ACL alone (see
       // `CONSUMES_COARSE_OUTCOME`).
@@ -4617,13 +4635,13 @@ export class Realm {
         '/_search',
         SupportedMimeType.CardJson,
         this.searchEntriesResponse.bind(this),
-        { name: 'search.read', level: 'read', posture: SEARCH_ROUTE },
+        SEARCH_READ,
       )
       .query(
         '/_search',
         SupportedMimeType.CardJson,
         this.searchEntriesResponse.bind(this),
-        { name: 'search.read', level: 'read', posture: SEARCH_ROUTE },
+        SEARCH_READ,
       )
       // Answered on the realm ACL alone, as `_lint` and `_mtimes` are.
       .get(
@@ -4888,55 +4906,25 @@ export class Realm {
         '/_operations',
         SupportedMimeType.BoxelOperations,
         this.handleOperations.bind(this),
-        {
-          name: 'operations.write',
-          level: 'write',
-          posture: {
-            ...APPLIES_ARCHIVED_SEAL,
-            anonymous: ANONYMOUS_OPERATIONS,
-            takesRunWrites: true,
-          },
-        },
+        OPERATIONS_WRITE,
       )
       .query(
         '/_operations',
         SupportedMimeType.BoxelOperations,
         this.handleOperations.bind(this),
-        {
-          name: 'operations.read',
-          level: 'read',
-          posture: {
-            ...APPLIES_ARCHIVED_SEAL,
-            anonymous: ANONYMOUS_OPERATIONS,
-          },
-        },
+        OPERATIONS_READ,
       )
       .post(
         '/_operations',
         SupportedMimeType.JSONAPI,
         this.handleOperations.bind(this),
-        {
-          name: 'operations.write',
-          level: 'write',
-          posture: {
-            ...APPLIES_ARCHIVED_SEAL,
-            anonymous: ANONYMOUS_OPERATIONS,
-            takesRunWrites: true,
-          },
-        },
+        OPERATIONS_WRITE,
       )
       .query(
         '/_operations',
         SupportedMimeType.JSONAPI,
         this.handleOperations.bind(this),
-        {
-          name: 'operations.read',
-          level: 'read',
-          posture: {
-            ...APPLIES_ARCHIVED_SEAL,
-            anonymous: ANONYMOUS_OPERATIONS,
-          },
-        },
+        OPERATIONS_READ,
       )
       // What the policy gate would decide, asked ahead of the call, so a view
       // can hide a control its caller may not use rather than render every
@@ -11787,21 +11775,20 @@ export class Realm {
     localPath: LocalPath,
     requestContext: RequestContext,
   ): RequestDispatch {
-    let { name, level } = choice.descriptor;
+    let { name } = choice.descriptor;
     // A run's write to a reserved path is refused as the run's commit
     // refuses it (see `#runFileRefusal`), whichever route the request names.
     // The route takes the run's write, so the refusal is this answer rather
     // than the run gate's.
-    if (
-      'reservedWrite' in choice &&
-      choice.reservedWrite &&
-      this.#runOverlay(requestContext)
-    ) {
-      let detail = choice.reservedWrite;
+    let reservedWrite =
+      choice.kind === 'partial-write-path' || choice.kind === 'reserved-path'
+        ? choice.reservedWrite
+        : undefined;
+    if (reservedWrite && this.#runOverlay(requestContext)) {
+      let detail = reservedWrite;
       return {
         name: RUN_RESERVED_PATH_REFUSAL.name,
-        level,
-        ...dispatchFlagsOf(RUN_RESERVED_PATH_REFUSAL.posture),
+        ...routeFlagsOf(RUN_RESERVED_PATH_REFUSAL.posture),
         handle: async () =>
           createResponse({
             body: JSON.stringify({
@@ -11822,12 +11809,11 @@ export class Realm {
           }),
       };
     }
-    let flags = dispatchFlagsOf(choice.descriptor.posture);
+    let flags = routeFlagsOf(choice.descriptor.posture);
     switch (choice.kind) {
       case 'capture':
         return {
           name,
-          level,
           ...flags,
           handle: () =>
             this.serveCapture(
@@ -11839,7 +11825,6 @@ export class Realm {
       case 'stylesheet':
         return {
           name,
-          level,
           ...flags,
           described: choice.described,
           handle: () => this.serveHashedScopedCSS(request, requestContext),
@@ -11847,7 +11832,6 @@ export class Realm {
       case 'partial-write-path':
         return {
           name,
-          level,
           ...flags,
           handle: async () => notFound(request, requestContext),
         };
@@ -11855,7 +11839,6 @@ export class Realm {
         let message = choice.reservedWrite;
         return {
           name,
-          level,
           ...flags,
           handle: async () => badRequest({ message, requestContext }),
         };
@@ -11867,29 +11850,20 @@ export class Realm {
           return {
             ...this.#grantableBytesDispatch(request, requestContext, serve),
             name,
-            level,
             route,
           };
         }
         return {
           name,
-          level,
           route,
-          consumesCoarseOutcome: matched.consumesCoarseOutcome,
-          coarseReadOnly: matched.coarseReadOnly,
-          appliesArchivedSeal: matched.appliesArchivedSeal,
-          admitsVerifiedNonReaders: matched.admitsVerifiedNonReaders,
-          operationalEndpoint: matched.operationalEndpoint,
-          answersWithoutCredentials: matched.operationalEndpoint,
-          takesRunWrites: matched.takesRunWrites,
-          ...(matched.anonymous ? { anonymous: matched.anonymous } : {}),
+          ...flags,
+          answersWithoutCredentials: flags.operationalEndpoint,
           handle: serve,
         };
       }
       case 'bare-probe':
         return {
           name,
-          level,
           ...flags,
           handle: async () =>
             notFound(
@@ -11910,13 +11884,11 @@ export class Realm {
           return {
             ...this.#grantableBytesDispatch(request, requestContext, serve),
             name,
-            level,
             route: choice.route,
           };
         }
         return {
           name,
-          level,
           route: choice.route,
           ...flags,
           handle: serve,
@@ -11946,7 +11918,7 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
     serve: () => Promise<ResponseWithNodeStream>,
-  ): Omit<RequestDispatch, 'name' | 'level'> {
+  ): Omit<RequestDispatch, 'name'> {
     return {
       consumesCoarseOutcome: true,
       anonymous: ANONYMOUS_BYTES_READ,
@@ -12318,15 +12290,7 @@ export class Realm {
       ...at,
       name,
       level,
-      consumesCoarseOutcome: posture.consumesCoarseOutcome === true,
-      coarseReadOnly: posture.coarseReadOnly === true,
-      appliesArchivedSeal: posture.appliesArchivedSeal === true,
-      admitsVerifiedNonReaders: posture.admitsVerifiedNonReaders === true,
-      grantableBytes: posture.grantableBytes === true,
-      operationalEndpoint: posture.operationalEndpoint === true,
-      aclOnly: posture.aclOnly === true,
-      takesRunWrites: posture.takesRunWrites === true,
-      ...(posture.anonymous ? { anonymous: posture.anonymous } : {}),
+      ...routeFlagsOf(posture),
     });
     return [
       ...this.#router.routes(),
@@ -12353,11 +12317,27 @@ export class Realm {
       request,
       this.paths.local(new URL(request.url)),
     );
-    return 'route' in choice
-      ? choice.route
-      : 'described' in choice
-        ? choice.described
-        : undefined;
+    switch (choice.kind) {
+      case 'route':
+      case 'fallback':
+        return choice.route;
+      case 'stylesheet':
+        return choice.described;
+      default:
+        return undefined;
+    }
+  }
+
+  // The name and level of the descriptor `request` would be judged under,
+  // without running it: a router route's, or that of a dispatch made on the
+  // request's path alone (a capture, a hashed stylesheet, a reserved or
+  // partially written path, the bare health probe, the fallback serve).
+  descriptorFor(request: Request): { name: string; level: RequiredPermission } {
+    let { name, level } = this.#chooseRoute(
+      request,
+      this.paths.local(new URL(request.url)),
+    ).descriptor;
+    return { name, level };
   }
 
   // Requests for the root of the realm without a trailing slash aren't

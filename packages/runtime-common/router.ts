@@ -431,6 +431,22 @@ export interface RouteDescription {
   anonymous?: AnonymousRouteOptions;
 }
 
+// The flags a route's posture generates, which a registered route and every
+// dispatch answering a request carry.
+export function routeFlagsOf(posture: RouteOptions) {
+  return {
+    consumesCoarseOutcome: posture.consumesCoarseOutcome === true,
+    coarseReadOnly: posture.coarseReadOnly === true,
+    appliesArchivedSeal: posture.appliesArchivedSeal === true,
+    admitsVerifiedNonReaders: posture.admitsVerifiedNonReaders === true,
+    grantableBytes: posture.grantableBytes === true,
+    operationalEndpoint: posture.operationalEndpoint === true,
+    aclOnly: posture.aclOnly === true,
+    takesRunWrites: posture.takesRunWrites === true,
+    ...(posture.anonymous ? { anonymous: posture.anonymous } : {}),
+  };
+}
+
 export class Router {
   #routeTable: RouteTable<Route> = new Map<
     SupportedMimeType,
@@ -507,7 +523,6 @@ export class Router {
     handler: Handler,
     descriptor: RouteDescriptor,
   ) {
-    let opts = descriptor.posture;
     let routeFamily = this.#routeTable.get(mimeType);
     if (!routeFamily) {
       routeFamily = new Map();
@@ -522,15 +537,7 @@ export class Router {
       handler,
       registered: { method, mimeType, path },
       descriptor,
-      consumesCoarseOutcome: opts.consumesCoarseOutcome === true,
-      coarseReadOnly: opts.coarseReadOnly === true,
-      appliesArchivedSeal: opts.appliesArchivedSeal === true,
-      admitsVerifiedNonReaders: opts.admitsVerifiedNonReaders === true,
-      grantableBytes: opts.grantableBytes === true,
-      operationalEndpoint: opts.operationalEndpoint === true,
-      aclOnly: opts.aclOnly === true,
-      takesRunWrites: opts.takesRunWrites === true,
-      ...(opts.anonymous ? { anonymous: opts.anonymous } : {}),
+      ...routeFlagsOf(descriptor.posture),
     });
   }
 

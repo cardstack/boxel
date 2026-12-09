@@ -231,9 +231,16 @@ const REALM_PROBES: RealmProbe[] = [
 ];
 
 // A route's posture as the matrix tells postures apart: the options it is
-// registered with, and the level its descriptor asks for.
+// registered with, and the level a request to it asks for.
 function postureOf(description: DispatchDescription): string {
-  let { level } = description;
+  let level =
+    description.path === '/_permissions'
+      ? 'administer'
+      : description.path === '/_capabilities'
+        ? 'read'
+        : ['PUT', 'PATCH', 'POST', 'DELETE'].includes(description.method)
+          ? 'write'
+          : 'read';
   let flags: string[] = (
     [
       'consumesCoarseOutcome',

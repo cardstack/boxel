@@ -531,11 +531,12 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
     });
 
     // The options the router generates for every route, as recorded in
-    // `route-descriptions.json`. A change to how the options are produced is
+    // `route-options.json`. A change to how the options are produced is
     // checked against the record; a change to a route's options on purpose
-    // re-records it with `RECORD_ROUTE_DESCRIPTIONS=1`.
+    // re-records it:
+    //   ROUTE_OPTIONS_RECORD=1 TEST_FILES=realm-endpoints/coarse-permission-outcome-test pnpm test
     test('the route options the router generates are the recorded ones', async function (assert) {
-      let file = join(import.meta.dirname, 'route-descriptions.json');
+      let file = join(import.meta.dirname, 'route-options.json');
       let described = testRealm
         .routeDescriptions()
         .map(
@@ -572,22 +573,22 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             `${b.method} ${b.mimeType} ${b.path}`,
           ),
         );
-      if (process.env.RECORD_ROUTE_DESCRIPTIONS === '1') {
+      if (process.env.ROUTE_OPTIONS_RECORD === '1') {
         writeFileSync(file, `${JSON.stringify(described, null, 2)}\n`);
       }
       assert.deepEqual(
         described,
         JSON.parse(readFileSync(file, 'utf8')),
-        'every route is registered with the recorded options (re-record with RECORD_ROUTE_DESCRIPTIONS=1 when a route changes on purpose)',
+        'every route is registered with the recorded options (re-record with ROUTE_OPTIONS_RECORD=1 when a route changes on purpose)',
       );
     });
 
     // Every route declares a descriptor: a name, and the level a call to it
-    // asks for, which is what the realm judged the call at when it derived
-    // the level from the method and path, so the descriptors change what
-    // no caller is answered. Two routes may share a name only when they are
-    // one operation entered two ways.
-    test('every route declares a name and the level its method and path asked for', async function (assert) {
+    // asks for. A route that changes what the realm stores asks for write,
+    // the permissions routes ask for administer, and every other route,
+    // the capability check included, asks for read. Two routes share a
+    // name only when they are one operation entered two ways.
+    test('every route declares a name and the level its method and path imply', async function (assert) {
       let levelOf = (route: { method: string; path: string }) =>
         route.path === '/_permissions'
           ? 'administer'
@@ -619,6 +620,87 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           1,
           `${name}: one level and posture (${[...declared].join(' vs ')})`,
         );
+      }
+    });
+
+    // The dispatches made on a request's path alone declare descriptors of
+    // their own, one per entry mode for the catch-alls, which no router
+    // route lists.
+    test('the dispatches made on the path alone declare a name and level per entry mode', async function (assert) {
+      let at = (
+        method: string,
+        path: string,
+        headers: Record<string, string> = {},
+      ) =>
+        testRealm.descriptorFor(
+          new Request(`${testRealm.url}${path}`, { method, headers }),
+        );
+      let stylesheet =
+        '_scoped-css/person.gts.md5-0123456789abcdef0123456789abcdef.glimmer-scoped.css';
+      let cases: [ReturnType<typeof at>, string, string, string][] = [
+        [at('GET', '_capture/x.png'), 'capture.serve', 'read', 'a capture'],
+        [at('GET', stylesheet), 'stylesheet.serve', 'read', 'a stylesheet'],
+        [
+          at('HEAD', 'x.json.boxel-partial'),
+          'partial-write-path.head',
+          'read',
+          "a partial write's HEAD",
+        ],
+        [
+          at('GET', 'x.json.boxel-partial'),
+          'partial-write-path.read',
+          'read',
+          "a partial write's GET",
+        ],
+        [
+          at('POST', 'x.json.boxel-partial', {
+            Accept: SupportedMimeType.CardSource,
+          }),
+          'partial-write-path.write',
+          'write',
+          'a write to a partial write',
+        ],
+        [
+          at('POST', '_capture/x.gts', {
+            Accept: SupportedMimeType.CardSource,
+          }),
+          'reserved-path.refuse',
+          'write',
+          'a write to a reserved path',
+        ],
+        [
+          at('GET', '_readiness-check'),
+          'readiness.probe',
+          'read',
+          'the bare health probe',
+        ],
+        [
+          at('HEAD', 'sample.md', { Accept: 'text/plain' }),
+          'unrouted.head',
+          'read',
+          "the fallback serve's HEAD",
+        ],
+        [
+          at('GET', 'sample.md', { Accept: 'text/plain' }),
+          'unrouted.read',
+          'read',
+          "the fallback serve's GET",
+        ],
+        [
+          at('PUT', 'sample.md', { Accept: 'text/plain' }),
+          'unrouted.write',
+          'write',
+          'a write no route claims',
+        ],
+        [
+          at('OPTIONS', 'sample.md'),
+          'unrouted.other',
+          'read',
+          'any other method no route claims',
+        ],
+      ];
+      for (let [actual, name, level, label] of cases) {
+        assert.deepEqual(actual, { name, level }, label);
       }
     });
 
@@ -1077,6 +1159,52 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       assert.false(
         existsSync(join(testRealmPath, '_session')),
         'nothing is written at _session',
+      );
+    });
+
+    // The capability check's path asks for read only on the check's own
+    // route. A request for that path which the router hands to a write route
+    // asks for what that route asks for, so a reader may not write there.
+    test('a write the router hands a route at the capability check’s path asks for write', async function (assert) {
+      let writes: { label: string; send: () => Test }[] = [
+        {
+          label: 'card+source write',
+          send: () =>
+            request
+              .post('/_capabilities')
+              .set('Accept', SupportedMimeType.CardSource)
+              .send('planted'),
+        },
+        {
+          label: 'octet-stream write',
+          send: () =>
+            request
+              .post('/_capabilities')
+              .set('Accept', SupportedMimeType.OctetStream)
+              .set('Content-Type', SupportedMimeType.OctetStream)
+              .send(Buffer.from('planted')),
+        },
+        {
+          label: 'a write no route claims',
+          send: () =>
+            request
+              .put('/_capabilities')
+              .set('Accept', 'text/plain')
+              .set('Content-Type', 'text/plain')
+              .send('planted'),
+        },
+      ];
+      for (let { label, send } of writes) {
+        assertRefusal(
+          assert,
+          await send().set('Authorization', readerAuth()),
+          { status: 403, body: INSUFFICIENT },
+          `reader ${label}`,
+        );
+      }
+      assert.false(
+        existsSync(join(testRealmPath, '_capabilities')),
+        'nothing is written at _capabilities',
       );
     });
 
