@@ -3872,8 +3872,9 @@ const RUN_RESERVED_PATH_REFUSAL: RouteDescriptor = {
 // A request to the permissions path that the permissions routes don't
 // answer: it asks for administer whatever it is, as those routes do, and
 // only the ACL admits a caller to it. A `GET`, a `HEAD`, a `DELETE` or any
-// other method reaches the file serve, so an owner can read or remove a file
-// stored there before the path was reserved; a creation write is refused.
+// other method reaches the route that claims it, or the file serve, so an
+// administrator can read or remove a file stored there before the path was
+// reserved; a creation write is refused.
 const PERMISSIONS_PATH_CATCH_ALL: Record<EntryMode, RouteDescriptor> = {
   head: {
     name: 'permissions-path.head',
@@ -11748,9 +11749,9 @@ export class Realm {
       };
     }
     // The permissions path belongs to the permissions routes. Any other
-    // request to it, including one a catch-all route would otherwise take
-    // for a card or a file, asks for administer as they do: a creation write
-    // is refused, and anything else reaches the file serve.
+    // request to it, including one a catch-all route takes for a card or a
+    // file, asks for administer as they do: a creation write is refused, and
+    // anything else reaches the route that claims it, or the file serve.
     if (localPath === PERMISSIONS_PATH) {
       let matched = this.#router.lookupRoute(request);
       if (matched && matched.registered.path === `/${PERMISSIONS_PATH}`) {
@@ -11771,9 +11772,18 @@ export class Realm {
           reservedWrite: reserved,
         };
       }
+      let descriptor = PERMISSIONS_PATH_CATCH_ALL[entryModeOf(request.method)];
+      if (matched) {
+        return {
+          kind: 'route',
+          descriptor,
+          matched,
+          route: matched.registered,
+        };
+      }
       return {
         kind: 'fallback',
-        descriptor: PERMISSIONS_PATH_CATCH_ALL[entryModeOf(request.method)],
+        descriptor,
         route: { method: request.method, mimeType: '*', path: '*' },
       };
     }
@@ -11917,7 +11927,7 @@ export class Realm {
       case 'route': {
         let { matched, route } = choice;
         let serve = () => this.#router.handle(request, requestContext, matched);
-        if (matched.grantableBytes && namesGrantableBytes(localPath)) {
+        if (flags.grantableBytes && namesGrantableBytes(localPath)) {
           return {
             ...this.#grantableBytesDispatch(request, requestContext, serve),
             name,

@@ -1373,6 +1373,56 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         existsSync(join(testRealmPath, '_permissions')),
         'nothing is written at _permissions',
       );
+
+      // A file stored there before the path was reserved reaches the route
+      // that claims the request, at administer: a reader is refused, and an
+      // administrator can read it and remove it.
+      writeFileSync(join(testRealmPath, '_permissions'), 'stored before');
+      assertRefusal(
+        assert,
+        await request
+          .get('/_permissions')
+          .set('Accept', SupportedMimeType.CardSource)
+          .set('Authorization', auth('reader')),
+        { status: 403, body: INSUFFICIENT },
+        'reader GET card+source of a stored file',
+      );
+      let read = await request
+        .get('/_permissions')
+        .set('Accept', SupportedMimeType.CardSource)
+        .set('Authorization', auth('owner'));
+      assert.strictEqual(read.status, 200, 'owner GET card+source: status');
+      assert.strictEqual(
+        read.text ?? Buffer.from(read.body).toString('utf8'),
+        'stored before',
+        'owner GET card+source: the stored bytes',
+      );
+      assertRefusal(
+        assert,
+        await request
+          .delete('/_permissions')
+          .set('Accept', SupportedMimeType.CardSource)
+          .set('Authorization', auth('reader')),
+        { status: 403, body: INSUFFICIENT },
+        'reader DELETE card+source',
+      );
+      assert.true(
+        existsSync(join(testRealmPath, '_permissions')),
+        "a reader's removal leaves the file",
+      );
+      let removal = await request
+        .delete('/_permissions')
+        .set('Accept', SupportedMimeType.CardSource)
+        .set('Authorization', auth('owner'));
+      assert.strictEqual(
+        removal.status,
+        204,
+        'owner DELETE card+source: status',
+      );
+      assert.false(
+        existsSync(join(testRealmPath, '_permissions')),
+        "an administrator's removal removes the file",
+      );
     });
 
     test('every consuming route hands an admitted caller to the policy gate', async function (assert) {
