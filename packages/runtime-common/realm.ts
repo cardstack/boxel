@@ -22225,6 +22225,27 @@ export class Realm {
       });
     }
     let localPath = requestedLocalPath === '' ? 'index' : requestedLocalPath;
+    // A run reads its own writes, so a card it staged is answered with the
+    // headers its `GET` sends for the staged card: no validator and no
+    // cache, and the `GET`'s refusal when what it staged isn't a card
+    // document.
+    let run = this.#runOverlay(requestContext);
+    if (run) {
+      let staged = await this.#stagedCardResource(run, localPath);
+      if (staged) {
+        return createResponse({
+          body: null,
+          init: {
+            status: staged === 'not-a-card' ? 422 : 200,
+            headers: {
+              'content-type': SupportedMimeType.CardJson,
+              'cache-control': 'no-store',
+            },
+          },
+          requestContext,
+        });
+      }
+    }
     let url = this.paths.fileURL(localPath);
     let start = Date.now();
     try {
@@ -22977,6 +22998,35 @@ export class Realm {
   // single-instance counterpart to `_search` and the primitive the host's
   // selective refresh uses to update one member's HTML without re-running a
   // whole query.
+  // A run reads its own writes (ADR 027 §1.3), and a rendering — html,
+  // markdown — is made only by indexing, which never sees a run's overlay. So
+  // a run's read of a rendering of a path it staged at any of `paths` has no
+  // staged version to answer with, and is refused rather than answered with
+  // the realm's rendering of what the run has replaced, or with a 404 for a
+  // file only the run created. Undefined for a caller that isn't a run, and
+  // for a run that staged none of `paths`.
+  async #stagedRenderingRefusal(
+    request: Request,
+    requestContext: RequestContext,
+    paths: LocalPath[],
+    representation: string,
+  ): Promise<Response | undefined> {
+    let run = this.#runOverlay(requestContext);
+    if (!run) {
+      return undefined;
+    }
+    for (let path of new Set(paths)) {
+      if (await readRunOverlayFile(this.#dbAdapter, run, path)) {
+        return notAcceptable(
+          request,
+          requestContext,
+          `${representation} unavailable: this run staged ${maskLoggedURL(request.url)}, and a staged file is rendered only when the run's commit indexes it`,
+        );
+      }
+    }
+    return undefined;
+  }
+
   private async getCardHtml(
     request: Request,
     requestContext: RequestContext,
@@ -23046,6 +23096,15 @@ export class Realm {
         : this.paths.fileURL(
             `${localPath.replace(/\.json$/, '') || 'index'}.json`,
           );
+    let stagedRefusal = await this.#stagedRenderingRefusal(
+      request,
+      requestContext,
+      [this.paths.local(dbUrl)],
+      'html representation',
+    );
+    if (stagedRefusal) {
+      return stagedRefusal;
+    }
 
     // The third live read that assembles a closure. A fieldset that names no
     // rendering falls back to an item, and the host's selective refresh asks
@@ -23136,6 +23195,15 @@ export class Realm {
       localPath = 'index';
     }
     let trimmedLocalPath = localPath.replace(/\.json$/, '');
+    let stagedRefusal = await this.#stagedRenderingRefusal(
+      request,
+      requestContext,
+      [`${trimmedLocalPath}.json` as LocalPath, localPath],
+      'markdown representation',
+    );
+    if (stagedRefusal) {
+      return stagedRefusal;
+    }
     let url = this.paths.fileURL(trimmedLocalPath);
     let instanceEntry = await this.#realmIndexQueryEngine.instance(url, {
       includeErrors: true,
