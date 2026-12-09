@@ -35,7 +35,7 @@ import {
 } from '@cardstack/runtime-common/user-delegated-realm-server-session';
 import type { PgAdapter } from '@cardstack/postgres';
 import { resetCatalogRealms } from '../../handlers/handle-fetch-catalog-realms.ts';
-import type { RealmHttpServer as Server } from '../../server.ts';
+import type { RealmHttpServer as Server, RealmServer } from '../../server.ts';
 import { monitoringAuthToken } from '../../utils/monitoring.ts';
 import {
   aiBotDelegationSecret,
@@ -201,6 +201,7 @@ function fileSystemOf(kind: RealmKind): Record<string, string> {
 
 export interface MatrixServer {
   server: Server;
+  realmServer: RealmServer;
   dbAdapter: PgAdapter;
   realms: Record<RealmKind, Realm>;
 }
@@ -251,7 +252,12 @@ export function setupMatrixServer(
         result.realms.find((realm) => realm.url === realmURLOf(kind))!,
       ]),
     ) as Record<RealmKind, Realm>;
-    return { server: result.testRealmHttpServer, dbAdapter, realms };
+    return {
+      server: result.testRealmHttpServer,
+      realmServer: result.testRealmServer,
+      dbAdapter,
+      realms,
+    };
   }
 
   async function stop(started: MatrixServer | undefined) {
@@ -988,6 +994,9 @@ export function normalizer(target: string | undefined, secrets: Secret[]) {
         // The provider's pseudonyms of a grant and a user, which are new for
         // every grant and account a test makes.
         .replace(/"(grant|user)":"[0-9a-f]{16}"/g, '"$1":"<pseudonym>"')
+        // The reference an authorization refusal sends the browser to the
+        // secure origin with, which is new for every refusal.
+        .replace(/([?&]error=)[\w-]{32,}/g, '$1<ref>')
         // How many anonymous requests the caller's window has counted, which
         // follows how many cells came before it in the window.
         .replace(/"count":\d+/g, '"count":"<n>"')
@@ -1085,6 +1094,12 @@ export async function sendCell(
       name: `presented ${name} query`,
     })),
   ]);
+
+  // Each cell is answered as its caller's first request would be: otherwise a
+  // rate limit the cells before it spent (the OAuth provider's authorization
+  // and registration limits count every attempt from a network) refuses it.
+  await started.dbAdapter.execute('DELETE FROM rate_limit_buckets');
+  await started.dbAdapter.execute('DELETE FROM rate_limit_budgets');
 
   let decisions: unknown[] = [];
   setPolicyDecisionSink((event) => decisions.push(event));

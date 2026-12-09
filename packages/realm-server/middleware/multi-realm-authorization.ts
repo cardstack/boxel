@@ -1,4 +1,5 @@
 import type Koa from 'koa';
+import { tagGuard } from '../lib/route-guards.ts';
 import type {
   AnonymousCaller,
   DBAdapter,
@@ -148,7 +149,7 @@ export function multiRealmAuthorization(
     unreadableRealms?: UnreadableRealms;
   } = {},
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
-  return async function (ctxt: Koa.Context, next: Koa.Next) {
+  let guard = async function (ctxt: Koa.Context, next: Koa.Next) {
     let request = await fetchRequestFromContext(ctxt);
     let realmList: string[];
     try {
@@ -414,6 +415,10 @@ export function multiRealmAuthorization(
 
     await next();
   };
+  return tagGuard(guard, {
+    guard: 'multiRealmAuthorization',
+    options: { unreadableRealms },
+  });
 }
 
 // Whether a search could be opened to a request that authenticated nobody at

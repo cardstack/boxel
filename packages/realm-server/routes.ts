@@ -65,6 +65,7 @@ import {
 import type Koa from 'koa';
 import { runTokenOf } from '@cardstack/runtime-common/run-token';
 import { verifyRunToken } from './lib/run-token.ts';
+import { checksItself, tagGuard } from './lib/route-guards.ts';
 import handleCreateUserRequest from './handlers/handle-create-user.ts';
 import handleClientTelemetry from './handlers/handle-client-telemetry.ts';
 import handleQueueStatusRequest from './handlers/handle-queue-status.ts';
@@ -435,13 +436,21 @@ export function createRoutes(args: CreateRoutesArgs) {
 
   router.get(
     '/',
-    healthCheck,
+    checksItself('no credential', healthCheck),
     args.serveIndex,
     args.serveHostApp,
     args.serveFromRealm,
   );
-  router.get('/_standby', healthCheck, args.serveHostApp, args.serveFromRealm);
-  router.post('/_server-session', handleCreateSessionRequest(args));
+  router.get(
+    '/_standby',
+    checksItself('no credential', healthCheck),
+    args.serveHostApp,
+    args.serveFromRealm,
+  );
+  router.post(
+    '/_server-session',
+    checksItself('Matrix OpenID challenge', handleCreateSessionRequest(args)),
+  );
   router.post(
     '/_create-realm',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
@@ -452,18 +461,30 @@ export function createRoutes(args: CreateRoutesArgs) {
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleDeleteRealm(args),
   );
-  router.get('/_catalog-realms', handleFetchCatalogRealmsRequest(args));
-  router.get(`/${PREFIX_REALMS_ENDPOINT}`, handlePrefixRealmsRequest(args));
+  router.get(
+    '/_catalog-realms',
+    checksItself('no credential', handleFetchCatalogRealmsRequest(args)),
+  );
+  router.get(
+    `/${PREFIX_REALMS_ENDPOINT}`,
+    checksItself('no credential', handlePrefixRealmsRequest(args)),
+  );
   router.get(
     '/_public-realms',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleFetchPublicRealmsRequest(args),
   );
-  router.get('/_queue-status', handleQueueStatusRequest(args));
+  router.get(
+    '/_queue-status',
+    checksItself('monitoring token', handleQueueStatusRequest(args)),
+  );
   // Monitoring endpoint validating that every skill's command codeRefs
   // resolve in the deployed host. Self-authenticated with the monitoring
   // token, same as /_queue-status.
-  router.get('/_skill-validation', handleSkillValidation(args));
+  router.get(
+    '/_skill-validation',
+    checksItself('monitoring token', handleSkillValidation(args)),
+  );
   router.post(
     '/_run-command',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
@@ -476,7 +497,10 @@ export function createRoutes(args: CreateRoutesArgs) {
       boxelApi,
     }),
   );
-  router.post('/_stripe-webhook', handleStripeWebhookRequest(args));
+  router.post(
+    '/_stripe-webhook',
+    checksItself('Stripe signature', handleStripeWebhookRequest(args)),
+  );
   router.post(
     '/_stripe-session',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
@@ -516,15 +540,24 @@ export function createRoutes(args: CreateRoutesArgs) {
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleCreateUserRequest(args),
   );
-  router.get('/_secure-origin', handleSecureOriginInfo(args));
+  router.get(
+    '/_secure-origin',
+    checksItself('no credential', handleSecureOriginInfo(args)),
+  );
   router.post(
     SECURE_SESSION_PATH,
-    handlePasswordSignIn(args, createRealmDeps, new SignInLimiter()),
+    checksItself(
+      'password',
+      handlePasswordSignIn(args, createRealmDeps, new SignInLimiter()),
+    ),
   );
-  router.get(`${SECURE_SESSION_PATH}/google`, handleGoogleSignInStart(args));
+  router.get(
+    `${SECURE_SESSION_PATH}/google`,
+    checksItself('no credential', handleGoogleSignInStart(args)),
+  );
   router.post(
     `${SECURE_SESSION_PATH}/google`,
-    handleGoogleSignIn(args, createRealmDeps),
+    checksItself('Google ID token', handleGoogleSignIn(args, createRealmDeps)),
   );
   router.get(
     SECURE_SESSION_PATH,
@@ -573,7 +606,7 @@ export function createRoutes(args: CreateRoutesArgs) {
   );
   router.post(
     `${SECURE_SESSIONS_PATH}/password-change`,
-    handlePasswordChange(args),
+    checksItself('Matrix access token', handlePasswordChange(args)),
   );
   resumePasswordChangeDeviceSweeps(args);
   router.post(
@@ -753,7 +786,10 @@ export function createRoutes(args: CreateRoutesArgs) {
   );
   // The vendor sends the person here with no Boxel session; it only hands
   // the code on to the secure window, which finishes under its own session.
-  router.get(`${OAUTH_PATH}/callback`, handleOAuthCallback(args));
+  router.get(
+    `${OAUTH_PATH}/callback`,
+    checksItself('no credential', handleOAuthCallback(args)),
+  );
   router.post(
     `${SECURE_WINDOW_PATH}/context`,
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
@@ -782,21 +818,25 @@ export function createRoutes(args: CreateRoutesArgs) {
     args.dbAdapter,
     { admitsCommandTabTokens: true },
   );
+  let requestForwardGuard = async (ctxt: Koa.Context, next: Koa.Next) => {
+    let runToken = runTokenOf(ctxt.req.headers['authorization'] ?? null);
+    if (!runToken) {
+      return await requestForwardSession(ctxt, next);
+    }
+    if (!verifyRunToken(runToken, args.realmSecretSeed)) {
+      return await sendResponseForUnauthorizedRequest(
+        ctxt,
+        AuthenticationErrorMessages.TokenInvalid,
+      );
+    }
+    await next();
+  };
   router.post(
     REQUEST_FORWARD_PATH,
-    async (ctxt: Koa.Context, next: Koa.Next) => {
-      let runToken = runTokenOf(ctxt.req.headers['authorization'] ?? null);
-      if (!runToken) {
-        return await requestForwardSession(ctxt, next);
-      }
-      if (!verifyRunToken(runToken, args.realmSecretSeed)) {
-        return await sendResponseForUnauthorizedRequest(
-          ctxt,
-          AuthenticationErrorMessages.TokenInvalid,
-        );
-      }
-      await next();
-    },
+    tagGuard(requestForwardGuard, {
+      guard: 'run token or jwtMiddleware',
+      options: { admitsCommandTabTokens: true },
+    }),
     handleRequestForward({
       dbAdapter: args.dbAdapter,
       definitionLookup: args.definitionLookup,
@@ -814,61 +854,73 @@ export function createRoutes(args: CreateRoutesArgs) {
   // refused.
   router.post(
     AI_BATCHES_PATH,
-    handleSubmitAIBatch({
-      dbAdapter: args.dbAdapter,
-      realmSecretSeed: args.realmSecretSeed,
-      virtualNetwork: args.virtualNetwork,
-      matrixServerName: args.matrixClient.serverName,
-      reportRunChange: realmServerRunChangeReporter({
-        ...args,
-        background: true,
+    checksItself(
+      'run token',
+      handleSubmitAIBatch({
+        dbAdapter: args.dbAdapter,
+        realmSecretSeed: args.realmSecretSeed,
+        virtualNetwork: args.virtualNetwork,
+        matrixServerName: args.matrixClient.serverName,
+        reportRunChange: realmServerRunChangeReporter({
+          ...args,
+          background: true,
+        }),
+        callbackURL: aiBatchCallbackURL(args.serverURL),
       }),
-      callbackURL: aiBatchCallbackURL(args.serverURL),
-    }),
+    ),
   );
   // OpenRouter's completion webhook for a batch submitted with this server's
   // `callback_url`. It carries no session: the handler verifies the
   // delivery's signature with the webhook signing secret.
   router.post(
     AI_BATCH_CALLBACK_PATH,
-    handleAIBatchCallback({
-      dbAdapter: args.dbAdapter,
-      queue: args.queue,
-      virtualNetwork: args.virtualNetwork,
-      reportRunChange: realmServerRunChangeReporter({
-        ...args,
-        background: true,
+    checksItself(
+      'OpenRouter webhook signature',
+      handleAIBatchCallback({
+        dbAdapter: args.dbAdapter,
+        queue: args.queue,
+        virtualNetwork: args.virtualNetwork,
+        reportRunChange: realmServerRunChangeReporter({
+          ...args,
+          background: true,
+        }),
       }),
-    }),
+    ),
   );
   // A later pass of a run that waited on a batch reads the run's journal,
   // with the batch's results or its requests to send at the normal price,
   // before its script runs.
   router.get(
     RUN_JOURNAL_PATH,
-    handleRunJournal({
-      dbAdapter: args.dbAdapter,
-      realmSecretSeed: args.realmSecretSeed,
-      virtualNetwork: args.virtualNetwork,
-      matrixServerName: args.matrixClient.serverName,
-      reportRunChange: realmServerRunChangeReporter({
-        ...args,
-        background: true,
+    checksItself(
+      'run token',
+      handleRunJournal({
+        dbAdapter: args.dbAdapter,
+        realmSecretSeed: args.realmSecretSeed,
+        virtualNetwork: args.virtualNetwork,
+        matrixServerName: args.matrixClient.serverName,
+        reportRunChange: realmServerRunChangeReporter({
+          ...args,
+          background: true,
+        }),
       }),
-    }),
+    ),
   );
   router.get(
     `${AI_BATCHES_PATH}/:batchId`,
-    handleAIBatchStatus({
-      dbAdapter: args.dbAdapter,
-      realmSecretSeed: args.realmSecretSeed,
-      virtualNetwork: args.virtualNetwork,
-      matrixServerName: args.matrixClient.serverName,
-      reportRunChange: realmServerRunChangeReporter({
-        ...args,
-        background: true,
+    checksItself(
+      'run token',
+      handleAIBatchStatus({
+        dbAdapter: args.dbAdapter,
+        realmSecretSeed: args.realmSecretSeed,
+        virtualNetwork: args.virtualNetwork,
+        matrixServerName: args.matrixClient.serverName,
+        reportRunChange: realmServerRunChangeReporter({
+          ...args,
+          background: true,
+        }),
       }),
-    }),
+    ),
   );
   // Batched client performance beacons. The host sends its server session
   // token as `Authorization: Bearer <token>`, and the secure origin's pages
@@ -877,11 +929,14 @@ export function createRoutes(args: CreateRoutesArgs) {
   // limited, and attributed to nobody).
   router.post(
     '/_client-telemetry',
-    handleClientTelemetry({
-      realmSecretSeed: args.realmSecretSeed,
-      dbAdapter: args.dbAdapter,
-      rateLimitStore: new DBRateLimitStore(args.dbAdapter),
-    }),
+    checksItself(
+      'optional session',
+      handleClientTelemetry({
+        realmSecretSeed: args.realmSecretSeed,
+        dbAdapter: args.dbAdapter,
+        rateLimitStore: new DBRateLimitStore(args.dbAdapter),
+      }),
+    ),
   );
   router.post(
     OPENROUTER_PASSTHROUGH_PATH,
@@ -1204,10 +1259,16 @@ export function createRoutes(args: CreateRoutesArgs) {
     '/_grafana-set-realm-catalog',
     handleSetRealmCatalog(args),
   );
-  router.post('/_post-deployment', handlePostDeployment(args));
+  router.post(
+    '/_post-deployment',
+    checksItself('realm server secret seed', handlePostDeployment(args)),
+  );
   // Shared-secret authenticated inside the handler, which also answers 503
   // while no secret is configured.
-  router.get('/_invite-check', handleInviteCheck(args));
+  router.get(
+    '/_invite-check',
+    checksItself('invite-check secret', handleInviteCheck(args)),
+  );
   router.post(
     '/_realm-auth',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
@@ -1220,11 +1281,17 @@ export function createRoutes(args: CreateRoutesArgs) {
   );
   // Shared-secret authenticated (HMAC over body + timestamp); auth is handled
   // inside the handler because the signature covers the request body.
-  router.post('/_delegate-session', handleDelegateSession(args));
+  router.post(
+    '/_delegate-session',
+    checksItself('ai-bot delegation signature', handleDelegateSession(args)),
+  );
   // Handles a worker-originated request bridged in through the worker manager,
   // dispatched on its `type`. Shared-secret authenticated (HMAC over body +
   // timestamp), same as /_delegate-session — auth is inside the handler.
-  router.post('/_worker-request', handleWorkerRequest(args));
+  router.post(
+    '/_worker-request',
+    checksItself('worker request signature', handleWorkerRequest(args)),
+  );
   router.get(
     '/_check-boxel-domain-availability',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
@@ -1277,7 +1344,10 @@ export function createRoutes(args: CreateRoutesArgs) {
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleUnlistedRealmPathRequest(args),
   );
-  router.get('/_download-realm', handleDownloadRealm(args));
+  router.get(
+    '/_download-realm',
+    checksItself('session', handleDownloadRealm(args)),
+  );
   router.post(
     '/_bot-registration',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
@@ -1343,7 +1413,13 @@ export function createRoutes(args: CreateRoutesArgs) {
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleDeleteWebhookCommandRequest(args),
   );
-  router.post('/_webhooks/:webhookPath', handleWebhookReceiverRequest(args));
+  router.post(
+    '/_webhooks/:webhookPath',
+    checksItself(
+      'incoming webhook signature',
+      handleWebhookReceiverRequest(args),
+    ),
+  );
 
-  return router.routes();
+  return router;
 }

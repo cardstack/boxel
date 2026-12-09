@@ -45,7 +45,13 @@ import {
 import { extractSupportedMimeType } from '@cardstack/runtime-common/router';
 import * as Sentry from '@sentry/node';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
+import type Router from '@koa/router';
 import { createRoutes } from './routes.ts';
+import {
+  describeRoutes,
+  routeFor,
+  type RouteDescription,
+} from './lib/route-guards.ts';
 import { JobScopedSearchCache } from './job-scoped-search-cache.ts';
 import type { LiveSearchCache } from './live-search-cache.ts';
 import { createSendEvent } from '@cardstack/runtime-common/send-event';
@@ -768,6 +774,7 @@ export class RealmServer {
   private googleSignIn: GoogleSignInConfig | undefined;
   private oauthProvider: OAuthProviderService | undefined;
   private cachedApp: ReturnType<RealmServer['buildApp']> | undefined;
+  private router: Router | undefined;
 
   constructor({
     serverURL,
@@ -1046,6 +1053,22 @@ export class RealmServer {
     return (this.cachedApp ??= this.buildApp());
   }
 
+  // Every route the realm server registers, with the guard it is registered
+  // behind (see `lib/route-guards.ts`).
+  routeDescriptions(): RouteDescription[] {
+    return describeRoutes(this.routes());
+  }
+
+  // The route a request with this method and path is dispatched to.
+  routeFor(method: string, path: string): RouteDescription | undefined {
+    return routeFor(this.routes(), method, path);
+  }
+
+  private routes(): Router {
+    void this.app;
+    return this.router!;
+  }
+
   private buildApp() {
     let { serveIndex, serveHostApp } = createServeIndex({
       serverURL: this.serverURL,
@@ -1185,7 +1208,7 @@ export class RealmServer {
       .use(convertAcceptHeaderQueryParam)
       .use(methodOverrideSupport)
       .use(
-        createRoutes({
+        (this.router = createRoutes({
           dbAdapter: this.dbAdapter,
           definitionLookup: this.definitionLookup,
           mediaCacheAdapter: this.mediaCacheAdapter,
@@ -1224,7 +1247,7 @@ export class RealmServer {
           secureOriginURL: this.secureOrigin?.url,
           googleSignIn: this.googleSignIn,
           oauthProvider: this.oauthProvider,
-        }),
+        })).routes(),
       )
       .use(
         proxyAsset('/auth-service-worker.js', this.assetsURL, {
