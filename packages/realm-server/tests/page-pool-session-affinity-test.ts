@@ -7,6 +7,7 @@ import {
   isAffinityOfRealm,
   isRealmAuthorityAffinityKey,
   isRunAffinityKey,
+  isUserRealmSetAffinityKey,
   realmAffinityKeyOf,
   renderSessionOf,
   routingAffinityKeyOf,
@@ -348,6 +349,23 @@ module(basename(import.meta.filename), function (hooks) {
         realmAffinityKeyOf(key),
         `user:${USER_1}`,
         'it is reported to the manager as the user',
+      );
+      assert.true(
+        isUserRealmSetAffinityKey(key),
+        'a render server reports its warmth and vacancy',
+      );
+      assert.strictEqual(
+        routingAffinityKeyOf(key),
+        `user:${USER_1}`,
+        'under the bare user key',
+      );
+      assert.false(
+        isUserRealmSetAffinityKey(userKeyFor(oauthTabAuth(USER_1))),
+        "an OAuth app's tab is not a realm-set key",
+      );
+      assert.false(
+        isUserRealmSetAffinityKey(REALM_KEY),
+        'neither is a realm key',
       );
       assert.strictEqual(
         userKeyFor(createPrerenderAuth(USER_1, permissions)),

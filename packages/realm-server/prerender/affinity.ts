@@ -268,6 +268,17 @@ export function isAffinityOfRealm(
   return realmAffinityKeyOf(affinityKey) === realmKey;
 }
 
+// Whether an affinity key is a user's command tab, keyed by the set of realms
+// its sessions cover. The manager routes a user's commands by the bare user
+// key, so a render server reports these under it.
+export function isUserRealmSetAffinityKey(affinityKey: string): boolean {
+  let parsed = fromAffinityKey(affinityKey);
+  return (
+    parsed?.affinityType === 'user' &&
+    parsed.session?.startsWith(REALMS_SESSION_PREFIX) === true
+  );
+}
+
 // Whether `affinityKey` renders under realm authority: the renders a realm
 // makes of its own cards, which indexing and the HTML it serves come from.
 // A key without a session (one built without auth) counts as well.
