@@ -521,35 +521,56 @@ module(basename(import.meta.filename), function (hooks) {
     );
     ordinaryAgain.release();
 
-    let runKey = realmKeyFor(runAuth(USER_1));
-    let run = await pool.getPage(runKey, 'command');
-    let runContext = (run.page as any).browserContext();
-    run.release();
-    // A canceled or timed-out run's tab is disposed this way.
-    await pool.disposeAffinity(runKey, { retainSharedContext: true });
-    assert.true(runContext.closed, "the run's BrowserContext is closed");
-    assert.notOk(
-      pool.getAffinityKeys().includes(runKey),
-      'the pool holds nothing for the run affinity',
-    );
+    // A canceled run's tab is disposed as the Prerenderer does it, and a
+    // run that timed out or became unusable as the render runner does it.
+    let disposals: [
+      string,
+      string,
+      Parameters<PagePool['disposeAffinity']>[1],
+    ][] = [
+      ['a canceled run', USER_1, { retainSharedContext: true }],
+      [
+        'a timed-out run',
+        USER_2,
+        {
+          awaitIdle: false,
+          retainConsoleErrors: true,
+          retainSharedContext: true,
+        },
+      ],
+    ];
+    for (let [name, user, options] of disposals) {
+      let runKey = realmKeyFor(runAuth(user));
+      let run = await pool.getPage(runKey, 'command');
+      let runContext = (run.page as any).browserContext();
+      run.release();
+      await pool.disposeAffinity(runKey, options);
+      // The `awaitIdle: false` dispose closes in the background.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.true(runContext.closed, `${name}: its BrowserContext is closed`);
+      assert.notOk(
+        pool.getAffinityKeys().includes(runKey),
+        `${name}: the pool holds nothing for its affinity`,
+      );
 
-    let nextRun = await pool.getPage(runKey, 'command');
-    assert.notStrictEqual(
-      (nextRun.page as any).browserContext(),
-      runContext,
-      'the next run is on another context',
-    );
-    assert.strictEqual(
-      runContext.pagesOpened,
-      1,
-      "no page was opened in the run's old context",
-    );
-    assert.strictEqual(
-      (nextRun.page as any).browserContext().pagesOpened,
-      1,
-      'the next run is on the page its standby opened',
-    );
-    nextRun.release();
+      let nextRun = await pool.getPage(runKey, 'command');
+      assert.notStrictEqual(
+        (nextRun.page as any).browserContext(),
+        runContext,
+        `${name}: the next run is on another context`,
+      );
+      assert.strictEqual(
+        runContext.pagesOpened,
+        1,
+        `${name}: no page was opened in the run's old context`,
+      );
+      assert.strictEqual(
+        (nextRun.page as any).browserContext().pagesOpened,
+        1,
+        `${name}: the next run is on the page its standby opened`,
+      );
+      nextRun.release();
+    }
   });
 
   test("a realm's sessions share one file-admission cap, and a module render under realm authority still gets a tab", async function (assert) {
