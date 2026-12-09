@@ -113,10 +113,12 @@ into the build included.
 
 ### 1.4. Styles
 
-The pages MAY use boxel-ui's `variables.css`, `theme.css` and typeface,
-served as files, so their tokens are the app's. They MUST NOT load any other
-boxel-ui file as a file of its own. The styles of the boxel-ui components
-Pret UI uses reach the pages in the build's stylesheets, as Pret UI's do.
+The pages MAY use boxel-ui's `variables.css`, `theme.css` and typefaces,
+served as files, so their tokens and type are the app's: IBM Plex Sans, and
+IBM Plex Serif at each weight the pages set `--font-serif` in. They MUST NOT
+load any other boxel-ui file as a file of its own. The styles of the boxel-ui
+components Pret UI uses reach the pages in the build's stylesheets, as Pret
+UI's do.
 
 The package's components SHOULD follow the host's CSS conventions, so the
 pages look and change like the app's screens. Each component SHOULD style

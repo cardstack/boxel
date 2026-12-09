@@ -45,15 +45,16 @@ const SHELL_DOCUMENT = 'index.html';
 const CREDENTIALS_DOCUMENT = 'credentials.html';
 const CREDENTIALS_PATH = 'credentials';
 
-// The typeface the app's forms are set in, and boxel-ui's design tokens,
-// served by the secure origin itself so its pages, and the credential fields
-// it frames, match the app's. They come from boxel-ui, where the app gets
-// them, so the two can't drift apart. They are the only files the origin
-// serves that its build doesn't emit.
+// The typefaces the app's forms and serif titles are set in, and boxel-ui's
+// design tokens, served by the secure origin itself so its pages, and the
+// credential fields it frames, match the app's. They come from boxel-ui,
+// where the app gets them, so the two can't drift apart. They are the only
+// files the origin serves that its build doesn't emit.
 const BOXEL_UI_ASSETS = [
   'variables.css',
   'theme.css',
   'IBMPlexSansVar-Roman.woff2',
+  'IBMPlexSerif-Bold.woff2',
 ];
 
 const CONTENT_TYPES: Record<string, string> = {
