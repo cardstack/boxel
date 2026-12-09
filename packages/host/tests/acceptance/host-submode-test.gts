@@ -53,6 +53,7 @@ import {
 // resolve to the same value, so one const covers both.
 const publishedSpaceHost = ENV.publishedRealmBoxelSpaceDomain;
 
+import { assertAiToastButtonOnTop } from '../helpers/ai-assistant-toast';
 import { viewCardDemoCardSource } from '../helpers/cards/view-card-demo';
 import { setupMockMatrix } from '../helpers/mock-matrix';
 import { setupApplicationTest } from '../helpers/setup';
@@ -1042,6 +1043,22 @@ module('Acceptance | host submode', function (hooks) {
 
         await click('[data-test-workspace-chooser-toggle]');
         assert.dom('[data-test-ai-assistant-panel]').exists();
+      });
+
+      test("a reply's toast shows over the dashboard", async function (assert) {
+        let roomId = mockMatrixUtils.createAndJoinRoom({
+          sender: '@testuser:localhost',
+          name: 'Background Room',
+        });
+        await openDashboardOverHostSubmode();
+        mockMatrixUtils.simulateRemoteMessage(roomId, '@aibot:localhost', {
+          body: 'A reply that arrived while the dashboard was open.',
+          msgtype: 'm.text',
+          format: 'org.matrix.custom.html',
+          isStreamingFinished: true,
+        });
+
+        await assertAiToastButtonOnTop(assert);
       });
 
       test("a new session from the dashboard's Agents flyout opens the panel on it", async function (assert) {
