@@ -962,7 +962,7 @@ export class Mine extends Automation {}`;
     );
   });
 
-  test('a run’s card HEAD answers with the headers of the card it staged, as its GET does', async function (assert) {
+  test('a run’s card+json HEAD and GET answer the card or file it staged', async function (assert) {
     let { token } = await createAutomationRunToken(dbAdapter, realm, OWNER);
     let realmHead = await readAs(
       token,
@@ -1017,6 +1017,54 @@ export class Mine extends Automation {}`;
       assert.strictEqual(head.headers.get('cache-control'), 'no-store');
     }
 
+    let realmFileBefore = await readAs(
+      session(),
+      'notes.txt',
+      SupportedMimeType.CardJson,
+    );
+    assert.strictEqual(realmFileBefore.status, 200, realmFileBefore.text);
+    let files: [string, string][] = [
+      ['notes.txt', 'staged over the realm'],
+      ['drafts/plan.md', '# Plan'],
+    ];
+    for (let [path, content] of files) {
+      assert.strictEqual((await writeText(token, path, content)).status, 204);
+      let get = await readAs(token, path, SupportedMimeType.CardJson);
+      assert.strictEqual(get.status, 200, get.text);
+      assert.strictEqual(
+        JSON.parse(get.text).data.attributes.contentSize,
+        content.length,
+        `${path}: the GET describes the file the run staged`,
+      );
+      let head = await readAs(token, path, SupportedMimeType.CardJson, 'HEAD');
+      assert.strictEqual(head.status, 200, `${path}: the run finds the file`);
+      assert.strictEqual(head.text, '', `${path}: a HEAD has no body`);
+      for (let name of ['content-type', 'cache-control', 'etag']) {
+        assert.strictEqual(
+          head.headers.get(name),
+          get.headers.get(name),
+          `${path}: the HEAD's ${name} is the GET's`,
+        );
+      }
+      assert.strictEqual(head.headers.get('cache-control'), 'no-store');
+    }
+    let realmFile = await readAs(
+      session(),
+      'notes.txt',
+      SupportedMimeType.CardJson,
+    );
+    assert.deepEqual(
+      JSON.parse(realmFile.text).data.attributes,
+      JSON.parse(realmFileBefore.text).data.attributes,
+      'an ordinary reader is described the realm’s file, as before the run staged it',
+    );
+    assert.strictEqual(
+      (await readAs(session(), 'drafts/plan.md', SupportedMimeType.CardJson))
+        .status,
+      404,
+      'an ordinary reader finds no file the run created',
+    );
+
     let notACard = await writeText(token, 'people/ada.json', 'not a document');
     assert.strictEqual(notACard.status, 204, notACard.text);
     assert.strictEqual(
@@ -1052,7 +1100,7 @@ export class Mine extends Automation {}`;
     );
   });
 
-  test('a run’s html and markdown reads of a card or file it staged are refused, since only indexing renders', async function (assert) {
+  test('a run’s html, markdown and capture reads of a card or file it staged are refused, since only indexing renders', async function (assert) {
     let { token } = await createAutomationRunToken(dbAdapter, realm, OWNER);
     let reads: [string, string][] = [
       ['people/ada', SupportedMimeType.CardHtml],
@@ -1063,6 +1111,9 @@ export class Mine extends Automation {}`;
       ['notes.txt', SupportedMimeType.Markdown],
       ['drafts/plan.md', SupportedMimeType.FileMetaHtml],
       ['drafts/plan.md', SupportedMimeType.Markdown],
+      ['_capture/people/ada?name=thumb', '*/*'],
+      ['_capture/people/grace?name=thumb', '*/*'],
+      ['_capture/notes.txt?name=thumb', '*/*'],
     ];
     let realmStatus = new Map<string, number>();
     for (let [path, accept] of reads) {

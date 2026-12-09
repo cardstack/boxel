@@ -13801,6 +13801,18 @@ export class Realm {
     requestContext: RequestContext,
     instanceLocalPath: string,
   ): Promise<ResponseWithNodeStream> {
+    let stagedRefusal = await this.#stagedRenderingRefusal(
+      request,
+      requestContext,
+      [
+        `${instanceLocalPath.replace(/\.json$/, '')}.json` as LocalPath,
+        instanceLocalPath as LocalPath,
+      ],
+      'capture',
+    );
+    if (stagedRefusal) {
+      return stagedRefusal;
+    }
     if (!this.#mediaCacheAdapter) {
       return mediaCacheMissResponse({ requestContext });
     }
@@ -22225,26 +22237,15 @@ export class Realm {
       });
     }
     let localPath = requestedLocalPath === '' ? 'index' : requestedLocalPath;
-    // A run reads its own writes, so a card it staged is answered with the
-    // headers its `GET` sends for the staged card: no validator and no
-    // cache, and the `GET`'s refusal when what it staged isn't a card
-    // document.
-    let run = this.#runOverlay(requestContext);
-    if (run) {
-      let staged = await this.#stagedCardResource(run, localPath);
-      if (staged) {
-        return createResponse({
-          body: null,
-          init: {
-            status: staged === 'not-a-card' ? 422 : 200,
-            headers: {
-              'content-type': SupportedMimeType.CardJson,
-              'cache-control': 'no-store',
-            },
-          },
-          requestContext,
-        });
-      }
+    // A run reads its own writes: a path it staged is answered with the
+    // headers its `GET` sends for it (see `#stagedCardJsonResponse`).
+    let staged = await this.#stagedCardJsonResponse(
+      request,
+      requestContext,
+      localPath,
+    );
+    if (staged) {
+      return staged;
     }
     let url = this.paths.fileURL(localPath);
     let start = Date.now();
@@ -22429,6 +22430,68 @@ export class Realm {
       throw e;
     }
   }
+  // A run's card+json read of a path it staged (ADR 027 §1.3), answered from
+  // what it staged and never cached: the staged card; the metadata document
+  // of a staged file that isn't a card, as the realm answers a card+json read
+  // of a file; or 422 when the run staged a `.json` that isn't a card
+  // document, which its reads must not answer with the realm's version
+  // instead. A `HEAD` gets the same status and headers with no body.
+  // Undefined for a caller that isn't a run, and for a path the run hasn't
+  // staged.
+  async #stagedCardJsonResponse(
+    request: Request,
+    requestContext: RequestContext,
+    localPath: LocalPath,
+  ): Promise<Response | undefined> {
+    let run = this.#runOverlay(requestContext);
+    if (!run) {
+      return undefined;
+    }
+    let respond = (status: number, body: string) =>
+      createResponse({
+        body: request.method === 'HEAD' ? null : body,
+        init: {
+          status,
+          headers: {
+            'content-type': SupportedMimeType.CardJson,
+            'cache-control': 'no-store',
+          },
+        },
+        requestContext,
+      });
+    let card = await this.#stagedCardResource(run, localPath);
+    if (card === 'not-a-card') {
+      return respond(
+        422,
+        JSON.stringify({
+          errors: [
+            {
+              status: '422',
+              title: 'Not a card document',
+              detail: `This run staged ${localPath}.json, which isn't a card document`,
+            },
+          ],
+        }),
+      );
+    }
+    if (card) {
+      card.meta.realmInfo = await this.getRealmInfo();
+      return respond(200, JSON.stringify({ data: card }, null, 2));
+    }
+    let bytes = await readRunOverlayFile(this.#dbAdapter, run, localPath);
+    if (bytes) {
+      return respond(
+        200,
+        JSON.stringify(
+          await this.#stagedFileMetaDocument(localPath, bytes),
+          null,
+          2,
+        ),
+      );
+    }
+    return undefined;
+  }
+
   private async getCard(
     request: Request,
     requestContext: RequestContext,
@@ -22469,45 +22532,15 @@ export class Realm {
     if (localPath === '') {
       localPath = 'index';
     }
-    // A run reads its own writes: a card it staged is served as it staged
-    // it, never from a cache.
-    let run = this.#runOverlay(requestContext);
-    if (run) {
-      let staged = await this.#stagedCardResource(run, localPath);
-      if (staged === 'not-a-card') {
-        return createResponse({
-          body: JSON.stringify({
-            errors: [
-              {
-                status: '422',
-                title: 'Not a card document',
-                detail: `This run staged ${localPath}.json, which isn't a card document`,
-              },
-            ],
-          }),
-          init: {
-            status: 422,
-            headers: {
-              'content-type': SupportedMimeType.CardJson,
-              'cache-control': 'no-store',
-            },
-          },
-          requestContext,
-        });
-      }
-      if (staged) {
-        staged.meta.realmInfo = await this.getRealmInfo();
-        return createResponse({
-          body: JSON.stringify({ data: staged }, null, 2),
-          init: {
-            headers: {
-              'content-type': SupportedMimeType.CardJson,
-              'cache-control': 'no-store',
-            },
-          },
-          requestContext,
-        });
-      }
+    // A run reads its own writes: a path it staged is served as it staged it
+    // (see `#stagedCardJsonResponse`), never from a cache.
+    let staged = await this.#stagedCardJsonResponse(
+      request,
+      requestContext,
+      localPath,
+    );
+    if (staged) {
+      return staged;
     }
     let url = this.paths.fileURL(localPath);
     let start = Date.now();
@@ -22993,18 +23026,16 @@ export class Realm {
     });
   }
 
-  // The single-instance card+html GET: one `entry` sourced by URL, carrying
-  // the card's selected rendering (`html`) plus its `item` serialization — the
-  // single-instance counterpart to `_search` and the primitive the host's
-  // selective refresh uses to update one member's HTML without re-running a
-  // whole query.
-  // A run reads its own writes (ADR 027 §1.3), and a rendering — html,
-  // markdown — is made only by indexing, which never sees a run's overlay. So
-  // a run's read of a rendering of a path it staged at any of `paths` has no
-  // staged version to answer with, and is refused rather than answered with
-  // the realm's rendering of what the run has replaced, or with a 404 for a
-  // file only the run created. Undefined for a caller that isn't a run, and
-  // for a run that staged none of `paths`.
+  // A run reads its own writes (ADR 027 §1.3), and what indexing makes from a
+  // file — its html, its markdown, its captures — is made only by indexing,
+  // which never sees a run's overlay. So a run's read of one of those for a
+  // path it staged at any of `paths` has no staged version to answer with,
+  // and is refused rather than answered with what the realm made from the
+  // file the run replaced, or with a 404 for a file only the run created.
+  // This holds for the card+html entry as a whole, `?fields=item` included:
+  // an entry is an indexed row's answer, and the run reads its staged card
+  // itself as card+json. Undefined for a caller that isn't a run, and for a
+  // run that staged none of `paths`.
   async #stagedRenderingRefusal(
     request: Request,
     requestContext: RequestContext,
@@ -23027,6 +23058,11 @@ export class Realm {
     return undefined;
   }
 
+  // The single-instance card+html GET: one `entry` sourced by URL, carrying
+  // the card's selected rendering (`html`) plus its `item` serialization — the
+  // single-instance counterpart to `_search` and the primitive the host's
+  // selective refresh uses to update one member's HTML without re-running a
+  // whole query.
   private async getCardHtml(
     request: Request,
     requestContext: RequestContext,
