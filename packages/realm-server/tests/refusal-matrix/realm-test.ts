@@ -231,16 +231,9 @@ const REALM_PROBES: RealmProbe[] = [
 ];
 
 // A route's posture as the matrix tells postures apart: the options it is
-// registered with, and the level a request to it asks for.
+// registered with, and the level its descriptor asks for.
 function postureOf(description: DispatchDescription): string {
-  let level =
-    description.path === '/_permissions'
-      ? 'administer'
-      : description.path === '/_capabilities'
-        ? 'read'
-        : ['PUT', 'PATCH', 'POST', 'DELETE'].includes(description.method)
-          ? 'write'
-          : 'read';
+  let { level } = description;
   let flags: string[] = (
     [
       'consumesCoarseOutcome',
@@ -298,7 +291,7 @@ module(`refusal-matrix/${basename(import.meta.filename)}`, function (hooks) {
       // Asks the realm where the probe's request goes, so a route added or
       // changed later that captures it fails here rather than leaving the
       // probe sampling some other posture.
-      let route = await realm.routeFor(
+      let route = realm.routeFor(
         new Request(
           new RealmPaths(new URL(realm.url)).fileURL(
             probe.path.replace(/^\//, ''),

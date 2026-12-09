@@ -9,6 +9,7 @@ import { RealmPaths, logger } from './index.ts';
 import { isTransientDefinitionLookupError } from './definition-lookup.ts';
 import { isDefinitionNotReadyError } from './search-bounds.ts';
 import type { Requester } from './realm-procedures/requester.ts';
+import type { Level } from './realm-procedures/clearance.ts';
 
 // Whom a refusal thrown during admission refused, when the request context
 // cannot say. A run is recorded on the context only once it is admitted, so
@@ -376,6 +377,20 @@ export interface AnonymousRouteOptions {
   counted: 'once-served' | 'by-handler' | 'never';
 }
 
+// What a route declares about itself, beside its registration: its name,
+// the level a call to it asks for, and its posture, which is how it wants
+// clearance's answer treated, as the options its route is registered with.
+// The router reads the level and the options from here, so a route's level
+// comes from what the route declares and never from its HTTP method
+// (ADR 055 §1.2). A procedure's `OperationDescriptor` is the same shape with
+// a posture that may depend on the call's input; a route registered from one
+// passes the posture its input resolves to.
+export interface RouteDescriptor {
+  name: string;
+  level: Level;
+  posture: RouteOptions;
+}
+
 // A route as its router registered it, which an OAuth controller matches a
 // scope's route map against (ADR 021 §1.3).
 export interface RegisteredRoute {
@@ -387,6 +402,7 @@ export interface RegisteredRoute {
 export interface Route {
   handler: Handler;
   registered: RegisteredRoute;
+  descriptor: RouteDescriptor;
   consumesCoarseOutcome: boolean;
   coarseReadOnly: boolean;
   appliesArchivedSeal: boolean;
@@ -402,6 +418,8 @@ export interface RouteDescription {
   method: Method;
   mimeType: SupportedMimeType;
   path: string;
+  name: string;
+  level: Level;
   consumesCoarseOutcome: boolean;
   coarseReadOnly: boolean;
   appliesArchivedSeal: boolean;
@@ -428,64 +446,68 @@ export class Router {
     path: string,
     mimeType: SupportedMimeType,
     handler: Handler,
-    opts?: RouteOptions,
+    descriptor: RouteDescriptor,
   ): Router {
-    this.setRoute(mimeType, 'GET', path, handler, opts);
+    this.setRoute(mimeType, 'GET', path, handler, descriptor);
     return this;
   }
   query(
     path: string,
     mimeType: SupportedMimeType,
     handler: Handler,
-    opts?: RouteOptions,
+    descriptor: RouteDescriptor,
   ): Router {
-    this.setRoute(mimeType, 'QUERY', path, handler, opts);
+    this.setRoute(mimeType, 'QUERY', path, handler, descriptor);
     return this;
   }
   post(
     path: string,
     mimeType: SupportedMimeType,
     handler: Handler,
-    opts?: RouteOptions,
+    descriptor: RouteDescriptor,
   ): Router {
-    this.setRoute(mimeType, 'POST', path, handler, opts);
+    this.setRoute(mimeType, 'POST', path, handler, descriptor);
     return this;
   }
   patch(
     path: string,
     mimeType: SupportedMimeType,
     handler: Handler,
-    opts?: RouteOptions,
+    descriptor: RouteDescriptor,
   ): Router {
-    this.setRoute(mimeType, 'PATCH', path, handler, opts);
+    this.setRoute(mimeType, 'PATCH', path, handler, descriptor);
     return this;
   }
   delete(
     path: string,
     mimeType: SupportedMimeType,
     handler: Handler,
-    opts?: RouteOptions,
+    descriptor: RouteDescriptor,
   ): Router {
-    this.setRoute(mimeType, 'DELETE', path, handler, opts);
+    this.setRoute(mimeType, 'DELETE', path, handler, descriptor);
     return this;
   }
   head(
     path: string,
     mimeType: SupportedMimeType,
     handler: Handler,
-    opts?: RouteOptions,
+    descriptor: RouteDescriptor,
   ): Router {
-    this.setRoute(mimeType, 'HEAD', path, handler, opts);
+    this.setRoute(mimeType, 'HEAD', path, handler, descriptor);
     return this;
   }
 
+  // Registers a route under its descriptor: the route's level is the
+  // descriptor's, and its options are generated from the descriptor's
+  // posture.
   private setRoute(
     mimeType: SupportedMimeType,
     method: Method,
     path: string,
     handler: Handler,
-    opts: RouteOptions = {},
+    descriptor: RouteDescriptor,
   ) {
+    let opts = descriptor.posture;
     let routeFamily = this.#routeTable.get(mimeType);
     if (!routeFamily) {
       routeFamily = new Map();
@@ -499,6 +521,7 @@ export class Router {
     routes.set(path, {
       handler,
       registered: { method, mimeType, path },
+      descriptor,
       consumesCoarseOutcome: opts.consumesCoarseOutcome === true,
       coarseReadOnly: opts.coarseReadOnly === true,
       appliesArchivedSeal: opts.appliesArchivedSeal === true,
@@ -512,9 +535,10 @@ export class Router {
   }
 
   // Every registered route, in registration order within each family, so a
-  // caller can check what each route does with the realm ACL's outcome, with
-  // an automation run's writes and with a caller who isn't signed in, without
-  // having to reach it with a request.
+  // caller can check what each route is named, the level it asks for, and
+  // what it does with the realm ACL's outcome, with an automation run's
+  // writes and with a caller who isn't signed in, without having to reach it
+  // with a request.
   routes(): RouteDescription[] {
     let descriptions: RouteDescription[] = [];
     for (let [mimeType, family] of this.#routeTable) {
@@ -524,6 +548,8 @@ export class Router {
             method,
             mimeType,
             path,
+            name: route.descriptor.name,
+            level: route.descriptor.level,
             consumesCoarseOutcome: route.consumesCoarseOutcome,
             coarseReadOnly: route.coarseReadOnly,
             appliesArchivedSeal: route.appliesArchivedSeal,

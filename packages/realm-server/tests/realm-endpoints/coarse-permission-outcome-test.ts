@@ -1,7 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import type { Test, SuperTest, Response } from 'supertest';
-import { existsSync } from 'fs';
+import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { basename, join } from 'path';
 import type { PgAdapter } from '@cardstack/postgres';
 import type { Realm } from '@cardstack/runtime-common';
@@ -528,6 +528,98 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         );
       }
       await unarchiveRealm(dbAdapter, new URL(testRealm.url));
+    });
+
+    // The options the router generates for every route, as recorded in
+    // `route-descriptions.json`. A change to how the options are produced is
+    // checked against the record; a change to a route's options on purpose
+    // re-records it with `RECORD_ROUTE_DESCRIPTIONS=1`.
+    test('the route options the router generates are the recorded ones', async function (assert) {
+      let file = join(import.meta.dirname, 'route-descriptions.json');
+      let described = testRealm
+        .routeDescriptions()
+        .map(
+          ({
+            method,
+            mimeType,
+            path,
+            consumesCoarseOutcome,
+            coarseReadOnly,
+            appliesArchivedSeal,
+            admitsVerifiedNonReaders,
+            grantableBytes,
+            operationalEndpoint,
+            aclOnly,
+            takesRunWrites,
+            anonymous,
+          }) => ({
+            method,
+            mimeType,
+            path,
+            consumesCoarseOutcome,
+            coarseReadOnly,
+            appliesArchivedSeal,
+            admitsVerifiedNonReaders,
+            grantableBytes,
+            operationalEndpoint,
+            aclOnly,
+            takesRunWrites,
+            ...(anonymous ? { anonymous } : {}),
+          }),
+        )
+        .sort((a, b) =>
+          `${a.method} ${a.mimeType} ${a.path}`.localeCompare(
+            `${b.method} ${b.mimeType} ${b.path}`,
+          ),
+        );
+      if (process.env.RECORD_ROUTE_DESCRIPTIONS === '1') {
+        writeFileSync(file, `${JSON.stringify(described, null, 2)}\n`);
+      }
+      assert.deepEqual(
+        described,
+        JSON.parse(readFileSync(file, 'utf8')),
+        'every route is registered with the recorded options (re-record with RECORD_ROUTE_DESCRIPTIONS=1 when a route changes on purpose)',
+      );
+    });
+
+    // Every route declares a descriptor: a name, and the level a call to it
+    // asks for, which is what the realm judged the call at when it derived
+    // the level from the method and path, so the descriptors change what
+    // no caller is answered. Two routes may share a name only when they are
+    // one operation entered two ways.
+    test('every route declares a name and the level its method and path asked for', async function (assert) {
+      let levelOf = (route: { method: string; path: string }) =>
+        route.path === '/_permissions'
+          ? 'administer'
+          : route.path === '/_capabilities'
+            ? 'read'
+            : ['PUT', 'PATCH', 'POST', 'DELETE'].includes(route.method)
+              ? 'write'
+              : 'read';
+      let byName = new Map<string, Set<string>>();
+      for (let route of testRealm.routeDescriptions()) {
+        let at = `${route.method} ${route.mimeType} ${route.path}`;
+        assert.ok(route.name, `${at}: has a name`);
+        assert.strictEqual(route.level, levelOf(route), `${at}: level`);
+        let {
+          method: _m,
+          mimeType: _t,
+          path: _p,
+          name,
+          level,
+          ...posture
+        } = route;
+        let declared = byName.get(name) ?? new Set();
+        declared.add(JSON.stringify({ level, posture }));
+        byName.set(name, declared);
+      }
+      for (let [name, declared] of byName) {
+        assert.strictEqual(
+          declared.size,
+          1,
+          `${name}: one level and posture (${[...declared].join(' vs ')})`,
+        );
+      }
     });
 
     test('exactly the routes that hand the outcome to the policy gate consume it', async function (assert) {
@@ -1181,14 +1273,22 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           { status: 403, body: INSUFFICIENT },
           'admitting: a write no route claims falls to the fallback and is refused',
         );
-        assertRefusal(
-          assert,
-          await request
-            .get('/_permissions')
-            .set('Accept', SupportedMimeType.CardJson)
-            .set('Authorization', readerAuth()),
-          { status: 403, body: INSUFFICIENT },
-          'admitting: _permissions reached through the card+json catch-all is refused',
+        // The level is the route's, not the path's: `_permissions` reached
+        // through the card+json catch-all is the card read, judged at read,
+        // which finds no card there. The permissions themselves are served
+        // only under their own media type, at administer (above).
+        let permissionsAsCard = await request
+          .get('/_permissions')
+          .set('Accept', SupportedMimeType.CardJson)
+          .set('Authorization', readerAuth());
+        assert.strictEqual(
+          permissionsAsCard.status,
+          404,
+          'admitting: _permissions reached through the card+json catch-all is the card read, which finds no card',
+        );
+        assert.notOk(
+          permissionsAsCard.body?.data,
+          'admitting: and serves no permissions',
         );
 
         let before = testRealm.__testOnlyPolicyGateStats().policyLoads;
