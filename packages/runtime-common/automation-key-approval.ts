@@ -53,24 +53,24 @@ export type AutomationCapCeilings = {
   [name in keyof AutomationCaps]?: number | null;
 };
 
-// A version as an approval records it, and as one is compared with it.
-//
-// `capability` is the SHA-256 of the capability (`capabilityKeyOf`) and the
-// caps as ceilings. `versionKey` and `callApiCalls` are the same version in
-// the form the `version_key` and `call_api_calls` columns hold it: the
-// SHA-256 of the capability and the schedule together, and the one cap that
-// form compares. An approval or a run recorded with no capability is
-// compared in that form, so every version written carries both.
+// A version as an approval or a run records it, and as one is compared with
+// it: `capability` is the SHA-256 of the capability (`capabilityKeyOf`) and
+// the caps as ceilings. It is null for a row recorded with no capability,
+// which matches no version.
 export interface AutomationVersionKey {
   capability: { key: string; caps: AutomationCapCeilings } | null;
-  versionKey: string;
-  callApiCalls: number;
 }
 
 // A version computed from an automation's card and script, which always
-// carries its capability.
-export type CurrentAutomationVersionKey = AutomationVersionKey & {
+// carries its capability. `versionKey` and `callApiCalls` are the same
+// version in the form the `version_key` and `call_api_calls` columns hold it
+// (the SHA-256 of the capability and the schedule together, and the one cap
+// that form names). Every approval and run version written fills those
+// columns, for code that compares on them; nothing here reads them.
+export type CurrentAutomationVersionKey = {
   capability: { key: string; caps: AutomationCaps };
+  versionKey: string;
+  callApiCalls: number;
 };
 
 // What a confirmation names as the version its approve page was opened on:
@@ -371,38 +371,28 @@ export function capsWithin(
 }
 
 // Whether an approval of `approved` matches the automation at `current`:
-// the same capability with no cap above its ceiling, or, when either side
-// has no capability, the same `versionKey` with a `callApiCalls` cap no
-// higher.
+// the same capability with no cap above its ceiling. A side with no
+// capability matches nothing, so its key's owner is asked again.
 export function approvalMatches(
   approved: AutomationVersionKey,
   current: AutomationVersionKey,
 ): boolean {
-  if (approved.capability && current.capability) {
-    return (
-      approved.capability.key === current.capability.key &&
-      capsWithin(current.capability.caps, approved.capability.caps)
-    );
-  }
   return (
-    approved.versionKey === current.versionKey &&
-    current.callApiCalls <= approved.callApiCalls
+    approved.capability !== null &&
+    current.capability !== null &&
+    approved.capability.key === current.capability.key &&
+    capsWithin(current.capability.caps, approved.capability.caps)
   );
 }
 
-// An approval's or a run's recorded version, read from its columns: the
-// capability key and caps (null when recorded without them), and the
-// `versionKey`/`callApiCalls` pair.
+// An approval's or a run's recorded version, read from its capability key
+// and caps columns (null when recorded without them).
 export function recordedVersionKey({
   capabilityKey,
   caps,
-  versionKey,
-  callApiCalls,
 }: {
   capabilityKey: unknown;
   caps: unknown;
-  versionKey: unknown;
-  callApiCalls: unknown;
 }): AutomationVersionKey {
   let ceilings = typeof caps === 'string' ? JSON.parse(caps) : caps;
   return {
@@ -412,8 +402,6 @@ export function recordedVersionKey({
       typeof ceilings === 'object'
         ? { key: capabilityKey, caps: ceilings as AutomationCapCeilings }
         : null,
-    versionKey: String(versionKey),
-    callApiCalls: Number(callApiCalls),
   };
 }
 
@@ -443,7 +431,7 @@ export async function readApprovedVersions(
     return [];
   }
   let rows = await querier([
-    'SELECT a.capability_key, a.caps, a.version_key, a.call_api_calls FROM automation_key_approvals a JOIN key_bindings b ON b.id = a.binding_id WHERE a.automation_id =',
+    'SELECT a.capability_key, a.caps FROM automation_key_approvals a JOIN key_bindings b ON b.id = a.binding_id WHERE a.automation_id =',
     param(automationId),
     'AND b.realm_url =',
     param(realmURL),
@@ -466,8 +454,6 @@ export async function readApprovedVersions(
     recordedVersionKey({
       capabilityKey: row.capability_key,
       caps: row.caps,
-      versionKey: row.version_key,
-      callApiCalls: row.call_api_calls,
     }),
   );
 }

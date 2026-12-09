@@ -121,20 +121,22 @@ module(basename(import.meta.filename), function () {
     );
   });
 
-  test('an approval with no capability matches on its version key', async function (assert) {
+  test('an approval matches on its capability, and one with no capability matches nothing', async function (assert) {
     let current = await versionKeyOf(VERSION);
-    let byVersionKey: AutomationVersionKey = { ...current, capability: null };
-    assert.true(approvalMatches(byVersionKey, current));
-    assert.false(
-      approvalMatches(byVersionKey, {
-        ...current,
-        versionKey: '0'.repeat(64),
-      }),
-      'another schedule is another version key',
+    assert.true(approvalMatches(current, current));
+    let rescheduled = await versionKeyOf({
+      ...VERSION,
+      triggers: VERSION.triggers.map((trigger) =>
+        trigger.webhookPath === null ? { ...trigger, count: null } : trigger,
+      ),
+    });
+    assert.notStrictEqual(rescheduled.versionKey, current.versionKey);
+    assert.true(
+      approvalMatches(current, rescheduled),
+      'the version key is not compared',
     );
-    assert.false(
-      approvalMatches(byVersionKey, { ...current, callApiCalls: 11 }),
-      'a higher callApiCalls cap',
-    );
+    let noCapability: AutomationVersionKey = { capability: null };
+    assert.false(approvalMatches(noCapability, current), 'an approval');
+    assert.false(approvalMatches(current, noCapability), 'a version');
   });
 });
