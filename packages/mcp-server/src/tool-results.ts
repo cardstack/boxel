@@ -14,6 +14,20 @@ export function toolResult(value: Record<string, unknown>): CallToolResult {
   };
 }
 
+// The answer to a call whose tool threw: `unavailable`, worded for the model,
+// and never the thrown text, which may hold content or a service's error body
+// (ADR 057 §1.2). It is an error, not a refusal, so the report is left alone
+// and the call is recorded as `error`.
+export function failedResult(): CallToolResult {
+  return {
+    isError: true,
+    ...toolResult({
+      refused: 'unavailable',
+      message: 'The tool could not complete the call. Try again.',
+    }),
+  };
+}
+
 // The refusal as the tool's answer, recorded on the call's report by its
 // code (ADR 054 §1.2).
 export function refusedResult(

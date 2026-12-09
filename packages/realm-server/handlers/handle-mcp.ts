@@ -24,6 +24,7 @@
 
 import type Koa from 'koa';
 import {
+  includedScopes,
   stepUpScopes,
   type OAuthCaller,
 } from '@cardstack/runtime-common/oauth-route-admission';
@@ -74,6 +75,8 @@ export function mcpHandler({
     telemetry: mcpTelemetry,
     docs: {},
     tools,
+    // A `boxel:write` connection reads too, as its ceiling does.
+    scopeIncludes: includedScopes(resource.scopes),
   });
   return async (ctxt) => {
     // The controller, mounted ahead of this handler, sets it.

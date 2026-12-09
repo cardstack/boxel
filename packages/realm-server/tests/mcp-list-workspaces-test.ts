@@ -168,6 +168,17 @@ module(basename(import.meta.filename), function (hooks) {
       },
       'a write token writes where the user may',
     );
+    let writeOnly = await mcpClient(await tokenFor(user, 'boxel:write'));
+    assert.deepEqual(
+      (await listWorkspaces(writeOnly)).structuredContent,
+      {
+        workspaces: [
+          { url: realm('own'), archived: false, permission: 'write' },
+          { url: realm('shared'), archived: false, permission: 'read' },
+        ],
+      },
+      'a write-only token lists them too, since writing includes reading',
+    );
 
     await query(dbAdapter, [
       'DELETE FROM realm_user_permissions WHERE realm_url = ',

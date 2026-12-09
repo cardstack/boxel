@@ -20,9 +20,12 @@ export type Limits = Record<string, never>;
 // Where each tool call is recorded: `toolCall` is told of every `tools/call`
 // request once, as it is answered, with the caller the request was handled
 // for. The server knows only the caller's scopes, so whoever mounted it adds
-// who the caller is. A `toolCall` that throws doesn't change the answer.
+// who the caller is. `toolThrew` is told of a tool that threw, with what it
+// threw, which may hold content: it goes to an error tracker, never to the
+// call's record (ADR 054 §1.2). Neither changes the answer if it throws.
 export interface Telemetry<C extends McpCaller = McpCaller> {
   toolCall(record: McpToolCallRecord, caller: C): void;
+  toolThrew(tool: string, error: unknown, caller: C): void;
 }
 
 // The documentation the server serves to the model.
@@ -43,8 +46,9 @@ export interface ToolContext<C extends McpCaller = McpCaller> {
 }
 
 // One tool. It names the scope it needs where it is defined (ADR 021 §1.3):
-// it is listed for, and runs for, only a caller holding that scope, and a
-// tool that names none is never served.
+// it is listed for, and runs for, only a caller holding that scope or a scope
+// that includes it (`McpHandlerOptions.scopeIncludes`), and a tool that names
+// none is never served.
 export interface McpTool<C extends McpCaller = McpCaller> {
   scope: string;
   // What `tools/list` shows for it: its name, description, input schema and
@@ -131,6 +135,12 @@ export interface McpHandlerOptions<C extends McpCaller = McpCaller> {
   // The tools served: exactly these when given, else the server's own
   // (`MCP_TOOLS`). The realm server passes its own plus any a test adds.
   tools?: readonly McpTool<C>[];
+  // The scopes each scope includes, by name: a caller holding a scope holds
+  // each it includes too, for listing and running tools. Whoever mounts the
+  // handler owns the scopes, so it says; on the realm server a `write` scope
+  // includes the `read` one. None when not given. The caller's own scopes
+  // are still what each record names.
+  scopeIncludes?: Readonly<Record<string, readonly string[]>>;
 }
 
 // A request that calls a tool whose scope the caller doesn't hold, refused

@@ -5,9 +5,11 @@
 // It answers `initialize`, `ping`, `tools/list` and `tools/call`, one message
 // per request: a JSON-RPC batch is refused. Each tool names the scope it needs
 // (ADR 021 §1.3): `tools/list` lists only the tools whose scope the caller
-// holds, and a call to any other tool is refused before it runs, as an
-// `McpScopeRefusal` for whoever mounted the handler to answer. A tool that
-// names no scope is never served.
+// holds, itself or through a scope that includes it (`scopeIncludes`), and a
+// call to any other tool is refused before it runs, as an `McpScopeRefusal`
+// for whoever mounted the handler to answer. A tool that names no scope is
+// never served. A tool that throws is answered `unavailable`, never with what
+// it threw, which goes to `telemetry.toolThrew` (ADR 057 §1.2).
 //
 // Each `tools/call` request is recorded once, as it is answered, through the
 // `telemetry` collaborator (`McpToolCallRecord`): the tool, the outcome, the
@@ -30,9 +32,11 @@ import {
   ErrorCode,
   ListToolsRequestSchema,
   McpError,
+  type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js';
 
 import { MCP_TOOLS } from './tools.ts';
+import { failedResult } from './tool-results.ts';
 import type {
   McpCaller,
   McpCallReport,
@@ -55,6 +59,7 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
   let tools = servedTools<C>(options.tools ?? MCP_TOOLS);
   let { telemetry } = options;
   let context: ToolContext<C> = { realmAccess: options.realmAccess };
+  let holds = holdsWith<C>(options.scopeIncludes ?? {});
   return async function handleMcpRequest(
     request: Request,
     caller: C,
@@ -81,7 +86,7 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
       call?.requestKey !== undefined
         ? { requestKeyHash: requestKeyHash(call.requestKey) }
         : {};
-    let refusal = scopeRefusal(call, tools, caller);
+    let refusal = scopeRefusal(call, tools, caller, holds);
     if (refusal) {
       record(telemetry, caller, started, performance.now(), {
         tool: refusal.tool,
@@ -111,7 +116,14 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
         };
     // A new server and transport answer each request, since nothing is kept
     // between requests.
-    let server = buildServer(tools, caller, observed, context);
+    let server = buildServer(
+      tools,
+      caller,
+      observed,
+      context,
+      holds,
+      telemetry,
+    );
     let transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
@@ -229,6 +241,21 @@ function record<C extends McpCaller>(
   }
 }
 
+// Tells the telemetry what a tool threw. Like `record`, it never changes the
+// answer.
+function threw<C extends McpCaller>(
+  telemetry: Telemetry<C>,
+  tool: string,
+  error: unknown,
+  caller: C,
+): void {
+  try {
+    telemetry.toolThrew(tool, error, caller);
+  } catch {
+    // Nothing to do: the call is answered as having failed either way.
+  }
+}
+
 function requestKeyHash(key: string): string {
   return createHash('sha256').update(key, 'utf8').digest('hex').slice(0, 16);
 }
@@ -292,8 +319,20 @@ function servedTools<C extends McpCaller>(
   return served;
 }
 
-function holds<C extends McpCaller>(caller: C, tool: McpTool<C>): boolean {
-  return caller.scopes.includes(tool.scope);
+// Whether a caller holds a tool's scope: one of its own scopes is the tool's,
+// or includes it.
+type Holds<C extends McpCaller> = (caller: C, tool: McpTool<C>) => boolean;
+
+function holdsWith<C extends McpCaller>(
+  scopeIncludes: Readonly<Record<string, readonly string[]>>,
+): Holds<C> {
+  return (caller, tool) =>
+    caller.scopes.some(
+      (scope) =>
+        scope === tool.scope ||
+        (Object.hasOwn(scopeIncludes, scope) &&
+          scopeIncludes[scope].includes(tool.scope)),
+    );
 }
 
 // The refusal for a tool call to a served tool whose scope the caller doesn't
@@ -303,6 +342,7 @@ function scopeRefusal<C extends McpCaller>(
   call: ToolCall | undefined,
   tools: Map<string, McpTool<C>>,
   caller: C,
+  holds: Holds<C>,
 ): McpScopeRefusal | undefined {
   let name = call?.name;
   let tool = name === undefined ? undefined : tools.get(name);
@@ -350,6 +390,8 @@ function buildServer<C extends McpCaller>(
   caller: C,
   observed: Observed,
   context: ToolContext<C>,
+  holds: Holds<C>,
+  telemetry: Telemetry<C>,
 ): Server {
   let server = new Server(
     { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
@@ -381,12 +423,18 @@ function buildServer<C extends McpCaller>(
         `Tool ${tool.definition.name} needs the scope ${tool.scope}`,
       );
     }
-    let result = await tool.call(
-      request.params.arguments ?? {},
-      caller,
-      report,
-      context,
-    );
+    let result: CallToolResult;
+    try {
+      result = await tool.call(
+        request.params.arguments ?? {},
+        caller,
+        report,
+        context,
+      );
+    } catch (error) {
+      threw(telemetry, tool.definition.name, error, caller);
+      result = failedResult();
+    }
     // A result that can't be written as JSON (a cycle, a BigInt) throws here,
     // before the outcome is set, so it stays an error, as the server's answer
     // is.

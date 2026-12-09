@@ -110,6 +110,21 @@ const TEST_REQUESTER: McpTool = {
   },
 };
 
+// A tool only these tests serve, which needs `boxel:write` and throws, with
+// a message a test can look for.
+const THROWN_MARKER = `thrown-${randomUUID()}`;
+const TEST_THROWS: McpTool = {
+  scope: 'boxel:write',
+  definition: {
+    name: 'test_throws',
+    description: 'A tool the tests serve, which throws.',
+    inputSchema: { type: 'object' },
+  },
+  async call() {
+    throw new Error(`the tool broke: ${THROWN_MARKER}`);
+  },
+};
+
 // The `boxel:mcp` event lines among `lines`, parsed.
 function mcpEvents(lines: CapturedLogLine[]): Record<string, unknown>[] {
   return lines
@@ -123,7 +138,7 @@ function start(args: {
   runner: QueueRunner;
 }): Promise<Server> {
   return startOAuthProviderServer(args, 'realm_server_oauth_mcp', {
-    mcpTools: [TEST_WRITE, TEST_ECHO, TEST_REQUESTER],
+    mcpTools: [TEST_WRITE, TEST_ECHO, TEST_REQUESTER, TEST_THROWS],
   });
 }
 
@@ -339,10 +354,21 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(metadata.body.authorization_servers, [OAUTH_TEST_ISSUER]);
   });
 
+  // `boxel:write` includes `boxel:read`, as a `write` ceiling reads too, so a
+  // write-only token is listed the read tools as well.
   test('a token with either scope reaches /mcp, and is listed only the tools its scopes allow', async function (assert) {
     for (let [scope, listed] of [
       ['boxel:read', [LIST_WORKSPACES_TOOL_NAME, 'test_requester']],
-      ['boxel:write', ['test_write', 'test_echo']],
+      [
+        'boxel:write',
+        [
+          LIST_WORKSPACES_TOOL_NAME,
+          'test_write',
+          'test_echo',
+          'test_requester',
+          'test_throws',
+        ],
+      ],
     ] as const) {
       let { token } = await accessToken({ scope });
       let response = await rpc(token, 'tools/list');
@@ -583,6 +609,46 @@ module(basename(import.meta.filename), function (hooks) {
       'card content': card,
       'request key': requestKey,
     });
+  });
+
+  test('a tool that throws is answered unavailable, and what it threw goes to Sentry, never to the log line', async function (assert) {
+    let { token } = await accessToken({ scope: 'boxel:read boxel:write' });
+    let answer: { status: number; body: any } | undefined;
+    let telemetry = await telemetryDuring(
+      async () => {
+        answer = await rpc(token, 'tools/call', {
+          name: 'test_throws',
+          arguments: {},
+        });
+      },
+      { channels: [MCP_CHANNEL] },
+    );
+    assert.strictEqual(answer?.status, 200);
+    assert.true(answer?.body.result.isError, 'answered as a failed call');
+    assert.deepEqual(answer?.body.result.structuredContent, {
+      refused: 'unavailable',
+      message: 'The tool could not complete the call. Try again.',
+    });
+    assert.false(
+      JSON.stringify(answer?.body).includes(THROWN_MARKER),
+      'the client never sees what the tool threw',
+    );
+    assert.true(
+      telemetry.logs.includes('tool call: test_throws error'),
+      'the call is logged as an error',
+    );
+    assert.false(
+      telemetry.logs.includes(THROWN_MARKER),
+      'the log line holds nothing of what it threw',
+    );
+    assert.true(
+      telemetry.sentry.includes(THROWN_MARKER),
+      'Sentry has the error',
+    );
+    assert.true(
+      telemetry.sentry.includes('"mcpTool":"test_throws"'),
+      'tagged with its tool',
+    );
   });
 
   test('a batch is answered 400, whatever it holds and however large', async function (assert) {
