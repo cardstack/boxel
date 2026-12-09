@@ -252,7 +252,10 @@ export class Collapsible extends Component<CollapsibleSignature> {
           block-size: 0.45em;
           border-inline-end: 1.5px solid currentColor;
           border-block-end: 1.5px solid currentColor;
-          transform: rotate(-45deg) translate(-0.1em, -0.1em);
+          /* The caret's empty box sits on the text baseline, so the closed
+             pose lifts it onto the label's optical center (and shifts it
+             left by 0.14em). */
+          transform: rotate(-45deg) translate(-0.02em, -0.18em);
           color: var(--muted-foreground);
           transition: transform var(--pretui-dur-snap, 180ms)
             var(--pretui-ease-snap, ease);
