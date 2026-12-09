@@ -164,6 +164,11 @@ function statusPageOf(
   return STATUS_PAGES.find((page) => page.status === path)?.status;
 }
 
+// What validation says about a status page rule that names no card.
+function noCardWarning(status: StatusPagePath): string {
+  return `The ${status} page must set card to the id of a card`;
+}
+
 // Which form a route has, from its data alone, as the server reads it: a
 // redirect target wins, then a card id template, then a field match, and a
 // route with none of these is a fixed card route. A route type the author
@@ -545,15 +550,26 @@ class HostRoutesEditorState {
     return { rules, warnings: validation?.warnings ?? [] };
   }
 
-  // What validation says about one status page, ready to show.
+  // What validation says about one status page, ready to show. Validation
+  // also says that a rule names no card. The field says that in its own
+  // words, so that warning is left out here.
   statusPageWarnings = (status: StatusPagePath): string[] => {
     let { rules, warnings } = this.statusPageValidation;
     return warnings
-      .filter(
-        (warning) =>
-          (warning.code as string) === 'invalid-status-page' &&
-          statusPageOf(rules[warning.position[0]!]) === status,
-      )
+      .filter((warning) => {
+        let rule = rules[warning.position[0]!];
+        if (
+          (warning.code as string) !== 'invalid-status-page' ||
+          statusPageOf(rule) !== status
+        ) {
+          return false;
+        }
+        return !(
+          warning.position.length === 1 &&
+          isBlank(rule?.card) &&
+          warning.message === noCardWarning(status)
+        );
+      })
       .map((warning) => warning.message);
   };
 
