@@ -18,6 +18,7 @@ import {
   AI_BATCH_HOLD_SECONDS,
   creditsHeldByUnsettledAIBatches,
   recordAIBatch,
+  recordAIBatchSubmit,
   recordAIBatchSettled,
   dbAdapterQuerier,
   holdAutomationRunCredits,
@@ -2162,6 +2163,68 @@ module(basename(import.meta.filename), function (hooks) {
       journal?.entries,
       JOURNAL,
       'the journal the batch carried is kept as it was',
+    );
+  });
+
+  test('a trigger’s run whose pass was going when a resume changed the payer acts as the new payer from its next pass', async function (assert) {
+    await switchOn(BATCHED);
+    let run = await pendAgain(
+      await waitOnBatch(await newRun(BATCHED, { trigger: 'nightly' })),
+    );
+    // The resume made someone else the payer while the run's pass went on,
+    // and the pass ended on its batch again.
+    await query(dbAdapter, [
+      'UPDATE automations SET payer =',
+      param(WRITER),
+      'WHERE automation_id =',
+      param(automationId(BATCHED)),
+    ]);
+
+    let result = await attempt(run, { reservationId: 8 });
+
+    assert.strictEqual(result.state, 'complete', JSON.stringify(result));
+    let done = await getAutomationRun(dbAdapter, run.id);
+    assert.strictEqual(done?.actsAs, WRITER, 'the run acts as the new payer');
+  });
+
+  test('a first pass a pause left running for its batch submit is canceled before its commit once the submit doesn’t become a batch', async function (assert) {
+    await switchOn(BATCHED);
+    let run = await newRun(BATCHED, { trigger: 'nightly' });
+
+    let result = await attempt(run, {
+      answer: async (input) => {
+        await recordAIBatchSubmit(dbAdapter, {
+          runId: run.id,
+          actsAs: run.actsAs,
+          realm: run.realm,
+          automationId: run.automationId,
+          model: 'openai/gpt-4o-mini',
+          requestCount: 1,
+          estimatedUsd: 0.01,
+          runAIReservation: randomUUID(),
+          answerBy: new Date(Date.now() + 60_000),
+        });
+        await pauseAutomation(
+          dbAdapter,
+          { automationId: run.automationId, user: OWNER },
+          { matrixServerName: 'localhost', virtualNetwork },
+        );
+        assert.strictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'running',
+          'the pause leaves the pass running while its submit is in flight',
+        );
+        // The submit didn't become a batch, and the pass went on.
+        return completes(input);
+      },
+    });
+
+    assert.deepEqual(result, { state: 'left', reason: 'canceled' });
+    let canceled = await getAutomationRun(dbAdapter, run.id);
+    assert.deepEqual(
+      [canceled?.state, canceled?.canceledBy, canceled?.committedAt ?? null],
+      ['canceled', OWNER, null],
+      'the run is canceled by the pause, and commits nothing',
     );
   });
 

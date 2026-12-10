@@ -304,6 +304,19 @@ async function reconcileLostRuns(
   }
 }
 
+// The input of a lost run's job, rebuilt from its row: a trigger's run
+// starts at its slot, and a Run now run says it is one.
+function lostRunJobInput(run: AutomationRun): AutomationJobInput {
+  return run.trigger !== MANUAL_RUN_TRIGGER
+    ? { runId: run.id, scheduledAt: run.slot, dryRun: false }
+    : {
+        runId: run.id,
+        scheduledAt: run.createdAt,
+        dryRun: run.dryRun,
+        triggerKind: 'manual',
+      };
+}
+
 // Holds the automation's row, as the tick does while it writes runs and
 // jobs, so a run the tick is enqueueing is never judged lost. Undefined when
 // the run has ended, or has a live job, by the time the row is held.
@@ -329,13 +342,16 @@ async function reconcileLostRun(
       return undefined;
     }
     let run = (await getAutomationRun(dbAdapter, runId))!;
-    // A run that has waited on a batch, and whose next pass's job is lost.
-    // While its automation is stopped it waits again; otherwise it is
-    // enqueued again or ended as any lost run is, so a pass whose jobs keep
-    // being lost can't go round for good. A lost pass that started is held
-    // only while holding it sends nothing twice (`holdWaitedAutomationRuns`);
-    // one that has sent a `callApi` call or an AI request its journal doesn't
-    // hold ends as a lost running run does (ADR 030 §1.6).
+    // A run that has submitted a batch, and whose next pass's job is lost.
+    // While its automation is stopped it waits again (ADR 030 §1.5);
+    // otherwise it is enqueued again or ended as any lost run is, so a pass
+    // whose jobs keep being lost can't go round for good. A lost pass that
+    // started is held only while holding it sends nothing twice
+    // (`holdWaitedAutomationRuns`); one that has sent a `callApi` call or an
+    // AI request its journal doesn't hold ends as a lost running run does
+    // (ADR 030 §1.6). A first pass whose worker stopped after its submit and
+    // before its wait is held with the input its job would have kept, unless
+    // that input lived only in the job, as a webhook delivery's payload does.
     let waited = run.overlayBaseAttempt !== null;
     if (
       waited &&
@@ -343,8 +359,13 @@ async function reconcileLostRun(
       (automation.state === 'paused' ||
         automation.state === 'waiting-for-key-approval')
     ) {
+      let scheduled = run.trigger !== MANUAL_RUN_TRIGGER;
       let [held] = await holdWaitedAutomationRuns(txQuery, automationId, {
         runId,
+        jobInput:
+          scheduled && isWebhookDeliverySlot(run.slot)
+            ? undefined
+            : lostRunJobInput(run),
       });
       if (held) {
         return { kind: 'held', run: held } as const;
@@ -421,16 +442,7 @@ async function reconcileLostRun(
       trigger: run.trigger,
       slot: run.slot,
       secondsCap: declaration?.caps.seconds ?? MAX_RUN_SECONDS,
-      input: journal
-        ? journal
-        : scheduled
-          ? { runId, scheduledAt: run.slot, dryRun: false }
-          : {
-              runId,
-              scheduledAt: run.createdAt,
-              dryRun: run.dryRun,
-              triggerKind: 'manual',
-            },
+      input: journal ?? lostRunJobInput(run),
     });
     return {
       kind: 'requeued',

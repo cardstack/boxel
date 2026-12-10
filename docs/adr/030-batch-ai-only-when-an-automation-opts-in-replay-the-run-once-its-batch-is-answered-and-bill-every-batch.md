@@ -146,7 +146,11 @@ A resume MUST make the person who resumed the automation the identity of each
 run it holds, from the resume on: the run's later passes act as that person,
 and the run's charge, which covers all its passes, is billed to them. The
 resume MUST tell them so before they confirm. Each batch MUST stay billed to
-the identity of the run that submitted it (§1.4).
+the identity of the run that submitted it (§1.4). A run whose pass was still
+going at the resume wasn't held, and keeps its identity through that pass. A
+trigger's run MUST then act as the payer from its next pass, since a
+trigger's run acts as the payer (ADR 026 §1.1). A Run now run MUST go on
+acting as whoever started it.
 
 A pass that starts after its batch's deadline MUST use the batch's results
 when the batch has completed and OpenRouter still holds them. Otherwise,
@@ -250,6 +254,16 @@ author who opts in keeps the discount. OpenRouter's docs report the cost of a
 completed batch. They don't say whether an expired one is charged. Billing it
 at the submit estimate means we never pay for work we didn't bill.
 
+A submit whose outcome is unknown isn't held until it is known. The realm
+server learns a batch's id only from the submit's answer, so it has nothing
+to ask OpenRouter about a submit that got no usable answer, and finding out
+takes an operator. Treating it as refused lets the
+pass go on at the normal price, which the run's bounds already allow for,
+since each batched request counts twice. A batch OpenRouter did accept is
+then paid for and unused, which is the same cost as a missed deadline, and
+recording each submit before it is sent means an operator can find and bill
+it.
+
 A pause is how a person, or the platform for the payer (the payer losing
 access, a raised cap or `batchedAI` waiting for the payer to confirm, a run of
 failures), stops an automation. A pass writes to the realm when its script
@@ -316,6 +330,10 @@ case, batches exactly as one that names none.
   automation, including while a raised cap waits for the payer to confirm.
 - **Put a running pass back to waiting at a pause.** Its calls since its
   last batch are in no journal, so the replay would send them again.
+- **Hold a run whose submit has an unknown outcome until the outcome is
+  known.** The realm server has no batch id to ask OpenRouter about, so
+  the run would wait on an operator, past its batch's deadline and for as
+  long as no one looks.
 - **Give each pass the whole time limit.** A run could then take its
   ceiling once per pass, past what its minimum balance and estimate hold.
 - **Bill only completed batches.** An expired or late batch we stopped

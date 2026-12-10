@@ -11,6 +11,7 @@ import {
   param,
   query,
   recordAIBatch,
+  keepRunJournalAndBase,
   recordAutomationRunCommitted,
   ri,
   rri,
@@ -36,7 +37,10 @@ import {
   automationJobTimeoutSec,
   type AutomationJobInput,
 } from '@cardstack/runtime-common/automation-run-command';
-import { saveRunJournal } from '@cardstack/runtime-common/automation-run-journal';
+import {
+  getRunJournal,
+  saveRunJournal,
+} from '@cardstack/runtime-common/automation-run-journal';
 import { startDueWaitingRuns } from '@cardstack/runtime-common/ai-batch-waits';
 import {
   tickAutomations,
@@ -817,6 +821,53 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, run.id))?.state,
         'waiting',
+      );
+    });
+
+    test("a paused automation's lost first pass that submitted its batch, and whose worker stopped before waiting the run, goes back to waiting with its job input", async function (assert) {
+      await switchOn();
+      let run = await noonRun();
+      let start = await startAutomationRunAttempt(dbAdapter, run.id, 1);
+      assert.strictEqual(start.kind, 'run');
+      await recordAIBatch(dbAdapter, {
+        batchId: 'batch_1',
+        runId: run.id,
+        actsAs: run.actsAs,
+        realm: REALM,
+        automationId: AUTOMATION,
+        model: 'openai/gpt-4.1-mini',
+        requestCount: 1,
+        estimatedUsd: 0.01,
+        runAIReservation: 'reservation-1',
+        reservedCredits: 2,
+        deadline: new Date('2026-11-10T12:05:00.000Z'),
+        expiresAt: null,
+        state: 'in_progress',
+      });
+      assert.true(
+        await keepRunJournalAndBase(dbAdapter, run.id, 1, [
+          {
+            method: 'resolve',
+            args: '[{"prompt":"summarize"}]',
+            customId: 'r1',
+          },
+        ]),
+      );
+      await query(dbAdapter, [
+        `UPDATE automations SET state = 'paused', pause_reason = 'requested'`,
+      ]);
+
+      let outcomes = (await reconcile(NOON + 10 * 60)).lostRuns;
+
+      assert.deepEqual(
+        outcomes.map((o) => [o.kind, 'run' in o ? o.run.id : undefined]),
+        [['held', run.id]],
+        'the run that submitted a batch is not ended',
+      );
+      assert.strictEqual(
+        (await getRunJournal(dbAdapter, run.id))?.jobInput?.runId,
+        run.id,
+        'its next pass starts from the run’s own job input',
       );
     });
 

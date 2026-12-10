@@ -1157,6 +1157,39 @@ export async function cancelUnfinishedAutomationRuns(
   return rows.map(runFromRow);
 }
 
+// Cancels a running first pass, before its commit, that a pause left
+// running only because its batch submit was in flight
+// (`cancelUnfinishedAutomationRuns` with `keepWaited`), once that submit
+// didn't become a batch: the pass sent its requests at the normal price and
+// went on, and the pause would have canceled it (ADR 030 §1.5). A pause that
+// leaves running passes to finish (`invalid-declaration`) cancels none, and
+// neither does a wait for a key approval. Returns the run when it canceled
+// it, once its last log line is written.
+export async function cancelRunPauseSparedForSubmit(
+  dbAdapter: DBAdapter,
+  id: string,
+  attempt: number,
+): Promise<AutomationRun | undefined> {
+  let [row] = await query(dbAdapter, [
+    "UPDATE automation_runs r SET state = 'canceled', finished_at = now(), canceled_by = a.paused_by, error_reason = a.pause_reason",
+    'FROM automations a WHERE a.automation_id = r.automation_id',
+    "AND a.state = 'paused' AND a.pause_reason <> 'invalid-declaration'",
+    'AND r.id =',
+    param(id),
+    "AND r.state = 'running' AND r.commit_started_at IS NULL AND r.overlay_base_attempt IS NULL AND r.attempt =",
+    param(attempt),
+    'AND NOT EXISTS (SELECT 1 FROM ai_batches b WHERE b.run_id = r.id)',
+    'RETURNING r.*',
+  ]);
+  if (!row) {
+    return undefined;
+  }
+  await discardOverlays(dbAdapterQuerier(dbAdapter), [String(row.id)]);
+  let run = runFromRow(row);
+  await logAutomationRunEnded(dbAdapter, run);
+  return run;
+}
+
 // Holds the automation's runs that have waited on a batch and haven't ended,
 // inside the caller's transaction (ADR 030 §1.5): each pending one, or with
 // `pendingOnly` off each running one too, goes back to waiting
@@ -1170,17 +1203,27 @@ export async function cancelUnfinishedAutomationRuns(
 // finish. A running one is held only once it has gone to waiting before
 // (`HAS_WAITED`) and its pass has sent nothing out of the realm its journal
 // doesn't hold, as a refusal mid-pass holds it: its next pass would send the
-// rest again (ADR 030 §1.6). Returns the runs it put back to waiting, which
-// the caller logs and reports once its transaction commits; the tick starts
-// each again once its automation is active.
+// rest again (ADR 030 §1.6). With `jobInput` too, a running first pass
+// that has kept its batch's journal and base but hasn't gone to waiting is
+// held as well, and keeps `jobInput` as the input its next pass starts from,
+// as its wait would have kept it. Returns the runs it put back to waiting,
+// which the caller logs and reports once its transaction commits; the tick
+// starts each again once its automation is active.
 export async function holdWaitedAutomationRuns(
   querier: Querier,
   automationId: RealmResourceIdentifier,
   {
     runId,
     pendingOnly = false,
-  }: { runId?: string; pendingOnly?: boolean } = {},
+    jobInput,
+  }: {
+    runId?: string;
+    pendingOnly?: boolean;
+    // Only with `runId`.
+    jobInput?: AutomationJobInput;
+  } = {},
 ): Promise<AutomationRun[]> {
+  let firstPass = Boolean(runId && jobInput);
   let rows = await querier([
     'UPDATE automation_runs SET',
     ...WAITING_RUN,
@@ -1190,16 +1233,24 @@ export async function holdWaitedAutomationRuns(
     ...(pendingOnly
       ? ["AND state = 'pending'"]
       : [
-          "AND (state = 'pending' OR (state = 'running' AND commit_started_at IS NULL AND NOT pass_sent_out AND",
-          ...HAS_WAITED,
+          "AND (state = 'pending' OR (state = 'running' AND commit_started_at IS NULL AND NOT pass_sent_out",
+          ...(firstPass ? [] : ['AND', ...HAS_WAITED]),
           '))',
         ]),
     ...(runId ? ['AND id =', param(runId)] : []),
     'RETURNING *',
   ]);
   let held = rows.map(runFromRow);
-  for (let run of held) {
+  for (let [index, run] of held.entries()) {
     await dropPassFiles(querier, run);
+    if (firstPass) {
+      await keepJobInputUnlessKept(
+        querier,
+        run.id,
+        jobInput!,
+        rows[index].script_hash,
+      );
+    }
   }
   return held;
 }

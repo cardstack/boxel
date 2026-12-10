@@ -52,6 +52,7 @@ import {
   addAutomationRunTabTime,
   finishAutomationRun,
   automationRunHoldsOnRefusal,
+  cancelRunPauseSparedForSubmit,
   getAutomationRun,
   returnAutomationRunToWaiting,
   recordAutomationRunAdmitted,
@@ -1035,6 +1036,22 @@ async function attemptRun(
       `${tag} recorded no script end: another attempt owns the run, or it ended`,
     );
   }
+  // A first pass a pause left running for its batch submit, whose submit
+  // didn't become a batch, is canceled as the pause would have canceled it.
+  if (!waited) {
+    let canceled = await cancelRunPauseSparedForSubmit(
+      dbAdapter,
+      runId,
+      attempt,
+    );
+    if (canceled) {
+      await ctx.reportRunChange?.(runId);
+      log.info(
+        `${tag} canceled: its automation was paused while its batch submit was in flight, and the submit didn't become a batch`,
+      );
+      return { state: 'left', reason: 'canceled' };
+    }
+  }
   // A commit refused because the sessions of the person the run acts as
   // were revoked after the check above holds a run that has waited, as a
   // refused call does (ADR 030 §1.5): the realms refuse that before the
@@ -1104,7 +1121,8 @@ async function commit(
   commitToken: string,
   writeRealms: string[],
   // Holds the run when a refusal before the commit's claim came from the
-  // revoked sessions of the person it acts as; undefined when it didn't.
+  // revoked sessions of the person it acts as. Answers how the attempt ends
+  // when it held the run; anything else, the commit's refusal ends it.
   holdIfRevoked: () => Promise<
     AutomationAttemptResult | undefined
   > = async () => undefined,
@@ -1122,7 +1140,7 @@ async function commit(
     }
     if (answer.status === 401) {
       let held = await holdIfRevoked();
-      if (held) {
+      if (held?.state === 'waiting') {
         return held;
       }
     }
@@ -1138,7 +1156,7 @@ async function commit(
     );
     if (!checked.ok) {
       let held = await holdIfRevoked();
-      if (held) {
+      if (held?.state === 'waiting') {
         return held;
       }
       await logRunPlatformLine(ctx.dbAdapter, run.id, {
