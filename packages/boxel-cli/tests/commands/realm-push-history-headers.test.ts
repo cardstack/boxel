@@ -142,6 +142,19 @@ describe('realm push → push id headers', () => {
     expect(headers.map((write) => write.final)).toEqual([null, null, null]);
   });
 
+  it('marks no write final once a binary upload got no answer', async () => {
+    realm = new FakeRealm(ROOT);
+    writeLocal('a.gts', 'a\n');
+    writeLocal('logo.png', 'png');
+    realm.unansweredWrites.add('logo.png');
+
+    await runCommand(() =>
+      pushCommand(localDir, ROOT, { authenticator: realm.authenticator() }),
+    );
+
+    expect(pushHeaders().map((write) => write.final)).toEqual([null, null]);
+  });
+
   it('gives each push its own id', async () => {
     realm = new FakeRealm(ROOT);
     writeLocal('a.gts', 'a\n');
@@ -194,5 +207,32 @@ describe('realm sync → push id headers', () => {
     ]);
     expectOnePush(headers);
     expect(headers.at(-1)!.write).toMatch(/^DELETE /);
+  });
+
+  it('marks no write final once its upload got no answer', async () => {
+    realm = new FakeRealm(ROOT, { 'a.gts': 'a\n', 'b.gts': 'b\n' });
+    await runCommand(() =>
+      pull(ROOT, localDir, {
+        authenticator: realm.authenticator(),
+        claudeSkills: false,
+      }),
+    );
+    writeLocal('a.gts', 'a2\n');
+    fs.rmSync(path.join(localDir, 'b.gts'));
+    realm.unansweredAtomicWrites = 1;
+
+    await sync(localDir, ROOT, {
+      authenticator: realm.authenticator(),
+      preferLocal: true,
+      delete: true,
+      claudeSkills: false,
+    });
+
+    const headers = pushHeaders();
+    expect(headers.map((write) => write.write)).toEqual([
+      'POST _atomic',
+      'DELETE b.gts',
+    ]);
+    expect(headers.map((write) => write.final)).toEqual([null, null]);
   });
 });
