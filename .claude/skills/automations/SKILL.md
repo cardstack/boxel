@@ -825,8 +825,7 @@ attempt has started the run. It names the run (`run.id`) and the attempt
 time limit. It carries the automation's `writes` cap (`run.writesCap`),
 which bounds the files the run stages. It admits read and write in the
 automation's realm (`realm`),
-read in `run.readRealms`, the base and catalog realms its cards' modules load
-from, read in `run.grantedRealms`, and write in `run.writeRealms` (_Other
+read in `run.readRealms`, the base and catalog realms, read in `run.grantedRealms`, and write in `run.writeRealms` (_Other
 realms a run reads_). It carries no permissions; every call is checked as `acts_as`. It is
 signed under `runTokenSecret(seed)`, so no ordinary session verifier accepts it
 (the `realm-auth` skill).
