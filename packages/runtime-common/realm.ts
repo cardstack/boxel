@@ -849,6 +849,7 @@ import {
   type OAuthLookupResult,
   type OAuthCaller,
   type OAuthCallerRefusal,
+  type OAuthScope,
   type RealmOAuthResource,
 } from './oauth-route-admission.ts';
 import {
@@ -15983,26 +15984,35 @@ export class Realm {
     }
     let header = request.headers.get('Authorization') ?? '';
     // A tab token is judged as the OAuth caller whose grant it names, after
-    // the same grant checks an access token gets. One this realm can't admit
-    // (minted by another realm server or for another realm, expired, or whose
-    // grant is gone or unknown here) is no credential here, and is judged as
-    // any session that doesn't verify is: a realm anyone may read answers it
-    // as it answers nobody, and any other refuses it. A tab reads realms on
+    // the same grant checks an access token gets, against the resource it
+    // names, whose route map and ceiling it then meets. One this realm can't
+    // admit (minted by another realm server or for another realm, expired,
+    // naming a resource the realm doesn't know, or whose grant is gone,
+    // unknown here or doesn't hold that resource) is no credential here, and
+    // is judged as any session that doesn't verify is: a realm anyone may
+    // read answers it as it answers nobody, and any other refuses it. A tab reads realms on
     // other servers, such as the base realm, with the same tokens, and no
     // client stands behind it to restart an OAuth flow on a refusal.
     let tabToken = oauthTabTokenOf(header);
     let tabPurpose: OAuthTabPurpose | undefined;
+    // The resource whose route map and ceiling the caller meets: the one a
+    // tab token names, otherwise this realm's own.
+    let resource = oauth.resource;
+    let resourceScopes = oauth.scopes;
     let result: OAuthLookupResult;
     if (tabToken) {
-      let verified = this.#verifyOAuthTabToken(request, tabToken);
+      let verified = this.#verifyOAuthTabToken(request, tabToken, oauth);
       if (!verified) {
         return undefined;
       }
       tabPurpose = verified.purpose;
+      resource = verified.resource;
+      resourceScopes = verified.resourceScopes;
       result = await oauth.resolveGrant({
         grantId: verified.grantId,
         user: verified.user,
         scopes: verified.scopes,
+        resource,
       });
       if (!result.ok) {
         this.#log.info(
@@ -16047,14 +16057,19 @@ export class Realm {
       return refuse({ code: 'token-refused' }, result.reason);
     }
     let { caller } = result;
-    let described = `${request.method} ${maskLoggedURL(request.url)}, client ${caller.clientId}${tabPurpose ? `, ${tabPurpose} tab token` : ''}`;
+    // A Boxel API tab token's line names no resource; one for another
+    // resource names it.
+    let tabDescribed = tabPurpose
+      ? `, ${tabPurpose} tab token${resource === oauth.resource ? '' : ` for ${resource}`}`
+      : '';
+    let described = `${request.method} ${maskLoggedURL(request.url)}, client ${caller.clientId}${tabDescribed}`;
     // The scopes are a ceiling on what the realm requires of the caller,
     // over and above the route map, so a route the map admits can't be
     // reached for more than the token allows. Nothing admits administering
     // the realm. A tab token is held to its work's ceiling too: a capture's
     // only reads. Read from the scopes alone, so a refusal below names it
     // whichever check refused.
-    let scopeCeiling = realmPermissionCeiling(oauth.scopes, caller.scopes);
+    let scopeCeiling = realmPermissionCeiling(resourceScopes, caller.scopes);
     let permissionCeiling = tabPurpose
       ? oauthTabPermissionCeiling(scopeCeiling, tabPurpose)
       : scopeCeiling;
@@ -16066,14 +16081,14 @@ export class Realm {
       ...(tabPurpose ? { tabPurpose } : {}),
     };
     let admitted = dispatch.route
-      ? admitsRoute(oauth.scopes, caller, { on: 'realm', ...dispatch.route })
+      ? admitsRoute(resourceScopes, caller, { on: 'realm', ...dispatch.route })
       : { admitted: false as const, scopes: [] as string[] };
     if (!admitted.admitted) {
       if (admitted.scopes.length === 0) {
         this.#log.info(
           `OAuth token refused for ${described}: route not mapped`,
         );
-        this.#oauthRefused(oauth, caller, 'route-not-mapped');
+        this.#oauthRefused(oauth, caller, 'route-not-mapped', resource);
         return refuse(
           { code: 'route-not-mapped' },
           'route not mapped',
@@ -16083,7 +16098,7 @@ export class Realm {
       this.#log.info(
         `OAuth token refused for ${described}: insufficient scope`,
       );
-      this.#oauthRefused(oauth, caller, 'insufficient-scope');
+      this.#oauthRefused(oauth, caller, 'insufficient-scope', resource);
       return refuse(
         {
           code: 'insufficient-scope',
@@ -16096,7 +16111,7 @@ export class Realm {
     if (exceedsCeiling(permissionCeiling, requiredPermission)) {
       let message = `requires ${requiredPermission}, scopes allow ${permissionCeiling ?? 'nothing'}`;
       this.#log.info(`OAuth token refused for ${described}: ${message}`);
-      this.#oauthRefused(oauth, caller, 'insufficient-scope');
+      this.#oauthRefused(oauth, caller, 'insufficient-scope', resource);
       // The challenge names the scopes to sign in again for (ADR 021 §1.3),
       // unless the scopes already allow this and the tab's purpose is what
       // refused it: a capture never writes, whatever its grant holds, so
@@ -16110,7 +16125,7 @@ export class Realm {
             caller.scopes,
             scopesAllow
               ? []
-              : realmPermissionScopes(oauth.scopes, requiredPermission),
+              : realmPermissionScopes(resourceScopes, requiredPermission),
           ),
         },
         message,
@@ -16122,7 +16137,7 @@ export class Realm {
       this.#log.info(
         `OAuth token refused for ${described}: it can't assume another user`,
       );
-      this.#oauthRefused(oauth, caller, 'assume-user');
+      this.#oauthRefused(oauth, caller, 'assume-user', resource);
       return refuse(
         { code: 'assume-user' },
         "it can't assume another user",
@@ -16140,26 +16155,31 @@ export class Realm {
     oauth: RealmOAuthResource,
     caller: OAuthCaller,
     reason: OAuthCallerRefusal,
+    resource: string,
   ): void {
     try {
-      oauth.refused?.(caller, reason);
+      oauth.refused?.(caller, reason, resource);
     } catch (e: unknown) {
       this.#log.error(`OAuth refusal hook failed (${reason})`, e);
     }
   }
 
   // What a tab token presented to this realm says, when it verifies under the
-  // tab-token key, within its expiry, and was minted for this realm;
+  // tab-token key, within its expiry, was minted for this realm, and names a
+  // resource the realm was handed the route map of, with that map's scopes;
   // otherwise undefined, with the reason logged, and the request is judged as
   // one with a session that doesn't verify. Its grant is the caller's to
   // check.
   #verifyOAuthTabToken(
     request: Request,
     token: string,
+    oauth: RealmOAuthResource,
   ):
     | {
         user: string;
         grantId: string;
+        resource: string;
+        resourceScopes: readonly OAuthScope[];
         scopes: string[];
         purpose: OAuthTabPurpose;
       }
@@ -16177,7 +16197,7 @@ export class Realm {
       );
       return undefined;
     }
-    let context = oauthTabTokenContext(claims);
+    let context = oauthTabTokenContext(claims, oauth.resource);
     if (!context) {
       this.#log.info(
         `OAuth tab token not accepted for ${described}, judged as a session: malformed`,
@@ -16194,9 +16214,22 @@ export class Realm {
       );
       return undefined;
     }
+    if (
+      !Object.prototype.hasOwnProperty.call(
+        oauth.tabResources,
+        context.resource,
+      )
+    ) {
+      this.#log.info(
+        `OAuth tab token not accepted for ${described}, judged as a session: names a resource this realm doesn't admit tab tokens for`,
+      );
+      return undefined;
+    }
     return {
       user: context.user,
       grantId: context.grantId,
+      resource: context.resource,
+      resourceScopes: oauth.tabResources[context.resource],
       scopes: context.scopes,
       purpose: context.purpose,
     };
