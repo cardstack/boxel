@@ -7,7 +7,9 @@ import {
   fetchRealmPermissions,
   param,
   query,
+  separatedByCommas,
   type DBAdapter,
+  type Expression,
   type RealmPermissions,
 } from './index.ts';
 import { isAutomationCommand } from './automation-run-command.ts';
@@ -210,14 +212,20 @@ async function realmServingModule(
   if (moduleURL.protocol !== 'http:' && moduleURL.protocol !== 'https:') {
     return undefined;
   }
+  // Each prefix of the module's URL that ends in a slash, from its origin
+  // down, so the lookup uses the permission table's key.
+  let prefixes: string[] = [];
+  let segments = moduleURL.pathname.split('/');
+  for (let i = 1; i < segments.length; i++) {
+    prefixes.push(`${moduleURL.origin}${segments.slice(0, i).join('/')}/`);
+  }
   let rows = (await query(dbAdapter, [
-    `SELECT DISTINCT realm_url FROM realm_user_permissions WHERE starts_with(`,
-    param(moduleURL.href),
-    `, realm_url)`,
-  ])) as { realm_url: string }[];
+    `SELECT DISTINCT realm_url FROM realm_user_permissions WHERE realm_url IN (`,
+    ...separatedByCommas(prefixes.map((prefix) => [param(prefix)])),
+    `)`,
+  ] as Expression)) as { realm_url: string }[];
   return rows
     .map((row) => row.realm_url)
-    .filter((realmURL) => moduleURL.href.startsWith(realmURL))
     .sort((a, b) => b.length - a.length)[0];
 }
 

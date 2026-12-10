@@ -28,6 +28,7 @@ import { setupRenderingTest } from '../../helpers/setup';
 
 const testRealm2URL = 'http://test-realm/test2/';
 const testRealm3URL = 'http://test-realm/test3/';
+const testRealm4URL = 'http://test-realm/test4/';
 
 class StubRealmService extends RealmService {
   get defaultReadableRealm() {
@@ -44,7 +45,7 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
 
   let mockMatrixUtils = setupMockMatrix(hooks, {
     loggedInAs: '@testuser:localhost',
-    activeRealms: [testRealmURL, testRealm2URL, testRealm3URL],
+    activeRealms: [testRealmURL, testRealm2URL, testRealm3URL, testRealm4URL],
     autostart: true,
   });
 
@@ -73,6 +74,9 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
             relationships: {
               'specs.0': { links: { self: `${testRealm2URL}Thing/one` } },
               'examples.0': { links: { self: `${testRealm3URL}Thing/two` } },
+              'examples.1': {
+                links: { self: `${testRealm4URL}Thing/three` },
+              },
             },
             meta: { adoptsFrom: { module: '../listing', name: 'Listing' } },
           },
@@ -119,9 +123,32 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
         },
       },
     });
+    // A private realm the submitter can't read: the walk reads nothing
+    // there, and names no realm for it.
+    await setupIntegrationTestRealm({
+      mockMatrixUtils,
+      realmURL: testRealm4URL,
+      permissions: {
+        '@someone-else:localhost': ['read', 'write', 'realm-owner'],
+      },
+      contents: {
+        'Thing/three.json': {
+          data: {
+            type: 'card',
+            attributes: {},
+            meta: {
+              adoptsFrom: {
+                module: '@cardstack/base/card-api',
+                name: 'CardDef',
+              },
+            },
+          },
+        },
+      },
+    });
   });
 
-  test('names the other realms a listing links into in the trigger input, public or not', async function (assert) {
+  test('names the other realms a listing links into in the trigger input, public or not, and none the submitter cannot read', async function (assert) {
     createAndJoinRoom({
       sender: '@testuser:localhost',
       name: 'room-test',
@@ -148,7 +175,7 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
     assert.deepEqual(
       (trigger.content.input as Record<string, unknown>).realms,
       [testRealm2URL, testRealm3URL],
-      "the trigger names the realms of the listing's spec and example, and not the listing's own",
+      "the trigger names the realms of the listing's spec and readable example, and neither the listing's own nor the realm the submitter can't read",
     );
   });
 

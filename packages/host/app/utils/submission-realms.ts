@@ -74,11 +74,14 @@ export async function realmsASubmissionReads(
       continue;
     }
     visited.add(id);
-    await noteRealmOf(id);
+    // A realm is named only once the tab has read from it: a link into a
+    // realm the submitter can't read names nothing, since the command would
+    // be refused for naming it and could read nothing there anyway.
     let doc = await fetchCardDoc(network, id);
     if (!doc) {
       continue;
     }
+    await noteRealmOf(id);
     let baseUrl = doc.data.id ?? id;
     for (let module of modulesOf(doc)) {
       try {

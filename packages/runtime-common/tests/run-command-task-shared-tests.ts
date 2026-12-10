@@ -29,12 +29,9 @@ function makeDBAdapter(
         ] as any;
       }
       let realmURL = opts?.bind?.[0];
-      if (/starts_with\(/i.test(sql) && typeof realmURL === 'string') {
-        return rows.filter(
-          (row) =>
-            typeof row.realm_url === 'string' &&
-            realmURL.startsWith(row.realm_url),
-        ) as any;
+      if (/WHERE realm_url IN \(/i.test(sql)) {
+        let named = new Set(opts?.bind ?? []);
+        return rows.filter((row) => named.has(row.realm_url)) as any;
       }
       if (/WHERE realm_url =/i.test(sql) && typeof realmURL === 'string') {
         return rows.filter((row) => row.realm_url === realmURL) as any;
