@@ -15624,7 +15624,7 @@ export class Realm {
       this.paths.local(new URL(request.url)) !== RUN_COMMIT_PATH.slice(1)
     ) {
       return refuse(
-        `run ${context.runId}'s commit token reaches only ${RUN_COMMIT_PATH}`,
+        `run ${context.runId}'s apply token reaches only ${RUN_COMMIT_PATH}`,
       );
     }
     let realmURL = this.#sameRealmSpelling(this.url);
@@ -15637,7 +15637,7 @@ export class Realm {
       context.writeRealms.some((r) => this.#sameRealmSpelling(r) === realmURL);
     if (!ownRealm && !writable) {
       return refuse(
-        `run ${context.runId}'s commit token doesn't reach ${this.url}`,
+        `run ${context.runId}'s apply token doesn't reach ${this.url}`,
       );
     }
     let run = await getAutomationRun(this.#dbAdapter, context.runId);

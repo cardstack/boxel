@@ -1247,7 +1247,7 @@ const COMMIT_RETRY_BACKOFF_SECONDS = 5 * 60;
 
 // Finishes decided commits whose realms haven't all landed: a run whose
 // attempt ran out of tries, or whose attempt stopped while it wrote. Each
-// realm still to write is written again with a commit token, and a run whose
+// realm still to write is written again with an apply token, and a run whose
 // realms have all landed becomes complete (`recordAutomationRunCommitted`).
 // Answers how many realms landed.
 export async function finishDecidedRunCommits(ctx: {

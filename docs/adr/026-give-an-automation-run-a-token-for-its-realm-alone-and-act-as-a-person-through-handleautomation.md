@@ -77,6 +77,12 @@ leaked token gives away:
 - A run's cards MUST load modules only from the automation's realm, the base
   realm and the catalog realm.
 
+The worker MUST commit a run's writes with a token of its own, which it
+never hands to the tab, minted with the run token so a revocation that
+refuses one refuses the other. A realm's commit routes MUST admit only a
+token the worker holds, and MUST refuse the token the run's tab holds
+(ADR 025 §1.4). The worker's commit token MUST NOT admit any other call.
+
 Switching on an automation whose cards load a module from any other realm
 MUST be refused, and the refusal MUST name that realm.
 
@@ -318,6 +324,8 @@ lists the automations that reach it.
   and it is held by the tab, which the script runs in.
 - **Keep the token secret inside the tab.** Card modules run as page code
   beside the host, so nothing in one page can hide the token from them.
+- **Commit with the token the tab holds.** Page code in the tab could commit
+  the run's writes while its script still runs.
 - **Several identities' or realms' runs in one tab.** Module code loaded for
   one run could use another run's token, for another payer or realm.
 - **Load modules from any public realm.** Their owners need no permission in

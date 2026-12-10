@@ -608,7 +608,7 @@ module(basename(import.meta.filename), function (hooks) {
     });
   });
 
-  test('a commit token reaches only the commit, and only a decided commit that hasn’t landed', async function (assert) {
+  test('an apply token reaches only the commit, and only a decided commit that hasn’t landed', async function (assert) {
     let { token, run } = await startRun();
     await stage(roster, token, 'people.txt', 'Ada\nGrace\n');
     let apply = applyToken(run);
