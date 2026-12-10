@@ -57,7 +57,8 @@ After Clear, a route, a handler or a dispatch MUST NOT verify a credential and
 MUST NOT run a check Clear ran. A route that needs the ACL's answer at another
 level or posture (a `HEAD` that answers a read, the capabilities check, a
 byte serve a grant may reach) MAY ask the clearance it holds again, and MUST
-do so through the clearance, not by running the permission check anew. The
+do so through the clearance (`Clearance.ask`), not by running the permission
+check anew. The
 policy gate judges an operation under the clearance's inputs
 (`Clearance.gateInputs`); it is not a second admission.
 

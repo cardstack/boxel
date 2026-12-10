@@ -56,6 +56,16 @@ export type GateInputs = Pick<
   'caller' | 'coarseDeclined' | 'anonymousRequest'
 >;
 
+// The answer to asking a cleared call's permission again at another level
+// (`Clearance.ask`): allowed, or refused with the refusal's kind and the
+// refusal as a value. `coarse` is the ACL's own refusal where the ACL is
+// what said no, which is what the realm's policy and its anonymous
+// admission judge; a refusal no grant could change (an OAuth ceiling, a
+// credential the realm cannot accept) has none.
+export type Answer =
+  | 'allowed'
+  | { refused: RefusalKind; refusal: Refusal; coarse?: CoarseRefusal };
+
 // What clearance grants a call: who is calling, at what level, what the ACL
 // decided, the realm's permission rows, and what the procedure needs to run
 // under it: the deferred archived seal, the admitted run, the admitted
@@ -84,7 +94,19 @@ export interface Clearance {
   // nobody.
   anonymousCaller?: AnonymousCaller;
   gateInputs: GateInputs;
+  // Asks whether the caller may act at `level`, after Clear admitted the call
+  // at its own: a `HEAD` asking whether it may read, `_capabilities` asking
+  // whether it may write. It asks, never enforces: a refusal is an answer
+  // the route has a use for, not the call's outcome, so it is never logged
+  // as a failed request, and the realm-wide `HEAD` exemption, which says
+  // nothing about the caller, is not taken. An OAuth caller is refused
+  // anything past its ceiling before the ACL is asked (ADR 056 §1.4).
+  ask(level: Level): Promise<Answer>;
 }
+
+// A clearance's facts without the realm that can be asked again: what a
+// request context records, read by `clearanceOf`.
+export type ClearanceView = Omit<Clearance, 'ask'>;
 
 // What Clear produces for a call: the clearance it grants, or its refusal.
 // Tell them apart with `isRefusal`.
@@ -274,7 +296,10 @@ export function oauthRequester(
 // route's registration derived (`_capabilities`, for one, is judged at
 // `read` though it answers both lanes). A view asked at another level
 // reports the ACL's verdict against the wrong question.
-export function clearanceOf(context: RequestContext, level: Level): Clearance {
+export function clearanceOf(
+  context: RequestContext,
+  level: Level,
+): ClearanceView {
   let coarse = coarseVerdictOf(context, level);
   let coarseDeclined: CoarseDeclined =
     typeof coarse === 'string' ? 'none' : coarse.declined;

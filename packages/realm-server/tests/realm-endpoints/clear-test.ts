@@ -1404,6 +1404,137 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     });
   });
 
+  module('asking again', function () {
+    // A route that needs a second answer after Clear (a `HEAD` asking whether
+    // its caller may read, `_capabilities` asking whether it may write) asks
+    // the clearance Clear granted (`Clearance.ask`).
+    async function ask(
+      cleared: Promise<Cleared>,
+      level: 'read' | 'write' | 'administer',
+    ) {
+      let outcome = await cleared;
+      if (isRefused(outcome)) {
+        throw new Error(`expected a clearance, got ${outcome.outcome.kind}`);
+      }
+      let answer = await outcome.outcome.ask(level);
+      if (answer === 'allowed') {
+        return { answer };
+      }
+      let { refusal } = answer;
+      return {
+        refused: answer.refused,
+        kind: refusal.kind,
+        code: refusal.reason.code,
+        ...('scope' in refusal.reason ? { scope: refusal.reason.scope } : {}),
+        requester: requesterLabel(refusal),
+        ...(refusal.effectiveUser
+          ? { effectiveUser: refusal.effectiveUser }
+          : {}),
+        coarse: answer.coarse?.constructor.name,
+      };
+    }
+
+    test('an OAuth caller is refused past its ceiling before the ACL is asked', async function (assert) {
+      for (let kind of ['private', 'policy'] as const) {
+        assert.deepEqual(
+          await ask(
+            clear(kind, credential('OAuth token: boxel:read'), CARD_READ),
+            'write',
+          ),
+          {
+            refused: 'final',
+            kind: 'final',
+            code: 'ceiling-exceeded',
+            scope: ['boxel:read', 'boxel:write'],
+            requester: `user:oauth:${OWNER}`,
+            effectiveUser: OWNER,
+            coarse: undefined,
+          },
+          `${kind}: a read-only token is refused a write for good, with no ACL refusal for the policy to judge, though its user owns the realm`,
+        );
+      }
+      assert.deepEqual(
+        await ask(
+          clear('private', credential('OAuth token: boxel:write'), CARD_READ),
+          'write',
+        ),
+        { answer: 'allowed' },
+        'a token whose scopes reach writing is asked of the ACL, which lets its user write',
+      );
+    });
+
+    test('a session on a public read is put through the permission check again', async function (assert) {
+      assert.deepEqual(
+        await ask(
+          clear('public', credential('realm session: writer'), CARD_READ),
+          'write',
+        ),
+        { answer: 'allowed' },
+        'a writer whom the public read admitted without a check may write',
+      );
+      assert.deepEqual(
+        await ask(
+          clear('public', credential('realm session: reader'), CARD_READ),
+          'write',
+        ),
+        {
+          refused: 'insufficient',
+          kind: 'insufficient',
+          code: 'forbidden',
+          requester: `user:session:${READER}`,
+          effectiveUser: READER,
+          coarse: 'CoarsePermissionInsufficient',
+        },
+        "a reader may not, with the ACL's refusal for the policy to judge",
+      );
+      assert.deepEqual(
+        await ask(
+          clear(
+            'private',
+            credential('realm session: revoked'),
+            DISCOVERY_HEAD,
+          ),
+          'read',
+        ),
+        {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: `user:session:${REVOKED}`,
+          effectiveUser: REVOKED,
+          coarse: undefined,
+        },
+        'a revoked session, which a HEAD let through, is found out when asked to read, and refused for good',
+      );
+    });
+
+    test('a run is asked of the ACL as the person it acts as', async function (assert) {
+      let run = () =>
+        clear(
+          'private',
+          credential('automation run token: this realm'),
+          CARD_READ,
+        );
+      assert.deepEqual(
+        await ask(run(), 'write'),
+        { answer: 'allowed' },
+        'a run whose person may write may write',
+      );
+      assert.deepEqual(
+        await ask(run(), 'administer'),
+        {
+          refused: 'final',
+          kind: 'final',
+          code: 'forbidden',
+          requester: `run:${WRITER}:with-card`,
+          effectiveUser: WRITER,
+          coarse: 'CoarsePermissionInsufficient',
+        },
+        'but never administer',
+      );
+    });
+  });
+
   module('the order', function () {
     test('OAuth admission: scope before the ceiling, the ceiling before assume-user', async function (assert) {
       await expect(
