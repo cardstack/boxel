@@ -430,6 +430,12 @@ export function createRoutes(args: CreateRoutesArgs) {
     registerOAuthProviderRoutes(router, args.oauthProvider, {
       realmSecretSeed: args.realmSecretSeed,
       accountContact: accountContactLookup(args),
+      workspaceList: {
+        dbAdapter: args.dbAdapter,
+        matrixClient: args.matrixClient,
+        matrixAdminUsername: args.matrixAdminUsername,
+        matrixAdminPassword: args.matrixAdminPassword,
+      },
     });
   }
 

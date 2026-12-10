@@ -110,6 +110,15 @@ export type MintRunToken = (args: {
   // commit's files. Such a token admits only `/_run-commit`, and outlasts
   // the run's time limit.
   applyOnly?: { attempt: number };
+  // Mints the token the worker commits the run's writes with instead: it
+  // admits only `/_run-commit` and `/_run-commit-check`, and the run's tab
+  // never holds it (ADR 025 §1.4).
+  commit?: boolean;
+  // When the token is minted, in milliseconds since the epoch; now when
+  // absent. The run token and its commit token share one, so a revocation of
+  // the identity's sessions after the run token was minted refuses the
+  // commit too.
+  now?: number;
 }) => string;
 
 // The realms a run's cards' modules load from, which its token lets it read.
@@ -631,6 +640,7 @@ async function attemptRun(
         access === 'write' && (!agreedWrites || agreedWrites.has(realm)),
     )
     .map(({ realm }) => realm as string);
+  let mintedAt = Date.now();
   let token = ctx.mintRunToken({
     run,
     realmURL,
@@ -639,6 +649,23 @@ async function attemptRun(
     writeRealms,
     writesCap: caps.writes,
     timeLimitSeconds,
+    now: mintedAt,
+  });
+  // The token the worker commits with: the run token's claims and issue
+  // time, admitted only at the realms' commit routes, which admit no token
+  // the tab holds. The worker keeps it and never hands it to the tab, so
+  // page code in the run's tab holds no token that commits the run's writes
+  // (ADR 025 §1.4).
+  let commitToken = ctx.mintRunToken({
+    run,
+    realmURL,
+    readRealms: [],
+    grantedRealms,
+    writeRealms,
+    writesCap: caps.writes,
+    timeLimitSeconds,
+    commit: true,
+    now: mintedAt,
   });
   // No earlier than the token's own issue time, which is in whole seconds:
   // a revocation after it refuses the token's calls.
@@ -850,10 +877,14 @@ async function attemptRun(
       timeoutMs: remainingMs + AUTOMATION_TAB_GRACE_MS,
       tabWaitMs: remainingMs,
     });
-    tabMs = Math.max(
-      0,
-      Math.min(renderTabMs(result?.meta, tabStartedAt), remainingMs),
-    );
+    // A call answered with `tabWait` got no tab, so it held none: the wait
+    // for a tab is not tab time, whatever measure the answer carries.
+    tabMs = result?.tabWait
+      ? 0
+      : Math.max(
+          0,
+          Math.min(renderTabMs(result?.meta, tabStartedAt), remainingMs),
+        );
     await addTabTime(ctx, runId, tabMs);
     outcome = outcomeOf(result, redact, run.actsAs);
   } catch (e: any) {
@@ -998,7 +1029,7 @@ async function attemptRun(
     run,
     attempt,
     realmURL,
-    token,
+    commitToken,
     writeRealms,
   );
 }
@@ -1041,7 +1072,8 @@ async function commit(
   run: AutomationRun,
   attempt: number,
   realmURL: string,
-  token: string,
+  // The worker's commit token, which only the commit routes admit.
+  commitToken: string,
   writeRealms: string[],
 ): Promise<AutomationAttemptResult> {
   let staged = new Set(
@@ -1051,14 +1083,19 @@ async function commit(
     .map((realm) => ensureTrailingSlash(ctx.virtualNetwork.toURLHref(realm)))
     .filter((url) => staged.has(url));
   if (others.length === 0) {
-    let answer = await commitRealm(ctx, ids, realmURL, token, true);
+    let answer = await commitRealm(ctx, ids, realmURL, commitToken, true);
     return answer.ok
       ? await finish(ctx, tag, run.id, attempt, { state: 'complete' })
       : await finishAfterCommit(ctx, tag, run.id, attempt, answer.outcome);
   }
   let order = [...others, realmURL];
   for (let realm of order) {
-    let checked = await checkRealmCommit(ctx, realm, token, realm === realmURL);
+    let checked = await checkRealmCommit(
+      ctx,
+      realm,
+      commitToken,
+      realm === realmURL,
+    );
     if (!checked.ok) {
       await logRunPlatformLine(ctx.dbAdapter, run.id, {
         kind: 'commit',
@@ -1228,7 +1265,7 @@ const COMMIT_RETRY_BACKOFF_SECONDS = 5 * 60;
 
 // Finishes decided commits whose realms haven't all landed: a run whose
 // attempt ran out of tries, or whose attempt stopped while it wrote. Each
-// realm still to write is written again with a commit token, and a run whose
+// realm still to write is written again with an apply token, and a run whose
 // realms have all landed becomes complete (`recordAutomationRunCommitted`).
 // Answers how many realms landed.
 export async function finishDecidedRunCommits(ctx: {

@@ -694,7 +694,7 @@ module(basename(import.meta.filename), function (hooks) {
     });
     assert.deepEqual(
       row?.version,
-      await versionKeyOf(realmVersion!),
+      { capability: (await versionKeyOf(realmVersion!)).capability },
       'the attempt recorded the version the realm records approvals at',
     );
     assert.deepEqual(

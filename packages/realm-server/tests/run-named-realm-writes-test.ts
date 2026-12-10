@@ -26,6 +26,7 @@ import {
   mintRunCommitApplyToken,
 } from '../lib/run-token.ts';
 import {
+  runCommitTokenFor,
   createAutomationRunToken,
   createJWT,
   createVirtualNetwork,
@@ -150,7 +151,10 @@ module(basename(import.meta.filename), function (hooks) {
     let response = (await realm.handle(
       new Request(`${realm.url}${path.slice(1)}`, {
         method: 'POST',
-        headers: { Accept: JSONAPI, Authorization: `Bearer ${token}` },
+        headers: {
+          Accept: JSONAPI,
+          Authorization: `Bearer ${runCommitTokenFor(token)}`,
+        },
       }),
     ))!;
     let text = await response.text();
@@ -228,12 +232,17 @@ module(basename(import.meta.filename), function (hooks) {
       (await stage(roster, token, 'two.txt', '2')).status,
       204,
     );
-    let over = await stage(roster, token, 'three.txt', '3');
-    assert.strictEqual(over.status, 403, 'a third file passes the cap');
     assert.strictEqual(
       (await stage(roster, token, 'two.txt', '2 again')).status,
       204,
       'rewriting a staged file isn’t another file',
+    );
+    let over = await stage(roster, token, 'three.txt', '3');
+    assert.strictEqual(over.status, 403, 'a third file passes the cap');
+    assert.strictEqual(
+      (await stage(own, token, 'one.txt', '1 again')).status,
+      401,
+      'the file past the cap ended the run, in every realm',
     );
   });
 
@@ -604,7 +613,7 @@ module(basename(import.meta.filename), function (hooks) {
     });
   });
 
-  test('a commit token reaches only the commit, and only a decided commit that hasn’t landed', async function (assert) {
+  test('an apply token reaches only the commit, and only a decided commit that hasn’t landed', async function (assert) {
     let { token, run } = await startRun();
     await stage(roster, token, 'people.txt', 'Ada\nGrace\n');
     let apply = applyToken(run);
