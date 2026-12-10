@@ -2216,43 +2216,88 @@ export function localPathFor(core: OperationCore, url: URL): LocalPath {
   }
 }
 
-// Whether an instance target is the file stored at its URL, as a verbatim
-// write judges it, rather than a card. A path whose extension names a file def
-// is a file wherever its bytes are stored. Any other path holding bytes is a
-// file unless the index holds a card for it: the extension table does not name
-// every file a realm stores (module source in `.js`, a `.css`), and a card id
-// carrying a dot is the card it names. A card's own bytes sit at its `.json`, so
-// a card's id holds none, and judging one costs no index read. A target
-// outside the realm, or one nothing is stored at, is not a file.
+export type StoredAs = 'card' | 'file';
+
+// What an instance target is, as a verbatim write judges it, or `undefined`
+// where nothing is stored for it. A path whose extension names a file def is a
+// file where its bytes are stored. Any other path is a card where the index
+// holds a row for it, a row recording that it failed to index included, and
+// otherwise the file stored there: the extension table does not name every
+// file a realm stores (module source in `.js`, a `.css`), and a card id
+// carrying a dot is the card it names. A target outside the realm is nothing.
 //
-// The gate judges a target that is a file `asFile` (see
-// `resolveGatedOperation`), so it is typed by its stored bytes rather than by
-// an extension the table may not name. A `scope` reads the index row through
-// its memo, so the gate's own read of the same row costs nothing more.
-export async function isStoredFile(
+// The row is read first, so a card costs the row read alone, which a `scope`
+// memoizes for the gate's own read of it. The stored bytes are opened only
+// for a path no row holds, and the open counts as a target read.
+export async function storedAs(
   core: OperationCore,
   target: OperationTarget & { kind: 'instance' },
   scope?: OperationScope,
-): Promise<boolean> {
+): Promise<StoredAs | undefined> {
   let url = parseTargetURL(target.url);
   if (!url || !pathsFor(core).inRealm(url)) {
-    return false;
+    return undefined;
   }
+  if (!urlNamesFile(url)) {
+    let row = await (scope
+      ? scope.peekInstance(url)
+      : core.indexQueryEngine.instance(url, { includeErrors: true }));
+    if (row) {
+      return 'card';
+    }
+  }
+  noteTargetRead(core);
   let file: OperationStoredFile | undefined;
   try {
     file = await core.openStoredFile(pathsFor(core).local(url));
   } catch {
+    return undefined;
+  }
+  return file ? 'file' : undefined;
+}
+
+// Whether the gate's answer about an `update` of `target` turns on what is
+// stored there: a target in the realm whose extension names no file def. The
+// gate judges a path whose extension does name one as a file already (see
+// `gateSubject`), and every other operation answers alike for a file and for
+// a card with no row, so only such an `update` is judged `asFile` where the
+// path holds a file (see `updatesStoredFile`).
+export function updateTurnsOnStoredFile(
+  core: OperationCore,
+  target: OperationTarget,
+): target is OperationTarget & { kind: 'instance' } {
+  if (target.kind !== 'instance') {
     return false;
   }
-  if (!file) {
-    return false;
+  let url = parseTargetURL(target.url);
+  return url !== undefined && pathsFor(core).inRealm(url) && !urlNamesFile(url);
+}
+
+// Whether an `update` of `target` is judged `asFile`, as the verbatim write
+// routes that carry it out judge it (see `resolveGatedOperation`). For a caller
+// the realm ACL declined outright, `loaded` is the policy the gate decides on:
+// an update no grant covers at the target's path, as the file or as the card's
+// `.json`, is refused by the gate before anything is read (ADR 038 §1.3), so
+// nothing is read here either.
+export async function updatesStoredFile(
+  core: OperationCore,
+  target: OperationTarget & { kind: 'instance' },
+  scope: OperationScope,
+  loaded?: LoadedPolicy,
+): Promise<boolean> {
+  if (loaded?.policy) {
+    let named = grantsNaming(loaded.policy, 'update');
+    let paths = [
+      targetPathOf(core, fileSubject(target.url), 'update'),
+      targetPathOf(core, gateSubject(target, [], undefined), 'update'),
+    ];
+    if (
+      !named.some((entry) => paths.some((path) => grantCoversPath(entry, path)))
+    ) {
+      return false;
+    }
   }
-  if (urlNamesFile(url)) {
-    return true;
-  }
-  return !(await (scope
-    ? scope.peekInstance(url)
-    : core.indexQueryEngine.instance(url, { includeErrors: true })));
+  return (await storedAs(core, target, scope)) === 'file';
 }
 
 // Where a history operation's target is in the realm: `''` for the realm's
