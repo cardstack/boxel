@@ -40,11 +40,10 @@ import type {
 import {
   AUTOMATION_CAP_NAMES,
   MANUAL_RUN_TRIGGER,
+  type AutomationCaps,
 } from '@cardstack/runtime-common/automation-declaration';
 import {
   versionKeyOf,
-  type AutomationCapCeilings,
-  type AutomationVersionKey,
   type CurrentAutomationVersionKey,
 } from '@cardstack/runtime-common/automation-key-approval';
 import {
@@ -861,10 +860,11 @@ module(basename(import.meta.filename), function (hooks) {
     });
 
     test("a session that isn't the user's own is refused", async function (assert) {
-      // A delegated session is refused by the session check, a
-      // realm-authority session by the route.
+      // Both are refused by the session check: a delegated session, and an
+      // ordinary session carrying realm authority, which only a render or
+      // diagnostic session may carry.
       for (let [claims, status] of [
-        [{ realmAuthority: true as const }, 403],
+        [{ realmAuthority: true as const }, 401],
         [{ delegated: true }, 401],
       ] as const) {
         let response = await post(
@@ -1389,7 +1389,7 @@ module(basename(import.meta.filename), function (hooks) {
     async function runReading(
       path: string,
       actsAs: string,
-      version: string | AutomationVersionKey,
+      version: string | CurrentAutomationVersionKey,
       { manual = false }: { manual?: boolean } = {},
     ) {
       let { token, run } = await createAutomationRunToken(
@@ -1425,16 +1425,18 @@ module(basename(import.meta.filename), function (hooks) {
 
     // The version a confirmation names (`confirmationOf`): its capability
     // key and each cap, in `AUTOMATION_CAP_NAMES` order. A confirmation
-    // doesn't carry the `versionKey` form, so the version has none an
-    // approval could match.
-    function versionOfConfirmation(confirmation: string): AutomationVersionKey {
+    // doesn't carry the `versionKey` form, which nothing compares, so the
+    // version holds a placeholder in its place.
+    function versionOfConfirmation(
+      confirmation: string,
+    ): CurrentAutomationVersionKey {
       let [key, ...caps] = confirmation.split('.');
       let ceilings = Object.fromEntries(
         AUTOMATION_CAP_NAMES.map((name, i) => [
           name,
           caps[i] === 'none' ? null : Number(caps[i]),
         ]),
-      ) as AutomationCapCeilings;
+      ) as unknown as AutomationCaps;
       return {
         capability: { key, caps: ceilings },
         versionKey: 'not-read',
@@ -2625,99 +2627,34 @@ module(basename(import.meta.filename), function (hooks) {
           1,
           'a run that read another schedule is served',
         );
-        let byVersionKey = await reading((version) => {
-          (version as AutomationVersionKey).capability = null;
-        });
+        let noCapability = await reading(() => {});
+        await dbAdapter.execute(
+          `UPDATE automation_runs SET version_capability_key = NULL, version_caps = NULL WHERE id = $1`,
+          { bind: [noCapability.id] },
+        );
         assert.strictEqual(
-          (await fillFor(byVersionKey, 'list')).length,
-          1,
-          'a run recorded with no capability is served by the approval’s version key',
+          await refusalOf(fillFor(noCapability, 'list')),
+          'key-approval-ended',
+          'a run whose recorded version has no capability is refused',
         );
       });
 
-      test('a version written without its capability clears the capability it no longer describes', async function (assert) {
+      test('an approval recorded with no capability matches no version', async function (assert) {
         await switchOnApproved();
         let approved = await versionRead(KEYED, OWNER);
-        let { run } = await runReading(KEYED, OWNER, approved);
-        // A run's version cleared and recorded again with `version_key` only.
-        await dbAdapter.execute(
-          `UPDATE automation_runs SET version_key = NULL, version_call_api_calls = NULL WHERE id = $1`,
-          { bind: [run.id] },
-        );
-        await dbAdapter.execute(
-          `UPDATE automation_runs SET version_key = $1, version_call_api_calls = $2 WHERE id = $3`,
-          { bind: ['0'.repeat(64), approved.callApiCalls, run.id] },
-        );
-        let [runRow] = await dbAdapter.execute(
-          `SELECT version_capability_key, version_caps FROM automation_runs WHERE id = $1`,
-          { bind: [run.id] },
-        );
-        assert.deepEqual(
-          [runRow.version_capability_key, runRow.version_caps],
-          [null, null],
-          'clearing the run’s version key clears its capability',
-        );
-        assert.strictEqual(
-          await refusalOf(fillFor(run, 'list')),
-          'key-approval-ended',
-          'and its calls are judged by the version key it recorded',
-        );
-        // An approval recorded again with a version that has no caps.
-        await dbAdapter.execute(
-          `UPDATE automation_key_approvals SET version = '{}'::jsonb, version_key = $1 WHERE automation_id = $2`,
-          { bind: [approved.versionKey, automationId(KEYED)] },
-        );
-        let rows = await dbAdapter.execute(
-          `SELECT capability_key, caps FROM automation_key_approvals WHERE automation_id = $1`,
-          { bind: [automationId(KEYED)] },
-        );
-        assert.ok(rows.length > 0);
-        assert.true(
-          rows.every((row) => row.capability_key === null && row.caps === null),
-          'an approval whose version has no caps loses its capability',
-        );
-        assert.true(
-          (await keyApprovalsOf(KEYED)).approved,
-          'and matches on its version key',
-        );
-      });
-
-      test('an approval recorded with no capability matches on its version key', async function (assert) {
-        await switchOnApproved();
         await dbAdapter.execute(
           `UPDATE automation_key_approvals SET capability_key = NULL, caps = NULL WHERE automation_id = $1`,
           { bind: [automationId(KEYED)] },
         );
-        assert.true(
+        assert.false(
           (await keyApprovalsOf(KEYED)).approved,
-          'the same version matches on its version key',
+          'the version the approval was given at doesn’t match it',
         );
-        let approved = await versionRead(KEYED, OWNER);
         let { run } = await runReading(KEYED, OWNER, approved);
         assert.strictEqual(
-          (await fillFor(run, 'list')).length,
-          1,
-          'and serves a run that read it',
-        );
-        let { run: rescheduled } = await runReading(KEYED, OWNER, {
-          ...approved,
-          versionKey: '0'.repeat(approved.versionKey.length),
-        });
-        assert.strictEqual(
-          await refusalOf(fillFor(rescheduled, 'list')),
+          await refusalOf(fillFor(run, 'list')),
           'key-approval-ended',
-          'a run that read another version key is refused',
-        );
-        let { run: unrecorded } = await createAutomationRunToken(
-          dbAdapter,
-          realm,
-          OWNER,
-          { automation: KEYED },
-        );
-        assert.strictEqual(
-          await refusalOf(fillFor(unrecorded, 'list')),
-          'key-approval-ended',
-          'a run whose attempt recorded no version is refused',
+          'and a run that read that version is refused',
         );
       });
 
@@ -2961,7 +2898,7 @@ module(basename(import.meta.filename), function (hooks) {
 
     async function approvalRowsOf(path: string) {
       return await dbAdapter.execute(
-        `SELECT binding_id, approved_by, version_key, updated_at FROM automation_key_approvals WHERE automation_id = $1 ORDER BY binding_id`,
+        `SELECT binding_id, approved_by, capability_key, caps, updated_at FROM automation_key_approvals WHERE automation_id = $1 ORDER BY binding_id`,
         { bind: [automationId(path)] },
       );
     }
@@ -4888,10 +4825,11 @@ module(basename(import.meta.filename), function (hooks) {
         reader.body.errors[0].detail,
       );
 
-      // A delegated session is refused by the session check, a
-      // realm-authority session by the route.
+      // Both are refused by the session check: a delegated session, and an
+      // ordinary session carrying realm authority, which only a render or
+      // diagnostic session may carry.
       for (let [claims, status] of [
-        [{ realmAuthority: true as const }, 403],
+        [{ realmAuthority: true as const }, 401],
         [{ delegated: true }, 401],
       ] as const) {
         let response = await request

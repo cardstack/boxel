@@ -41,6 +41,7 @@ import {
   SessionProbe,
   startSessionSampling,
 } from '@cardstack/postgres';
+import { GitRealmHistoryReader } from '@cardstack/realm-historian/src/reader';
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 
 import 'decorator-transforms/globals';
@@ -800,6 +801,16 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     process.env.REALM_HISTORY_JOURNAL === 'off'
       ? undefined
       : new PostgresChangeJournal();
+  // One history reader for every realm this server mounts, so its cap on git
+  // processes is this task's. It reads the repos realm-historian writes under
+  // `REALM_HISTORY_ROOT`, read-only, and never calls realm-historian. Without
+  // the variable the history operations answer `history-unavailable`.
+  let historyReader =
+    changeJournal && process.env.REALM_HISTORY_ROOT
+      ? new GitRealmHistoryReader({
+          historyRoot: process.env.REALM_HISTORY_ROOT,
+        })
+      : undefined;
 
   // One card+json response cache for the whole process, shared across every
   // realm it mounts: entries are keyed on absolute card URLs, and the byte
@@ -1002,7 +1013,14 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
           }),
           policyWriteAuditor,
           ...(realmOAuth ? { oauth: realmOAuth } : {}),
-          ...(changeJournal ? { history: { journal: changeJournal } } : {}),
+          ...(changeJournal
+            ? {
+                history: {
+                  journal: changeJournal,
+                  ...(historyReader ? { reader: historyReader } : {}),
+                },
+              }
+            : {}),
         },
         {
           ...(fullIndexOnStartup ? { fullIndexOnStartup: true as const } : {}),

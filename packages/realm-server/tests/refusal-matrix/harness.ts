@@ -11,6 +11,7 @@ import {
   CAPTURE_URL_TOKEN_SCOPE,
   diagnosticSessionSecret,
   RealmPaths,
+  renderSessionSecret,
   rri,
   SupportedMimeType,
 } from '@cardstack/runtime-common';
@@ -390,6 +391,30 @@ function realmSession(
   );
 }
 
+// A render session: what a realm's own render holds (`prerender/auth.ts`),
+// signed under the render-session key.
+function renderSession(
+  target: Realm,
+  user: string,
+  permissions: readonly string[],
+): string {
+  let iat = Math.floor(Date.now() / 1000);
+  return jwt.sign(
+    {
+      user,
+      realm: target.url,
+      permissions,
+      sessionRoom: '',
+      realmServerURL: target.realmServerURL,
+      realmAuthority: true,
+      renderSession: { scope: 'owner-read-set' },
+      iat,
+      exp: iat + 3600,
+    },
+    renderSessionSecret(realmSecretSeed),
+  );
+}
+
 function realmServerSession(
   user: string,
   { iatOffsetSec = 0, ttlSec = 7 * 24 * 60 * 60 } = {},
@@ -663,6 +688,12 @@ export function credentials(tokens: MintedTokens): Credential[] {
     },
     {
       label: 'render session: owner',
+      present: (target) => bearer(renderSession(target, OWNER, MEMBERS[OWNER])),
+    },
+    {
+      // An ordinary session, under the bare seed, that carries the claim only
+      // a render session or a diagnostic session may carry.
+      label: 'realm session: owner, carrying realm authority',
       present: (target) =>
         bearer(
           realmSession(target, OWNER, MEMBERS[OWNER], {

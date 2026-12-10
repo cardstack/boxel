@@ -41,11 +41,20 @@ export interface RunTokenClaim {
   // The most files the run may write, in every realm together: the
   // automation's `writes` cap.
   writesCap: number;
-  // Set on a token that finishes a commit decided for every realm together
-  // (ADR 026 §1.6): it admits only `/_run-commit`, for a realm of that
+  // Set on the apply token, which finishes a commit decided for every realm
+  // together (ADR 026 §1.6): it admits only `/_run-commit`, for a realm of that
   // commit whose batch hasn't landed, whether or not the run is still
   // running, and expires on its own clock rather than the run's time limit.
   applyOnly?: true;
+  // Set on the token the worker commits a run's writes with (ADR 025 §1.4),
+  // minted with the run token and at the same time, so a revocation of the
+  // identity's sessions refuses both. It admits only `/_run-commit` and
+  // `/_run-commit-check`, under every check a run token's call takes. The
+  // run's tab never holds it, and those routes refuse the token the tab
+  // holds, so page code in the tab holds no token that commits the run's
+  // writes. (`/_run-commit` also admits the apply token, `applyOnly`, which
+  // the worker mints for a decided commit and the tab never holds either.)
+  commit?: true;
 }
 
 // What a verified run token says, in the shape a realm-server route or a
@@ -62,6 +71,7 @@ export interface RunTokenContext {
   writeRealms: string[];
   writesCap: number;
   applyOnly: boolean;
+  commit: boolean;
   iat: number;
   exp: number;
 }
@@ -151,6 +161,7 @@ export function runTokenContext(claims: {
     writeRealms,
     writesCap,
     applyOnly,
+    commit,
   } = run as Record<string, unknown>;
   grantedRealms ??= [];
   writeRealms ??= [];
@@ -183,6 +194,7 @@ export function runTokenContext(claims: {
     writeRealms: writeRealms as string[],
     writesCap,
     applyOnly: applyOnly === true,
+    commit: commit === true,
     iat,
     exp,
   };
