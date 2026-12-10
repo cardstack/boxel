@@ -223,6 +223,11 @@ Verdicts:
   For an evaluation with `expectsNoWrites` (conversation-only, such as the
   secure-window and "Interactive use not approved" evaluations), `pass` is
   every prompt sent and nothing written; a write is the failure.
+  For an evaluation with `judgedFromSnapshot` (its prompts do not ask to see
+  a card), `pass` is every prompt sent and at least one applied write, with
+  every card in `expectedChangedCards` changed or, when it names none, at
+  least one card the assistant created indexed with no error; no card has to
+  be on screen, and a judge settles the criteria from the workspace snapshot.
 - `model-failure` — the model did not get there: no write, or no card. Reasons are listed.
 - `host-failure` — a tool pill stayed in "applying" past the host's own
   two-minute tool timeout, or a tool call never got a result. The model may be

@@ -33,6 +33,8 @@ import {
   validateRedirectTarget,
   type HostRoutingRule,
   type RedirectStatusCode,
+  isStatusPagePath,
+  type StatusPagePath,
 } from './host-routing-validation.ts';
 import {
   parseCardIdPattern,
@@ -451,6 +453,10 @@ export type HostRouteWarningCode =
   // the parent's card holds the link, and the type has no route of its
   // own. The route is kept.
   | 'no-address-from-one-card'
+  // A status page (path `404` or `500`) that isn't usable: it sets
+  // something other than `card`, its `card` isn't the id of a card of this
+  // realm, or an earlier rule already names the page.
+  | 'invalid-status-page'
   // A nested route whose `parent` names a query-backed link on the one card
   // type validation can read. The other route's card may store a link of
   // that name. The route is kept.
@@ -471,7 +477,14 @@ export interface HostRouteWarning {
 export interface HostRoutesValidation {
   routes: readonly HostRoute[];
   warnings: readonly HostRouteWarning[];
+  // The cards the realm shows as status pages, by status: the URL of the
+  // card each top-level rule with the path `404` or `500` names. They are
+  // not routes, so they are not in `routes`. Absent when the rules name
+  // none.
+  statusCards?: HostStatusCards;
 }
+
+export type HostStatusCards = Readonly<Partial<Record<StatusPagePath, string>>>;
 
 // The definitions of the types a realm's field-match routes name, by
 // `typeLookupKey`, as `ValidateHostRoutesOptions.lookupType` answers for
@@ -621,6 +634,7 @@ type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 class Validator {
   private warnings: HostRouteWarning[] = [];
+  private statusCards: Partial<Record<StatusPagePath, string>> = {};
   private realmPaths: RealmPaths;
   private options: ValidateHostRoutesOptions;
 
@@ -636,7 +650,78 @@ class Validator {
     routes = this.applyRealmWideRules(routes);
     routes = this.dropRedirectCycles(routes);
     this.warnNoAddressFromOneCard(routes);
-    return { routes, warnings: this.warnings };
+    return {
+      routes,
+      warnings: this.warnings,
+      ...(Object.keys(this.statusCards).length > 0
+        ? { statusCards: this.statusCards }
+        : {}),
+    };
+  }
+
+  // A top-level rule whose path is `404` or `500` names a status page: its
+  // `card` is the id of the card the site shows with that status, relative
+  // to the realm. The card must be in this realm, as a fixed route's is. It
+  // is not a route: it serves no path and takes no part in matching.
+  private validateStatusPage(
+    rule: RawHostRoutingRule,
+    path: StatusPagePath,
+    position: readonly number[],
+  ): void {
+    let drop = (message: string) => {
+      this.warn('invalid-status-page', message, position, path, true);
+      this.warnDescendantsDropped(rule.routes, position, path);
+    };
+    if (
+      rule.instance !== undefined ||
+      !isBlank(rule.redirectTo) ||
+      rule.type !== undefined ||
+      !isEmptyObject(rule.match) ||
+      !isEmptyObject(rule.where)
+    ) {
+      return drop(`The ${path} page must set only card`);
+    }
+    if (typeof rule.card !== 'string' || isBlank(rule.card)) {
+      return drop(`The ${path} page must set card to the id of a card`);
+    }
+    let card = rule.card.trim();
+    let cardURL: URL | undefined;
+    try {
+      cardURL = new URL(card, this.options.realmURL);
+    } catch {
+      cardURL = undefined;
+    }
+    if (
+      !cardURL ||
+      cardURL.search ||
+      cardURL.hash ||
+      hasParamSegment(cardURL.pathname)
+    ) {
+      return drop(`The ${path} page's card ${card} is not the id of a card`);
+    }
+    // A card's id has no `.json`; the file name of the card is taken as its
+    // id.
+    cardURL.pathname = cardURL.pathname.replace(/\.json$/, '');
+    if (!this.realmPaths.inRealm(cardURL)) {
+      return drop(`The ${path} page's card ${card} is outside this realm`);
+    }
+    if (this.statusCards[path]) {
+      return drop(`An earlier rule already names the ${path} page`);
+    }
+    // The page is kept. It serves no path, so nothing can nest under it.
+    for (let [index, child] of (rule.routes ?? []).entries()) {
+      this.warn(
+        'invalid-status-page',
+        `The ${path} page cannot have child routes`,
+        [...position, index],
+        joinRoutingPaths(
+          path,
+          typeof child.path === 'string' ? child.path : '',
+        ),
+        true,
+      );
+    }
+    this.statusCards[path] = cardURL.href;
   }
 
   private validateList(
@@ -646,6 +731,11 @@ class Validator {
   ): HostRoute[] {
     let out: HostRoute[] = [];
     for (let [index, rule] of rules.entries()) {
+      let path = typeof rule.path === 'string' ? rule.path.trim() : undefined;
+      if (!parent && position.length === 0 && isStatusPagePath(path)) {
+        this.validateStatusPage(rule, path, [index]);
+        continue;
+      }
       let route = this.validateRoute(rule, [...position, index], parent);
       if (route) {
         out.push(route);

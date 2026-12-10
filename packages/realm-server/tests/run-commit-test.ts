@@ -11,6 +11,7 @@ import {
 } from '@cardstack/runtime-common';
 import type { Realm } from '@cardstack/runtime-common';
 import {
+  RUN_COMMIT_CHECK_PATH,
   RUN_COMMIT_PATH,
   claimRunOverlayCommit,
   runOverlayFiles,
@@ -18,6 +19,7 @@ import {
 } from '@cardstack/runtime-common/run-overlay';
 import { getAutomationStorage } from '@cardstack/runtime-common/automation-files';
 import {
+  runCommitTokenFor,
   createAutomationRunToken,
   createJWT,
   realmSecretSeed,
@@ -95,7 +97,10 @@ module(basename(import.meta.filename), function (hooks) {
     let response = (await realm.handle(
       new Request(`${realmURL.href}${RUN_COMMIT_PATH.slice(1)}`, {
         method: 'POST',
-        headers: { Accept: JSONAPI, Authorization: `Bearer ${token}` },
+        headers: {
+          Accept: JSONAPI,
+          Authorization: `Bearer ${runCommitTokenFor(token)}`,
+        },
       }),
     ))!;
     let text = await response.text();
@@ -460,6 +465,56 @@ module(basename(import.meta.filename), function (hooks) {
       (await latestIndexJobId()) > before,
       'a changed file enqueues an index job, so the count above is live',
     );
+  });
+
+  test("the token the run's tab holds commits nothing, and the commit token reaches only the commit routes", async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+    );
+    assert.strictEqual(await stage(token, 'out/early.txt', 'early'), 204);
+    for (let path of [RUN_COMMIT_PATH, RUN_COMMIT_CHECK_PATH]) {
+      let response = (await realm.handle(
+        new Request(`${realmURL.href}${path.slice(1)}`, {
+          method: 'POST',
+          headers: { Accept: JSONAPI, Authorization: `Bearer ${token}` },
+        }),
+      ))!;
+      assert.strictEqual(
+        response.status,
+        403,
+        `the token the tab holds is refused at ${path}`,
+      );
+    }
+    let after = await getAutomationRun(dbAdapter, run.id);
+    assert.strictEqual(after?.commitStartedAt, null, 'nothing claimed it');
+    assert.strictEqual(after?.committedAt, null);
+    assert.strictEqual(
+      await overlayCount(run.id),
+      1,
+      'the staged file waits in the overlay',
+    );
+    assert.strictEqual(
+      (await read(session(), 'out/early.txt')).status,
+      404,
+      'and the realm does not have it',
+    );
+
+    let commitToken = runCommitTokenFor(token);
+    assert.strictEqual(
+      (await read(commitToken, 'notes.txt')).status,
+      401,
+      'the commit token reads nothing',
+    );
+    assert.strictEqual(
+      await stage(commitToken, 'out/late.txt', 'late'),
+      401,
+      'and stages nothing',
+    );
+    let committed = await commit(token);
+    assert.strictEqual(committed.status, 200, JSON.stringify(committed.json));
+    assert.deepEqual(committed.json.data.attributes.files, ['out/early.txt']);
   });
 
   test('only a run commits, and only in its own realm', async function (assert) {

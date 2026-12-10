@@ -1447,6 +1447,58 @@ const tests: SharedTests<unknown> = Object.freeze({
         'without the adoption chain, the link does not count',
       );
     },
+
+  'validateHostRoutes: a rule with the path 404 or 500 names a status page, and is not a route':
+    async (assert) => {
+      let { routes, statusCards, warnings } = validate([
+        { path: '/people/:id', card: './Person/:id' },
+        { path: '404', card: './lost' },
+        { path: '500', card: `${REALM}Page/broken` },
+      ]);
+      assert.deepEqual(paths(routes), ['/people/:id']);
+      assert.deepEqual(statusCards, {
+        '404': `${REALM}lost`,
+        '500': `${REALM}Page/broken`,
+      });
+      assert.deepEqual(warnings, []);
+      assert.strictEqual(
+        validate([{ path: '/about', instance: instance('about') }]).statusCards,
+        undefined,
+        'rules that name no status page give none',
+      );
+    },
+
+  'validateHostRoutes: a status page that is not usable is dropped with a warning':
+    async (assert) => {
+      let { routes, statusCards, warnings } = validate([
+        { path: '404', card: 'http://elsewhere.test/lost' },
+        { path: '404', instance: instance('lost') },
+        { path: '404' },
+        { path: '404', card: './Person/:id' },
+        { path: '404', card: './lost?x=1' },
+        { path: '404', card: './lost#top' },
+        { path: '404', card: './lost.json', routes: [{ path: '/more' }] },
+        { path: '404', card: './lost-again' },
+        {
+          path: '/people/:id',
+          card: './Person/:id',
+          routes: [{ path: '404', card: './lost' }],
+        },
+      ]);
+      assert.deepEqual(statusCards, { '404': `${REALM}lost` });
+      assert.deepEqual(paths(routes), ['/people/:id']);
+      assert.deepEqual(codes(warnings), [
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-status-page', path: '404/more', dropped: true },
+        { code: 'invalid-status-page', path: '404', dropped: true },
+        { code: 'invalid-path', path: '/people/:id404', dropped: true },
+      ]);
+    },
 });
 
 export default tests;

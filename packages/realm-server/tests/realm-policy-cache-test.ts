@@ -408,6 +408,241 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  // A `Submission` declares a create, `submit`, whose cards a caller who can't
+  // read the realm stores in the directory the realm setting
+  // `submissionDirectory` names, `submissions/` by default (ADR 038 §1.4).
+  function declaredDirectorySetup(options: {
+    rulePaths?: string[];
+    grantPaths?: string[];
+    allowCreationPath?: true;
+    // A create that doesn't name the type it mints.
+    withoutOf?: true;
+  }) {
+    let card = `${ORG}policies/submissions`;
+    let submission: ResolvedCodeRef = {
+      module: rri(`${ELSEWHERE}submission`),
+      name: 'Submission',
+    };
+    let definition = {
+      type: 'card-def',
+      codeRef: submission,
+      displayName: 'Submission',
+      fields: {},
+      fieldDefs: {},
+      operations: {
+        submit: {
+          base: 'create',
+          deterministic: true,
+          ...(options.withoutOf ? {} : { of: submission }),
+          directory: {
+            setting: 'submissionDirectory',
+            default: 'submissions/',
+          },
+          ...(options.allowCreationPath ? { allowCreationPath: true } : {}),
+        },
+      },
+    } as unknown as Definition;
+    let state = { settings: {} as Record<string, unknown> };
+    let typeKey = (codeRef: ResolvedCodeRef) =>
+      `${codeRef.module}/${codeRef.name}`;
+    let cache = new RealmPolicyCache({
+      policyCard: async () => card,
+      readCard: async (): Promise<IndexedInstanceSource> => ({
+        url: `${card}.json`,
+        realmURL: ORG,
+        generation: 1,
+        sourceContentHash: 'v1',
+        types: [typeKey(realmPolicyRef)],
+        error: null,
+        failureWithheld: false,
+        instance: {
+          id: rri(card),
+          type: 'card',
+          attributes: {
+            rules: [
+              {
+                targetType: { module: submission.module, name: 'Submission' },
+                ...(options.rulePaths ? { paths: options.rulePaths } : {}),
+                grants: [
+                  {
+                    operation: 'submit',
+                    ...(options.grantPaths
+                      ? { paths: options.grantPaths }
+                      : {}),
+                  },
+                ],
+              },
+            ],
+          },
+          meta: { adoptsFrom: realmPolicyRef },
+        },
+      }),
+      resolveCodeRef: (codeRef) =>
+        codeRef.name === 'Submission' ? submission : undefined,
+      lookupDefinitionEntry: async (codeRef) => {
+        if (codeRef.name !== 'Submission') {
+          throw new FilterRefersToNonexistentTypeError(codeRef);
+        }
+        return { definition, types: [typeKey(submission)] };
+      },
+      toURL: (identifier) => new URL(identifier),
+      isPolicyCard: (types) => types.includes(typeKey(realmPolicyRef)),
+      typeKey,
+      realmURL: EDUCATION,
+      instanceTypesUnder: async () => [],
+      instanceTypeKeys: async () => [],
+      realmSettings: async () => state.settings,
+      revisitCard: async () => {},
+    });
+    return { cache, state };
+  }
+
+  async function directoryIssues(cache: RealmPolicyCache) {
+    let policy = await cache.get();
+    assertGrantKept(policy);
+    return (policy?.issues ?? [])
+      .filter(({ code }) => code === 'grant-misses-declared-directory')
+      .map(({ path, message }) => ({
+        path,
+        names: /in `([^`]+)`/.exec(message)?.[1],
+      }));
+  }
+
+  function assertGrantKept(
+    policy: Awaited<ReturnType<RealmPolicyCache['get']>>,
+  ) {
+    if (policy?.rules[0]?.grants.length !== 1) {
+      throw new Error('the grant on `submit` should be kept');
+    }
+  }
+
+  module(
+    'a grant on a declared create checked against its directory',
+    function () {
+      test('a grant covering the default directory records nothing, until the realm moves the directory, and the issue goes once it moves back', async function (assert) {
+        let { cache, state } = declaredDirectorySetup({
+          grantPaths: ['submissions/'],
+        });
+        assert.deepEqual(await directoryIssues(cache), [], 'the default');
+
+        state.settings = { submissionDirectory: 'inbox/' };
+        noteRealmIndexMoved(EDUCATION);
+        await until(
+          () => cache.stats.compiles === 2,
+          'the realm.json change recompiles the policy',
+        );
+        assert.deepEqual(
+          await directoryIssues(cache),
+          [
+            {
+              path: 'rules[0].grants[0].paths',
+              names: 'inbox/Submission/',
+            },
+          ],
+          'the setting moved the directory outside the grant’s paths',
+        );
+
+        state.settings = { submissionDirectory: 'submissions/' };
+        noteRealmIndexMoved(EDUCATION);
+        await until(() => cache.stats.compiles === 3, 'the move back lands');
+        assert.deepEqual(await directoryIssues(cache), []);
+
+        noteRealmIndexMoved(EDUCATION);
+        await until(
+          () => cache.stats.revalidations === 1,
+          'a move that leaves the setting alone lands',
+        );
+        assert.strictEqual(
+          cache.stats.compiles,
+          3,
+          'and revalidates without compiling again',
+        );
+      });
+
+      test('records nothing where the create lets a caller name a creation path', async function (assert) {
+        let { cache, state } = declaredDirectorySetup({
+          grantPaths: ['submissions/'],
+          allowCreationPath: true,
+        });
+        state.settings = { submissionDirectory: 'inbox/' };
+        assert.deepEqual(await directoryIssues(cache), []);
+      });
+
+      test('records nothing while the setting isn’t a directory, and the issue once it is', async function (assert) {
+        let { cache, state } = declaredDirectorySetup({
+          grantPaths: ['blog/'],
+        });
+        state.settings = { submissionDirectory: 'inbox' };
+        assert.deepEqual(
+          await directoryIssues(cache),
+          [],
+          'the create refuses on its own, naming the setting',
+        );
+
+        state.settings = { submissionDirectory: 'inbox/' };
+        noteRealmIndexMoved(EDUCATION);
+        await until(
+          () => cache.stats.compiles === 2,
+          'the corrected setting recompiles the policy',
+        );
+        assert.deepEqual(await directoryIssues(cache), [
+          { path: 'rules[0].grants[0].paths', names: 'inbox/Submission/' },
+        ]);
+      });
+
+      test('a create that names no type it mints is judged on its directory, since the card may land under any type beneath the rule’s', async function (assert) {
+        assert.deepEqual(
+          await directoryIssues(
+            declaredDirectorySetup({
+              withoutOf: true,
+              grantPaths: ['submissions/Survey/'],
+            }).cache,
+          ),
+          [],
+          'a grant on a descendant’s type directory under it',
+        );
+        assert.deepEqual(
+          await directoryIssues(
+            declaredDirectorySetup({ withoutOf: true, grantPaths: ['blog/'] })
+              .cache,
+          ),
+          [{ path: 'rules[0].grants[0].paths', names: 'submissions/' }],
+          'a grant that shares no path with it',
+        );
+      });
+
+      test('a rule’s paths cover the directory for a grant with none, and a rule elsewhere doesn’t', async function (assert) {
+        assert.deepEqual(
+          await directoryIssues(
+            declaredDirectorySetup({ rulePaths: ['submissions/'] }).cache,
+          ),
+          [],
+        );
+        assert.deepEqual(
+          await directoryIssues(
+            declaredDirectorySetup({ rulePaths: ['blog/'] }).cache,
+          ),
+          [
+            {
+              path: 'rules[0].grants[0].operation',
+              names: 'submissions/Submission/',
+            },
+          ],
+        );
+        assert.deepEqual(
+          await directoryIssues(
+            declaredDirectorySetup({
+              rulePaths: ['submissions/'],
+              grantPaths: ['submissions/Submission/'],
+            }).cache,
+          ),
+          [],
+          'a grant on the type directory the card lands in covers it',
+        );
+      });
+    },
+  );
+
   test('a refresh that a move lands under while it reads answers its read, and is not kept', async function (assert) {
     let { cache, state } = setup();
     let release!: () => void;

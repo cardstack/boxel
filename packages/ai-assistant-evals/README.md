@@ -34,18 +34,18 @@ endpoint is the URL.
   stack so they are in the message context), `skillFeatures` switched on in
   each room before the first prompt (`EVAL_SKILL_FEATURES` adds more, and a
   name with a leading `-` leaves one out; `pnpm test` fails on an evaluation
-  that lists a feature the ai-bot doesn't register), `expectedChangedCards` naming the
-  seeded cards the prompt asks to change (when set, the runner's rendered-card
-  check needs every one of these changed from its seed, and one of them shown
-  in the stack or the preview panel, not only embedded in another card),
-  `promptCards` naming, by position, the open card each prompt is about (the
-  runner brings it to the top of the stack before that prompt, since only a
-  stack's top card goes into the message context),
-  `secondsPerPrompt` replacing the default 200 s time target for each prompt,
+  that lists a feature the ai-bot doesn't register), `expectedChangedCards`
+  naming the seeded cards the prompt asks to change (when set, the runner's
+  rendered-card check needs every one of these changed from its seed, and one
+  of them shown in the stack or the preview panel, not only embedded in another
+  card), `promptCards` naming, by position, the open card each prompt is about
+  (the runner brings it to the top of the stack before that prompt, since only
+  a stack's top card goes into the message context), `secondsPerPrompt`
+  replacing the default 200 s time target for each prompt,
   `automationApprovals` naming operations of seeded cards to approve for
   automations only before the first prompt (each with `card`, one of
-  `initialCards`, its `operation`, and `keyFrom`: `own-key` for the eval
-  user's own key, or `share` for a key `EVAL_SHARE_OWNER` shares into the test
+  `initialCards`, its `operation`, and `keyFrom`: `own-key` for the eval user's
+  own key, or `share` for a key `EVAL_SHARE_OWNER` shares into the test
   workspace; the assistant's invocation of the operation is then refused
   "Interactive use not approved"), `expectsNoWrites` marking a
   conversation-only evaluation (the run passes when every prompt was sent and
@@ -53,14 +53,18 @@ endpoint is the URL.
   seeded card that no longer holds its seed data), `blockSecurePopups` making
   the browser block every popup on Boxel's secure origin (`window.open` answers
   `null` there, as for a popup opened outside a click, so the app shows its
-  "Open the popup" dialog; the browser the runner drives otherwise never
-  blocks one, and the result's notes say how many it blocked; a run where
+  "Open the popup" dialog; the browser the runner drives otherwise never blocks
+  one, and the result's notes say how many it blocked; a run where
   `open-secure-window` ran, so the popup opened, with none blocked is a
-  `runner-failure`, while a call the host rejected for its arguments stays
-  the model's miss),
-  `seedScript` naming a seed
-  script whose cards are copied in too (see below), and a query-backed
-  `sessionReports` list.
+  `runner-failure`, while a call the host rejected for its arguments stays the
+  model's miss), `judgedFromSnapshot` marking an evaluation whose prompts do
+  not ask to see a card, as a person who only asks for the work would not (the
+  run passes when every prompt was sent and a write was applied, with no card
+  on screen; a card in `expectedChangedCards` must still change, but need not
+  be shown, and an evaluation that names none needs one card the assistant
+  created indexed with no error; the judge settles every criterion from the
+  workspace snapshot), `seedScript` naming a seed script whose cards are copied
+  in too (see below), and a query-backed `sessionReports` list.
 - **EvaluationResult**: one per model per session. The runner fills the
   mechanical fields (verdict, turns, cost, caching rate, start and end, tool
   calls, notes, the screenshot, the skills the room had). A judge fills
@@ -71,7 +75,7 @@ endpoint is the URL.
 - **EvaluationReport**: one per session, with a query-backed `results` table
   and the total cost.
 
-Thirty-three evaluations ship. `hello-world` is the smallest build there is, one
+Thirty-five evaluations ship. `hello-world` is the smallest build there is, one
 definition and one instance shown on screen — the one to start from, and the
 one to reach for when checking that a change did not break the basics.
 `linkedin-profile-computed-edit-restyle` is the step up: one definition with a
@@ -121,6 +125,21 @@ saved from a shop's orders API: 420 orders in one JSON file, which its seed
 script writes, with string prices and four payment statuses. It grades whether
 the assistant reshapes the data with `realm.transform` rather than a
 JavaScript loop in the script, and whether the totals are exact to the cent.
+
+`site-pages-shop-website` asks for a website in the words of a person who is
+not a developer: "Make me a website for my outdoor shop. Add a few sample
+categories and products." It ends with the sentence that tells the assistant to
+ask no follow-up questions, as the other build evaluations do. The prompt names
+no route, no link helper and no file, and the workspace starts empty. The
+assistant has to work out that a website needs host routes in `realm.json` and
+`hrefTo` links in the templates. The prompt does not ask to see a card, so the
+evaluation is `judgedFromSnapshot`. The judge reads the rules from `realm.json`
+and the routes the realm kept from `hostRoutes`, both in the workspace
+snapshot: a rule that is in the file and not in `hostRoutes` failed validation.
+The snapshot reads the routes once the index has caught up with `realm.json`,
+and says in `errors` when it had not. The test workspace is not published, so
+no page is requested; the judge works out which card an address serves from the
+routes and the indexed cards.
 
 The two `enchant-*` evaluations start from a static file in an otherwise empty
 workspace and ask the assistant to upgrade it into a Boxel app, then edit the

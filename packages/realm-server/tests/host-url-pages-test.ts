@@ -25,7 +25,7 @@ import {
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 
-// Pages served on host URLs, from two realms:
+// Pages served on host URLs, from three realms:
 // - Governed: only its owner may read it, and its policy, in the Org realm,
 //   opens its Home cards to visitors who aren't signed in, and nothing else.
 //   A routing rule serves its About card at `/about`, a card id route
@@ -35,14 +35,18 @@ import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 // - Open: everyone may read it. A field match serves its Member cards at
 //   `/people/:slug`. It is served at the root of its canonical host, and
 //   under a path prefix on another host.
+// - Plain: everyone may read it, and its config has no routing rules. It is
+//   served at the root of one host.
 const GOVERNED = 'http://127.0.0.1:4444/governed-site/';
 const OPEN = 'http://127.0.0.1:4444/open-site/';
+const PLAIN = 'http://127.0.0.1:4444/plain-site/';
 const ORG = 'http://127.0.0.1:4444/org/';
 const GOVERNED_POLICY = `${ORG}policies/governed-site`;
 const OWNER = '@owner:localhost';
 
 const GOVERNED_HOST = 'governed.localhost';
 const OPEN_HOST = 'open.localhost';
+const PLAIN_HOST = 'plain.localhost';
 const SPACE_HOST = 'space.localhost';
 const SPACE_PREFIX = '/shop/';
 
@@ -77,6 +81,22 @@ const SECRET_MODULE = `
   }
 `;
 
+// A card whose data is read without a failure, and whose template throws
+// when it renders.
+const THROWER_MODULE = `
+  import { CardDef, Component } from "@cardstack/base/card-api";
+  export class Thrower extends CardDef {
+    static isolated = class Isolated extends Component<typeof this> {
+      get boom() {
+        throw new Error('this template always fails');
+      }
+      <template>
+        <p>{{this.boom}}</p>
+      </template>
+    };
+  }
+`;
+
 const MEMBER_MODULE = `
   import { contains, field, CardDef, Component } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
@@ -91,7 +111,8 @@ const MEMBER_MODULE = `
   }
 `;
 
-// The open site's config: a field match for its Member cards.
+// The open site's config: a field match for its Member cards, and the card
+// it shows as its 404 page.
 function openRealmConfig() {
   let doc = JSON.parse(realmConfigCardJSON({ name: 'Open' }));
   doc.data.attributes.hostRoutingRules = [
@@ -100,6 +121,8 @@ function openRealmConfig() {
       type: { module: './member', name: 'Member' },
       match: { slug: ':slug' },
     },
+    { path: '404', card: './lost' },
+    { path: '500', card: './oops' },
   ];
   return JSON.stringify(doc);
 }
@@ -141,6 +164,9 @@ function governedRealmConfig() {
     { path: '/about' },
     { path: '/docs/:id', card: './docs/:id' },
     { path: '/people/:id', card: './team/:id' },
+    // A 404 page that visitors may not read.
+    { path: '404', card: './secret' },
+    { path: '500', card: './about' },
   ];
   doc.data.relationships = {
     'hostRoutingRules.0.instance': { links: { self: './about' } },
@@ -198,6 +224,7 @@ module(basename(import.meta.filename), function (hooks) {
               headline: 'Governed home',
             }),
             'about.json': card('./home', 'Home', { headline: 'About us' }),
+            'broken.json': card('./no-such-module', 'Missing', {}),
             'secret.json': card('./secret', 'Secret', { note: 'Top secret' }),
             'docs/private.json': card('../secret', 'Secret', {
               note: 'Private doc',
@@ -223,6 +250,24 @@ module(basename(import.meta.filename), function (hooks) {
             'landing.json': card('./home', 'Home', {
               headline: 'Open landing',
             }),
+            'lost.json': card('./home', 'Home', {
+              headline: 'Nothing lives here',
+            }),
+            'oops.json': card('./home', 'Home', {
+              headline: 'Something broke here',
+            }),
+            'thrower.gts': THROWER_MODULE,
+            'throws.json': card('./thrower', 'Thrower', {}),
+            // A card that fails to render: its module is not in the realm.
+            'broken.json': card('./no-such-module', 'Missing', {}),
+          },
+          permissions: { '*': ['read'], ...ownerOnly },
+        },
+        {
+          realmURL: new URL(PLAIN),
+          fileSystem: {
+            'realm.json': realmConfigCardJSON({ name: 'Plain' }),
+            'broken.json': card('./no-such-module', 'Missing', {}),
           },
           permissions: { '*': ['read'], ...ownerOnly },
         },
@@ -308,6 +353,7 @@ module(basename(import.meta.filename), function (hooks) {
       await start({ dbAdapter, publisher, runner });
       await addHostURL(GOVERNED, GOVERNED_HOST, '/', true);
       await addHostURL(OPEN, OPEN_HOST, '/', true);
+      await addHostURL(PLAIN, PLAIN_HOST, '/', true);
       await addHostURL(OPEN, SPACE_HOST, SPACE_PREFIX, false);
     },
     afterEach: stop,
@@ -419,6 +465,104 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(nothing.status, 404, nothing.text.slice(0, 300));
     assert.strictEqual(privateCard.status, 404, privateCard.text.slice(0, 300));
     assert.false(privateCard.text.includes('Private doc'));
+  });
+
+  test("a path that serves nothing gets the realm's not-found card with status 404, and the app is told the card", async function (assert) {
+    let response = await page('/people/nobody', OPEN_HOST);
+
+    assert.strictEqual(response.status, 404, response.text.slice(0, 300));
+    assert.true(
+      /<h1 data-headline[^>]*>[\s\S]*Nothing lives here/.test(response.text),
+      "the page is the not-found card's stored markup",
+    );
+    assert.strictEqual(response.headers['etag'], undefined);
+    assert.false(
+      /og:url|rel="canonical"/.test(response.text),
+      "a not-found page names no address, not the 404 card's either",
+    );
+    assert.strictEqual(
+      hostConfig(response.text).hostNotFoundCard,
+      `http://${OPEN_HOST}/lost`,
+      'the app shows the same card for a path it finds nothing at',
+    );
+
+    let served = await page('/people/ada-lovelace', OPEN_HOST);
+    assert.strictEqual(served.status, 200, served.text.slice(0, 300));
+    assert.false(served.text.includes('Nothing lives here'));
+    assert.strictEqual(
+      hostConfig(served.text).hostNotFoundCard,
+      `http://${OPEN_HOST}/lost`,
+    );
+  });
+
+  test("a page whose card failed to render gets the realm's error card with status 500, and the app is told the card", async function (assert) {
+    let response = await page('/broken', OPEN_HOST);
+
+    assert.strictEqual(response.status, 500, response.text.slice(0, 300));
+    assert.true(
+      response.text.includes('Something broke here'),
+      "the error card's stored markup is served",
+    );
+    assert.strictEqual(response.headers['etag'], undefined);
+    assert.false(
+      /og:url|rel="canonical"/.test(response.text),
+      "an error page names no address, not the error card's either",
+    );
+    assert.strictEqual(
+      hostConfig(response.text).hostErrorCard,
+      `http://${OPEN_HOST}/oops`,
+    );
+  });
+
+  test("a page whose card's template throws gets the realm's error card with status 500", async function (assert) {
+    let response = await page('/throws', OPEN_HOST);
+
+    assert.strictEqual(response.status, 500, response.text.slice(0, 300));
+    assert.true(
+      response.text.includes('Something broke here'),
+      "the error card's stored markup is served",
+    );
+  });
+
+  test('a realm whose rules name no 500 page serves a failed card as before', async function (assert) {
+    let response = await page('/broken', PLAIN_HOST);
+
+    assert.notStrictEqual(response.status, 500);
+    assert.strictEqual(hostConfig(response.text).hostErrorCard, undefined);
+  });
+
+  test('a failed card that visitors may not read does not get the error card', async function (assert) {
+    let response = await page('/broken', GOVERNED_HOST);
+
+    assert.notStrictEqual(response.status, 500);
+    assert.false(response.text.includes('About us'));
+    assert.strictEqual(
+      hostConfig(response.text).hostErrorCard,
+      `http://${GOVERNED_HOST}/about`,
+      'the app is still told the card',
+    );
+  });
+
+  test("a page at the realm's own URL is not told the error card", async function (assert) {
+    let response = await page(
+      `${new URL(OPEN).pathname}broken`,
+      new URL(OPEN).host,
+    );
+
+    assert.notStrictEqual(response.status, 500);
+    assert.strictEqual(hostConfig(response.text).hostErrorCard, undefined);
+  });
+
+  test("a 404 page's card that visitors may not read is not sent as stored markup", async function (assert) {
+    let response = await page('/docs/missing', GOVERNED_HOST);
+
+    assert.strictEqual(response.status, 404, response.text.slice(0, 300));
+    assert.false(response.text.includes('Top secret'));
+    assert.strictEqual(
+      hostConfig(response.text).hostNotFoundCard,
+      `http://${GOVERNED_HOST}/secret`,
+      'the app is still told the card, and loads it as the visitor',
+    );
   });
 
   test("the realm's own URL serves the bare shell to visitors when the realm has no public read", async function (assert) {
