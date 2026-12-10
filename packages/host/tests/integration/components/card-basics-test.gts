@@ -5081,6 +5081,15 @@ module('Integration | card-basics', function (hooks) {
         .exists({ count: 3 });
       assert.dom('[data-test-pill-item="0"]').hasText('🇺🇸 United States');
       assert.dom('[data-test-pill-item="1"]').hasText('🇨🇦 Canada');
+      assert
+        .dom(
+          '[data-test-links-to-many="countriesVisited"] [data-test-pills] [data-test-remove="1"]',
+        )
+        .hasAttribute(
+          'aria-label',
+          'Remove Countries Visited, item 2',
+          'each pill names the item its remove button acts on',
+        );
 
       assert
         .dom(
