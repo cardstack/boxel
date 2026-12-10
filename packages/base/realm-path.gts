@@ -1,9 +1,11 @@
 import { BaseDef } from './card-api';
 
 // A path in a realm: a file, a directory, or the whole realm. It is what the
-// realm's history operations run against (`readHistory`, `readAtRevision`),
-// and what a policy rule names as its `targetType` to grant them, narrowed by
-// the rule's and the grant's path specifiers.
+// realm's history operations run against (`readHistory`, `readAtRevision`,
+// `dryRunRevert`, `revertHistory`), and what a policy rule names as its
+// `targetType` to grant them, narrowed by the rule's and the grant's path
+// specifiers. A grant of `revertHistory` restores any file under its paths
+// to any earlier content, so it is as broad as write access to them.
 //
 // No card or file descends from it, so a rule on `CardDef` or `FileDef` never
 // grants a history operation, and a rule on `RealmPath` grants nothing else.

@@ -189,6 +189,8 @@ const DECLARABLE_BY: Record<BaseOperationName, readonly Definition['type'][]> =
     // `readSource` is, so nothing may build on either.
     readHistory: [],
     readAtRevision: [],
+    dryRunRevert: [],
+    revertHistory: [],
   };
 
 function declarableBases(
