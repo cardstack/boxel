@@ -1,5 +1,7 @@
 import { service } from '@ember/service';
 
+import { v4 as uuidv4 } from 'uuid';
+
 import {
   humanReadable,
   isCardInstance,
@@ -132,9 +134,16 @@ A write answers the card it wrote and the version that card now holds; a read an
     let operationsModule = await this.loadOperationsModule();
     let bucketFor = operationsModule.operations as (
       target: unknown,
-      opts?: { skipIndexWait?: boolean },
+      opts?: { skipIndexWait?: boolean; clientRequestId?: string },
     ) => OperationsBucket;
-    let sending = input.skipIndexWait ? { skipIndexWait: true } : undefined;
+    let clientRequestId = this.aiWriteClientRequestId(
+      'invoke-card-operation',
+      `instance:${uuidv4()}`,
+    );
+    let sending = {
+      ...(input.skipIndexWait ? { skipIndexWait: true } : {}),
+      ...(clientRequestId ? { clientRequestId } : {}),
+    };
     let declarations = operationsModule.getDeclaredOperations(card);
     let onInstance = bucketFor(card, sending);
     let name = input.operation;
@@ -267,6 +276,10 @@ A write answers the card it wrote and the version that card now holds; a read an
           | Record<string, unknown>
           | undefined,
         skipIndexWait: input.skipIndexWait,
+        clientRequestId: this.aiWriteClientRequestId(
+          'invoke-card-operation',
+          `instance:${uuidv4()}`,
+        ),
       },
     );
     return await this.resultOf(

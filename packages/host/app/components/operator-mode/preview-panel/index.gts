@@ -165,7 +165,9 @@ export default class PreviewPanel extends Component<Signature> {
     }
     return this.actionFailures.menuItems(
       (this.args.card as CardDef)[getMenuItems]({
-        canEdit: this.cardId ? this.realm.canWrite(this.cardId) : false,
+        canEdit: this.cardId
+          ? this.operatorModeStateService.canEditCard(this.cardId)
+          : false,
         cardCrudFunctions: {},
         menuContext: 'code-mode-preview',
         toolContext: this.toolService.toolContext,
@@ -182,7 +184,7 @@ export default class PreviewPanel extends Component<Signature> {
       this.isCard &&
       this.format !== 'edit' &&
       this.cardId &&
-      this.realm.canWrite(this.cardId),
+      this.operatorModeStateService.canEditCard(this.cardId),
     );
   }
 

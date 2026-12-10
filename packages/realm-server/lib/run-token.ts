@@ -31,8 +31,8 @@ export interface MintRunTokenOptions {
   // The URL the automation's realm is served at, which the run's `realm`
   // resolves to.
   realmURL: string;
-  // The URLs of the realms the run's cards' modules load from (the base and
-  // catalog realms), which the token lets the run read.
+  // The URLs of the base and catalog realms, which the token lets every run
+  // read.
   readRealms: string[];
   // The realms the automation's card names for its runs to read, which the
   // token lets the run read while its identity is a direct writer of each

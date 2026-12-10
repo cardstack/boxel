@@ -84,11 +84,10 @@ a new count.
 Each run MUST be a `run-command` job with the `dedupeKey`
 `automation:<id>:<trigger>:<slot>` and the `concurrencyGroup`
 `automation:<id>`. The slot MUST be the scheduled instant for a cron or
-one-time trigger, `delivery:` followed by the delivery's id for a webhook,
-and a new id per click for Preview and Run now. Each pass of a run that waits
-on a batched-AI batch MUST be the same run, enqueued with the run's own slot
-and `dedupeKey`. A run's job args MUST depend only on the automation, the
-trigger and the slot, except that a webhook run's job MUST also carry the delivery's
+one-time trigger, `delivery:` followed by the delivery's id for a webhook, and a
+new id per click for Preview and Run now. A run that waited on a batch keeps
+its slot for its later passes (ADR 030 §1.5). A run's job args MUST depend only on the automation, the trigger
+and the slot, except that a webhook run's job MUST also carry the delivery's
 body, which nothing else keeps. A webhook run's job MUST NOT start the script
 without that body. A body too large to send to the tab MUST NOT be carried:
 its run MUST end without starting the script, with a reason saying the body

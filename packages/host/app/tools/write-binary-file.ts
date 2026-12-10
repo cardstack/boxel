@@ -104,6 +104,7 @@ export default class WriteBinaryFileTool extends HostBaseTool<
     let blob = new Blob([bytes as any]);
 
     let clientRequestId = `binary:${uuidv4()}`;
+    this.aiWriteClientRequestId('write-binary-file', clientRequestId);
     this.cardService.clientRequestIds.add(clientRequestId);
 
     let finalUrl = this.network.virtualNetwork.toURL(finalFileId);

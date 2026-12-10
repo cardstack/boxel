@@ -657,6 +657,9 @@ function registerAuthRoutes() {
             permissions,
             realm: realmURL,
             realmServerURL,
+            ...(state.realmsNamingPolicy.has(realmURL)
+              ? { policy: true as const }
+              : {}),
           },
           '1d',
           testRealmSecretSeed,
