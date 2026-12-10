@@ -13,6 +13,7 @@ import {
 import { settledWithin, STAGING_WIDTH } from './coordinator.ts';
 import {
   canonicalizeTarget,
+  isStoredFile,
   newOperationScope,
   resolveGatedOperation,
   rootLanding,
@@ -300,6 +301,14 @@ async function decide(
     // search instead. That is the gate's own word for why it refused, read
     // off the resolution the pair makes anyway.
     let trace = bare ? new GateTrace() : undefined;
+    // A file is judged as the file stored at its URL, as the verbatim write
+    // routes that carry out its `update` judge it, whatever its extension
+    // names (see `isStoredFile`). A history operation is judged at its path
+    // whatever the path holds.
+    let asFile =
+      target.kind === 'instance' &&
+      !isRealmPathOperation(check.operation) &&
+      (await isStoredFile(core, target, pairScope));
     let gated: GatedOperation;
     try {
       gated = await resolveGatedOperation(
@@ -315,6 +324,7 @@ async function decide(
             ...aimOf(check),
             ...(bare ? { mintIds: true } : {}),
           }),
+          ...(asFile ? { asFile: true as const } : {}),
         },
       );
     } catch (e: unknown) {

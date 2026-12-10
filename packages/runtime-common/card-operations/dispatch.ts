@@ -2216,6 +2216,45 @@ export function localPathFor(core: OperationCore, url: URL): LocalPath {
   }
 }
 
+// Whether an instance target is the file stored at its URL, as a verbatim
+// write judges it, rather than a card. A path whose extension names a file def
+// is a file wherever its bytes are stored. Any other path holding bytes is a
+// file unless the index holds a card for it: the extension table does not name
+// every file a realm stores (module source in `.js`, a `.css`), and a card id
+// carrying a dot is the card it names. A card's own bytes sit at its `.json`, so
+// a card's id holds none, and judging one costs no index read. A target
+// outside the realm, or one nothing is stored at, is not a file.
+//
+// The gate judges a target that is a file `asFile` (see
+// `resolveGatedOperation`), so it is typed by its stored bytes rather than by
+// an extension the table may not name. A `scope` reads the index row through
+// its memo, so the gate's own read of the same row costs nothing more.
+export async function isStoredFile(
+  core: OperationCore,
+  target: OperationTarget & { kind: 'instance' },
+  scope?: OperationScope,
+): Promise<boolean> {
+  let url = parseTargetURL(target.url);
+  if (!url || !pathsFor(core).inRealm(url)) {
+    return false;
+  }
+  let file: OperationStoredFile | undefined;
+  try {
+    file = await core.openStoredFile(pathsFor(core).local(url));
+  } catch {
+    return false;
+  }
+  if (!file) {
+    return false;
+  }
+  if (urlNamesFile(url)) {
+    return true;
+  }
+  return !(await (scope
+    ? scope.peekInstance(url)
+    : core.indexQueryEngine.instance(url, { includeErrors: true })));
+}
+
 // Where a history operation's target is in the realm: `''` for the realm's
 // root, a directory with its trailing `/` where its URL ends in one, a file
 // by its path, and a card by its stored `.json`. A card is named by its id,
