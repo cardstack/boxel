@@ -121,7 +121,7 @@ export type MintRunToken = (args: {
   now?: number;
 }) => string;
 
-// The realms a run's cards' modules load from, which its token lets it read.
+// The base and catalog realms, which every run's token lets it read.
 // Each realm resolves the prefix form through its own mappings.
 export const RUN_READ_REALMS = ['@cardstack/base/', '@cardstack/catalog/'];
 
@@ -1368,9 +1368,7 @@ type RealmCommitAnswer =
   | { ok: false; outcome: AutomationRunOutcome; status?: number };
 
 // Asks one realm whether it would commit the run's files now, again while
-// the request can't be sent. A realm that answers 404 serves no check route
-// (it runs a revision that predates the route), and its commit makes the
-// same checks, so it counts as willing.
+// the request can't be sent.
 async function checkRealmCommit(
   ctx: Pick<AutomationAttemptContext, 'dbAdapter' | 'virtualNetwork'>,
   realmURL: string,
@@ -1403,12 +1401,9 @@ async function checkRealmCommit(
         },
       };
     }
-    // A 404 also comes from a realm that's gone, so it counts as willing
-    // only from a realm this server still serves, unarchived.
-    if (
-      response.ok ||
-      (response.status === 404 && (await servesUnarchived(ctx, realmURL)))
-    ) {
+    // Every realm confirms before any realm writes (ADR 026 §1.6), so only
+    // an answer that it would commit counts as willing.
+    if (response.ok) {
       await response.body?.cancel();
       return { ok: true };
     }
@@ -1419,7 +1414,9 @@ async function checkRealmCommit(
         outcome: {
           state: 'error',
           reason: 'commit-failed',
-          message: `Boxel serves no workspace at ${realmURL}, so Boxel saved nothing in any realm`,
+          message: (await servesUnarchived(ctx, realmURL))
+            ? `The workspace at ${realmURL} didn't answer whether it would take the run's writes (404), so Boxel saved nothing in any realm`
+            : `Boxel serves no workspace at ${realmURL}, so Boxel saved nothing in any realm`,
         },
       };
     }

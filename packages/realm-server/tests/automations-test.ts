@@ -1546,7 +1546,27 @@ module(basename(import.meta.filename), function () {
 
       test('deleting the realm removes its automations, so a realm made at the same URL starts with none on', async function (assert) {
         await switchOn();
-        await removeRealmDatabaseArtifacts({ dbAdapter, realmURL: REALM });
+        await removeRealmDatabaseArtifacts({
+          dbAdapter,
+          realmURL: REALM,
+          virtualNetwork: new VirtualNetwork(),
+        });
+        assert.strictEqual(
+          await getAutomation(dbAdapter, AUTOMATION),
+          undefined,
+        );
+      });
+
+      test('deleting the realm removes its automations when it is served at another URL than the one they name it by', async function (assert) {
+        await switchOn();
+        let servedAt = 'http://127.0.0.1:4444/served-automations/';
+        await removeRealmDatabaseArtifacts({
+          dbAdapter,
+          realmURL: servedAt,
+          virtualNetwork: {
+            unresolveURL: (url: string) => rri(url === servedAt ? REALM : url),
+          },
+        });
         assert.strictEqual(
           await getAutomation(dbAdapter, AUTOMATION),
           undefined,
@@ -2787,6 +2807,7 @@ module(basename(import.meta.filename), function () {
           let readers = await removeRealmDatabaseArtifacts({
             dbAdapter,
             realmURL: ROSTER_URL,
+            virtualNetwork: new VirtualNetwork(),
           });
           assert.deepEqual(readers, [AUTOMATION]);
           assert.deepEqual(
@@ -2823,6 +2844,27 @@ module(basename(import.meta.filename), function () {
             'a card that still names the deleted realm can’t be resumed',
           );
           assert.true((await resumeAs(OWNER, CALENDAR_URL)).ok);
+        });
+
+        test('deleting a realm takes it out of the snapshots that name it as automations spell it, not as it is served', async function (assert) {
+          await switchOn(OWNER, reading(ROSTER_URL, CALENDAR_URL));
+          // The realm is served at another URL than the one automations name
+          // it by.
+          let servedAt = 'http://127.0.0.1:4444/served-roster/';
+          let readers = await removeRealmDatabaseArtifacts({
+            dbAdapter,
+            realmURL: servedAt,
+            virtualNetwork: {
+              unresolveURL: (url: string) =>
+                rri(url === servedAt ? ROSTER_URL : url),
+            },
+          });
+          assert.deepEqual(readers, [AUTOMATION]);
+          assert.deepEqual(
+            (await getAutomation(dbAdapter, AUTOMATION))?.capsSnapshot
+              .readRealms,
+            [CALENDAR_URL],
+          );
         });
 
         test('a realm’s list names each automation by the title its payer agreed to, and opens only what the viewer can read', async function (assert) {

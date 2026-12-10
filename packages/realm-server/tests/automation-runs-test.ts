@@ -27,6 +27,7 @@ import {
   stopAutomationRunNotADirectWriter,
   type AutomationRun,
   type DBAdapter,
+  VirtualNetwork,
 } from '@cardstack/runtime-common';
 import { setupDB } from './helpers/index.ts';
 import { removeRealmDatabaseArtifacts } from '../handlers/realm-destruction-utils.ts';
@@ -752,7 +753,11 @@ module(basename(import.meta.filename), function () {
     test('deleting a realm removes its runs, so a realm made at the same URL starts afresh', async function (assert) {
       let run = await startedRun();
       await finishAutomationRun(dbAdapter, run.id, 1, { state: 'complete' });
-      await removeRealmDatabaseArtifacts({ dbAdapter, realmURL: REALM });
+      await removeRealmDatabaseArtifacts({
+        dbAdapter,
+        realmURL: REALM,
+        virtualNetwork: new VirtualNetwork(),
+      });
       assert.strictEqual(await getAutomationRun(dbAdapter, run.id), undefined);
       let again = await newRun();
       assert.notStrictEqual(again.id, run.id);
