@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-10
 scope:
   - packages/runtime-common/realm.ts
@@ -53,41 +53,40 @@ ADR 006 and ADR 024 §1.3.
 ### 1.1. The run's identity
 
 A run MUST act as one person, the run's identity: the payer for a scheduled
-run (cron, one-time or webhook), the person who clicked for Preview and Run
-now, and the submitting run's identity for a follow-up run. The payer MUST be
-the direct writer who switched the automation on.
+run (cron, one-time or webhook), and the person who clicked for Preview and
+Run now. A run that a pause held acts, from the resume on, as the person who
+resumed the automation (ADR 030 §1.5). The payer MUST be the direct writer
+who switched the automation on or last resumed it.
 
 ### 1.2. One token per run, for its realm alone
 
 Each run MUST get a token minted for that run, for the run's identity, that
 names the run. The token MUST admit read and write in the automation's realm,
 read in the base and catalog realms, and the access §1.6 allows in the realms
-the automation's card names, and nothing else. Every call the
+the automation's card names, and no access in any other realm. The
+realm-server routes that serve a run (§1.3) also admit it. Every call the
 script makes MUST carry that token. The host MUST keep the token outside
 QuickJS and add it to the run's requests. It MUST NOT write the token
 anywhere the tab keeps state, such as `localStorage` or a cookie.
 
-Other code in the tab can still reach the token, so these rules bound what a
-leaked token gives away:
-
-- A tab that runs a run MUST NOT hold any session or token except the tokens
-  of runs with the same realm and the same identity. It MUST NOT hold the run
-  identity's ordinary realm session, or the prerender auth that
-  `prepareRunCommand` mints for an ordinary `run-command`.
-- A run's cards MUST load modules only from the automation's realm, the base
-  realm and the catalog realm.
+Other code in the tab can still reach the token, so a tab that runs a run
+MUST NOT hold any session or token except the tokens of runs with the same
+realm and the same identity. It MUST NOT hold the run identity's ordinary
+realm session, or the prerender auth that `prepareRunCommand` mints for an
+ordinary `run-command`.
 
 The worker MUST commit a run's writes with a token of its own, which it
 never hands to the tab, minted with the run token so a revocation that
-refuses one refuses the other. A realm's commit routes MUST admit only a
+refuses one refuses the other. Once the run's commit is decided (§1.6), the
+worker MAY finish it with a token of its own that admits only the realm's
+commit route, which a later revocation doesn't refuse, since a decided commit
+is never undone. A realm's commit routes MUST admit only a
 token the worker holds, and MUST refuse the token the run's tab holds
 (ADR 025 §1.4). The worker's commit token MUST NOT admit any other call.
 
-Switching on an automation whose cards load a module from any other realm
-MUST be refused, and the refusal MUST name that realm.
-
-A run, and switching an automation on, MUST NOT be refused because a policy
-grant gives write to a module in the automation's realm that the run loads.
+A run, and switching an automation on, MUST NOT be refused because of the
+realms the modules its cards load come from, or because a policy grant gives
+write to a module in the automation's realm that the run loads.
 
 ### 1.3. Every call goes through `Realm.handleAutomation`
 
@@ -95,8 +94,14 @@ The realm server MUST handle each request to a realm that carries a run
 token through `Realm.handleAutomation`, and through no other entry point.
 `Realm.handleAutomation` MUST refuse a call unless the run's row says the run
 is still running, its time limit has not passed, its caps are not spent, and
-the run's identity is a direct writer of the automation's realm (§1.5). A
-cancel or a pause MUST stop the run's next call.
+the run's identity is a direct writer of the automation's realm (§1.5). The
+worker's token that finishes a decided commit (§1.2) is the one exception: it
+reaches only the realm's commit route, and is admitted while that realm's
+batch hasn't landed and the run's identity is a direct writer. A cancel MUST
+stop the run's next call, and so MUST a pause, except that a run whose commit
+was claimed finishes it, a pass ADR 030 §1.5 lets finish finishes, and a
+pause for a card that no longer reads as a declaration lets a running run
+finish.
 
 A realm-server route that serves a run's requests to no realm, such as
 forwarding its AI requests or the batch path (ADR 030), MUST make the same
@@ -104,8 +109,10 @@ checks against the run's row before it acts: the token verifies under the
 run-token key, its identity's sessions were not revoked after it was minted,
 the run is running and owned by the token's attempt, the run's identity is a
 direct writer of the automation's realm, and the caps that bound what the
-route does are not spent. Every other realm-server route MUST refuse
-a run token.
+route does are not spent. Every other realm-server route MUST NOT admit a run
+token as a credential: a route that takes a session MUST refuse one, and a
+route that takes no credential, or checks one of its own, MUST answer a
+request that carries one as it answers a request that carries none.
 
 Only a run token MUST reach automation mode. The server MUST treat a request
 as an automation call because it carries a run token, and for no other
@@ -124,8 +131,9 @@ and MUST NOT run card code to learn it.
 
 The server MUST meter a run's counts (`callApi` calls, response bytes,
 `resolve` calls, writes) where it does the work, and MUST NOT take a count
-from the tab. Each automation call MUST be recorded in `key_uses` with
-`mode = 'automation'` and the run's id.
+from the tab. Each automation call whose slots a share or a personal key
+fills MUST be recorded in `key_uses` with `mode = 'automation'` and the run's
+id.
 
 ### 1.5. Act as a person, never as the realm
 
@@ -152,8 +160,9 @@ data, like the rest of the declaration (§1.4).
 The payer MUST be a direct writer of every realm the card names, whatever the
 access. Switching the automation on and resuming it MUST refuse a card naming
 a realm the payer doesn't directly write, and the refusal MUST name the
-realm. A run's admission MUST check it again for the run's identity, and a
-refusal of the payer MUST pause the automation. `Realm.handleAutomation` on
+realm. A run's admission MUST check it again for the run's identity. A
+refusal of the payer, in a run of the automation's triggers, MUST pause the
+automation. A refused Preview or Run now MUST NOT pause it. `Realm.handleAutomation` on
 a named realm MUST refuse a call unless the run's identity is a direct
 writer of that realm.
 
@@ -166,14 +175,15 @@ of each (ADR 028 §1.3). A card edit that names a realm the snapshot lacks, or
 asks for `write` where the snapshot holds `read`, MUST pause the automation
 until a resume. A card edit that drops a realm or lowers its access MUST NOT
 pause it, and the snapshot MUST drop that realm or access too. A token for a
-run that acts as the payer MUST admit only what both the card and the
+run of the automation's triggers MUST admit only what both the card and the
 snapshot name, so an edit the server hasn't yet paused the automation for
-reaches nothing the payer didn't agree to.
+reaches nothing the payer didn't agree to. A Preview or Run now acts as the
+person who clicked, whom admission finds a direct writer of every realm the
+card names, so its token admits what the card names.
 
 A run MUST read a named realm only as data: file text, card documents as the
-realm serves them, directory listings and search results. A run MUST NOT
-load a module from a named realm (§1.2). The tab MUST hold no session for a
-named realm: each request to one carries the run token.
+realm serves them, directory listings and search results. The tab MUST hold
+no session for a named realm: each request to one carries the run token.
 
 A named realm with `write` access MUST take a run's writes the way the
 automation's realm does: staged in the run's overlay, held to the same
@@ -195,14 +205,17 @@ commit. While a run's decided commit hasn't landed in every realm, a later
 run of the automation MUST NOT run its script: the later run's attempt first
 finishes the earlier commit, and leaves its slot when it can't. A named realm
 deleted after the decision MUST drop out of the commit, with the writes the
-run staged for it, so the commit's other realms can land.
+run staged for it, so the commit's other realms can land. Deleting the
+automation's own realm MAY drop its runs' decided commits that haven't
+landed, since no realm then holds the automation.
 
 Archiving a named realm MUST pause every automation whose snapshot names it.
 Deleting a named realm MUST take it out of every snapshot in the transaction
 that deletes it, so a realm later made at the same URL is one no payer agreed
 to, and MUST then pause those automations. A run's admission that finds a
-named realm archived or gone MUST refuse the run and pause the automation for
-that reason, not as a payer who lost access. A pause for a named realm MUST
+named realm archived or gone MUST refuse the run, and in a run of the
+automation's triggers MUST pause the automation for that reason, not as a
+payer who lost access. A pause for a named realm MUST
 record and name that realm.
 
 A realm's direct writers MUST be able to see every switched-on automation in
@@ -225,17 +238,19 @@ their modules as ordinary page JavaScript, in the same page as the host code
 that holds the token, and nothing inside one page stops a module from reading
 what the host can read or from wrapping `fetch`. So the token's secrecy
 inside the tab is not the boundary. A leak is bounded by what else the tab
-holds and by whose code runs there. A tab that held another run's token, or
+holds and by what the token reaches. A tab that held another run's token, or
 the identity's wider session, would hand it to any module loaded beside it.
 The prerender pool already keeps each affinity's tabs to one session for the
 same reason.
 
-Module code runs with the run identity's direct write and credit, so whoever
-can change a module a run loads can act with that authority. The owner of a
-public realm needs no permission in this realm at all. So a run loads modules
-only from its own realm and from the base and catalog realms, which the
-platform deploys from reviewed source. An author who wants a card from
-another realm copies it into their own.
+A run's cards load their modules from wherever the realm's cards adopt from,
+as they do for any visitor. Which realms those are is the administrators'
+choice. A module from a public realm already runs in every visitor's
+browser, administrators' included, with each visitor's full sessions. A run
+token reaches less than those sessions do: the realms the run names, within
+the payer's caps, until the run's time limit, with every call checked on the
+server. Refusing those modules in a run would guard the narrower token more
+tightly than the platform guards the wider sessions.
 
 Who can change a realm's own modules is its administrators' decision. A
 policy grant that gives write to module source widens who can change the
@@ -280,8 +295,7 @@ and so can a run that acts as one. A run is unattended and handles
 third-party data and webhook payloads, so it must not be able to change who
 can reach its realm, or widen the declaration that bounds its next run.
 ADR 021 §1.6 sets the same limit for OAuth tokens, which also act as a
-person. A card that loads a module from another realm would be refused on
-every run, so it is refused once, when it is switched on.
+person.
 
 A realm server knows who administers only the realms it serves, and a run's
 token is checked by the realm server that minted it, so a named realm is one
@@ -298,11 +312,10 @@ realm, and switching on is that administrator's consent. Asking again at each
 admission and each call stops a run in the payer's name as soon as the payer
 loses that standing, as §1.5 does for the automation's own realm.
 
-A named realm's modules are written by that realm's administrators, who need
-no permission in the automation's realm, so loading them would give their
-code the payer's authority in the run (§1.2). Data needs no module: the realm
-serves its card documents with their computed fields, and its index answers
-searches. So a run reads a named realm as data and loads nothing from it.
+A run reads a named realm with its own token, so the tab holds no session
+there that page code could take. Data needs no module: the realm serves its
+card documents with their computed fields, and its index answers searches.
+So a run reads a named realm as data.
 
 Realms commit separately, each under its own write lock and index pass, so no
 one database transaction covers a run's writes to two realms, and undoing a
@@ -334,9 +347,12 @@ lists the automations that reach it.
   the run's writes while its script still runs.
 - **Several identities' or realms' runs in one tab.** Module code loaded for
   one run could use another run's token, for another payer or realm.
-- **Load modules from any public realm.** Their owners need no permission in
-  the automation's realm, yet their code would run with the payer's
-  authority.
+- **Load modules only from the automation's realm and the base and catalog
+  realms, and refuse switching on a card that loads one from elsewhere.** A
+  module from another realm already runs in every visitor's browser with
+  their full sessions. Refusing it in a run guards the narrower run token
+  more tightly than those sessions, and stops automations whose cards adopt
+  from realms their administrators chose.
 - **Refuse a run, or switching an automation on, while a policy grant can
   write a module the run loads.** Granting write to module source is the
   realm administrators' choice, and its risk comes with it, runs included.
@@ -367,11 +383,5 @@ lists the automations that reach it.
 - **The payer's ordinary session for the other realms.** It reaches every
   realm the payer can, with nothing tying a call to the run or its
   declaration.
-- **Loading a named realm's card modules into the tab.** That realm's
-  administrators would run code with the payer's authority in the run.
 - **One commit across every realm.** No transaction spans realms, which can
   live on different realm servers.
-
-## 4. Remediation
-
-Known gaps are listed in [remediation/026.md](remediation/026.md).
