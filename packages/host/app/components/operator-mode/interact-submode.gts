@@ -310,9 +310,17 @@ export default class InteractSubmode extends Component {
       });
     }
     let localId = instance[localIdSymbol];
+    // Opened to read where the card's realm isn't writable, as a grant to
+    // create can place it: the store saves edits only in a realm this
+    // session may write.
+    let format =
+      opts?.cardModeAfterCreation ??
+      (opts?.realmURL && !this.realm.canWrite(opts.realmURL.href)
+        ? 'isolated'
+        : 'edit');
     let newItem = new StackItem({
       id: localId,
-      format: opts?.cardModeAfterCreation ?? 'edit',
+      format,
       request: new Deferred(),
       stackIndex,
       type: 'card',
