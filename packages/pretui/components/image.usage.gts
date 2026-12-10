@@ -37,6 +37,10 @@ export class ImageUsage extends Component {
   get fallback() {
     return this.useFallback ? PHOTO : undefined;
   }
+  // left unset at the default, so a knob on an ancestor would still apply
+  get positionArg() {
+    return this.position === 'center' ? undefined : this.position;
+  }
   get fitArg() {
     return this.fit as 'cover' | 'contain';
   }
@@ -61,7 +65,7 @@ export class ImageUsage extends Component {
             @alt={{this.alt}}
             @ratio={{this.ratio}}
             @fit={{this.fitArg}}
-            @position={{this.position}}
+            @position={{this.positionArg}}
             @fallback={{this.fallback}}
             @preview={{this.preview}}
             @bordered={{true}}

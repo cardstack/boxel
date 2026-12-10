@@ -26,7 +26,7 @@ Element: HTMLDivElement
 
 **The frame is reserved first.** Image renders inside an **AspectRatio**, so its box has its final shape before the image decodes and nothing around it reflows (Law 8). Without `@ratio`, `@width` / `@height` supply one. Without those, it falls back to 4 / 3 instead of collapsing to zero height.
 
-**`@position` picks what survives the crop.** A `cover` crop is centered by default, so a tall picture loses as much off its top as off its bottom. `@position='top'` keeps the top edge, which is what a page screenshot wants: its header and title stay in frame. It takes any CSS `object-position` (`'top'`, `'left center'`, `'center 30%'`), and under `contain` it sets where the letterboxed picture sits. A value that fails the kit's CSS guard is dropped and the crop stays centered.
+**`@position` picks what survives the crop.** A `cover` crop is centered by default, so a tall picture loses as much off its top as off its bottom. `@position='top'` keeps the top edge, which is what a page screenshot wants: its header and title stay in frame. It takes any CSS `object-position` (`'top'`, `'left center'`, `'center 30%'`), and under `contain` it sets where the letterboxed picture sits. A value that fails the kit's CSS guard is dropped and the crop stays centered. The preview dialog shows the whole picture, so `@position` doesn't apply there.
 
 **`@alt` is required, and empty is a decision.** There is no default alt. `@alt=''` renders a decorative `<img alt="">`, and any other value is the image's accessible name.
 
