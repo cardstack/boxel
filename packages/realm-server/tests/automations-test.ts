@@ -1546,7 +1546,27 @@ module(basename(import.meta.filename), function () {
 
       test('deleting the realm removes its automations, so a realm made at the same URL starts with none on', async function (assert) {
         await switchOn();
-        await removeRealmDatabaseArtifacts({ dbAdapter, realmURL: REALM });
+        await removeRealmDatabaseArtifacts({
+          dbAdapter,
+          realmURL: REALM,
+          virtualNetwork: new VirtualNetwork(),
+        });
+        assert.strictEqual(
+          await getAutomation(dbAdapter, AUTOMATION),
+          undefined,
+        );
+      });
+
+      test('deleting the realm removes its automations when it is served at another URL than the one they name it by', async function (assert) {
+        await switchOn();
+        let servedAt = 'http://127.0.0.1:4444/served-automations/';
+        await removeRealmDatabaseArtifacts({
+          dbAdapter,
+          realmURL: servedAt,
+          virtualNetwork: {
+            unresolveURL: (url: string) => rri(url === servedAt ? REALM : url),
+          },
+        });
         assert.strictEqual(
           await getAutomation(dbAdapter, AUTOMATION),
           undefined,
@@ -2787,6 +2807,7 @@ module(basename(import.meta.filename), function () {
           let readers = await removeRealmDatabaseArtifacts({
             dbAdapter,
             realmURL: ROSTER_URL,
+            virtualNetwork: new VirtualNetwork(),
           });
           assert.deepEqual(readers, [AUTOMATION]);
           assert.deepEqual(
