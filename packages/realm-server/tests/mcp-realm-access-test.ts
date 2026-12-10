@@ -71,6 +71,8 @@ const MCP = buildRegistry(SERVER).find(
   (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
 ) as OAuthResource;
 
+// No realm is mounted here, so no URL names one: a call that names a realm
+// is not found.
 function mcpHost(db: PgAdapter): InProcessRealmAccessHost {
   let { dbAdapter, matrixServerName, serverURL } = clearedDepsFor(db, SERVER);
   return {
@@ -79,6 +81,7 @@ function mcpHost(db: PgAdapter): InProcessRealmAccessHost {
     matrixServerName,
     serverURL,
     oauthResource: { scopes: MCP.scopes },
+    realmFor: async () => undefined,
   };
 }
 
@@ -140,6 +143,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   let harness: RealmAccessHarness<RealmServerMcpCaller> = {
     access: () => inProcessRealmAccess(mcpHost(db)),
+    served: ['listDirectory'],
     async userWith(seeds: readonly WorkspaceSeed[], { readOnly = false } = {}) {
       let user = await registerListUser('mcp-access');
       // The `users` row admits only a user with a Boxel account here.

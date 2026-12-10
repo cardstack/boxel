@@ -1,4 +1,5 @@
 import { bearerChallenge } from './lib/oauth-provider/resource.ts';
+import { findOrMountRealm } from './lib/realm-routing.ts';
 import type {
   ChangeJournal,
   DBAdapter,
@@ -460,6 +461,12 @@ export function createRoutes(args: CreateRoutesArgs) {
         matrixAdminUsername: args.matrixAdminUsername,
         matrixAdminPassword: args.matrixAdminPassword,
       },
+      realmFor: (url) =>
+        findOrMountRealm(url, {
+          realms: args.realms,
+          reconciler: args.reconciler,
+          dbAdapter: args.dbAdapter,
+        }),
     });
   }
 

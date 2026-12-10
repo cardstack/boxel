@@ -1,4 +1,5 @@
 import type { IncomingMessage } from 'http';
+import type { Realm } from '@cardstack/runtime-common';
 import type Koa from 'koa';
 import type Router from '@koa/router';
 import { CLIENT_IP_HEADER } from '@cardstack/runtime-common';
@@ -46,6 +47,8 @@ export interface OAuthRouteDeps extends ConsentRouteDeps {
   // This realm server's URL, which the realm server's Clear judges a bot's
   // own namespace by.
   serverURL: string;
+  // The realm this server serves that holds a URL, mounted.
+  realmFor: (url: URL) => Promise<Realm | undefined>;
 }
 
 // Registers the provider's routes on the realm server's router. The library
@@ -89,7 +92,7 @@ export function registerOAuthProviderRoutes(
     resourceController,
     mcpTools,
   }: OAuthProviderService,
-  { workspaceList, serverURL, ...consentDeps }: OAuthRouteDeps,
+  { workspaceList, serverURL, realmFor, ...consentDeps }: OAuthRouteDeps,
 ) {
   let { handleConsentDetails, handleConsentDecision } =
     consentHandlers(consentDeps);
@@ -153,6 +156,7 @@ export function registerOAuthProviderRoutes(
         matrixServerName: workspaceList.matrixClient.serverName,
         serverURL,
         oauthResource: { scopes: resource.scopes },
+        realmFor,
       }),
     });
     router.post(

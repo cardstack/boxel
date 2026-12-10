@@ -300,13 +300,15 @@ export function emitPolicySnapshotRead(event: PolicySnapshotReadEvent): void {
 
 // What reached the gate: the request surface an invocation arrived on, and the
 // route on it. `internal` is a dispatch made by the realm itself, which names
-// no surface.
+// no surface. `mcp` is a call through the connector's `/mcp` resource (ADR
+// 057), whose route is the operation's descriptor name.
 export type PolicyTransport =
   | 'envelope'
   | 'card-json'
   | 'byte-route'
   | 'explain'
-  | 'internal';
+  | 'internal'
+  | 'mcp';
 
 export interface PolicyRoute {
   transport: PolicyTransport;
@@ -320,6 +322,19 @@ export const INTERNAL_ROUTE: PolicyRoute = Object.freeze({
   transport: 'internal' as const,
   route: 'internal',
 });
+
+// The route a procedure records its gate's decisions under: the HTTP route
+// its adapter names, or, for a call that came in through `/mcp`, the `mcp`
+// transport and the operation's name.
+export function policyRouteFor(
+  clearance: { via?: 'mcp' },
+  operation: string,
+  httpRoute: PolicyRoute,
+): PolicyRoute {
+  return clearance.via === 'mcp'
+    ? { transport: 'mcp', route: operation }
+    : httpRoute;
+}
 
 // Why the gate decided as it did. A refusal before any predicate ran names the
 // rule it refused under, as an explain reports it (`GateTraceRefusal`);

@@ -27,7 +27,12 @@ import {
   isRefusal,
   type Refusal,
 } from '@cardstack/runtime-common/realm-procedures/refusal';
-import type { ReachableRealm } from '@cardstack/runtime-common';
+import type { ReachableRealm, Realm } from '@cardstack/runtime-common';
+import { isRefused } from '@cardstack/runtime-common/realm';
+import {
+  LIST_DIRECTORY,
+  listDirectory,
+} from '@cardstack/runtime-common/realm-procedures/procedures/list-directory';
 import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
 import { pseudonym } from './oauth-provider/events.ts';
 import { clear, type ClearHost } from '../realm-procedures/clear.ts';
@@ -39,14 +44,81 @@ import {
 
 const log = logger(MCP_CHANNEL);
 
-// What the access serves its calls with: each procedure's host, and what
-// the realm server's Clear asks, for the `/mcp` resource's scopes.
-export type InProcessRealmAccessHost = ListWorkspacesHost & ClearHost;
+// What the access serves its calls with: each procedure's host, what the
+// realm server's Clear asks, for the `/mcp` resource's scopes, and the realm
+// this server serves that holds a URL, mounted, for a call that names one.
+export type InProcessRealmAccessHost = ListWorkspacesHost &
+  ClearHost & {
+    realmFor(url: URL): Promise<Realm | undefined>;
+  };
 
 export function inProcessRealmAccess(
   host: InProcessRealmAccessHost,
 ): RealmAccess<RealmServerMcpCaller> {
   return realmAccessWith<RealmServerMcpCaller>({
+    // Through the realm's own Clear, as the directory route is, and then its
+    // procedure, so the tool and the route give one answer for one user (ADR
+    // 057 §1.1). A URL no realm on this server holds is not found.
+    async listDirectory(input, caller) {
+      let url: URL;
+      try {
+        url = new URL(input.url);
+      } catch {
+        return {
+          refused: 'invalid-input',
+          message: `${input.url} is not a URL`,
+        };
+      }
+      let { requester } = caller;
+      let resource = host.oauthResource;
+      if (requester.kind !== 'user' || !requester.oauth || !resource) {
+        throw new Error('/mcp called a realm without an OAuth caller');
+      }
+      try {
+        let realm = await host.realmFor(url);
+        if (!realm) {
+          return {
+            refused: 'not-found',
+            message: `no workspace on this server holds ${input.url}`,
+          };
+        }
+        let cleared = await realm.clear({
+          requester: { ...requester, oauth: requester.oauth },
+          entry: {
+            kind: 'mcp',
+            descriptor: LIST_DIRECTORY,
+            input,
+            url: input.url,
+            resource,
+          },
+        });
+        if (isRefused(cleared)) {
+          return connectorRefusal(cleared.outcome);
+        }
+        let listing = await listDirectory(
+          input,
+          cleared.outcome,
+          realm.procedureHost,
+        );
+        // The route answers this 404.
+        if (!listing) {
+          return {
+            refused: 'not-found',
+            message: `there is no directory at ${input.url}`,
+          };
+        }
+        return listing;
+      } catch (e: any) {
+        log.error(
+          `could not list a directory for user ${pseudonym(caller.oauthCaller.userId)}; the error is in Sentry`,
+        );
+        Sentry.captureException(e);
+        return {
+          refused: 'unavailable',
+          message: 'The directory could not be listed. Try again.',
+        };
+      }
+    },
     async listWorkspaces(_input, caller) {
       let outcome;
       try {
