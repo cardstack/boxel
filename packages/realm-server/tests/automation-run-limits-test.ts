@@ -633,6 +633,32 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('a later pass of a run that waited on a batch, whose person loses direct write, is refused its next resolve, which puts the run back to waiting', async function (assert) {
+      let { token, run } = await runOf(ROOMY);
+      await dbAdapter.execute(
+        `UPDATE automation_runs SET overlay_base_attempt = attempt WHERE id = $1`,
+        { bind: [run.id] },
+      );
+      await dbAdapter.execute(
+        `INSERT INTO automation_run_journals (run_id, entries, chars, job_input) VALUES ($1, '[]'::jsonb, 0, '{}'::jsonb)`,
+        { bind: [run.id] },
+      );
+      await dbAdapter.execute(
+        `UPDATE realm_user_permissions SET write = false WHERE realm_url = $1 AND username = $2`,
+        { bind: [realmURL.href, OWNER] },
+      );
+
+      let refused = await resolve(token);
+      assert.strictEqual(refused.status, 403, JSON.stringify(refused.body));
+      assert.strictEqual(forwarded.length, 0, 'nothing was forwarded');
+      let row = (await getAutomationRun(dbAdapter, run.id))!;
+      assert.deepEqual(
+        [row.state, row.errorReason, row.overlayBaseAttempt],
+        ['waiting', null, run.attempt],
+        'the run waits with the base its batch left',
+      );
+    });
+
     test('a resolve past the aiCredits cap is refused and ends the run', async function (assert) {
       let { token, run } = await runOf(NO_AI);
       let response = await resolve(token);

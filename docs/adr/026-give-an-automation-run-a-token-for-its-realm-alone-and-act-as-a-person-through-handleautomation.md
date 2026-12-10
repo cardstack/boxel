@@ -132,7 +132,8 @@ from the tab. Each automation call MUST be recorded in `key_uses` with
 Every call and write of a run MUST take the full permission check as the
 run's identity (ADR 006). The run's identity MUST be a direct writer of the
 automation's realm when the run is admitted and at each of the run's calls,
-and a call that finds it is not MUST end the run. That MUST be confirmed
+and a call that finds it is not MUST stop the run: end it, or hold a run
+that has waited on a batch as ADR 030 §1.5 says. That MUST be confirmed
 again just before the run's writes commit. A run MUST NOT act as the realm's own
 user, as a service identity, or through `assume-user`. A policy grant MUST
 NOT make a user a payer or a run's identity.
@@ -155,6 +156,10 @@ realm. A run's admission MUST check it again for the run's identity, and a
 refusal of the payer MUST pause the automation. `Realm.handleAutomation` on
 a named realm MUST refuse a call unless the run's identity is a direct
 writer of that realm.
+
+A run's `callApi` calls MUST go only to the automation's own realm, where
+they are metered (§1.4). A named realm MUST refuse a run's `callApi`, whatever
+the access the card gives it, before the call is counted or sent.
 
 The caps snapshot MUST record the realms the payer agreed to and the access
 of each (ADR 028 §1.3). A card edit that names a realm the snapshot lacks, or
