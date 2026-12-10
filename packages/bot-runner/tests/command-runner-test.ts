@@ -225,6 +225,9 @@ module('command runner', () => {
             },
           ];
         }
+        if (sql.includes('FROM bot_registrations WHERE id =')) {
+          return [{ username: '@alice:localhost' }];
+        }
         if (/SELECT EXISTS \(SELECT 1 FROM users/i.test(sql)) {
           return [{ user_exists: false }];
         }
@@ -314,6 +317,69 @@ module('command runner', () => {
       'http://localhost:4201/test/',
       'http://localhost:4201/alice-notes/',
     ]);
+  });
+
+  test("a trigger another user sends runs without the realms the registration's owner names", async (assert) => {
+    let publishedJobs: { args: RunCommandArgs }[] = [];
+    let queuePublisher: QueuePublisher = {
+      publish: async (job: unknown) => {
+        publishedJobs.push(job as { args: RunCommandArgs });
+        return {
+          id: 1,
+          done: Promise.resolve({ status: 'ready', cardResultString: '{}' }),
+        } as any;
+      },
+      destroy: async () => {},
+    };
+    let dbAdapter = {
+      kind: 'pg',
+      notify: async () => {},
+      isClosed: false,
+      execute: async (sql: string) => {
+        if (sql.includes('FROM bot_commands WHERE bot_id =')) {
+          return [
+            {
+              command_filter: {
+                type: 'matrix-event',
+                event_type: 'app.boxel.bot-trigger',
+                content_type: 'summarize-notes',
+              },
+              command: '@cardstack/catalog/commands/summarize-notes/default',
+              realms: ['http://localhost:4201/alice-notes/'],
+            },
+          ];
+        }
+        if (sql.includes('FROM bot_registrations WHERE id =')) {
+          return [{ username: '@alice:localhost' }];
+        }
+        return [];
+      },
+      close: async () => {},
+      getColumnNames: async () => [],
+      withWriteLock: async (_url, fn) => fn(undefined),
+      withFileWriteLocks: async (_url, _paths, fn) => fn(() => {}),
+      withUserCostLock: async (_userId, fn) => fn(),
+      withTransaction: async (fn) => fn(async () => []),
+    } as DBAdapter;
+
+    let commandRunner = new CommandRunner(dbAdapter, queuePublisher);
+    await commandRunner.maybeEnqueueCommand(
+      '@bob:localhost',
+      {
+        type: 'summarize-notes',
+        realm: 'http://localhost:4201/bob-work/',
+        userId: '@bob:localhost',
+        input: { noteId: 'http://localhost:4201/bob-work/Note/1' },
+      },
+      'bot-registration-1',
+    );
+
+    assert.strictEqual(publishedJobs.length, 1, 'published one job');
+    assert.strictEqual(
+      publishedJobs[0].args.realms,
+      null,
+      "the job names none of the owner's realms",
+    );
   });
 
   test('handles pr-listing-create with branch, commit, and PR', async (assert) => {

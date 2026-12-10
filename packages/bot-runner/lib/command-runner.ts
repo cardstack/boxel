@@ -141,7 +141,11 @@ export class CommandRunner {
         realmURL,
         command,
         commandInput: eventContent.input as Record<string, unknown>,
-        realms: commandRegistration?.realms ?? null,
+        realms: await this.realmsForRunner(
+          commandRegistration?.realms ?? null,
+          registrationId,
+          runAs,
+        ),
       });
     } catch (error) {
       let level = isSubmissionRejection(error)
@@ -154,6 +158,26 @@ export class CommandRunner {
       });
       throw error;
     }
+  }
+
+  // The realms a registration names are its owner's to name: a run holds a
+  // session for each, so they reach a run only when the owner is the one
+  // running the command. A trigger another user sends runs with the realm it
+  // names alone, so the registration's command never holds that user's
+  // sessions for realms the user didn't choose.
+  private async realmsForRunner(
+    realms: string[] | null,
+    registrationId: string,
+    runAs: string,
+  ): Promise<string[] | null> {
+    if (!realms) {
+      return null;
+    }
+    let rows = await query(this.dbAdapter, [
+      `SELECT username FROM bot_registrations WHERE id = `,
+      param(registrationId),
+    ]);
+    return rows[0]?.username === runAs ? realms : null;
   }
 
   private async getCommandsForRegistration(

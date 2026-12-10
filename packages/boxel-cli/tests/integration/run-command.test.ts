@@ -14,6 +14,8 @@ import {
   createTestHome,
   setupTestProfile,
   createTestRealmViaCli,
+  getTestDbAdapter,
+  TEST_REALM_SERVER_URL,
 } from '../helpers/integration.ts';
 import { runBoxel } from '../helpers/run-boxel.ts';
 
@@ -122,6 +124,36 @@ describe('run-command (integration)', () => {
     expect(res.ok, res.stderr).toBe(true);
     let result = res.json<RunCommandResult>();
     expect(result.status).toBe('ready');
+  });
+
+  it('--with-realm names a realm the server holds the command to', async () => {
+    // A realm only someone else may read: the server refuses a command that
+    // names it, and the refusal can only come from the flag reaching it.
+    let privateRealmUrl = `${TEST_REALM_SERVER_URL}/someone-else/private/`;
+    await getTestDbAdapter()!.execute(
+      `INSERT INTO realm_user_permissions (realm_url, username, read, write, realm_owner)
+       VALUES ($1, $2, true, true, true)`,
+      { bind: [privateRealmUrl, '@someone-else:localhost'] },
+    );
+
+    let res = await runBoxel(
+      [
+        'run-command',
+        '@cardstack/boxel-host/commands/get-card-type-schema/default',
+        '--realm',
+        realmUrl,
+        '--with-realm',
+        privateRealmUrl,
+        '--json',
+      ],
+      { home },
+    );
+    expect(res.ok).toBe(false);
+    let result = res.json<RunCommandResult>();
+    expect(result.status).toBe('error');
+    expect(result.error).toContain(
+      `does not have permissions in ${privateRealmUrl}`,
+    );
   });
 
   it('sends the realms it names', async () => {

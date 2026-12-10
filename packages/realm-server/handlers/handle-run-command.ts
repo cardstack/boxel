@@ -9,7 +9,7 @@ import type {
 } from '@cardstack/runtime-common';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import {
-  MAX_NAMED_REALMS,
+  parseNamedRealms,
   prepareRunCommand,
 } from '@cardstack/runtime-common/run-command-request';
 import { userInitiatedPriority } from '@cardstack/runtime-common/queue';
@@ -110,29 +110,18 @@ export default function handleRunCommand({
       );
     }
 
-    let { realmURL, command, commandInput, realms } = attrs;
+    let { realmURL, command, commandInput } = attrs;
     if (!realmURL || typeof realmURL !== 'string') {
       return sendResponseForBadRequest(ctxt, 'realmURL is required');
     }
     if (!command || typeof command !== 'string') {
       return sendResponseForBadRequest(ctxt, 'command is required');
     }
-    if (
-      realms != null &&
-      (!Array.isArray(realms) ||
-        !realms.every((realm) => typeof realm === 'string'))
-    ) {
-      return sendResponseForBadRequest(
-        ctxt,
-        'realms must be an array of realm URLs',
-      );
+    let parsedRealms = parseNamedRealms(attrs.realms);
+    if (!parsedRealms.ok) {
+      return sendResponseForBadRequest(ctxt, parsedRealms.error);
     }
-    if (realms != null && realms.length > MAX_NAMED_REALMS) {
-      return sendResponseForBadRequest(
-        ctxt,
-        `realms names at most ${MAX_NAMED_REALMS} realms`,
-      );
-    }
+    let realms = parsedRealms.realms;
 
     // The authenticated user from JWT middleware
     let user = requestUser(ctxt);
@@ -182,7 +171,7 @@ export default function handleRunCommand({
         runAs: userId,
         command,
         commandInput: commandInput ?? null,
-        realms: realms ?? null,
+        realms,
       });
       if (outcome.ok) {
         result = await prerenderer.runCommand({
