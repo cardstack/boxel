@@ -10,6 +10,7 @@ import {
 } from '@cardstack/runtime-common/automation-webhook-runs';
 import type { RealmResourceIdentifier } from '@cardstack/runtime-common/realm-identifiers';
 import { enqueueRunCommandJob } from '@cardstack/runtime-common/jobs/run-command';
+import { parseNamedRealms } from '@cardstack/runtime-common/run-command-request';
 import { userInitiatedPriority } from '@cardstack/runtime-common/queue';
 import {
   fetchRequestFromContext,
@@ -116,7 +117,7 @@ export default function handleWebhookReceiverRequest(
     let commandRows;
     try {
       commandRows = await query(dbAdapter, [
-        `SELECT id, incoming_webhook_id, command, command_filter`,
+        `SELECT id, incoming_webhook_id, command, command_filter, realms`,
         `FROM webhook_commands WHERE incoming_webhook_id = `,
         param(webhookId),
       ]);
@@ -189,6 +190,16 @@ export default function handleWebhookReceiverRequest(
         continue;
       }
 
+      // The realms the registration names, which the run holds a session
+      // for besides `realmURL`, each held to the webhook owner's permissions.
+      let namedRealms = parseNamedRealms(commandRow.realms);
+      if (!namedRealms.ok) {
+        console.error(
+          `Webhook command ${commandURL} names realms that cannot be read, skipping: ${namedRealms.error}`,
+        );
+        continue;
+      }
+
       let runAs = webhook.username as string;
 
       try {
@@ -199,7 +210,7 @@ export default function handleWebhookReceiverRequest(
             runAs,
             command: commandURL,
             commandInput,
-            realms: null,
+            realms: namedRealms.realms,
             dedupeKey: null,
           },
           queue,
@@ -332,7 +343,9 @@ async function startAutomationRuns(
       );
     } else if (outcome.kind === 'paused') {
       console.warn(
-        `Automation ${outcome.automationId} paused: the owner of webhook ${delivery.webhookPath} is no longer a direct writer of its realm`,
+        outcome.reason === 'webhook-owner-lost-access'
+          ? `Automation ${outcome.automationId} paused: the owner of webhook ${delivery.webhookPath} is no longer a direct writer of its realm`
+          : `Automation ${outcome.automationId} paused on a delivery to webhook ${delivery.webhookPath}: ${outcome.reason}`,
       );
     } else if (outcome.kind === 'skipped' && outcome.reason === 'unreadable') {
       console.warn(

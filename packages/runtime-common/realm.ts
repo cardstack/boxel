@@ -247,6 +247,8 @@ import { readJobEvent, runChangeReporter } from './automation-run-events.ts';
 import {
   automationTouchedBy,
   switchedOnAutomationNamesScript,
+  switchedOnAutomationScripts,
+  type SwitchedOnAutomationRealm,
 } from './automation-index-hook.ts';
 import {
   automationsInRealm,
@@ -10699,20 +10701,11 @@ export class Realm {
           }),
           namesAutomationScript: (url) =>
             switchedOnAutomationNamesScript({
-              dbAdapter: this.#dbAdapter,
-              definitionLookup: this.#definitionLookup,
-              virtualNetwork: this.#virtualNetwork,
-              realmURL: this.url,
+              ...this.#switchedOnAutomationRealm(),
               fileURL: url.href,
-              readCardDocument: async (cardURL) => {
-                let card = new URL(`${cardURL}.json`);
-                return this.paths.inRealm(card)
-                  ? await this.operationCore.readFileAsText(
-                      this.paths.local(card),
-                    )
-                  : undefined;
-              },
             }),
+          automationScripts: () =>
+            switchedOnAutomationScripts(this.#switchedOnAutomationRealm()),
         },
         targetRealm: (href) => this.#targetRealm(href),
         // Compiled as this realm's own policy cache compiles the card its
@@ -27001,6 +26994,23 @@ export class Realm {
       policyCard: async () => (await this.getRealmPolicy())?.card,
       revisitCard: (file, realmURL) => this.#revisitPolicyCard(file, realmURL),
     });
+  }
+
+  // Where the realm's switched-on automations, and the scripts they name, are
+  // looked up: the automation rows, the index, and the stored card documents.
+  #switchedOnAutomationRealm(): SwitchedOnAutomationRealm {
+    return {
+      dbAdapter: this.#dbAdapter,
+      definitionLookup: this.#definitionLookup,
+      virtualNetwork: this.#virtualNetwork,
+      realmURL: this.url,
+      readCardDocument: async (cardURL) => {
+        let card = new URL(`${cardURL}.json`);
+        return this.paths.inRealm(card)
+          ? await this.operationCore.readFileAsText(this.paths.local(card))
+          : undefined;
+      },
+    };
   }
 
   // What compiling a policy reads, for the realm's own policy cache, for a

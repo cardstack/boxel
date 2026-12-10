@@ -13,12 +13,15 @@ import {
 import { settledWithin, STAGING_WIDTH } from './coordinator.ts';
 import {
   canonicalizeTarget,
+  loadPolicyToGate,
   newOperationScope,
   resolveGatedOperation,
   rootLanding,
   resolveOperation,
   resolvedTypeOf,
   resolvesToWrite,
+  updatesStoredFile,
+  updateTurnsOnStoredFile,
   type CoarseDeclined,
   type GatedOperation,
   type OperationCore,
@@ -27,7 +30,11 @@ import {
 } from './dispatch.ts';
 import { needsActor } from './envelope.ts';
 import { GateTrace } from './gate-trace.ts';
-import { isRealmPathRef, storedWriteRefusal } from './gate.ts';
+import {
+  isRealmPathRef,
+  storedWriteRefusal,
+  type LoadedPolicy,
+} from './gate.ts';
 import { ANONYMOUS_ACTOR } from './anonymous-actor.ts';
 import { grantedPaths } from './granted-paths.ts';
 import { principalQueryScope, type SearchPrincipal } from './policy-query.ts';
@@ -300,13 +307,27 @@ async function decide(
     // search instead. That is the gate's own word for why it refused, read
     // off the resolution the pair makes anyway.
     let trace = bare ? new GateTrace() : undefined;
+    let gateScope = trace ? pairScope.derive({ trace }) : pairScope;
+    // An `update` of a file is judged as the file stored at its URL, as the
+    // verbatim write routes that carry it out judge it, whatever its extension
+    // names (see `updatesStoredFile`). For a caller whose writes the policy
+    // judges, the policy the gate decides on is loaded first, so an update no
+    // grant covers at the path reads nothing stored there.
+    let loaded: LoadedPolicy | undefined;
+    let asFile = false;
+    if (check.operation === 'update' && updateTurnsOnStoredFile(core, target)) {
+      if (gateScope.coarseDeclined !== 'none') {
+        loaded = await loadPolicyToGate(core, gateScope, check.operation);
+      }
+      asFile = await updatesStoredFile(core, target, gateScope, loaded);
+    }
     let gated: GatedOperation;
     try {
       gated = await resolveGatedOperation(
         core,
         target,
         check.operation,
-        trace ? pairScope.derive({ trace }) : pairScope,
+        gateScope,
         {
           // Where the create the pair asks about would land: where it is
           // aimed, judged as the create itself would be, with the realm
@@ -315,6 +336,8 @@ async function decide(
             ...aimOf(check),
             ...(bare ? { mintIds: true } : {}),
           }),
+          ...(asFile ? { asFile: true as const } : {}),
+          ...(loaded ? { loaded } : {}),
         },
       );
     } catch (e: unknown) {

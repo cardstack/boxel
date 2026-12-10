@@ -18,6 +18,7 @@
    command TEXT NOT NULL,
    command_filter BLOB NOT NULL,
    created_at NOT NULL,
+   realms BLOB,
    PRIMARY KEY ( id ) 
 );
 
@@ -184,9 +185,9 @@
    error_doc BLOB,
    rendered_at,
    diagnostics BLOB,
-   captures BLOB,
    job_id INTEGER,
    staging_id TEXT NOT NULL,
+   captures BLOB,
    rendered_against_url TEXT,
    PRIMARY KEY ( realm_url, staging_id, url, type ) 
 );
@@ -311,5 +312,6 @@
    command_filter BLOB,
    created_at NOT NULL,
    updated_at NOT NULL,
+   realms BLOB,
    PRIMARY KEY ( id ) 
 );

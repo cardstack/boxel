@@ -67,7 +67,6 @@ import {
   policyIssueSeverity,
   unshareableFormatsOf,
   type BaseOperation,
-  type OperationDefinition,
   type OperationQueryFilterTemplate,
   type PolicyIssue,
   type PolicyIssueCode,
@@ -830,9 +829,10 @@ interface Compilation {
   inputs: string[];
   // What the governed realm held under each rule type compiling read it for:
   // a type whose grants' filters read a field, which a grant's
-  // `misreadingTypes` were chosen from, and a type the realm doesn't define
-  // whose `read` or `query` grants the code check judged by the realm's own
-  // types under it (`module-not-granted`).
+  // `misreadingTypes` were chosen from, a type whose grants on a create were
+  // checked against the directories its descendants declare, and a type the
+  // realm doesn't define whose `read` or `query` grants the code check judged
+  // by the realm's own types under it (`module-not-granted`).
   subtypes: { targetType: ResolvedCodeRef; keys: string[] }[];
   // The realm settings compiling read, each as `stableStringify` writes its
   // value (`undefined` where the realm doesn't set it), to check a grant on a
@@ -883,9 +883,6 @@ interface Refresh {
 // with the same path math. One that doesn't lands it under the type the
 // caller's document adopts, which may be any type under the rule's, so its
 // paths miss only where they share no path with `<directory>/`.
-//
-// Only the declarations of the rule's own type are read, so a descendant
-// that declares its own create with a directory is not checked here.
 async function missedDeclaredDirectory(
   declared: DeclaredDirectory,
   mints: CodeRef | undefined,
@@ -941,6 +938,22 @@ async function missedDeclaredDirectory(
     rule,
     grant,
   };
+}
+
+// The descendants that declare a create, as an issue names them: "Survey
+// declares it", "Survey and Poll declare it". A name two of them share is
+// told apart by its module.
+function declaredByList(types: ResolvedCodeRef[]): string {
+  let names = types.map(({ module, name }) =>
+    types.filter((other) => other.name === name).length > 1
+      ? `${name} from ${module}`
+      : name,
+  );
+  let listed =
+    names.length === 1
+      ? names[0]
+      : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  return `${listed} ${names.length === 1 ? 'declares' : 'declare'} it`;
 }
 
 // A realm setting's value as a compilation records it.
@@ -1288,6 +1301,27 @@ async function compileDocument(
     return all;
   };
 
+  // The types the governed realm holds cards of that descend from `codeRef`,
+  // read once per type. The realm's rows are an input from the first read,
+  // since a card of a new descendant can change what the policy compiles to.
+  let typesHeldUnder = async (codeRef: ResolvedCodeRef) => {
+    let read = subtypes.find(
+      ({ targetType }) => env.typeKey(targetType) === env.typeKey(codeRef),
+    );
+    if (read) {
+      return read.keys;
+    }
+    if (!inputs.includes(env.realmURL)) {
+      inputs.push(env.realmURL);
+      onInput(env.realmURL);
+    }
+    // Read before the types under any rule, as a revalidation reads them.
+    heldTypes ??= (await env.instanceTypeKeys()).join('\n');
+    let keys = await env.instanceTypesUnder(codeRef);
+    subtypes.push({ targetType: codeRef, keys });
+    return keys;
+  };
+
   // A type's definition entry, recorded as an input of this compilation: a
   // change to the entry, or to the realm whose module defines the type, is a
   // change to what the policy compiles to. The types a rule names are read
@@ -1324,12 +1358,23 @@ async function compileDocument(
   // its branch of the closure unwalked rather than failing the whole policy.
   // Only a type nothing else read is recorded as diagnostic: one a rule or a
   // filter read already decides a grant, and fails the read as it would have.
+  // A diagnostic read is kept apart from `entries`, so a rule or a filter that
+  // reads the same type later reads it again, and fails on a lookup that
+  // throws rather than taking the diagnostic read's undefined.
+  let reached = new Map<
+    string,
+    Promise<{ definition: Definition; types: string[] } | undefined>
+  >();
   let readReachedType = (
     codeRef: ResolvedCodeRef,
   ): Promise<{ definition: Definition; types: string[] } | undefined> => {
     let key = `${codeRef.module}#${codeRef.name}`;
     if (entries.has(key)) {
       return readType(codeRef);
+    }
+    let earlier = reached.get(key);
+    if (earlier) {
+      return earlier;
     }
     let moduleURL = safeURL(codeRef.module, env);
     if (moduleURL && !inputs.includes(moduleURL)) {
@@ -1338,23 +1383,27 @@ async function compileDocument(
     }
     let read = fingerprintedEntry(codeRef, env).then(
       (found) => {
-        definitions.set(key, {
-          codeRef,
-          fingerprint: found?.fingerprint,
-          diagnostic: true,
-        });
+        if (!entries.has(key)) {
+          definitions.set(key, {
+            codeRef,
+            fingerprint: found?.fingerprint,
+            diagnostic: true,
+          });
+        }
         return found;
       },
       () => {
-        definitions.set(key, {
-          codeRef,
-          fingerprint: UNREADABLE,
-          diagnostic: true,
-        });
+        if (!entries.has(key)) {
+          definitions.set(key, {
+            codeRef,
+            fingerprint: UNREADABLE,
+            diagnostic: true,
+          });
+        }
         return undefined;
       },
     );
-    entries.set(key, read);
+    reached.set(key, read);
     return read;
   };
   // A grant on a query carries the search filter its predicate compiles to,
@@ -1523,6 +1572,110 @@ async function compileDocument(
     return unreadable ? { unreadable } : undefined;
   };
 
+  // For a grant on `operation` under a rule on `ruleType`, each directory a
+  // declared create of that name stores a caller's card in that the paths
+  // don't cover. The rule admits creating a card of any type under its own,
+  // and each such type answers `operation` with its own declaration, so the
+  // rule's type is read, and then every type under it the governed realm holds
+  // cards of. A declaration the rule's type makes is reported once, with no
+  // type named; one a descendant makes differently is reported with every
+  // type that makes it.
+  //
+  // The types under the rule's are read only where the rule's type declares
+  // `operation` itself. A grant on a create the rule's type only carries, as
+  // every card carries `create`, would otherwise read every type the realm
+  // holds cards of under a broad type, and fingerprint each again whenever the
+  // realm's index moves. Those types decide no grant, so each is read as the
+  // reach check reads one, and one that can't be read is left unchecked.
+  let missedDeclaredDirectories = async (
+    ruleType: ResolvedCodeRef,
+    ruleEntry: { definition: Definition; types: string[] },
+    operation: string,
+    specifiers: { rule?: PathSpecifier; grant?: PathSpecifier },
+  ): Promise<
+    {
+      missed: { where: string; rule: boolean; grant: boolean };
+      setting: string;
+      declaredBy: ResolvedCodeRef[];
+    }[]
+  > => {
+    // A create that declares where it stores its cards, and doesn't let a
+    // caller choose: the one whose grants' paths must cover that directory.
+    let declaredDirectoryOf = (definition: Definition) => {
+      let declared = ownOperation(definition, operation);
+      return declared?.base === 'create' &&
+        declared.directory &&
+        !declared.allowCreationPath
+        ? { directory: declared.directory, of: declared.of }
+        : undefined;
+    };
+    let declarations = new Map<
+      string,
+      {
+        declared: NonNullable<ReturnType<typeof declaredDirectoryOf>>;
+        declaredBy: ResolvedCodeRef[];
+      }
+    >();
+    let own = declaredDirectoryOf(ruleEntry.definition);
+    let ownKey = own ? stableStringify(own) : undefined;
+    if (own && ownKey) {
+      declarations.set(ownKey, { declared: own, declaredBy: [] });
+    }
+    let ownTypes = new Set([env.typeKey(ruleType), ruleEntry.types[0]]);
+    let descendants = ownOperation(ruleEntry.definition, operation)
+      ? await typesHeldUnder(ruleType)
+      : [];
+    for (let key of descendants) {
+      if (ownTypes.has(key)) {
+        continue;
+      }
+      let named = codeRefFromInternalKey(key);
+      let descendant = named
+        ? attempt(() => env.resolveCodeRef(named, cardURL))
+        : undefined;
+      let descendantEntry = descendant
+        ? await readReachedType(descendant)
+        : undefined;
+      let declared = descendantEntry
+        ? declaredDirectoryOf(descendantEntry.definition)
+        : undefined;
+      let declarationKey = declared ? stableStringify(declared) : undefined;
+      if (!descendant || !declared || !declarationKey) {
+        continue;
+      }
+      if (declarationKey === ownKey) {
+        continue;
+      }
+      let found = declarations.get(declarationKey);
+      if (found) {
+        found.declaredBy.push(descendant);
+      } else {
+        declarations.set(declarationKey, {
+          declared,
+          declaredBy: [descendant],
+        });
+      }
+    }
+    let misses = [];
+    for (let { declared, declaredBy } of declarations.values()) {
+      let missed = await missedDeclaredDirectory(
+        declared.directory,
+        declared.of,
+        specifiers,
+        await readSetting(declared.directory.setting),
+        env,
+      );
+      if (missed) {
+        misses.push({
+          missed,
+          setting: declared.directory.setting,
+          declaredBy,
+        });
+      }
+    }
+    return misses;
+  };
+
   let authored = attributes?.rules;
   if (authored != null && !Array.isArray(authored)) {
     return uncompilable('invalid-rule', 'rules', '`rules` should be a list');
@@ -1667,15 +1820,6 @@ async function compileDocument(
       if (paths === 'invalid') {
         continue;
       }
-      // A create that declares where it stores its cards, and doesn't let a
-      // caller choose: the one whose grants' paths must cover that directory.
-      let declaredCreate: OperationDefinition | undefined =
-        granted.base === 'create' && !isDefinitionFreeBaseOperation(operation)
-          ? ownOperation(definition, operation)
-          : undefined;
-      let declaredDirectory = declaredCreate?.allowCreationPath
-        ? undefined
-        : declaredCreate?.directory;
       // A target has to be under both the rule's paths and the grant's, so a
       // grant whose paths share none with its rule's admits nothing. It is
       // kept, since leaving it out would admit nothing either, and recorded,
@@ -1693,15 +1837,19 @@ async function compileDocument(
           )}), and a target has to be under both, so this grant never applies`,
         );
         outsidePolicyRulePaths.add(grantPath);
-      } else if ((policyRulePaths || paths) && declaredDirectory) {
-        let missed = await missedDeclaredDirectory(
-          declaredDirectory,
-          declaredCreate?.of,
-          { rule: policyRulePaths, grant: paths },
-          await readSetting(declaredDirectory.setting),
-          env,
-        );
-        if (missed) {
+      } else if (
+        (policyRulePaths || paths) &&
+        granted.base === 'create' &&
+        !isDefinitionFreeBaseOperation(operation)
+      ) {
+        for (let {
+          missed,
+          setting,
+          declaredBy,
+        } of await missedDeclaredDirectories(resolved, entry, operation, {
+          rule: policyRulePaths,
+          grant: paths,
+        })) {
           // The paths to change are the ones that miss: a grant's paths can't
           // widen past its rule's, so where only the rule's miss, the fix is
           // on the rule. The issue stays on the grant, so whatever reads a
@@ -1726,7 +1874,9 @@ async function compileDocument(
           issue(
             'grant-misses-declared-directory',
             path,
-            `\`${operation}\` stores the cards of callers who can't read the realm in ${missed.where}. ${whose} cover it, so such a caller can never create through this grant.\n\n${fix}, or the realm setting \`${declaredDirectory.setting}\` on the realm's config card, so they agree`,
+            `\`${operation}\`${
+              declaredBy.length > 0 ? `, as ${declaredByList(declaredBy)},` : ''
+            } stores the cards of callers who can't read the realm in ${missed.where}. ${whose} cover it, so such a caller can never create through this grant.\n\n${fix}, or the realm setting \`${setting}\` on the realm's config card, so they agree`,
           );
         }
       }
@@ -2007,14 +2157,7 @@ async function compileDocument(
     if (!targetTypeEntry) {
       continue;
     }
-    if (!inputs.includes(env.realmURL)) {
-      inputs.push(env.realmURL);
-      onInput(env.realmURL);
-    }
-    // Read before the types under any rule, as a revalidation reads them.
-    heldTypes ??= (await env.instanceTypeKeys()).join('\n');
-    let keys = await env.instanceTypesUnder(policyRule.targetType);
-    subtypes.push({ targetType: policyRule.targetType, keys });
+    let keys = await typesHeldUnder(policyRule.targetType);
     let own = new Set([
       env.typeKey(policyRule.targetType),
       targetTypeEntry.types[0],
@@ -2178,26 +2321,23 @@ async function compileDocument(
   for (let found of await moduleAccessIssues(modulePolicyRules, {
     typeKey: (codeRef) => env.typeKey(codeRef),
     heldTypesUnder: async (codeRef) => {
-      let read = subtypes.find(
+      let read = subtypes.some(
         ({ targetType }) => env.typeKey(targetType) === env.typeKey(codeRef),
       );
-      if (read) {
-        return read.keys;
+      if (!read) {
+        if (!inputs.includes(env.realmURL)) {
+          inputs.push(env.realmURL);
+          onInput(env.realmURL);
+        }
+        summary ??= env.instanceTypeKeys();
+        let held = await summary;
+        if (!held.some((key) => localModule(key) !== undefined)) {
+          awaitingLocalType = true;
+          return [];
+        }
+        heldTypes ??= held.join('\n');
       }
-      if (!inputs.includes(env.realmURL)) {
-        inputs.push(env.realmURL);
-        onInput(env.realmURL);
-      }
-      summary ??= env.instanceTypeKeys();
-      let held = await summary;
-      if (!held.some((key) => localModule(key) !== undefined)) {
-        awaitingLocalType = true;
-        return [];
-      }
-      heldTypes ??= held.join('\n');
-      let keys = await env.instanceTypesUnder(codeRef);
-      subtypes.push({ targetType: codeRef, keys });
-      return keys;
+      return await typesHeldUnder(codeRef);
     },
     localModule,
   })) {
