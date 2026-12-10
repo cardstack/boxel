@@ -10,6 +10,7 @@ scope:
   - packages/realm-server/middleware/**
   - packages/realm-server/handlers/**
   - packages/realm-server/routes.ts
+  - packages/realm-server/utils/jwt.ts
 ---
 
 # 056. Admit or refuse a realm call only in Clear
