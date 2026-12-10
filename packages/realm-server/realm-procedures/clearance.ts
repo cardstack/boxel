@@ -1,0 +1,74 @@
+// What the realm server's Clear (`clear.ts`) grants a call, and what the call
+// is about. A sibling of a realm's `Clearance`
+// (`runtime-common/realm-procedures/clearance.ts`), not the same type: a
+// realm's call is about the realm serving it, and its clearance carries what
+// the realm's policy gate needs; a realm-server call names what it is about,
+// its target, and nothing on the realm server asks a realm's policy, so its
+// clearance stops at the coarse decision (ADR 056 §1.5).
+
+import type { RealmAction, RealmPermissions } from '@cardstack/runtime-common';
+import type { Level } from '@cardstack/runtime-common/realm-procedures/clearance';
+import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
+import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
+import type { SecureSessionClient } from '../lib/secure-session.ts';
+import type { RealmsClearance } from './authorize-realms.ts';
+
+// A realm as `realm_registry` records it: the row a target reader found when
+// it resolved the realm the call names, so a procedure reads it from the
+// clearance rather than querying again.
+export interface RegisteredRealm {
+  id: string;
+  diskId: string;
+  kind: string;
+}
+
+// What a realm-server call is about, read from the request before Clear
+// runs: nothing but its caller, one realm, several realms, or the server
+// itself. A realm is named by its registered URL, with its trailing slash.
+export type Target =
+  | { kind: 'caller' }
+  | { kind: 'realm'; realm: string; registry: RegisteredRealm }
+  | { kind: 'realms'; realms: string[] }
+  | { kind: 'server' };
+
+export type TargetKind = Target['kind'];
+
+// What Clear decided about the target. A `realm` subject carries the realm's
+// permission rows and what the caller may do there, as the ACL grants it
+// (the caller's own row, `*`, and `users` for a user with an account); and
+// whether the realm is archived, which Clear refuses only where the route
+// asks it to. A `realms` subject is what `authorizeRealms` grants for the
+// realms a call names.
+export type Subject =
+  | { kind: 'caller' }
+  | { kind: 'server' }
+  | {
+      kind: 'realm';
+      realm: string;
+      registry: RegisteredRealm;
+      rows: RealmPermissions;
+      actions: RealmAction[];
+      archived?: true;
+    }
+  | ({ kind: 'realms' } & Omit<RealmsClearance, 'requester'>);
+
+// What Clear grants a realm-server call: who is calling, at what level, and
+// what it decided about the target, plus the live secure session where the
+// route needs one. `R` is the requester the route admits: a route for users
+// gets a clearance whose requester is a user, with no narrowing in the
+// procedure.
+export interface ServerClearance<R extends Requester = Requester> {
+  requester: R;
+  // The requester's bearer. The realm server never honours assume-user, so
+  // it is never anyone else. Unset for a caller who presented no credential.
+  effectiveUser?: string;
+  level: Level;
+  subject: Subject;
+  secureSession?: { id: string; client: SecureSessionClient };
+}
+
+// What Clear produces for a call: its clearance, or its refusal. Tell them
+// apart with `isRefusal`.
+export type ServerOutcome<R extends Requester = Requester> =
+  | ServerClearance<R>
+  | Refusal;

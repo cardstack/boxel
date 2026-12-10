@@ -215,6 +215,10 @@ export interface OperationPolicyAccess {
   // The rate limit a grant counts callers who aren't signed in against where
   // it sets none: the platform's. An explain reports it.
   platformAnonymousRateLimit?(): AnonymousRateLimit;
+  // Whether a switched-on automation in the realm names the file at `url` as
+  // its script (ADR 028 §1.2). A realm without it has no switched-on
+  // automations.
+  namesAutomationScript?(url: URL): Promise<boolean>;
 }
 
 // The target as the gate judges it. It holds what the realm resolved, and
@@ -833,6 +837,17 @@ async function decide(
   }
   if (await reachesPolicyCard(core, core.policy, types, definition)) {
     return refuse('authorization-infrastructure');
+  }
+  // A run acts as its automation's payer, who is a direct writer, so only a
+  // direct writer may change the script a switched-on automation runs (ADR
+  // 028 §1.2). It is asked only once a grant would admit the update, so an
+  // update no grant reaches reads no automation.
+  if (
+    subject.kind === 'file' &&
+    base === 'update' &&
+    (await core.policy.namesAutomationScript?.(subject.url))
+  ) {
+    return refuse('automation-script');
   }
   // A write to a stored card was matched on its row, and the write lock
   // judges the card again from its bytes.
