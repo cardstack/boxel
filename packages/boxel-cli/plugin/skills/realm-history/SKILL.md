@@ -53,7 +53,7 @@ boxel realm revert 9b7d0e44 Cards/ --realm https://app.boxel.ai/owner/realm/
 - **History moves forward.** A revert writes each file under the path back to its content at the revision, brings back files deleted since, and removes files created since, as one new revision (`Revert <path> to <rev>`). The bad change stays in history, and a revert can itself be reverted.
 - **Preview, then apply exactly that.** `revert` asks the realm for a plan (the files it would write `M`, create `A` and delete `D`, with warnings) and applies it only if nothing under the path changed in between. If something did, it reverts nothing and says so: run it again to preview the current state. `--force` reverts over the change, and the revision records that it was forced.
 - **Warnings.** Files history kept only the size of, or that are too large, are left as they are and listed. Links that would be left pointing at a card the revert removes are listed too; check them before confirming.
-- **Pulling afterwards.** Run in a synced checkout of the realm (or with `--local-dir <dir>`), `revert` offers to pull the reverted files and removes the files it deleted. It warns first about local edits the pull would overwrite, and with `--yes` it doesn't pull over them. `--no-pull` skips the offer.
+- **Pulling afterwards.** Run in a synced checkout of the realm (or with `--local-dir <dir>`), `revert` offers to pull the whole realm, which brings in the reverted files, and removes the files it deleted. It warns first about local changes the pull would overwrite (edited files, synced files deleted locally, and unsynced files at paths the realm holds), and with `--yes` it doesn't pull over them. A `--local-dir` that is a checkout of another realm is refused before anything is reverted. `--no-pull` skips the offer.
 
 `wait-for-ready` is the right call before any read that should see the latest writes, including `boxel search` and `boxel file read` against newly-pushed content.
 
@@ -105,7 +105,7 @@ Show one revision of a realm: with no path, who made it, how and when, and its d
 
 ### `boxel realm revert <revision> [path]`
 
-Revert a file, a directory or the whole realm to how it was at a revision, as one new revision. Previews the files it would write, create and delete, with warnings, asks to confirm, then applies exactly that preview: if anything under the path changed since, it reverts nothing unless --force. Deleted files come back. Afterwards, offers to pull the reverted files into the local checkout. (To bring back an archived realm, use `boxel realm restore`.)
+Revert a file, a directory or the whole realm to how it was at a revision, as one new revision. Previews the files it would write, create and delete, with warnings, asks to confirm, then applies exactly that preview: if anything under the path changed since, it reverts nothing unless --force. Deleted files come back. Afterwards, offers to pull the realm, with the reverted files, into the local checkout. (To bring back an archived realm, use `boxel realm restore`.)
 
 **Arguments:**
 
@@ -119,7 +119,7 @@ Revert a file, a directory or the whole realm to how it was at a revision, as on
 - `--diff` — Show each file's diff in the preview
 - `-y, --yes` — Revert without asking to confirm
 - `--force` — Revert even if something under the path changed since the preview, overwriting that change
-- `--local-dir <dir>` — The local checkout to pull the reverted files into (default: the current directory, when it is a checkout of the realm)
+- `--local-dir <dir>` — The local checkout to pull the realm into afterwards (default: the current directory, when it is a checkout of the realm)
 - `--no-pull` — Don't offer to pull the reverted files
 - `--json` — Output the realm's answers as JSON. Needs --dry-run or --yes, and never pulls
 

@@ -23,6 +23,8 @@ import {
   FG_YELLOW,
   RESET,
 } from '../../lib/colors.ts';
+import { listFiles } from '../file/list.ts';
+import { resolveRealmIdentifier } from '../../lib/resolve-realm-identifier.ts';
 import { colorDiffLine, resolveHistoryTarget } from './history.ts';
 import { pull } from './pull.ts';
 
@@ -119,24 +121,31 @@ export function revertPlanLines(
 }
 
 /**
- * The local edits a pull after this revert would overwrite: files in a synced
- * checkout whose content differs from what it last pulled or pushed, and
- * files the checkout never synced at a path the revert writes.
+ * The local changes a pull of the realm would overwrite, as the pull
+ * downloads every file the realm holds: files in the checkout whose content
+ * differs from what it last pulled or pushed, files it synced and then
+ * deleted locally, which come back, and files it never synced at a path the
+ * realm holds.
  */
 async function localEditsAtRisk(
   localDir: string,
-  reverted: string[],
+  remoteFiles: string[],
 ): Promise<string[]> {
   let manifest = await loadManifest(localDir);
   let files = manifest?.files ?? {};
+  let remote = new Set(remoteFiles);
   let atRisk: string[] = [];
   for (let [relative, hash] of Object.entries(files)) {
     let file = path.join(localDir, relative);
-    if ((await pathExists(file)) && (await computeFileHash(file)) !== hash) {
+    if (!(await pathExists(file))) {
+      if (remote.has(relative)) {
+        atRisk.push(relative);
+      }
+    } else if ((await computeFileHash(file)) !== hash) {
       atRisk.push(relative);
     }
   }
-  for (let relative of reverted) {
+  for (let relative of remote) {
     if (
       !(relative in files) &&
       (await pathExists(path.join(localDir, relative)))
@@ -149,18 +158,20 @@ async function localEditsAtRisk(
 
 // Removes the files the revert deleted from the checkout, as a pull without
 // `--delete` leaves them, and only where the checkout holds them as it last
-// synced them. A pull with `--delete` would also remove local files never
-// pushed.
+// synced them and the pull didn't just download them again. A pull with
+// `--delete` would also remove local files never pushed.
 async function removeReverted(
   localDir: string,
   deleted: string[],
+  pulled: string[],
 ): Promise<string[]> {
   let manifest = await loadManifest(localDir);
   if (!manifest) {
     return [];
   }
   let removed: string[] = [];
-  for (let relative of deleted) {
+  let downloaded = new Set(pulled);
+  for (let relative of deleted.filter((path) => !downloaded.has(path))) {
     let file = path.join(localDir, relative);
     let hash = manifest.files[relative];
     if (
@@ -181,18 +192,27 @@ async function removeReverted(
 }
 
 // The checkout to offer a pull into: `--local-dir`, or the current directory
-// when it is a checkout of this realm.
+// when it is a checkout of this realm. A `--local-dir` that doesn't exist or
+// is a checkout of another realm is refused before anything is reverted.
 async function checkoutFor(
   realm: string,
   localDir: string | undefined,
 ): Promise<string | undefined> {
+  if (localDir !== undefined && !fs.existsSync(localDir)) {
+    bailout(`--local-dir ${localDir} does not exist.`);
+  }
   let dir = localDir ?? process.cwd();
   let manifest = await loadManifest(dir).catch(() => null);
   let normalize = (url: string) => (url.endsWith('/') ? url : `${url}/`);
-  if (!manifest || normalize(manifest.realmUrl) !== normalize(realm)) {
-    return localDir;
+  if (manifest && normalize(manifest.realmUrl) !== normalize(realm)) {
+    if (localDir !== undefined) {
+      bailout(
+        `--local-dir ${localDir} is a checkout of ${manifest.realmUrl}, not ${realm}. Nothing was reverted.`,
+      );
+    }
+    return undefined;
   }
-  return dir;
+  return localDir ?? (manifest ? dir : undefined);
 }
 
 interface RevertCliOptions {
@@ -215,7 +235,7 @@ export function registerRevertCommand(realm: Command): void {
   realm
     .command('revert')
     .description(
-      'Revert a file, a directory or the whole realm to how it was at a revision, as one new revision. Previews the files it would write, create and delete, with warnings, asks to confirm, then applies exactly that preview: if anything under the path changed since, it reverts nothing unless --force. Deleted files come back. Afterwards, offers to pull the reverted files into the local checkout. (To bring back an archived realm, use `boxel realm restore`.)',
+      'Revert a file, a directory or the whole realm to how it was at a revision, as one new revision. Previews the files it would write, create and delete, with warnings, asks to confirm, then applies exactly that preview: if anything under the path changed since, it reverts nothing unless --force. Deleted files come back. Afterwards, offers to pull the realm, with the reverted files, into the local checkout. (To bring back an archived realm, use `boxel realm restore`.)',
     )
     .argument(
       '<revision>',
@@ -238,7 +258,7 @@ export function registerRevertCommand(realm: Command): void {
     )
     .option(
       '--local-dir <dir>',
-      'The local checkout to pull the reverted files into (default: the current directory, when it is a checkout of the realm)',
+      'The local checkout to pull the realm into afterwards (default: the current directory, when it is a checkout of the realm)',
     )
     .option('--no-pull', "Don't offer to pull the reverted files")
     .option(
@@ -251,6 +271,7 @@ export function registerRevertCommand(realm: Command): void {
         pathArg: string | undefined,
         opts: RevertCliOptions,
       ) => {
+        revision = revision.toLowerCase();
         if (!REVISION_PATTERN.test(revision)) {
           bailout(
             `${revision} is not a revision id: use one from \`boxel realm history\`, or 4 or more of its first characters.`,
@@ -272,6 +293,13 @@ async function revertAction(
   targetPath: string,
   opts: RevertCliOptions,
 ): Promise<void> {
+  let resolvedRealm = await resolveRealmIdentifier(realmUrl);
+  if (!resolvedRealm.ok) bailout(resolvedRealm.error);
+  realmUrl = resolvedRealm.url;
+  let checkout =
+    opts.pull === false || opts.json
+      ? undefined
+      : await checkoutFor(realmUrl, opts.localDir);
   let preview = await dryRunRealmRevert(realmUrl, revision, targetPath);
   if (!preview.ok) bailout(preview.error);
   let plan = preview.answer;
@@ -279,7 +307,9 @@ async function revertAction(
     bailout(`${realmUrl} does not record revision history.`);
   }
   if (plan.kind === 'revision-not-found') {
-    bailout(`No revision ${revision} in the realm's history.`);
+    bailout(
+      `No revision ${revision} in the realm's history, or more than one starts with it.`,
+    );
   }
   let json: { preview: RevertPlanAnswer; revert?: RevertAnswer } = {
     preview: plan,
@@ -322,7 +352,7 @@ async function revertAction(
   if (result.kind !== 'reverted') {
     bailout(
       result.kind === 'revision-not-found'
-        ? `No revision ${revision} in the realm's history.`
+        ? `No revision ${revision} in the realm's history, or more than one starts with it.`
         : `${realmUrl} does not record revision history.`,
     );
   }
@@ -338,21 +368,20 @@ async function revertAction(
     `${DIM}The revert is a new revision; \`boxel realm history --realm ${realmUrl}\` lists it once recorded.${RESET}`,
   );
 
-  if (opts.pull === false) {
-    return;
-  }
-  let checkout = await checkoutFor(realmUrl, opts.localDir);
   if (!checkout) {
     return;
   }
-  if (!fs.existsSync(checkout)) {
-    bailout(`--local-dir ${checkout} does not exist.`);
+  let remote = await listFiles(realmUrl);
+  if (remote.error) {
+    console.log(
+      `${DIM}Not pulling: listing the realm's files failed (${remote.error}). Run \`boxel realm pull ${realmUrl} ${checkout}\` when ready.${RESET}`,
+    );
+    return;
   }
-  let reverted = result.changes.map(({ path }) => path);
-  let modified = await localEditsAtRisk(checkout, reverted);
+  let modified = await localEditsAtRisk(checkout, remote.filenames);
   if (modified.length > 0) {
     cliLog.warn(
-      `${FG_YELLOW}Warning:${RESET} ${checkout} has ${modified.length} file${modified.length === 1 ? '' : 's'} edited since its last pull or push (${modified.slice(0, 5).join(', ')}${modified.length > 5 ? ', …' : ''}). Pulling would overwrite ${modified.length === 1 ? 'it' : 'them'}.`,
+      `${FG_YELLOW}Warning:${RESET} ${checkout} has ${modified.length} file${modified.length === 1 ? '' : 's'} a pull would overwrite, changed or deleted since its last pull or push or never synced (${modified.slice(0, 5).join(', ')}${modified.length > 5 ? ', …' : ''}).`,
     );
   }
   let shouldPull: boolean;
@@ -366,7 +395,7 @@ async function revertAction(
     }
   } else {
     let answer = await prompt(
-      `${FG_YELLOW}Pull the reverted files into ${checkout}? (y/N) ${RESET}`,
+      `${FG_YELLOW}Pull the whole realm into ${checkout}, including the reverted files? (y/N) ${RESET}`,
     );
     shouldPull = /^y/i.test(answer);
   }
@@ -382,6 +411,7 @@ async function revertAction(
     result.changes
       .filter(({ action }) => action === 'delete')
       .map(({ path }) => path),
+    pulled.files,
   );
   console.log(
     `${FG_GREEN}✓${RESET} Pulled into ${checkout}${removed.length > 0 ? `, and removed the ${removed.length} file${removed.length === 1 ? '' : 's'} the revert deleted` : ''}.`,

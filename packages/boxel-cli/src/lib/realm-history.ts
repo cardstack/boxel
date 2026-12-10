@@ -506,7 +506,19 @@ function refusalMessage(
       : `This profile may not read the history of ${realm}: reading a realm's history needs write access to it, or a policy grant for ${name}.`;
   }
   if (status === 409 && error?.code === 'version-conflict') {
-    return `Something under the path changed after the revert was previewed, so nothing was reverted. Run the revert again to preview the current state, or pass --force to revert over the change.`;
+    return `Something under the path changed after the revert was previewed, so nothing was reverted. Run the revert again to preview the current state, or force it (\`--force\`, or \`force: true\`) to revert over the change.`;
+  }
+  if (
+    status === 400 &&
+    name === 'revertHistory' &&
+    error?.code === 'invalid-params' &&
+    /previewToken/.test(String(error?.detail ?? '')) &&
+    /expired/.test(String(error?.detail ?? ''))
+  ) {
+    return `The revert's preview is no longer valid (a preview lasts 30 minutes), so nothing was reverted. Run the revert again to preview it.`;
+  }
+  if (status === 503 && error?.code === 'write-lock-timeout') {
+    return `Files under the path kept changing while the revert was starting, so nothing was reverted. Try again shortly.`;
   }
   let detail =
     typeof error?.detail === 'string'

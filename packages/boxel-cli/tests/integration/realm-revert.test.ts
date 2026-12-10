@@ -18,6 +18,7 @@ import {
   TEST_REALM_SERVER_URL,
   TEST_USERNAME,
 } from '../helpers/integration.ts';
+import { saveManifest } from '../../src/lib/sync-manifest.ts';
 import { recordingHistory } from '../helpers/realm-history.ts';
 import { runBoxel } from '../helpers/run-boxel.ts';
 
@@ -277,5 +278,68 @@ describe('realm revert', () => {
     await history.recorded();
     let [latest] = await revisions();
     expect(latest.trailers['Boxel-Revert-Forced']).toBeDefined();
+  });
+
+  it('refuses a --local-dir of another realm before reverting, and keeps a local file the pull would overwrite', async () => {
+    await writeRecorded([['local/kept.txt', 'v1\n']]);
+    let [target] = await revisions();
+    await writeRecorded([['local/kept.txt', 'v2\n']]);
+    let before = (await revisions()).length;
+
+    let otherRealm = scratchDir();
+    await saveManifest(otherRealm, {
+      realmUrl: `${TEST_REALM_SERVER_URL}/other/`,
+      files: {},
+    });
+    let refused = await boxel([
+      'realm',
+      'revert',
+      target.id,
+      'local/',
+      '--realm',
+      realmURL,
+      '--yes',
+      '--local-dir',
+      otherRealm,
+    ]);
+    expect(refused.ok).toBe(false);
+    expect(refused.stderr).toContain(
+      `is a checkout of ${TEST_REALM_SERVER_URL}/other/`,
+    );
+    expect(await read('local/kept.txt')).toBe('v2\n');
+    expect(fs.readdirSync(otherRealm)).toEqual(['.boxel-sync.json']);
+
+    let checkout = scratchDir();
+    let pulled = await boxel(['realm', 'pull', realmURL, checkout]);
+    expect(pulled.ok, pulled.stderr).toBe(true);
+    // A file the realm gained after the pull, with a local copy never synced:
+    // the revert doesn't touch it, but a pull of the realm would overwrite it.
+    await writeRecorded([['elsewhere.txt', 'from the realm\n']]);
+    fs.writeFileSync(path.join(checkout, 'elsewhere.txt'), 'mine\n');
+    before = (await revisions()).length;
+
+    let reverted = await boxel([
+      'realm',
+      'revert',
+      target.id.slice(0, 8).toUpperCase(),
+      'local/',
+      '--realm',
+      realmURL,
+      '--yes',
+      '--local-dir',
+      checkout,
+    ]);
+    expect(reverted.ok, reverted.stderr).toBe(true);
+    expect(await read('local/kept.txt')).toBe('v1\n');
+    expect(`${reverted.stdout}${reverted.stderr}`).toContain('elsewhere.txt');
+    expect(reverted.stdout).toContain('Not pulling');
+    expect(fs.readFileSync(path.join(checkout, 'elsewhere.txt'), 'utf8')).toBe(
+      'mine\n',
+    );
+    expect(fs.readFileSync(path.join(checkout, 'local/kept.txt'), 'utf8')).toBe(
+      'v2\n',
+    );
+    await history.recorded();
+    expect((await revisions()).length).toBe(before + 1);
   });
 });
