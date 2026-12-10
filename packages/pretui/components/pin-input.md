@@ -30,7 +30,7 @@ OtpInput's: the slots sit in a `role='group'` named by `@label`, each slot is na
 
 ## Theming
 
-OtpInput's: `--pretui-otp-size` and `--pretui-otp-gap` for slot dimensions and spacing, over the kit's `--pretui-shadow-control` and `--pretui-shadow-inset` for the slot surfaces. Nothing is themed under a PinInput name.
+OtpInput's: `--pretui-otp-size` and `--pretui-otp-gap` for slot dimensions and spacing, with the theme's `--input` edge and `--ring` focus ring. Nothing is themed under a PinInput name.
 
 ## React ecosystem
 

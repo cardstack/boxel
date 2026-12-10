@@ -8,6 +8,7 @@ import {
   render,
   fillIn,
   focus,
+  blur,
   triggerKeyEvent,
   triggerEvent,
   settled,
@@ -117,18 +118,50 @@ module('Pretui | components/otp-input', function (hooks) {
     assert.strictEqual(document.activeElement, otpSegs()[5], 'the caret clamps to the last slot');
   });
 
-  test('OtpInput appends rather than leaving a hole when a click lands past the value', async function (assert) {
+  test('OtpInput appends rather than leaving a hole when a write lands past the value', async function (assert) {
     let seen: string[] = [];
     const record = (v: string) => seen.push(v);
-    await render(<template><OtpInput @length={{6}} @defaultValue='48' @onValueChange={{record}} /></template>);
-    await fillIn(otpSegs()[5] as HTMLElement, '9');
+    class Code {
+      @tracked value = '4848';
+    }
+    let code = new Code();
+    const update = (v: string) => {
+      record(v);
+      code.value = v;
+    };
+    await render(<template><OtpInput @length={{6}} @value={{code.value}} @onValueChange={{update}} /></template>);
+    await focus(otpSegs()[4] as HTMLElement);
+    code.value = '48';
+    await settled();
+    await fillIn(otpSegs()[4] as HTMLElement, '9');
     assert.strictEqual(otpText(), '4|8|9|||', 'the write clamped to the fill edge');
     assert.deepEqual(seen, ['489']);
     assert.strictEqual(
       document.activeElement,
       otpSegs()[3],
-      'the caret follows the clamped write, not the slot that was clicked',
+      'the caret follows the clamped write, not the slot that had focus',
     );
+  });
+
+  test('OtpInput sends focus on a slot past the value to the fill edge', async function (assert) {
+    await render(<template><OtpInput @length={{6}} @defaultValue='48' /></template>);
+    await focus(otpSegs()[4] as HTMLElement);
+    assert.strictEqual(document.activeElement, otpSegs()[2], 'focus lands where the next character goes');
+    await triggerKeyEvent(otpSegs()[2] as HTMLElement, 'keydown', 'ArrowRight');
+    assert.strictEqual(document.activeElement, otpSegs()[2], 'Right stops at the fill edge');
+    assert.deepEqual(
+      otpSegs().map((s) => s.getAttribute('tabindex')),
+      ['-1', '-1', '0', '-1', '-1', '-1'],
+      'the fill edge is the only Tab stop',
+    );
+    await triggerKeyEvent(otpSegs()[2] as HTMLElement, 'keydown', 'Home');
+    assert.deepEqual(
+      otpSegs().map((s) => s.getAttribute('tabindex')),
+      ['0', '-1', '-1', '-1', '-1', '-1'],
+      'the Tab stop follows focus inside the code',
+    );
+    await blur(otpSegs()[0] as HTMLElement);
+    assert.strictEqual(otpSegs()[2]?.getAttribute('tabindex'), '0', 'and returns to the fill edge when focus leaves');
   });
 
   test('OtpInput Backspace on a filled slot splices it out and walks back', async function (assert) {
@@ -202,7 +235,41 @@ module('Pretui | components/otp-input', function (hooks) {
     assert.strictEqual(document.activeElement, otpSegs()[3], 'focus walked forward to the next slot');
   });
 
-  test('OtpInput says the word "complete" rather than relying on the tinted ring', async function (assert) {
+  test('OtpInput does not redirect a focus move it made itself', async function (assert) {
+    class Code {
+      @tracked value = '48';
+    }
+    let code = new Code();
+    let apply = () => {};
+    const update = (v: string) => (apply = () => (code.value = v));
+    await render(<template><OtpInput @length={{6}} @value={{code.value}} @onValueChange={{update}} /></template>);
+    await fillIn(otpSegs()[2] as HTMLElement, '9');
+    assert.strictEqual(document.activeElement, otpSegs()[3], 'focus is not pulled back to the old fill edge');
+    assert.strictEqual(otpText(), '4|8|9|||', 'the focus move does not re-render the typed slot');
+    apply();
+    await settled();
+    assert.strictEqual(otpText(), '4|8|9|||');
+    assert.strictEqual(document.activeElement, otpSegs()[3]);
+  });
+
+  test('OtpInput keeps one Tab stop when @length shrinks under the focused slot', async function (assert) {
+    class Size {
+      @tracked length = 6;
+    }
+    let size = new Size();
+    await render(<template><OtpInput @length={{size.length}} @defaultValue='48291' /></template>);
+    await focus(otpSegs()[5] as HTMLElement);
+    size.length = 4;
+    await settled();
+    assert.strictEqual(otpSegs().length, 4);
+    assert.strictEqual(
+      otpSegs().filter((s) => s.getAttribute('tabindex') === '0').length,
+      1,
+      'one slot stays in the Tab order',
+    );
+  });
+
+  test('OtpInput says the word "complete" rather than relying on the tinted edge', async function (assert) {
     await render(<template><OtpInput @length={{3}} @defaultValue='48' /></template>);
     assert.strictEqual(q('[data-test-pretui-otp-input]').dataset['complete'], undefined);
     assert.strictEqual(q('[data-test-pretui-otp-input] [role="status"]').textContent?.trim(), '');
@@ -212,7 +279,7 @@ module('Pretui | components/otp-input', function (hooks) {
     assert.strictEqual(
       q('[data-test-pretui-otp-input] [role="status"]').textContent?.trim(),
       'One-time code complete',
-      'the success ring is color-only information; this is the text channel beside it',
+      'the success edge is color-only information; this is the text channel beside it',
     );
   });
 
