@@ -1245,7 +1245,7 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(
         [row?.state, row?.errorReason],
         ['error', 'not-a-direct-writer'],
-        'the refused submit ended the run',
+        'the refused submit ended the run: its first pass has submitted a batch, but the run has never waited',
       );
       let status = await request
         .get('/_ai-batches/batch_123')

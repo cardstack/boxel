@@ -231,7 +231,7 @@ import { automationRef } from './automation-declaration.ts';
 import {
   addAutomationRunCounts,
   automationRunForCall,
-  endAutomationRunNotADirectWriter,
+  stopAutomationRunNotADirectWriter,
   getAutomationRun,
   runActsAsDirectWriter,
   recordAutomationRunCommitted,
@@ -269,7 +269,10 @@ import {
   readRunOverlayFile,
   runOverlayFiles,
   runOverlayPathsUnder,
+  runOverlayRemovedPathsUnder,
   stageRunOverlayFiles,
+  type RunOverlayChange,
+  type RunOverlayEntry,
   type RunOverlayKey,
 } from './run-overlay.ts';
 import {
@@ -872,6 +875,7 @@ import {
   type OAuthLookupResult,
   type OAuthCaller,
   type OAuthCallerRefusal,
+  type OAuthScope,
   type RealmOAuthResource,
 } from './oauth-route-admission.ts';
 import {
@@ -5145,8 +5149,8 @@ export class Realm {
         this.invalidateURLs.bind(this),
         { name: 'urls.invalidate', level: 'write', posture: ACL_ONLY },
       )
-      // An automation run's create and patch are staged in its overlay, and
-      // its card removal is refused with the reason (see `#runRemovalRefusal`).
+      // An automation run's create, patch and removal are staged in its
+      // overlay (ADR 027 §1.2).
       .post(
         '(/|/.+/)',
         SupportedMimeType.CardJson,
@@ -9806,14 +9810,11 @@ export class Realm {
         }
       }
 
-      // A run's writes are staged in its overlay (ADR 027 §1.2): its batch
-      // stages against the overlay's view of each file and the overlay holds
-      // the result (see `#runBatchCore`). The overlay can't hold a removal,
-      // so a run's batch removes nothing.
+      // A run's writes, its removals included, are staged in its overlay
+      // (ADR 027 §1.2): its batch stages against the overlay's view of each
+      // file and the overlay holds the result (see `#runBatchCore`). A run in
+      // a realm it may only read has no overlay, so its batch writes nothing.
       if (requestContext.automationRun) {
-        let removal = resolved.find(
-          ({ definition }) => definition.base === 'delete',
-        );
         // A revert commits its own batch, removals among it, so a run makes
         // none.
         let reverts = resolved.find(
@@ -9822,7 +9823,7 @@ export class Realm {
         let write =
           reverts ??
           (run
-            ? removal
+            ? undefined
             : resolved.find(({ definition }) => isWrite(definition.base)));
         if (write) {
           throw new OperationFailure({
@@ -9833,12 +9834,31 @@ export class Realm {
             detail: reverts
               ? `operation "${write.entry.name}" reverts files, and an ` +
                 `automation run can't make a revert`
-              : run
-                ? `operation "${write.entry.name}" removes a card, and an ` +
-                  `automation run's overlay can't hold a removal`
-                : `operation "${write.entry.name}" writes a realm the ` +
-                  `automation run may only read`,
+              : `operation "${write.entry.name}" writes a realm the ` +
+                `automation run may only read`,
             meta: { entry: write.entry.position },
+          });
+        }
+
+        // A run's `callApi` calls are metered against its row and its
+        // automation, and what they end or hold is reported to the
+        // automation's own realm, so a run sends them there alone. Another
+        // realm the run reaches, even one its card gives `write`, refuses
+        // them before anything is counted or sent (ADR 026 §1.6).
+        let callsOutside = requestContext.automationRun.ownRealm
+          ? undefined
+          : resolved.find(({ definition }) => definition.base === 'callApi');
+        if (callsOutside) {
+          throw new OperationFailure({
+            ...(callsOutside.entry.href ? { id: callsOutside.entry.href } : {}),
+            status: 403,
+            code: 'run-call-not-own-realm',
+            title: 'Forbidden',
+            detail:
+              `operation "${callsOutside.entry.name}" sends a request to an ` +
+              `outside service, and an automation run sends those only ` +
+              `through its automation's own realm, not ${this.url}`,
+            meta: { entry: callsOutside.entry.position },
           });
         }
       }
@@ -13114,18 +13134,21 @@ export class Realm {
     let url = new URL(request.url);
     let localPath = this.paths.local(url);
     // A run reads its own writes: a file it staged is served from its overlay,
-    // at the exact path it wrote, as the card+source read serves it. A run
-    // never stages a module (see `#runMayNotWrite`), so nothing staged is
-    // transpiled.
+    // at the exact path it wrote, as the card+source read serves it, and a
+    // file it staged the removal of isn't there. A run never stages a module
+    // (see `#runMayNotWrite`), so nothing staged is transpiled.
     let run = this.#runOverlay(requestContext);
     if (run && (request.method === 'GET' || request.method === 'HEAD')) {
       let staged = await readRunOverlayFile(this.#dbAdapter, run, localPath);
+      if (staged?.kind === 'removed') {
+        return notFound(request, requestContext, `${localPath} not found`);
+      }
       if (staged) {
         return this.#stagedFileResponse(
           request,
           requestContext,
           localPath,
-          staged,
+          staged.content,
         );
       }
     }
@@ -15976,7 +15999,8 @@ export class Realm {
   // whichever realm the call reaches. All of this is read on every call, so a
   // cancel, a pause that cancels the run, its finish, a newer attempt taking
   // it over, or the person losing direct write refuses the next call. A call
-  // refused for direct write also ends the run, so the calls after it, and
+  // refused for direct write also stops the run (ending it, or putting one
+  // that has waited on a batch back to waiting), so the calls after it, and
   // the tab's run-state check, answer that the run is not running, which
   // stops the script.
   async #admitRunCall(
@@ -16141,10 +16165,10 @@ export class Realm {
     }
     if (!directWriter) {
       this.#log.warn(
-        `run-token call ${described} refused: ${context.actsAs}, whom run ${context.runId} acts as, is not a direct writer of ${call.run.realm}; the run ends`,
+        `run-token call ${described} refused: ${context.actsAs}, whom run ${context.runId} acts as, is not a direct writer of ${call.run.realm}; the run stops`,
       );
       if (
-        await endAutomationRunNotADirectWriter(
+        await stopAutomationRunNotADirectWriter(
           this.#dbAdapter,
           context.runId,
           context.attempt,
@@ -16415,26 +16439,35 @@ export class Realm {
     }
     let header = request.headers.get('Authorization') ?? '';
     // A tab token is judged as the OAuth caller whose grant it names, after
-    // the same grant checks an access token gets. One this realm can't admit
-    // (minted by another realm server or for another realm, expired, or whose
-    // grant is gone or unknown here) is no credential here, and is judged as
-    // any session that doesn't verify is: a realm anyone may read answers it
-    // as it answers nobody, and any other refuses it. A tab reads realms on
+    // the same grant checks an access token gets, against the resource it
+    // names, whose route map and ceiling it then meets. One this realm can't
+    // admit (minted by another realm server or for another realm, expired,
+    // naming a resource the realm doesn't know, or whose grant is gone,
+    // unknown here or doesn't hold that resource) is no credential here, and
+    // is judged as any session that doesn't verify is: a realm anyone may
+    // read answers it as it answers nobody, and any other refuses it. A tab reads realms on
     // other servers, such as the base realm, with the same tokens, and no
     // client stands behind it to restart an OAuth flow on a refusal.
     let tabToken = oauthTabTokenOf(header);
     let tabPurpose: OAuthTabPurpose | undefined;
+    // The resource whose route map and ceiling the caller meets: the one a
+    // tab token names, otherwise this realm's own.
+    let resource = oauth.resource;
+    let resourceScopes = oauth.scopes;
     let result: OAuthLookupResult;
     if (tabToken) {
-      let verified = this.#verifyOAuthTabToken(request, tabToken);
+      let verified = this.#verifyOAuthTabToken(request, tabToken, oauth);
       if (!verified) {
         return undefined;
       }
       tabPurpose = verified.purpose;
+      resource = verified.resource;
+      resourceScopes = verified.resourceScopes;
       result = await oauth.resolveGrant({
         grantId: verified.grantId,
         user: verified.user,
         scopes: verified.scopes,
+        resource,
       });
       if (!result.ok) {
         this.#log.info(
@@ -16479,14 +16512,19 @@ export class Realm {
       return refuse({ code: 'token-refused' }, result.reason);
     }
     let { caller } = result;
-    let described = `${request.method} ${maskLoggedURL(request.url)}, client ${caller.clientId}${tabPurpose ? `, ${tabPurpose} tab token` : ''}`;
+    // A Boxel API tab token's line names no resource; one for another
+    // resource names it.
+    let tabDescribed = tabPurpose
+      ? `, ${tabPurpose} tab token${resource === oauth.resource ? '' : ` for ${resource}`}`
+      : '';
+    let described = `${request.method} ${maskLoggedURL(request.url)}, client ${caller.clientId}${tabDescribed}`;
     // The scopes are a ceiling on what the realm requires of the caller,
     // over and above the route map, so a route the map admits can't be
     // reached for more than the token allows. Nothing admits administering
     // the realm. A tab token is held to its work's ceiling too: a capture's
     // only reads. Read from the scopes alone, so a refusal below names it
     // whichever check refused.
-    let scopeCeiling = realmPermissionCeiling(oauth.scopes, caller.scopes);
+    let scopeCeiling = realmPermissionCeiling(resourceScopes, caller.scopes);
     let permissionCeiling = tabPurpose
       ? oauthTabPermissionCeiling(scopeCeiling, tabPurpose)
       : scopeCeiling;
@@ -16498,14 +16536,14 @@ export class Realm {
       ...(tabPurpose ? { tabPurpose } : {}),
     };
     let admitted = dispatch.route
-      ? admitsRoute(oauth.scopes, caller, { on: 'realm', ...dispatch.route })
+      ? admitsRoute(resourceScopes, caller, { on: 'realm', ...dispatch.route })
       : { admitted: false as const, scopes: [] as string[] };
     if (!admitted.admitted) {
       if (admitted.scopes.length === 0) {
         this.#log.info(
           `OAuth token refused for ${described}: route not mapped`,
         );
-        this.#oauthRefused(oauth, caller, 'route-not-mapped');
+        this.#oauthRefused(oauth, caller, 'route-not-mapped', resource);
         return refuse(
           { code: 'route-not-mapped' },
           'route not mapped',
@@ -16515,7 +16553,7 @@ export class Realm {
       this.#log.info(
         `OAuth token refused for ${described}: insufficient scope`,
       );
-      this.#oauthRefused(oauth, caller, 'insufficient-scope');
+      this.#oauthRefused(oauth, caller, 'insufficient-scope', resource);
       return refuse(
         {
           code: 'insufficient-scope',
@@ -16528,7 +16566,7 @@ export class Realm {
     if (exceedsCeiling(permissionCeiling, requiredPermission)) {
       let message = `requires ${requiredPermission}, scopes allow ${permissionCeiling ?? 'nothing'}`;
       this.#log.info(`OAuth token refused for ${described}: ${message}`);
-      this.#oauthRefused(oauth, caller, 'insufficient-scope');
+      this.#oauthRefused(oauth, caller, 'insufficient-scope', resource);
       // The challenge names the scopes to sign in again for (ADR 021 §1.3),
       // unless the scopes already allow this and the tab's purpose is what
       // refused it: a capture never writes, whatever its grant holds, so
@@ -16542,7 +16580,7 @@ export class Realm {
             caller.scopes,
             scopesAllow
               ? []
-              : realmPermissionScopes(oauth.scopes, requiredPermission),
+              : realmPermissionScopes(resourceScopes, requiredPermission),
           ),
         },
         message,
@@ -16554,7 +16592,7 @@ export class Realm {
       this.#log.info(
         `OAuth token refused for ${described}: it can't assume another user`,
       );
-      this.#oauthRefused(oauth, caller, 'assume-user');
+      this.#oauthRefused(oauth, caller, 'assume-user', resource);
       return refuse(
         { code: 'assume-user' },
         "it can't assume another user",
@@ -16572,26 +16610,31 @@ export class Realm {
     oauth: RealmOAuthResource,
     caller: OAuthCaller,
     reason: OAuthCallerRefusal,
+    resource: string,
   ): void {
     try {
-      oauth.refused?.(caller, reason);
+      oauth.refused?.(caller, reason, resource);
     } catch (e: unknown) {
       this.#log.error(`OAuth refusal hook failed (${reason})`, e);
     }
   }
 
   // What a tab token presented to this realm says, when it verifies under the
-  // tab-token key, within its expiry, and was minted for this realm;
+  // tab-token key, within its expiry, was minted for this realm, and names a
+  // resource the realm was handed the route map of, with that map's scopes;
   // otherwise undefined, with the reason logged, and the request is judged as
   // one with a session that doesn't verify. Its grant is the caller's to
   // check.
   #verifyOAuthTabToken(
     request: Request,
     token: string,
+    oauth: RealmOAuthResource,
   ):
     | {
         user: string;
         grantId: string;
+        resource: string;
+        resourceScopes: readonly OAuthScope[];
         scopes: string[];
         purpose: OAuthTabPurpose;
       }
@@ -16609,7 +16652,7 @@ export class Realm {
       );
       return undefined;
     }
-    let context = oauthTabTokenContext(claims);
+    let context = oauthTabTokenContext(claims, oauth.resource);
     if (!context) {
       this.#log.info(
         `OAuth tab token not accepted for ${described}, judged as a session: malformed`,
@@ -16626,9 +16669,22 @@ export class Realm {
       );
       return undefined;
     }
+    if (
+      !Object.prototype.hasOwnProperty.call(
+        oauth.tabResources,
+        context.resource,
+      )
+    ) {
+      this.#log.info(
+        `OAuth tab token not accepted for ${described}, judged as a session: names a resource this realm doesn't admit tab tokens for`,
+      );
+      return undefined;
+    }
     return {
       user: context.user,
       grantId: context.grantId,
+      resource: context.resource,
+      resourceScopes: oauth.tabResources[context.resource],
       scopes: context.scopes,
       purpose: context.purpose,
     };
@@ -16928,30 +16984,36 @@ export class Realm {
   // sends. No
   // path may be both a file and a directory among the run's staged files and
   // these, and the run's `writes` cap and the overlay's byte bound hold for
-  // the overlay as these files leave it. Answers undefined once every file
-  // is staged, or why none was, with the status, code and detail the commit
-  // gives for the same file. Files past the `writes` cap also end the run,
-  // as a call past one of its call caps does (`endRunAtCap`), so a script
-  // that catches the refusal can't go on to commit what it staged under the
-  // cap.
+  // the overlay as these files leave it. A removal among `files` is checked
+  // by `#runRemovalRefusal` instead, and has no size. Answers undefined once
+  // every file is staged, or why none was, with the status, code and detail
+  // the commit gives for the same file. Files past the `writes` cap also end
+  // the run, as a call past one of its call caps does (`endRunAtCap`), so a
+  // script that catches the refusal can't go on to commit what it staged
+  // under the cap.
   async #stageRunFiles(
     requestContext: RequestContext,
     run: RunOverlayKey,
-    files: { path: LocalPath; content: Uint8Array }[],
+    files: (RunOverlayChange & { path: LocalPath })[],
   ): Promise<RunStageRefusal | undefined> {
     let texts = files.map(({ path, content }) =>
-      path.endsWith('.json') ? utf8OrUndefined(content) : undefined,
+      content && path.endsWith('.json') ? utf8OrUndefined(content) : undefined,
     );
     // In the commit's order: its precondition asks `#runFileRefusal` of
     // every file before its batch checks any file's size, so a request
     // refused for both reasons is refused here for the one the commit gives.
-    for (let [index, { path }] of files.entries()) {
-      let refusal = await this.#runFileRefusal(path, texts[index]);
+    for (let [index, { path, removed }] of files.entries()) {
+      let refusal = removed
+        ? await this.#runRemovalRefusal(path, run.grantedRealm !== '')
+        : await this.#runFileRefusal(path, texts[index]);
       if (refusal) {
         return refusal;
       }
     }
     for (let [index, { path, content }] of files.entries()) {
+      if (!content) {
+        continue;
+      }
       // The commit sends a file's bytes as text when they decode, and its
       // batch holds them to the ceiling `writeSizeType` picks for that.
       // Only a `.json` can be classified as a card, so any other file is
@@ -17093,9 +17155,7 @@ export class Realm {
       if (reserved) {
         return refuse(403, 'Forbidden', reserved, 'forbidden-path');
       }
-      let exists =
-        (await readRunOverlayFile(this.#dbAdapter, run, localPath)) !==
-          undefined || (await this.#adapter.exists(localPath));
+      let exists = await this.#runSees(run, localPath);
       if (operation.op === 'add' && exists) {
         return refuse(
           409,
@@ -17282,19 +17342,26 @@ export class Realm {
   // with the card's id, its own link, and its type's module resolved against
   // the card. Staged files aren't indexed, so its computed fields are absent
   // and its links aren't expanded. Undefined when the run staged nothing
-  // there, and `not-a-card` when what it staged isn't a card document, which
-  // its reads must not answer with the realm's version instead.
+  // there, `removed` when it staged the card's removal, and `not-a-card` when
+  // what it staged isn't a card document. The run's reads answer neither of
+  // the last two with the realm's version.
   async #stagedCardResource(
     run: RunOverlayKey,
     localPath: LocalPath,
-  ): Promise<LooseCardResource | 'not-a-card' | undefined> {
-    let bytes = await readRunOverlayFile(
+  ): Promise<LooseCardResource | 'not-a-card' | 'removed' | undefined> {
+    let staged = await readRunOverlayFile(
       this.#dbAdapter,
       run,
       `${localPath}.json` as LocalPath,
     );
-    return bytes
-      ? this.#stagedCardFrom(localPath, new TextDecoder().decode(bytes))
+    if (staged?.kind === 'removed') {
+      return 'removed';
+    }
+    return staged
+      ? this.#stagedCardFrom(
+          localPath,
+          new TextDecoder().decode(staged.content),
+        )
       : undefined;
   }
 
@@ -17345,12 +17412,13 @@ export class Realm {
   }
 
   // A search's answer with each card the run staged swapped for its staged
-  // version (ADR 027 §1.3): which cards match, and their order, are the
-  // index's, so a card returned staged may no longer match the query, and a
-  // card the run created isn't found. The card's attributes, relationships
-  // and type come from what the run staged, and the rest of what the search
-  // answered for it stays.
+  // version, and each card or file it staged the removal of left out (ADR 027
+  // §1.3). Which cards match, and their order, are the index's, so a card
+  // returned staged may no longer match the query, and a card the run created
+  // isn't found. The card's attributes, relationships and type come from what
+  // the run staged, and the rest of what the search answered for it stays.
   async #withStagedCards<T>(run: RunOverlayKey, doc: T): Promise<T> {
+    doc = await this.#withoutRunRemovals(run, doc);
     let staged = new Set(await runOverlayPathsUnder(this.#dbAdapter, run, ''));
     if (staged.size === 0) {
       return doc;
@@ -17384,7 +17452,7 @@ export class Realm {
       // A staged file that isn't a card document has no card to swap in, and
       // the entry that found it links to this resource, so it keeps the
       // index's version.
-      if (!card || card === 'not-a-card') {
+      if (!card || card === 'not-a-card' || card === 'removed') {
         continue;
       }
       let found = resource as LooseCardResource;
@@ -17401,9 +17469,68 @@ export class Realm {
     return doc;
   }
 
+  // A search's answer without the results the run staged the removal of (ADR
+  // 027 §1.3): each `data` resource whose card or file the run removed, and
+  // that card's or file's own serialization in `included`. A result is
+  // matched to the path it reads: a card's document is at its URL plus
+  // `.json`, a file's at its URL. Which results match, their order and the
+  // page's counts stay the index's, so a page can hold fewer results than
+  // its size.
+  async #withoutRunRemovals<T>(run: RunOverlayKey, doc: T): Promise<T> {
+    let removed = new Set(
+      await runOverlayRemovedPathsUnder(this.#dbAdapter, run, ''),
+    );
+    if (removed.size === 0) {
+      return doc;
+    }
+    let pathOf = (id: unknown): LocalPath | undefined => {
+      if (typeof id !== 'string') {
+        return undefined;
+      }
+      try {
+        let url = this.#virtualNetwork.toURL(id);
+        return this.paths.inRealm(url) ? this.paths.local(url) : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    let isRemoved = (resource: unknown) => {
+      let { id, type, relationships } = (resource ?? {}) as {
+        id?: unknown;
+        type?: unknown;
+        relationships?: { item?: { data?: { type?: unknown } } };
+      };
+      let path = pathOf(id);
+      if (path === undefined) {
+        return false;
+      }
+      let kind = type === 'entry' ? relationships?.item?.data?.type : type;
+      if (kind === 'card') {
+        return removed.has(`${path}.json`);
+      }
+      if (kind === 'file-meta') {
+        return removed.has(path);
+      }
+      // An entry that answers with no serialization names a card or a file.
+      return (
+        type === 'entry' && (removed.has(`${path}.json`) || removed.has(path))
+      );
+    };
+    let { data, included } = doc as { data?: unknown; included?: unknown };
+    if (Array.isArray(data)) {
+      (doc as { data: unknown[] }).data = data.filter((r) => !isRemoved(r));
+    }
+    if (Array.isArray(included)) {
+      (doc as { included: unknown[] }).included = included.filter(
+        (r) => !isRemoved(r),
+      );
+    }
+    return doc;
+  }
+
   // The operation core a run's batch resolves, gates and reads through (ADR
   // 027 §1.3): the realm's own, except that a file the run staged is the file
-  // as the run staged it.
+  // as the run staged it, and a file it staged the removal of isn't there.
   //
   // - A staged card's index row is built from the staged document, with the
   //   adoption chain its `adoptsFrom` names. So an operation on a card the run
@@ -17428,24 +17555,39 @@ export class Realm {
   // a file's stored bytes isn't an operation a batch carries; the byte routes
   // serve a run's staged files themselves.
   //
+  // A card or file the run staged the removal of isn't there: its reads find
+  // nothing, and a search leaves it out (see `#withoutRunRemovals`).
+  //
   // A core serves one batch. The run's staged paths are listed once, so a
   // path the run hasn't staged costs no overlay read, and each staged file is
   // read once.
   #runOperationCore(run: RunOverlayKey): OperationCore {
     let core = this.operationCore;
     let index = core.indexQueryEngine;
-    let paths: Promise<Set<string>> | undefined;
+    let paths:
+      | Promise<{ files: Set<string>; removed: Set<string> }>
+      | undefined;
     let reads = new Map<LocalPath, Promise<Uint8Array | undefined>>();
+    let isRemoved = async (path: LocalPath) => {
+      paths ??= Promise.all([
+        runOverlayPathsUnder(this.#dbAdapter, run, ''),
+        runOverlayRemovedPathsUnder(this.#dbAdapter, run, ''),
+      ]).then(([files, removed]) => ({
+        files: new Set(files),
+        removed: new Set(removed),
+      }));
+      return (await paths).removed.has(path);
+    };
     let stagedBytes = async (path: LocalPath) => {
-      paths ??= runOverlayPathsUnder(this.#dbAdapter, run, '').then(
-        (list) => new Set(list),
-      );
-      if (!(await paths).has(path)) {
+      await isRemoved(path);
+      if (!(await paths!).files.has(path)) {
         return undefined;
       }
       let read = reads.get(path);
       if (!read) {
-        read = readRunOverlayFile(this.#dbAdapter, run, path);
+        read = readRunOverlayFile(this.#dbAdapter, run, path).then((staged) =>
+          staged?.kind === 'file' ? staged.content : undefined,
+        );
         reads.set(path, read);
       }
       return await read;
@@ -17455,6 +17597,7 @@ export class Realm {
       Promise<
         | { card: CardResource; types: string[] | null }
         | { notACard: LocalPath }
+        | { removed: true }
         | undefined
       >
     >();
@@ -17467,6 +17610,9 @@ export class Realm {
           }
           let localPath = this.paths.local(url);
           let path = `${localPath}.json` as LocalPath;
+          if (await isRemoved(path)) {
+            return { removed: true as const };
+          }
           let bytes = await stagedBytes(path);
           if (!bytes) {
             return undefined;
@@ -17491,7 +17637,7 @@ export class Realm {
         if (!staged) {
           return await index.instance(url, opts);
         }
-        if ('notACard' in staged) {
+        if ('notACard' in staged || 'removed' in staged) {
           return undefined;
         }
         // Resolution and the gate read the type and the stored values; the
@@ -17529,6 +17675,9 @@ export class Realm {
         if (!staged) {
           return await index.cardDocument(url, opts);
         }
+        if ('removed' in staged) {
+          return undefined;
+        }
         if ('notACard' in staged) {
           throw new OperationFailure({
             id: url.href,
@@ -17551,13 +17700,23 @@ export class Realm {
           queryBacked: false,
         };
       },
-      file: (url) => index.file(url),
-      searchEntries: (query, opts) => index.searchEntries(query, opts),
+      file: async (url) =>
+        this.paths.inRealm(url) && (await isRemoved(this.paths.local(url)))
+          ? undefined
+          : await index.file(url),
+      searchEntries: async (query, opts) =>
+        await this.#withoutRunRemovals(
+          run,
+          await index.searchEntries(query, opts),
+        ),
     };
     return {
       ...core,
       indexQueryEngine,
       readFileAsText: async (localPath) => {
+        if (await isRemoved(localPath)) {
+          return undefined;
+        }
         let bytes = await stagedBytes(localPath);
         return bytes
           ? new TextDecoder().decode(bytes)
@@ -17566,6 +17725,9 @@ export class Realm {
       // A path whose `.json` the run staged is that card's, not a file.
       fileMetaDocument: async (localPath) => {
         if (await stagedBytes(`${localPath}.json` as LocalPath)) {
+          return undefined;
+        }
+        if (await isRemoved(localPath)) {
           return undefined;
         }
         let bytes = localPath.endsWith('.json')
@@ -17589,9 +17751,13 @@ export class Realm {
   // file this batch reads can change between its reads and its commit. That
   // is also why each staged file is read once per batch: a splice measured on
   // the staged bytes is read out of the same bytes.
+  //
+  // A file the run staged the removal of reads as absent, and a removal the
+  // batch makes stages in the overlay as the file's removal, after the checks
+  // a run's removal meets (see `#runMayNotRemove`).
   #runBatchCore(requestContext: RequestContext, run: RunOverlayKey): BatchCore {
     let core = this.batchCore;
-    let reads = new Map<LocalPath, Promise<Uint8Array | undefined>>();
+    let reads = new Map<LocalPath, Promise<RunOverlayEntry | undefined>>();
     let staged = (path: LocalPath) => {
       let read = reads.get(path);
       if (!read) {
@@ -17601,22 +17767,30 @@ export class Realm {
       return read;
     };
     let readRange = async (path: LocalPath, start: number, end: number) => {
-      let bytes = await staged(path);
-      if (bytes) {
-        return bytesIterable(bytes.subarray(start, end));
+      let entry = await staged(path);
+      if (entry?.kind === 'file') {
+        return bytesIterable(entry.content.subarray(start, end));
+      }
+      if (entry?.kind === 'removed') {
+        return bytesIterable(new Uint8Array());
       }
       return this.#adapter.readRange(path, start, end);
     };
     let openSourceBytes = async (
       path: LocalPath,
     ): Promise<SourceBytes | undefined> => {
-      let bytes = await staged(path);
-      return bytes
-        ? {
-            size: bytes.byteLength,
-            read: (start, end) => bytesIterable(bytes.subarray(start, end)),
-          }
-        : await core.openSourceBytes(path);
+      let entry = await staged(path);
+      if (entry?.kind === 'removed') {
+        return undefined;
+      }
+      if (entry) {
+        let bytes = entry.content;
+        return {
+          size: bytes.byteLength,
+          read: (start, end) => bytesIterable(bytes.subarray(start, end)),
+        };
+      }
+      return await core.openSourceBytes(path);
     };
     return {
       ...core,
@@ -17647,33 +17821,28 @@ export class Realm {
           code: 'path-clash',
           title: 'Conflict',
           detail:
-            (await staged(holder)) !== undefined
+            (await staged(holder))?.kind === 'file'
               ? `This run has staged ${holder}, so ${path} can't be both a file and a directory`
               : `The workspace holds a file at ${holder}, so ${path} would make one of them both a file and a directory`,
         }),
-      fileExists: async (path) =>
-        (await staged(path)) !== undefined || (await core.fileExists(path)),
+      fileExists: async (path) => {
+        let entry = await staged(path);
+        return entry ? entry.kind === 'file' : await core.fileExists(path);
+      },
       readSourceFile: async (path) => {
-        let bytes = await staged(path);
-        return bytes
+        let entry = await staged(path);
+        if (entry?.kind === 'removed') {
+          return undefined;
+        }
+        return entry
           ? {
-              content: new TextDecoder().decode(bytes),
+              content: new TextDecoder().decode(entry.content),
               lastModified: Math.floor(Date.now() / 1000),
             }
           : await core.readSourceFile(path);
       },
       openSourceBytes,
       commitUnlocked: async ({ writes, appends, deletes }) => {
-        // An overlay row holds a file's bytes, with nothing to mark a staged
-        // removal, so a run's batch removes nothing.
-        if (deletes && deletes.length > 0) {
-          throw new OperationFailure({
-            status: 403,
-            code: 'run-write-not-staged',
-            title: 'Forbidden',
-            detail: `an automation run may not remove ${deletes.join(', ')}`,
-          });
-        }
         let files = new Map<LocalPath, Uint8Array>();
         for (let [path, content] of writes ?? []) {
           files.set(
@@ -17723,9 +17892,18 @@ export class Realm {
           }
           changed.push(file);
         }
+        // The coordinator drops a write or an append to a path the batch
+        // removes, so no path is both written and removed here.
+        let removals = (deletes ?? []).map((path) => ({
+          path,
+          removed: true as const,
+        }));
         let refusal =
-          changed.length > 0
-            ? await this.#stageRunFiles(requestContext, run, changed)
+          changed.length + removals.length > 0
+            ? await this.#stageRunFiles(requestContext, run, [
+                ...changed,
+                ...removals,
+              ])
             : undefined;
         if (refusal) {
           throw new OperationFailure({
@@ -17750,13 +17928,11 @@ export class Realm {
     };
   }
 
-  // A run's removal of a card or file, refused (ADR 027 §1.2): an overlay row
-  // holds a file's bytes, with nothing to mark a staged removal, so the
-  // removal could neither be staged nor read back. It carries the code a
-  // run's `_operations` removal is refused with, so a script tells the
-  // refusal apart the same way whichever route it removed through. Undefined
-  // for a call that isn't a run's.
-  #runRemovalRefusal(
+  // A removal by a run in a realm it may only read, which has no overlay to
+  // stage it in. It carries the code a read-only run's `_operations` write is
+  // refused with, so a script tells the refusal apart the same way whichever
+  // route it removed through. Undefined for a call that isn't a run's.
+  #readOnlyRunRemovalRefusal(
     request: Request,
     requestContext: RequestContext,
   ): Response | undefined {
@@ -17771,7 +17947,7 @@ export class Realm {
             status: '403',
             code: 'run-write-not-staged',
             title: 'Forbidden',
-            detail: `an automation run may not remove ${path || '/'}: its writes are staged until it commits, and a staged write can't remove a file`,
+            detail: `an automation run may not remove ${path || '/'}: it may only read this realm`,
           },
         ],
       }),
@@ -18537,25 +18713,32 @@ export class Realm {
         .json()
         .catch(() => undefined)) as
         | {
-            data?: { attributes?: { files?: string[] } };
+            data?: { attributes?: { files?: string[]; removed?: string[] } };
             errors?: { code?: string; detail?: string }[];
           }
         | undefined;
       let ms = Date.now() - startedAt;
       if (response.ok) {
         let files = body?.data?.attributes?.files ?? [];
+        let removed = body?.data?.attributes?.removed ?? [];
+        let count = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`;
+        let saved =
+          files.length === 0
+            ? `The commit${where} saved no files`
+            : `The commit${where} saved ${count(files.length)}: ${files.join(', ')}`;
         await logRunPlatformLine(this.#dbAdapter, run.runId, {
           kind: 'commit',
           level: 'info',
           message:
-            files.length === 0
-              ? `The commit${where} saved no files`
-              : `The commit${where} saved ${files.length} ${files.length === 1 ? 'file' : 'files'}: ${files.join(', ')}`,
+            removed.length === 0
+              ? saved
+              : `${saved}, and removed ${count(removed.length)}: ${removed.join(', ')}`,
           data: {
             ...named,
             status: response.status,
             files: files.length,
             paths: files,
+            ...(removed.length > 0 ? { removedPaths: removed } : {}),
             ms,
           },
         });
@@ -18597,10 +18780,16 @@ export class Realm {
         },
         requestContext,
       });
-    let committed = (files: string[]) =>
+    // `files` are the paths the commit saved, and `removed` the paths it
+    // removed.
+    let committed = (files: string[], removed: string[] = []) =>
       createResponse({
         body: JSON.stringify({
-          data: { type: 'run-commit', id: runId, attributes: { files } },
+          data: {
+            type: 'run-commit',
+            id: runId,
+            attributes: { files, removed },
+          },
         }),
         init: {
           status: 200,
@@ -18709,13 +18898,23 @@ export class Realm {
       await commitBatch(
         this.batchCore,
         // Text goes as text, as the card+source write sends it, so a file
-        // whose text matches the stored file's is left alone.
-        files.map(({ path, content }) => ({
-          op: 'update' as const,
-          href: this.paths.fileURL(path).href,
-          content: utf8OrUndefined(content) ?? content,
-          rawSource: true,
-        })),
+        // whose text matches the stored file's is left alone. A staged
+        // removal removes the file verbatim, and removes nothing where the
+        // realm no longer holds it.
+        files.map(({ path, content, removed }) =>
+          removed
+            ? {
+                op: 'delete' as const,
+                href: this.paths.fileURL(path).href,
+                rawSource: true as const,
+              }
+            : {
+                op: 'update' as const,
+                href: this.paths.fileURL(path).href,
+                content: utf8OrUndefined(content) ?? content,
+                rawSource: true as const,
+              },
+        ),
         {
           actor: actsAs,
           // The files the batch creates are recorded as this run's
@@ -18800,7 +18999,10 @@ export class Realm {
         `run ${runId} committed, but counting its writes or discarding its overlay failed: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    return committed(files.map((f) => f.path));
+    return committed(
+      files.filter((f) => !f.removed).map((f) => f.path),
+      files.filter((f) => f.removed).map((f) => f.path),
+    );
   }
 
   // Why this realm would refuse to commit the run's files, or undefined when
@@ -18812,7 +19014,7 @@ export class Realm {
   // before any of them commits.
   async #runCommitRefusal(
     call: AutomationRunCall,
-    files: { path: LocalPath; content: Uint8Array }[],
+    files: { path: LocalPath; content: Uint8Array; removed: boolean }[],
     stagedEverywhere: number,
   ): Promise<RunCommitRefusal | undefined> {
     let { runId, actsAs, writesCap } = call;
@@ -18845,8 +19047,10 @@ export class Realm {
     let texts = files.map(({ path, content }) =>
       path.endsWith('.json') ? utf8OrUndefined(content) : undefined,
     );
-    for (let [index, { path }] of files.entries()) {
-      let refused = await this.#runFileRefusal(path, texts[index]);
+    for (let [index, { path, removed }] of files.entries()) {
+      let refused = removed
+        ? await this.#runRemovalRefusal(path, !call.ownRealm)
+        : await this.#runFileRefusal(path, texts[index]);
       if (refused) {
         return new RunCommitRefusal(
           refused.status,
@@ -18856,7 +19060,10 @@ export class Realm {
         );
       }
     }
-    for (let [index, { path, content }] of files.entries()) {
+    for (let [index, { path, content, removed }] of files.entries()) {
+      if (removed) {
+        continue;
+      }
       let sent = texts[index] ?? content;
       try {
         this.assertWriteSize(sent, writeSizeType(path, sent), path);
@@ -18982,6 +19189,122 @@ export class Realm {
     return undefined;
   }
 
+  // Why a run's staging and its commit refuse to remove the file at `path`, a
+  // reason that concerns that file alone: a realm the automation names
+  // (`namedRealm`), a reserved path, or a file a run may not remove
+  // (`#runMayNotRemove`). Undefined when there is no such reason.
+  async #runRemovalRefusal(
+    path: LocalPath,
+    namedRealm: boolean,
+  ): Promise<RunFileRefusal | undefined> {
+    // A realm the automation names takes a run's writes but no removals
+    // (ADR 026 §1.6).
+    if (namedRealm) {
+      return {
+        status: 403,
+        code: 'forbidden-path',
+        title: 'Forbidden',
+        detail: `An automation run may not remove ${path}: it may remove files only in its automation's own realm`,
+      };
+    }
+    let reserved = reservedWriteDestination(path);
+    if (reserved) {
+      return {
+        status: 403,
+        code: 'forbidden-path',
+        title: 'Forbidden',
+        detail: reserved,
+      };
+    }
+    let protectedTarget = await this.#runMayNotRemove(path);
+    if (protectedTarget) {
+      return {
+        status: 403,
+        code: 'forbidden-path',
+        title: 'Forbidden',
+        detail: `An automation run may not remove ${protectedTarget}`,
+      };
+    }
+    return undefined;
+  }
+
+  // What a run may not remove at `path`, named for a person, or undefined
+  // when it may (ADR 026 §1.4): what it may not write, judged by what the
+  // realm stores there. A removal leaves nothing to judge, so a card is
+  // judged by its stored type alone.
+  async #runMayNotRemove(path: LocalPath): Promise<string | undefined> {
+    let protectedPath = await this.#runProtectedPath(path);
+    if (protectedPath || !path.endsWith('.json')) {
+      return protectedPath;
+    }
+    return await this.#runProtectedCard(path, [
+      (await this.readFileAsText(path))?.content,
+    ]);
+  }
+
+  // The paths a run may neither write nor remove, whatever they hold, named
+  // for a person: `realm.json`, any module or file a module's name would
+  // resolve to, and the card the realm's policy pointer names.
+  async #runProtectedPath(path: LocalPath): Promise<string | undefined> {
+    if (path === 'realm.json') {
+      return 'realm.json';
+    }
+    // Whether a card is a RealmPolicy or an automation is settled by the
+    // module its class comes from, and the type lookup reads modules from
+    // the index, which a staged module never reaches. A run that could write
+    // a module could make a new or existing card an automation where no
+    // check sees it, so a run writes no module at all.
+    if (executableExtensions.some((extension) => path.endsWith(extension))) {
+      return 'a module';
+    }
+    // A module's name resolves to the file at that exact path before the
+    // module it names, so a file there would be served in the module's place.
+    for (let extension of executableExtensions) {
+      if (await this.#adapter.exists(path + extension)) {
+        return 'a module';
+      }
+    }
+    if (!path.endsWith('.json')) {
+      return undefined;
+    }
+    let policy = await this.getRealmPolicy();
+    if (policy) {
+      let cardURL = this.paths.fileURL(path.slice(0, -'.json'.length)).href;
+      try {
+        if (
+          new URL(this.#virtualNetwork.toURL(policy.card).href, this.url)
+            .href === cardURL
+        ) {
+          return "the realm's policy card";
+        }
+      } catch {
+        // A pointer that names nothing protects no path.
+      }
+    }
+    return undefined;
+  }
+
+  // Whether any of `contents`, each a card document at `path`, is a card a
+  // run may neither write nor remove: a RealmPolicy or an automation.
+  async #runProtectedCard(
+    path: LocalPath,
+    contents: (string | undefined)[],
+  ): Promise<string | undefined> {
+    for (let content of contents) {
+      if (content === undefined) {
+        continue;
+      }
+      let types = await this.#adoptedTypes(path, content);
+      if (types && this.#isTypeOrNone(types, 'policy')) {
+        return 'a RealmPolicy card';
+      }
+      if (types && this.#isTypeOrNone(types, 'automation')) {
+        return 'an automation card';
+      }
+    }
+    return undefined;
+  }
+
   // A file or directory the realm holds that `path` can't be written beside:
   // a file at one of the directories `path` is under, or a directory at
   // `path` itself. Undefined when there is none.
@@ -19023,40 +19346,9 @@ export class Realm {
     path: LocalPath,
     text: string | undefined,
   ): Promise<string | undefined> {
-    if (path === 'realm.json') {
-      return 'realm.json';
-    }
-    // Whether a card is a RealmPolicy or an automation is settled by the
-    // module its class comes from, and the type lookup below reads modules
-    // from the index, which a staged module never reaches. A run that could
-    // write a module could make a new or existing card an automation where
-    // no check sees it, so a run writes no module at all.
-    if (executableExtensions.some((extension) => path.endsWith(extension))) {
-      return 'a module';
-    }
-    // A module's name resolves to the file at that exact path before the
-    // module it names, so a file there would be served in the module's place.
-    for (let extension of executableExtensions) {
-      if (await this.#adapter.exists(path + extension)) {
-        return 'a module';
-      }
-    }
-    if (!path.endsWith('.json')) {
-      return undefined;
-    }
-    let policy = await this.getRealmPolicy();
-    if (policy) {
-      let cardURL = this.paths.fileURL(path.slice(0, -'.json'.length)).href;
-      try {
-        if (
-          new URL(this.#virtualNetwork.toURL(policy.card).href, this.url)
-            .href === cardURL
-        ) {
-          return "the realm's policy card";
-        }
-      } catch {
-        // A pointer that names nothing protects no path.
-      }
+    let protectedPath = await this.#runProtectedPath(path);
+    if (protectedPath || !path.endsWith('.json')) {
+      return protectedPath;
     }
     // Readers of a stored document decode it leniently, turning a bad byte
     // into U+FFFD and dropping a leading byte-order mark, so bytes that don't
@@ -19068,20 +19360,10 @@ export class Realm {
     if (!(await this.#runCardTypeJudged(path, text))) {
       return 'a card whose type the realm has no definition for';
     }
-    let stored = (await this.readFileAsText(path))?.content;
-    for (let content of [text, stored]) {
-      if (content === undefined) {
-        continue;
-      }
-      let types = await this.#adoptedTypes(path, content);
-      if (types && this.#isTypeOrNone(types, 'policy')) {
-        return 'a RealmPolicy card';
-      }
-      if (types && this.#isTypeOrNone(types, 'automation')) {
-        return 'an automation card';
-      }
-    }
-    return undefined;
+    return await this.#runProtectedCard(path, [
+      text,
+      (await this.readFileAsText(path))?.content,
+    ]);
   }
 
   // Whether the type a run's card names is one the index has judged, so the
@@ -19531,8 +19813,16 @@ export class Realm {
     if (run) {
       let path = this.paths.local(url);
       let staged = await readRunOverlayFile(this.#dbAdapter, run, path);
+      if (staged?.kind === 'removed') {
+        return notFound(request, requestContext, `${path} not found`);
+      }
       if (staged) {
-        return this.#stagedFileResponse(request, requestContext, path, staged);
+        return this.#stagedFileResponse(
+          request,
+          requestContext,
+          path,
+          staged.content,
+        );
       }
     }
     // A caller the realm ACL declined, whose read the policy gate decides (see
@@ -19795,7 +20085,7 @@ export class Realm {
     if (requestContext.automationRun) {
       let runRefusal = run
         ? this.#runWriteWithoutDirectWrite(requestContext)
-        : this.#runRemovalRefusal(request, requestContext);
+        : this.#readOnlyRunRemovalRefusal(request, requestContext);
       if (runRefusal) {
         return runRefusal;
       }
@@ -19806,21 +20096,48 @@ export class Realm {
     // error_doc as before. Subscribers to indexing events still see the
     // broadcast once the worker settles.
     let localName = this.paths.local(new URL(request.url));
+    if (run) {
+      // The path resolves among the files the run sees, with the fallbacks
+      // the realm's resolution tries, in its order.
+      let path: LocalPath | undefined;
+      for (let candidate of [
+        localName,
+        ...[...executableExtensions, '.json'].map(
+          (extension) => `${localName}${extension}` as LocalPath,
+        ),
+      ]) {
+        if (await this.#runSees(run, candidate)) {
+          path = candidate;
+          break;
+        }
+      }
+      if (!path) {
+        // A path the run may not remove is refused as such even where it
+        // holds nothing, as the realm's own removal refuses it.
+        let refusal = await this.#runRemovalRefusal(
+          localName,
+          run.grantedRealm !== '',
+        );
+        if (refusal) {
+          return this.#sourceWriteRefusal(
+            new OperationFailure({
+              status: refusal.status,
+              code: refusal.code ?? 'run-write-refused',
+              title: refusal.title,
+              detail: refusal.detail,
+            }),
+            request,
+            requestContext,
+          );
+        }
+        return notFound(request, requestContext, `${localName} not found`);
+      }
+      return await this.#runSourceRemoval(request, requestContext, run, path);
+    }
     let handle = await this.getFileWithFallbacks(localName, [
       ...executableExtensions,
       '.json',
     ]);
-    if (run) {
-      return await this.#runSourceRemoval(
-        request,
-        requestContext,
-        run,
-        handle?.path ??
-          ((localName.endsWith('.json')
-            ? localName
-            : `${localName}.json`) as LocalPath),
-      );
-    }
     let declined = this.#coarseDeclined(requestContext) !== 'none';
     if (!handle && !declined) {
       return notFound(request, requestContext, `${localName} not found`);
@@ -19905,11 +20222,13 @@ export class Realm {
     });
   }
 
-  // An automation run's card+source removal of `path`. A run can't remove a
-  // file (see `#runRemovalRefusal`), so it carries out only a `delete` the
-  // type of the card whose document `path` holds, as the run sees it,
-  // declares as something else, such as a soft delete, through the run's
-  // batch, so its result stages in the overlay. Anything else is refused.
+  // An automation run's card+source removal of `path`, a file the run sees,
+  // staged in its overlay (ADR 027 §1.2). A `delete` that the type of the card
+  // whose document `path` holds declares as something else, such as a soft
+  // delete, is carried out through the run's batch, so its result stages in
+  // the overlay. Otherwise the file's removal is staged, under the realm's
+  // write lock on the path as a run's batch stages, after the checks a run's
+  // removal meets (see `#runRemovalRefusal`).
   async #runSourceRemoval(
     request: Request,
     requestContext: RequestContext,
@@ -19924,16 +20243,37 @@ export class Realm {
         byteRoute('source'),
       );
       let override = admission.overrides.get(path);
-      if (!override || override.op === 'delete') {
-        return this.#runRemovalRefusal(request, requestContext)!;
+      if (override && override.op !== 'delete') {
+        await commitBatch(this.#runBatchCore(requestContext, run), [override], {
+          clientRequestId: request.headers.get('X-Boxel-Client-Request-Id'),
+          actor: requestContext.authenticatedUser ?? undefined,
+          history: writeContextFromHeaders(request.headers),
+          waitForIndex: false,
+          broadcastRealmEvents: !realmEventsSuppressed(request),
+        });
+      } else {
+        let refusal = await this.#dbAdapter.withFileWriteLocks(
+          this.url,
+          [path],
+          () =>
+            this.#stageRunFiles(requestContext, run, [{ path, removed: true }]),
+        );
+        if (refusal?.notRunning) {
+          return createResponse({
+            body: 'The automation run is not running',
+            init: { status: 401 },
+            requestContext,
+          });
+        }
+        if (refusal) {
+          throw new OperationFailure({
+            status: refusal.status,
+            code: refusal.code ?? 'run-write-refused',
+            title: refusal.title,
+            detail: refusal.detail,
+          });
+        }
       }
-      await commitBatch(this.#runBatchCore(requestContext, run), [override], {
-        clientRequestId: request.headers.get('X-Boxel-Client-Request-Id'),
-        actor: requestContext.authenticatedUser ?? undefined,
-        history: writeContextFromHeaders(request.headers),
-        waitForIndex: false,
-        broadcastRealmEvents: !realmEventsSuppressed(request),
-      });
     } catch (err: unknown) {
       return this.#sourceWriteRefusal(err, request, requestContext);
     }
@@ -20180,7 +20520,7 @@ export class Realm {
   }
 
   // `nonJsonFileExists` against the files a run sees: its staged files as
-  // well as the realm's.
+  // well as the realm's, less the files it staged the removal of.
   async #runNonJsonFileExists(
     run: RunOverlayKey,
     localPath: LocalPath,
@@ -20188,13 +20528,18 @@ export class Realm {
     if (localPath.endsWith('.json')) {
       localPath = localPath.slice(0, -5);
     }
-    let sees = async (path: LocalPath) =>
-      (await readRunOverlayFile(this.#dbAdapter, run, path)) !== undefined ||
-      (await this.#adapter.exists(path));
-    if (await sees(`${localPath}.json`)) {
+    if (await this.#runSees(run, `${localPath}.json` as LocalPath)) {
       return false;
     }
-    return await sees(localPath);
+    return await this.#runSees(run, localPath);
+  }
+
+  // Whether the run sees a file at `path`: one it staged there, or the
+  // realm's where it staged nothing there. A file it staged the removal of
+  // isn't there.
+  async #runSees(run: RunOverlayKey, path: LocalPath): Promise<boolean> {
+    let staged = await readRunOverlayFile(this.#dbAdapter, run, path);
+    return staged ? staged.kind === 'file' : await this.#adapter.exists(path);
   }
 
   // A run's conditional write: refused whenever `If-Match` names a
@@ -20599,10 +20944,13 @@ export class Realm {
     let run = this.#runOverlay(requestContext);
     if (run) {
       let staged = await readRunOverlayFile(this.#dbAdapter, run, localPath);
+      if (staged?.kind === 'removed') {
+        return notFound(request, requestContext, `${localPath} not found`);
+      }
       if (staged) {
         return createResponse({
           body: JSON.stringify(
-            await this.#stagedFileMetaDocument(localPath, staged),
+            await this.#stagedFileMetaDocument(localPath, staged.content),
             null,
             2,
           ),
@@ -21286,10 +21634,9 @@ export class Realm {
       return await admission.answer(methodNotAllowed(request, requestContext));
     }
     if (
-      (await this.openFileForMetadata(localPath)) ||
-      (run &&
-        (await readRunOverlayFile(this.#dbAdapter, run, localPath)) !==
-          undefined)
+      run
+        ? await this.#runSees(run, localPath)
+        : await this.openFileForMetadata(localPath)
     ) {
       return await admission.answer(methodNotAllowed(request, requestContext));
     }
@@ -23500,6 +23847,9 @@ export class Realm {
     let run = this.#runOverlay(requestContext);
     if (run) {
       let staged = await this.#stagedCardResource(run, localPath);
+      if (staged === 'removed') {
+        return notFound(request, requestContext, `${localPath} not found`);
+      }
       if (staged === 'not-a-card') {
         return createResponse({
           body: JSON.stringify({
@@ -23731,16 +24081,33 @@ export class Realm {
         return response;
       }
       servedAnonymous(requestContext);
+      // A run reads its own removals: a linked card it removed isn't among
+      // the document's `included`, as a search leaves it out. That document
+      // is the run's alone, so it carries no validator and isn't kept.
+      let runBody =
+        run &&
+        (await runOverlayRemovedPathsUnder(this.#dbAdapter, run, '')).length > 0
+          ? JSON.stringify(
+              await this.#withoutRunRemovals(run, JSON.parse(assembly.body)),
+              null,
+              2,
+            )
+          : undefined;
       return createResponse({
-        body: assembly.body,
+        body: runBody ?? assembly.body,
         varyOn: LINK_SHAPE_VARY,
         init: {
           headers: {
             'content-type': SupportedMimeType.CardJson,
-            'cache-control': assembly.projected
-              ? PROJECTED_CARD_JSON_CACHE_CONTROL
-              : cacheControl,
-            ...(assembly.etag ? { etag: assembly.etag } : {}),
+            'cache-control':
+              runBody !== undefined
+                ? 'no-store'
+                : assembly.projected
+                  ? PROJECTED_CARD_JSON_CACHE_CONTROL
+                  : cacheControl,
+            ...(assembly.etag && runBody === undefined
+              ? { etag: assembly.etag }
+              : {}),
             ...etagSuppressedHeader(assembly.etagSuppressed),
             ...(assembly.lastModified != null
               ? {
@@ -24256,15 +24623,15 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
   ): Promise<Response> {
-    // An automation run can't remove a file (see `#runRemovalRefusal`), so
-    // its `DELETE` carries out only a `delete` the card's type declares as
-    // something else, such as a soft delete, staged in its overlay. A run
-    // that may only read removes nothing.
+    // An automation run's `DELETE` is staged in its overlay (ADR 027 §1.2):
+    // the card's removal, or the `delete` the card's type declares, such as a
+    // soft delete, through the run's batch (see `#runBatchCore`). A run that
+    // may only read removes nothing.
     let run = this.#runOverlay(requestContext);
     if (requestContext.automationRun) {
       let runRefusal = run
         ? this.#runWriteWithoutDirectWrite(requestContext)
-        : this.#runRemovalRefusal(request, requestContext);
+        : this.#readOnlyRunRemovalRefusal(request, requestContext);
       if (runRefusal) {
         return runRefusal;
       }
@@ -24298,13 +24665,9 @@ export class Realm {
         );
       }
       if (
-        (await this.openFileForMetadata(this.paths.local(url))) ||
-        (run &&
-          (await readRunOverlayFile(
-            this.#dbAdapter,
-            run,
-            this.paths.local(url),
-          )) !== undefined)
+        run
+          ? await this.#runSees(run, this.paths.local(url))
+          : await this.openFileForMetadata(this.paths.local(url))
       ) {
         return await admission.answer(
           methodNotAllowed(request, requestContext),
@@ -24314,9 +24677,6 @@ export class Realm {
         { op: 'delete', href: url.href },
         { href: url.href },
       );
-      if (run && staged.op === 'delete') {
-        return this.#runRemovalRefusal(request, requestContext)!;
-      }
       let precondition = run
         ? this.#runConditionalWrite(request, url)
         : this.#conditionalWrite(request, url);
@@ -24419,6 +24779,13 @@ export class Realm {
     if (run) {
       let dir = this.paths.local(url);
       let prefix = dir ? `${dir}/` : '';
+      // A file the run staged the removal of isn't listed.
+      let removed = new Set(
+        await runOverlayRemovedPathsUnder(this.#dbAdapter, run, dir),
+      );
+      entries = entries?.filter(
+        (e) => e.kind !== 'file' || !removed.has(join(dir, e.name)),
+      );
       let named = new Set((entries ?? []).map((e) => `${e.kind}:${e.name}`));
       for (let path of await runOverlayPathsUnder(this.#dbAdapter, run, dir)) {
         let [name, ...rest] = path.slice(prefix.length).split('/');

@@ -19,6 +19,10 @@ import {
   type CapturePersistArgs,
 } from '@cardstack/runtime-common/tasks/capture';
 import type { CreateOAuthTabAuth } from '@cardstack/runtime-common/oauth-tab-token';
+import {
+  buildCreateOAuthTabAuth,
+  verifyOAuthTabToken,
+} from '../lib/oauth-tab-token.ts';
 
 const REALM_URL = 'http://localhost:4201/experiments/';
 const CARD_ID = `${REALM_URL}Person/fadhlan`;
@@ -564,6 +568,70 @@ module(basename(import.meta.filename), function () {
         minted?.permissionCeiling,
         'read',
         'a capture only reads, whatever the grant allows',
+      );
+    });
+
+    test('for an /mcp app names /mcp in its tab tokens', async function (assert) {
+      const MCP = 'http://localhost:4201/mcp';
+      const BOXEL_API = 'http://localhost:4201';
+      const SEED = 'capture-task-test-seed';
+      let minted: Parameters<CreateOAuthTabAuth>[0] | undefined;
+      let renderedWith: string | undefined;
+      let taskArgs = makeTaskArgs({
+        dbRows: ALICE_ROWS,
+        onPrerenderCapture: (args) => {
+          renderedWith = args.auth;
+        },
+      });
+      let createOAuthTabAuth = buildCreateOAuthTabAuth(SEED);
+      taskArgs.createOAuthTabAuth = (args) => {
+        minted = args;
+        return createOAuthTabAuth(args);
+      };
+
+      let result = await runOAuthCapture(taskArgs, {
+        oauth: { ...OAUTH, resource: MCP } as typeof OAUTH,
+      });
+
+      assert.strictEqual(result.status, 'ready');
+      assert.strictEqual(minted?.resource, MCP);
+      assert.strictEqual(minted?.purpose, 'capture');
+      let sessions = JSON.parse(renderedWith!) as Record<string, string>;
+      let verified = verifyOAuthTabToken(sessions[REALM_URL], SEED, BOXEL_API);
+      assert.true(verified.ok, 'the realm’s tab token verifies');
+      assert.strictEqual(
+        verified.ok ? verified.context.resource : undefined,
+        MCP,
+        'it names /mcp, whose grant the realm checks it against',
+      );
+    });
+
+    test('naming no resource mints tokens naming none, which read as the Boxel API', async function (assert) {
+      const BOXEL_API = 'http://localhost:4201';
+      const SEED = 'capture-task-test-seed';
+      let minted: Parameters<CreateOAuthTabAuth>[0] | undefined;
+      let renderedWith: string | undefined;
+      let taskArgs = makeTaskArgs({
+        dbRows: ALICE_ROWS,
+        onPrerenderCapture: (args) => {
+          renderedWith = args.auth;
+        },
+      });
+      let createOAuthTabAuth = buildCreateOAuthTabAuth(SEED);
+      taskArgs.createOAuthTabAuth = (args) => {
+        minted = args;
+        return createOAuthTabAuth(args);
+      };
+
+      let result = await runOAuthCapture(taskArgs);
+
+      assert.strictEqual(result.status, 'ready');
+      assert.strictEqual(minted?.resource, undefined);
+      let sessions = JSON.parse(renderedWith!) as Record<string, string>;
+      let verified = verifyOAuthTabToken(sessions[REALM_URL], SEED, BOXEL_API);
+      assert.strictEqual(
+        verified.ok ? verified.context.resource : undefined,
+        BOXEL_API,
       );
     });
 

@@ -4165,16 +4165,6 @@
       ],
       "telemetry": []
     },
-    "485a1d3aa7": {
-      "status": 403,
-      "headers": "b195c05a54",
-      "body": "{\"errors\":[{\"status\":\"403\",\"code\":\"run-write-not-staged\",\"title\":\"Forbidden\",\"detail\":\"an automation run may not remove no-such-card: its writes are staged until it commits, and a staged write can't remove a file\"}]}",
-      "logs": [
-        "info realm:requests: <-- DELETE application/vnd.card+json <realm>/no-such-card",
-        "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "48ee0602d4": {
       "status": 401,
       "headers": "e47ded3ed9",
@@ -7407,16 +7397,6 @@
         "info realm:requests: <-- DELETE application/vnd.card+json <realm>/no-such-card",
         "warn realm: run-token call DELETE <realm>/no-such-card refused: the sessions of @matrix-revoked:localhost, whom run <uuid> acts as, were revoked after the token was minted",
         "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "8ebf91c07d": {
-      "status": 403,
-      "headers": "f992711a4b",
-      "body": "{\"errors\":[{\"status\":\"403\",\"code\":\"run-write-not-staged\",\"title\":\"Forbidden\",\"detail\":\"an automation run may not remove no-such-card: its writes are staged until it commits, and a staged write can't remove a file\"}]}",
-      "logs": [
-        "info realm:requests: <-- DELETE application/vnd.card+json <realm>/no-such-card",
-        "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -14746,7 +14726,7 @@
         "automation run token: another realm": "0b86f99a5d",
         "automation run token: finished run": "0cf7d2b5fc",
         "automation run token: may only read this realm": "4a66e268aa",
-        "automation run token: this realm": "8ebf91c07d",
+        "automation run token: this realm": "883bde9f63",
         "capture-URL token: reader": "128528e1c8",
         "delegated session: reader, another realm": "6d124deec2",
         "delegated session: reader, this realm": "5f829ed1f8",
@@ -15823,7 +15803,7 @@
         "automation run token: another realm": "209d676b4e",
         "automation run token: finished run": "0cf7d2b5fc",
         "automation run token: may only read this realm": "4a66e268aa",
-        "automation run token: this realm": "8ebf91c07d",
+        "automation run token: this realm": "883bde9f63",
         "capture-URL token: reader": "63ab812bd4",
         "delegated session: reader, another realm": "ad45e42d34",
         "delegated session: reader, this realm": "5f829ed1f8",
@@ -16900,7 +16880,7 @@
         "automation run token: another realm": "6c4da05cf8",
         "automation run token: finished run": "90025373ce",
         "automation run token: may only read this realm": "4a66e268aa",
-        "automation run token: this realm": "485a1d3aa7",
+        "automation run token: this realm": "b4581bff52",
         "capture-URL token: reader": "f96ceb68cc",
         "delegated session: reader, another realm": "c377effd96",
         "delegated session: reader, this realm": "5f829ed1f8",

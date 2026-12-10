@@ -36,16 +36,21 @@ import {
   createJWT,
   createVirtualNetwork,
   realmSecretSeed,
+  automationFixture,
   setupPermissionedRealmsCached,
 } from './helpers/index.ts';
+import { startStubVendor, type StubVendor } from './helpers/stub-vendor.ts';
+import { configureOutbound, resetOutbound } from '../lib/outbound/client.ts';
 import { nodeStreamToBuffer } from '../stream.ts';
+import { SupportedMimeType } from '@cardstack/runtime-common';
 
 // ============================================================================
 // Writes in another realm an automation's card gives `write` (ADR 026 §1.6).
 // The realm stages a run's writes there in the run's overlay, under that
 // realm, with the same refusals as the automation's own realm, and the run
-// reads what it staged. The `writes` cap counts every realm's files
-// together. Each realm commits its own files as one batch, the automation's
+// reads what it staged. It refuses the run's `callApi` calls, which go only
+// through the automation's own realm. The `writes` cap counts every realm's
+// files together. Each realm commits its own files as one batch, the automation's
 // own realm last: it refuses to commit while another realm's staged files
 // haven't landed, and a realm commits only once every realm that claimed
 // before it has landed.
@@ -60,6 +65,24 @@ const OWNER = '@owner:localhost';
 const OWN_WRITER = '@own-writer:localhost';
 const SOURCE = 'application/vnd.card+source';
 const JSONAPI = 'application/vnd.api+json';
+const OPERATIONS = SupportedMimeType.BoxelOperations;
+
+// An outside service, and a card type in the roster realm with an operation
+// that calls it. An automation in the own realm declares that operation, so
+// a run's call is one its own realm would meter and send.
+const VENDOR_PORT = 4545;
+const DIRECTORY_AUTOMATION = 'automation/directory';
+const directoryModule = `
+  import { CardDef } from "@cardstack/base/card-api";
+  import { operation } from "@cardstack/base/operations";
+
+  export class Directory extends CardDef {
+    @operation static lookup = {
+      base: 'callApi',
+      url: 'http://127.0.0.1:${VENDOR_PORT}/status/200',
+    };
+  }
+`;
 
 module(basename(import.meta.filename), function (hooks) {
   let own: Realm;
@@ -77,7 +100,21 @@ module(basename(import.meta.filename), function (hooks) {
           [OWN_WRITER]: ['read', 'write'],
           '@node-test_realm:localhost': ['read', 'realm-owner'],
         },
-        fileSystem: { 'notes.txt': 'own notes' },
+        fileSystem: {
+          'notes.txt': 'own notes',
+          ...automationFixture({
+            path: DIRECTORY_AUTOMATION,
+            operations: [
+              {
+                type: {
+                  module: `${rosterURL.href}directory`,
+                  name: 'Directory',
+                },
+                names: ['lookup'],
+              },
+            ],
+          }),
+        },
       },
       {
         realmURL: rosterURL.href,
@@ -85,7 +122,10 @@ module(basename(import.meta.filename), function (hooks) {
           [OWNER]: ['read', 'write'],
           '@node-test_realm:localhost': ['read', 'realm-owner'],
         },
-        fileSystem: { 'people.txt': 'Ada\n' },
+        fileSystem: {
+          'people.txt': 'Ada\n',
+          'directory.gts': directoryModule,
+        },
       },
       {
         realmURL: calendarURL.href,
@@ -103,13 +143,29 @@ module(basename(import.meta.filename), function (hooks) {
     },
   });
 
+  let vendor: StubVendor;
+  hooks.before(async function () {
+    vendor = await startStubVendor({ port: VENDOR_PORT });
+  });
+  hooks.after(async function () {
+    await vendor.close();
+  });
+  hooks.beforeEach(function () {
+    configureOutbound({ devAllowlist: ['127.0.0.1', 'localhost'] });
+    vendor.requests.length = 0;
+  });
+  hooks.afterEach(function () {
+    resetOutbound();
+  });
+
   // A run of an automation in the own realm whose card names the roster
   // realm with `write` and the calendar realm with `read`.
-  async function startRun(writesCap = 100) {
+  async function startRun(writesCap = 100, automation?: string) {
     return await createAutomationRunToken(dbAdapter, own, OWNER, {
       grantedRealms: [rosterURL.href, calendarURL.href],
       writeRealms: [rosterURL.href],
       writesCap,
+      automation,
     });
   }
 
@@ -214,8 +270,8 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(refused.status, 403);
   });
 
-  test('a realm the card gives write refuses what the run’s own realm refuses', async function (assert) {
-    let { token } = await startRun();
+  test('a realm the card gives write refuses what the run’s own realm refuses, and any removal', async function (assert) {
+    let { token, run } = await startRun();
     for (let path of ['realm.json', 'thing.gts']) {
       let refused = await stage(roster, token, path, '{}');
       assert.strictEqual(refused.status, 403, `${path} is refused`);
@@ -226,14 +282,76 @@ module(basename(import.meta.filename), function (hooks) {
         headers: { Accept: SOURCE, Authorization: `Bearer ${token}` },
       }),
     ))!;
-    assert.true(
-      removal.status >= 400,
-      `a delete is refused (${removal.status})`,
+    let refusal = await removal.text();
+    assert.strictEqual(removal.status, 403, refusal);
+    assert.ok(
+      refusal.includes(
+        "it may remove files only in its automation's own realm",
+      ),
+      refusal,
     );
-    assert.deepEqual(await read(roster, session(roster), 'people.txt'), {
-      status: 200,
-      text: 'Ada\n',
+    assert.deepEqual(
+      await read(roster, token, 'people.txt'),
+      { status: 200, text: 'Ada\n' },
+      'the run still reads the file',
+    );
+    assert.deepEqual(await overlayRows(run.id), [], 'nothing is staged');
+  });
+
+  test('a realm the card gives write refuses the run’s callApi, and nothing is sent, counted or reported', async function (assert) {
+    // The run's automation declares the operation, so its own realm would
+    // send the call and count it.
+    let { token, run } = await startRun(100, DIRECTORY_AUTOMATION);
+    let reported: unknown[] = [];
+    let originals = [own, roster].map((realm) => {
+      let original = realm.broadcastAutomationEvent;
+      realm.broadcastAutomationEvent = async (event) => {
+        reported.push(event);
+        await original.call(realm, event);
+      };
+      return () => (realm.broadcastAutomationEvent = original);
     });
+    try {
+      let response = (await roster.handle(
+        new Request(`${roster.url}_operations`, {
+          method: 'POST',
+          headers: {
+            Accept: OPERATIONS,
+            'Content-Type': OPERATIONS,
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            'boxel:operations': [
+              {
+                op: 'invoke',
+                'boxel:name': 'lookup',
+                data: {
+                  meta: {
+                    adoptsFrom: {
+                      module: `${roster.url}directory`,
+                      name: 'Directory',
+                    },
+                  },
+                },
+              },
+            ],
+          }),
+        }),
+      ))!;
+      let body = await response.json();
+      let error = body.errors?.[0] ?? body['boxel:results']?.[0]?.error;
+      assert.strictEqual(response.status, 403, JSON.stringify(body));
+      assert.strictEqual(error?.code, 'run-call-not-own-realm');
+    } finally {
+      originals.forEach((restore) => restore());
+    }
+
+    let row = (await getAutomationRun(dbAdapter, run.id))!;
+    assert.strictEqual(row.state, 'running', 'the run goes on');
+    assert.strictEqual(row.callApiCalls, 0, 'the call is not counted');
+    assert.strictEqual(row.callApiResponseBytes, 0);
+    assert.strictEqual(vendor.requests.length, 0, 'nothing is sent');
+    assert.deepEqual(reported, [], 'no automation event is sent');
   });
 
   test('the writes cap counts the files staged in every realm together', async function (assert) {
