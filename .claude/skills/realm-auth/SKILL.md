@@ -33,6 +33,7 @@ Boxel tokens are derived credentials with their own, weaker retirement story.
 | per-realm session    | `POST /_realm-auth`, and the realm's own session route | `{user, realm, permissions, sessionRoom, realmServerURL}`, plus `policy: true` when the realm names a policy (on `/_realm-auth` only for a session without read or write) | `SESSION_TOKEN_TTL`                                                        |
 | delegated            | `POST /_delegate-session`                              | same, plus `delegated: true`, `permissions: ['read']`                                                                                                                     | `DELEGATED_TOKEN_TTL` (30m)                                                |
 | prerender service    | `buildCreatePrerenderAuth` (in-process)                | per-realm session shape (a person's own render)                                                                                                                           | `1d`                                                                       |
+| command session      | `buildCreatePrerenderAuth` with `commandSession`       | per-realm session shape, plus `commandSession: {realms}`                                                                                                                  | `1d`                                                                       |
 | render session       | `buildCreatePrerenderAuth` with `realmAuthority`       | per-realm session shape, plus `realmAuthority: true`, `renderSession: {scope}` (see below)                                                                                | the longest index job's time limit plus five minutes                       |
 | publish-realm        | `handle-publish-realm` (in-process)                    | per-realm session shape                                                                                                                                                   | `1h`                                                                       |
 | diagnostic           | `POST /_diagnostic-render-token` (operator token)      | prerender shape, plus `diagnostic: {id, note, card, scope, realm}`, `permissions: ['read']`                                                                               | `DIAGNOSTIC_SESSION_LIFETIME_SEC` (15m)                                    |
@@ -98,6 +99,19 @@ The two lifetimes a browser holds live in `packages/runtime-common/session-token
 runtime-common barrel. Keep it that way: the barrel drags in base-realm type
 references that other packages can't resolve.
 
+A **command session** is what the tab of a command a user runs holds, one per
+realm `prepareRunCommand` gives the command (ADR 026 §1.2;
+`packages/runtime-common/command-session.ts`). `commandSession.realms` names
+every realm the command was given. A realm admits one only when its `realm`
+claim names that realm (`Realm.#commandSessionIsForThisRealm`), and then
+judges it as an ordinary session: revocation, the exact permission match.
+`multiRealmAuthorization` accepts it as its user (`retrieveCommandSessionClaim`)
+for the realms it names, and reads any other realm only as a caller who isn't
+signed in would (`commandRealms` in `authorize-realms.ts`): one anyone may
+read, never through the user's own rows or a policy. Every other realm-server
+route refuses it on its signature, so a command's tab can't exchange a session
+at `/_realm-auth` or act as its user elsewhere.
+
 A **tab token** is what the prerender tab of a command or capture an OAuth app
 starts holds in place of the user's sessions (ADR 021 §1.5;
 `packages/runtime-common/oauth-tab-token.ts` and
@@ -145,13 +159,14 @@ and checks the run's row itself. The `automations` skill has how to trace one.
 **Every session token above is signed with `REALM_SECRET_SEED`** (the OAuth access token is no JWT, and nothing signs it) — both families,
 minted and verified with the same seed — except the diagnostic session, which is
 signed under `diagnosticSessionSecret(seed)`, the render session, signed under
-`renderSessionSecret(seed)`, the run token, signed under
+`renderSessionSecret(seed)`, the command session, signed under
+`commandSessionSecret(seed)`, the run token, signed under
 `runTokenSecret(seed)`, and the tab token, signed under
 `oauthTabTokenSecret(seed)`, each the seed with a family suffix.
 Because of that, every verifier that doesn't ask for one of them by name
 refuses it on its signature; a realm (`Realm.#verifySession`) and
-`multiRealmAuthorization` pick the key from the token's own `diagnostic` or
-`renderSession` claim, and a token that claims one falsely fails verification. Don't confuse it with
+`multiRealmAuthorization` pick the key from the token's own `diagnostic`,
+`renderSession` or `commandSession` claim, and a token that claims one falsely fails verification. Don't confuse it with
 `REALM_SERVER_SECRET_SEED`, a separate env var that signs the monitoring
 auth token and no session token.
 

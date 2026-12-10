@@ -7,6 +7,7 @@ import type {
 } from '@cardstack/runtime-common';
 import {
   acceptedDiagnosticClaim,
+  acceptedCommandSessionClaim,
   acceptedRenderSessionClaim,
   DIAGNOSTIC_SESSION_LOG_CHANNEL,
   isSessionRevoked,
@@ -17,6 +18,7 @@ import {
   registeredRealmURL,
   parseSearchRequestPayload,
   presentsAsDiagnosticSession,
+  presentsAsCommandSession,
   presentsAsRenderSession,
   query,
   SearchRequestError,
@@ -64,6 +66,7 @@ import { verifyOAuthTabToken } from '../lib/oauth-tab-token.ts';
 import { oauthTabTokenOf } from '@cardstack/runtime-common/oauth-tab-token';
 import {
   retrieveDiagnosticSessionClaim,
+  retrieveCommandSessionClaim,
   retrieveRenderSessionClaim,
   retrieveTokenClaim,
 } from '../utils/jwt.ts';
@@ -308,7 +311,9 @@ export function multiRealmAuthorization(
           ? retrieveDiagnosticSessionClaim(authorization, realmSecretSeed)
           : presentsAsRenderSession(presented)
             ? retrieveRenderSessionClaim(authorization, realmSecretSeed)
-            : retrieveTokenClaim(authorization, realmSecretSeed);
+            : presentsAsCommandSession(presented)
+              ? retrieveCommandSessionClaim(authorization, realmSecretSeed)
+              : retrieveTokenClaim(authorization, realmSecretSeed);
         if (await isSessionRevoked(dbAdapter, session.user, session.iat)) {
           throw new AuthenticationError(
             AuthenticationErrorMessages.SessionRevoked,
@@ -353,11 +358,22 @@ export function multiRealmAuthorization(
         return;
       }
 
+      // A command session reads as its user in the realms its command was
+      // given, which the clearance holds it to; a malformed one
+      // authenticates no one.
+      if (session.commandSession && !acceptedCommandSessionClaim(session)) {
+        await sendResponseForUnauthorizedRequest(
+          ctxt,
+          AuthenticationErrorMessages.TokenInvalid,
+        );
+        return;
+      }
+
       // Only the session's own claim makes a request a realm-authority
       // requester. A render tab marks every request it sends, but what it
-      // renders is not always the realm's: a capture a user asks for, or a
-      // command, renders on that user's ordinary session and is scoped as
-      // them.
+      // renders is not always the realm's: a capture a user asks for renders
+      // on that user's ordinary session, and a command on its command
+      // sessions, and each is scoped as its user.
       requester = requesterFromSessionClaim(session);
     }
 

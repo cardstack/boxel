@@ -89,7 +89,11 @@ export const listWorkspaces: ServerProcedure<
     };
   }
   let user = requester.bearer;
-  if (requester.via === 'delegated' || requester.limits.boundRealm) {
+  if (
+    requester.via === 'delegated' ||
+    requester.limits.boundRealm ||
+    requester.limits.commandRealms
+  ) {
     return {
       refusal: true,
       kind: 'final',

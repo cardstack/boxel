@@ -201,8 +201,9 @@ MUST NOT offer to open a card the viewer can't read.
 
 ## 2. Rationale
 
-The tab can reach any address, and a `run-command` job holds auth for its
-`runAs` user in the realms it names (`prepareRunCommand`). The script's sandbox keeps it away
+The tab can reach any address, and a `run-command` job holds a command
+session for its `runAs` user in each realm it names, each good in that realm
+alone (`prepareRunCommand`). The script's sandbox keeps it away
 from both, but a check that ran in the tab would be only as strong as the
 tab. So the token is the boundary. It reaches one realm, it names one run, so
 the server can tie each call to that run's row and declaration, and the

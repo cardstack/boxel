@@ -73,6 +73,7 @@ export async function prepareRunCommand({
   createPrerenderAuth: (
     userId: string,
     permissions: RealmPermissions,
+    opts?: { commandSession?: true },
   ) => string;
   realmURL: string;
   runAs: string;
@@ -171,7 +172,11 @@ export async function prepareRunCommand({
       permissions[moduleRealm] = moduleRealmPermissions;
     }
   }
-  let auth = createPrerenderAuth(runAsUserId, permissions);
+  // Command sessions, so the tab holds nothing that reaches past these
+  // realms (`command-session.ts`).
+  let auth = createPrerenderAuth(runAsUserId, permissions, {
+    commandSession: true,
+  });
   let accessibleRealms = Object.keys(permissions);
 
   return {

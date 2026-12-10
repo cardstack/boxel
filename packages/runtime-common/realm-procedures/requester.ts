@@ -43,6 +43,10 @@ export interface RequesterLimits {
   // The one realm the credential is good for: a delegated session's, or the
   // card's realm of a diagnostic session scoped to it.
   boundRealm?: string;
+  // The realms a command session's command was given. The credential reads
+  // these as its user, and any other realm only as a caller who isn't signed
+  // in would.
+  commandRealms?: string[];
   // The session is one a realm renders its own cards under: it reads what
   // the realm ACL grants it and reaches no policy grant.
   realmAuthority?: true;
