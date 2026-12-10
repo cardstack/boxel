@@ -6147,7 +6147,8 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
   ): Promise<Response> {
-    let json: { data?: { attributes?: { urls?: unknown } } };
+    // JSON `null` parses, but has no `data` to read the urls from.
+    let json: { data?: { attributes?: { urls?: unknown } } } | null;
     try {
       json = await request.json();
     } catch (e: any) {
@@ -6157,7 +6158,7 @@ export class Realm {
       });
     }
 
-    let rawURLs = json.data?.attributes?.urls;
+    let rawURLs = json?.data?.attributes?.urls;
     if (rawURLs === undefined) {
       return badRequest({
         message: `The request body was missing urls`,
@@ -20180,7 +20181,12 @@ export class Realm {
         requestContext,
       });
     }
-    let { data: primaryResource, included: maybeIncluded } = json;
+    // JSON that isn't an object, such as `null`, has no `data`.
+    let {
+      data: primaryResource,
+      included: maybeIncluded,
+    }: Record<string, any> =
+      json !== null && typeof json === 'object' ? json : {};
     if (!isCardResource(primaryResource)) {
       return badRequest({
         message: `Request body is not valid card JSON-API`,
@@ -20752,7 +20758,22 @@ export class Realm {
     // for a patch that changed nothing.
     let answerFromEcho = skipsIndexWait(request) || run !== undefined;
 
-    let { data: patch, included: maybeIncluded } = await request.json();
+    // A body that isn't JSON is the caller's mistake, and gets a 400 like the
+    // other bodies this route can't use. JSON that isn't an object has no
+    // `data`, so it falls through to the not-a-card-document 400.
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch (e: any) {
+      return await admission.answer(
+        badRequest({
+          message: `The request body was not json: ${e.message}`,
+          requestContext,
+        }),
+      );
+    }
+    let { data: patch, included: maybeIncluded }: Record<string, any> =
+      body !== null && typeof body === 'object' ? body : {};
     if (!isCardResource(patch)) {
       return await admission.answer(
         badRequest({
@@ -25195,7 +25216,10 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
   ): Promise<Response> {
-    let json: { data?: { attributes?: { permissions?: RealmPermissions } } };
+    // JSON `null` parses, but has no `data` to read the permissions from.
+    let json: {
+      data?: { attributes?: { permissions?: RealmPermissions } };
+    } | null;
     try {
       json = await request.json();
     } catch (e: any) {
@@ -25204,7 +25228,7 @@ export class Realm {
         requestContext,
       });
     }
-    let patch = json.data?.attributes?.permissions;
+    let patch = json?.data?.attributes?.permissions;
     if (!patch) {
       return badRequest({
         message: `The request body was missing permissions`,
