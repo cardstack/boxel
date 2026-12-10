@@ -27,6 +27,7 @@ import { listFiles } from '../file/list.ts';
 import { resolveRealmIdentifier } from '../../lib/resolve-realm-identifier.ts';
 import { colorDiffLine, resolveHistoryTarget } from './history.ts';
 import { pull } from './pull.ts';
+import { skipLocalCheckpointsDeprecationNotice } from '../../lib/local-checkpoints-deprecation.ts';
 
 // `boxel realm revert <revision> [path]`: restores a file, a directory or the
 // whole realm to how it was at a revision, as one new revision. History moves
@@ -114,7 +115,7 @@ export function revertPlanLines(
   if (answer.pending.length > 0) {
     lines.push(
       '',
-      `${DIM}${answer.pending.length} recent write${answer.pending.length === 1 ? ' is' : 's are'} not recorded in history yet; the plan already accounts for ${answer.pending.length === 1 ? 'it' : 'them'}.${RESET}`,
+      `${DIM}${answer.pendingTruncated ? 'At least ' : ''}${answer.pending.length} recent write${answer.pending.length === 1 && !answer.pendingTruncated ? ' is' : 's are'} not recorded in history yet; the plan already accounts for ${answer.pending.length === 1 ? 'it' : 'them'}.${RESET}`,
     );
   }
   return lines;
@@ -122,10 +123,11 @@ export function revertPlanLines(
 
 /**
  * The local changes a pull of the realm would overwrite, as the pull
- * downloads every file the realm holds: files in the checkout whose content
- * differs from what it last pulled or pushed, files it synced and then
- * deleted locally, which come back, and files it never synced at a path the
- * realm holds.
+ * downloads every file the realm holds except dotfiles: files in the
+ * checkout whose content differs from what it last pulled or pushed, files
+ * it synced and then deleted locally, which come back, and files it never
+ * synced at a path the realm holds. A file the realm no longer holds is left
+ * alone by the pull, so it is never at risk.
  */
 async function localEditsAtRisk(
   localDir: string,
@@ -133,15 +135,17 @@ async function localEditsAtRisk(
 ): Promise<string[]> {
   let manifest = await loadManifest(localDir);
   let files = manifest?.files ?? {};
-  let remote = new Set(remoteFiles);
+  // The same files the pull skips (`RealmSyncBase.shouldIgnoreRemoteFile`).
+  let remote = new Set(
+    remoteFiles.filter((file) => !path.basename(file).startsWith('.')),
+  );
   let atRisk: string[] = [];
   for (let [relative, hash] of Object.entries(files)) {
+    if (!remote.has(relative)) {
+      continue;
+    }
     let file = path.join(localDir, relative);
-    if (!(await pathExists(file))) {
-      if (remote.has(relative)) {
-        atRisk.push(relative);
-      }
-    } else if ((await computeFileHash(file)) !== hash) {
+    if (!(await pathExists(file)) || (await computeFileHash(file)) !== hash) {
       atRisk.push(relative);
     }
   }
@@ -159,7 +163,9 @@ async function localEditsAtRisk(
 // Removes the files the revert deleted from the checkout, as a pull without
 // `--delete` leaves them, and only where the checkout holds them as it last
 // synced them and the pull didn't just download them again. A pull with
-// `--delete` would also remove local files never pushed.
+// `--delete` would also remove local files never pushed. The checkpoint the
+// pull wrote doesn't record these removals; local checkpoints are deprecated,
+// so the next checkpoint catches up rather than this writing one more.
 async function removeReverted(
   localDir: string,
   deleted: string[],
@@ -402,6 +408,9 @@ async function revertAction(
   if (!shouldPull) {
     return;
   }
+  // The pull writes a local checkpoint, but this command is the one that
+  // replaces them, so its deprecation notice would only confuse here.
+  skipLocalCheckpointsDeprecationNotice();
   let pulled = await pull(realmUrl, checkout, {});
   if (pulled.error) {
     bailout(`The revert was applied, but the pull failed: ${pulled.error}`);

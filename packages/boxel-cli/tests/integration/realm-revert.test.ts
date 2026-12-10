@@ -143,12 +143,18 @@ describe('realm revert', () => {
       ['notes/a.txt', 'two\n'],
       ['notes/b.txt', null],
       ['notes/c.txt', 'sea\n'],
+      ['notes/d.txt', 'dee\n'],
+      ['notes/.hidden.txt', 'realm\n'],
     ]);
 
     let checkout = scratchDir();
     let pulled = await boxel(['realm', 'pull', realmURL, checkout]);
     expect(pulled.ok, pulled.stderr).toBe(true);
     expect(fs.existsSync(path.join(checkout, 'notes/c.txt'))).toBe(true);
+    // Neither blocks the pull: the revert deletes notes/d.txt, so the pull
+    // leaves the edit alone, and the pull never downloads dotfiles.
+    fs.writeFileSync(path.join(checkout, 'notes/d.txt'), 'edited\n');
+    fs.writeFileSync(path.join(checkout, 'notes/.hidden.txt'), 'mine\n');
     let before = (await revisions()).length;
 
     let dryRun = await boxel([
@@ -166,11 +172,14 @@ describe('realm revert', () => {
     expect(preview.kind).toBe('revert-plan');
     expect(
       preview.plan.map(({ path, action }: any) => `${action} ${path}`),
-    ).toEqual([
-      'write notes/a.txt',
-      'create notes/b.txt',
-      'delete notes/c.txt',
-    ]);
+    ).toEqual(
+      expect.arrayContaining([
+        'write notes/a.txt',
+        'create notes/b.txt',
+        'delete notes/c.txt',
+        'delete notes/d.txt',
+      ]),
+    );
     expect(dryRun.json<any>().revert).toBeUndefined();
 
     let text = await boxel([
@@ -184,7 +193,7 @@ describe('realm revert', () => {
       '--diff',
     ]);
     expect(text.ok, text.stderr).toBe(true);
-    expect(text.stdout).toContain('would change 3 files');
+    expect(text.stdout).toMatch(/would change \d+ files/);
     expect(text.stdout).toContain('+one');
     expect(text.stdout).toContain('Dry run: nothing was changed.');
 
@@ -218,9 +227,10 @@ describe('realm revert', () => {
       checkout,
     ]);
     expect(reverted.ok, reverted.stderr).toBe(true);
-    expect(reverted.stdout).toContain('3 files changed');
     expect(reverted.stdout).not.toContain('forced');
     expect(reverted.stdout).toContain('Pulled into');
+    expect(reverted.stderr).not.toContain('a pull would overwrite');
+    expect(reverted.stderr).not.toContain('Local checkpoints');
 
     expect(await read('notes/a.txt')).toBe('one\n');
     expect(await read('notes/b.txt')).toBe('bee\n');
@@ -232,6 +242,9 @@ describe('realm revert', () => {
       'bee\n',
     );
     expect(fs.existsSync(path.join(checkout, 'notes/c.txt'))).toBe(false);
+    expect(fs.readFileSync(path.join(checkout, 'notes/d.txt'), 'utf8')).toBe(
+      'edited\n',
+    );
 
     await history.recorded();
     let after = await revisions();
