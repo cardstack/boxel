@@ -5,7 +5,7 @@
 // size-only entry, the shape a large appended file takes when its content is
 // not kept.
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -33,23 +33,90 @@ export const GIT_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
 
 // Runs a git command against the repo and returns its standard output as
 // bytes, so blob content and NUL-separated listings come back unaltered.
-// Aborting `signal` sends git SIGTERM, on which git removes its lock files,
-// and rejects with an `AbortError`.
+// Aborting `signal` stops git and every process it started, and rejects
+// with an `AbortError`. With a signal, git runs in a process group of its
+// own, which the abort sends SIGTERM: SIGTERM to `git repack` alone leaves
+// the `git pack-objects` it runs writing. On SIGTERM git removes its lock
+// and temporary files, except `pack-objects`' `tmp_pack_*` and `tmp_idx_*`,
+// which `git prune` removes once they pass its expiry.
 export async function runGit(
   gitDir: string,
   args: string[],
   { signal }: { signal?: AbortSignal } = {},
 ): Promise<Buffer> {
-  let { stdout } = await execFileAsync(
-    'git',
-    [`--git-dir=${gitDir}`, ...args],
-    {
-      encoding: 'buffer',
-      maxBuffer: GIT_MAX_BUFFER_BYTES,
-      signal,
-    },
-  );
-  return stdout;
+  signal?.throwIfAborted();
+  let command = [`--git-dir=${gitDir}`, ...args];
+  return await new Promise<Buffer>((resolve, reject) => {
+    let child = spawn('git', command, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: signal !== undefined,
+    });
+    let stdout: Buffer[] = [];
+    let length = 0;
+    let stderr: Buffer[] = [];
+    let failure: Error | undefined;
+    let settled = false;
+    let stop = () => {
+      try {
+        if (signal) {
+          process.kill(-child.pid!, 'SIGTERM');
+        } else {
+          child.kill('SIGTERM');
+        }
+      } catch {
+        // It has already exited.
+      }
+    };
+    let settle = (code: number | null, killedBy: NodeJS.Signals | null) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      signal?.removeEventListener('abort', stop);
+      if (signal?.aborted) {
+        reject(
+          Object.assign(
+            new Error('The operation was aborted', { cause: signal.reason }),
+            { name: 'AbortError', code: 'ABORT_ERR' },
+          ),
+        );
+      } else if (failure) {
+        reject(failure);
+      } else if (code !== 0) {
+        let text = Buffer.concat(stderr).toString();
+        reject(
+          Object.assign(
+            new Error(`Command failed: git ${command.join(' ')}\n${text}`),
+            {
+              code: code ?? killedBy,
+              stdout: Buffer.concat(stdout),
+              stderr: text,
+            },
+          ),
+        );
+      } else {
+        resolve(Buffer.concat(stdout));
+      }
+    };
+    child.stdout.on('data', (chunk: Buffer) => {
+      length += chunk.byteLength;
+      if (length > GIT_MAX_BUFFER_BYTES) {
+        failure ??= new Error(
+          `git ${args.join(' ')} wrote more than ${GIT_MAX_BUFFER_BYTES} bytes`,
+        );
+        stop();
+      } else {
+        stdout.push(chunk);
+      }
+    });
+    child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk));
+    child.on('error', (error) => {
+      failure ??= error;
+      settle(null, null);
+    });
+    child.on('close', settle);
+    signal?.addEventListener('abort', stop, { once: true });
+  });
 }
 
 // Creates an empty bare repo at `gitDir`, or leaves an existing one alone.

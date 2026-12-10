@@ -123,9 +123,9 @@ const COMMIT_GRAPH_LOCK = [
 
 export interface MaintenanceOptions {
   // Aborting it ends the pass with an `AbortError`, and leaves a repo the
-  // next pass maintains. The step in progress stops, unless it is the
-  // repack, which runs to its end first: SIGTERM stops `git repack` but not
-  // the `git pack-objects` it runs.
+  // next pass maintains. The step in progress stops at once, a repack with
+  // the `git pack-objects` it runs (`runGit`). The temporary files a stopped
+  // `pack-objects` leaves are pruned once they pass the prune expiry.
   signal?: AbortSignal;
   pruneExpiryMs?: number;
   consolidateAtPacks?: number;
@@ -329,21 +329,24 @@ export async function maintainRepo(
     leftBehind.some((name) => name.endsWith('.idx'));
 
   let step = performance.now();
-  await runGit(gitDir, [
-    'repack',
-    '-d',
-    ...(consolidated ? ['-a'] : []),
-    '-q',
-    // Repack runs `update-server-info` itself unless told not to. Only the
-    // pass's last step may write `info/refs`, so it names a HEAD only once
-    // every step has run.
-    '-n',
-    // A bare repo writes a bitmap with every `-a` repack by default. It
-    // speeds up serving fetches, which history doesn't do, and adds a file.
-    '--no-write-bitmap-index',
-  ]);
+  await runGit(
+    gitDir,
+    [
+      'repack',
+      '-d',
+      ...(consolidated ? ['-a'] : []),
+      '-q',
+      // Repack runs `update-server-info` itself unless told not to. Only the
+      // pass's last step may write `info/refs`, so it names a HEAD only once
+      // every step has run.
+      '-n',
+      // A bare repo writes a bitmap with every `-a` repack by default. It
+      // speeds up serving fetches, which history doesn't do, and adds a file.
+      '--no-write-bitmap-index',
+    ],
+    { signal },
+  );
   let repack = performance.now() - step;
-  signal?.throwIfAborted();
   for (let name of leftBehind) {
     log.warn(
       `removing ${join(gitDir, 'objects', 'pack', name)}, left by a git that didn't finish`,
@@ -371,12 +374,18 @@ export async function maintainRepo(
   let prune = performance.now() - step;
 
   // Loose objects left after the prune are captures younger than the
-  // expiry. The time they pass it is recorded in the repo, so the pass that
-  // removes them runs whichever task records the realm then, across a
-  // restart. It is written before `info/refs`, which marks the pass done.
+  // expiry, and temporary pack files are a stopped `pack-objects`'. The time
+  // they pass it is recorded in the repo, so the pass that removes them runs
+  // whichever task records the realm then, across a restart. It is written
+  // before `info/refs`, which marks the pass done.
   let after = await countObjects(gitDir, signal);
   let pruneAfter = join(gitDir, PRUNE_AFTER_FILE);
-  if (after.looseObjects > 0) {
+  if (
+    after.looseObjects > 0 ||
+    (await ifPresent(readdir(join(gitDir, 'objects', 'pack')), [])).some(
+      (name) => name.startsWith('tmp_'),
+    )
+  ) {
     await writeFile(pruneAfter, `${Date.now() + pruneExpiryMs}\n`);
   } else {
     await ifPresent(unlink(pruneAfter), undefined);

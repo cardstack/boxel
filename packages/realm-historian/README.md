@@ -353,6 +353,18 @@ anything reaches them, and prune never removes an object once it is packed.
 A pack left under a temporary name, as a killed repack leaves one, is
 replaced by the next pass once it is an hour old.
 
+A pass stops as soon as it is aborted, as when its realm's events fill the
+recorder queue or the task shuts down. Each git it runs has a process group
+of its own, and the abort sends the group SIGTERM, so `git repack` stops
+together with the `git pack-objects` it runs. A stopped `pack-objects` leaves
+its `tmp_pack_*` and `tmp_idx_*` files behind. The next pass's prune removes
+them once they pass the prune expiry, and a pass that finds younger ones
+runs again once they have. A task killed outright, by SIGKILL, can't stop
+its git. In the container that can't happen: the task is the container's
+first process, and when it dies every process in the container dies with
+it. Run on a host, an orphaned git runs to its end, and leaves at most the
+temporary files above.
+
 On one host, a reader never misses an object during a pass: repack removes
 a loose copy only once its pack is in place, and prune removes only objects
 HEAD doesn't reach. A reader on another host of the shared file system can
