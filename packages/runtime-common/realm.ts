@@ -9423,7 +9423,7 @@ export class Realm {
         // automation, and what they end or hold is reported to the
         // automation's own realm, so a run sends them there alone. Another
         // realm the run reaches, even one its card gives `write`, refuses
-        // them before anything is counted or sent (ADR 026 §1.4).
+        // them before anything is counted or sent (ADR 026 §1.6).
         let callsOutside = requestContext.automationRun.ownRealm
           ? undefined
           : resolved.find(({ definition }) => definition.base === 'callApi');

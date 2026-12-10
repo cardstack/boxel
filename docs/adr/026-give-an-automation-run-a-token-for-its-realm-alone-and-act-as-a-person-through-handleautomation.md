@@ -156,6 +156,10 @@ refusal of the payer MUST pause the automation. `Realm.handleAutomation` on
 a named realm MUST refuse a call unless the run's identity is a direct
 writer of that realm.
 
+A run's `callApi` calls MUST go only to the automation's own realm, where
+they are metered (§1.4). A named realm MUST refuse a run's `callApi`, whatever
+the access the card gives it, before the call is counted or sent.
+
 The caps snapshot MUST record the realms the payer agreed to and the access
 of each (ADR 028 §1.3). A card edit that names a realm the snapshot lacks, or
 asks for `write` where the snapshot holds `read`, MUST pause the automation

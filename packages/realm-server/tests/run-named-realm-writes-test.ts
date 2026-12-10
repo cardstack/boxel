@@ -31,8 +31,11 @@ import {
   createJWT,
   createVirtualNetwork,
   realmSecretSeed,
+  automationFixture,
   setupPermissionedRealmsCached,
 } from './helpers/index.ts';
+import { startStubVendor, type StubVendor } from './helpers/stub-vendor.ts';
+import { configureOutbound, resetOutbound } from '../lib/outbound/client.ts';
 import { nodeStreamToBuffer } from '../stream.ts';
 import { SupportedMimeType } from '@cardstack/runtime-common';
 
@@ -56,9 +59,11 @@ const SOURCE = 'application/vnd.card+source';
 const JSONAPI = 'application/vnd.api+json';
 const OPERATIONS = SupportedMimeType.BoxelOperations;
 
-// A card type in the roster realm with an operation that calls an outside
-// service. The address is never reached: a run's call there is refused
-// before anything is sent.
+// An outside service, and a card type in the roster realm with an operation
+// that calls it. An automation in the own realm declares that operation, so
+// a run's call is one its own realm would meter and send.
+const VENDOR_PORT = 4545;
+const DIRECTORY_AUTOMATION = 'automation/directory';
 const directoryModule = `
   import { CardDef } from "@cardstack/base/card-api";
   import { operation } from "@cardstack/base/operations";
@@ -66,7 +71,7 @@ const directoryModule = `
   export class Directory extends CardDef {
     @operation static lookup = {
       base: 'callApi',
-      url: 'http://127.0.0.1:1/lookup',
+      url: 'http://127.0.0.1:${VENDOR_PORT}/status/200',
     };
   }
 `;
@@ -85,7 +90,21 @@ module(basename(import.meta.filename), function (hooks) {
           [OWNER]: ['read', 'write'],
           '@node-test_realm:localhost': ['read', 'realm-owner'],
         },
-        fileSystem: { 'notes.txt': 'own notes' },
+        fileSystem: {
+          'notes.txt': 'own notes',
+          ...automationFixture({
+            path: DIRECTORY_AUTOMATION,
+            operations: [
+              {
+                type: {
+                  module: `${rosterURL.href}directory`,
+                  name: 'Directory',
+                },
+                names: ['lookup'],
+              },
+            ],
+          }),
+        },
       },
       {
         realmURL: rosterURL.href,
@@ -113,13 +132,29 @@ module(basename(import.meta.filename), function (hooks) {
     },
   });
 
+  let vendor: StubVendor;
+  hooks.before(async function () {
+    vendor = await startStubVendor({ port: VENDOR_PORT });
+  });
+  hooks.after(async function () {
+    await vendor.close();
+  });
+  hooks.beforeEach(function () {
+    configureOutbound({ devAllowlist: ['127.0.0.1', 'localhost'] });
+    vendor.requests.length = 0;
+  });
+  hooks.afterEach(function () {
+    resetOutbound();
+  });
+
   // A run of an automation in the own realm whose card names the roster
   // realm with `write` and the calendar realm with `read`.
-  async function startRun(writesCap = 100) {
+  async function startRun(writesCap = 100, automation?: string) {
     return await createAutomationRunToken(dbAdapter, own, OWNER, {
       grantedRealms: [rosterURL.href, calendarURL.href],
       writeRealms: [rosterURL.href],
       writesCap,
+      automation,
     });
   }
 
@@ -246,8 +281,10 @@ module(basename(import.meta.filename), function (hooks) {
     });
   });
 
-  test('a realm the card gives write refuses the run’s callApi, and nothing is counted or reported', async function (assert) {
-    let { token, run } = await startRun();
+  test('a realm the card gives write refuses the run’s callApi, and nothing is sent, counted or reported', async function (assert) {
+    // The run's automation declares the operation, so its own realm would
+    // send the call and count it.
+    let { token, run } = await startRun(100, DIRECTORY_AUTOMATION);
     let reported: unknown[] = [];
     let originals = [own, roster].map((realm) => {
       let original = realm.broadcastAutomationEvent;
@@ -296,6 +333,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(row.state, 'running', 'the run goes on');
     assert.strictEqual(row.callApiCalls, 0, 'the call is not counted');
     assert.strictEqual(row.callApiResponseBytes, 0);
+    assert.strictEqual(vendor.requests.length, 0, 'nothing is sent');
     assert.deepEqual(reported, [], 'no automation event is sent');
   });
 
