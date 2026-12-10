@@ -306,6 +306,9 @@ module(basename(import.meta.filename), function (hooks) {
             'bulletins/b2.json': card(relative.bulletin, {
               body: 'The library opens at eight',
             }),
+            'bulletins/term-2026.1.json': card(relative.bulletin, {
+              body: 'Picture day, second notice',
+            }),
           },
           permissions: {
             [ADMIN]: ['read', 'write', 'realm-owner'],
@@ -486,9 +489,16 @@ module(basename(import.meta.filename), function (hooks) {
     await education.indexing();
   }
 
+  type Question = {
+    actor: string;
+    target: string;
+    operation: string;
+    unstored?: { type: { module: string; name: string }; path: string };
+  };
+
   // Asks the policy card the Education realm names, as a policy author, what
-  // it decides for `actor` invoking `operation` on `target`.
-  async function ask(actor: string, target: string, operation: string) {
+  // it decides for the question.
+  async function ask(question: Question) {
     let card = (
       JSON.parse((await stored('realm.json'))!) as {
         data: { attributes: { policy?: string } };
@@ -507,18 +517,18 @@ module(basename(import.meta.filename), function (hooks) {
               op: 'invoke',
               'boxel:name': 'explain',
               href: card,
-              data: { actor, target, operation },
+              data: question,
             },
           ],
         }),
       );
   }
 
-  async function explain(actor: string, target: string, operation: string) {
-    let response = await ask(actor, target, operation);
+  async function explain(question: Question) {
+    let response = await ask(question);
     if (response.status !== 200) {
       throw new Error(
-        `explain(${actor}, ${target}, ${operation}) answered ${status(response)}`,
+        `explain(${JSON.stringify(question)}) answered ${status(response)}`,
       );
     }
     return (
@@ -1189,7 +1199,11 @@ module(basename(import.meta.filename), function (hooks) {
     test('explain answers for the script as the file it is, with the refusal a write gets', async function (assert) {
       await pointAt('policies/files');
       let script = `${EDUCATION}scripts/nightly.js`;
-      let before = await explain(TEACHER, script, 'update');
+      let before = await explain({
+        actor: TEACHER,
+        target: script,
+        operation: 'update',
+      });
       assert.deepEqual(
         [before.target, before.decision, before.reason],
         [script, 'allowed', 'granted'],
@@ -1197,11 +1211,26 @@ module(basename(import.meta.filename), function (hooks) {
       );
 
       await switchOn();
-      let after = await explain(TEACHER, script, 'update');
+      let after = await explain({
+        actor: TEACHER,
+        target: script,
+        operation: 'update',
+      });
       assert.deepEqual(
         [after.decision, after.reason],
         ['denied', 'automation-script'],
         'the switched-on automation is named as the reason',
+      );
+      let atPath = await explain({
+        actor: TEACHER,
+        target: EDUCATION,
+        operation: 'update',
+        unstored: { type: TS_FILE_DEF, path: 'scripts/nightly.js' },
+      });
+      assert.deepEqual(
+        [atPath.target, atPath.decision, atPath.reason],
+        [script, 'denied', 'automation-script'],
+        'a question naming the type at the script’s path is answered as the stored script is',
       );
       let written = await writeSource(
         'scripts/nightly.js',
@@ -1214,25 +1243,39 @@ module(basename(import.meta.filename), function (hooks) {
         `as the write itself is refused: ${status(written)}`,
       );
 
-      let stylesheet = await explain(
-        TEACHER,
-        `${EDUCATION}styles.css`,
-        'update',
-      );
+      let stylesheet = await explain({
+        actor: TEACHER,
+        target: `${EDUCATION}styles.css`,
+        operation: 'update',
+      });
       assert.deepEqual(
         [stylesheet.decision, stylesheet.reason],
         ['allowed', 'granted'],
         'a file whose extension names no file def of its own is explained as a file too',
       );
-      let missing = await ask(
-        TEACHER,
-        `${EDUCATION}scripts/missing.js`,
-        'update',
-      );
+      let missing = await ask({
+        actor: TEACHER,
+        target: `${EDUCATION}scripts/missing.js`,
+        operation: 'update',
+      });
       assert.strictEqual(
         missing.status,
         404,
         `a path with nothing stored at it is still not found: ${status(missing)}`,
+      );
+    });
+
+    test('explain answers about a card whose id carries a dot as the card', async function (assert) {
+      let bulletin = `${EDUCATION}bulletins/term-2026.1`;
+      let explained = await explain({
+        actor: TEACHER,
+        target: bulletin,
+        operation: 'update',
+      });
+      assert.deepEqual(
+        [explained.target, explained.decision, explained.reason],
+        [bulletin, 'allowed', 'granted'],
+        'the grant on Bulletin admits the update, so the id is judged as the card its index row holds',
       );
     });
 
