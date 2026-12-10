@@ -1092,6 +1092,148 @@ export class Friend extends CardDef {
     );
   });
 
+  test('a run’s reads of what links to or depends on a card it staged answer the staged card, or are refused', async function (assert) {
+    await realm.write(
+      'pal.gts',
+      `import { CardDef, field, linksTo } from 'https://cardstack.com/base/card-api';
+import { Person } from './person';
+export class Pal extends CardDef {
+  @field pal = linksTo(Person);
+}`,
+    );
+    await realm.write(
+      'pals/cy.json',
+      JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: {},
+          relationships: { pal: { links: { self: '../people/ada' } } },
+          meta: { adoptsFrom: { module: '../pal', name: 'Pal' } },
+        },
+      }),
+    );
+    let linkedName = (text: string) =>
+      (
+        (JSON.parse(text).included ?? []) as {
+          id: string;
+          attributes?: { name?: string };
+        }[]
+      ).find((r) => r.id.endsWith('people/ada'))?.attributes?.name;
+    let dependencyReads: [string, string][] = [
+      [
+        `_dependencies?url=${realmURL.href}people/ada`,
+        SupportedMimeType.JSONAPI,
+      ],
+      [
+        `_card-dependencies?url=${realmURL.href}people/ada`,
+        SupportedMimeType.CardDependencies,
+      ],
+      ['_types', SupportedMimeType.CardTypeSummary],
+      ['_indexing-errors', SupportedMimeType.JSONAPI],
+    ];
+    let renderingReads: [string, string][] = [
+      ['pals/cy', SupportedMimeType.CardHtml],
+      ['pals/cy', SupportedMimeType.Markdown],
+    ];
+    let { token } = await createAutomationRunToken(dbAdapter, realm, OWNER);
+    let realmStatus = new Map<string, number>();
+    for (let [path, accept] of [...dependencyReads, ...renderingReads]) {
+      let ordinary = await readAs(session(), path, accept);
+      realmStatus.set(`${path} ${accept}`, ordinary.status);
+      assert.strictEqual(
+        (await readAs(token, path, accept)).status,
+        ordinary.status,
+        `${path} as ${accept}: before the run stages, it is answered as the realm answers`,
+      );
+    }
+
+    let write = await writeText(
+      token,
+      'people/ada.json',
+      JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: { name: 'Ada Lovelace', nicknames: [] },
+          meta: { adoptsFrom: { module: '../person', name: 'Person' } },
+        },
+      }),
+    );
+    assert.strictEqual(write.status, 204, write.text);
+
+    let runRead = await readCard(token, 'pals/cy');
+    assert.strictEqual(runRead.status, 200, runRead.text);
+    assert.strictEqual(
+      linkedName(runRead.text),
+      'Ada Lovelace',
+      'the run’s read includes the linked card as the run staged it',
+    );
+    assert.strictEqual(
+      linkedName((await readCard(session(), 'pals/cy')).text),
+      'Ada',
+      'everyone else’s read includes the realm’s version',
+    );
+
+    for (let [path, accept] of [...dependencyReads, ...renderingReads]) {
+      let refused = await readAs(token, path, accept);
+      assert.strictEqual(
+        refused.status,
+        406,
+        `${path} as ${accept}: indexing made this from the committed card: ${refused.text}`,
+      );
+      assert.strictEqual(
+        (await readAs(session(), path, accept)).status,
+        realmStatus.get(`${path} ${accept}`),
+        `${path} as ${accept}: an ordinary reader is answered as the realm answers`,
+      );
+    }
+
+    let mtimes = async (t: string) =>
+      JSON.parse((await readAs(t, '_mtimes', SupportedMimeType.Mtimes)).text)
+        .data.attributes.mtimes as Record<string, number>;
+    assert.strictEqual(
+      (await writeText(token, 'drafts/new.txt', 'new')).status,
+      204,
+    );
+    assert.strictEqual((await remove(token, 'notes.txt', SOURCE)).status, 204);
+    let runMtimes = await mtimes(token);
+    assert.ok(
+      runMtimes[`${realmURL.href}drafts/new.txt`],
+      'the run’s mtimes list a file only it created',
+    );
+    assert.false(
+      `${realmURL.href}notes.txt` in runMtimes,
+      'the run’s mtimes leave out a file it removed',
+    );
+    let realmMtimes = await mtimes(session());
+    assert.false(`${realmURL.href}drafts/new.txt` in realmMtimes);
+    assert.ok(realmMtimes[`${realmURL.href}notes.txt`]);
+
+    let add = await atomic(token, [
+      {
+        op: 'add',
+        href: './people/grace.json',
+        data: {
+          type: 'card',
+          attributes: { name: 'Grace', nicknames: [] },
+          meta: { adoptsFrom: { module: '../person', name: 'Person' } },
+        },
+      },
+    ]);
+    assert.strictEqual(add.status, 201, add.text);
+    let source = await readAs(token, 'people/grace', SOURCE);
+    assert.strictEqual(
+      source.status,
+      302,
+      'the run’s source read of a card only it created redirects to its document',
+    );
+    assert.ok(source.headers.get('location')?.endsWith('people/grace.json'));
+    assert.strictEqual(
+      (await readAs(session(), 'people/grace', SOURCE)).status,
+      404,
+      'an ordinary reader finds nothing there',
+    );
+  });
+
   test('a removal counts against the writes cap', async function (assert) {
     let { token, run } = await createAutomationRunToken(
       dbAdapter,
