@@ -5,12 +5,15 @@ import { isCardInstance } from '@cardstack/runtime-common';
 import type { Listing } from '@cardstack/runtime-common';
 
 import HostBaseTool from '../../lib/host-base-tool';
+import { realmsASubmissionReads } from '../../utils/submission-realms';
 
 import UseAiAssistantTool from '../ai-assistant';
 
 import SendBotTriggerEventTool from './send-bot-trigger-event';
 
 import type MatrixService from '../../services/matrix-service';
+import type NetworkService from '../../services/network';
+import type RealmService from '../../services/realm';
 import type StoreService from '../../services/store';
 import type * as BaseToolModule from '@cardstack/base/command';
 
@@ -19,6 +22,8 @@ export default class CreateListingPRRequestTool extends HostBaseTool<
 > {
   @service declare private matrixService: MatrixService;
   @service declare private store: StoreService;
+  @service declare private network: NetworkService;
+  @service declare private realm: RealmService;
 
   description =
     'Request a GitHub PR from a catalog listing and notify the bot runner.';
@@ -59,6 +64,11 @@ export default class CreateListingPRRequestTool extends HostBaseTool<
     }
 
     let submittedBy = this.matrixService.userId ?? undefined;
+    let realms = await realmsASubmissionReads(listingId, {
+      network: this.network,
+      realm: this.realm,
+      loader: this.loaderService.loader,
+    });
 
     await new SendBotTriggerEventTool(this.toolContext).execute({
       roomId,
@@ -71,6 +81,7 @@ export default class CreateListingPRRequestTool extends HostBaseTool<
         ...(listingName ? { listingName } : {}),
         ...(listingSummary ? { listingSummary } : {}),
         ...(submittedBy ? { submittedBy } : {}),
+        ...(realms.length ? { realms } : {}),
       },
     });
   }

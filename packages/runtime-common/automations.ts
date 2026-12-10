@@ -234,6 +234,10 @@ export const PLATFORM_FAILURE_REASONS = [
   'earlier-commit-pending',
   'job-lost',
   'dry-run-mismatch',
+  // The tab answered how the script ended without the host's report to
+  // confirm it. A run channel read that failed, or a prerender server that
+  // doesn't send the report, ends every run this way.
+  'script-end-unconfirmed',
 ] as const;
 
 // Failed runs that neither extend nor break a failure streak.

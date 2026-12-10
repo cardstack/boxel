@@ -220,6 +220,12 @@ import {
   type RenderSessionClaim,
 } from './render-session.ts';
 import {
+  acceptedCommandSessionClaim,
+  commandSessionSecret,
+  presentsAsCommandSession,
+  type CommandSessionClaim,
+} from './command-session.ts';
+import {
   carriesRunToken,
   runTokenOf,
   runTokenContext,
@@ -3042,8 +3048,8 @@ export interface TokenClaims {
   // so its searches find what the realm ACL grants it and nothing more — no
   // policy, which admits a caller by who is asking, scopes them. The `user`
   // beside it is the identity the session reads as, not someone a grant was
-  // written for. A render a user asks for — a capture, a command — carries that
-  // user's ordinary session instead.
+  // written for. A render a user asks for carries that user's own session
+  // instead: an ordinary one for a capture, a command session for a command.
   realmAuthority?: true;
   // Set on a diagnostic session (see `diagnostic-session.ts`): read-only,
   // within its scope (the card's realm, or the realms its owner may read),
@@ -3059,6 +3065,12 @@ export interface TokenClaims {
   // own key, which `Realm.#verifySession` picks for a token carrying this
   // claim.
   renderSession?: RenderSessionClaim;
+  // Set on a command session (see `command-session.ts`): the session the tab
+  // of a command a user runs holds for one realm the command was given. It is
+  // good only in the realm its `realm` names, and otherwise judged as an
+  // ordinary session. It is signed under its own key, which
+  // `Realm.#verifySession` picks for a token carrying this claim.
+  commandSession?: CommandSessionClaim;
   // Set on a run token (see `run-token.ts`): the session an automation run's
   // calls carry, naming the run and the attempt it was minted for. It is
   // signed under its own key and accepted only by `Realm.handleAutomation`,
@@ -14029,6 +14041,18 @@ export class Realm {
     requestContext: RequestContext,
     instanceLocalPath: string,
   ): Promise<ResponseWithNodeStream> {
+    let stagedRefusal = await this.#stagedRenderingRefusal(
+      request,
+      requestContext,
+      [
+        `${instanceLocalPath.replace(/\.json$/, '')}.json` as LocalPath,
+        instanceLocalPath as LocalPath,
+      ],
+      'capture',
+    );
+    if (stagedRefusal) {
+      return stagedRefusal;
+    }
     if (!this.#mediaCacheAdapter) {
       return mediaCacheMissResponse({ requestContext });
     }
@@ -15231,6 +15255,14 @@ export class Realm {
         } catch (e) {
           // fall through with no identity
         }
+        // A command session for another realm is not good here, so it
+        // identifies no one.
+        if (
+          publicToken?.commandSession &&
+          !this.#commandSessionIsForThisRealm(publicToken)
+        ) {
+          publicToken = undefined;
+        }
         if (publicToken?.diagnostic) {
           await this.#admitDiagnosticSession(
             request,
@@ -15293,6 +15325,16 @@ export class Realm {
         throw new AuthenticationError(
           AuthenticationErrorMessages.SessionRevoked,
         );
+      }
+
+      // A command session is good only in the realm it names, so a command's
+      // tab can't replay one realm's session at another realm its user may
+      // reach. In its own realm it is judged as an ordinary session below.
+      if (token.commandSession && !this.#commandSessionIsForThisRealm(token)) {
+        warnRefusal(
+          `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), command session for user ${token.user} is for realm ${token.realm}, not ${this.url}`,
+        );
+        throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
       }
 
       let realmPermissionChecker = new RealmPermissionChecker(
@@ -16270,11 +16312,12 @@ export class Realm {
     requestContext.principal = caller.user;
   }
 
-  // Verifies a session presented to this realm: a diagnostic session or a
-  // render session under its family's own key, any other under the realm
-  // secret seed. The token's own claim picks the key, so one that claims to be
-  // of a family and is not fails verification. A session of neither family
-  // that carries `realmAuthority` is refused as an invalid token
+  // Verifies a session presented to this realm: a diagnostic session, a
+  // render session or a command session under its family's own key, any other
+  // under the realm secret seed. The token's own claim picks the key, so one
+  // that claims to be of a family and is not fails verification. A session
+  // that carries `realmAuthority` but is neither a render session nor a
+  // diagnostic session is refused as an invalid token
   // (`carriesRealmAuthorityOutOfPlace`); `warnRefusal` is told why, so the
   // main path logs it with the request while the public path, which answers
   // without a token anyway, stays quiet.
@@ -16288,7 +16331,9 @@ export class Realm {
         ? diagnosticSessionSecret(this.#realmSecretSeed)
         : presentsAsRenderSession(tokenString)
           ? renderSessionSecret(this.#realmSecretSeed)
-          : this.#realmSecretSeed,
+          : presentsAsCommandSession(tokenString)
+            ? commandSessionSecret(this.#realmSecretSeed)
+            : this.#realmSecretSeed,
     );
     if (carriesRealmAuthorityOutOfPlace(claims)) {
       warnRefusal?.(
@@ -16297,6 +16342,14 @@ export class Realm {
       throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
     }
     return claims;
+  }
+
+  // Whether a verified command session is well formed and names this realm.
+  #commandSessionIsForThisRealm(token: TokenClaims): boolean {
+    return (
+      acceptedCommandSessionClaim(token) !== undefined &&
+      this.#sameRealmSpelling(token.realm) === this.#sameRealmSpelling(this.url)
+    );
   }
 
   // Admits a verified diagnostic session to a read: the caller is the realm
@@ -22841,6 +22894,16 @@ export class Realm {
       });
     }
     let localPath = requestedLocalPath === '' ? 'index' : requestedLocalPath;
+    // A run reads its own writes: a path it staged is answered with the
+    // headers its `GET` sends for it (see `#stagedCardJsonResponse`).
+    let staged = await this.#stagedCardJsonResponse(
+      request,
+      requestContext,
+      localPath,
+    );
+    if (staged) {
+      return staged;
+    }
     let url = this.paths.fileURL(localPath);
     let start = Date.now();
     try {
@@ -22925,9 +22988,23 @@ export class Realm {
       // body are not the ordinary ones: the read reports whether its full mode
       // would project, and the two answers differ in the cache directive and
       // in whether a conditional request may be answered from the validator.
-      let cacheControl = result.projected
-        ? PROJECTED_CARD_JSON_CACHE_CONTROL
-        : this.cardJsonCacheControl(requestContext);
+      // A run that has staged a removal is sent its own document, with the
+      // linked cards it removed left out, and so with no validator and no
+      // cache (see `getCard`). Its `HEAD` states the same, so that no ETag it
+      // reads here can turn its next `GET` into a 304.
+      let run = this.#runOverlay(requestContext);
+      let runDocument =
+        run !== undefined &&
+        (await runOverlayRemovedPathsUnder(this.#dbAdapter, run, '')).length >
+          0;
+      if (runDocument) {
+        etag = undefined;
+      }
+      let cacheControl = runDocument
+        ? 'no-store'
+        : result.projected
+          ? PROJECTED_CARD_JSON_CACHE_CONTROL
+          : this.cardJsonCacheControl(requestContext);
       let lastModified: Record<string, string> =
         result.lastModified != null
           ? { 'last-modified': formatRFC7231(result.lastModified * 1000) }
@@ -23096,6 +23173,74 @@ export class Realm {
     }
   }
 
+  // A run's card+json read of a path it staged (ADR 027 §1.3), answered from
+  // what it staged and never cached: the staged card; the metadata document
+  // of a staged file that isn't a card, as the realm answers a card+json read
+  // of a file; 404 for a card or file it staged the removal of; or 422 when
+  // the run staged a `.json` that isn't a card document, which its reads must
+  // not answer with the realm's version instead. A `HEAD` gets the same
+  // status and headers with no body. Undefined for a caller that isn't a run,
+  // and for a path the run hasn't staged.
+  async #stagedCardJsonResponse(
+    request: Request,
+    requestContext: RequestContext,
+    localPath: LocalPath,
+  ): Promise<Response | undefined> {
+    let run = this.#runOverlay(requestContext);
+    if (!run) {
+      return undefined;
+    }
+    let respond = (status: number, body: string) =>
+      createResponse({
+        body: request.method === 'HEAD' ? null : body,
+        init: {
+          status,
+          headers: {
+            'content-type': SupportedMimeType.CardJson,
+            'cache-control': 'no-store',
+          },
+        },
+        requestContext,
+      });
+    let card = await this.#stagedCardResource(run, localPath);
+    if (card === 'removed') {
+      return notFound(request, requestContext, `${localPath} not found`);
+    }
+    if (card === 'not-a-card') {
+      return respond(
+        422,
+        JSON.stringify({
+          errors: [
+            {
+              status: '422',
+              title: 'Not a card document',
+              detail: `This run staged ${localPath}.json, which isn't a card document`,
+            },
+          ],
+        }),
+      );
+    }
+    if (card) {
+      card.meta.realmInfo = await this.getRealmInfo();
+      return respond(200, JSON.stringify({ data: card }, null, 2));
+    }
+    let file = await readRunOverlayFile(this.#dbAdapter, run, localPath);
+    if (file?.kind === 'removed') {
+      return notFound(request, requestContext, `${localPath} not found`);
+    }
+    if (file) {
+      return respond(
+        200,
+        JSON.stringify(
+          await this.#stagedFileMetaDocument(localPath, file.content),
+          null,
+          2,
+        ),
+      );
+    }
+    return undefined;
+  }
+
   private async getCard(
     request: Request,
     requestContext: RequestContext,
@@ -23136,48 +23281,15 @@ export class Realm {
     if (localPath === '') {
       localPath = 'index';
     }
-    // A run reads its own writes: a card it staged is served as it staged
-    // it, never from a cache.
-    let run = this.#runOverlay(requestContext);
-    if (run) {
-      let staged = await this.#stagedCardResource(run, localPath);
-      if (staged === 'removed') {
-        return notFound(request, requestContext, `${localPath} not found`);
-      }
-      if (staged === 'not-a-card') {
-        return createResponse({
-          body: JSON.stringify({
-            errors: [
-              {
-                status: '422',
-                title: 'Not a card document',
-                detail: `This run staged ${localPath}.json, which isn't a card document`,
-              },
-            ],
-          }),
-          init: {
-            status: 422,
-            headers: {
-              'content-type': SupportedMimeType.CardJson,
-              'cache-control': 'no-store',
-            },
-          },
-          requestContext,
-        });
-      }
-      if (staged) {
-        staged.meta.realmInfo = await this.getRealmInfo();
-        return createResponse({
-          body: JSON.stringify({ data: staged }, null, 2),
-          init: {
-            headers: {
-              'content-type': SupportedMimeType.CardJson,
-              'cache-control': 'no-store',
-            },
-          },
-          requestContext,
-        });
-      }
+    // A run reads its own writes: a path it staged is served as it staged it
+    // (see `#stagedCardJsonResponse`), never from a cache.
+    let staged = await this.#stagedCardJsonResponse(
+      request,
+      requestContext,
+      localPath,
+    );
+    if (staged) {
+      return staged;
     }
     let url = this.paths.fileURL(localPath);
     let start = Date.now();
@@ -23189,9 +23301,19 @@ export class Realm {
       // response cache from an assembly made for another caller. So neither
       // is taken for them.
       let coarseDeclined = this.#readDeclined(requestContext);
-      let ifNoneMatch = coarseDeclined.coarseDeclined
-        ? null
-        : request.headers.get('if-none-match');
+      // A run that has staged a removal is sent its own document, which no
+      // validator describes (see `runBody` below), so the conditional 304
+      // is not taken for it either: a validator it read before the removal
+      // would otherwise answer with the document it has since changed.
+      let run = this.#runOverlay(requestContext);
+      let runHasRemovals =
+        run !== undefined &&
+        (await runOverlayRemovedPathsUnder(this.#dbAdapter, run, '')).length >
+          0;
+      let ifNoneMatch =
+        coarseDeclined.coarseDeclined || runHasRemovals
+          ? null
+          : request.headers.get('if-none-match');
       let documentCache = coarseDeclined.coarseDeclined
         ? undefined
         : this.#cardDocumentCache;
@@ -23379,8 +23501,7 @@ export class Realm {
       // the document's `included`, as a search leaves it out. That document
       // is the run's alone, so it carries no validator and isn't kept.
       let runBody =
-        run &&
-        (await runOverlayRemovedPathsUnder(this.#dbAdapter, run, '')).length > 0
+        run && runHasRemovals
           ? JSON.stringify(
               await this.#withoutRunRemovals(run, JSON.parse(assembly.body)),
               null,
@@ -23680,6 +23801,44 @@ export class Realm {
     });
   }
 
+  // A run reads its own writes (ADR 027 §1.3), and what indexing makes from a
+  // file — its html, its markdown, its captures — is made only by indexing,
+  // which never sees a run's overlay. So a run's read of one of those for a
+  // path it staged at any of `paths` has no staged version to answer with,
+  // and is refused rather than answered with what the realm made from the
+  // file the run replaced, or with a 404 for a file only the run created.
+  // This holds for the card+html entry as a whole, `?fields=item` included:
+  // an entry is an indexed row's answer, and the run reads its staged card
+  // itself as card+json. A path the run staged the removal of is a 404, as
+  // its other reads answer it, since the run sees nothing there to render.
+  // Undefined for a caller that isn't a run, and for a run that staged none
+  // of `paths`.
+  async #stagedRenderingRefusal(
+    request: Request,
+    requestContext: RequestContext,
+    paths: LocalPath[],
+    representation: string,
+  ): Promise<Response | undefined> {
+    let run = this.#runOverlay(requestContext);
+    if (!run) {
+      return undefined;
+    }
+    for (let path of new Set(paths)) {
+      let staged = await readRunOverlayFile(this.#dbAdapter, run, path);
+      if (staged?.kind === 'removed') {
+        return notFound(request, requestContext, `${path} not found`);
+      }
+      if (staged?.kind === 'file') {
+        return notAcceptable(
+          request,
+          requestContext,
+          `${representation} unavailable: this run staged ${maskLoggedURL(request.url)}, and a staged file is rendered only when the run's commit indexes it`,
+        );
+      }
+    }
+    return undefined;
+  }
+
   // The single-instance card+html GET: one `entry` sourced by URL, carrying
   // the card's selected rendering (`html`) plus its `item` serialization — the
   // single-instance counterpart to `_search` and the primitive the host's
@@ -23754,6 +23913,15 @@ export class Realm {
         : this.paths.fileURL(
             `${localPath.replace(/\.json$/, '') || 'index'}.json`,
           );
+    let stagedRefusal = await this.#stagedRenderingRefusal(
+      request,
+      requestContext,
+      [this.paths.local(dbUrl)],
+      'html representation',
+    );
+    if (stagedRefusal) {
+      return stagedRefusal;
+    }
 
     // The third live read that assembles a closure. A fieldset that names no
     // rendering falls back to an item, and the host's selective refresh asks
@@ -23844,6 +24012,15 @@ export class Realm {
       localPath = 'index';
     }
     let trimmedLocalPath = localPath.replace(/\.json$/, '');
+    let stagedRefusal = await this.#stagedRenderingRefusal(
+      request,
+      requestContext,
+      [`${trimmedLocalPath}.json` as LocalPath, localPath],
+      'markdown representation',
+    );
+    if (stagedRefusal) {
+      return stagedRefusal;
+    }
     let url = this.paths.fileURL(trimmedLocalPath);
     let instanceEntry = await this.#realmIndexQueryEngine.instance(url, {
       includeErrors: true,
@@ -24687,6 +24864,14 @@ export class Realm {
     let acceptedTypes = normalizedType
       ? [normalizedType]
       : ['instance', 'file'];
+
+    // The answer comes after any in-flight incremental indexing settles, so
+    // a module edit that adds an import is reflected in the rows of the
+    // cards that load it, as with the publishability report.
+    let pending = this.incrementalIndexing();
+    if (pending) {
+      await pending;
+    }
 
     let rows = (await query(this.#dbAdapter, [
       `SELECT url, realm_url, deps, type, has_error FROM boxel_index WHERE (url =`,

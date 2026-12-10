@@ -1225,9 +1225,9 @@ export default class RealmService extends Service {
     }
   }
 
-  // Forgets the sessions a tab was handed in memory (an automation run's
-  // token, or an OAuth app's tab tokens), and every realm holding one, so
-  // none outlives the command's answer. Such a tab holds no other session, so
+  // Forgets the sessions a tab was handed in memory (a command's, such as an
+  // automation run's token, or an OAuth app's tab tokens), and every realm
+  // holding one, so none outlives the command's answer. Such a tab holds no other session, so
   // every realm holding a session got it from them. Does nothing in a tab
   // whose sessions are in storage.
   dropInMemorySessions(): void {
