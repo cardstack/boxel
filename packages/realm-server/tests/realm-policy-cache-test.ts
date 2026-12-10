@@ -417,6 +417,8 @@ module(basename(import.meta.filename), function (hooks) {
     allowCreationPath?: true;
     // A create that doesn't name the type it mints.
     withoutOf?: true;
+    // A `submit` that declares no directory of its own.
+    withoutDirectory?: true;
   }) {
     let card = `${ORG}policies/submissions`;
     let submission: ResolvedCodeRef = {
@@ -430,6 +432,12 @@ module(basename(import.meta.filename), function (hooks) {
       module: rri(`${ELSEWHERE}survey`),
       name: 'Survey',
     };
+    // A `Poll` descends from `Submission` too, and redeclares `submit` as
+    // Survey does whenever Survey does.
+    let poll: ResolvedCodeRef = {
+      module: rri(`${ELSEWHERE}poll`),
+      name: 'Poll',
+    };
     let definition = {
       type: 'card-def',
       codeRef: submission,
@@ -441,10 +449,14 @@ module(basename(import.meta.filename), function (hooks) {
           base: 'create',
           deterministic: true,
           ...(options.withoutOf ? {} : { of: submission }),
-          directory: {
-            setting: 'submissionDirectory',
-            default: 'submissions/',
-          },
+          ...(options.withoutDirectory
+            ? {}
+            : {
+                directory: {
+                  setting: 'submissionDirectory',
+                  default: 'submissions/',
+                },
+              }),
           ...(options.allowCreationPath ? { allowCreationPath: true } : {}),
         },
       },
@@ -452,6 +464,7 @@ module(basename(import.meta.filename), function (hooks) {
     let state = {
       settings: {} as Record<string, unknown>,
       surveyHeld: false,
+      pollHeld: false,
       // The directory Survey's own `submit` declares, where it redeclares one.
       surveyDirectory: undefined as
         | { setting: string; default: string }
@@ -459,16 +472,22 @@ module(basename(import.meta.filename), function (hooks) {
     };
     let typeKey = (codeRef: ResolvedCodeRef) =>
       `${codeRef.module}/${codeRef.name}`;
-    let surveyDefinition = (): Definition => {
+    // Survey's and Poll's redeclarations name no type they mint, so the two
+    // are the same declaration.
+    let descendantDefinition = (codeRef: ResolvedCodeRef): Definition => {
       let inherited = (definition as unknown as { operations: any }).operations
         .submit;
       return {
         ...definition,
-        codeRef: survey,
-        displayName: 'Survey',
+        codeRef,
+        displayName: codeRef.name,
         operations: {
           submit: state.surveyDirectory
-            ? { ...inherited, of: survey, directory: state.surveyDirectory }
+            ? {
+                base: 'create',
+                deterministic: true,
+                directory: state.surveyDirectory,
+              }
             : inherited,
         },
       } as unknown as Definition;
@@ -476,6 +495,7 @@ module(basename(import.meta.filename), function (hooks) {
     let held = () => [
       typeKey(submission),
       ...(state.surveyHeld ? [typeKey(survey)] : []),
+      ...(state.pollHeld ? [typeKey(poll)] : []),
     ];
     let cache = new RealmPolicyCache({
       policyCard: async () => card,
@@ -514,16 +534,20 @@ module(basename(import.meta.filename), function (hooks) {
           ? submission
           : codeRef.name === 'Survey'
             ? survey
-            : undefined,
+            : codeRef.name === 'Poll'
+              ? poll
+              : undefined,
       lookupDefinitionEntry: async (codeRef) => {
         if (codeRef.name === 'Submission') {
           return { definition, types: [typeKey(submission)] };
         }
-        if (codeRef.name === 'Survey') {
-          return {
-            definition: surveyDefinition(),
-            types: [typeKey(survey), typeKey(submission)],
-          };
+        for (let descendant of [survey, poll]) {
+          if (codeRef.name === descendant.name) {
+            return {
+              definition: descendantDefinition(descendant),
+              types: [typeKey(descendant), typeKey(submission)],
+            };
+          }
         }
         throw new FilterRefersToNonexistentTypeError(codeRef);
       },
@@ -713,7 +737,7 @@ module(basename(import.meta.filename), function (hooks) {
         );
         let policy = await cache.get();
         assert.deepEqual(await directoryIssues(cache), [
-          { path: 'rules[0].grants[0].paths', names: 'surveys/Survey/' },
+          { path: 'rules[0].grants[0].paths', names: 'surveys/' },
         ]);
         assert.true(
           policy?.issues.some(
@@ -735,6 +759,29 @@ module(basename(import.meta.filename), function (hooks) {
           await directoryIssues(cache),
           [],
           'the setting moved Survey’s directory inside the grant’s paths',
+        );
+      });
+
+      test('a descendant’s directory is checked where its rule’s type declares the create with no directory, and descendants that declare it alike are named together', async function (assert) {
+        let { cache, state } = declaredDirectorySetup({
+          withoutDirectory: true,
+          grantPaths: ['submissions/'],
+        });
+        state.surveyHeld = true;
+        state.pollHeld = true;
+        state.surveyDirectory = {
+          setting: 'surveyDirectory',
+          default: 'surveys/',
+        };
+        let policy = await cache.get();
+        assert.deepEqual(await directoryIssues(cache), [
+          { path: 'rules[0].grants[0].paths', names: 'surveys/' },
+        ]);
+        assert.true(
+          policy?.issues.some(({ message }) =>
+            message.includes('as Poll and Survey declare it'),
+          ),
+          'one issue names both descendants',
         );
       });
     },

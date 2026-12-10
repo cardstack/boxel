@@ -941,8 +941,14 @@ async function missedDeclaredDirectory(
 }
 
 // The descendants that declare a create, as an issue names them: "Survey
-// declares it", "Survey and Poll declare it".
-function declaredByList(names: string[]): string {
+// declares it", "Survey and Poll declare it". A name two of them share is
+// told apart by its module.
+function declaredByList(types: ResolvedCodeRef[]): string {
+  let names = types.map(({ module, name }) =>
+    types.filter((other) => other.name === name).length > 1
+      ? `${name} from ${module}`
+      : name,
+  );
   let listed =
     names.length === 1
       ? names[0]
@@ -1559,6 +1565,13 @@ async function compileDocument(
   // cards of. A declaration the rule's type makes is reported once, with no
   // type named; one a descendant makes differently is reported with every
   // type that makes it.
+  //
+  // The types under the rule's are read only where the rule's type declares
+  // `operation` itself. A grant on a create the rule's type only carries, as
+  // every card carries `create`, would otherwise read every type the realm
+  // holds cards of under a broad type, and fingerprint each again whenever the
+  // realm's index moves. Those types decide no grant, so each is read as the
+  // reach check reads one, and one that can't be read is left unchecked.
   let missedDeclaredDirectories = async (
     ruleType: ResolvedCodeRef,
     ruleEntry: { definition: Definition; types: string[] },
@@ -1568,7 +1581,7 @@ async function compileDocument(
     {
       missed: { where: string; rule: boolean; grant: boolean };
       setting: string;
-      declaredBy: string[];
+      declaredBy: ResolvedCodeRef[];
     }[]
   > => {
     // A create that declares where it stores its cards, and doesn't let a
@@ -1585,7 +1598,7 @@ async function compileDocument(
       string,
       {
         declared: NonNullable<ReturnType<typeof declaredDirectoryOf>>;
-        declaredBy: string[];
+        declaredBy: ResolvedCodeRef[];
       }
     >();
     let own = declaredDirectoryOf(ruleEntry.definition);
@@ -1594,7 +1607,10 @@ async function compileDocument(
       declarations.set(ownKey, { declared: own, declaredBy: [] });
     }
     let ownTypes = new Set([env.typeKey(ruleType), ruleEntry.types[0]]);
-    for (let key of await typesHeldUnder(ruleType)) {
+    let descendants = ownOperation(ruleEntry.definition, operation)
+      ? await typesHeldUnder(ruleType)
+      : [];
+    for (let key of descendants) {
       if (ownTypes.has(key)) {
         continue;
       }
@@ -1602,7 +1618,9 @@ async function compileDocument(
       let descendant = named
         ? attempt(() => env.resolveCodeRef(named, cardURL))
         : undefined;
-      let descendantEntry = descendant ? await readType(descendant) : undefined;
+      let descendantEntry = descendant
+        ? await readReachedType(descendant)
+        : undefined;
       let declared = descendantEntry
         ? declaredDirectoryOf(descendantEntry.definition)
         : undefined;
@@ -1615,11 +1633,11 @@ async function compileDocument(
       }
       let found = declarations.get(declarationKey);
       if (found) {
-        found.declaredBy.push(descendant.name);
+        found.declaredBy.push(descendant);
       } else {
         declarations.set(declarationKey, {
           declared,
-          declaredBy: [descendant.name],
+          declaredBy: [descendant],
         });
       }
     }
