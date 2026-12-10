@@ -671,6 +671,19 @@ import {
   type RefusalReason,
 } from './realm-procedures/refusal.ts';
 import { httpResponseFor } from './realm-procedures/http.ts';
+import {
+  withoutCredential,
+  type CredentialFailure,
+  type PresentedFamily,
+  type Requester,
+  type UnidentifiedRequester,
+  type UserRequester,
+  type VerifiedSession,
+} from './realm-procedures/requester.ts';
+import {
+  postureOf,
+  type OperationDescriptor,
+} from './realm-procedures/procedure.ts';
 import { parseQuery } from './query.ts';
 import type { Readable } from 'stream';
 import {
@@ -1278,6 +1291,32 @@ function runRefusedIdentity(
       ...(run ? { automationId: run.automationId } : {}),
     }),
     effectiveUser: context.actsAs,
+  };
+}
+
+// How a call came in, as far as the permission decision needs to know: its
+// method, for the realm-wide `HEAD` exemption, and how its log lines name the
+// call (`METHOD url`, the URL with any token masked) and its media type.
+interface DecisionEntry {
+  method: string;
+  call: string;
+  accept: string | null;
+}
+
+// Why verifying a credential failed, from the error the verifier threw.
+function credentialFailureOf(e: any): CredentialFailure {
+  return e?.constructor?.name === 'TokenExpiredError'
+    ? { kind: 'expired', message: e.message, expiredAt: e.expiredAt }
+    : e?.constructor?.name === 'JsonWebTokenError'
+      ? { kind: 'invalid', message: e.message }
+      : { kind: 'error', error: e };
+}
+
+function decisionEntryOf(request: Request): DecisionEntry {
+  return {
+    method: request.method,
+    call: `${request.method} ${maskLoggedURL(request.url)}`,
+    accept: request.headers.get('accept'),
   };
 }
 
@@ -3206,7 +3245,7 @@ export interface WriteOptions {
   // Defaults to true. See `REALM_EVENTS_HEADER`.
   broadcastRealmEvents?: boolean;
   // The matrix user whose request produced this write — the effective user
-  // (post assume-user) that `checkPermission` records on the request context
+  // (post assume-user) that `#decide` records on the request context
   // as `authenticatedUser`. Tags the resulting incremental index job so read
   // endpoints can scope their read-your-writes drain to this user's own
   // reads. Absent for system-originated writes. A write by a caller who isn't
@@ -3611,7 +3650,7 @@ export type RequestContext = {
   realm: Realm;
   permissions: RealmPermissions;
   // The effective matrix user this request runs as (post `X-Boxel-Assume-User`
-  // indirection), recorded by `checkPermission` when it sees a verifiable
+  // indirection), recorded by `#decide` when it sees a verifiable
   // token, including one whose user the realm ACL then declines. Undefined
   // when the request was authorized without one — a public endpoint or
   // public-permission realm where no (valid) token accompanied the request,
@@ -3621,14 +3660,14 @@ export type RequestContext = {
   // reads it, and the policy gate reads it only as the identity a predicate
   // compares, for a caller the ACL already declined.
   authenticatedUser?: string;
-  // Set by `checkPermission` when the request presented no Authorization
+  // Set by `#decide` when the request presented no Authorization
   // header at all. A provably credential-less caller has no read-your-writes
   // claim, since a write a policy admits for one is made as an acting user it
   // holds no session for (see `AnonymousRequest`), so the read gate skips them
   // outright — unlike a
   // caller whose identity is merely unknown: a token that failed
   // verification, an assume-user indirection the public path cannot
-  // validate, or a realm-internal dispatch that never ran `checkPermission`,
+  // validate, or a realm-internal dispatch that never ran `#decide`,
   // all of which take the conservative bounded hold. Identity, not
   // authority, like `authenticatedUser`.
   anonymous?: true;
@@ -3640,7 +3679,7 @@ export type RequestContext = {
   // grants may admit it, and who its writes are made as, are its `request`'s.
   anonymousCaller?: AnonymousCaller;
   // The user this request's session vouches for as themselves, not just as
-  // an identity: a token `checkPermission` verified end to end, whose session
+  // an identity: a token `#decide` verified end to end, whose session
   // is not revoked, which is not delegated to one realm, and which stands for
   // its own bearer rather than an assumed user. Unset for every other request.
   // It is authority only for the explain operation, which asks about a realm
@@ -3787,6 +3826,69 @@ export type Cleared =
       level: RequiredPermission;
       requestContext: RequestContext;
     };
+
+// How a call reached Clear (`Realm.clear`): over HTTP, or through `/mcp`.
+export type ClearEntry = HttpEntry | McpEntry;
+
+// A call that came in over HTTP. Clear chooses and binds its route from the
+// request, and its HTTP-only steps read it: the run admission, the route an
+// OAuth token's scopes must map, the capture-URL token, a `HEAD`'s discovery
+// answer and anonymous admission by address. It never reads its credential,
+// which Identify read (`Realm.clearRequest`).
+export interface HttpEntry {
+  kind: 'http';
+  request: Request;
+  // The request carries a run token (`Realm.handleAutomation`).
+  automation: boolean;
+  search?: InProcessRequestOptions['search'];
+}
+
+// A call that came in through `/mcp`, the connector's resource (ADR 057):
+// the operation it runs and that operation's input, the URL in this realm the
+// input names, and the scopes of the resource its token was issued for, which
+// set the caller's ceiling and name the scopes a refusal at it asks for.
+export interface McpEntry {
+  kind: 'mcp';
+  descriptor: OperationDescriptor<any>;
+  input: unknown;
+  url: string;
+  resource: { scopes: readonly OAuthScope[] };
+}
+
+// What Clear is asked: who is calling, as their transport identified them,
+// and how the call came in. `/mcp` takes only an OAuth caller.
+export type ClearCall =
+  | { requester: Requester; entry: HttpEntry }
+  | { requester: OAuthUserRequester; entry: McpEntry };
+
+export type OAuthUserRequester = UserRequester & {
+  oauth: NonNullable<UserRequester['oauth']>;
+};
+
+// How the decision's log lines name an `/mcp` call: the operation and the URL
+// it names. It has no `HEAD` and no media type.
+function mcpDecisionEntry(entry: McpEntry): DecisionEntry {
+  return {
+    method: 'MCP',
+    call: `MCP ${entry.descriptor.name} ${maskLoggedURL(entry.url)}`,
+    accept: null,
+  };
+}
+
+// What answers an `/mcp` call once Clear admits it: nothing Clear runs, since
+// the connector runs the operation's procedure itself, with the flags the
+// operation's posture generates for Clear's steps to read.
+function mcpDispatch(entry: McpEntry): RequestDispatch {
+  return {
+    name: entry.descriptor.name,
+    ...routeFlagsOf(postureOf(entry.descriptor, entry.input)),
+    handle: async () => {
+      throw new Error(
+        `an /mcp call runs ${entry.descriptor.name}'s procedure, not a route`,
+      );
+    },
+  };
+}
 
 export function isRefused(
   cleared: Cleared,
@@ -4291,6 +4393,13 @@ export class Realm {
   // token can name apart from the Boxel API, held for its re-asks to word a
   // ceiling refusal as Clear's admission does.
   #oauthResourceScopes = new WeakMap<RequestContext, readonly OAuthScope[]>();
+  // Who each call Clear judges is, as Identify found them, and how the call
+  // came in, so the decision and every re-ask judge the same caller from the
+  // credential read once (ADR 056 §1.3).
+  #identified = new WeakMap<
+    RequestContext,
+    { requester: Requester; entry: DecisionEntry }
+  >();
   #mediaCacheAdapter: MediaCacheAdapter | undefined;
   // The change journal every write appends to, and the reader the history
   // operations read from. Absent in a realm that records no history, such as
@@ -10975,7 +11084,7 @@ export class Realm {
     return { read, write };
   }
 
-  // The request's principal: the session `checkPermission` vouched for, or a
+  // The request's principal: the session `#decide` vouched for, or a
   // token the public path verified once the checks that path skips have
   // passed for it. Neither a revoked session nor a delegated one is a
   // principal: a delegated session is bound to the realm it was minted for.
@@ -11659,7 +11768,11 @@ export class Realm {
       request.headers.delete('X-HTTP-Method-Override');
     }
 
-    let cleared = await this.clear(request, { isLocal, automation, search });
+    let cleared = await this.clearRequest(request, {
+      isLocal,
+      automation,
+      search,
+    });
     let { requestContext, level } = cleared;
     if (isRefused(cleared)) {
       // Answered through the one mapper, so a refusal's bytes are the same
@@ -11689,6 +11802,29 @@ export class Realm {
     }
   }
 
+  // The HTTP transport's way into Clear: Identify the caller from the
+  // request's credential, then Clear the call. `isLocal` is a realm-internal
+  // dispatch; `automation` a call carrying a run token.
+  async clearRequest(
+    request: Request,
+    {
+      isLocal,
+      automation = false,
+      search,
+    }: { isLocal: boolean; automation?: boolean } & InProcessRequestOptions,
+  ): Promise<Cleared> {
+    let requester = await this.#identify(request, { isLocal, automation });
+    return await this.clear({
+      requester,
+      entry: {
+        kind: 'http',
+        request,
+        automation,
+        ...(search ? { search } : {}),
+      },
+    });
+  }
+
   // Clear: the one place the realm admits or refuses a call (ADR 056 §1.1).
   // It chooses the route the call names, takes the level the call asks for
   // from that route's descriptor, binds the route to the call once its run
@@ -11703,31 +11839,49 @@ export class Realm {
   // a refusal as a value, never a response (ADR 056 §1.2). The context it
   // fills is what the route reads.
   //
-  // `isLocal` is a realm-internal dispatch, which the ACL does not judge and
-  // no credential reaches. `automation` is a call carrying a run token
-  // (`handleAutomation`), admitted as the run or refused.
-  async clear(
-    request: Request,
-    {
-      isLocal,
-      automation = false,
-      search,
-    }: { isLocal: boolean; automation?: boolean } & InProcessRequestOptions,
-  ): Promise<Cleared> {
-    let localPath = this.paths.local(new URL(request.url));
+  // Clear takes the caller as its transport identified them (a Requester),
+  // never a credential (ADR 056 §1.1), and how the call came in: over HTTP,
+  // whose route Clear chooses and binds, or through `/mcp`, which names the
+  // operation it runs. A realm-internal dispatch, which the ACL does not
+  // judge, is a `realm-internal` requester. An HTTP call carrying a run token
+  // (`handleAutomation`) is admitted as the run or refused.
+  async clear(call: ClearCall): Promise<Cleared> {
+    let { requester, entry } = call;
+    let http = entry.kind === 'http' ? entry : undefined;
+    let isLocal = requester.kind === 'realm-internal';
+    let automation = http?.automation ?? false;
     // Choose: which route answers, from the method, path and media type
     // alone, so the level is the route's own (ADR 055 §1.2) and is known
-    // before the run is admitted, which needs it.
-    let choice = this.#chooseRoute(request, localPath);
-    let level = choice.descriptor.level;
+    // before the run is admitted, which needs it. An `/mcp` call names its
+    // operation, whose descriptor is the route's.
+    let localPath = http
+      ? this.paths.local(new URL(http.request.url))
+      : undefined;
+    let choice =
+      http && localPath !== undefined
+        ? this.#chooseRoute(http.request, localPath)
+        : undefined;
+    let level = choice
+      ? choice.descriptor.level
+      : (entry as McpEntry).descriptor.level;
+    let decisionEntry = http
+      ? decisionEntryOf(http.request)
+      : mcpDecisionEntry(entry as McpEntry);
 
     let requestContext = await this.createRequestContext();
     if (isLocal) {
       requestContext.realmInternal = true;
     }
-    if (search) {
-      requestContext.inProcessSearch = search;
+    if (http?.search) {
+      requestContext.inProcessSearch = http.search;
     }
+    this.#identified.set(requestContext, {
+      requester:
+        requester.kind === 'realm-internal'
+          ? (requester.credential ?? { kind: 'anonymous' })
+          : requester,
+      entry: decisionEntry,
+    });
     let dispatch: RequestDispatch | undefined;
     let refused = (outcome: Refusal): Cleared => ({
       outcome,
@@ -11737,17 +11891,27 @@ export class Realm {
     });
 
     try {
-      if (automation) {
-        requestContext.automationRun = await this.#admitRunCall(request, level);
+      if (http && automation) {
+        requestContext.automationRun = await this.#admitRunCall(
+          requester,
+          http.request,
+          decisionEntry,
+          level,
+        );
       }
       // Bind: the dispatch that answers, which reads the context the run
-      // admission filled.
-      dispatch = this.#bindRoute(choice, request, localPath, requestContext);
+      // admission filled. An `/mcp` call runs its procedure itself, so its
+      // dispatch carries only what its descriptor's posture says.
+      dispatch =
+        http && choice && localPath !== undefined
+          ? this.#bindRoute(choice, http.request, localPath, requestContext)
+          : mcpDispatch(entry as McpEntry);
       if (!isLocal && !automation) {
-        let oauthRefusal = await this.#admitOAuthToken(
-          request,
+        let oauthRefusal = this.#admitOAuthCaller(
+          call,
           requestContext,
           dispatch,
+          decisionEntry,
           level,
         );
         if (oauthRefusal) {
@@ -11761,7 +11925,7 @@ export class Realm {
       let run = requestContext.automationRun;
       if (run && level === 'write' && !dispatch.takesRunWrites) {
         this.#log.warn(
-          `run-token call ${request.method} ${maskLoggedURL(request.url)} refused: run ${run.runId} wrote through a route that doesn't stage its writes`,
+          `run-token call ${decisionEntry.call} refused: run ${run.runId} wrote through a route that doesn't stage its writes`,
         );
         // Refused before the permission check records whom the run acts as,
         // so the refusal carries the run and that person itself.
@@ -11780,11 +11944,13 @@ export class Realm {
         // call is judged as the run's identity alone (ADR 026 §1.5), so a
         // capture token it carries authorizes nothing.
         let captureTokenUser =
-          !automation &&
-          request.method === 'GET' &&
+          requester.kind !== 'run' &&
+          http &&
+          localPath !== undefined &&
+          http.request.method === 'GET' &&
           isCaptureServingPath(localPath)
             ? await this.verifyCaptureURLToken(
-                request,
+                http.request,
                 localPath,
                 requestContext,
               )
@@ -11793,12 +11959,7 @@ export class Realm {
           requestContext.authenticatedUser = captureTokenUser;
           requestContext.coarseAllowed = true;
         } else {
-          await this.#recordCoarsePermission(
-            request,
-            requestContext,
-            level,
-            dispatch,
-          );
+          await this.#recordCoarsePermission(requestContext, level, dispatch);
         }
         // An archived realm is sealed for everyone, owner included: once a
         // caller is authorized, every external content request is
@@ -11830,11 +11991,8 @@ export class Realm {
         // rather than by the route: a route that would answer this caller with
         // a read a grant admits would then run that read in a sealed realm.
         if (requestContext.coarseAllowed && (await this.#isSealed(dispatch))) {
-          if (request.method === 'HEAD') {
-            let discovery = await this.#headForNonReader(
-              request,
-              requestContext,
-            );
+          if (decisionEntry.method === 'HEAD') {
+            let discovery = await this.#headForNonReader(requestContext);
             if (discovery) {
               return refused(discovery);
             }
@@ -11852,13 +12010,13 @@ export class Realm {
           !dispatch.consumesCoarseOutcome ||
           level === 'administer' ||
           !(await this.#admitsDespiteCoarseRefusal(
-            request,
+            http?.request,
             requestContext,
             dispatch,
           ))
         ) {
           let answer = await this.#refusalUnderPolicy(
-            request,
+            http ? http.request.url : (entry as McpEntry).url,
             dispatch,
             level,
             requestContext,
@@ -11891,8 +12049,12 @@ export class Realm {
           requestContext.archivedSeal = seal;
         }
       }
-      if (!isLocal && request.method === 'HEAD' && dispatch.coarseReadOnly) {
-        let answer = await this.#headForNonReader(request, requestContext);
+      if (
+        !isLocal &&
+        decisionEntry.method === 'HEAD' &&
+        dispatch.coarseReadOnly
+      ) {
+        let answer = await this.#headForNonReader(requestContext);
         if (answer) {
           return refused(answer);
         }
@@ -11923,7 +12085,8 @@ export class Realm {
       }
       let clearance: Clearance = {
         ...clearanceOf(requestContext, level),
-        ask: (asked) => this.#ask(request, requestContext, asked),
+        ...(entry.kind === 'mcp' ? { via: 'mcp' as const } : {}),
+        ask: (asked) => this.#ask(requestContext, asked),
       };
       this.#clearances.set(requestContext, clearance);
       return {
@@ -12296,19 +12459,20 @@ export class Realm {
   }
 
   // The realm ACL's decision on an external request, recorded on the request
-  // context. The decision is the one `checkPermission` makes; an ACL refusal
+  // context. The decision is the one `#decide` makes; an ACL refusal
   // is kept to be answered after routing (see `Realm.clear`), while a
   // credential the realm cannot accept is still refused here. `dispatch` is
   // what will answer the request, which decides whether it needs credentials
   // at all.
   async #recordCoarsePermission(
-    request: Request,
     requestContext: RequestContext,
     requiredPermission: RequiredPermission,
     dispatch: RequestDispatch,
   ): Promise<void> {
     try {
-      await this.checkPermission(request, requestContext, requiredPermission, {
+      let { requester, entry } = this.#identifiedFor(requestContext);
+      await this.#decide(requester, requiredPermission, requestContext, {
+        entry,
         answersWithoutCredentials: dispatch.answersWithoutCredentials,
       });
       requestContext.coarseAllowed = true;
@@ -12323,7 +12487,7 @@ export class Realm {
         (await this.#policyJudges(e, requestContext))
       ) {
         requestContext.coarseReadAllowed =
-          (await this.#ask(request, requestContext, 'read')) === 'allowed';
+          (await this.#ask(requestContext, 'read')) === 'allowed';
       }
     }
   }
@@ -12357,12 +12521,14 @@ export class Realm {
   //   caller's address (see `#admitsAnonymous`). Any other request that
   //   authenticated nobody is told to authenticate, whatever its path names
   //   and whatever the policy holds.
+  //
+  // `request` is an HTTP call's; an `/mcp` call has none, and is never anonymous.
   async #admitsDespiteCoarseRefusal(
-    request: Request,
+    request: Request | undefined,
     requestContext: RequestContext,
     dispatch: Pick<RequestDispatch, 'anonymous' | 'admitsVerifiedNonReaders'>,
   ): Promise<boolean> {
-    if (this.#testOnlyCoarseAdmission) {
+    if (this.#testOnlyCoarseAdmission && request) {
       return await this.#testOnlyCoarseAdmission(request, requestContext);
     }
     if (
@@ -12376,7 +12542,7 @@ export class Realm {
     ) {
       return true;
     }
-    return dispatch.anonymous
+    return dispatch.anonymous && request
       ? await this.#admitsAnonymous(request, requestContext, dispatch.anonymous)
       : false;
   }
@@ -12463,7 +12629,8 @@ export class Realm {
   // The answer is the ACL's refusal, with the kind it has at this level,
   // carried as the response the policy words it with.
   async #refusalUnderPolicy(
-    request: Request,
+    // The URL the call names, which a not-found answer names.
+    url: string,
     dispatch: RequestDispatch,
     requiredPermission: RequiredPermission,
     requestContext: RequestContext,
@@ -12489,7 +12656,10 @@ export class Realm {
       coarseRefusalKindOf(refusal, requiredPermission),
       unauthenticated
         ? this.#authenticationRequired(requestContext)
-        : notFound(request, requestContext),
+        : responseWithError(
+            new CardError(`Could not find ${url}`, { status: 404, id: url }),
+            requestContext,
+          ),
       refusal.message,
     );
   }
@@ -12525,10 +12695,9 @@ export class Realm {
   // it has granted a clearance, so it asks the realm directly, as the
   // clearance's `ask` would.
   async #headForNonReader(
-    request: Request,
     requestContext: RequestContext,
   ): Promise<Refusal | undefined> {
-    let read = await this.#ask(request, requestContext, 'read');
+    let read = await this.#ask(requestContext, 'read');
     if (read === 'allowed') {
       return undefined;
     }
@@ -13899,7 +14068,7 @@ export class Realm {
     // Without it, revoking a user's read on the realm would leave every
     // capture URL they already minted working until the token expired.
     // Last, so an unauthorized token costs no permission lookup. The realm's
-    // own matrix user is exempt for the same reason `checkPermission` exempts
+    // own matrix user is exempt for the same reason `#decide` exempts
     // it: it is permitted every action, and it is the gate the mint went
     // through — a principal that can mint here must be able to serve here.
     let permissionChecker = new RealmPermissionChecker(
@@ -15146,6 +15315,252 @@ export class Realm {
     return response;
   }
 
+  // Identify, for a call that comes in over HTTP: the one place the realm
+  // reads the credential a request carries, and turns it into the requester
+  // Clear judges (ADR 056 §1.1). It never refuses. A credential that verifies
+  // is the requester it names; one that does not is `unidentified`, with why,
+  // and Clear decides what that means for the call. It checks only what the
+  // credential is: a session's signature and expiry, a run token's, and an
+  // OAuth token's provider lookup. Revocation, the permission-claim match,
+  // assume-user, a run's row and an OAuth token's route, scopes and ceiling
+  // are decisions, made by Clear.
+  //
+  // A realm-internal dispatch is no caller the ACL judges, but carries the
+  // credential the realm server gave it, which a route's re-ask judges.
+  async #identify(
+    request: Request,
+    { isLocal, automation }: { isLocal: boolean; automation: boolean },
+  ): Promise<Requester> {
+    if (isLocal) {
+      let credential = this.#identifySession(request);
+      return {
+        kind: 'realm-internal',
+        ...(credential.kind === 'anonymous' ? {} : { credential }),
+      };
+    }
+    if (automation) {
+      return this.#identifyRun(request);
+    }
+    return (
+      (await this.#identifyOAuth(request)) ?? this.#identifySession(request)
+    );
+  }
+
+  // A realm session, of any family, as the requester it names.
+  #identifySession(
+    request: Request,
+  ): Exclude<Requester, { kind: 'run' | 'realm-internal' }> {
+    let header = request.headers.get('Authorization');
+    if (!header) {
+      return { kind: 'anonymous' };
+    }
+    let assumes = request.headers.get('X-Boxel-Assume-User') || undefined;
+    let token = header.replace('Bearer ', '');
+    let presentsAs: PresentedFamily | undefined = presentsAsDiagnosticSession(
+      token,
+    )
+      ? 'diagnostic'
+      : presentsAsRenderSession(token)
+        ? 'render'
+        : undefined;
+    let presented = {
+      ...(assumes ? { assumes } : {}),
+      ...(presentsAs ? { presentsAs } : {}),
+    };
+    let session: VerifiedSession;
+    let rejected: string | undefined;
+    try {
+      session = this.#verifySession(token, (reason) => (rejected = reason));
+    } catch (e: any) {
+      return {
+        kind: 'unidentified',
+        failure:
+          rejected !== undefined
+            ? { kind: 'rejected', reason: rejected }
+            : credentialFailureOf(e),
+        ...presented,
+      };
+    }
+    return {
+      kind: 'user',
+      bearer: session.user,
+      via: session.diagnostic
+        ? 'diagnostic'
+        : session.delegated
+          ? 'delegated'
+          : 'session',
+      issuedAt: session.iat,
+      session,
+      limits: {
+        ...(session.realmAuthority ? { realmAuthority: true as const } : {}),
+        ...(session.delegated
+          ? { boundRealm: ensureTrailingSlash(session.realm) }
+          : {}),
+      },
+      ...presented,
+    };
+  }
+
+  // A run token, as the run it names: verified under the run-token key and
+  // within its expiry, which is the run's time limit. Whether this realm
+  // admits the run is its admission's to decide (`#admitRunCall`).
+  #identifyRun(request: Request): Requester {
+    let runToken = runTokenOf(request.headers.get('Authorization'));
+    if (!runToken) {
+      return { kind: 'anonymous' };
+    }
+    let claims: VerifiedSession;
+    try {
+      claims = this.#adapter.verifyJWT(
+        runToken,
+        runTokenSecret(this.#realmSecretSeed),
+      );
+    } catch (e: any) {
+      return { kind: 'unidentified', failure: credentialFailureOf(e) };
+    }
+    let token = runTokenContext(claims);
+    if (!token) {
+      return { kind: 'unidentified', failure: { kind: 'malformed' } };
+    }
+    return {
+      kind: 'run',
+      bearer: token.actsAs,
+      run: { id: token.runId, attempt: token.attempt },
+      token,
+    };
+  }
+
+  // An OAuth token, in a realm that is one of the Boxel API's resources (ADR
+  // 021 §1.3), as the caller the provider's lookup finds for it: an access
+  // token, or a tab token, which is judged as the OAuth caller whose grant it
+  // names, against the resource it names, whose route map and ceiling it then
+  // meets. Undefined when the request carries no OAuth token, or a tab token
+  // this realm can't take (minted by another realm server or for another
+  // realm, expired, naming a resource the realm doesn't know, or whose grant
+  // is gone, unknown here or doesn't hold that resource), which is judged as
+  // any session that doesn't verify: a realm anyone may read answers it as it answers nobody, and any
+  // other refuses it. A tab reads realms on other servers, such as the base
+  // realm, with the same tokens, and no client stands behind it to restart an
+  // OAuth flow on a refusal.
+  //
+  // A token in the query string or a form-encoded body, one in a form body
+  // too large to look through, and one the lookup refuses are `unidentified`
+  // with the reason Clear refuses them with, as RFC 6750 §3.1 says, whatever
+  // the realm's permissions: none is judged as a session.
+  async #identifyOAuth(request: Request): Promise<Requester | undefined> {
+    let oauth = this.#oauth;
+    if (!oauth) {
+      return undefined;
+    }
+    let refusedToken = (
+      reason: RefusalReason,
+      message: string,
+    ): UnidentifiedRequester => ({
+      kind: 'unidentified',
+      failure: { kind: 'oauth', reason, message },
+    });
+    if (new URL(request.url).searchParams.has('access_token')) {
+      return refusedToken({ code: 'token-not-in-header' }, 'not in the header');
+    }
+    let header = request.headers.get('Authorization') ?? '';
+    let tabToken = oauthTabTokenOf(header);
+    let tabPurpose: OAuthTabPurpose | undefined;
+    // The resource a tab token names, whose route map and ceiling the caller
+    // meets, where it isn't this realm's own.
+    let tabResource: { id: string; scopes: readonly OAuthScope[] } | undefined;
+    let result: OAuthLookupResult;
+    if (tabToken) {
+      let verified = this.#verifyOAuthTabToken(request, tabToken, oauth);
+      if (!verified) {
+        return undefined;
+      }
+      tabPurpose = verified.purpose;
+      tabResource = { id: verified.resource, scopes: verified.resourceScopes };
+      result = await oauth.resolveGrant({
+        grantId: verified.grantId,
+        user: verified.user,
+        scopes: verified.scopes,
+        resource: verified.resource,
+      });
+      if (!result.ok) {
+        this.#log.info(
+          `OAuth tab token not accepted for ${request.method} ${maskLoggedURL(request.url)}, judged as a session: its grant was refused`,
+        );
+        return undefined;
+      }
+    } else {
+      let bearer = /^Bearer[ ]+(\S+)[ ]*$/i.exec(header)?.[1];
+      if (header && !(bearer && isOAuthAccessTokenShaped(bearer))) {
+        return undefined;
+      }
+      // A token in a form-encoded body is refused as one in the query string
+      // is, whatever the header carries, as the realm server's controllers
+      // do.
+      if (
+        (request.headers.get('content-type') ?? '')
+          .split(';')[0]
+          .trim()
+          .toLowerCase() === 'application/x-www-form-urlencoded'
+      ) {
+        let body = await readFormBody(request);
+        if (body === undefined) {
+          return refusedToken(
+            { code: 'form-body-too-large' },
+            'form body too large to read',
+          );
+        }
+        if (new URLSearchParams(body).has('access_token')) {
+          return refusedToken(
+            { code: 'token-not-in-header' },
+            'not in the header',
+          );
+        }
+      }
+      if (!bearer) {
+        return undefined;
+      }
+      result = await oauth.resolve(bearer);
+    }
+    if (!result.ok) {
+      return refusedToken({ code: 'token-refused' }, result.reason);
+    }
+    let { caller } = result;
+    let assumes = request.headers.get('X-Boxel-Assume-User') || undefined;
+    return {
+      kind: 'user',
+      bearer: caller.user,
+      via: tabPurpose ? 'tab' : 'oauth',
+      issuedAt: caller.grantCreatedAt,
+      oauth: {
+        clientId: caller.clientId,
+        scopes: caller.scopes,
+        grant: { id: caller.grantId, userId: caller.userId },
+        ...(tabResource ? { resource: tabResource } : {}),
+      },
+      limits: tabPurpose ? { tabPurpose } : {},
+      ...(assumes ? { assumes } : {}),
+    };
+  }
+
+  // Who Identify found a call Clear judges to be, and how the call came in.
+  #identifiedFor(requestContext: RequestContext): {
+    requester: Requester;
+    entry: DecisionEntry;
+  } {
+    let identified = this.#identified.get(requestContext);
+    if (!identified) {
+      throw new Error('a call was judged that Clear did not identify');
+    }
+    return identified;
+  }
+
+  // The decision: whether the requester Identify found may act at
+  // `requiredPermission` in this realm, by the realm's permission rows. It
+  // reads the database (revocation, the permission rows, the policy pointer)
+  // but never a request or a credential, so a re-ask judges the caller again
+  // without verifying anything again. It records who the caller is on the
+  // request context, as the routes read it.
+  //
   // `answersWithoutCredentials` says the request is dispatched to an
   // operational endpoint's own route (see
   // `RequestDispatch.answersWithoutCredentials`), which admits any caller. It
@@ -15159,16 +15574,22 @@ export class Realm {
   // caller taking it has not shown it may read anything. And a refusal is an
   // ordinary answer the caller has a fallback for, so it is not logged as a
   // failed request.
-  private async checkPermission(
-    request: Request,
-    requestContext: RequestContext,
+  async #decide(
+    requester: Requester,
     requiredPermission: RequiredPermission,
+    requestContext: RequestContext,
     {
+      entry,
       probe = false,
       answersWithoutCredentials = false,
-    }: { probe?: boolean; answersWithoutCredentials?: boolean } = {},
+    }: {
+      entry: DecisionEntry;
+      probe?: boolean;
+      answersWithoutCredentials?: boolean;
+    },
   ) {
     let realmPermissions = requestContext.permissions;
+    let { call } = entry;
     // A refusal the caller asked for rather than ran into is not a failed
     // request, and logging every unauthenticated discovery probe as one buries
     // the refusals that are.
@@ -15180,7 +15601,7 @@ export class Realm {
     let oauthCaller = requestContext.oauthCaller;
     if (oauthCaller) {
       await this.#checkOAuthCallerPermission(
-        request,
+        entry,
         requestContext,
         oauthCaller,
         requiredPermission,
@@ -15191,7 +15612,7 @@ export class Realm {
     let run = requestContext.automationRun;
     if (run) {
       await this.#checkRunPermission(
-        request,
+        entry,
         requestContext,
         run,
         requiredPermission,
@@ -15199,123 +15620,145 @@ export class Realm {
       );
       return;
     }
-    if (
-      requiredPermission !== 'administer' &&
-      (answersWithoutCredentials ||
-        (request.method === 'HEAD' && !probe) ||
-        // If the realm is public readable or writable, do not require a JWT
-        (requiredPermission === 'read' &&
-          realmPermissions['*']?.includes('read')) ||
-        (requiredPermission === 'write' &&
-          realmPermissions['*']?.includes('write')))
-    ) {
-      // Authorized without needing a token. Record what we can about who the
-      // caller is for the read endpoints' indexing gate (identity, not
-      // authority — see RequestContext): a verifiable token identifies them,
-      // and no Authorization header at all marks them anonymous. Two cases
-      // deliberately leave both fields unset, landing the caller in the
-      // gate's conservative bucket: a token that fails verification (must
-      // not fail a request that public permissions already authorized), and
-      // a request carrying `X-Boxel-Assume-User` — honoring the indirection
-      // requires the assume-user permission check the main path runs (and
-      // identity capture must stay free of matrix round-trips), while
-      // recording the bearer instead would desynchronize this identity from
-      // the assumed-user tag the same client's writes carry, since writes
-      // always take the main path.
-      let publicAuthHeader = request.headers.get('Authorization');
-      // A diagnostic session and a render session are read-only even where
-      // the realm lets anyone write, so a write presented with one is refused
-      // rather than answered as an anonymous one. The token's own claim
-      // decides it, before verification and before any assume-user
-      // indirection, so the refusal holds for a session that has expired too.
+    let presented =
+      requester.kind === 'user' || requester.kind === 'unidentified'
+        ? requester
+        : undefined;
+    // A refusal made before the context records whom it refused names the
+    // session Identify verified, as the requester it refused (ADR 056 §1.2).
+    try {
       if (
-        publicAuthHeader &&
-        requiredPermission !== 'read' &&
-        !answersWithoutCredentials
+        requiredPermission !== 'administer' &&
+        (answersWithoutCredentials ||
+          (entry.method === 'HEAD' && !probe) ||
+          // If the realm is public readable or writable, do not require a JWT
+          (requiredPermission === 'read' &&
+            realmPermissions['*']?.includes('read')) ||
+          (requiredPermission === 'write' &&
+            realmPermissions['*']?.includes('write')))
       ) {
-        let publicTokenString = publicAuthHeader.replace('Bearer ', '');
-        if (presentsAsDiagnosticSession(publicTokenString)) {
-          warnRefusal(
-            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), a diagnostic session attempted ${requiredPermission}; diagnostic sessions are read-only`,
-          );
-          throw new AuthorizationError('Diagnostic sessions are read-only');
-        }
-        if (presentsAsRenderSession(publicTokenString)) {
-          warnRefusal(
-            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), a render session attempted ${requiredPermission}; render sessions are read-only`,
-          );
-          throw new AuthorizationError('Render sessions are read-only');
-        }
-      }
-      if (!publicAuthHeader) {
-        requestContext.anonymous = true;
-      } else if (!request.headers.get('X-Boxel-Assume-User')) {
-        let publicToken:
-          | (TokenClaims & { iat: number; exp: number })
-          | undefined;
-        try {
-          publicToken = this.#verifySession(
-            publicAuthHeader.replace('Bearer ', ''),
-          );
-        } catch (e) {
-          // fall through with no identity
-        }
-        // A command session for another realm is not good here, so it
-        // identifies no one.
+        // Authorized without needing a token. Record what we can about who the
+        // caller is for the read endpoints' indexing gate (identity, not
+        // authority — see RequestContext): a verifiable token identifies them,
+        // and no Authorization header at all marks them anonymous. Two cases
+        // deliberately leave both fields unset, landing the caller in the
+        // gate's conservative bucket: a token that fails verification (must
+        // not fail a request that public permissions already authorized), and
+        // a request carrying `X-Boxel-Assume-User` — honoring the indirection
+        // requires the assume-user permission check the main path runs (and
+        // identity capture must stay free of matrix round-trips), while
+        // recording the bearer instead would desynchronize this identity from
+        // the assumed-user tag the same client's writes carry, since writes
+        // always take the main path.
+        //
+        // A diagnostic session and a render session are read-only even where
+        // the realm lets anyone write, so a write presented with one is refused
+        // rather than answered as an anonymous one. The token's own claim
+        // decides it, before verification and before any assume-user
+        // indirection, so the refusal holds for a session that has expired too.
         if (
-          publicToken?.commandSession &&
-          !this.#commandSessionIsForThisRealm(publicToken)
+          presented &&
+          requiredPermission !== 'read' &&
+          !answersWithoutCredentials
         ) {
-          publicToken = undefined;
-        }
-        if (publicToken?.diagnostic) {
-          await this.#admitDiagnosticSession(
-            request,
-            requestContext,
-            publicToken,
-            { warnRefusal, recordOnly: true },
-          );
-          return;
-        }
-        if (publicToken) {
-          requestContext.authenticatedUser = publicToken.user;
-          if (publicToken.realmAuthority) {
-            requestContext.realmAuthority = true;
+          if (presented.presentsAs === 'diagnostic') {
+            warnRefusal(
+              `auth failed for ${call} (accept: ${entry.accept}), a diagnostic session attempted ${requiredPermission}; diagnostic sessions are read-only`,
+            );
+            throw new AuthorizationError('Diagnostic sessions are read-only');
           }
-          // A render session is never a principal, here as on the main path.
-          if (publicToken.renderSession) {
+          if (presented.presentsAs === 'render') {
+            warnRefusal(
+              `auth failed for ${call} (accept: ${entry.accept}), a render session attempted ${requiredPermission}; render sessions are read-only`,
+            );
+            throw new AuthorizationError('Render sessions are read-only');
+          }
+        }
+        if (!presented) {
+          requestContext.anonymous = true;
+        } else if (!presented.assumes) {
+          let publicToken =
+            presented.kind === 'user' ? presented.session : undefined;
+          // A command session for another realm is not good here, so it
+          // identifies no one.
+          if (
+            publicToken?.commandSession &&
+            !this.#commandSessionIsForThisRealm(publicToken)
+          ) {
+            publicToken = undefined;
+          }
+          if (publicToken?.diagnostic) {
+            await this.#admitDiagnosticSession(
+              entry,
+              requestContext,
+              publicToken,
+              { warnRefusal, recordOnly: true },
+            );
             return;
           }
-          requestContext.unvouchedSession = {
-            user: publicToken.user,
-            iat: publicToken.iat,
-            delegated: Boolean(publicToken.delegated),
-            realm: publicToken.realm,
-          };
+          if (publicToken) {
+            requestContext.authenticatedUser = publicToken.user;
+            if (publicToken.realmAuthority) {
+              requestContext.realmAuthority = true;
+            }
+            // A render session is never a principal, here as on the main path.
+            if (publicToken.renderSession) {
+              return;
+            }
+            requestContext.unvouchedSession = {
+              user: publicToken.user,
+              iat: publicToken.iat,
+              delegated: Boolean(publicToken.delegated),
+              realm: publicToken.realm,
+            };
+          }
         }
+        return;
       }
-      return;
-    }
 
-    let authorizationString = request.headers.get('Authorization');
-    if (!authorizationString) {
-      warnRefusal(
-        `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}) missing auth header`,
-      );
-      throw new CoarseAuthenticationRequired(
-        AuthenticationErrorMessages.MissingAuthHeader,
-      );
-    }
-    let tokenString = authorizationString.replace('Bearer ', ''); // Parse the JWT
-
-    let token: TokenClaims & { iat: number; exp: number };
-
-    try {
-      token = this.#verifySession(tokenString, (reason) =>
+      if (!presented) {
         warnRefusal(
-          `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), ${reason}`,
-        ),
-      );
+          `auth failed for ${call} (accept: ${entry.accept}) missing auth header`,
+        );
+        throw new CoarseAuthenticationRequired(
+          AuthenticationErrorMessages.MissingAuthHeader,
+        );
+      }
+      if (presented.kind === 'unidentified' || !presented.session) {
+        let failure =
+          presented.kind === 'unidentified' ? presented.failure : undefined;
+        if (failure?.kind === 'expired') {
+          warnRefusal(
+            `JWT verification failed for ${call} (accept: ${entry.accept}): ${failure.message}, expired at ${failure.expiredAt}`,
+          );
+          throw new AuthenticationError(
+            AuthenticationErrorMessages.TokenExpired,
+          );
+        }
+        if (failure?.kind === 'invalid') {
+          warnRefusal(
+            `JWT verification failed for ${call} (accept: ${entry.accept}): ${failure.message}`,
+          );
+          throw new AuthenticationError(
+            AuthenticationErrorMessages.TokenInvalid,
+          );
+        }
+        if (failure?.kind === 'rejected') {
+          warnRefusal(
+            `auth failed for ${call} (accept: ${entry.accept}), ${failure.reason}`,
+          );
+          throw new AuthenticationError(
+            AuthenticationErrorMessages.TokenInvalid,
+          );
+        }
+        if (failure?.kind === 'error') {
+          throw failure.error;
+        }
+        throw new Error(
+          `a ${presented.kind} requester carrying no realm session reached the session decision`,
+        );
+      }
+      let token = presented.session;
       if (token.realmAuthority) {
         requestContext.realmAuthority = true;
       }
@@ -15325,7 +15768,7 @@ export class Realm {
       // sessions delegated on their behalf.
       if (await isSessionRevoked(this.#dbAdapter, token.user, token.iat)) {
         warnRefusal(
-          `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), session for user ${token.user} was issued at ${token.iat} which predates that user's session revocation`,
+          `auth failed for ${call} (accept: ${entry.accept}), session for user ${token.user} was issued at ${token.iat} which predates that user's session revocation`,
         );
         throw new AuthenticationError(
           AuthenticationErrorMessages.SessionRevoked,
@@ -15337,7 +15780,7 @@ export class Realm {
       // reach. In its own realm it is judged as an ordinary session below.
       if (token.commandSession && !this.#commandSessionIsForThisRealm(token)) {
         warnRefusal(
-          `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), command session for user ${token.user} is for realm ${token.realm}, not ${this.url}`,
+          `auth failed for ${call} (accept: ${entry.accept}), command session for user ${token.user} is for realm ${token.realm}, not ${this.url}`,
         );
         throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
       }
@@ -15353,19 +15796,19 @@ export class Realm {
       if (token.diagnostic) {
         if (requiredPermission !== 'read') {
           warnRefusal(
-            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), diagnostic session ${token.diagnostic.id} attempted ${requiredPermission}; diagnostic sessions are read-only`,
+            `auth failed for ${call} (accept: ${entry.accept}), diagnostic session ${token.diagnostic.id} attempted ${requiredPermission}; diagnostic sessions are read-only`,
           );
           throw new AuthorizationError('Diagnostic sessions are read-only');
         }
         if (!(await realmPermissionChecker.can(user, 'read'))) {
           warnRefusal(
-            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), diagnostic session ${token.diagnostic.id} reads as ${user}, who lacks read permission`,
+            `auth failed for ${call} (accept: ${entry.accept}), diagnostic session ${token.diagnostic.id} reads as ${user}, who lacks read permission`,
           );
           throw new AuthenticationError(
             AuthenticationErrorMessages.PermissionMismatch,
           );
         }
-        await this.#admitDiagnosticSession(request, requestContext, token, {
+        await this.#admitDiagnosticSession(entry, requestContext, token, {
           warnRefusal,
         });
         return;
@@ -15383,7 +15826,7 @@ export class Realm {
       if (token.renderSession) {
         if (!acceptedRenderSessionClaim(token)) {
           warnRefusal(
-            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), render session for user ${user} is malformed`,
+            `auth failed for ${call} (accept: ${entry.accept}), render session for user ${user} is malformed`,
           );
           throw new AuthenticationError(
             AuthenticationErrorMessages.TokenInvalid,
@@ -15391,7 +15834,7 @@ export class Realm {
         }
         if (requiredPermission !== 'read') {
           warnRefusal(
-            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), render session for user ${user} attempted ${requiredPermission}; render sessions are read-only`,
+            `auth failed for ${call} (accept: ${entry.accept}), render session for user ${user} attempted ${requiredPermission}; render sessions are read-only`,
           );
           throw new AuthorizationError('Render sessions are read-only');
         }
@@ -15404,7 +15847,7 @@ export class Realm {
           !(await realmPermissionChecker.can(user, 'read'))
         ) {
           warnRefusal(
-            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), render session reads as ${user}, who lacks read permission`,
+            `auth failed for ${call} (accept: ${entry.accept}), render session reads as ${user}, who lacks read permission`,
           );
           requestContext.authenticatedUser = user;
           throw new CoarsePermissionInsufficient(
@@ -15433,7 +15876,7 @@ export class Realm {
           ensureTrailingSlash(token.realm) !== ensureTrailingSlash(this.url)
         ) {
           warnRefusal(
-            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), delegated session for user ${user} is scoped to realm ${token.realm}, not ${this.url}`,
+            `auth failed for ${call} (accept: ${entry.accept}), delegated session for user ${user} is scoped to realm ${token.realm}, not ${this.url}`,
           );
           throw new AuthenticationError(
             AuthenticationErrorMessages.TokenInvalid,
@@ -15441,13 +15884,13 @@ export class Realm {
         }
         if (requiredPermission !== 'read') {
           warnRefusal(
-            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), delegated session for user ${user} attempted ${requiredPermission}; delegated sessions are read-only`,
+            `auth failed for ${call} (accept: ${entry.accept}), delegated session for user ${user} attempted ${requiredPermission}; delegated sessions are read-only`,
           );
           throw new AuthorizationError('Delegated sessions are read-only');
         }
         if (!(await realmPermissionChecker.can(user, 'read'))) {
           warnRefusal(
-            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), delegated session for user ${user} but user lacks read permission`,
+            `auth failed for ${call} (accept: ${entry.accept}), delegated session for user ${user} but user lacks read permission`,
           );
           throw new AuthenticationError(
             AuthenticationErrorMessages.PermissionMismatch,
@@ -15457,7 +15900,7 @@ export class Realm {
         return;
       }
 
-      let assumedUser = request.headers.get('X-Boxel-Assume-User');
+      let assumedUser = presented.assumes;
       let didAssumeUser = false;
       if (
         assumedUser &&
@@ -15480,7 +15923,7 @@ export class Realm {
           JSON.stringify(userPermissions.sort())
       ) {
         warnRefusal(
-          `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), for user ${user} token permissions do not match realm permissions for user. token permissions: ${JSON.stringify(token.permissions?.sort())}, user's realm permissions: ${JSON.stringify(userPermissions.sort())}`,
+          `auth failed for ${call} (accept: ${entry.accept}), for user ${user} token permissions do not match realm permissions for user. token permissions: ${JSON.stringify(token.permissions?.sort())}, user's realm permissions: ${JSON.stringify(userPermissions.sort())}`,
         );
         throw new AuthenticationError(
           AuthenticationErrorMessages.PermissionMismatch,
@@ -15511,7 +15954,7 @@ export class Realm {
         }
         if (!namesPolicy) {
           warnRefusal(
-            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), the session for user ${user} says a policy judges them, but the realm names no policy`,
+            `auth failed for ${call} (accept: ${entry.accept}), the session for user ${user} says a policy judges them, but the realm names no policy`,
           );
           throw new AuthenticationError(
             AuthenticationErrorMessages.PermissionMismatch,
@@ -15531,7 +15974,7 @@ export class Realm {
           : await realmPermissionChecker.can(user, requiredPermission))
       ) {
         warnRefusal(
-          `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), for user ${user} permissions insufficient. requires ${requiredPermission}, but user permissions: ${JSON.stringify(userPermissions.sort())}`,
+          `auth failed for ${call} (accept: ${entry.accept}), for user ${user} permissions insufficient. requires ${requiredPermission}, but user permissions: ${JSON.stringify(userPermissions.sort())}`,
         );
         // The token verified and the user is known; only their permission
         // fell short. The realm's policy judges such a caller by who they
@@ -15545,18 +15988,17 @@ export class Realm {
       if (!didAssumeUser) {
         requestContext.principal = user;
       }
-    } catch (e: any) {
-      if (e?.constructor?.name === 'TokenExpiredError') {
-        warnRefusal(
-          `JWT verification failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}): ${e.message}, expired at ${e.expiredAt}`,
-        );
-        throw new AuthenticationError(AuthenticationErrorMessages.TokenExpired);
-      }
-      if (e?.constructor?.name === 'JsonWebTokenError') {
-        warnRefusal(
-          `JWT verification failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}): ${e.message}`,
-        );
-        throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
+    } catch (e) {
+      if (
+        (e instanceof AuthenticationError || e instanceof AuthorizationError) &&
+        !e.refused &&
+        !requestContext.authenticatedUser &&
+        presented?.kind === 'user'
+      ) {
+        e.refused = {
+          requester: withoutCredential(presented),
+          effectiveUser: presented.bearer,
+        };
       }
       throw e;
     }
@@ -15596,10 +16038,12 @@ export class Realm {
   // the tab's run-state check, answer that the run is not running, which
   // stops the script.
   async #admitRunCall(
+    requester: Requester,
     request: Request,
+    entry: DecisionEntry,
     requiredPermission: RequiredPermission,
   ): Promise<AutomationRunCall> {
-    let described = `${request.method} ${maskLoggedURL(request.url)}`;
+    let described = entry.call;
     // Whom a refusal refuses: nobody until the token decodes, then the run
     // it names, and its automation card once the run's row is read. The
     // context records the run only once it is admitted.
@@ -15611,29 +16055,28 @@ export class Realm {
       this.#log.warn(`run-token call ${described} refused: ${why}`);
       throw new AuthenticationError(message, refused);
     };
-    let runToken = runTokenOf(request.headers.get('Authorization'));
-    if (!runToken) {
-      return refuse('the request carries no run token');
-    }
-    let claims: TokenClaims & { iat: number; exp: number };
-    try {
-      claims = this.#adapter.verifyJWT(
-        runToken,
-        runTokenSecret(this.#realmSecretSeed),
-      );
-    } catch (e: any) {
-      if (e?.constructor?.name === 'TokenExpiredError') {
-        return refuse(
-          `the run's time limit passed at ${e.expiredAt}`,
-          AuthenticationErrorMessages.TokenExpired,
-        );
+    if (requester.kind !== 'run' || !requester.token) {
+      let failure =
+        requester.kind === 'unidentified' ? requester.failure : undefined;
+      switch (failure?.kind) {
+        case undefined:
+          return refuse('the request carries no run token');
+        case 'expired':
+          return refuse(
+            `the run's time limit passed at ${failure.expiredAt}`,
+            AuthenticationErrorMessages.TokenExpired,
+          );
+        case 'invalid':
+          return refuse(`the token did not verify: ${failure.message}`);
+        case 'error': {
+          let e = failure.error as any;
+          return refuse(`the token did not verify: ${e?.message ?? e}`);
+        }
+        default:
+          return refuse('the token does not name a run');
       }
-      return refuse(`the token did not verify: ${e?.message ?? e}`);
     }
-    let context = runTokenContext(claims);
-    if (!context) {
-      return refuse('the token does not name a run');
-    }
+    let context = requester.token;
     refused = runRefusedIdentity(context);
     if (context.applyOnly) {
       if (
@@ -15947,7 +16390,7 @@ export class Realm {
   // admission. A shortfall is recorded with the person's identity, so the
   // realm's policy judges the call as theirs.
   async #checkRunPermission(
-    request: Request,
+    entry: DecisionEntry,
     requestContext: RequestContext,
     run: AutomationRunCall,
     requiredPermission: RequiredPermission,
@@ -15964,7 +16407,7 @@ export class Realm {
       !(await checker.can(run.actsAs, requiredPermission))
     ) {
       warnRefusal(
-        `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), run ${run.runId} acts as ${run.actsAs}, who lacks ${requiredPermission} permission`,
+        `auth failed for ${entry.call} (accept: ${entry.accept}), run ${run.runId} acts as ${run.actsAs}, who lacks ${requiredPermission} permission`,
       );
       throw new CoarsePermissionInsufficient(
         'Insufficient permissions to perform this action',
@@ -15973,13 +16416,13 @@ export class Realm {
     requestContext.principal = run.actsAs;
   }
 
-  // The realm as one of the Boxel API's controllers (ADR 021 §1.3, §1.5). A
-  // bearer token that isn't one of Boxel's session JWTs is looked up through
-  // the shared lookup the realm server handed over, once, and must be for
-  // that resource, on a route one of its scopes maps, as the router selected
-  // it. The caller it yields is recorded on the request context, and its
+  // OAuth admission (ADR 021 §1.3, §1.5): an OAuth caller Identify found must
+  // be on a route one of its token's scopes maps, as the router selected it
+  // (an HTTP call), within the ceiling its scopes set, and acting as no one
+  // but its own user. The caller is recorded on the request context, and its
   // token is removed from the request, so nothing past this point (a
-  // handler, a log, a request the realm sends on) sees it.
+  // handler, a log, a request the realm sends on) sees it. A token Identify
+  // could not take is refused here, with the reason it found.
   //
   // Answers, as RFC 6750 §3.1 says: a token in the query string or a
   // form-encoded body, `400` without a lookup (and a form body too large to
@@ -15987,20 +16430,21 @@ export class Realm {
   // `401 invalid_token`, whatever the reason, which a refusal on a public
   // realm also gets rather than falling back to an anonymous read; one whose
   // scopes don't reach the route or the permission it needs, `403
-  // insufficient_scope`. Undefined when the request carries no OAuth token,
-  // or carries one that was admitted; otherwise the refusal as a value,
-  // which Clear answers with, and which the pipeline words through the one
-  // mapper with this resource's own challenge.
-  async #admitOAuthToken(
-    request: Request,
+  // insufficient_scope`. Undefined when the call carries no OAuth token, or
+  // carries one that was admitted; otherwise the refusal as a value, which
+  // Clear answers with, and which the pipeline words through the one mapper
+  // with this resource's own challenge.
+  //
+  // The ceiling is the one the scopes of the resource the token was issued
+  // for set: the Boxel API's for an HTTP call, `/mcp`'s for a call through
+  // it, so a refusal at it names the scopes that resource would take.
+  #admitOAuthCaller(
+    { requester, entry }: ClearCall,
     requestContext: RequestContext,
     dispatch: RequestDispatch,
+    decisionEntry: DecisionEntry,
     requiredPermission: RequiredPermission,
-  ): Promise<Refusal | undefined> {
-    let oauth = this.#oauth;
-    if (!oauth) {
-      return undefined;
-    }
+  ): Refusal | undefined {
     // Every OAuth refusal is final: the token's scopes only narrow what its
     // user may do (ADR 021 §1.5), and neither the realm's policy nor its
     // anonymous admission is asked about a token the realm refused, on a
@@ -16020,157 +16464,138 @@ export class Realm {
       ...(caller ? { effectiveUser: caller.user } : {}),
       message,
     });
-    let notInHeader = () => {
-      this.#log.info(
-        `OAuth token refused for ${request.method} ${maskLoggedURL(request.url)}: not in the header`,
-      );
-      return refuse({ code: 'token-not-in-header' }, 'not in the header');
-    };
-    if (new URL(request.url).searchParams.has('access_token')) {
-      return notInHeader();
-    }
-    let header = request.headers.get('Authorization') ?? '';
-    // A tab token is judged as the OAuth caller whose grant it names, after
-    // the same grant checks an access token gets, against the resource it
-    // names, whose route map and ceiling it then meets. One this realm can't
-    // admit (minted by another realm server or for another realm, expired,
-    // naming a resource the realm doesn't know, or whose grant is gone,
-    // unknown here or doesn't hold that resource) is no credential here, and
-    // is judged as any session that doesn't verify is: a realm anyone may
-    // read answers it as it answers nobody, and any other refuses it. A tab reads realms on
-    // other servers, such as the base realm, with the same tokens, and no
-    // client stands behind it to restart an OAuth flow on a refusal.
-    let tabToken = oauthTabTokenOf(header);
-    let tabPurpose: OAuthTabPurpose | undefined;
-    // The resource whose route map and ceiling the caller meets: the one a
-    // tab token names, otherwise this realm's own.
-    let resource = oauth.resource;
-    let resourceScopes = oauth.scopes;
-    let result: OAuthLookupResult;
-    if (tabToken) {
-      let verified = this.#verifyOAuthTabToken(request, tabToken, oauth);
-      if (!verified) {
-        return undefined;
-      }
-      tabPurpose = verified.purpose;
-      resource = verified.resource;
-      resourceScopes = verified.resourceScopes;
-      result = await oauth.resolveGrant({
-        grantId: verified.grantId,
-        user: verified.user,
-        scopes: verified.scopes,
-        resource,
-      });
-      if (!result.ok) {
+    if (
+      requester.kind === 'unidentified' &&
+      requester.failure?.kind === 'oauth'
+    ) {
+      let { reason, message } = requester.failure;
+      if (reason.code === 'token-not-in-header') {
         this.#log.info(
-          `OAuth tab token not accepted for ${request.method} ${maskLoggedURL(request.url)}, judged as a session: its grant was refused`,
+          `OAuth token refused for ${decisionEntry.call}: not in the header`,
         );
-        return undefined;
+      } else if (reason.code === 'form-body-too-large') {
+        this.#log.info(
+          `request refused for ${decisionEntry.call}: form body too large to read`,
+        );
       }
-    } else {
-      let bearer = /^Bearer[ ]+(\S+)[ ]*$/i.exec(header)?.[1];
-      if (header && !(bearer && isOAuthAccessTokenShaped(bearer))) {
-        return undefined;
-      }
-      // A token in a form-encoded body is refused as one in the query string
-      // is, whatever the header carries, as the realm server's controllers
-      // do.
-      if (
-        (request.headers.get('content-type') ?? '')
-          .split(';')[0]
-          .trim()
-          .toLowerCase() === 'application/x-www-form-urlencoded'
-      ) {
-        let body = await readFormBody(request);
-        if (body === undefined) {
-          this.#log.info(
-            `request refused for ${request.method} ${maskLoggedURL(request.url)}: form body too large to read`,
-          );
-          return refuse(
-            { code: 'form-body-too-large' },
-            'form body too large to read',
-          );
-        }
-        if (new URLSearchParams(body).has('access_token')) {
-          return notInHeader();
-        }
-      }
-      if (!bearer) {
-        return undefined;
-      }
-      result = await oauth.resolve(bearer);
+      return refuse(reason, message);
     }
-    if (!result.ok) {
-      return refuse({ code: 'token-refused' }, result.reason);
+    if (requester.kind !== 'user' || !requester.oauth) {
+      return undefined;
     }
-    let { caller } = result;
+    let oauth = this.#oauth;
+    // The resource whose route map and ceiling the caller meets: `/mcp`'s for
+    // a call through it, the one a tab token names, otherwise this realm's
+    // own.
+    let resource =
+      entry.kind === 'mcp'
+        ? undefined
+        : (requester.oauth.resource?.id ?? oauth?.resource);
+    let resourceScopes =
+      entry.kind === 'mcp'
+        ? entry.resource.scopes
+        : (requester.oauth.resource?.scopes ?? oauth?.scopes);
+    if (!resourceScopes) {
+      throw new Error(
+        'an OAuth requester reached a realm that is no OAuth resource',
+      );
+    }
+    let { clientId, scopes, grant } = requester.oauth;
+    let tabPurpose = requester.limits.tabPurpose;
+    // The caller as the provider's telemetry records a refusal of it, where
+    // the realm's own lookup found it. `/mcp` records its own refusals.
+    let refused = (reason: OAuthCallerRefusal) => {
+      if (entry.kind === 'http' && oauth && grant && resource) {
+        this.#oauthRefused(
+          oauth,
+          {
+            user: requester.bearer,
+            userId: grant.userId,
+            grantId: grant.id,
+            clientId,
+            scopes,
+            grantCreatedAt: requester.issuedAt ?? 0,
+          },
+          reason,
+          resource,
+        );
+      }
+    };
     // A Boxel API tab token's line names no resource; one for another
     // resource names it.
     let tabDescribed = tabPurpose
-      ? `, ${tabPurpose} tab token${resource === oauth.resource ? '' : ` for ${resource}`}`
+      ? `, ${tabPurpose} tab token${resource === undefined || resource === oauth?.resource ? '' : ` for ${resource}`}`
       : '';
-    let described = `${request.method} ${maskLoggedURL(request.url)}, client ${caller.clientId}${tabDescribed}`;
+    let described = `${decisionEntry.call}, client ${clientId}${tabDescribed}`;
     // The scopes are a ceiling on what the realm requires of the caller,
     // over and above the route map, so a route the map admits can't be
     // reached for more than the token allows. Nothing admits administering
     // the realm. A tab token is held to its work's ceiling too: a capture's
     // only reads. Read from the scopes alone, so a refusal below names it
     // whichever check refused.
-    let scopeCeiling = realmPermissionCeiling(resourceScopes, caller.scopes);
+    let scopeCeiling = realmPermissionCeiling(resourceScopes, scopes);
     let permissionCeiling = tabPurpose
       ? oauthTabPermissionCeiling(scopeCeiling, tabPurpose)
       : scopeCeiling;
     let oauthCaller: NonNullable<RequestContext['oauthCaller']> = {
-      user: caller.user,
-      clientId: caller.clientId,
-      scopes: caller.scopes,
+      user: requester.bearer,
+      clientId,
+      scopes,
       permissionCeiling,
       ...(tabPurpose ? { tabPurpose } : {}),
     };
-    let admitted = dispatch.route
-      ? admitsRoute(resourceScopes, caller, { on: 'realm', ...dispatch.route })
-      : { admitted: false as const, scopes: [] as string[] };
-    if (!admitted.admitted) {
-      if (admitted.scopes.length === 0) {
+    // The route map is the HTTP routes'. An `/mcp` call reached its tool
+    // through `/mcp`'s own scope check.
+    if (entry.kind === 'http') {
+      let admitted = dispatch.route
+        ? admitsRoute(
+            resourceScopes,
+            { scopes },
+            { on: 'realm', ...dispatch.route },
+          )
+        : { admitted: false as const, scopes: [] as string[] };
+      if (!admitted.admitted) {
+        if (admitted.scopes.length === 0) {
+          this.#log.info(
+            `OAuth token refused for ${described}: route not mapped`,
+          );
+          refused('route-not-mapped');
+          return refuse(
+            { code: 'route-not-mapped' },
+            'route not mapped',
+            oauthCaller,
+          );
+        }
         this.#log.info(
-          `OAuth token refused for ${described}: route not mapped`,
+          `OAuth token refused for ${described}: insufficient scope`,
         );
-        this.#oauthRefused(oauth, caller, 'route-not-mapped', resource);
+        refused('insufficient-scope');
         return refuse(
-          { code: 'route-not-mapped' },
-          'route not mapped',
+          {
+            code: 'insufficient-scope',
+            scope: stepUpScopes(scopes, admitted.scopes),
+          },
+          'insufficient scope',
           oauthCaller,
         );
       }
-      this.#log.info(
-        `OAuth token refused for ${described}: insufficient scope`,
-      );
-      this.#oauthRefused(oauth, caller, 'insufficient-scope', resource);
-      return refuse(
-        {
-          code: 'insufficient-scope',
-          scope: stepUpScopes(caller.scopes, admitted.scopes),
-        },
-        'insufficient scope',
-        oauthCaller,
-      );
     }
     if (exceedsCeiling(permissionCeiling, requiredPermission)) {
       let message = `requires ${requiredPermission}, scopes allow ${permissionCeiling ?? 'nothing'}`;
       this.#log.info(`OAuth token refused for ${described}: ${message}`);
-      this.#oauthRefused(oauth, caller, 'insufficient-scope', resource);
+      refused('insufficient-scope');
       return refuse(
-        ceilingExceeded(resourceScopes, caller.scopes, requiredPermission),
+        ceilingExceeded(resourceScopes, scopes, requiredPermission),
         message,
         oauthCaller,
       );
     }
     // An OAuth caller acts as its own user and no one else.
-    if (request.headers.get('X-Boxel-Assume-User')) {
+    if (requester.assumes) {
       this.#log.info(
         `OAuth token refused for ${described}: it can't assume another user`,
       );
-      this.#oauthRefused(oauth, caller, 'assume-user', resource);
+      refused('assume-user');
       return refuse(
         { code: 'assume-user' },
         "it can't assume another user",
@@ -16179,7 +16604,9 @@ export class Realm {
     }
     requestContext.oauthCaller = oauthCaller;
     this.#oauthResourceScopes.set(requestContext, resourceScopes);
-    request.headers.delete('Authorization');
+    if (entry.kind === 'http') {
+      entry.request.headers.delete('Authorization');
+    }
     return undefined;
   }
 
@@ -16278,13 +16705,13 @@ export class Realm {
   // the requester (`#ask`), so this asks only the ACL. A new ask after Clear
   // goes through `Clearance.ask`, never here directly.
   async #checkOAuthCallerPermission(
-    request: Request,
+    entry: DecisionEntry,
     requestContext: RequestContext,
     caller: NonNullable<RequestContext['oauthCaller']>,
     requiredPermission: RequiredPermission,
     warnRefusal: (message: string) => void,
   ): Promise<void> {
-    let described = `${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')})`;
+    let described = `${entry.call} (accept: ${entry.accept})`;
     // Every caller has applied the ceiling before asking here, at this level,
     // so this is not reached. It asserts that rather than deciding again: an
     // ask that skipped the ceiling fails as a fault, never with the ACL's yes.
@@ -16368,9 +16795,9 @@ export class Realm {
   // than failing a request the realm would answer anyway. The main path has
   // checked revocation before it gets here.
   async #admitDiagnosticSession(
-    request: Request,
+    entry: DecisionEntry,
     requestContext: RequestContext,
-    token: TokenClaims & { iat: number; exp: number },
+    token: VerifiedSession,
     {
       warnRefusal,
       recordOnly = false,
@@ -16386,7 +16813,7 @@ export class Realm {
     }
     if (!claim) {
       warnRefusal(
-        `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), diagnostic session ${token.diagnostic?.id} is not valid for realm ${this.url}`,
+        `auth failed for ${entry.call} (accept: ${entry.accept}), diagnostic session ${token.diagnostic?.id} is not valid for realm ${this.url}`,
       );
       throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
     }
@@ -16399,7 +16826,7 @@ export class Realm {
       requestContext.realmAuthority = true;
     }
     this.#diagnosticLog.info(
-      `diagnostic session ${claim.id} ${recordOnly ? 'presented on' : 'read'} ${request.method} ${maskLoggedURL(request.url)} as ${token.user}; minted for card ${claim.card}, operator note: ${JSON.stringify(claim.note)}`,
+      `diagnostic session ${claim.id} ${recordOnly ? 'presented on' : 'read'} ${entry.call} as ${token.user}; minted for card ${claim.card}, operator note: ${JSON.stringify(claim.note)}`,
     );
   }
 
@@ -23098,19 +23525,17 @@ export class Realm {
   // read, and on a `HEAD` or a public read Clear checked only the session's
   // signature, so the revocation, claim-match and assume-user checks run
   // here.
-  async #ask(
-    request: Request,
-    requestContext: RequestContext,
-    level: Level,
-  ): Promise<Answer> {
+  async #ask(requestContext: RequestContext, level: Level): Promise<Answer> {
     let requester = requesterOf(requestContext);
+    let identified = this.#identifiedFor(requestContext);
     if (
       requester.kind === 'user' &&
       requester.oauth &&
       exceedsCeiling(requester.limits.ceiling, level)
     ) {
-      let oauth = this.#oauth;
-      if (!oauth) {
+      let resourceScopes =
+        this.#oauthResourceScopes.get(requestContext) ?? this.#oauth?.scopes;
+      if (!resourceScopes) {
         throw new Error(
           'an OAuth requester reached a realm that is no OAuth resource',
         );
@@ -23122,7 +23547,7 @@ export class Realm {
           refusal: true,
           kind: 'final',
           reason: ceilingExceeded(
-            this.#oauthResourceScopes.get(requestContext) ?? oauth.scopes,
+            resourceScopes,
             requester.oauth.scopes,
             level,
           ),
@@ -23132,30 +23557,11 @@ export class Realm {
         },
       };
     }
-    let noWarning = () => {};
     try {
-      let { oauthCaller, automationRun } = requestContext;
-      if (oauthCaller) {
-        await this.#checkOAuthCallerPermission(
-          request,
-          requestContext,
-          oauthCaller,
-          level,
-          noWarning,
-        );
-      } else if (automationRun) {
-        await this.#checkRunPermission(
-          request,
-          requestContext,
-          automationRun,
-          level,
-          noWarning,
-        );
-      } else {
-        await this.checkPermission(request, requestContext, level, {
-          probe: true,
-        });
-      }
+      await this.#decide(identified.requester, level, requestContext, {
+        entry: identified.entry,
+        probe: true,
+      });
       return 'allowed';
     } catch (e) {
       let refusal =

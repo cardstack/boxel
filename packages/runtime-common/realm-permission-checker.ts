@@ -8,7 +8,7 @@ import type { RealmPermissions, RealmAction } from './index.ts';
  * `users` row (any user of the paired homeserver with a Boxel account), its
  * `*` row (everyone, account or not) and the user's own row.
  *
- * `Realm#checkPermission` compares a normal session token's `permissions` claim
+ * `Realm#decide` compares a normal session token's `permissions` claim
  * against exactly this union and rejects any difference as a
  * `PermissionMismatch`, so anything that mints such a token has to mint the same
  * union rather than the bare per-username row. The three cases that bypass the
