@@ -66,7 +66,7 @@ export const SORT_OPTIONS: SortOption[] = [
     ],
   },
   {
-    displayName: 'Last Updated',
+    displayName: 'Last Updated · Newest first',
     sort: [
       {
         by: 'lastModified',
@@ -75,7 +75,7 @@ export const SORT_OPTIONS: SortOption[] = [
     ],
   },
   {
-    displayName: 'Date Created',
+    displayName: 'Date Created · Newest first',
     sort: [
       {
         by: 'createdAt',
@@ -143,16 +143,6 @@ export default class CardsGridLayout extends Component<Signature> {
     this.args.onPageChange?.(page);
     this.contentElement?.scrollTo({ top: 0 });
   };
-
-  // The date worth showing on each card is the one the list is sorted by.
-  private get dateKey(): 'lastModified' | 'resourceCreatedAt' | undefined {
-    let by = this.args.activeSort?.sort[0]?.by;
-    return by === 'lastModified'
-      ? 'lastModified'
-      : by === 'createdAt'
-        ? 'resourceCreatedAt'
-        : undefined;
-  }
 
   <template>
     <section class='boxel-cards-grid-layout' ...attributes>
@@ -285,7 +275,6 @@ export default class CardsGridLayout extends Component<Signature> {
             @format={{@format}}
             @cards={{@activeFilter.cards}}
             @viewOption={{@activeViewId}}
-            @dateKey={{this.dateKey}}
             @page={{@page}}
             @onPageChange={{if @onPageChange this.changePage}}
             inert={{if @isContentInert true false}}

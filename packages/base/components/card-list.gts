@@ -3,6 +3,7 @@ import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import { htmlSafe } from '@ember/template';
 import Component from '@glimmer/component';
+import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
 import { isEqual } from 'lodash-es';
 import { consume } from 'ember-provide-consume-context';
@@ -18,8 +19,14 @@ import TriangleAlert from '@cardstack/boxel-icons/triangle-alert';
 
 import { cn } from '@cardstack/boxel-ui/helpers';
 
-import { FormatDate } from '@cardstack/pretui/components/format-date';
 import { Pagination } from '@cardstack/pretui/components/pagination';
+
+import { Tooltip } from './tooltip';
+import {
+  dateTimeLabel,
+  shortDateTimeLabel,
+  toMs,
+} from '../helpers/date-labels';
 
 import {
   isValidPrerenderedHtmlFormat,
@@ -51,10 +58,6 @@ interface Signature {
     format: Format;
     cards?: BoxComponent[];
     viewOption?: string;
-    // The `meta` timestamp to caption each result with (the date of the active
-    // sort). Asking for it adds a sparse `item` to each row, since prerendered
-    // HTML carries no dates.
-    dateKey?: 'lastModified' | 'resourceCreatedAt';
     // Page controls, 1-based, for a query that names a `page.size`. The
     // controls render only when `onPageChange` is passed and the results span
     // more than one page; the caller owns the page and puts it on the query.
@@ -65,6 +68,38 @@ interface Signature {
 }
 
 const VIEW_CLASSES = new Set(['grid', 'strip', 'card']);
+
+// A list sorted by one of these dates captions each result with it, read from
+// the result's `meta`.
+const DATE_SORTS: Record<
+  string,
+  { meta: 'resourceCreatedAt' | 'lastModified'; verb: string }
+> = {
+  createdAt: { meta: 'resourceCreatedAt', verb: 'Created' },
+  lastModified: { meta: 'lastModified', verb: 'Updated' },
+};
+
+// Wraps a row in the exact-date tooltip when it has one, so hovering the row
+// or focusing it from the keyboard shows the full date and time.
+const DateTip: TemplateOnlyComponent<{
+  Args: { content?: string };
+  Blocks: { default: [] };
+}> = <template>
+  {{#if @content}}
+    <Tooltip class='date-tip' @content={{@content}} @side='bottom'>
+      {{yield}}
+    </Tooltip>
+  {{else}}
+    {{yield}}
+  {{/if}}
+  <style scoped>
+    .date-tip {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+</template>;
 
 type CardComponentModifier = NonNullable<CardContext['cardComponentModifier']>;
 
@@ -93,7 +128,8 @@ export default class CardList extends Component<Signature> {
   private get searchResultsQuery(): SearchEntryWireQuery {
     let query = searchEntryWireQueryFromQuery(
       this.args.query!,
-      this.args.dateKey ? { fields: ['html', 'item.cardTitle'] } : undefined,
+      // Prerendered HTML carries no dates; a sparse `item` brings the `meta`.
+      this.dateSort ? { fields: ['html', 'item.cardTitle'] } : undefined,
     );
     if (!isValidPrerenderedHtmlFormat(this.args.format)) {
       return { ...query, realms: this.args.realms };
@@ -111,20 +147,35 @@ export default class CardList extends Component<Signature> {
     };
   }
 
+  private get dateSort() {
+    let by = this.args.query?.sort?.[0]?.by;
+    return by && Object.hasOwn(DATE_SORTS, by) ? DATE_SORTS[by] : undefined;
+  }
+
   private entryDate = (
     entry: RenderableSearchEntryLike,
   ): number | undefined => {
-    let key = this.args.dateKey;
-    let value = key ? entry.item?.meta?.[key] : undefined;
-    // The index stamps these in epoch seconds.
-    return typeof value === 'number' ? value * 1000 : undefined;
+    let key = this.dateSort?.meta;
+    return key ? toMs(entry.item?.meta?.[key]) : undefined;
   };
+
+  private exactDate = (ms: number | undefined): string | undefined =>
+    ms === undefined
+      ? undefined
+      : `${this.dateSort?.verb} ${dateTimeLabel(ms)}`;
+
+  private isoDate = (ms: number): string => new Date(ms).toISOString();
 
   private get listClass(): string {
     let view = this.args.viewOption;
-    return view && VIEW_CLASSES.has(view)
-      ? `boxel-card-list ${view}-view`
-      : 'boxel-card-list';
+    let names = ['boxel-card-list'];
+    if (view && VIEW_CLASSES.has(view)) {
+      names.push(`${view}-view`);
+    }
+    if (this.dateSort) {
+      names.push('dated');
+    }
+    return names.join(' ');
   }
 
   // The last page the results reach (1 when there are none), or undefined when
@@ -220,6 +271,17 @@ export default class CardList extends Component<Signature> {
     }
   }
 
+  // The card cell is a button, so Enter and Space open the card as a click does.
+  @action
+  handleCardKey(cardUrl: string, event: KeyboardEvent) {
+    if (
+      event.target === event.currentTarget &&
+      [' ', 'Enter'].includes(event.key)
+    ) {
+      this.handleCardClick(cardUrl, event);
+    }
+  }
+
   // Last URL segment, used as a visible label for a file row the prerender
   // pipeline produced no HTML for (`.gts`/`.ts` FileDef rows skip the
   // FileRender pass, so they carry no `html` rendering and fall back to a
@@ -267,13 +329,16 @@ export default class CardList extends Component<Signature> {
             }}
           >
             {{#each (this.visibleEntries results) key='id' as |entry|}}
+              {{! The click is delegated from the card cell inside, which is the
+                button; the cell sits in the date tooltip so keyboard focus
+                opens it. }}
+              {{! template-lint-disable no-invalid-interactive }}
               <li
                 class={{cn
                   'boxel-card-list-item'
                   instance-error=entry.isError
                   clickable=(if this.cardCrudFunctions.viewCard true false)
                   fallback=(this.shouldRenderFallback entry)
-                  dated=(if (this.entryDate entry) true false)
                 }}
                 data-test-instance-error={{entry.isError}}
                 data-test-cards-grid-item={{removeFileExtension entry.id}}
@@ -287,8 +352,6 @@ export default class CardList extends Component<Signature> {
                   (this.shouldRenderFallback entry)
                   entry.iconHtml
                 }}
-                role={{if this.cardCrudFunctions.viewCard 'button'}}
-                tabindex={{if this.cardCrudFunctions.viewCard '0'}}
                 {{on 'click' (fn this.handleCardClick entry.id)}}
                 {{(this.trackerFor entry)
                   cardId=entry.id
@@ -297,70 +360,78 @@ export default class CardList extends Component<Signature> {
                   fieldName=undefined
                 }}
               >
-                {{#if (this.shouldRenderErrorTile entry)}}
-                  {{! An error row with no renderable HTML (no good rendering, no
-                    last-known-good rendering, no live item). Render the
-                    full-cell error tile — centered alert icon + the result's
-                    realm-local name — so the grid cell reads as a card-shaped
-                    error, matching the rest of the grid. The <li> carries the
-                    tracking modifier (see trackerFor) so the operator-mode
-                    overlay can still select/label it. Routing these through
-                    `<entry.component />` would render the compact
-                    `SearchResultError` row, which doesn't fill a grid cell. }}
-                  <CardContainer
-                    class='error-tile'
-                    @displayBoundaries={{true}}
-                    data-test-card-error
-                  >
-                    <div class='error'>
-                      <div class='thumbnail'>
-                        <TriangleAlert />
-                      </div>
-                      <div
-                        class='name'
-                        data-test-instance-error-name
-                      >{{entry.name}}</div>
-                    </div>
-                  </CardContainer>
-                {{else if (this.shouldRenderFallback entry)}}
-                  {{! A file row with no prerendered HTML (currently `.gts`/`.ts`
-                    FileDef rows) — render the type icon + name so the row is
-                    visible and the click handler on this `<li>` can still route
-                    into interact-mode (and from there into Code Mode), without
-                    eagerly loading the live FileDef. The icon + name come from
-                    the entry's deduped `icon` resource. The <li> carries the
-                    tracking modifier + type attributes (see trackerFor) so the
-                    overlay labels and acts on these rows, aligned to the card.
-                    Error-no-HTML rows render the tile above; no-HTML card rows
-                    render live (self-healing) through `<entry.component />`. }}
-                  <div class='card-fallback' data-test-card-fallback>
-                    {{#if entry.iconHtml}}
-                      <span
-                        class='card-fallback__icon card-fallback__icon--svg'
-                      >{{htmlSafe entry.iconHtml}}</span>
-                    {{else}}
-                      <FileIcon
-                        class='card-fallback__icon'
-                        role='presentation'
-                      />
-                    {{/if}}
-                    <div class='card-fallback__name'>
-                      {{this.fileNameFromUrl entry.id}}
-                    </div>
-                  </div>
-                {{else}}
-                  <entry.component />
-                {{/if}}
+                {{! template-lint-enable no-invalid-interactive }}
                 {{#let (this.entryDate entry) as |date|}}
-                  {{#if date}}
-                    <FormatDate
-                      class='card-date'
-                      @date={{date}}
-                      @dateStyle='medium'
-                      @timeStyle='short'
-                      data-test-card-date
-                    />
-                  {{/if}}
+                  <DateTip @content={{this.exactDate date}}>
+                    <div
+                      class='card-cell'
+                      role={{if this.cardCrudFunctions.viewCard 'button'}}
+                      tabindex={{if this.cardCrudFunctions.viewCard '0'}}
+                      {{on 'keydown' (fn this.handleCardKey entry.id)}}
+                    >
+                      {{#if (this.shouldRenderErrorTile entry)}}
+                        {{! An error row with no renderable HTML (no good rendering, no
+                        last-known-good rendering, no live item). Render the
+                        full-cell error tile — centered alert icon + the result's
+                        realm-local name — so the grid cell reads as a card-shaped
+                        error, matching the rest of the grid. The <li> carries the
+                        tracking modifier (see trackerFor) so the operator-mode
+                        overlay can still select/label it. Routing these through
+                        `<entry.component />` would render the compact
+                        `SearchResultError` row, which doesn't fill a grid cell. }}
+                        <CardContainer
+                          class='error-tile'
+                          @displayBoundaries={{true}}
+                          data-test-card-error
+                        >
+                          <div class='error'>
+                            <div class='thumbnail'>
+                              <TriangleAlert />
+                            </div>
+                            <div
+                              class='name'
+                              data-test-instance-error-name
+                            >{{entry.name}}</div>
+                          </div>
+                        </CardContainer>
+                      {{else if (this.shouldRenderFallback entry)}}
+                        {{! A file row with no prerendered HTML (currently `.gts`/`.ts`
+                        FileDef rows) — render the type icon + name so the row is
+                        visible and the click handler on this `<li>` can still route
+                        into interact-mode (and from there into Code Mode), without
+                        eagerly loading the live FileDef. The icon + name come from
+                        the entry's deduped `icon` resource. The <li> carries the
+                        tracking modifier + type attributes (see trackerFor) so the
+                        overlay labels and acts on these rows, aligned to the card.
+                        Error-no-HTML rows render the tile above; no-HTML card rows
+                        render live (self-healing) through `<entry.component />`. }}
+                        <div class='card-fallback' data-test-card-fallback>
+                          {{#if entry.iconHtml}}
+                            <span
+                              class='card-fallback__icon card-fallback__icon--svg'
+                            >{{htmlSafe entry.iconHtml}}</span>
+                          {{else}}
+                            <FileIcon
+                              class='card-fallback__icon'
+                              role='presentation'
+                            />
+                          {{/if}}
+                          <div class='card-fallback__name'>
+                            {{this.fileNameFromUrl entry.id}}
+                          </div>
+                        </div>
+                      {{else}}
+                        <entry.component />
+                      {{/if}}
+                    </div>
+                    {{#if date}}
+                      <time
+                        class='card-date'
+                        datetime={{this.isoDate date}}
+                        data-test-card-date
+                      >{{shortDateTimeLabel date}}</time>
+                    {{/if}}
+                  </DateTip>
                 {{/let}}
               </li>
             {{else}}
@@ -436,21 +507,33 @@ export default class CardList extends Component<Signature> {
         --item-height: auto;
       }
       .boxel-card-list-item {
+        position: relative;
         max-width: 100%;
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--boxel-sp) var(--boxel-sp-lg);
         width: var(--item-width);
         height: var(--item-height);
       }
-      /* The card keeps its cell size; the sort's date takes a row under it. */
-      .boxel-card-list-item.dated {
-        display: grid;
-        grid-template-rows: var(--item-height) auto;
-        gap: var(--boxel-sp-4xs);
-        height: auto;
+      .card-cell {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--boxel-sp) var(--boxel-sp-lg);
+        width: 100%;
+        height: 100%;
       }
+      /* The sort's date sits in the row gap under each card, so every cell
+         keeps its size; the gap grows by just enough to hold one line. */
+      .boxel-card-list.dated {
+        row-gap: calc(var(--gap) + var(--boxel-sp-xs));
+      }
+      /* At the end edge: the type label a hovered card shows in the gap above
+         it starts at the start edge, so it leaves the date above readable. */
       .card-date {
+        position: absolute;
+        inset-block-start: calc(100% + var(--boxel-sp-5xs));
+        inset-inline-end: 0;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
         font-size: var(--boxel-font-size-xs);
         line-height: var(--boxel-line-height-xs);
         color: var(--muted-foreground);
@@ -459,7 +542,7 @@ export default class CardList extends Component<Signature> {
         cursor: pointer;
       }
 
-      .boxel-card-list-item > :deep(.field-component-card.embedded-format) {
+      .card-cell > :deep(.field-component-card.embedded-format) {
         width: 100%;
         height: auto;
         max-width: var(--embedded-card-max-width);
@@ -470,8 +553,6 @@ export default class CardList extends Component<Signature> {
         border: 1px solid var(--boxel-200);
         border-radius: var(--boxel-border-radius);
         padding: var(--boxel-sp-xs);
-        align-items: center;
-        justify-content: flex-start;
       }
       .card-fallback {
         display: flex;
