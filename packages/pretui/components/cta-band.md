@@ -37,13 +37,15 @@ Where it is thinner: no background media, no split arrangement, and no dismissal
 
 - **The headline is a real heading at `@headingLevel`**, so the band participates in the document outline.
 - **`@eyebrow` is context, not a heading**, and does not compete in the outline.
-- **The band's tone is a token pair**, so the ink on it comes from the same recipe — which is what stops a strongly-colored CTA from failing contrast when a theme changes its primary.
+- **The band's tone reads the theme's tokens**: an accent band writes the text color the theme pairs with the tone's fill, and a filled or filled-outlined band writes its text in the tone's `-ink` mixed toward `--foreground`. That is what stops a strongly-colored CTA from failing contrast when a theme changes its primary.
 - **`@align='center'` centres the text**, which is harder to read at length — keep the lead short, and use `start` inside prose.
 - **The actions are whatever the caller puts there**, and their names are the caller's responsibility.
 
 ## Theming
 
 `@tone` and `@appearance` resolve through the kit's shared recipe system; alignment and heading level are structural.
+
+The filled and filled-outlined tints mix the tone into a copy of `--card` with its hue dropped, so a theme whose card has a hue of its own, like the default dark theme's violet, doesn't pull every tone toward that hue.
 
 Because the band is a recipe rather than a color, a theme that expresses `accent` through a border rather than a fill gets a bordered CTA automatically — which is the behavior a hardcoded background would prevent.
 
