@@ -6,11 +6,7 @@ import {
 } from '../card-operations/dispatch.ts';
 import type { RealmPermissions } from '../index.ts';
 import { ensureTrailingSlash } from '../paths.ts';
-import type {
-  AutomationRunCall,
-  RequestContext,
-  RequiredPermission,
-} from '../realm.ts';
+import type { AutomationRunCall, RequestContext } from '../realm.ts';
 import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
 import {
   AuthenticationError,
@@ -20,6 +16,7 @@ import {
   type ArchivedRealmError,
   type CoarseRefusal,
 } from '../router.ts';
+import type { Level } from './contract.ts';
 import {
   coarseRefusalKindOf,
   reasonOfThrown,
@@ -30,7 +27,8 @@ import {
 import type { Requester, RunRequester, UserRequester } from './requester.ts';
 
 // What a call asks for: the permission the realm's permission check tests.
-export type Level = RequiredPermission;
+// Declared with the contract both servers share.
+export type { Level };
 
 // The realm ACL's answer for a call. `unjudged` is a call the ACL does not
 // judge: a realm-internal dispatch, or a context the check has not run on.
