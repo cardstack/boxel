@@ -542,6 +542,30 @@ module(basename(import.meta.filename), function (hooks) {
     )['atomic:results'][0];
   }
 
+  // What the capability check answers the caller for each target's
+  // operation, in the order asked.
+  async function capabilities(
+    auth: string,
+    checks: { target: string; operation: string }[],
+  ) {
+    let response = await request
+      .post(`${new URL(EDUCATION).pathname}_capabilities`)
+      .set('Accept', SupportedMimeType.JSON)
+      .set('Content-Type', SupportedMimeType.JSON)
+      .set('Authorization', auth)
+      .send({ checks });
+    if (response.status !== 200) {
+      throw new Error(`capability check answered ${status(response)}`);
+    }
+    return (
+      response.body as {
+        checks: { allowed: boolean; reason?: string }[];
+      }
+    ).checks.map(({ allowed, reason }) =>
+      reason === undefined ? { allowed } : { allowed, reason },
+    );
+  }
+
   function status(response: Response) {
     return `${response.status} ${response.text.slice(0, 300)}`;
   }
@@ -1275,6 +1299,84 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(
         [explained.target, explained.decision, explained.reason],
         [bulletin, 'allowed', 'granted'],
+        'the grant on Bulletin admits the update, so the id is judged as the card its index row holds',
+      );
+    });
+
+    test('the capability check answers for the script as the file it is, with the refusal a write gets', async function (assert) {
+      await pointAt('policies/files');
+      let script = {
+        target: `${EDUCATION}scripts/nightly.js`,
+        operation: 'update',
+      };
+      let stylesheet = {
+        target: `${EDUCATION}styles.css`,
+        operation: 'update',
+      };
+      let missing = {
+        target: `${EDUCATION}scripts/missing.js`,
+        operation: 'update',
+      };
+      assert.deepEqual(
+        await capabilities(AUTH.reader(), [script, stylesheet, missing]),
+        [
+          { allowed: true },
+          { allowed: true },
+          { allowed: false, reason: 'target-not-found' },
+        ],
+        'a grant on TsFileDef admits an update of a script no automation has switched on, a grant on FileDef one of a stylesheet, and a path with nothing stored at it is not found',
+      );
+      assert.deepEqual(
+        await capabilities(AUTH.teacher(), [script, stylesheet, missing]),
+        [{ allowed: true }, { allowed: true }, { allowed: false }],
+        'a caller who may not read the realm gets the same answers, bare',
+      );
+      let written = await writeSource(
+        'scripts/nightly.js',
+        AUTH.reader(),
+        '// reader\n',
+      );
+      assert.strictEqual(
+        written.status,
+        204,
+        `as the write itself is admitted: ${status(written)}`,
+      );
+
+      await writeSource('scripts/nightly.js', AUTH.admin(), SCRIPT);
+      await switchOn();
+      // The check answers in the refused write's own error code. The gate's
+      // reason for it, the switched-on automation, is explain's to report.
+      assert.deepEqual(
+        await capabilities(AUTH.reader(), [script, stylesheet]),
+        [
+          { allowed: false, reason: 'operation-not-permitted' },
+          { allowed: true },
+        ],
+        'switching the automation on closes the script to the grant that admitted it, and leaves the stylesheet open',
+      );
+      assert.deepEqual(
+        await capabilities(AUTH.teacher(), [script]),
+        [{ allowed: false }],
+        'and a caller who may not read the realm is refused, bare',
+      );
+      let refused = await writeSource(
+        'scripts/nightly.js',
+        AUTH.reader(),
+        '// reader\n',
+      );
+      assert.strictEqual(
+        refused.status,
+        403,
+        `as the write itself is refused: ${status(refused)}`,
+      );
+    });
+
+    test('the capability check answers about a card whose id carries a dot as the card', async function (assert) {
+      assert.deepEqual(
+        await capabilities(AUTH.teacher(), [
+          { target: `${EDUCATION}bulletins/term-2026.1`, operation: 'update' },
+        ]),
+        [{ allowed: true }],
         'the grant on Bulletin admits the update, so the id is judged as the card its index row holds',
       );
     });

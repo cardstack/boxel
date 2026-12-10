@@ -1,6 +1,5 @@
 import { isCodeRef } from '../card-document-shape.ts';
 import type { CodeRef, ResolvedCodeRef } from '../code-ref.ts';
-import { urlNamesFile } from '../file-def-code-ref.ts';
 import { ensureTrailingSlash, type LocalPath } from '../paths.ts';
 import { runWithSearchTimeBudget, SearchBoundError } from '../search-bounds.ts';
 import {
@@ -23,9 +22,11 @@ import {
   type LandingFor,
   scopeCallerFor,
   servedRealmsRead,
+  storedAs,
   type CoarseDeclined,
   type OperationCore,
   type ScopeCaller,
+  type StoredAs,
 } from './dispatch.ts';
 import { needsActor } from './envelope.ts';
 import { GateTrace } from './gate-trace.ts';
@@ -300,6 +301,13 @@ export async function explainOperation(
     if (target.kind !== 'instance') {
       throw noSuchTarget();
     }
+    // Anything else is explained as what is stored for it (see `storedAs`).
+    // A card is there when the index holds a row for it, one recording that
+    // it failed to index included: that card exists, and the gate refuses it
+    // for the row it has. A file is explained, and gated, as the file it is
+    // whatever its extension, so its `update` is answered as the verbatim
+    // write routes that write it decide it. The operations envelope judges a
+    // path the extension table doesn't name as a card, and refuses the update.
     if (!isRealmPathOperation(question.operation)) {
       stored = await storedAs(targetCore, target);
       if (!stored) {
@@ -1343,40 +1351,6 @@ function admittedBy(
     !explanation.rules[policyRuleIndex]
     ? {}
     : { admittedBy: { rule: policyRuleIndex, grant: grantIndex } };
-}
-
-type StoredAs = 'card' | 'file';
-
-// What the target is, or `undefined` where nothing is there to explain. A card
-// is there when the index holds a row for it, a row recording that it failed to
-// index included: that card exists, and the gate refuses it for the row it has.
-// A file is there when its bytes are.
-//
-// A path whose extension names a file def is a file. Any other path is a card
-// where the index holds one, and otherwise the file stored there, as a
-// verbatim write judges it: the extension table does not name every file a
-// realm stores (module source in `.js`, a `.css`). So a file is explained, and
-// gated, as the file it is whatever its extension, and a card id carrying a
-// dot is still the card.
-//
-// For a file the extension table doesn't name, the verbatim write routes are
-// the ones that write it, so its `update` is answered as they decide it. The
-// operations envelope judges such a path by its extension, as a card, and
-// refuses the update.
-async function storedAs(
-  core: OperationCore,
-  target: OperationTarget & { kind: 'instance' },
-): Promise<StoredAs | undefined> {
-  let url = new URL(target.url);
-  if (!urlNamesFile(url)) {
-    let row = await core.indexQueryEngine.instance(url, {
-      includeErrors: true,
-    });
-    if (row) {
-      return 'card';
-    }
-  }
-  return (await storedAt(core, localPathFor(core, url))) ? 'file' : undefined;
 }
 
 // ============================================================================
