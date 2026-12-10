@@ -48,6 +48,11 @@ import {
   writeCommitGraph,
 } from '../src/maintenance.ts';
 import { BackgroundScheduler } from '../src/background.ts';
+import {
+  setRealmHistorySink,
+  type MaintenanceRecord,
+  type RealmHistoryRecord,
+} from '../src/telemetry.ts';
 import { JOURNAL_START } from '../src/consumer.ts';
 import type { RecordedRealm } from '../src/realms.ts';
 import { probeGit } from '../src/git-capabilities.ts';
@@ -1318,6 +1323,116 @@ module('maintenance as background work', (hooks) => {
       intermediates,
       'the captures are pruned',
     );
+  });
+
+  test('a pass writes a maintenance record of its steps, what it pruned and the repo after it, and a failed pass one with its error', async (assert) => {
+    let records: RealmHistoryRecord[] = [];
+    setRealmHistorySink((record) => records.push(record));
+    let lock = join(
+      gitDir,
+      'objects',
+      'info',
+      'commit-graphs',
+      'commit-graph-chain.lock',
+    );
+    try {
+      let { scheduler, recorder } = schedule({ quietMs: 0, pruneExpiryMs: 0 });
+      let saves = ['{"v":0}', '{"v":1}', '{"v":2}'];
+      for (let [i, content] of saves.entries()) {
+        await recorder.record(await save(content, i * 1000));
+        await recorder.settled();
+      }
+      recorder.tick(T0 + 2000 + quietPeriodMs);
+      await recorder.settled();
+      let intermediates = saves
+        .slice(0, -1)
+        .map((content) => hashObject('blob', blobBody(content)));
+      let maintenance = () =>
+        records.filter(
+          (record): record is MaintenanceRecord =>
+            record.kind === 'maintenance',
+        );
+      await dispatchUntil(
+        scheduler,
+        async () => maintenance().length === 1,
+        'the first pass',
+      );
+      assert.deepEqual(
+        await missingObjects(gitDir, intermediates),
+        intermediates,
+        'the pass pruned the intermediate captures',
+      );
+      let after = await countObjects(gitDir);
+      let [done] = maintenance();
+      let {
+        totalMs,
+        repackMs,
+        commitGraphMs,
+        pruneMs,
+        updateServerInfoMs,
+        ...fields
+      } = done;
+      assert.deepEqual(
+        fields,
+        {
+          kind: 'maintenance',
+          realm: realm.url,
+          trigger: 'head-moved',
+          outcome: 'done',
+          pruned: intermediates.length,
+          consolidated: false,
+          looseObjects: after.looseObjects,
+          looseBytes: after.looseBytes,
+          packs: after.packs,
+          packBytes: after.packBytes,
+          revisionsPastCommitGraph: 1,
+        },
+        'the pass is recorded with the repo as it left it',
+      );
+      assert.deepEqual(
+        { looseObjects: after.looseObjects, packs: after.packs },
+        { looseObjects: 0, packs: 1 },
+      );
+      assert.true(
+        [totalMs, repackMs, commitGraphMs, pruneMs, updateServerInfoMs].every(
+          (ms) => typeof ms === 'number' && ms >= 0,
+        ),
+        'each step is timed',
+      );
+
+      // A lock another git holds fails the next pass's commit-graph step.
+      await writeFile(lock, '');
+      await revision(recorder, '{"v":3}', 60_000);
+      await dispatchUntil(
+        scheduler,
+        async () => maintenance().length === 2,
+        'the failing pass',
+      );
+      let failed = maintenance()[1];
+      assert.deepEqual(
+        {
+          outcome: failed.outcome,
+          trigger: failed.trigger,
+          revisionsPastCommitGraph: failed.revisionsPastCommitGraph,
+          timed: failed.totalMs !== undefined,
+        },
+        {
+          outcome: 'failed',
+          trigger: 'head-moved',
+          revisionsPastCommitGraph: 1,
+          timed: false,
+        },
+        'the failed pass is recorded, with the revision the graph lacks',
+      );
+      assert.true(
+        /File exists/.test(failed.error ?? ''),
+        `with its error: ${failed.error}`,
+      );
+      await scheduler.stop();
+    } finally {
+      await rm(lock, { force: true });
+      setRealmHistorySink(undefined);
+    }
   });
 
   test('a pending prune rerun survives a restart', async (assert) => {

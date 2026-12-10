@@ -20,6 +20,7 @@
 
 import { logger, param, type DBAdapter } from '@cardstack/runtime-common';
 import { checkLease } from './lease.ts';
+import { emitRealmHistory, msSince } from './telemetry.ts';
 
 const log = logger('realm-historian:journal-retention');
 
@@ -52,6 +53,7 @@ export async function expireJournal({
   signal,
   beat,
 }: JournalRetentionOptions): Promise<number> {
+  let started = performance.now();
   let deleted = 0;
   for (;;) {
     signal?.throwIfAborted();
@@ -97,5 +99,10 @@ export async function expireJournal({
   if (deleted > 0) {
     log.info(`deleted ${deleted} expired journal event(s)`);
   }
+  emitRealmHistory({
+    kind: 'retention',
+    deleted,
+    durationMs: msSince(started),
+  });
   return deleted;
 }

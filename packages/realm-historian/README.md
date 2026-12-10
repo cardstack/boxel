@@ -364,13 +364,73 @@ Each pass logs one line of `key=value` fields: the realm, its HEAD, what made
 the pass due (`head-moved` or `prune-rerun`), how it ended (`done`, `failed`
 or `aborted`), each step's duration, the loose and packed object counts and
 sizes before and after, whether the packs were put into one, and the objects
-pruned.
+pruned. It also writes a `maintenance` record (see
+[Telemetry and liveness](#telemetry-and-liveness)).
 
 The commit-graph's Bloom filters serve `git log` with one path filter from
 git 2.27, and with several path filters only from git 2.51. `probeGit`
 (`src/git-capabilities.ts`) tries both on the git on PATH, and the service
 logs the answer at startup. Its `bloomWithSeveralPaths` is the value for the
 reader's option of that name.
+
+## Telemetry and liveness
+
+The service writes one JSON object per log line on the `boxel:realm-history`
+channel (`src/telemetry.ts`), which Loki ships and the Realm History dashboard
+reads with `| json`. There is no metrics endpoint: rates, counters and
+percentiles are taken over the lines. Each line has a `kind`:
+
+- `start`, once per task start, for the restart alert.
+- `revision`, per revision: realm, revision, `seq` range, operation IDs, what
+  it records (`subject`), events, paths, size-only entries, superseded
+  writes, partial events, commit time, recording lag and capture latency.
+- `stalled`, when a realm's recorder stalls.
+- `background`, per background job: kind, why it was due, outcome, duration
+  and how long it had been due.
+- `maintenance`, per pass: trigger, outcome, each step's duration, objects
+  pruned, whether the packs were consolidated, loose and packed counts and
+  sizes after the pass, and the revisions the commit-graph lacked before it.
+- `reconcile`, `sweep` and `retention`, per pass, walk and run.
+- `sample`, once a minute per task: its realms, their journal backlog, the
+  oldest unrecorded event's age and the visibility horizon's age; with it a
+  `backlog` line per realm with unrecorded events, and a `due` line per
+  background kind due on a realm for 5 minutes or more.
+
+A kind due on a realm for 3 hours without running also logs a warning, every
+3 hours while it still is.
+
+Liveness doesn't depend on the process: the alerts read Postgres
+(`src/liveness.ts`). Every shard's lease, with `$1` the shard count; a row
+with a null `holder` is a shard no task records:
+
+```sql
+SELECT candidate.shard::text AS shard, lease.holder, lease.expires_at
+FROM generate_series(0, $1::int - 1) AS candidate(shard)
+LEFT JOIN realm_historian_leases lease
+  ON lease.shard = candidate.shard::text AND lease.expires_at > now()
+ORDER BY candidate.shard;
+```
+
+Each recorded realm with events its history doesn't hold yet, and how old the
+oldest is:
+
+```sql
+SELECT state.realm_id::text AS realm_id, registry.url,
+       count(*)::int AS events,
+       (extract(epoch FROM now() - min(events.occurred_at)) * 1000)::float8
+         AS oldest_unrecorded_ms
+FROM realm_history_state state
+JOIN realm_registry registry ON registry.id = state.realm_id
+JOIN realm_change_events events
+  ON events.realm_id = state.realm_id
+ AND (events.xid, events.seq) > (state.cursor_xid, state.cursor_seq)
+WHERE state.enabled AND registry.kind <> 'published'
+GROUP BY state.realm_id, registry.url
+ORDER BY oldest_unrecorded_ms DESC;
+```
+
+The realm server times each journal insert on its own channel,
+`boxel:change-journal`, with the outcome `failed` for an insert that failed.
 
 ## Reading
 

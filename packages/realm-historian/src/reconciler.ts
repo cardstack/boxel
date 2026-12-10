@@ -51,6 +51,7 @@ import {
   type RecordedPath,
   type SweptChange,
 } from './sweeper.ts';
+import { emitRealmHistory, msSince } from './telemetry.ts';
 
 const log = logger('realm-historian:reconciler');
 
@@ -189,6 +190,16 @@ export async function reconcileRealm({
     changes.length > 0 || gap
       ? await context.recordUnattributed(changes, { gap })
       : { outcome: 'unchanged' };
+  emitRealmHistory({
+    kind: 'reconcile',
+    realm: realm.url,
+    durationMs: msSince(started),
+    mismatches: mismatches.length,
+    read,
+    recorded: outcome.outcome === 'recorded' ? changes.length : 0,
+    gap,
+    outcome: outcome.outcome,
+  });
   log.info(
     `reconciled ${realm.url} in ${Math.round(performance.now() - started)}ms: ${mismatches.length} mismatch(es), ${read} read, ${outcome.outcome === 'recorded' ? `${changes.length} recorded in ${outcome.revision}` : outcome.outcome === 'stale' ? 'HEAD moved under the pass, recorded nothing' : 'nothing recorded'}${gap ? ', a gap pass' : ''}`,
   );

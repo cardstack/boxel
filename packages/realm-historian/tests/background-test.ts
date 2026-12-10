@@ -30,6 +30,11 @@ import {
   type TestRealm,
 } from './helpers.ts';
 import { fsck } from './git-objects-test.ts';
+import {
+  setRealmHistorySink,
+  type BackgroundRecord,
+  type RealmHistoryRecord,
+} from '../src/telemetry.ts';
 
 const MINUTE = 60_000;
 
@@ -661,6 +666,122 @@ module('background scheduler', (hooks) => {
       );
     } finally {
       backgroundLog.warn = original;
+    }
+  });
+
+  test('a kind due on a realm for 3 hours without running warns, and a kind that keeps running never does', async (assert) => {
+    let warnings: string[] = [];
+    let records: RealmHistoryRecord[] = [];
+    let backgroundLog = logger('realm-historian:background');
+    let original = backgroundLog.warn;
+    backgroundLog.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '));
+    };
+    setRealmHistorySink((record) => records.push(record));
+    try {
+      let failing = true;
+      let target = scheduler([
+        {
+          name: 'maintain',
+          atStart: true,
+          everyMs: 60 * MINUTE,
+          retryAfterMs: 10 * MINUTE,
+          run: async (realm) => {
+            if (failing && realm.id === 'id-a') {
+              throw new Error('repack failed');
+            }
+          },
+        },
+      ]);
+      let a = realmNamed('a');
+      let b = realmNamed('b');
+      target.setRealms(realmsOf(a, b));
+      let dueWarnings = (name: string) =>
+        warnings.filter((line) =>
+          new RegExp(`maintain on .*/${name}/ has been due for`).test(line),
+        );
+
+      for (let minutes = 0; minutes < 180; minutes += 10) {
+        target.dispatch();
+        await drained(target);
+        clock += 10 * MINUTE;
+      }
+      assert.deepEqual(dueWarnings('a'), [], 'no warning before 3 hours');
+      target.dispatch();
+      await drained(target);
+      assert.strictEqual(dueWarnings('a').length, 1, 'one warning at 3 hours');
+      assert.true(/due for 180 minutes/.test(dueWarnings('a')[0]));
+      assert.deepEqual(
+        target.overdue(3 * 60 * MINUTE).map(({ realm, job, dueMs }) => ({
+          realm: realm.id,
+          job,
+          dueMs,
+        })),
+        [{ realm: 'id-a', job: 'maintain', dueMs: 180 * MINUTE }],
+        'the sample reports the failing realm as due',
+      );
+
+      for (let minutes = 0; minutes < 60; minutes += 10) {
+        clock += 10 * MINUTE;
+        target.dispatch();
+        await drained(target);
+      }
+      assert.strictEqual(
+        dueWarnings('a').length,
+        1,
+        'no second warning within 3 hours of the first',
+      );
+      assert.deepEqual(
+        dueWarnings('b'),
+        [],
+        'a realm whose passes run is never warned of',
+      );
+
+      let ofA = records.filter(
+        (record): record is BackgroundRecord =>
+          record.kind === 'background' && record.realm === a.url,
+      );
+      let ofB = records.filter(
+        (record): record is BackgroundRecord =>
+          record.kind === 'background' && record.realm === b.url,
+      );
+      assert.deepEqual(
+        ofA.slice(0, 2).map(({ dueBy, outcome, dueMs, error }) => ({
+          dueBy,
+          outcome,
+          dueMs,
+          error,
+        })),
+        [
+          {
+            dueBy: 'start',
+            outcome: 'failed',
+            dueMs: 0,
+            error: 'Error: repack failed',
+          },
+          {
+            dueBy: 'start',
+            outcome: 'failed',
+            dueMs: 10 * MINUTE,
+            error: 'Error: repack failed',
+          },
+        ],
+        'a failed job is recorded with how long it had been due',
+      );
+      assert.deepEqual(
+        ofB.map(({ dueBy, outcome }) => `${dueBy}:${outcome}`),
+        ['start:ran', 'every:ran', 'every:ran', 'every:ran', 'every:ran'],
+        'a job that runs is recorded once per run, due by its interval after the first',
+      );
+
+      failing = false;
+      clock += 10 * MINUTE;
+      target.dispatch();
+      await drained(target);
+      assert.deepEqual(target.overdue(0), [], 'a run ends the realm being due');
+    } finally {
+      backgroundLog.warn = original;
+      setRealmHistorySink(undefined);
     }
   });
 
