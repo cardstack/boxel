@@ -19,6 +19,9 @@ import {
   text,
   waitForStatus,
 } from '../helpers/automation-view';
+import { setupCatalogTestSubset } from '../helpers/catalog-test-subset';
+import { setupApplicationTest } from '../helpers/setup';
+
 import { stubWindowOpen } from '../helpers/window-open';
 
 import type { Run } from '../helpers/automation-view';
@@ -27,6 +30,8 @@ import type { Run } from '../helpers/automation-view';
 // an in-browser test realm can't answer: each test says what the route
 // lists.
 module('Acceptance | automation view | runs', function (hooks) {
+  setupApplicationTest(hooks);
+  setupCatalogTestSubset(hooks);
   let view = setupAutomationView(hooks);
 
   // What the route lists on each page, by page number, and how many runs

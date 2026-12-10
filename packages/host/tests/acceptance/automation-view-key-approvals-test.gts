@@ -17,8 +17,12 @@ import {
   text,
   waitForStatus,
 } from '../helpers/automation-view';
+import { setupCatalogTestSubset } from '../helpers/catalog-test-subset';
+import { setupApplicationTest } from '../helpers/setup';
 
 module('Acceptance | automation view | key approvals', function (hooks) {
+  setupApplicationTest(hooks);
+  setupCatalogTestSubset(hooks);
   let view = setupAutomationView(hooks);
 
   let opened: string[];

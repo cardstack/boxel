@@ -15,8 +15,12 @@ import {
   openFormat,
   FAILED_RUN,
 } from '../helpers/automation-view';
+import { setupCatalogTestSubset } from '../helpers/catalog-test-subset';
+import { setupApplicationTest } from '../helpers/setup';
 
 module('Acceptance | automation view | limits', function (hooks) {
+  setupApplicationTest(hooks);
+  setupCatalogTestSubset(hooks);
   let view = setupAutomationView(hooks);
 
   // The card's caps allow 1 save and 60 seconds a run, 5 credits a day and

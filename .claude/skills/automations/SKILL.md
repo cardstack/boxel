@@ -253,7 +253,7 @@ Both shapes carry `lastRun`, the automation's last run that started and has ende
 
 `payer` is the payer's Matrix id only when the viewer is the payer or `shareARealmGrant` finds a realm whose permission rows name both (ADR 011 §1.2). Otherwise it is null, and the view reads "A person who shares no workspace with you". Each trigger's next run and whether the trigger is spent come from `computeAutomationSchedule` at the realm's clock (`now()` in `clock.ts`), as the tick computes them. Runs left are counted one trigger at a time over the indexed declaration, the row's `scheduled_since` and `trigger_runs`, with no `now`, so a slot that has passed but isn't enqueued yet still counts as left. Counting stops after `RUNS_LEFT_BUDGET_MS` (250 ms) per answer; a trigger past the budget reports no `runsLeft`. When the card doesn't read as a declaration, each trigger the card declared when it last read (`lastDeclaredLabels`) reports `runs` alone; a label an edit removed stays in the row with `declared: false`, keeping its count should it come back, and is left out. The realm's automation list (`_automations`) names the same labels for a switched-on automation whose card the index lacks. The response is `no-store`. The view fetches again when the card is re-indexed, and on a `job` or `automation` realm event naming the automation (below), since a run or a change to the row changes the answer and not the card.
 
-The realm loads `automation-status.ts` with a dynamic `import()` on the route's first use, so the schedule code stays out of every bundle that imports the realm. An in-browser test realm has no `automations` table. Host tests mount a virtual-network handler that answers the route (`tests/acceptance/automation-view-test.gts`).
+The realm loads `automation-status.ts` with a dynamic `import()` on the route's first use, so the schedule code stays out of every bundle that imports the realm. An in-browser test realm has no `automations` table. Host tests mount a virtual-network handler that answers the route (`tests/helpers/automation-view.ts`).
 
 ### Which webhooks a realm can use
 
@@ -2174,7 +2174,7 @@ curl -s -H "Authorization: Bearer $REALM_TOKEN" -H 'Accept: application/json' \
   'http://localhost:4201/example-user/example-realm/_automation-runs?automation=http://localhost:4201/example-user/example-realm/automations/nightly&page=2&limit=5'
 ```
 
-Host tests mount a virtual-network handler that answers the route (`tests/acceptance/automation-view-test.gts`), since an in-browser test realm has no `automation_runs` table.
+Host tests mount a virtual-network handler that answers the route (`tests/acceptance/automation-view-runs-test.gts`), since an in-browser test realm has no `automation_runs` table.
 
 ### A run's timeline
 
@@ -2232,7 +2232,7 @@ SELECT -SUM(credit_amount) AS credits FROM credits_ledger
  WHERE charge_kind = 'batched_ai' AND batch_id = '<batch id>';
 ```
 
-To see why a run looks the way it does on the card, read what the card read: the run's row in the run list route, then the report and the log through the console's reads (_Calling them in development_). A row that reads not started on a run that ended means the row's `step` never reached it: an `error` at `admission` never ran the script. A milestone with no "Last run took" means the one run the card compares with (item 2) reached no milestone of that name, or the page shown holds no such run. Host tests mount virtual-network handlers that answer the three realm-server routes (`tests/acceptance/automation-view-test.gts`, the _a run opened_ module).
+To see why a run looks the way it does on the card, read what the card read: the run's row in the run list route, then the report and the log through the console's reads (_Calling them in development_). A row that reads not started on a run that ended means the row's `step` never reached it: an `error` at `admission` never ran the script. A milestone with no "Last run took" means the one run the card compares with (item 2) reached no milestone of that name, or the page shown holds no such run. Host tests mount virtual-network handlers that answer the three realm-server routes (`tests/acceptance/automation-view-runs-test.gts`, the _a run opened_ module).
 
 ## The storage view
 
@@ -2686,8 +2686,8 @@ answers `ok`, `status`, the JSON document in `body`, the route's messages in
 `errors`, and a non-JSON answer's bytes (a Preview's staged file) base64 in
 `bytesBase64`. A call the AI assistant makes with any method but GET waits for the person's
 click. Host tests answer the routes with a virtual-network handler
-(`tests/acceptance/automation-view-test.gts`, the _switching on_ module, with
-its _key approvals_ module for the step below).
+(`tests/acceptance/automation-view-switching-on-test.gts`, with its _key
+approvals_ module for the step below).
 
 **Key approval in the same step.** The estimate carries `keyApprovals` (with
 the caller as payer before switch-on), and the screen lists each declared
@@ -2769,7 +2769,7 @@ download, never as raw bytes. The tab says how long Boxel keeps the files
 (`writes.stagedDropped`; see _The batch a Preview keeps_).
 
 Host tests answer the routes with a virtual-network handler
-(`tests/acceptance/automation-view-test.gts`, the _controls_ module).
+(`tests/acceptance/automation-view-controls-test.gts`).
 
 ### The console's reads
 

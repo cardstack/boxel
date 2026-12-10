@@ -21,9 +21,14 @@ import {
   openIsolated,
   waitForStatus,
 } from '../helpers/automation-view';
+import { setupCatalogTestSubset } from '../helpers/catalog-test-subset';
+import { setupApplicationTest } from '../helpers/setup';
+
 import { stubWindowOpen } from '../helpers/window-open';
 
 module('Acceptance | automation view | switching on', function (hooks) {
+  setupApplicationTest(hooks);
+  setupCatalogTestSubset(hooks);
   let view = setupAutomationView(hooks);
 
   // What the realm server's switch-on estimate answers, and each request

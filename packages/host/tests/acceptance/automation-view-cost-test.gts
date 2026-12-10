@@ -20,8 +20,12 @@ import {
   openFormat,
   text,
 } from '../helpers/automation-view';
+import { setupCatalogTestSubset } from '../helpers/catalog-test-subset';
+import { setupApplicationTest } from '../helpers/setup';
 
 module('Acceptance | automation view | cost', function (hooks) {
+  setupApplicationTest(hooks);
+  setupCatalogTestSubset(hooks);
   let view = setupAutomationView(hooks);
 
   // What the cost route answers, the reads the view made, and the last

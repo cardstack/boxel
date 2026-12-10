@@ -28,8 +28,12 @@ import {
   waitForStatus,
   FAILED_RUN,
 } from '../helpers/automation-view';
+import { setupCatalogTestSubset } from '../helpers/catalog-test-subset';
+import { setupApplicationTest } from '../helpers/setup';
 
 module('Acceptance | automation view', function (hooks) {
+  setupApplicationTest(hooks);
+  setupCatalogTestSubset(hooks);
   let view = setupAutomationView(hooks);
 
   test("a viewer who isn't a direct writer sees the card alone, with who turns the automation on and who pays", async function (assert) {

@@ -17,6 +17,8 @@ import {
   openIsolated,
   text,
 } from '../helpers/automation-view';
+import { setupCatalogTestSubset } from '../helpers/catalog-test-subset';
+import { setupApplicationTest } from '../helpers/setup';
 
 import type { Run } from '../helpers/automation-view';
 
@@ -24,6 +26,8 @@ import type { Run } from '../helpers/automation-view';
 // one of the realm server's automation routes, which an in-browser test
 // can't answer: each test says what the routes answer.
 module('Acceptance | automation view | controls', function (hooks) {
+  setupApplicationTest(hooks);
+  setupCatalogTestSubset(hooks);
   let view = setupAutomationView(hooks);
 
   let posted: { route: string; body: any }[];

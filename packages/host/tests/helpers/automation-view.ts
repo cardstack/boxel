@@ -4,9 +4,7 @@ import { getService } from '@universal-ember/test-support';
 
 import { baseRealm, rri, type Realm } from '@cardstack/runtime-common';
 
-import { setupCatalogTestSubset } from './catalog-test-subset';
 import { setupMockMatrix } from './mock-matrix';
-import { setupApplicationTest } from './setup';
 
 import {
   setupLocalIndexing,
@@ -362,10 +360,13 @@ export interface AutomationViewContext {
 // The test realm with its automations, and the realm routes an in-browser
 // test realm lacks, mounted for every test in a module. The realm is indexed
 // once per module and restored from that snapshot for each later test.
+//
+// A module calls `setupApplicationTest` and `setupCatalogTestSubset` itself,
+// just before this. The catalog test subset's consumer check finds the test
+// files that call `setupCatalogTestSubset` by reading them, and it doesn't
+// read helpers.
 export function setupAutomationView(hooks: NestedHooks): AutomationViewContext {
   let view = {} as AutomationViewContext;
-  setupApplicationTest(hooks);
-  setupCatalogTestSubset(hooks);
   setupLocalIndexing(hooks);
   setupOnSave(hooks);
   setupRealmCacheTeardown(hooks);

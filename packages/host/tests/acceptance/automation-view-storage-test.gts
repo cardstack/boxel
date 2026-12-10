@@ -16,8 +16,12 @@ import {
   openIsolated,
   text,
 } from '../helpers/automation-view';
+import { setupCatalogTestSubset } from '../helpers/catalog-test-subset';
+import { setupApplicationTest } from '../helpers/setup';
 
 module('Acceptance | automation view | storage', function (hooks) {
+  setupApplicationTest(hooks);
+  setupCatalogTestSubset(hooks);
   let view = setupAutomationView(hooks);
 
   // What the storage route answers, and how many times the view asked.
