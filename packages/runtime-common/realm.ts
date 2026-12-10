@@ -214,6 +214,7 @@ import {
 } from './diagnostic-session.ts';
 import {
   acceptedRenderSessionClaim,
+  carriesRealmAuthorityOutOfPlace,
   presentsAsRenderSession,
   renderSessionSecret,
   type RenderSessionClaim,
@@ -9702,8 +9703,8 @@ export class Realm {
   }
 
   // Whether a request is part of a render: one marked as a prerender's own
-  // fetch, or one made on a realm-authority session, which a realm's own
-  // render and a diagnostic session carry.
+  // fetch, or one made on a realm-authority session, which only a render
+  // session or a diagnostic session carries (`carriesRealmAuthorityOutOfPlace`).
   // A render reaches no `callApi` today: one in a `QUERY` batch is refused as
   // the wrong entry point, and a render session's `POST` batch as not a read.
   // The session half is kept as a second line of defence, should either of
@@ -15243,7 +15244,11 @@ export class Realm {
     let token: TokenClaims & { iat: number; exp: number };
 
     try {
-      token = this.#verifySession(tokenString);
+      token = this.#verifySession(tokenString, (reason) =>
+        warnRefusal(
+          `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), ${reason}`,
+        ),
+      );
       if (token.realmAuthority) {
         requestContext.realmAuthority = true;
       }
@@ -16218,9 +16223,14 @@ export class Realm {
   // Verifies a session presented to this realm: a diagnostic session or a
   // render session under its family's own key, any other under the realm
   // secret seed. The token's own claim picks the key, so one that claims to be
-  // of a family and is not fails verification.
+  // of a family and is not fails verification. A session of neither family
+  // that carries `realmAuthority` is refused as an invalid token
+  // (`carriesRealmAuthorityOutOfPlace`); `warnRefusal` is told why, so the
+  // main path logs it with the request while the public path, which answers
+  // without a token anyway, stays quiet.
   #verifySession(
     tokenString: string,
+    warnRefusal?: (reason: string) => void,
   ): TokenClaims & { iat: number; exp: number } {
     let claims = this.#adapter.verifyJWT(
       tokenString,
@@ -16230,6 +16240,12 @@ export class Realm {
           ? renderSessionSecret(this.#realmSecretSeed)
           : this.#realmSecretSeed,
     );
+    if (carriesRealmAuthorityOutOfPlace(claims)) {
+      warnRefusal?.(
+        `session for user ${claims.user} carries realmAuthority but is neither a render session nor a diagnostic session`,
+      );
+      throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
+    }
     return claims;
   }
 
@@ -27456,47 +27472,72 @@ export class Realm {
     return false;
   }
 
-  // An automation run's `job` event goes to the session rooms of the realm's
-  // direct writers and nowhere else: never into the realm's own room, and
-  // never to a reader, a `*` or `users` grant, or a policy grant. The writers
-  // are read as the event goes out, so a writer whose row was removed stops
-  // receiving them at once. A realm with no direct writer sends nothing.
+  // An automation run's `job` event goes to the session rooms of the direct
+  // writers of the run's realm (the run row's `realm`) and nowhere else: never
+  // into a realm's own room, and never to a reader, a `*` or `users` grant, or
+  // a policy grant. The writers are read as the event goes out, so a writer
+  // whose row was removed stops receiving them at once. A run whose realm has
+  // no direct writer sends nothing.
+  //
+  // The run's realm is usually this one. A realm the automation's card gives
+  // `write` also changes the run: it ends the run when a write there passes
+  // the run's `writes` cap or finds the run's person is no longer a direct
+  // writer, and it commits its part of the run's commit. Its event still goes
+  // to the run's realm, with that realm's URL, through that realm's place in
+  // this process's line of realm events, so the automation's realm hears of
+  // the change without being mounted here.
   //
   // The event names a run; its content and its recipients are read again when
-  // it reaches the head of the realm's line of events and is sent (see
+  // it reaches the head of the line and is sent (see
   // `RealmEventDelivery.refresh`). So a queued event carries the run as it is
   // when it goes out, events go out in the order the line holds them, and a
   // writer who lost the row while the event waited doesn't receive it.
   async broadcastJobEvent(event: JobEventContent): Promise<void> {
-    await this.#broadcastToDirectWriters(event, async () => {
+    let run = await getAutomationRun(this.#dbAdapter, event.runId);
+    if (!run) {
+      return;
+    }
+    let runRealm =
+      this.#sameRealmSpelling(run.realm) === this.#sameRealmSpelling(this.url)
+        ? this.url
+        : ensureTrailingSlash(this.#virtualNetwork.toURLHref(run.realm));
+    await this.#broadcastToDirectWriters(runRealm, event, async () => {
       let current = await readJobEvent(
         this.#dbAdapter,
         event.runId,
         this.#virtualNetwork,
       );
-      return current ? { ...current, realmURL: this.url } : undefined;
+      return current ? { ...current, realmURL: runRealm } : undefined;
     });
   }
 
-  // An automation's `automation` event goes where a `job` event goes: to the
-  // session rooms of the realm's direct writers alone, read as it is sent. It
-  // names only the automation, so its content is sent as given.
+  // An automation's `automation` event goes to the session rooms of this
+  // realm's direct writers alone, as a `job` event goes to its run's realm's,
+  // read as it is sent. It names only the automation, so its content is sent
+  // as given. The routes that change an automation's row are its own realm's,
+  // so the realm that sends the event is the automation's.
   async broadcastAutomationEvent(event: AutomationEventContent): Promise<void> {
     let content: AutomationEventContent = { ...event, realmURL: this.url };
-    await this.#broadcastToDirectWriters(content, async () => content);
+    await this.#broadcastToDirectWriters(
+      this.url,
+      content,
+      async () => content,
+    );
   }
 
-  // Sends an event to the session rooms of the realm's direct writers, with a
-  // `refresh` that reads the event (`read`) and the writers again when it is
-  // sent. A realm with no direct writer sends nothing.
+  // Sends an event about `realmURL` to the session rooms of that realm's
+  // direct writers, with a `refresh` that reads the event (`read`) and the
+  // writers again when it is sent. A realm with no direct writer sends
+  // nothing.
   async #broadcastToDirectWriters(
+    realmURL: string,
     event: RealmEventContent,
     read: () => Promise<RealmEventContent | undefined>,
   ): Promise<void> {
     let directWriters = () =>
       fetchDirectWriters(
         this.#dbAdapter,
-        new URL(this.url),
+        new URL(realmURL),
         this.#matrixClient.serverName,
       );
     let recipients = await directWriters();
@@ -27504,8 +27545,8 @@ export class Realm {
       return;
     }
     await this.#adapter.broadcastRealmEvent(
-      { ...event, realmURL: this.url },
-      this.url,
+      { ...event, realmURL },
+      realmURL,
       this.#matrixClient,
       this.#dbAdapter,
       {
@@ -27521,10 +27562,12 @@ export class Realm {
     );
   }
 
-  // Reports that one of this realm's automation runs moved (see
-  // `automation-run-events.ts`), for the changes the realm itself makes to a
-  // run: its milestones, its commit, and a call that ends it at a cap or
-  // because its person is no longer a direct writer.
+  // Reports that an automation run moved (see `automation-run-events.ts`), for
+  // the changes the realm itself makes to a run: its milestones, its commit,
+  // and a call that ends it at a cap or because its person is no longer a
+  // direct writer. The run is this realm's, or the run of an automation whose
+  // card names this realm; either way the event goes to the run's realm (see
+  // `broadcastJobEvent`).
   async reportRunChange(runId: string): Promise<void> {
     await runChangeReporter({
       dbAdapter: this.#dbAdapter,
