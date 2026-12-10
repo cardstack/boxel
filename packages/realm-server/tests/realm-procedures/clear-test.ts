@@ -706,6 +706,45 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       assert.strictEqual(stranger.status, 403, 'then Clear judges it');
     });
 
+    test('a throw while clearing is answered 503, never as a refusal', async function (assert) {
+      // A database that can't be read, behind the realm's permission step.
+      let unreadable = new Proxy(
+        {},
+        {
+          get() {
+            return () => {
+              throw new Error('the database is down');
+            };
+          },
+        },
+      ) as unknown as PgAdapter;
+      let d = descriptor('read', 'realm');
+      let koa = new Koa();
+      koa.use(async (ctxt, next) => {
+        setRequester(ctxt, session(person('a')));
+        await next();
+      });
+      koa.use(
+        cleared(
+          d,
+          { ...clearedDepsFor(db, SERVER), dbAdapter: unreadable },
+          async () => ({
+            kind: 'realm',
+            realm: `${SERVER}unreadable/`,
+            registry: { id: uuidv4(), diskId: uuidv4(), kind: 'source' },
+          }),
+        ),
+      );
+      koa.use(async (ctxt) => {
+        ctxt.body = 'went on';
+      });
+      let response = await supertest(koa.callback()).get('/');
+      assert.strictEqual(response.status, 503, response.text);
+      assert.deepEqual(response.body, {
+        errors: ['This request could not be checked. Try again.'],
+      });
+    });
+
     test('a clearance is read only for the operation it was granted for', async function (assert) {
       let koa = new Koa();
       let d = descriptor('read', 'caller');

@@ -10,9 +10,15 @@
 // query or the body), and answers a target that doesn't exist itself: the
 // rest of the body is decoded after Clear, by the adapter (ADR 055 §1.1,
 // ADR 056 §1.5).
+//
+// A throw while reading the target or clearing the call, such as a database
+// that can't be read, is answered 503 and reported to Sentry, as an adapter
+// answers a throw from its procedure: the caller is told to try again, never
+// refused for a check that didn't run.
 
 import type Koa from 'koa';
-import { param, query } from '@cardstack/runtime-common';
+import * as Sentry from '@sentry/node';
+import { logger, param, query } from '@cardstack/runtime-common';
 import type { ChallengeWording } from '@cardstack/runtime-common/realm-procedures/http';
 import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type {
@@ -20,15 +26,23 @@ import type {
   UserRequester,
 } from '@cardstack/runtime-common/realm-procedures/requester';
 import { clear, type ClearHost } from '../realm-procedures/clear.ts';
-import type { ServerClearance, Target } from '../realm-procedures/clearance.ts';
+import type {
+  ServerClearance,
+  ServerOutcome,
+  Target,
+} from '../realm-procedures/clearance.ts';
 import { answerRefusal } from '../realm-procedures/http.ts';
 import type { ServerOperationDescriptor } from '../realm-procedures/procedure.ts';
 import { normalizeRealmURL } from '../utils/realm-url.ts';
+import { pseudonym } from '../lib/oauth-provider/events.ts';
 import {
   requesterOfRequest,
   sendResponseForBadRequest,
+  sendResponseForError,
   sendResponseForNotFound,
 } from './index.ts';
+
+const log = logger('realm-server');
 
 // What `cleared` needs: Clear's host, and the challenge an OAuth refusal is
 // worded with, where the route admits OAuth callers.
@@ -56,11 +70,32 @@ export function cleared(
     // Read first: a route wired without the middleware that identifies its
     // caller has a wiring fault, and throws as one.
     let requester = requesterOfRequest(ctxt);
-    let target = await readTarget(ctxt, deps);
-    if (!target) {
+    let outcome: ServerOutcome<Requester>;
+    try {
+      let target = await readTarget(ctxt, deps);
+      if (!target) {
+        return;
+      }
+      outcome = await clear<Requester>(requester, descriptor, target, deps);
+    } catch (e: unknown) {
+      // The caller only by pseudonym, and the error only in Sentry (ADR 011,
+      // ADR 054).
+      let caller =
+        requester.kind === 'user'
+          ? `user ${pseudonym(requester.bearer)}`
+          : `a ${requester.kind} caller`;
+      log.error(
+        `could not clear ${descriptor.name} for ${caller}; the error is in Sentry`,
+      );
+      Sentry.captureException(e);
+      await sendResponseForError(
+        ctxt,
+        503,
+        'Service Unavailable',
+        'This request could not be checked. Try again.',
+      );
       return;
     }
-    let outcome = await clear<Requester>(requester, descriptor, target, deps);
     if (isRefusal(outcome)) {
       await answerRefusal(ctxt, outcome, deps.oauthResource?.challenge);
       return;
