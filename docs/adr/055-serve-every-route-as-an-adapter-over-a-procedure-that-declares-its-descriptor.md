@@ -32,12 +32,14 @@ known gap, moved one at a time. The types are in
 ### 1.1. Two parts
 
 Every realm route and every realm-server route MUST be a procedure plus an
-adapter. The procedure MUST take typed input and a `Clearance`
-(`realm-procedures/clearance.ts`), or for a realm-server route the
-`ServerClearance` the realm server's Clear grants
-(`packages/realm-server/realm-procedures/clearance.ts`, ADR 056 §1.5), and
-MUST return its result or a `Refusal`
-(`realm-procedures/refusal.ts`). The adapter MUST decode the request into the
+adapter. A procedure MUST have the one shape `Procedure`
+(`realm-procedures/contract.ts`): it takes typed input, the clearance its
+server's Clear granted, and a host of the collaborators it reads, and it MUST
+return its result or a `Refusal` (`realm-procedures/refusal.ts`). The
+clearance is a realm's `Clearance` (`realm-procedures/clearance.ts`) for a
+realm route, and the realm server's `ServerClearance`
+(`packages/realm-server/realm-procedures/clearance.ts`, ADR 056 §1.5) for a
+realm-server route. Both extend `BaseClearance` (ADR 056 §1.2). The adapter MUST decode the request into the
 procedure's input only after clearance (a realm-server route reads the realm
 it names before, as its target: ADR 056 §1.5), MUST call the procedure, and MUST
 encode the result or the refusal as the response. What stays HTTP-shaped (a
@@ -55,7 +57,11 @@ A procedure MUST declare an `OperationDescriptor`
 kind of target the call names and whose posture words its refusals by the
 target rather than varying with the input, beside its code: its name, the level it
 needs (`read`, `write` or `administer`) and its posture, which is the set of
-route options that say how clearance's answer is treated. A posture that
+route options that say how clearance's answer is treated. Both descriptors
+extend `BaseDescriptor` (`realm-procedures/contract.ts`), which holds the
+name, the level and the posture; what only one server declares (the realm
+server's target, each server's posture options) stays on that server's
+descriptor. A posture that
 depends on what the call names MUST be a function of the input. The route's
 registration MUST take the level and the posture from the descriptor, and
 MUST NOT derive the level from the HTTP method. The level is the permission
@@ -97,7 +103,9 @@ rule from the day it is added, so nothing is built twice. A realm-server
 procedure takes the realm server's own clearance rather than a realm's,
 since its call names its target instead of being about the realm that
 serves it (ADR 056 §1.5); either way, a procedure never admits its caller
-itself.
+itself. The two clearances extend one base, so code that handles any
+procedure's clearance or outcome reads the caller, the user the call acts as
+and the level in one way.
 
 ## 3. Considered options
 

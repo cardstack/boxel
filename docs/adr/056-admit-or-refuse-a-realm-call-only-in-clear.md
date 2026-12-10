@@ -61,7 +61,14 @@ spent.
 ### 1.2. A value, never a response
 
 Clear MUST return an `Outcome` (`realm-procedures/clearance.ts`): a
-`Clearance` or a `Refusal`. It MUST NOT return an HTTP response. A refusal
+`Clearance` or a `Refusal`. A `Clearance` and the realm server's
+`ServerClearance` (§1.5) MUST both extend `BaseClearance`
+(`realm-procedures/contract.ts`): the requester, the user the call acts as,
+and the level. A field both servers' clearances carry MUST be declared there,
+once, with one meaning. A field only one server's clearance carries MUST NOT
+be: it stays on that server's type. The user the call acts as is the
+requester's bearer, except where the server that cleared the call honours
+assume-user; only a realm does. Clear MUST NOT return an HTTP response. A refusal
 MUST name the requester it refused and the user the call acted as. A refusal
 SHOULD have a reason of its own. A check that still words its refusal as a
 response MUST carry that response inside a `Refusal` whose reason is `http`
@@ -95,7 +102,8 @@ The realm server MUST admit or refuse a call only in its own Clear, `clear`
 (`packages/realm-server/realm-procedures/clear.ts`), a free function of the
 caller's requester, the operation's descriptor, the target the call names
 (its caller, one realm, several realms, or the server itself) and a host of
-collaborators. It MUST return a `ServerClearance` or a `Refusal`, and §1.2
+collaborators. It MUST return a `ServerClearance`, which extends
+`BaseClearance` (§1.2), or a `Refusal`, and §1.2
 and §1.3 hold for it as for a realm's Clear. It MUST run its checks in this
 order: who may call; what the credential itself allows; a secure session,
 where the route's posture asks for one; the OAuth ceiling against the level;
@@ -161,6 +169,13 @@ shape, as `authorizeRealms` already was.
   type for both servers.** Rejected: the policy gate's inputs, the deferred
   seal and the admitted anonymous caller would be empty for every
   realm-server call, and no procedure runs on both servers.
+- **Two unrelated clearance types.** Rejected after it was built: the
+  requester, the user the call acts as and the level were declared twice,
+  and a procedure had two shapes, which ADR 055 §1.1 set out to avoid.
+- **A base type that each server's clearance extends (chosen).** The three
+  fields every clearance carries are declared once. Each server adds its own,
+  so neither type holds a field that is always empty, and a procedure still
+  names the one clearance its server grants.
 - **For a call about one realm, ask that realm's own Clear.** Rejected: it
   mounts every realm a call names, an archived realm must be administered
   without being served, and administering a realm is not a realm route.
