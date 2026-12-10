@@ -1382,10 +1382,10 @@ module(basename(import.meta.filename), function (hooks) {
     }
 
     // A run of the automation at `path` acting as `actsAs`, whose attempt
-    // read the automation at `version` (a version key, or a confirmation as
-    // switch-on answers it, `versionOfConfirmation`), and the operations its
-    // card declares now, and recorded them. `manual` makes it a Preview's or
-    // a Run now's.
+    // read the automation at `version` (the current version, or a
+    // confirmation as switch-on answers it, `versionOfConfirmation`), and the
+    // operations its card declares now, and recorded them. `manual` makes it
+    // a Preview's or a Run now's.
     async function runReading(
       path: string,
       actsAs: string,
