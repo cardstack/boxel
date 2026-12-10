@@ -4656,7 +4656,7 @@ export default class StoreService extends Service implements StoreInterface {
       return false;
     }
     return !(
-      instance.id && this.operatorModeStateService.canEditCard(instance.id)
+      instance.id && this.operatorModeStateService.hasUpdateGrant(instance.id)
     );
   }
 

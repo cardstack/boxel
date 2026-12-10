@@ -658,9 +658,13 @@ export default class OperatorModeStateService extends Service {
   // it names a policy is asked. The store saves the card's edits on this same
   // answer, and the realm judges each save against the grant.
   canEditCard(cardId: string): boolean {
-    if (this.realm.canWrite(cardId)) {
-      return true;
-    }
+    return this.realm.canWrite(cardId) || this.hasUpdateGrant(cardId);
+  }
+
+  // Whether the realm's policy grants this session an `update` on the card,
+  // the half of `canEditCard` that permissions don't answer. The store reads
+  // it beside its own permission check.
+  hasUpdateGrant(cardId: string): boolean {
     // An unsaved card is named by its local id, which no realm can answer
     // about.
     if (!URL.canParse(cardId) || !this.realm.namesPolicy(cardId)) {
