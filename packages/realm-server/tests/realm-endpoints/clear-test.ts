@@ -35,6 +35,26 @@ import {
 } from '../helpers/index.ts';
 import { mintRunCommitApplyToken, mintRunToken } from '../../lib/run-token.ts';
 import { NodeAdapter } from '../../node-realm.ts';
+import { isRealmRefusal } from '@cardstack/mcp-server/src/realm-access';
+import { refusalFromHttpResponse } from '@cardstack/runtime-common/realm-procedures/http';
+import {
+  connectorRefusal,
+  inProcessRealmAccess,
+} from '../../lib/mcp-realm-access.ts';
+import { resolveOAuthAccessToken } from '../../lib/oauth-provider/lookup.ts';
+import {
+  MCP_RESOURCE_PATH,
+  buildRegistry,
+  oauthIssuer,
+  type OAuthResource,
+} from '../../lib/oauth-provider/registry.ts';
+import { resourcePath } from '../../lib/oauth-provider/resource.ts';
+import { requesterFromOAuthCaller } from '../../realm-procedures/requester.ts';
+import { insertBoxelApiAccessToken } from '../server-endpoints/helpers.ts';
+import {
+  clearedDepsFor,
+  listWorkspacesHost,
+} from '../helpers/workspace-list.ts';
 import {
   credentials,
   mintTokens,
@@ -45,6 +65,7 @@ import {
   REVOKED,
   STRANGER,
   WRITER,
+  REALM_KINDS,
   realmURLOf,
   type Credential,
   type MatrixServer,
@@ -1833,6 +1854,107 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         },
         'but never administer, a refusal for good that leaves the policy nothing to judge',
       );
+    });
+  });
+
+  // A directory listed through `/mcp` (the connector's in-process access) is
+  // the same call as the directory route: Clear, then the `listDirectory`
+  // procedure. For each OAuth caller, realm and directory, the route's answer
+  // and the connector's say the same: the same listing, or a refusal the
+  // connector names as it would name the route's response (ADR 057 §1.1).
+  module('listing a directory through /mcp', function () {
+    test('answers as the directory route does', async function (assert) {
+      let origin = new URL(realmURLOf('private')).origin;
+      let registry = buildRegistry(origin);
+      let mcp = registry.find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let boxelApi = oauthIssuer(origin);
+      let callers: [string, string][] = [
+        ['owner, boxel:read', tokens.oauth.read],
+        ['owner, boxel:write', tokens.oauth.write],
+      ];
+      for (let [label, user] of [
+        ['reader', READER],
+        ['writer', WRITER],
+        ['stranger', STRANGER],
+      ] as const) {
+        let { token } = await insertBoxelApiAccessToken(
+          started.dbAdapter,
+          user,
+          'boxel:read',
+          { origin },
+        );
+        callers.push([`${label}, boxel:read`, token]);
+      }
+      for (let kind of REALM_KINDS) {
+        let target = started.realms[kind];
+        let { dbAdapter, matrixServerName, serverURL } = clearedDepsFor(
+          started.dbAdapter,
+          origin,
+        );
+        let access = inProcessRealmAccess({
+          ...listWorkspacesHost(started.dbAdapter),
+          dbAdapter,
+          matrixServerName,
+          serverURL,
+          oauthResource: { scopes: mcp.scopes },
+          realmFor: async () => target,
+        });
+        for (let [label, token] of callers) {
+          let lookup = await resolveOAuthAccessToken(
+            started.dbAdapter,
+            token,
+            boxelApi,
+          );
+          if (!lookup.ok) {
+            throw new Error(`${label}: the token did not resolve`);
+          }
+          let caller = {
+            scopes: lookup.caller.scopes,
+            oauthCaller: lookup.caller,
+            requester: requesterFromOAuthCaller(lookup.caller, mcp),
+          };
+          for (let path of ['person/', 'no-such-directory/']) {
+            let url = `${target.url}${path}`;
+            let response = await target.handle(
+              new Request(url, {
+                headers: {
+                  Accept: SupportedMimeType.DirectoryListing,
+                  Authorization: `Bearer ${token}`,
+                  [CLIENT_IP_HEADER]: '127.0.0.1',
+                },
+              }),
+            );
+            if (!response) {
+              throw new Error(`${url} is not in ${target.url}`);
+            }
+            let route: unknown;
+            if (response.status === 200) {
+              route = JSON.parse(await response.text());
+            } else {
+              let worded = await refusalFromHttpResponse(response);
+              route = {
+                refused: connectorRefusal({
+                  refusal: true,
+                  kind: 'final',
+                  reason: worded?.reason ?? { code: 'http', response },
+                  requester: caller.requester,
+                  message: '',
+                }).refused,
+              };
+            }
+            let connector = await access.listDirectory({ url }, caller);
+            assert.deepEqual(
+              isRealmRefusal(connector)
+                ? { refused: connector.refused }
+                : connector,
+              route,
+              `${kind} | ${label} | ${path}: ${response.status}`,
+            );
+          }
+        }
+      }
     });
   });
 

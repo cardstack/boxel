@@ -412,13 +412,9 @@ import {
   type Querier,
   type CodeRef,
   type LooseSingleCardDocument,
-  type ResourceObjectWithId,
-  type DirectoryEntryRelationship,
   type DBAdapter,
   type Job,
   type QueuePublisher,
-  type FileMeta,
-  type DirectoryMeta,
   type ResolvedCodeRef,
   type RealmPermissions,
   type RealmAction,
@@ -684,6 +680,11 @@ import {
   postureOf,
   type OperationDescriptor,
 } from './realm-procedures/procedure.ts';
+import {
+  LIST_DIRECTORY,
+  listDirectory,
+  type ListDirectoryHost,
+} from './realm-procedures/procedures/list-directory.ts';
 import { parseQuery } from './query.ts';
 import type { Readable } from 'stream';
 import {
@@ -5297,7 +5298,7 @@ export class Realm {
         '.*/',
         SupportedMimeType.DirectoryListing,
         this.getDirectoryListing.bind(this),
-        { name: 'directory.list', level: 'read', posture: COARSE_READ_ONLY },
+        LIST_DIRECTORY,
       );
 
     // Realm discovery: a `HEAD` on any path, in any `Accept` bucket without a
@@ -24645,100 +24646,62 @@ export class Realm {
     return entries;
   }
 
+  // The directory listing route's adapter: the `listDirectory` procedure,
+  // run under the clearance Clear granted the call (ADR 055 §1.4), as `/mcp`
+  // runs it.
   private async getDirectoryListing(
     request: Request,
     requestContext: RequestContext,
   ): Promise<Response> {
-    // a LocalPath has no leading nor trailing slash
-    let localPath: LocalPath = this.paths.local(new URL(request.url));
-    let url = this.paths.directoryURL(localPath);
-    let entries = await this.directoryEntries(url);
-    // A run lists its own writes too: each file it staged under this
-    // directory, and each directory a staged file makes, beside the realm's
-    // own entries. A directory only the run's files make is listed for it.
-    let run = this.#runOverlay(requestContext);
-    let stagedFiles = new Set<string>();
-    if (run) {
-      let dir = this.paths.local(url);
-      let prefix = dir ? `${dir}/` : '';
-      // A file the run staged the removal of isn't listed.
-      let removed = new Set(
-        await runOverlayRemovedPathsUnder(this.#dbAdapter, run, dir),
-      );
-      entries = entries?.filter(
-        (e) => e.kind !== 'file' || !removed.has(join(dir, e.name)),
-      );
-      let named = new Set((entries ?? []).map((e) => `${e.kind}:${e.name}`));
-      for (let path of await runOverlayPathsUnder(this.#dbAdapter, run, dir)) {
-        let [name, ...rest] = path.slice(prefix.length).split('/');
-        let kind: Kind = rest.length ? 'directory' : 'file';
-        if (kind === 'file') {
-          stagedFiles.add(name);
-        }
-        if (!named.has(`${kind}:${name}`)) {
-          named.add(`${kind}:${name}`);
-          (entries ??= []).push({ name, kind, path: join(dir, name) });
-        }
-      }
+    let clearance = this.#clearances.get(requestContext);
+    if (!clearance) {
+      throw new Error('a directory was listed for a call Clear did not clear');
     }
-    if (!entries) {
-      this.#log.warn(`can't find directory ${url.href}`);
+    let listing = await listDirectory(
+      { url: request.url },
+      clearance,
+      this.procedureHost,
+    );
+    if (!listing) {
       return notFound(request, requestContext);
     }
-
-    let data: ResourceObjectWithId = {
-      id: url.href,
-      type: 'directory',
-      relationships: {},
-    };
-
-    let dir = this.paths.local(url);
-    // the entries are sorted such that the parent directory always
-    // appears before the children
-    entries.sort((a, b) =>
-      `/${join(dir, a.name)}`.localeCompare(`/${join(dir, b.name)}`),
-    );
-    for (let entry of entries) {
-      let meta: FileMeta | DirectoryMeta;
-      if (entry.kind === 'file' && stagedFiles.has(entry.name)) {
-        meta = { kind: 'file', lastModified: null } as FileMeta;
-      } else if (entry.kind === 'file') {
-        let innerPath = this.paths.local(
-          new URL(`${this.paths.directoryURL(dir).href}${entry.name}`),
-        );
-        let createdFromDb = await this.getCreatedTime(innerPath);
-        meta = {
-          kind: 'file',
-          lastModified: (await this.#adapter.lastModified(innerPath)) ?? null,
-          ...(createdFromDb != null
-            ? { resourceCreatedAt: createdFromDb }
-            : {}),
-        } as FileMeta;
-      } else {
-        meta = { kind: 'directory' };
-      }
-      let relationship: DirectoryEntryRelationship = {
-        links: {
-          related:
-            entry.kind === 'directory'
-              ? this.paths.directoryURL(join(dir, entry.name)).href
-              : this.paths.fileURL(join(dir, entry.name)).href,
-        },
-        meta,
-      };
-
-      data.relationships![
-        entry.name + (entry.kind === 'directory' ? '/' : '')
-      ] = relationship;
-    }
-
     return createResponse({
-      body: JSON.stringify({ data }, null, 2),
+      body: JSON.stringify(listing, null, 2),
       init: {
         headers: { 'content-type': SupportedMimeType.DirectoryListing },
       },
       requestContext,
     });
+  }
+
+  // What the realm's procedures read of it (ADR 055 §1.3), for each adapter
+  // that runs one: a route's, or `/mcp`'s in-process access.
+  get procedureHost(): ListDirectoryHost {
+    let overlay = (run: AutomationRunCall): RunOverlayKey | undefined =>
+      run.readOnly
+        ? undefined
+        : {
+            runId: run.runId,
+            attempt: run.attempt,
+            grantedRealm: run.ownRealm ? '' : this.url,
+          };
+    return {
+      paths: this.paths,
+      directoryEntries: (url) => this.directoryEntries(url),
+      stagedPathsUnder: async (run, dir) => {
+        let key = overlay(run);
+        return key ? await runOverlayPathsUnder(this.#dbAdapter, key, dir) : [];
+      },
+      stagedRemovalsUnder: async (run, dir) => {
+        let key = overlay(run);
+        return key
+          ? await runOverlayRemovedPathsUnder(this.#dbAdapter, key, dir)
+          : [];
+      },
+      lastModified: (path) => this.#adapter.lastModified(path),
+      createdAt: (path) => this.getCreatedTime(path),
+      warn: (message) => this.#log.warn(message),
+    };
   }
 
   private async readFileAsText(
