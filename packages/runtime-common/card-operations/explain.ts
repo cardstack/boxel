@@ -13,6 +13,7 @@ import {
   canonicalizeTarget,
   instanceTargetURL,
   isBaseOperation,
+  isStoredFile,
   localPathFor,
   newOperationScope,
   placeCreate,
@@ -1350,14 +1351,9 @@ type StoredAs = 'card' | 'file';
 // What the target is, or `undefined` where nothing is there to explain. A card
 // is there when the index holds a row for it, a row recording that it failed to
 // index included: that card exists, and the gate refuses it for the row it has.
-// A file is there when its bytes are.
-//
-// A path whose extension names a file def is a file. Any other path is a card
-// where the index holds one, and otherwise the file stored there, as a
-// verbatim write judges it: the extension table does not name every file a
-// realm stores (module source in `.js`, a `.css`). So a file is explained, and
-// gated, as the file it is whatever its extension, and a card id carrying a
-// dot is still the card.
+// A file is there when its bytes are, judged as a verbatim write judges it (see
+// `isStoredFile`), so a file is explained, and gated, as the file it is
+// whatever its extension, and a card id carrying a dot is the card it names.
 //
 // For a file the extension table doesn't name, the verbatim write routes are
 // the ones that write it, so its `update` is answered as they decide it. The
@@ -1367,16 +1363,17 @@ async function storedAs(
   core: OperationCore,
   target: OperationTarget & { kind: 'instance' },
 ): Promise<StoredAs | undefined> {
-  let url = new URL(target.url);
-  if (!urlNamesFile(url)) {
-    let row = await core.indexQueryEngine.instance(url, {
-      includeErrors: true,
-    });
-    if (row) {
-      return 'card';
-    }
+  if (await isStoredFile(core, target)) {
+    return 'file';
   }
-  return (await storedAt(core, localPathFor(core, url))) ? 'file' : undefined;
+  let url = new URL(target.url);
+  if (urlNamesFile(url)) {
+    return undefined;
+  }
+  let row = await core.indexQueryEngine.instance(url, {
+    includeErrors: true,
+  });
+  return row ? 'card' : undefined;
 }
 
 // ============================================================================
