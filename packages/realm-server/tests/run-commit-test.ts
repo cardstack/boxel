@@ -451,6 +451,61 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('a later attempt that takes over the overlay keeps a staged removal as one, and its commit removes the file', async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+    );
+    assert.strictEqual(await removeFile(token, 'notes.txt'), 204);
+    assert.strictEqual(await stage(token, 'kept.txt', 'written'), 204);
+    // A run that waited on a batch: its next attempt starts from this
+    // attempt's overlay.
+    await dbAdapter.execute(
+      'UPDATE automation_runs SET overlay_base_attempt = 1 WHERE id = $1',
+      { bind: [run.id] },
+    );
+    let start = await startAutomationRunAttempt(dbAdapter, run.id, 2);
+    assert.strictEqual(start.kind, 'run');
+    assert.deepEqual(
+      await dbAdapter.execute(
+        'SELECT path, size, removed FROM run_overlay_files WHERE run_id = $1 AND attempt = 2 ORDER BY path',
+        { bind: [run.id] },
+      ),
+      [
+        { path: 'kept.txt', size: 'written'.length, removed: false },
+        { path: 'notes.txt', size: 0, removed: true },
+      ],
+      'the copy keeps the removal as a removal',
+    );
+    let retry = mintRunToken({
+      realmSecretSeed,
+      run: { ...run, attempt: 2 },
+      realmURL: realmURL.href,
+      readRealms: [],
+      writesCap: 10,
+      realmServerURL: realm.realmServerURL,
+      timeLimitSeconds: 600,
+    });
+    assert.strictEqual(
+      (await read(retry, 'notes.txt')).status,
+      404,
+      'the later attempt reads the path as removed',
+    );
+    let committed = await commit(retry);
+    assert.strictEqual(committed.status, 200, JSON.stringify(committed.json));
+    assert.deepEqual(committed.json.data.attributes, {
+      files: ['kept.txt'],
+      removed: ['notes.txt'],
+    });
+    assert.strictEqual(
+      (await read(session(), 'notes.txt')).status,
+      404,
+      'the commit removed the file rather than writing an empty one',
+    );
+    assert.strictEqual((await read(session(), 'kept.txt')).text, 'written');
+  });
+
   test('a run commits at most once, and asking again after it landed answers the same success', async function (assert) {
     let { token, run } = await createAutomationRunToken(
       dbAdapter,
