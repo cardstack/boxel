@@ -676,6 +676,65 @@ const tests = Object.freeze({
     });
   },
 
+  'holds a session for the innermost realm its command module is served from':
+    async (assert) => {
+      assert.expect(1);
+      let authCall:
+        | { userId: string; permissions: Record<string, unknown> }
+        | undefined;
+
+      let task = runCommand(
+        makeTaskArgs({
+          dbRows: [
+            {
+              username: '@alice:localhost',
+              realm_url: 'http://localhost:4201/experiments/',
+              read: true,
+              write: true,
+              realm_owner: false,
+            },
+            {
+              username: '@alice:localhost',
+              realm_url: 'http://localhost:4201/alice-tools/',
+              read: true,
+              write: true,
+              realm_owner: true,
+            },
+            {
+              username: '@alice:localhost',
+              realm_url: 'http://localhost:4201/alice-tools/inner/',
+              read: true,
+              write: false,
+              realm_owner: false,
+            },
+          ],
+          onCreatePrerenderAuth: (userId, permissions) => {
+            authCall = { userId, permissions };
+          },
+        }),
+      );
+
+      await task({
+        realmURL: 'http://localhost:4201/experiments/',
+        realmUsername: '@alice:localhost',
+        runAs: '@alice:localhost',
+        command:
+          'http://localhost:4201/alice-tools/inner/commands/tidy/default',
+        commandInput: {},
+        realms: null,
+        dedupeKey: null,
+        jobInfo: { id: 12 } as any,
+      });
+
+      assert.deepEqual(
+        authCall?.permissions,
+        {
+          'http://localhost:4201/experiments/': ['read', 'write'],
+          'http://localhost:4201/alice-tools/inner/': ['read'],
+        },
+        'the realm nested inside another serves the module',
+      );
+    },
   'refuses a command that names too many realms': async (assert) => {
     assert.expect(2);
     let ranPrerender = false;

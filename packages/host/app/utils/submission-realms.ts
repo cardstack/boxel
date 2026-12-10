@@ -37,18 +37,29 @@ export async function realmsASubmissionReads(
 ): Promise<string[]> {
   let listingRealm = await realm.findRealmURLOf(listingId);
   let realms = new Set<string>();
-  let noteRealmOf = async (url: string) => {
+  // The realm of something the tab has read from, unless it's the listing's
+  // own or the base realm. A module is checked for here, since a card names
+  // the modules it adopts from without the tab reading them.
+  let noteRealmOf = async (
+    url: string,
+    { readModule = false }: { readModule?: boolean } = {},
+  ) => {
     if (baseRealm.inRealm(rri(url))) {
       return;
     }
     let realmURL = await realm.findRealmURLOf(url);
     if (
-      realmURL &&
-      realmURL !== listingRealm &&
-      !baseRealm.inRealm(rri(realmURL))
+      !realmURL ||
+      realmURL === listingRealm ||
+      realms.has(realmURL) ||
+      baseRealm.inRealm(rri(realmURL))
     ) {
-      realms.add(realmURL);
+      return;
     }
+    if (readModule && !(await canReadModule(network, url))) {
+      return;
+    }
+    realms.add(realmURL);
   };
 
   let listingDoc = await fetchCardDoc(network, listingId);
@@ -74,9 +85,10 @@ export async function realmsASubmissionReads(
       continue;
     }
     visited.add(id);
-    // A realm is named only once the tab has read from it: a link into a
-    // realm the submitter can't read names nothing, since the command would
-    // be refused for naming it and could read nothing there anyway.
+    // A realm is named only once the tab has read from it: a link, or a
+    // module, in a realm the submitter can't read names nothing, since the
+    // command would be refused for naming it and could read nothing there
+    // anyway.
     let doc = await fetchCardDoc(network, id);
     if (!doc) {
       continue;
@@ -87,6 +99,7 @@ export async function realmsASubmissionReads(
       try {
         await noteRealmOf(
           network.virtualNetwork.resolveURL(module, baseUrl).href,
+          { readModule: true },
         );
       } catch {
         // A module specifier no realm serves names no realm.
@@ -110,6 +123,20 @@ interface CardDoc {
     relationships?: Record<string, Relationship | Relationship[]>;
     meta?: { adoptsFrom?: { module?: unknown } };
   };
+}
+
+async function canReadModule(
+  network: NetworkService,
+  url: string,
+): Promise<boolean> {
+  try {
+    let response = await network.authedFetch(url, {
+      headers: { Accept: SupportedMimeType.CardSource },
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
 }
 
 async function fetchCardDoc(
