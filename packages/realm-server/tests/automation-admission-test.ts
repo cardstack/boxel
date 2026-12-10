@@ -72,6 +72,7 @@ import {
 } from '@cardstack/runtime-common/automation-run-journal';
 import {
   decideRunCommit,
+  RUN_COMMIT_CHECK_PATH,
   stageRunOverlayFile,
 } from '@cardstack/runtime-common/run-overlay';
 import {
@@ -449,6 +450,7 @@ module(basename(import.meta.filename), function (hooks) {
     {
       checks,
       realmAdmission,
+      realmAnswer,
       triggerKind,
       calls = [],
       reportAutomationChange,
@@ -466,6 +468,9 @@ module(basename(import.meta.filename), function (hooks) {
       ) => AutomationAdmissionChecks | undefined;
       // Stands in for the realm's answer to the run's admission request.
       realmAdmission?: () => Response;
+      // Stands in for a realm's answer to any other request the worker
+      // sends; undefined lets the request through.
+      realmAnswer?: (href: string) => Response | undefined;
       calls?: RunCommandArgs[];
       reportAutomationChange?: ReportAutomationChange;
       reportRunChange?: ReportRunChange;
@@ -484,22 +489,30 @@ module(basename(import.meta.filename), function (hooks) {
       testCreatePrerenderAuth,
     );
     let real = testAutomationAdmissionChecks;
-    let network = realmAdmission
-      ? (new Proxy(virtualNetwork, {
-          get(target, property) {
-            if (property === 'fetch') {
-              return (url: string | URL | Request, init?: RequestInit) => {
-                let href = String(url instanceof Request ? url.url : url);
-                return new URL(href).pathname.endsWith('_run-admission')
-                  ? Promise.resolve(realmAdmission())
-                  : target.fetch(url, init);
-              };
-            }
-            let value = Reflect.get(target, property, target);
-            return typeof value === 'function' ? value.bind(target) : value;
-          },
-        }) as VirtualNetwork)
-      : virtualNetwork;
+    let network =
+      realmAdmission || realmAnswer
+        ? (new Proxy(virtualNetwork, {
+            get(target, property) {
+              if (property === 'fetch') {
+                return (url: string | URL | Request, init?: RequestInit) => {
+                  let href = String(url instanceof Request ? url.url : url);
+                  if (
+                    realmAdmission &&
+                    new URL(href).pathname.endsWith('_run-admission')
+                  ) {
+                    return Promise.resolve(realmAdmission());
+                  }
+                  let answered = realmAnswer?.(href);
+                  return answered
+                    ? Promise.resolve(answered)
+                    : target.fetch(url, init);
+                };
+              }
+              let value = Reflect.get(target, property, target);
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+          }) as VirtualNetwork)
+        : virtualNetwork;
     let jobInfo: JobInfo = {
       jobId: 1,
       reservationId,
@@ -1001,6 +1014,62 @@ module(basename(import.meta.filename), function (hooks) {
       (refused?.data as { refusedBy?: string })?.refusedBy,
       ROSTER_URL,
       'the log names the realm that couldn’t take the writes',
+    );
+  });
+
+  test('a realm that answers the commit check with a 404 refuses the run’s writes, so no realm saves anything', async function (assert) {
+    await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
+      [OWNER]: ['read', 'write'],
+    });
+    await registerRealm(ROSTER_URL);
+    await switchOn(WRITES_ROSTER);
+    let run = await newRun(WRITES_ROSTER, { trigger: 'nightly' });
+    let result = await attempt(run, {
+      // The roster realm is registered and unarchived, and answers its
+      // commit check as a realm with no such route would.
+      realmAnswer: (href) =>
+        href === new URL(RUN_COMMIT_CHECK_PATH.slice(1), ROSTER_URL).href
+          ? new Response('not found', { status: 404 })
+          : undefined,
+      answer: async (input) => {
+        let started = await getAutomationRun(dbAdapter, run.id);
+        await stageRunOverlayFile(
+          dbAdapter,
+          {
+            runId: run.id,
+            attempt: started!.attempt!,
+            grantedRealm: ROSTER_URL,
+          },
+          'people.txt',
+          new TextEncoder().encode('Ada\n'),
+          10,
+        );
+        await stageRunOverlayFile(
+          dbAdapter,
+          { runId: run.id, attempt: started!.attempt!, grantedRealm: '' },
+          'out/synced.txt',
+          new TextEncoder().encode('synced'),
+          10,
+        );
+        return completes(input);
+      },
+    });
+    assert.strictEqual(result.state, 'error');
+    let claims = (await dbAdapter.execute(
+      `SELECT realm_url FROM automation_run_realm_commits WHERE run_id = $1`,
+      { bind: [run.id] },
+    )) as { realm_url: string }[];
+    assert.deepEqual(claims, [], 'no commit was decided');
+    let runLog = await readRunLog(dbAdapter, run.id);
+    let refused = (runLog?.lines ?? []).find(
+      (line) =>
+        line.kind === 'commit' &&
+        typeof (line.data as { refusedBy?: unknown })?.refusedBy === 'string',
+    );
+    assert.strictEqual(
+      (refused?.data as { refusedBy?: string })?.refusedBy,
+      ROSTER_URL,
+      'the log names the realm that didn’t confirm',
     );
   });
 

@@ -1347,11 +1347,9 @@ type RealmCommitAnswer =
   | { ok: false; outcome: AutomationRunOutcome; status?: number };
 
 // Asks one realm whether it would commit the run's files now, again while
-// the request can't be sent. A realm that answers 404 serves no check route
-// (it runs a revision that predates the route), and its commit makes the
-// same checks, so it counts as willing.
+// the request can't be sent.
 async function checkRealmCommit(
-  ctx: Pick<AutomationAttemptContext, 'dbAdapter' | 'virtualNetwork'>,
+  ctx: Pick<AutomationAttemptContext, 'virtualNetwork'>,
   realmURL: string,
   token: string,
   own: boolean,
@@ -1382,12 +1380,9 @@ async function checkRealmCommit(
         },
       };
     }
-    // A 404 also comes from a realm that's gone, so it counts as willing
-    // only from a realm this server still serves, unarchived.
-    if (
-      response.ok ||
-      (response.status === 404 && (await servesUnarchived(ctx, realmURL)))
-    ) {
+    // Every realm confirms before any realm writes (ADR 026 §1.6), so only
+    // an answer that it would commit counts as willing.
+    if (response.ok) {
       await response.body?.cancel();
       return { ok: true };
     }
