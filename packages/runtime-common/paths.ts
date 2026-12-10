@@ -319,6 +319,15 @@ export function isMarkdownFile(id: string): boolean {
   return MARKDOWN_FILE_EXTENSION.test(pathname);
 }
 
+// Whether a path is in the realm's endpoint namespace: its first segment
+// starts with `_`, as `_search`, `_info` and `_capture/` do. The namespace is
+// reserved against writes on every surface (ADR 058), so a name a future
+// endpoint takes can never already hold a caller's file. Removals and reads
+// stay admitted, for anything stored there before the reservation.
+export function isEndpointNamespacePath(localPath: LocalPath): boolean {
+  return localPath.startsWith('_');
+}
+
 // The subtree capture serving claims. A realm's GET dispatch answers every
 // path under it from the capture ledger, so a realm file stored there could
 // never be read back: it would index and list, and every GET of it would come

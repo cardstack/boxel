@@ -188,6 +188,7 @@ import {
   sameResourceIn,
   ensureTrailingSlash,
   isCaptureServingPath,
+  isEndpointNamespacePath,
   withoutCaptureServingPrefix,
   isPartialWritePath,
   join,
@@ -2983,6 +2984,12 @@ function reservedWriteDestination(localPath: LocalPath): string | undefined {
     return (
       `'${PERMISSIONS_PATH}' is reserved for the realm's permissions and ` +
       `cannot be written to`
+    );
+  }
+  if (isEndpointNamespacePath(localPath)) {
+    return (
+      `names starting with '_' at the realm's root are reserved for its ` +
+      `endpoints and cannot be written to`
     );
   }
   return undefined;
@@ -12060,21 +12067,23 @@ export class Realm {
         ...(reservedWrite ? { reservedWrite } : {}),
       };
     }
-    // The capture serve above claims the whole `_capture/` subtree, so a
-    // realm file stored under it could never be read back — it would
-    // index, list, and answer every GET as an uncaptured miss. Refuse
-    // creation writes up front so the collision surfaces at write time
-    // (the `/_atomic` precheck enforces the same reservation for its
-    // operation hrefs). DELETE stays admitted as the recovery path for
-    // anything already stored there.
-    if (reservedWrite) {
+    // A creation write to a reserved path is refused up front, so the
+    // collision surfaces at write time (the `/_atomic` precheck and the batch
+    // enforce the same reservations for the paths they write). The capture
+    // serve above claims the whole `_capture/` subtree, so a realm file stored
+    // under it could never be read back, and the rest of the `_` namespace is
+    // the realm's endpoints' (ADR 058). A route registered at a `_` path is
+    // one of those endpoints, and answers its own writes; only a catch-all
+    // route would store the request's body there. DELETE stays admitted as
+    // the recovery path for anything already stored there.
+    let matched = this.#router.lookupRoute(request);
+    if (reservedWrite && !matched?.registered.path.startsWith('/_')) {
       return {
         kind: 'reserved-path',
         descriptor: RESERVED_PATH_REFUSAL,
         reservedWrite,
       };
     }
-    let matched = this.#router.lookupRoute(request);
     if (matched) {
       return {
         kind: 'route',
@@ -20082,11 +20091,11 @@ export class Realm {
   // not a file with metadata of its own — and wrong for this, because a card's
   // stored source is exactly what a stored-bytes read reads. Its `_`-prefix
   // refusal does not describe the byte routes: the `card+source` GET/HEAD is
-  // registered on `/.*` and refuses no name, the raw byte serve is whatever
-  // `fallbackHandle` reaches when the router does not claim the request, and
-  // `upsertCardSource` writes whatever path it is given. So an `_`-prefixed
-  // file a caller stored is a file those routes serve, and refusing it here
-  // would make this the one read that could not reach it.
+  // registered on `/.*` and refuses no name, and the raw byte serve is
+  // whatever `fallbackHandle` reaches when the router does not claim the
+  // request. No write stores a file in the `_` namespace (ADR 058), but one
+  // stored before the reservation is a file those routes serve, and refusing
+  // it here would make this the one read that could not reach it.
   //
   // The prefixes the router or `handle` do claim are the exception in the
   // other direction: a path under one is answered by that endpoint rather than
@@ -21217,9 +21226,6 @@ export class Realm {
       return await admission.answer(
         unsupportedMediaType(request, requestContext),
       );
-    }
-    if (localPath.startsWith('_')) {
-      return await admission.answer(methodNotAllowed(request, requestContext));
     }
     if (
       run

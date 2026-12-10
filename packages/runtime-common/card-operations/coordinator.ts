@@ -13,6 +13,7 @@ import {
   PARTIAL_WRITE_SUFFIX,
   RealmPaths,
   isCaptureServingPath,
+  isEndpointNamespacePath,
   isPartialWritePath,
   type LocalPath,
 } from '../paths.ts';
@@ -1901,8 +1902,10 @@ function cardSourcePathOf(
 
 // A batch is the third way into a realm, after direct writes and `/_atomic`,
 // so it holds its staged writes to the same reservations both of those refuse
-// — read from `isCaptureServingPath` and `isPartialWritePath`, which state
-// them once for all three. Removals are not covered, deliberately: they are
+// — read from `isCaptureServingPath`, `isPartialWritePath` and
+// `isEndpointNamespacePath`, which state them once for all three. A create's
+// card, a side-load and a creation path are all refused here, as each lands
+// at a path it writes. Removals are not covered, deliberately: they are
 // the recovery path for anything already stored under either name, which is
 // why the other two admit them as well. A core that answers reserved writes
 // in its own terms (`BatchCore.reservedWriteRefusal`) gives the refusal.
@@ -1918,7 +1921,10 @@ function assertWritesAllowed(
         : isPartialWritePath(write.path)
           ? `"${PARTIAL_WRITE_SUFFIX}" names a file the realm is part-way ` +
             `through writing, which is no part of the realm`
-          : undefined;
+          : isEndpointNamespacePath(write.path)
+            ? `names starting with "_" at the realm's root are reserved for ` +
+              `its endpoints`
+            : undefined;
       if (reserved) {
         throw atEntry(
           core.reservedWriteRefusal?.(write.path, reserved) ??
