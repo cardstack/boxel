@@ -1221,12 +1221,13 @@ export interface CallApiRunMeter {
     refusal: OperationError,
     subject: CallApiUseSubject | undefined,
   ): Promise<void>;
-  // Ends the run on a slot refused for a key approval it lacks
-  // (`endsRunOnKeyApproval`), with the refusal's code, which counts
-  // toward no failure streak, and moves a run of the automation's triggers
-  // to *waiting for key approval* (ADR 039 §1.4, §1.7). A run that already
-  // ended is left as it is.
-  endOnKeyApproval(refusal: OperationError): Promise<void>;
+  // Stops the run on a slot refused for a key approval it lacks
+  // (`endsRunOnKeyApproval`), and moves a run of the automation's triggers
+  // to *waiting for key approval* (ADR 039 §1.4, §1.7). The run ends with
+  // the refusal's code, which counts toward no failure streak, or, when it
+  // has waited on a batch, goes back to waiting (ADR 030 §1.5). A run that
+  // already ended is left as it is.
+  stopOnKeyApproval(refusal: OperationError): Promise<void>;
 }
 
 // Whether a refusal is a key approval the run lacks: the automation's
@@ -1791,7 +1792,10 @@ export async function callApiOperation(
   // person can fix it, ends the run as well as the call: a script that went
   // on without the call would commit a batch that is missing what it was
   // for. The run records the share or key it ended on. A slot refused for a
-  // key approval the run lacks ends it the same way, as admission would have.
+  // key approval the run lacks stops it the same way, as admission would
+  // have: it ends, or, when it has waited on a batch and its pass has sent
+  // nothing out of the realm since its journal was kept, goes back to
+  // waiting.
   let refuseCredential = async (
     failure: OperationFailure,
     url?: string,
@@ -1802,7 +1806,7 @@ export async function callApiOperation(
         subjectOfRefusal(failure) ?? subjectOfSlot(filled, failure.error),
       );
     } else if (runMeter && endsRunOnKeyApproval(failure.error)) {
-      await runMeter.endOnKeyApproval(failure.error);
+      await runMeter.stopOnKeyApproval(failure.error);
     }
     return refuse(failure.error, url);
   };

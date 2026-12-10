@@ -64,6 +64,9 @@ const ORG_ADMIN = '@org-admin:localhost';
 const READER = '@reader:localhost';
 const TEACHER = '@teacher:localhost';
 const COLLEAGUE = '@colleague:localhost';
+// Reads both realms, so may ask the Org realm's policy card about the
+// Education realm's files.
+const POLICY_AUTHOR = '@policy-author:localhost';
 
 const REALM_POLICY = {
   module: rri('@cardstack/catalog/realm-policy/realm-policy'),
@@ -303,10 +306,14 @@ module(basename(import.meta.filename), function (hooks) {
             'bulletins/b2.json': card(relative.bulletin, {
               body: 'The library opens at eight',
             }),
+            'bulletins/term-2026.1.json': card(relative.bulletin, {
+              body: 'Picture day, second notice',
+            }),
           },
           permissions: {
             [ADMIN]: ['read', 'write', 'realm-owner'],
             [READER]: ['read'],
+            [POLICY_AUTHOR]: ['read'],
           },
         },
         {
@@ -318,6 +325,7 @@ module(basename(import.meta.filename), function (hooks) {
           },
           permissions: {
             [ORG_ADMIN]: ['read', 'write', 'realm-owner'],
+            [POLICY_AUTHOR]: ['read'],
           },
         },
       ],
@@ -479,6 +487,59 @@ module(basename(import.meta.filename), function (hooks) {
       realmConfigCardJSON({ name: 'Education', policy: `${ORG}${card}` }),
     );
     await education.indexing();
+  }
+
+  type Question = {
+    actor: string;
+    target: string;
+    operation: string;
+    unstored?: { type: { module: string; name: string }; path: string };
+  };
+
+  // Asks the policy card the Education realm names, as a policy author, what
+  // it decides for the question.
+  async function ask(question: Question) {
+    let card = (
+      JSON.parse((await stored('realm.json'))!) as {
+        data: { attributes: { policy?: string } };
+      }
+    ).data.attributes.policy!;
+    return await request
+      .post(`${new URL(ORG).pathname}_operations`)
+      .set('X-HTTP-Method-Override', 'QUERY')
+      .set('Accept', SupportedMimeType.BoxelOperations)
+      .set('Content-Type', SupportedMimeType.BoxelOperations)
+      .set('Authorization', `Bearer ${createJWT(org, POLICY_AUTHOR, ['read'])}`)
+      .send(
+        JSON.stringify({
+          'boxel:operations': [
+            {
+              op: 'invoke',
+              'boxel:name': 'explain',
+              href: card,
+              data: question,
+            },
+          ],
+        }),
+      );
+  }
+
+  async function explain(question: Question) {
+    let response = await ask(question);
+    if (response.status !== 200) {
+      throw new Error(
+        `explain(${JSON.stringify(question)}) answered ${status(response)}`,
+      );
+    }
+    return (
+      response.body as {
+        'atomic:results': {
+          decision: string;
+          reason: string;
+          target: string;
+        }[];
+      }
+    )['atomic:results'][0];
   }
 
   function status(response: Response) {
@@ -1132,6 +1193,89 @@ module(basename(import.meta.filename), function (hooks) {
         decisions.map(({ outcome, reason }) => [outcome, reason]),
         [['deny', 'automation-script']],
         'the gate names the switched-on automation as the reason',
+      );
+    });
+
+    test('explain answers for the script as the file it is, with the refusal a write gets', async function (assert) {
+      await pointAt('policies/files');
+      let script = `${EDUCATION}scripts/nightly.js`;
+      let before = await explain({
+        actor: TEACHER,
+        target: script,
+        operation: 'update',
+      });
+      assert.deepEqual(
+        [before.target, before.decision, before.reason],
+        [script, 'allowed', 'granted'],
+        'a grant on TsFileDef admits an update of a script no automation has switched on',
+      );
+
+      await switchOn();
+      let after = await explain({
+        actor: TEACHER,
+        target: script,
+        operation: 'update',
+      });
+      assert.deepEqual(
+        [after.decision, after.reason],
+        ['denied', 'automation-script'],
+        'the switched-on automation is named as the reason',
+      );
+      let atPath = await explain({
+        actor: TEACHER,
+        target: EDUCATION,
+        operation: 'update',
+        unstored: { type: TS_FILE_DEF, path: 'scripts/nightly.js' },
+      });
+      assert.deepEqual(
+        [atPath.target, atPath.decision, atPath.reason],
+        [script, 'denied', 'automation-script'],
+        'a question naming the type at the script’s path is answered as the stored script is',
+      );
+      let written = await writeSource(
+        'scripts/nightly.js',
+        AUTH.teacher(),
+        '// grantee\n',
+      );
+      assert.strictEqual(
+        written.status,
+        404,
+        `as the write itself is refused: ${status(written)}`,
+      );
+
+      let stylesheet = await explain({
+        actor: TEACHER,
+        target: `${EDUCATION}styles.css`,
+        operation: 'update',
+      });
+      assert.deepEqual(
+        [stylesheet.decision, stylesheet.reason],
+        ['allowed', 'granted'],
+        'a file whose extension names no file def of its own is explained as a file too',
+      );
+      let missing = await ask({
+        actor: TEACHER,
+        target: `${EDUCATION}scripts/missing.js`,
+        operation: 'update',
+      });
+      assert.strictEqual(
+        missing.status,
+        404,
+        `a path with nothing stored at it is still not found: ${status(missing)}`,
+      );
+    });
+
+    test('explain answers about a card whose id carries a dot as the card', async function (assert) {
+      let bulletin = `${EDUCATION}bulletins/term-2026.1`;
+      let explained = await explain({
+        actor: TEACHER,
+        target: bulletin,
+        operation: 'update',
+      });
+      assert.deepEqual(
+        [explained.target, explained.decision, explained.reason],
+        [bulletin, 'allowed', 'granted'],
+        'the grant on Bulletin admits the update, so the id is judged as the card its index row holds',
       );
     });
 

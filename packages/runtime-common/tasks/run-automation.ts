@@ -51,6 +51,7 @@ import { chargeAutomationRun } from '../automation-run-charge.ts';
 import {
   addAutomationRunTabTime,
   finishAutomationRun,
+  automationRunHoldsOnRefusal,
   getAutomationRun,
   returnAutomationRunToWaiting,
   recordAutomationRunAdmitted,
@@ -64,6 +65,7 @@ import {
   type AutomationRunOutcome,
 } from '../automation-runs.ts';
 import type { DBAdapter } from '../db.ts';
+import { isSessionRevoked } from '../db-queries/user-queries.ts';
 import type { MeteredCharges } from '../metered-charges.ts';
 import type { DefinitionLookup } from '../definition-lookup.ts';
 import { dbAdapterQuerier, param, query } from '../expression.ts';
@@ -665,6 +667,9 @@ async function attemptRun(
     commit: true,
     now: mintedAt,
   });
+  // No earlier than the token's own issue time, which is in whole seconds:
+  // a revocation after it refuses the token's calls.
+  let tokenIssuedBy = Math.floor(Date.now() / 1000);
   let redact = (text: string) => text.split(token).join('[REDACTED]');
 
   // The script: read with the run's token, so the read is the run's own and
@@ -897,6 +902,36 @@ async function attemptRun(
   emitAutomationRunEvent(() =>
     scriptEvent(ids, tabStartedAt, tabMs, answered, answer),
   );
+  if (waited) {
+    // A call the pass made was refused for a key approval, or for the person
+    // the run acts as losing direct write or their sessions, and the realm server put the run back to waiting rather than ending it
+    // (`holdWaitedAutomationRunOnRefusal`), which stopped the script. Nothing
+    // the pass staged lands, whatever the tab answered.
+    let current = await getAutomationRun(dbAdapter, runId);
+    if (current?.state === 'waiting' && current.attempt === attempt) {
+      log.info(`${tag} held: a call its pass made was refused`);
+      return { state: 'waiting' };
+    }
+  }
+  if (
+    waited &&
+    (await isSessionRevoked(dbAdapter, run.actsAs, tokenIssuedBy)) &&
+    (await automationRunHoldsOnRefusal(dbAdapter, runId))
+  ) {
+    // The sessions of the person the run acts as were revoked while the pass
+    // ran, so the realm server refused the pass's calls, and would refuse
+    // its commit: its tab stopped the script, or the script caught the
+    // refusal. The run waits with its batch's results rather than ending
+    // (ADR 030 §1.5); its next pass's admission refuses the revocation, and
+    // pauses its automation or ends it. A pass that has sent a `callApi`
+    // call or an AI request isn't held, since its next pass would send it
+    // again (ADR 030 §1.6): it ends as a first pass does.
+    return await hold(
+      'session-revoked',
+      'Boxel revoked the sessions of the person the run acts as while its pass ran',
+      { atAdmission: false },
+    );
+  }
   if (
     waited &&
     result?.status === 'ready' &&

@@ -2696,6 +2696,40 @@ module(basename(import.meta.filename), function (hooks) {
         assert.strictEqual(row?.nextRun, null);
       });
 
+      test('a call refused for a key approval puts a run that has waited on a batch back to waiting, and moves the automation to waiting for key approval', async function (assert) {
+        await switchOnApproved();
+        let { version } = await keyApprovalsOf(KEYED);
+        let { token, run } = await runReading(KEYED, OWNER, version);
+        // This pass is a later one: an earlier pass's batch left its base, and
+        // its wait left the job input the next pass starts from.
+        await dbAdapter.execute(
+          `UPDATE automation_runs SET overlay_base_attempt = attempt WHERE id = $1`,
+          { bind: [run.id] },
+        );
+        await dbAdapter.execute(
+          `INSERT INTO automation_run_journals (run_id, entries, chars, job_input) VALUES ($1, '[]'::jsonb, 0, '{}'::jsonb)`,
+          { bind: [run.id] },
+        );
+        await dbAdapter.execute(
+          `DELETE FROM automation_key_approvals WHERE automation_id = $1`,
+          { bind: [automationId(KEYED)] },
+        );
+        let body = await invokeAs(token, 'list');
+        assert.strictEqual(
+          body.errors?.[0]?.code,
+          'key-approval-ended',
+          JSON.stringify(body),
+        );
+        let held = await getAutomationRun(dbAdapter, run.id);
+        assert.deepEqual(
+          [held?.state, held?.errorReason, held?.overlayBaseAttempt],
+          ['waiting', null, run.attempt],
+          'the run waits with the base its batch left',
+        );
+        let row = await getAutomation(dbAdapter, automationId(KEYED));
+        assert.strictEqual(row?.state, 'waiting-for-key-approval');
+      });
+
       test('an edit between the attempt’s read and the realm’s check is compared against the attempt’s read', async function (assert) {
         await switchOnApproved();
         let { version } = await keyApprovalsOf(KEYED);
