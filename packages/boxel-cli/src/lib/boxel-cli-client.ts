@@ -316,14 +316,22 @@ export class BoxelCLIClient {
    * Execute a Boxel host command on the realm server via the `_run-command`
    * endpoint, with the profile's realm-server token: a session on a profile
    * signed in with Matrix, the access token on one signed in with OAuth.
+   * The command's tab holds a session for `realmUrl` and for each realm in
+   * `options.realms`, and for no other realm the user can reach.
    */
   async runCommand(
     realmServerUrl: string,
     realmUrl: string,
     command: string,
     commandInput?: Record<string, unknown>,
+    options?: {
+      // Realms besides `realmUrl` the command holds a session for, each held
+      // to the profile user's permissions there.
+      realms?: string[];
+    },
   ): Promise<RunCommandResult> {
     let url = `${ensureTrailingSlash(realmServerUrl)}_run-command`;
+    let realms = options?.realms ?? [];
     let body = {
       data: {
         type: 'run-command',
@@ -331,6 +339,7 @@ export class BoxelCLIClient {
           realmURL: realmUrl,
           command,
           commandInput: commandInput ?? null,
+          ...(realms.length > 0 ? { realms } : {}),
         },
       },
     };
