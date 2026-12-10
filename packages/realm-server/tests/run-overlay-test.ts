@@ -1457,21 +1457,25 @@ export class Friend extends CardDef {
       assert.strictEqual(response.headers.get('cache-control'), 'no-store');
       assert.strictEqual(response.headers.get('etag'), null);
     }
-    let conditional = (await realm.handle(
-      new Request(`${realmURL.href}memos/m1`, {
-        method: 'HEAD',
-        headers: {
-          Accept: SupportedMimeType.CardJson,
-          Authorization: `Bearer ${token}`,
-          'If-None-Match': before.headers.get('etag')!,
-        },
-      }),
-    ))!;
-    assert.strictEqual(
-      conditional.status,
-      200,
-      'a HEAD with the validator it read before the removal is not a 304',
-    );
+    for (let method of ['GET', 'HEAD']) {
+      let conditional = (await realm.handle(
+        new Request(`${realmURL.href}memos/m1`, {
+          method,
+          headers: {
+            Accept: SupportedMimeType.CardJson,
+            Authorization: `Bearer ${token}`,
+            'If-None-Match': before.headers.get('etag')!,
+          },
+        }),
+      ))!;
+      assert.strictEqual(
+        conditional.status,
+        200,
+        `a ${method} with the validator it read before the removal is not a 304`,
+      );
+      assert.strictEqual(conditional.headers.get('etag'), null);
+      assert.strictEqual(conditional.headers.get('cache-control'), 'no-store');
+    }
   });
 
   test('a run’s html, markdown and capture reads of a card or file it staged are refused, since only indexing renders', async function (assert) {

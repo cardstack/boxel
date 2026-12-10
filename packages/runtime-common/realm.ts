@@ -23267,9 +23267,19 @@ export class Realm {
       // response cache from an assembly made for another caller. So neither
       // is taken for them.
       let coarseDeclined = this.#readDeclined(requestContext);
-      let ifNoneMatch = coarseDeclined.coarseDeclined
-        ? null
-        : request.headers.get('if-none-match');
+      // A run that has staged a removal is sent its own document, which no
+      // validator describes (see `runBody` below), so the conditional 304
+      // is not taken for it either: a validator it read before the removal
+      // would otherwise answer with the document it has since changed.
+      let run = this.#runOverlay(requestContext);
+      let runHasRemovals =
+        run !== undefined &&
+        (await runOverlayRemovedPathsUnder(this.#dbAdapter, run, '')).length >
+          0;
+      let ifNoneMatch =
+        coarseDeclined.coarseDeclined || runHasRemovals
+          ? null
+          : request.headers.get('if-none-match');
       let documentCache = coarseDeclined.coarseDeclined
         ? undefined
         : this.#cardDocumentCache;
@@ -23456,10 +23466,8 @@ export class Realm {
       // A run reads its own removals: a linked card it removed isn't among
       // the document's `included`, as a search leaves it out. That document
       // is the run's alone, so it carries no validator and isn't kept.
-      let run = this.#runOverlay(requestContext);
       let runBody =
-        run &&
-        (await runOverlayRemovedPathsUnder(this.#dbAdapter, run, '')).length > 0
+        run && runHasRemovals
           ? JSON.stringify(
               await this.#withoutRunRemovals(run, JSON.parse(assembly.body)),
               null,
