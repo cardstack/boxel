@@ -3584,8 +3584,8 @@ export interface AutomationRunCall {
   automationId: RealmResourceIdentifier;
   // The Matrix user id of the run's identity.
   actsAs: string;
-  // Set in a realm the run may only read: one its cards' modules load from,
-  // or another realm its card names for it to read.
+  // Set in a realm the run may only read: the base or catalog realm, or
+  // another realm its card names for it to read.
   readOnly: boolean;
   // Set in the automation's own realm. Unset in another realm, whether the
   // run may only read it or its card gives it `write` (ADR 026 §1.6).
@@ -11498,9 +11498,10 @@ export class Realm {
   // here, whichever entry point it arrived at, and a request without one is
   // refused, so nothing but a run token reaches automation mode. The call is
   // admitted only while the run's row says the run is running and owned by
-  // the attempt the token was minted for, and only in the run's own realm or,
-  // for a read, a realm its cards' modules load from, and only while the
-  // person the run acts as is a direct writer of the run's realm. It then
+  // the attempt the token was minted for; only in the run's own realm, the
+  // base or catalog realm for a read, or a realm its card names, with the
+  // access the card gives it (ADR 026 §1.6); and only while the person the
+  // run acts as is a direct writer of the run's realm. It then
   // takes the permission check as that person, and a `callApi` in it is
   // an automation call, which a binding approved for automations fills.
   handleAutomation = async (

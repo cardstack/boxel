@@ -105,8 +105,8 @@ export default class RunAutomationTool extends HostBaseTool<
       };
     };
     let runId = typeof run?.id === 'string' ? run.id : 'unknown';
-    // The other realms the token lets the run read: the realms its cards'
-    // modules load from, and the realms the automation's card names (ADR 026
+    // The other realms the token lets the run read: the base and catalog
+    // realms, and the realms the automation's card names (ADR 026
     // §1.6). The realm each read reaches checks the token again.
     let strings = (list: unknown) =>
       Array.isArray(list)

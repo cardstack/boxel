@@ -121,7 +121,7 @@ export type MintRunToken = (args: {
   now?: number;
 }) => string;
 
-// The realms a run's cards' modules load from, which its token lets it read.
+// The base and catalog realms, which every run's token lets it read.
 // Each realm resolves the prefix form through its own mappings.
 export const RUN_READ_REALMS = ['@cardstack/base/', '@cardstack/catalog/'];
 
