@@ -37,6 +37,7 @@ import {
   setupDB,
   setupTestDatabaseTemplate,
   testCreatePrerenderAuth,
+  testRealmServerMatrixUserId,
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
@@ -618,6 +619,38 @@ module(basename(import.meta.filename), function (hooks) {
         ),
         [true, true],
         'the librarian may read the note and delete it',
+      );
+    });
+
+    test('a caller assuming a user is checked as that user throughout', async function (assert) {
+      // The realm server's own user may act as anyone. The check is admitted
+      // as a read anyone may make, which judges nobody, so its write lane is
+      // where the assumed user is first honoured. The pairs, the search
+      // principal and the recorded actor all name that user, not nobody.
+      let checks: CapabilityCheckEvent[] = [];
+      setCapabilityCheckSink((event) => checks.push(event));
+      let response = await request
+        .post(`${path(LIBRARY)}_capabilities`)
+        .set('Accept', SupportedMimeType.JSON)
+        .set('Content-Type', SupportedMimeType.JSON)
+        .set(
+          'Authorization',
+          `Bearer ${createJWT(library, testRealmServerMatrixUserId, ['assume-user'])}`,
+        )
+        .set('X-Boxel-Assume-User', LIBRARIAN)
+        .send({ checks: PAIRS });
+      assert.strictEqual(response.status, 200);
+      assert.deepEqual(
+        (response.body as { checks: CapabilityAnswer[] }).checks.map(
+          (answer) => answer.allowed,
+        ),
+        [true, true],
+        'the librarian may read the note and delete it',
+      );
+      assert.strictEqual(
+        checks[0]?.actor,
+        LIBRARIAN,
+        'the check is recorded as the librarian’s',
       );
     });
 
