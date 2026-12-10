@@ -74,6 +74,12 @@ export interface UserRequester {
     clientId: string;
     scopes: readonly string[];
   };
+  // The `secure_sessions` row a realm-server session signed in on the secure
+  // origin names (ADR 005 §1.2). Set only from a session token that carries
+  // the secure-session claim, which only a sign-in on the secure origin
+  // mints; never for an OAuth caller or a tab token (ADR 021 §1.6). Whether
+  // the row is still live is the realm server's Clear's to ask.
+  secureSession?: string;
   limits: RequesterLimits;
 }
 

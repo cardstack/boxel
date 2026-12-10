@@ -18,6 +18,7 @@ import {
   buildRegistry,
 } from '../../lib/oauth-provider/registry.ts';
 import type { ListWorkspacesHost } from '../../realm-procedures/procedures/list-workspaces.ts';
+import type { ClearedDeps } from '../../middleware/cleared.ts';
 import {
   matrixRegistrationSecret,
   matrixURL,
@@ -111,16 +112,23 @@ export function testMatrixClient(serverName = 'localhost'): MatrixClient {
   });
 }
 
-// The host the route's adapter hands `listWorkspaces` on a server at
-// `issuer`: the list's deps and the Boxel API's scopes.
-export function listWorkspacesHost(
+// The host the route's adapter hands `listWorkspaces`.
+export function listWorkspacesHost(dbAdapter: DBAdapter): ListWorkspacesHost {
+  return { dbAdapter, matrixClient: testMatrixClient() };
+}
+
+// What the route's `cleared` middleware hands the realm server's Clear on a
+// server at `issuer`: the database, the test homeserver's name, and the Boxel
+// API's scopes and challenge.
+export function clearedDepsFor(
   dbAdapter: DBAdapter,
   issuer: string,
-): ListWorkspacesHost {
+): ClearedDeps {
   let resource = boxelApiResource(buildRegistry(issuer), issuer);
   return {
     dbAdapter,
-    matrixClient: testMatrixClient(),
+    matrixServerName: testMatrixClient().serverName,
+    serverURL: issuer,
     oauthResource: {
       scopes: resource.scopes,
       challenge: (options) => bearerChallenge(issuer, resource, options),
