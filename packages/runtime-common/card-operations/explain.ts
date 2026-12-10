@@ -1358,6 +1358,11 @@ type StoredAs = 'card' | 'file';
 // realm stores (module source in `.js`, a `.css`). So a file is explained, and
 // gated, as the file it is whatever its extension, and a card id carrying a
 // dot is still the card.
+//
+// For a file the extension table doesn't name, the verbatim write routes are
+// the ones that write it, so its `update` is answered as they decide it. The
+// operations envelope judges such a path by its extension, as a card, and
+// refuses the update.
 async function storedAs(
   core: OperationCore,
   target: OperationTarget & { kind: 'instance' },
