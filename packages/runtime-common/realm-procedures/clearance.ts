@@ -16,7 +16,7 @@ import {
   type ArchivedRealmError,
   type CoarseRefusal,
 } from '../router.ts';
-import type { Level } from './contract.ts';
+import type { BaseClearance, ClearOutcome, Level } from './contract.ts';
 import {
   coarseRefusalKindOf,
   reasonOfThrown,
@@ -70,17 +70,14 @@ export type Answer =
 // decided, the realm's permission rows, and what the procedure needs to run
 // under it: the deferred archived seal, the admitted run, the admitted
 // anonymous caller, and the inputs the policy gate takes.
-export interface Clearance {
-  requester: Requester;
-  // The user the call acts as. The requester's bearer, except under
-  // assume-user, where it is the assumed user. Unset when the call
-  // authenticated nobody.
-  effectiveUser?: string;
+// The requester, the user the call acts as and the level are the base's
+// (`BaseClearance`). On a realm the user the call acts as is the requester's
+// bearer, except under assume-user, where it is the assumed user.
+export interface Clearance extends BaseClearance {
   // The user the call's credential vouches for as themselves: verified end
   // to end, not revoked, not delegated, not assumed. Authority only where a
   // realm has to know the caller as someone another realm would accept.
   principal?: string;
-  level: Level;
   coarse: CoarseVerdict;
   // The realm's permission rows the call was judged against.
   rows: RealmPermissions;
@@ -114,7 +111,7 @@ export type ClearanceView = Omit<Clearance, 'ask'>;
 
 // What Clear produces for a call: the clearance it grants, or its refusal.
 // Tell them apart with `isRefusal`.
-export type Outcome = Clearance | Refusal;
+export type Outcome = ClearOutcome<Clearance>;
 
 // The refusal a request context describes, for a refusal the realm's
 // pipeline threw as a class while judging a call at `level`: the thrown
