@@ -837,9 +837,6 @@ export function translateAtHostURLs(
       }
       await next();
       await backMapAtRealmURL(ctxt, resolver);
-      // After the back-mapping, so that stored HTML names the realm's URL
-      // where it names a URL it was rendered against, and from there the
-      // host URL.
       if (translators.length > 0) {
         await translateResponse(ctxt, translators);
       }

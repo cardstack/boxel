@@ -1246,6 +1246,32 @@ module(basename(import.meta.filename), function () {
         `${SPACE_HOST_URL}about`,
         "a card's data names the host URL, as the realm's own search on it does",
       );
+
+      // A page on any other host URL redirects to the canonical one, so a
+      // site's app names the canonical host URL.
+      let atCanonical = await federatedSearch(
+        CANONICAL_HOST_URL,
+        `${CANONICAL_HOST_URL}person`,
+      );
+      assert.strictEqual(atCanonical.status, 200, atCanonical.text);
+      assert.deepEqual(
+        entryIds(atCanonical.text),
+        [`${CANONICAL_HOST_URL}person-1`, `${CANONICAL_HOST_URL}person-2`],
+        'the canonical host URL finds the same cards by their canonical host URLs',
+      );
+      assert.strictEqual(
+        attr(
+          htmlResource(atCanonical.text, `${CANONICAL_HOST_URL}person-1`),
+          /<a [^>]*data-person-fitted[^>]*>/,
+          'href',
+        ),
+        `${CANONICAL_HOST_URL}person-1`,
+        'a rendering links to the canonical host URL',
+      );
+      assert.false(
+        atCanonical.text.includes(realmURL.href),
+        'the realm URL appears nowhere in the response',
+      );
     });
 
     test('a federated search naming an address below a host URL finds no realm', async function (assert) {
