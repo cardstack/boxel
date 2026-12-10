@@ -7,12 +7,11 @@
 // Dropping a column only changes the catalog, so each table's ACCESS
 // EXCLUSIVE lock is held briefly.
 //
-// `down()` puts the columns back. An approval's `version_key` is filled with
-// its `capability_key` and its `call_api_calls` with its `callApiCalls`
-// ceiling (or the cap its `version` names), so the columns can be NOT NULL
-// again. Nothing compares either column, so these values only stand in for
-// the ones the approval was written with. A run's two columns stay null, as
-// they are for a run no attempt has recorded a version for.
+// `down()` puts the columns back as nullable, the shape
+// `migrations/1796910095272_relax-automation-approval-version-key-not-null.js`
+// gives them; reverting that migration fills an approval's pair and makes it
+// NOT NULL again. A run's two columns stay null, as they are for a run no
+// attempt has recorded a version for.
 //
 // The tables are server-only, and excluded from the SQLite schema dump.
 
@@ -41,22 +40,5 @@ exports.down = (pgm) => {
     ALTER TABLE automation_key_approvals
       ADD COLUMN IF NOT EXISTS version_key text,
       ADD COLUMN IF NOT EXISTS call_api_calls integer
-  `);
-  pgm.sql(`
-    UPDATE automation_key_approvals
-      SET version_key = COALESCE(version_key, capability_key, ''),
-          call_api_calls = COALESCE(
-            call_api_calls,
-            (caps ->> 'callApiCalls')::integer,
-            (version -> 'caps' ->> 'callApiCalls')::integer,
-            0
-          )
-      WHERE version_key IS NULL
-         OR call_api_calls IS NULL
-  `);
-  pgm.sql(`
-    ALTER TABLE automation_key_approvals
-      ALTER COLUMN version_key SET NOT NULL,
-      ALTER COLUMN call_api_calls SET NOT NULL
   `);
 };
