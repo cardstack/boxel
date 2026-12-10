@@ -441,7 +441,7 @@ interface LatestRun {
 
 // Each automation's latest run of its own that ended complete or as an error,
 // made since the automation's switch-on or last resume (`scheduled_since`): a
-// run its triggers started or a batch's follow-up, never a Preview or a Run
+// run its triggers started, never a Preview or a Run
 // now, which act as the person who clicked. A canceled run is left out, since
 // a pause cancels the runs after the one that tells why it paused. Each comes
 // with the operation its admission refused and the share that refused it,

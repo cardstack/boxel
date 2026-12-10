@@ -53,8 +53,9 @@ ADR 006 and ADR 024 §1.3.
 ### 1.1. The run's identity
 
 A run MUST act as one person, the run's identity: the payer for a scheduled
-run (cron, one-time or webhook), the person who clicked for Preview and Run
-now, and the submitting run's identity for a follow-up run. The payer MUST be
+run (cron, one-time or webhook), and the person who clicked for Preview and
+Run now. A run that waits on a batched-AI batch is resumed as the same run
+(ADR 028 §1.5), so it keeps its identity. The payer MUST be
 the direct writer who switched the automation on.
 
 ### 1.2. One token per run, for its realm alone
