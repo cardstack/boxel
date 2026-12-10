@@ -1391,10 +1391,10 @@ async function dropPassFiles(querier: Querier, run: AutomationRun) {
 // state, like the counts below. A run that has waited on a batch and was put
 // back to waiting while the pass ran (`holdWaitedAutomationRunOnRefusal`)
 // adds it to its passes' tab time too, so its next pass gets only what is
-// left of its time limit. A next pass that already started by then, which
-// the tick can do in the few seconds the held tab takes to stop, misses the
-// held pass's time; the run's passes count it again at its next wait, and a
-// run that finishes without one runs that much past its limit.
+// left of its time limit. The next pass's job shares this run's concurrency
+// lane, so it isn't claimed until this attempt's job ends. Only a job whose
+// reservation lapsed while its handler ran can let the next pass start
+// first, and that pass misses this time until its own wait.
 export async function addAutomationRunTabTime(
   dbAdapter: DBAdapter,
   id: string,

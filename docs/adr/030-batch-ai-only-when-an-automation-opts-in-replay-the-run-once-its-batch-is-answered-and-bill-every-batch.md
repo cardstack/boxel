@@ -123,14 +123,16 @@ resume MUST start each run the pause held: at once when its batch has
 reached a final state or its deadline has passed, and otherwise as §1.2
 says.
 
-A refusal during a later pass that only a person can fix (a key approval
-the script needs, or the run's identity losing direct write or its
-sessions) MUST put the run back to waiting in the same way, while the
+A refusal during a later pass for a key approval the script needs, or for
+the run's identity losing direct write or its sessions, MUST put the run
+back to waiting in the same way, while the
 pass's commit is unclaimed and the pass has sent nothing out of the realm
 that the run's journal doesn't hold: no `callApi` call and no AI request
 since the journal was last kept. A pass that has sent one MUST end, since
 its next pass would send it again (§1.6). The run's next pass MUST be admitted as any later pass is, so a
-refusal that still stands pauses its automation or ends it.
+refusal that still stands pauses its automation or ends it. A credential
+the vendor rejects MUST still end the run, since admission refuses
+`credential-rejected` too and holding the run would only put off its end.
 
 A resume MUST make the person who resumed the automation the identity of each
 run it holds, from the resume on: the run's later passes act as that person,
