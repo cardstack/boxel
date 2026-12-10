@@ -92,12 +92,15 @@ export async function realmsASubmissionReads(
       continue;
     }
     visited.add(id);
-    await noteRealmOf(id);
-    for (let dep of await indexedDependencies(network, realm, id)) {
+    let [deps, doc] = await Promise.all([
+      indexedDependencies(network, realm, id),
+      fetchCardDoc(network, id),
+      noteRealmOf(id),
+    ]);
+    for (let dep of deps) {
       reached.add(trimExecutableExtension(dep));
       await noteRealmOf(dep);
     }
-    let doc = await fetchCardDoc(network, id);
     if (!doc) {
       continue;
     }

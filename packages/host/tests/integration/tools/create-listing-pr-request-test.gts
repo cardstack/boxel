@@ -15,6 +15,7 @@ import { module, test } from 'qunit';
 import { isBotTriggerEvent, type Loader } from '@cardstack/runtime-common';
 
 import type MatrixService from '@cardstack/host/services/matrix-service';
+import type NetworkService from '@cardstack/host/services/network';
 import RealmService from '@cardstack/host/services/realm';
 import CreateListingPRRequestTool from '@cardstack/host/tools/bot-requests/create-listing-pr-request';
 import { realmsASubmissionReads } from '@cardstack/host/utils/submission-realms';
@@ -282,6 +283,39 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
         network: getService('network'),
         realm: getService('realm'),
         loader,
+      },
+    );
+    assert.deepEqual(
+      realms,
+      [testRealm2URL, testRealm4URL],
+      "the example's realm and the private realm its adopted module imports from are named",
+    );
+  });
+
+  test("walks a card's modules with the loader when its realm doesn't answer for its dependencies", async function (assert) {
+    // A network whose `_dependencies` requests all fail, so every realm past
+    // the card's own comes from the loader's walk.
+    let network = getService('network');
+    let refusing = new Proxy(network, {
+      get(target, prop) {
+        if (prop === 'authedFetch') {
+          return (input: RequestInfo | URL, init?: RequestInit) => {
+            let url = input instanceof Request ? input.url : String(input);
+            if (new URL(url).pathname.endsWith('/_dependencies')) {
+              return Promise.resolve(new Response(null, { status: 500 }));
+            }
+            return target.authedFetch(input, init);
+          };
+        }
+        return Reflect.get(target, prop, target);
+      },
+    }) as NetworkService;
+    let realms = await realmsASubmissionReads(
+      `${testRealmURL}Listing/example-listing`,
+      {
+        network: refusing,
+        realm: getService('realm'),
+        loader: getService('loader-service').loader,
       },
     );
     assert.deepEqual(
