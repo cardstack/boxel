@@ -278,6 +278,26 @@ export class Memo extends CardDef {
     };
   }
 
+  // A read of `path` as `accept`, through every route that answers one.
+  async function readAs(
+    token: string,
+    path: string,
+    accept: string,
+    method = 'GET',
+  ) {
+    let response = (await realm.handle(
+      new Request(`${realmURL.href}${path}`, {
+        method,
+        headers: { Accept: accept, Authorization: `Bearer ${token}` },
+      }),
+    ))!;
+    return {
+      status: response.status,
+      headers: response.headers,
+      text: await response.text(),
+    };
+  }
+
   async function readFileMeta(token: string, path: string) {
     let response = (await realm.handle(
       new Request(`${realmURL.href}${path}`, {
@@ -1239,6 +1259,301 @@ export class Friend extends CardDef {
       (await readCard(session(), 'people/ada')).data.attributes.name,
       'Ada',
     );
+  });
+
+  test('a run’s card+json HEAD and GET answer the card or file it staged', async function (assert) {
+    let { token } = await createAutomationRunToken(dbAdapter, realm, OWNER);
+    let realmHead = await readAs(
+      token,
+      'people/ada',
+      SupportedMimeType.CardJson,
+      'HEAD',
+    );
+    assert.strictEqual(realmHead.status, 200);
+    assert.ok(
+      realmHead.headers.get('etag'),
+      'a card the run has not staged is answered as the realm holds it',
+    );
+
+    let write = await writeText(
+      token,
+      'people/ada.json',
+      JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: { name: 'Ada Lovelace', nicknames: [] },
+          meta: { adoptsFrom: { module: '../person', name: 'Person' } },
+        },
+      }),
+    );
+    assert.strictEqual(write.status, 204, write.text);
+    let add = await atomic(token, [
+      {
+        op: 'add',
+        href: './people/grace.json',
+        data: {
+          type: 'card',
+          attributes: { name: 'Grace', nicknames: [] },
+          meta: { adoptsFrom: { module: '../person', name: 'Person' } },
+        },
+      },
+    ]);
+    assert.strictEqual(add.status, 201, add.text);
+
+    for (let path of ['people/ada', 'people/grace']) {
+      let get = await readAs(token, path, SupportedMimeType.CardJson);
+      let head = await readAs(token, path, SupportedMimeType.CardJson, 'HEAD');
+      assert.strictEqual(get.status, 200, get.text);
+      assert.strictEqual(head.status, 200, `${path}: the run finds the card`);
+      assert.strictEqual(head.text, '', `${path}: a HEAD has no body`);
+      for (let name of ['content-type', 'cache-control', 'etag']) {
+        assert.strictEqual(
+          head.headers.get(name),
+          get.headers.get(name),
+          `${path}: the HEAD's ${name} is the GET's`,
+        );
+      }
+      assert.strictEqual(head.headers.get('cache-control'), 'no-store');
+    }
+
+    let realmFileBefore = await readAs(
+      session(),
+      'notes.txt',
+      SupportedMimeType.CardJson,
+    );
+    assert.strictEqual(realmFileBefore.status, 200, realmFileBefore.text);
+    let files: [string, string][] = [
+      ['notes.txt', 'staged over the realm'],
+      ['drafts/plan.md', '# Plan'],
+    ];
+    for (let [path, content] of files) {
+      assert.strictEqual((await writeText(token, path, content)).status, 204);
+      let get = await readAs(token, path, SupportedMimeType.CardJson);
+      assert.strictEqual(get.status, 200, get.text);
+      assert.strictEqual(
+        JSON.parse(get.text).data.attributes.contentSize,
+        content.length,
+        `${path}: the GET describes the file the run staged`,
+      );
+      let head = await readAs(token, path, SupportedMimeType.CardJson, 'HEAD');
+      assert.strictEqual(head.status, 200, `${path}: the run finds the file`);
+      assert.strictEqual(head.text, '', `${path}: a HEAD has no body`);
+      for (let name of ['content-type', 'cache-control', 'etag']) {
+        assert.strictEqual(
+          head.headers.get(name),
+          get.headers.get(name),
+          `${path}: the HEAD's ${name} is the GET's`,
+        );
+      }
+      assert.strictEqual(head.headers.get('cache-control'), 'no-store');
+    }
+    let realmFile = await readAs(
+      session(),
+      'notes.txt',
+      SupportedMimeType.CardJson,
+    );
+    assert.deepEqual(
+      JSON.parse(realmFile.text).data.attributes,
+      JSON.parse(realmFileBefore.text).data.attributes,
+      'an ordinary reader is described the realm’s file, as before the run staged it',
+    );
+    assert.strictEqual(
+      (await readAs(session(), 'drafts/plan.md', SupportedMimeType.CardJson))
+        .status,
+      404,
+      'an ordinary reader finds no file the run created',
+    );
+
+    let notACard = await writeText(token, 'people/ada.json', 'not a document');
+    assert.strictEqual(notACard.status, 204, notACard.text);
+    assert.strictEqual(
+      (await readAs(token, 'people/ada', SupportedMimeType.CardJson, 'HEAD'))
+        .status,
+      422,
+      'a staged file that isn’t a card document is refused, as the GET refuses it',
+    );
+
+    let other = await readAs(
+      session(),
+      'people/ada',
+      SupportedMimeType.CardJson,
+      'HEAD',
+    );
+    assert.strictEqual(other.status, 200);
+    assert.strictEqual(
+      other.headers.get('etag'),
+      realmHead.headers.get('etag'),
+      'an ordinary reader is answered with the realm’s card',
+    );
+    assert.strictEqual(
+      (
+        await readAs(
+          session(),
+          'people/grace',
+          SupportedMimeType.CardJson,
+          'HEAD',
+        )
+      ).status,
+      404,
+      'an ordinary reader finds no card the run created',
+    );
+  });
+
+  test('a run’s reads of a card or file it staged the removal of answer 404, and its card HEAD sends no validator once it has staged a removal', async function (assert) {
+    let { token } = await createAutomationRunToken(dbAdapter, realm, OWNER);
+    let before = await readAs(token, 'memos/m1', SupportedMimeType.CardJson);
+    assert.strictEqual(before.status, 200, before.text);
+    assert.ok(
+      before.headers.get('etag'),
+      'before staging a removal, the run is sent the realm’s validator',
+    );
+
+    assert.strictEqual(
+      (await remove(token, 'people/ada', SupportedMimeType.CardJson)).status,
+      204,
+    );
+    assert.strictEqual((await remove(token, 'notes.txt', SOURCE)).status, 204);
+
+    let reads: [string, string, string?][] = [
+      ['people/ada', SupportedMimeType.CardJson],
+      ['people/ada', SupportedMimeType.CardJson, 'HEAD'],
+      ['people/ada', SupportedMimeType.CardHtml],
+      ['people/ada', SupportedMimeType.Markdown],
+      ['_capture/people/ada?name=thumb', '*/*'],
+      ['notes.txt', SupportedMimeType.CardJson],
+      ['notes.txt', SupportedMimeType.CardJson, 'HEAD'],
+      ['notes.txt', SupportedMimeType.FileMetaHtml],
+      ['notes.txt', SupportedMimeType.Markdown],
+      ['_capture/notes.txt?name=thumb', '*/*'],
+    ];
+    for (let [path, accept, method] of reads) {
+      assert.strictEqual(
+        (await readAs(token, path, accept, method)).status,
+        404,
+        `${method ?? 'GET'} ${path} as ${accept}: the run sees nothing there`,
+      );
+    }
+    for (let [path, accept] of [
+      ['people/ada', SupportedMimeType.CardJson],
+      ['notes.txt', SupportedMimeType.CardJson],
+    ]) {
+      assert.strictEqual(
+        (await readAs(session(), path, accept)).status,
+        200,
+        `${path}: an ordinary reader still finds the realm’s version`,
+      );
+    }
+
+    let get = await readAs(token, 'memos/m1', SupportedMimeType.CardJson);
+    let head = await readAs(
+      token,
+      'memos/m1',
+      SupportedMimeType.CardJson,
+      'HEAD',
+    );
+    assert.strictEqual(get.status, 200, get.text);
+    assert.strictEqual(head.status, 200);
+    for (let response of [get, head]) {
+      assert.strictEqual(response.headers.get('cache-control'), 'no-store');
+      assert.strictEqual(response.headers.get('etag'), null);
+    }
+    for (let method of ['GET', 'HEAD']) {
+      let conditional = (await realm.handle(
+        new Request(`${realmURL.href}memos/m1`, {
+          method,
+          headers: {
+            Accept: SupportedMimeType.CardJson,
+            Authorization: `Bearer ${token}`,
+            'If-None-Match': before.headers.get('etag')!,
+          },
+        }),
+      ))!;
+      assert.strictEqual(
+        conditional.status,
+        200,
+        `a ${method} with the validator it read before the removal is not a 304`,
+      );
+      assert.strictEqual(conditional.headers.get('etag'), null);
+      assert.strictEqual(conditional.headers.get('cache-control'), 'no-store');
+    }
+  });
+
+  test('a run’s html, markdown and capture reads of a card or file it staged are refused, since only indexing renders', async function (assert) {
+    let { token } = await createAutomationRunToken(dbAdapter, realm, OWNER);
+    let reads: [string, string][] = [
+      ['people/ada', SupportedMimeType.CardHtml],
+      ['people/ada', SupportedMimeType.Markdown],
+      ['people/grace', SupportedMimeType.CardHtml],
+      ['people/grace', SupportedMimeType.Markdown],
+      ['notes.txt', SupportedMimeType.FileMetaHtml],
+      ['notes.txt', SupportedMimeType.Markdown],
+      ['drafts/plan.md', SupportedMimeType.FileMetaHtml],
+      ['drafts/plan.md', SupportedMimeType.Markdown],
+      ['_capture/people/ada?name=thumb', '*/*'],
+      ['_capture/people/grace?name=thumb', '*/*'],
+      ['_capture/notes.txt?name=thumb', '*/*'],
+    ];
+    let realmStatus = new Map<string, number>();
+    for (let [path, accept] of reads) {
+      let ordinary = await readAs(session(), path, accept);
+      realmStatus.set(`${path} ${accept}`, ordinary.status);
+      assert.strictEqual(
+        (await readAs(token, path, accept)).status,
+        ordinary.status,
+        `${path} as ${accept}: a path the run has not staged is answered as the realm answers it`,
+      );
+    }
+
+    let write = await writeText(
+      token,
+      'people/ada.json',
+      JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: { name: 'Ada Lovelace', nicknames: [] },
+          meta: { adoptsFrom: { module: '../person', name: 'Person' } },
+        },
+      }),
+    );
+    assert.strictEqual(write.status, 204, write.text);
+    let add = await atomic(token, [
+      {
+        op: 'add',
+        href: './people/grace.json',
+        data: {
+          type: 'card',
+          attributes: { name: 'Grace', nicknames: [] },
+          meta: { adoptsFrom: { module: '../person', name: 'Person' } },
+        },
+      },
+    ]);
+    assert.strictEqual(add.status, 201, add.text);
+    assert.strictEqual(
+      (await writeText(token, 'notes.txt', 'staged over the realm')).status,
+      204,
+    );
+    assert.strictEqual(
+      (await writeText(token, 'drafts/plan.md', '# Plan')).status,
+      204,
+    );
+
+    for (let [path, accept] of reads) {
+      let staged = await readAs(token, path, accept);
+      assert.strictEqual(
+        staged.status,
+        406,
+        `${path} as ${accept}: the run's staged version has no rendering`,
+      );
+      assert.ok(
+        staged.text.includes('this run staged'),
+        `${path} as ${accept}: the refusal says why: ${staged.text}`,
+      );
+      assert.strictEqual(
+        (await readAs(session(), path, accept)).status,
+        realmStatus.get(`${path} ${accept}`),
+        `${path} as ${accept}: an ordinary reader is answered as the realm answers`,
+      );
+    }
   });
 
   test('a run’s read entry of a file it staged answers the staged file’s metadata', async function (assert) {

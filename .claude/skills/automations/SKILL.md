@@ -488,7 +488,7 @@ An automation whose own runs keep failing pauses itself with `repeated-failures`
 - **The streak is read from the runs, never stored.** `readAutomationFailures(querier, automationId)` counts the automation's runs that ended as `error` after its latest `complete` one, ordered by `finished_at`, and returns that count (`inARow`) and the latest of them (`last`: run id, `error_reason`, `error_message`, `finished_at`). So a complete run resets it, and a run recorded as an error whose commit lands after all (`recordAutomationRunCommitted` makes it complete) ends it too.
 - **Only the automation's own runs count:** runs its triggers started. A Preview (`dry_run`) and a Run now (trigger `manual`) are a person's runs, acting as and charged to them whether or not the automation is on, so they neither extend nor break the streak. Nor does a canceled run, or a failed run whose reason is in either of two lists:
   - `SPENDING_REFUSAL_REASONS` (`insufficient-credits`, `daily-credit-cap-reached`, `monthly-credit-cap-reached`, `pricing-unavailable`): admission refused the run for the payer's spending, and the automation waits for credits instead and runs again once the payer can pay.
-  - `PLATFORM_FAILURE_REASONS` (`account-unverifiable`, `run-admission-failed`, `run-failed`, `commit-failed`, `commit-interrupted`, `job-lost`, `dry-run-mismatch`): the platform failed the run, not the automation. A Matrix, prerender, realm or worker outage fails every automation's runs this way, and counting them would pause every automation that runs during it. A realm call that fails on its own terms ends its run as `call-failed`, which counts; the tab answers `run-failed` instead when the platform failed any request the run made (_The tab_ says how the tab tells).
+  - `PLATFORM_FAILURE_REASONS` (`account-unverifiable`, `run-admission-failed`, `run-failed`, `commit-failed`, `commit-interrupted`, `job-lost`, `dry-run-mismatch`, `script-end-unconfirmed`): the platform failed the run, not the automation. A Matrix, prerender, realm or worker outage fails every automation's runs this way, and counting them would pause every automation that runs during it. A realm call that fails on its own terms ends its run as `call-failed`, which counts; the tab answers `run-failed` instead when the platform failed any request the run made (_The tab_ says how the tab tells).
 - **Resuming clears it.** Only runs created at or after the row's `failures_since` count, and switch-on and resume set it.
 - **`pauseAfterRepeatedFailures(dbAdapter, automationId, { failuresBeforePause }, reporters)`** locks the row, reads the streak and pauses once it reaches `failuresBeforePause` (default `AUTOMATION_FAILURES_BEFORE_PAUSE`, 5), cancelling the pending run as every pause does. Like the other pauses it runs in `withChanges`, so `reporters` hear about the paused automation and each canceled run once the pause commits. Only an active automation, or one waiting for credits, pauses: one already paused keeps its reason, and one _done_ has no runs left to stop. It returns `{ automation, paused }`, where `paused` says whether this call paused it. Since the streak is read from the runs, calling it again, or for a run that didn't fail, changes nothing.
 - **Who asks.** The worker's `runAutomationAttempt` asks after every attempt whose run has ended as an error, however it ended: the attempt's own finish, or the realm server ending the run at a cap or a refused credential. The threshold comes from `AutomationAttemptContext.failuresBeforePause`. Reconcile asks too, after each lost run it ends as an error and once it has let go of the automation's row (the pause takes the row itself). Its `job-lost` never counts, so the ask only pauses an automation whose streak an earlier run's attempt reached without getting to ask. Anything else that ends an automation's run with a reason that counts calls it too; a call that is missed is made up by the next failed run's.
@@ -1121,8 +1121,9 @@ worker keeps it and never hands it to the tab. `Realm.handleAutomation`
 admits it at `/_run-commit` and `/_run-commit-check` only, under every check
 a run token's call takes, and refuses the token the tab holds at both (403),
 so page code in the run's tab, which can reach that token, holds no token
-that commits (ADR 025 §1.4). The worker learns that the script finished from
-the tab's own answer, a gap ADR 025's remediation file lists. The realm server's own run-token routes refuse the commit token
+that commits (ADR 025 §1.4). The worker commits only when the answer's
+`scriptEnded` is `complete`, which comes from the host through the tab's run
+channel, not from the page (_The run channel_). The realm server's own run-token routes refuse the commit token
 (`verifyRunToken`). `Realm.commitRunOverlay` refuses anything but
 the run's own call in its own realm or a realm in `run.writeRealms` (403
 `not-a-run`); the call was admitted as the run's identity under their
@@ -2366,6 +2367,10 @@ for a run row its trigger has already made with `createAutomationRun`:
    - `complete`, Preview (the row's `dry_run`, or the job's `dryRun`):
      finishes complete without a commit, which copies the staged files out
      as the Preview's batch and discards the overlay;
+   - `complete` or `waiting` whose `scriptEnded` doesn't match it (_The run
+     channel_), a Preview's too: finishes the run as an error,
+     `script-end-unconfirmed`, and nothing it staged lands or becomes the
+     base of a later pass;
    - `complete`: commits with `POST /_run-commit` carrying the commit token
      it minted beside the run token (_Committing the overlay_), sent
      again up to three times on `overlay-changed` or when its answer is lost
@@ -2537,6 +2542,38 @@ sessions in place of its own. A tab never serves another affinity (ADR 051).
 
 To check a tab by hand after a run, read `localStorage` and
 `globalThis.__boxelInMemorySessions` in it: neither holds the run's token.
+
+**The run channel.** The modules a run's cards load are page code in the
+tab: they can write the result element the command runner's wait reads, and
+the tab's `localStorage`. So a run's request, and how its script ended,
+never go through either (ADR 025 §1.4). The host offers a channel
+object as `globalThis.__boxelRunChannel` (`RUN_CHANNEL_GLOBAL`) as it boots
+(`host/app/lib/run-channel.ts`, imported from `app.ts`). Once a new tab
+reaches the standby route, before it loads any card module, the pool takes
+a handle to it and deletes the global (`takeRunChannel` in
+`prerender/run-channel.ts`, from `#loadStandbyPage`). `runCommandAttempt`
+delivers a run's request through that handle (`deliverRunRequest`) instead
+of storing it. A delivery drops whatever an earlier run in the tab left (an
+untaken request, an unread report). The `command-runner` route takes a
+delivered request (`takeDeliveredRunRequest`) and arms the tool it
+constructs under the request's id (`armRunEnd`). The automation tool reports
+`reportRunEnd(this, end)` when its outcome is `complete`, or `waiting` on a
+batch the pass sent (`runScriptEndOf`), after the pass ended with every write
+it made staged. A pass whose script threw reports nothing, including the
+`waiting` outcomes a throw becomes (`batchNotDue`, `batchUnreadable`), since
+the worker tells those apart only by flags the page writes. A
+tool page code constructs is never armed, so its report reaches nothing.
+Whatever the page answers, `runCommandAttempt` reads `ended(requestId)`
+through the handle (`readRunEnd`, read once), so no report outlives its
+attempt, and on a `ready` answer sets it as the answer's `scriptEnded`. The
+worker ends a `complete` outcome without `scriptEnded: 'complete'`, or a
+plain `waiting` one (a pass that sent a batch) without `scriptEnded:
+'waiting'`, as `script-end-unconfirmed` (`SCRIPT_END_UNCONFIRMED_REASON`, a
+platform reason, since a failed channel read or a prerender server that
+sends no report ends a run there too). Nothing such a run staged lands or
+becomes the base of a later pass. A tab whose host offered no channel runs no
+automation: the attempt answers `error` before the run's token reaches the
+tab, and retires the tab, so the affinity's next run gets a fresh one.
 
 While the script runs, the tool's `RunStateWatch` asks the realm every 2 s
 whether the run is still running, and stops the script once it isn't: a

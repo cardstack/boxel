@@ -435,6 +435,12 @@ module(basename(import.meta.filename), function (hooks) {
         let outcome = await answer(input);
         return {
           status: 'ready',
+          // As the host's report through the tab's run channel says of a
+          // script that ended this way.
+          scriptEnded:
+            outcome.state === 'complete' || outcome.state === 'waiting'
+              ? outcome.state
+              : undefined,
           cardResultString: JSON.stringify({
             data: { type: 'card', attributes: { json: outcome } },
           }),

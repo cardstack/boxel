@@ -85,6 +85,7 @@ import {
   type VisitMemory,
 } from './chrome-memory.ts';
 import { parsePostRenderResetMs, resetTabToStandby } from './tab-reset.ts';
+import { deliverRunRequest, hasRunChannel, readRunEnd } from './run-channel.ts';
 
 // Budget for reading an automation run's tab heap as its command ends. The
 // read sits between the script's answer and the worker's commit, inside the
@@ -709,12 +710,35 @@ export class RenderRunner {
       // check lives inside the try so `finally { release() }` frees the
       // tab slot if the caller aborted during the getPage handoff.
       throwIfAborted(signal, 'queued');
+      if (isRun && !hasRunChannel(page)) {
+        // A run's request goes in, and how its script ended comes out, only
+        // through the host's run channel, which page code can't reach (ADR
+        // 025 §1.4). A tab whose host offered none runs no automation. The
+        // tab is retired, counted with the tabs retired after a throw, so
+        // the affinity's next run gets a fresh tab, which takes the channel
+        // as it boots, rather than this one again.
+        log.warn(
+          `tab ${pageId} for ${affinityKey} has no run channel; it runs no automation, and is retired`,
+        );
+        await this.#retireUnresetTab(affinityKey, pageId, 'render-threw');
+        return {
+          response: {
+            status: 'error',
+            error:
+              "The run's tab has no run channel to its host, so it runs no automation",
+          },
+          timings: { launchMs, renderMs: 0, waits },
+          pool: poolInfo,
+        };
+      }
       renderStart = Date.now();
       let createdAt = Date.now();
       let requestId = commandRequestId(createdAt, randomUUID());
       let nonce = String(this.#nonce);
       let requestKey = `${COMMAND_REQUEST_STORAGE_KEY_PREFIX}${requestId}`;
-      storageKey = requestKey;
+      // A run's request goes through its tab's run channel, where page code
+      // can't rewrite it; any other command's goes through storage.
+      storageKey = isRun ? undefined : requestKey;
       await abortable(signal, () =>
         page.evaluate(
           (
@@ -749,28 +773,48 @@ export class RenderRunner {
                 localStorage.removeItem(stored);
               }
             }
-            localStorage.setItem(
-              key,
-              JSON.stringify({
-                command: commandToRun,
-                input,
-                nonce: requestNonce,
-                createdAt,
-              }),
-            );
+            if (key) {
+              localStorage.setItem(
+                key,
+                JSON.stringify({
+                  command: commandToRun,
+                  input,
+                  nonce: requestNonce,
+                  createdAt,
+                }),
+              );
+            }
           },
           auth,
           inMemorySessionsGlobal,
           renderActorFor(auth),
-          requestKey,
-          command,
-          commandInput ?? null,
+          storageKey ?? null,
+          // A run's request goes to the tab once, through its run channel
+          // below, so nothing is stored for it and its input (a script and
+          // any webhook body, which can be large) isn't sent here.
+          isRun ? null : command,
+          isRun ? null : (commandInput ?? null),
           nonce,
           createdAt,
           COMMAND_REQUEST_STORAGE_KEY_PREFIX,
           createdAt - COMMAND_REQUEST_TTL_MS,
         ),
       );
+      if (isRun) {
+        let delivered = await abortable(signal, () =>
+          deliverRunRequest(page, requestId, nonce, {
+            command,
+            input: commandInput ?? null,
+            nonce,
+            createdAt,
+          }),
+        );
+        if (!delivered) {
+          throw new Error(
+            "The run's request couldn't be delivered through its tab's run channel",
+          );
+        }
+      }
       await abortable(signal, () =>
         transitionTo(page, 'command-runner', requestId, nonce),
       );
@@ -885,6 +929,17 @@ export class RenderRunner {
         status: payload.status,
         cardResultString: payload.cardResultString ?? undefined,
       };
+      if (isRun) {
+        // The page's answer is only what the page shows, and page code can
+        // write it. How the run's script ended comes from the host's own
+        // report, through the run channel, keyed by this attempt's request.
+        // It is read whatever the page answered, so no report outlives its
+        // attempt.
+        let scriptEnded = await readRunEnd(page, requestId);
+        if (payload.status === 'ready' && scriptEnded) {
+          response.scriptEnded = scriptEnded;
+        }
+      }
 
       if (payload.status !== 'ready') {
         let consoleErrorSummary =
