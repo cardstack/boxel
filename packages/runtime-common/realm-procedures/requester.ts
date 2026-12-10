@@ -15,8 +15,10 @@ import type { OAuthScope } from '../oauth-route-admission.ts';
 // limits the credential itself sets) and nothing has been checked beyond the
 // credential's signature and expiry: revocation, the permission-claim match
 // and assume-user run in clearance, only when something needs to know the
-// user. It carries no per-realm fact, so one requester serves every realm a
-// call reaches.
+// user. Who is calling holds in every realm a call reaches, so one requester
+// serves them all. The one per-realm fact it carries is a realm session's
+// claims (`UserRequester.session`), which name the realm that minted the
+// session; clearance checks them against the realm it judges for.
 export type Requester =
   | UserRequester
   | RunRequester
@@ -40,9 +42,14 @@ export type UserVia =
 // What a user's credential itself caps, apart from the user's permissions.
 // Set when the requester is built, read by clearance.
 export interface RequesterLimits {
-  // The most an OAuth caller may do in any realm, from its token's scopes.
-  // Only an OAuth caller, or a tab token for its grant, has one. A refusal at
-  // the ceiling is final: the realm's policy is never asked about it.
+  // The most an OAuth caller may do, from its token's scopes. Only an OAuth
+  // caller, or a tab token for its grant, has one. A refusal at the ceiling
+  // is final: the realm's policy is never asked about it. The realm server's
+  // builder (`requesterFromOAuthCaller`) sets it from the token. A realm's
+  // Identify (`Realm#identifyOAuth`) leaves it unset, since the ceiling a
+  // realm holds the caller to depends on the resource the token names, which
+  // Clear resolves; the requester a cleared call's context records
+  // (`oauthRequester`) carries the ceiling Clear found.
   ceiling?: 'read' | 'write';
   // The one realm the credential is good for: a delegated session's, or the
   // card's realm of a diagnostic session scoped to it.
