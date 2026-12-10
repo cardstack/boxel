@@ -10,6 +10,7 @@ import { isTransientDefinitionLookupError } from './definition-lookup.ts';
 import { isDefinitionNotReadyError } from './search-bounds.ts';
 import type { Requester } from './realm-procedures/requester.ts';
 import type { Level } from './realm-procedures/clearance.ts';
+import type { BaseDescriptor } from './realm-procedures/contract.ts';
 
 // Whom a refusal thrown during admission refused, when the request context
 // cannot say. A run is recorded on the context only once it is admitted, so
@@ -386,11 +387,7 @@ export interface AnonymousRouteOptions {
 // (ADR 055 §1.2). A procedure's `OperationDescriptor` is the same shape with
 // a posture that may depend on the call's input; a route registered from one
 // passes the posture its input resolves to.
-export interface RouteDescriptor {
-  name: string;
-  level: Level;
-  posture: RouteOptions;
-}
+export interface RouteDescriptor extends BaseDescriptor<RouteOptions> {}
 
 // A route as its router registered it, which an OAuth controller matches a
 // scope's route map against (ADR 021 §1.3).

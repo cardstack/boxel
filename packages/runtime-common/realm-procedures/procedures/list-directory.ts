@@ -27,7 +27,7 @@ import type {
 import { join, type LocalPath, type RealmPaths } from '../../paths.ts';
 import type { AutomationRunCall, Kind } from '../../realm.ts';
 import type { RouteDescriptor } from '../../router.ts';
-import type { OperationDescriptor, Procedure } from '../procedure.ts';
+import type { OperationDescriptor, RealmProcedure } from '../procedure.ts';
 
 export interface ListDirectoryInput {
   // The directory's URL, in the realm the clearance is for.
@@ -70,7 +70,7 @@ export const LIST_DIRECTORY: OperationDescriptor<ListDirectoryInput> &
   posture: { coarseReadOnly: true },
 };
 
-export const listDirectory: Procedure<
+export const listDirectory: RealmProcedure<
   ListDirectoryInput,
   DirectoryListing | undefined,
   ListDirectoryHost
