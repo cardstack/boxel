@@ -23,7 +23,6 @@ import {
 } from './device.ts';
 import {
   OAUTH_PROTECTED_RESOURCE_PATH,
-  bearerChallenge,
   protectedResourceMetadataHandler,
   resourcePath,
 } from './resource.ts';
@@ -43,6 +42,9 @@ import { MCP_RESOURCE_PATH } from './registry.ts';
 // tools reach through its in-process `RealmAccess`.
 export interface OAuthRouteDeps extends ConsentRouteDeps {
   workspaceList: WorkspaceListDeps;
+  // This realm server's URL, which the realm server's Clear judges a bot's
+  // own namespace by.
+  serverURL: string;
 }
 
 // Registers the provider's routes on the realm server's router. The library
@@ -86,7 +88,7 @@ export function registerOAuthProviderRoutes(
     resourceController,
     mcpTools,
   }: OAuthProviderService,
-  { workspaceList, ...consentDeps }: OAuthRouteDeps,
+  { workspaceList, serverURL, ...consentDeps }: OAuthRouteDeps,
 ) {
   let { handleConsentDetails, handleConsentDecision } =
     consentHandlers(consentDeps);
@@ -136,7 +138,7 @@ export function registerOAuthProviderRoutes(
   if (mcp) {
     let controller = resourceController(mcp);
     // The tools' procedures are hosted here, where the `/mcp` resource is
-    // known: a ceiling refusal names its step-up scopes from it.
+    // known: Clear's ceiling refusal names its step-up scopes from it.
     let resource = mcp;
     let handleMCP = mcpHandler({
       issuer,
@@ -144,10 +146,9 @@ export function registerOAuthProviderRoutes(
       tools: mcpTools,
       realmAccess: inProcessRealmAccess({
         ...workspaceList,
-        oauthResource: {
-          scopes: resource.scopes,
-          challenge: (options) => bearerChallenge(issuer, resource, options),
-        },
+        matrixServerName: workspaceList.matrixClient.serverName,
+        serverURL,
+        oauthResource: { scopes: resource.scopes },
       }),
     });
     router.post(

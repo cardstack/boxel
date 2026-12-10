@@ -26,6 +26,7 @@ import { listWorkspacesTool } from '@cardstack/mcp-server/src/tools/list-workspa
 import {
   connectorRefusal,
   inProcessRealmAccess,
+  type InProcessRealmAccessHost,
 } from '../lib/mcp-realm-access.ts';
 import {
   MCP_CHANNEL,
@@ -38,11 +39,7 @@ import {
   buildRegistry,
   type OAuthResource,
 } from '../lib/oauth-provider/registry.ts';
-import {
-  bearerChallenge,
-  resourcePath,
-} from '../lib/oauth-provider/resource.ts';
-import type { ListWorkspacesHost } from '../realm-procedures/procedures/list-workspaces.ts';
+import { resourcePath } from '../lib/oauth-provider/resource.ts';
 import { requesterFromOAuthCaller } from '../realm-procedures/requester.ts';
 import {
   ensureMatrixAdminUser,
@@ -50,6 +47,7 @@ import {
   setupDB,
 } from './helpers/index.ts';
 import {
+  clearedDepsFor,
   listWorkspacesHost,
   realmsOf,
   registerListUser,
@@ -73,13 +71,14 @@ const MCP = buildRegistry(SERVER).find(
   (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
 ) as OAuthResource;
 
-function mcpHost(db: PgAdapter): ListWorkspacesHost {
+function mcpHost(db: PgAdapter): InProcessRealmAccessHost {
+  let { dbAdapter, matrixServerName, serverURL } = clearedDepsFor(db, SERVER);
   return {
-    ...listWorkspacesHost(db, SERVER),
-    oauthResource: {
-      scopes: MCP.scopes,
-      challenge: (options) => bearerChallenge(SERVER, MCP, options),
-    },
+    ...listWorkspacesHost(db),
+    dbAdapter,
+    matrixServerName,
+    serverURL,
+    oauthResource: { scopes: MCP.scopes },
   };
 }
 
