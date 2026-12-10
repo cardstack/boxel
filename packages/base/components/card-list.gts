@@ -79,14 +79,20 @@ const DATE_SORTS: Record<
   lastModified: { meta: 'lastModified', verb: 'Updated' },
 };
 
-// Wraps a row in the exact-date tooltip when it has one, so hovering the row
-// or focusing it from the keyboard shows the full date and time.
+// Wraps a card cell in the exact-date tooltip when it has one, opened by
+// keyboard focus only: a pointer gets it from the date caption instead, so
+// sweeping across the cards doesn't flash a tip on each one.
 const DateTip: TemplateOnlyComponent<{
   Args: { content?: string };
   Blocks: { default: [] };
 }> = <template>
   {{#if @content}}
-    <Tooltip class='date-tip' @content={{@content}} @side='bottom'>
+    <Tooltip
+      class='date-tip'
+      @content={{@content}}
+      @side='bottom'
+      @hover={{false}}
+    >
       {{yield}}
     </Tooltip>
   {{else}}
@@ -159,10 +165,8 @@ export default class CardList extends Component<Signature> {
     return key ? toMs(entry.item?.meta?.[key]) : undefined;
   };
 
-  private exactDate = (ms: number | undefined): string | undefined =>
-    ms === undefined
-      ? undefined
-      : `${this.dateSort?.verb} ${dateTimeLabel(ms)}`;
+  private exactDate = (ms: number): string =>
+    `${this.dateSort?.verb} ${dateTimeLabel(ms)}`;
 
   private isoDate = (ms: number): string => new Date(ms).toISOString();
 
@@ -331,7 +335,7 @@ export default class CardList extends Component<Signature> {
             {{#each (this.visibleEntries results) key='id' as |entry|}}
               {{! The click is delegated from the card cell inside, which is the
                 button; the cell sits in the date tooltip so keyboard focus
-                opens it. }}
+                opens it, and the date caption opens it on hover. }}
               {{! template-lint-disable no-invalid-interactive }}
               <li
                 class={{cn
@@ -362,7 +366,7 @@ export default class CardList extends Component<Signature> {
               >
                 {{! template-lint-enable no-invalid-interactive }}
                 {{#let (this.entryDate entry) as |date|}}
-                  <DateTip @content={{this.exactDate date}}>
+                  <DateTip @content={{if date (this.exactDate date)}}>
                     <div
                       class='card-cell'
                       role={{if this.cardCrudFunctions.viewCard 'button'}}
@@ -424,14 +428,20 @@ export default class CardList extends Component<Signature> {
                         <entry.component />
                       {{/if}}
                     </div>
-                    {{#if date}}
+                  </DateTip>
+                  {{#if date}}
+                    <Tooltip
+                      class='card-date'
+                      @content={{this.exactDate date}}
+                      @side='bottom'
+                      data-test-card-date-tip
+                    >
                       <time
-                        class='card-date'
                         datetime={{this.isoDate date}}
                         data-test-card-date
                       >{{shortDateTimeLabel date}}</time>
-                    {{/if}}
-                  </DateTip>
+                    </Tooltip>
+                  {{/if}}
                 {{/let}}
               </li>
             {{else}}
@@ -525,8 +535,10 @@ export default class CardList extends Component<Signature> {
         row-gap: calc(var(--gap) + var(--boxel-sp-xs));
       }
       /* At the end edge: the type label a hovered card shows in the gap above
-         it starts at the start edge, so it leaves the date above readable. */
+         it starts at the start edge, so it leaves the date above readable.
+         Hovering the caption opens its exact-date tooltip. */
       .card-date {
+        display: block;
         position: absolute;
         inset-block-start: calc(100% + var(--boxel-sp-5xs));
         inset-inline-end: 0;

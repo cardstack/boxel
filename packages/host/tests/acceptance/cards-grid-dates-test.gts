@@ -1,4 +1,10 @@
-import { click, findAll, focus, waitUntil } from '@ember/test-helpers';
+import {
+  click,
+  findAll,
+  focus,
+  triggerEvent,
+  waitUntil,
+} from '@ember/test-helpers';
 
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
@@ -96,10 +102,21 @@ module('Acceptance | cards grid | dates', function (hooks) {
       .dom(CARD_DATE)
       .hasText(/^Today, /, 'a card updated today names the day and the time');
 
+    const OPEN_TIP = '[data-test-pretui-tooltip-bubble][data-open]';
+    await triggerEvent(`${GRID_ITEM} [data-test-pretui-tooltip]`, 'mouseenter');
+    assert.dom(OPEN_TIP).doesNotExist('hovering a card shows no tooltip');
+
+    await triggerEvent(`${GRID_ITEM} [data-test-card-date-tip]`, 'mouseenter');
+    assert
+      .dom(OPEN_TIP)
+      .hasText(/^Updated /, 'hovering the date shows the exact date');
+    await triggerEvent(`${GRID_ITEM} [data-test-card-date-tip]`, 'mouseleave');
+    assert.dom(OPEN_TIP).doesNotExist('leaving the date hides it');
+
     await focus(`${GRID_ITEM} [role="button"]`);
     assert
       .dom('[data-test-pretui-tooltip-bubble][data-open]')
-      .hasText(/^Updated /, 'keyboard focus shows the exact date');
+      .hasText(/^Updated /, 'keyboard focus on the card shows the exact date');
 
     await sortBy('A-Z');
     await waitUntil(() => findAll(CARD_DATE).length === 0);
