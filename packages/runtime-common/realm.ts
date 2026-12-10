@@ -237,7 +237,10 @@ import {
   recordAutomationRunCredentialRefusal,
 } from './automation-runs.ts';
 import { readJobEvent, runChangeReporter } from './automation-run-events.ts';
-import { automationTouchedBy } from './automation-index-hook.ts';
+import {
+  automationTouchedBy,
+  switchedOnAutomationNamesScript,
+} from './automation-index-hook.ts';
 import {
   automationsInRealm,
   followKeyApprovals,
@@ -10641,6 +10644,22 @@ export class Realm {
           platformAnonymousRateLimit: () => ({
             ...this.#platformAnonymousRateLimit,
           }),
+          namesAutomationScript: (url) =>
+            switchedOnAutomationNamesScript({
+              dbAdapter: this.#dbAdapter,
+              definitionLookup: this.#definitionLookup,
+              virtualNetwork: this.#virtualNetwork,
+              realmURL: this.url,
+              fileURL: url.href,
+              readCardDocument: async (cardURL) => {
+                let card = new URL(`${cardURL}.json`);
+                return this.paths.inRealm(card)
+                  ? await this.operationCore.readFileAsText(
+                      this.paths.local(card),
+                    )
+                  : undefined;
+              },
+            }),
         },
         targetRealm: (href) => this.#targetRealm(href),
         // Compiled as this realm's own policy cache compiles the card its

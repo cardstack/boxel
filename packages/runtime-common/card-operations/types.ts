@@ -1393,6 +1393,10 @@ export type PolicyExplanationReason =
   // that reads, changes or mints any policy card, which no grant reaches
   // whatever the card's type declares.
   | 'authorization-infrastructure'
+  // An update of the script file a switched-on automation names, which only
+  // the realm's direct writers may change, whatever the grants say (ADR 028
+  // §1.2).
+  | 'automation-script'
   // The target is nothing a rule can be matched against for this operation:
   // a card whose index row records an error, so its type is unknown; a file,
   // for anything but a read of its stored bytes; or stored bytes with no type
