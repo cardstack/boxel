@@ -16,6 +16,7 @@ Reach for a neighbour in these cases:
 @src?, @alt (required; '' = decorative)
 @ratio? (number or '16 / 9'; defaults to @width / @height, then 4 / 3)
 @fit? ('cover' | 'contain'; default 'cover')
+@position? (a CSS object-position such as 'top'; default 'center')
 @width?, @height?, @loading? ('lazy' | 'eager'; default 'lazy')
 @fallback?, @preview?, @previewLabel? (default 'View larger')
 @radius?, @bordered?, @onStatusChange?
@@ -24,6 +25,8 @@ Element: HTMLDivElement
 ```
 
 **The frame is reserved first.** Image renders inside an **AspectRatio**, so its box has its final shape before the image decodes and nothing around it reflows (Law 8). Without `@ratio`, `@width` / `@height` supply one. Without those, it falls back to 4 / 3 instead of collapsing to zero height.
+
+**`@position` picks what survives the crop.** A `cover` crop is centered by default, so a tall picture loses as much off its top as off its bottom. `@position='top'` keeps the top edge, which is what a page screenshot wants: its header and title stay in frame. It takes any CSS `object-position` (`'top'`, `'left center'`, `'center 30%'`), and under `contain` it sets where the letterboxed picture sits. A value that fails the kit's CSS guard is dropped and the crop stays centered.
 
 **`@alt` is required, and empty is a decision.** There is no default alt. `@alt=''` renders a decorative `<img alt="">`, and any other value is the image's accessible name.
 
@@ -35,7 +38,7 @@ Element: HTMLDivElement
 
 ## Prior art
 
-**Ant Image** takes `src`, `alt`, `fallback`, `placeholder`, `preview` (with a full toolbar: zoom, rotate, flip, and a group mode) and `width` / `height`. **Mantine Image** takes `src`, `fallbackSrc`, `fit`, `radius` and `h` / `w`. **Chakra Image** takes `fallbackSrc` / `fallback` and `fit`. **MUI** has no component and relies on the plain `img`. Next.js `Image` is the other reference agents know: required `alt`, required dimensions, and reserved space.
+**Ant Image** takes `src`, `alt`, `fallback`, `placeholder`, `preview` (with a full toolbar: zoom, rotate, flip, and a group mode) and `width` / `height`. **Mantine Image** takes `src`, `fallbackSrc`, `fit`, `radius` and `h` / `w`. **Chakra Image** takes `fallbackSrc` / `fallback`, `fit` and an `objectPosition` style prop. **MUI** has no component and relies on the plain `img`, positioned through `sx={{ objectPosition }}`. Ant, Mantine, Radix and shadcn/ui expose no crop position, so callers set `object-position` through `style` or a class such as `object-top`. Next.js `Image` is the other reference agents know: required `alt`, required dimensions, and reserved space.
 
 Where Pretui is better: **the ratio is always reserved.** Ant and Mantine reserve space only when the caller sets both dimensions, and a missing height is the most common layout-shift bug. **`alt` is required** at the type level, as in Next.js and unlike every component kit above. **Failure keeps the meaning**: the default face writes the alt text out, where Ant and Mantine show a generic placeholder image. **State is observable** through `data-status` and `@onStatusChange`, which Mantine does not expose.
 
@@ -55,7 +58,7 @@ No APG pattern. The rules are about names.
 
 Image reads **AspectRatio**'s tokens for the frame: `--pretui-aspect-ratio`, `--pretui-aspect-radius` (from `@radius`), `--pretui-aspect-bg` (the loading and failure ground) and `--pretui-shadow-hairline` for `@bordered`. It adds `--card` for the shimmer highlight, `--muted-foreground` and `--text-ui-sm` for the failure face, `--ring` for the preview button's focus ring, `--space-2` / `--space-4`, and `--pretui-dur-enter` / `--pretui-ease-enter` for the fade-in.
 
-The shimmer and the fade are dropped under `prefers-reduced-motion`. `object-fit` follows `@fit`. The preview's 75vh height cap is fixed.
+The shimmer and the fade are dropped under `prefers-reduced-motion`. `object-fit` follows `@fit`. `object-position` reads the `--pretui-image-position` knob (default `center`), which `@position` sets on the `<img>`. A caller can also set the knob on any ancestor, so a whole grid of thumbnails can share one crop. The preview's 75vh height cap is fixed.
 
 The styles sit in `@layer PretComposite`, above AspectRatio's `PretComponent` layer, so what this component sets on AspectRatio wins by layer order. A caller's unlayered CSS overrides both without a more specific selector.
 
@@ -68,4 +71,5 @@ The styles sit in `@layer PretComposite`, above AspectRatio's `PretComponent` la
 | Ant `preview`                          | `@preview` (plain), or **Lightbox**       |
 | Ant `placeholder`                      | the built-in loading shimmer              |
 | Mantine `fit="contain"` / `radius`     | `@fit='contain'` / `@radius`              |
+| `style={{ objectPosition: 'top' }}`    | `@position='top'`                         |
 | Next.js `<Image width height>`         | `@width` / `@height` (they set the ratio) |
