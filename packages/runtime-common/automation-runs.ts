@@ -1157,12 +1157,15 @@ export async function cancelUnfinishedAutomationRuns(
   return rows.map(runFromRow);
 }
 
-// Cancels, before its commit, a running first pass whose automation was
-// paused while the pass ran and whose batch submit didn't become a batch. A
-// pause leaves such a pass running only while its submit is in flight
-// (`cancelUnfinishedAutomationRuns` with `keepWaited`); once the submit
-// fails, the pass sends its requests at the normal price and goes on, and
-// the pause would have canceled it (ADR 030 §1.5). A pass that started
+// Cancels a running first pass whose automation was paused while the pass
+// ran, and which a pause left running only for its batch submit
+// (`cancelUnfinishedAutomationRuns` with `keepWaited`), once the submit
+// leaves it nothing to wait on: the pause would have canceled it (ADR 030
+// §1.5). The realm server calls it when a submit sends nothing or OpenRouter
+// refuses it, before the submit's record is dropped; the worker calls it
+// before the pass's commit, which catches a submit of unknown outcome, whose
+// record stays, and a batch recorded whose journal couldn't be kept, either
+// of which leaves the pass with no base and so going on. A pass that started
 // while its automation was already paused, as a Run now run may, is left
 // alone, and so is one paused by a pause that leaves running passes to
 // finish (`invalid-declaration`) or held by a wait for a key approval.
@@ -1181,8 +1184,8 @@ export async function cancelRunPauseSparedForSubmit(
     param(id),
     "AND r.state = 'running' AND r.commit_started_at IS NULL AND r.overlay_base_attempt IS NULL AND r.attempt =",
     param(attempt),
-    'AND EXISTS (SELECT 1 FROM ai_batch_submits s WHERE s.run_id = r.id)',
-    'AND NOT EXISTS (SELECT 1 FROM ai_batches b WHERE b.run_id = r.id)',
+    'AND (EXISTS (SELECT 1 FROM ai_batch_submits s WHERE s.run_id = r.id)',
+    'OR EXISTS (SELECT 1 FROM ai_batches b WHERE b.run_id = r.id))',
     'RETURNING r.*',
   ]);
   if (!row) {

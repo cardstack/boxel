@@ -22,6 +22,7 @@ import {
   recordAIBatchSubmit,
   recordAIBatchSubmitReported,
   dropAIBatchSubmit,
+  cancelRunPauseSparedForSubmit,
   type AIBatch,
   type AIBatchRequest,
   type AutomationRun,
@@ -386,6 +387,21 @@ export function handleSubmitAIBatch(
       return;
     }
     let submitKnown = () => closeSubmitRecord(dbAdapter, reservationId, 'drop');
+    // A submit that sent nothing, or that OpenRouter refused, leaves a first
+    // pass that a pause left running only for this submit with no batch to
+    // wait on: it is canceled now, while the submit's record still says it
+    // was spared for it, as the pause would have canceled it (ADR 030 §1.5).
+    let submitRefused = async () => {
+      let canceled = await cancelRunPauseSparedForSubmit(
+        dbAdapter,
+        run.id,
+        attempt,
+      );
+      if (canceled) {
+        await args.reportRunChange?.(run.id);
+      }
+      await submitKnown();
+    };
     let submitReported = () =>
       closeSubmitRecord(dbAdapter, reservationId, 'reported');
 
@@ -403,7 +419,7 @@ export function handleSubmitAIBatch(
     });
     if (answer.kind === 'not-sent') {
       await release();
-      await submitKnown();
+      await submitRefused();
       return;
     }
     if (answer.kind === 'unknown') {
@@ -440,7 +456,7 @@ export function handleSubmitAIBatch(
       // balance can't cover it, a 400 for a body it won't take): nothing was
       // submitted, so nothing is recorded or reserved.
       await release();
-      await submitKnown();
+      await submitRefused();
       log.warn(
         `OpenRouter refused a batch for run ${run.id} with status ${status}`,
       );
