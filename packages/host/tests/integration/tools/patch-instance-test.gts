@@ -20,6 +20,7 @@ import {
 import { APP_BOXEL_ACTIVE_LLM } from '@cardstack/runtime-common/matrix-constants';
 import type { RealmIndexQueryEngine } from '@cardstack/runtime-common/realm-index-query-engine';
 
+import { aiToolContext } from '@cardstack/host/lib/host-base-tool';
 import type ToolService from '@cardstack/host/services/tool-service';
 import PatchCardInstanceTool from '@cardstack/host/tools/patch-card-instance';
 
@@ -622,10 +623,13 @@ module('Integration | tools | patch-instance', function (hooks) {
         ['hassan', 'call-1'],
         ['jade', 'call-2'],
       ]) {
-        let tool = new PatchCardInstanceTool(toolService.toolContext, {
-          cardType: PersonDef,
-        });
-        tool.aiToolCall = { roomId, toolCallId: toolCallId! };
+        let tool = new PatchCardInstanceTool(
+          aiToolContext(toolService.toolContext, {
+            roomId,
+            toolCallId: toolCallId!,
+          }),
+          { cardType: PersonDef },
+        );
         await tool.execute({
           cardId: `${testRealmURL}Person/${name}`,
           patch: { attributes: { name: `${name}!` } },
@@ -647,6 +651,53 @@ module('Integration | tools | patch-instance', function (hooks) {
       agent: 'anthropic/claude-sonnet-4.5',
       room: roomId,
       toolCall: 'call-2',
+    });
+  });
+
+  test<TestContextWithSave>('sends an AI write without a write header its value cannot go in', async function (assert) {
+    await getService('matrix-service').ready;
+    let roomId = mockMatrixUtils.createAndJoinRoom({
+      sender: '@testuser:localhost',
+      name: 'history-room',
+    });
+    // Headers.set throws on a character above U+00FF.
+    mockMatrixUtils.setRoomState(
+      roomId,
+      APP_BOXEL_ACTIVE_LLM,
+      { model: 'custom/模型' },
+      '',
+    );
+    await waitUntil(
+      () =>
+        getService('matrix-service').getRoomData(roomId)?.activeLLM ===
+        'custom/模型',
+      { timeout: 5000 },
+    );
+    let recorded = recordWrites();
+    let saved = false;
+    this.onSave(() => (saved = true));
+    try {
+      let tool = new PatchCardInstanceTool(
+        aiToolContext(toolService.toolContext, {
+          roomId,
+          toolCallId: 'call-1',
+        }),
+        { cardType: PersonDef },
+      );
+      await tool.execute({
+        cardId: `${testRealmURL}Person/hassan`,
+        patch: { attributes: { name: 'Paper' } },
+        roomId,
+      });
+      await waitUntil(() => saved, { timeout: saveWaitTimeoutMs });
+    } finally {
+      recorded.stop();
+    }
+    assert.deepEqual(recorded.writeHeadersOf(`${testRealmURL}Person/hassan`), {
+      channel: 'ai-assistant',
+      agent: null,
+      room: roomId,
+      toolCall: 'call-1',
     });
   });
 
@@ -687,7 +738,7 @@ module('Integration | tools | patch-instance', function (hooks) {
         key.startsWith('x-boxel-write'),
       ),
       [],
-      'the Matrix request carries no write headers',
+      'a request to a server outside any realm, such as Matrix, carries no write headers',
     );
   });
 });

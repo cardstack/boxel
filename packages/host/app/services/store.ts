@@ -79,6 +79,7 @@ import {
   type LooseSingleCardDocument,
   type LooseCardResource,
   type CardErrorJSONAPI,
+  type RenderErrorSummary,
   type CardErrorsJSONAPI,
   type ErrorEntry,
   type RenderError,
@@ -307,7 +308,7 @@ type TrackedCreateOptions = CreateOptions &
   HydrateTimingOptions;
 type TrackedAddOptions = AddOptions &
   DependencyTrackingOptions &
-  HydrateTimingOptions;
+  HydrateTimingOptions & { clientRequestId?: string };
 
 // How many times a search the realm-server shed (a 429 from its search
 // admission gate) is retried before the shed surfaces as an error. Three
@@ -405,6 +406,10 @@ export default class StoreService extends Service implements StoreInterface {
   // files such a read's instance and error under file-meta, so an untyped read
   // of one of these ids is served from that bucket (see `readTypeFor`).
   private fileReadIds = new TrackedSet<string>();
+  // The cards whose document, as the realm last served it, reports a current
+  // render error: the card's data is intact, and its prerendered output is
+  // not. Keyed as the store keys its instances.
+  private renderErrors = new TrackedMap<string, RenderErrorSummary>();
   // Bumped whenever a hydrated card instance's fields change (edit / save).
   // Adds and deletes are already observable through the tracked identity map
   // (see `allCardInstances`); this signal covers the in-place mutations that
@@ -668,6 +673,7 @@ export default class StoreService extends Service implements StoreInterface {
     this.newReferencePromises = [];
     this.autoSaveStates = new TrackedMap();
     this.fileReadIds.clear();
+    this.renderErrors.clear();
     this.inflightGetCards = new Map();
     this.#builtFromSource.clear();
     this.inflightGetFileMeta = new Map();
@@ -762,6 +768,7 @@ export default class StoreService extends Service implements StoreInterface {
     this.cardApiCache = undefined;
     this.autoSaveStates = new TrackedMap();
     this.fileReadIds.clear();
+    this.renderErrors.clear();
     this.newReferencePromises = [];
     this.inflightGetCards = new Map();
     this.#builtFromSource.clear();
@@ -1089,7 +1096,7 @@ export default class StoreService extends Service implements StoreInterface {
   // This method creates a new instance in the store and return the new card ID
   async create(
     doc: LooseSingleCardDocument,
-    opts?: TrackedCreateOptions,
+    opts?: TrackedCreateOptions & { clientRequestId?: string },
   ): Promise<string | CardErrorJSONAPI> {
     let adoptsFrom = doc.data.meta?.adoptsFrom;
     let waiterLabel = `create ${
@@ -1109,6 +1116,7 @@ export default class StoreService extends Service implements StoreInterface {
         opts: {
           localDir: opts?.localDir,
           dependencyTrackingContext: opts?.dependencyTrackingContext,
+          clientRequestId: opts?.clientRequestId,
         },
       });
       if (isCardInstance(cardOrError)) {
@@ -1126,7 +1134,9 @@ export default class StoreService extends Service implements StoreInterface {
   // that can answer with a persistence error.
   async add<T extends CardDef>(
     instanceOrDoc: T | LooseSingleCardDocument,
-    opts?: TrackedCreateOptions,
+    // `clientRequestId` names the save's request, as the AI assistant's tools
+    // do to mark their writes as the assistant's.
+    opts?: TrackedCreateOptions & { clientRequestId?: string },
   ): Promise<T | CardErrorJSONAPI> {
     return await this.addInternal<T>(instanceOrDoc, opts);
   }
@@ -1255,6 +1265,7 @@ export default class StoreService extends Service implements StoreInterface {
         realm: opts?.realm,
         localDir: opts?.localDir,
         skipIndexWait: opts?.skipIndexWait,
+        clientRequestId: opts?.clientRequestId,
       });
     } else if (!opts?.doNotPersist) {
       // An existing card in a realm the user cannot write to is left alone:
@@ -1287,6 +1298,7 @@ export default class StoreService extends Service implements StoreInterface {
           realm: opts?.realm,
           localDir: opts?.localDir,
           skipIndexWait: opts?.skipIndexWait,
+          clientRequestId: opts?.clientRequestId,
         }),
       )) as T | CardErrorJSONAPI;
     }
@@ -1353,6 +1365,31 @@ export default class StoreService extends Service implements StoreInterface {
   readTypeFor(id: string): StoreReadType {
     let url = asURL(id, this.network.virtualNetwork);
     return url && this.fileReadIds.has(url) ? 'file-meta' : 'card';
+  }
+
+  // The error the card's current render recorded, as the realm's document
+  // for the card last reported it. The card itself loads: its index visit
+  // succeeded, so it has no card error.
+  peekRenderError(id: string): RenderErrorSummary | undefined {
+    return this.renderErrors.get(asURL(id, this.network.virtualNetwork));
+  }
+
+  private noteRenderError(
+    doc: SingleCardDocument,
+    ...ids: (string | undefined)[]
+  ) {
+    let renderError = doc.meta?.renderError;
+    for (let id of [doc.data.id, ...ids]) {
+      if (!id) {
+        continue;
+      }
+      let key = asURL(id, this.network.virtualNetwork);
+      if (renderError) {
+        this.renderErrors.set(key, renderError);
+      } else if (this.renderErrors.has(key)) {
+        this.renderErrors.delete(key);
+      }
+    }
   }
 
   // peekError will always return the current server state regarding errors for this id
@@ -3718,7 +3755,7 @@ export default class StoreService extends Service implements StoreInterface {
     // A code-change flush landing *during* the re-fetch below writes fresh
     // records against the new loader, so the invalidation still to come for
     // that write finds them.
-    this.loaderService.resetLoader();
+    this.loaderService.resetLoader({ reason: 'store rebuild for code change' });
     this.#resetIdentityInPlace();
     let cardsReloaded: number | undefined;
     try {
@@ -4208,6 +4245,8 @@ export default class StoreService extends Service implements StoreInterface {
       noCache?: boolean;
       localDir?: string;
       dependencyTrackingContext?: RuntimeDependencyTrackingContext;
+      // Sent with the save of a new card.
+      clientRequestId?: string;
       // Answer a card the realm cannot serve right now with the realm's answer
       // (the awaiting-index error, or the 503 it turns a read away with)
       // rather than an instance built from its stored source. For a caller
@@ -4246,6 +4285,7 @@ export default class StoreService extends Service implements StoreInterface {
           let maybeError = await this.persistAndUpdate(newInstance, {
             realm,
             localDir: opts?.localDir,
+            clientRequestId: opts?.clientRequestId,
           });
           if (!isCardInstance(maybeError)) {
             return maybeError;
@@ -4377,6 +4417,9 @@ export default class StoreService extends Service implements StoreInterface {
           // collide with the canonical URL form during re-deserialization
           // (card-api.gts's "cannot change the id" guard).
           json.data.id = rri(url);
+        }
+        if (!builtFromSource) {
+          this.noteRenderError(json, url, id);
         }
         if (!json.data.meta?.realmURL) {
           // Source-mode loads in render context don't include realm metadata.
@@ -4602,6 +4645,12 @@ export default class StoreService extends Service implements StoreInterface {
   // only use-case for this function is determining if a preview instance in
   // catalog realm (which is a read-only), st a card can be mutable without
   // persisting to the server
+  //
+  // A saved card in a realm the user may not write is still saved where the
+  // realm's policy grants an `update` on it: the answer that decides whether
+  // the host offers an edit form for it (`canEditCard`). The realm judges
+  // each save against the grant. An edit made before the realm has answered
+  // stays in memory, as in any realm the user may not write.
   private useEphemeralState(instance: CardDef | undefined): boolean {
     if (!instance) {
       return false;
@@ -4611,8 +4660,12 @@ export default class StoreService extends Service implements StoreInterface {
       // if a proper cannot derived, I just revert to the default behavior of auto-save
       return false;
     }
-    let permissionToWrite = this.realm.permissions(realmURL.href).canWrite;
-    return !permissionToWrite;
+    if (this.realm.permissions(realmURL.href).canWrite) {
+      return false;
+    }
+    return !(
+      instance.id && this.operatorModeStateService.hasUpdateGrant(instance.id)
+    );
   }
 
   private doAutoSave(
@@ -5527,6 +5580,7 @@ export default class StoreService extends Service implements StoreInterface {
         ${JSON.stringify(incomingDoc, null, 2)}`,
         );
       }
+      this.noteRenderError(incomingDoc, instance.id);
 
       // Scenario: a saved card instance changes its type — its JSON
       // `meta.adoptsFrom` is edited to point at a different card definition

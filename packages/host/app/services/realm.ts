@@ -1225,9 +1225,9 @@ export default class RealmService extends Service {
     }
   }
 
-  // Forgets the sessions a tab was handed in memory (an automation run's
-  // token, or an OAuth app's tab tokens), and every realm holding one, so
-  // none outlives the command's answer. Such a tab holds no other session, so
+  // Forgets the sessions a tab was handed in memory (a command's, such as an
+  // automation run's token, or an OAuth app's tab tokens), and every realm
+  // holding one, so none outlives the command's answer. Such a tab holds no other session, so
   // every realm holding a session got it from them. Does nothing in a tab
   // whose sessions are in storage.
   dropInMemorySessions(): void {
@@ -1404,23 +1404,27 @@ export default class RealmService extends Service {
     return this.knownRealm(this.toLookupURL(realm))?.info !== undefined;
   };
 
-  // Whether the realm admits the user only through its policy: they hold a
-  // session with it, its permissions give them neither read nor write, and its
-  // policy judges them. A realm answers its info to a caller its permissions
-  // don't let read only when its policy judges them, so info the host holds
-  // for such a user is the sign. Info outlives the session it was fetched
-  // under, through re-authentication, sign-out and a switch of account, so
-  // without a session this answers false. A session minted after the user's
-  // permissions changed still reads info fetched under the earlier ones. The
-  // realm decides each request such a user makes.
+  // Whether the realm admits the user only through its policy: their session
+  // with it gives them neither read nor write, and says the realm's policy
+  // judges them (the `policy` claim the realm mints when it names a policy).
+  // The claim and the permissions come from the current session, so nothing
+  // held from an earlier session or account answers. A realm the host's
+  // cached info calls public counts as read, which can only make this false.
+  // The realm decides each request such a user makes.
   admitsOnlyThroughPolicy = (realm: RealmIdentifier): boolean => {
     let resource = this.knownRealm(this.toLookupURL(realm));
     return (
-      resource?.claims !== undefined &&
+      resource?.claims?.policy === true &&
       !resource.canRead &&
-      !resource.canWrite &&
-      resource.info !== undefined
+      !resource.canWrite
     );
+  };
+
+  // Whether the user's session with the realm says the realm names a policy,
+  // which judges them wherever their permissions fall short. Fixed when the
+  // session is minted, like the claim it reads.
+  namesPolicy = (url: string): boolean => {
+    return this.knownRealm(url)?.claims?.policy === true;
   };
 
   url = (url: string): string | undefined => {

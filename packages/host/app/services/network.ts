@@ -12,6 +12,7 @@ import {
   WRITE_ROOM_HEADER,
   WRITE_TOOL_CALL_HEADER,
   authorizationMiddleware,
+  writeContextValue,
   fetcher,
   type FetcherMiddlewareHandler,
 } from '@cardstack/runtime-common';
@@ -136,6 +137,7 @@ export default class NetworkService extends Service {
   // Marks the write sent with `clientRequestId` as one the host applies for
   // the AI assistant, so it goes out with the AI's write headers.
   markAiWrite(clientRequestId: string, context: AiWriteContext) {
+    this.aiWrites.delete(clientRequestId);
     this.aiWrites.set(clientRequestId, context);
     if (this.aiWrites.size > MAX_AI_WRITES) {
       this.aiWrites.delete(this.aiWrites.keys().next().value!);
@@ -154,17 +156,27 @@ export default class NetworkService extends Service {
         isWriteRequest(req) &&
         this.isRealmRequest(req.url)
       ) {
-        let ai = this.aiWrites.get(
-          req.headers.get('X-Boxel-Client-Request-Id') ?? '',
-        );
-        if (ai) {
+        let clientRequestId = req.headers.get('X-Boxel-Client-Request-Id');
+        let ai = clientRequestId
+          ? this.aiWrites.get(clientRequestId)
+          : undefined;
+        if (clientRequestId && ai) {
+          // Used again, so it is the last to be forgotten: a tool call can
+          // send one id with many writes while it marks others.
+          this.aiWrites.delete(clientRequestId);
+          this.aiWrites.set(clientRequestId, ai);
           req.headers.set(WRITE_CHANNEL_HEADER, 'ai-assistant');
-          req.headers.set(WRITE_ROOM_HEADER, ai.room);
-          if (ai.agent) {
-            req.headers.set(WRITE_AGENT_HEADER, ai.agent);
-          }
-          if (ai.toolCall) {
-            req.headers.set(WRITE_TOOL_CALL_HEADER, ai.toolCall);
+          // A value the realm would drop is left out, since `Headers.set`
+          // throws on some of them and the write must still go out.
+          for (let [header, value] of [
+            [WRITE_ROOM_HEADER, ai.room],
+            [WRITE_AGENT_HEADER, ai.agent],
+            [WRITE_TOOL_CALL_HEADER, ai.toolCall],
+          ] as const) {
+            let checked = writeContextValue(value);
+            if (checked) {
+              req.headers.set(header, checked);
+            }
           }
         } else {
           req.headers.set(WRITE_CHANNEL_HEADER, 'host');

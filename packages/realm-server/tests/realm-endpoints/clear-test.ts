@@ -1,0 +1,1687 @@
+import QUnit from 'qunit';
+const { module, test } = QUnit;
+import { basename } from 'path';
+import {
+  SupportedMimeType,
+  archiveRealm,
+  createAutomationRun,
+  insertPermissions,
+  ri,
+  rri,
+  startAutomationRunAttempt,
+} from '@cardstack/runtime-common';
+import { CLIENT_IP_HEADER } from '@cardstack/runtime-common/anonymous-access';
+import { carriesRunToken } from '@cardstack/runtime-common/run-token';
+import {
+  CoarseAuthenticationRequired,
+  type CoarseRefusal,
+} from '@cardstack/runtime-common/router';
+import type { Cleared } from '@cardstack/runtime-common/realm';
+import { isRefused } from '@cardstack/runtime-common/realm';
+import type {
+  Clearance,
+  Level,
+} from '@cardstack/runtime-common/realm-procedures/clearance';
+import type {
+  Refusal,
+  RefusalKind,
+  RefusalReasonCode,
+} from '@cardstack/runtime-common/realm-procedures/refusal';
+import { setupCatalogTestSubset } from '../helpers/catalog-test-subset.ts';
+import {
+  createAutomationRunToken,
+  realmSecretSeed,
+  testRealmServerMatrixUserId,
+} from '../helpers/index.ts';
+import { mintRunCommitApplyToken, mintRunToken } from '../../lib/run-token.ts';
+import {
+  credentials,
+  mintTokens,
+  prepareCredentials,
+  setupMatrixServer,
+  OWNER,
+  READER,
+  REVOKED,
+  STRANGER,
+  WRITER,
+  realmURLOf,
+  type Credential,
+  type MatrixServer,
+  type MintedTokens,
+  type Probe,
+  type RealmKind,
+} from '../refusal-matrix/harness.ts';
+
+// Clear (`Realm.clear`) is the one place the realm admits or refuses a call
+// (ADR 056 §1.1), and it answers with an Outcome: the clearance the call runs
+// under, or a refusal as a value (§1.2). These tests call it directly, with
+// the refusal matrix's realms and credentials, and assert the values: which
+// kind of refusal, for which reason, naming which requester and which user,
+// and for a cleared call what the clearance records. The bytes each outcome
+// becomes are the matrix's to pin (`refusal-matrix/realm-test.ts`); the
+// mapping from one to the other is `realm-refusal-http-test.ts`'s.
+
+// A probe for each posture the pipeline treats a route by, at the level it
+// asks for (see `realm-test.ts` for the full set).
+const CARD_READ: Probe = {
+  label: 'GET card+json',
+  method: 'GET',
+  path: '/person-1',
+  accept: SupportedMimeType.CardJson,
+};
+const CARD_WRITE: Probe = {
+  label: 'POST card+json',
+  method: 'POST',
+  path: '/',
+  accept: SupportedMimeType.CardJson,
+  body: 'not json',
+};
+// The ACL's own decision, consumed by nothing.
+const MTIMES: Probe = {
+  label: 'GET /_mtimes',
+  method: 'GET',
+  path: '/_mtimes',
+  accept: SupportedMimeType.Mtimes,
+};
+const INVALIDATE: Probe = {
+  label: 'POST /_invalidate',
+  method: 'POST',
+  path: '/_invalidate',
+  accept: SupportedMimeType.JSONAPI,
+  body: 'not json',
+};
+// Coarse read only: a `HEAD` the ACL lets through whoever sends it, of the
+// one path that names no grantable bytes, so no grant could admit a
+// non-reader to it (a `HEAD` of a file's bytes is the byte route's to
+// decide, and every other path names a file, since the realm drops a
+// trailing slash).
+const SOURCE_HEAD: Probe = {
+  label: 'HEAD card+source of the realm root',
+  method: 'HEAD',
+  path: '/',
+  accept: SupportedMimeType.CardSource,
+};
+// Coarse read only, and consumes nothing: a read the ACL refuses a stranger,
+// which a realm with a policy words as a not-found.
+const DIRECTORY: Probe = {
+  label: 'GET directory listing',
+  method: 'GET',
+  path: '/person/',
+  accept: SupportedMimeType.DirectoryListing,
+};
+const DISCOVERY_HEAD: Probe = {
+  label: 'HEAD discovery',
+  method: 'HEAD',
+  path: '/person-1',
+  accept: SupportedMimeType.JSON,
+};
+// The two routes that ask again after Clear: a card `HEAD` asks whether its
+// caller may read, and the capability check whether it may write.
+const CARD_HEAD: Probe = {
+  label: 'HEAD card+json',
+  method: 'HEAD',
+  path: '/person-1',
+  accept: SupportedMimeType.CardJson,
+};
+const CAPABILITIES: Probe = {
+  label: 'POST /_capabilities',
+  method: 'POST',
+  path: '/_capabilities',
+  accept: SupportedMimeType.JSON,
+  contentType: SupportedMimeType.JSON,
+  body: JSON.stringify({ checks: [] }),
+};
+const SEARCH: Probe = {
+  label: 'QUERY /_search',
+  method: 'QUERY',
+  path: '/_search',
+  accept: SupportedMimeType.CardJson,
+  body: 'not json',
+};
+const AUTOMATIONS: Probe = {
+  label: 'GET /_automations',
+  method: 'GET',
+  path: '/_automations',
+  accept: SupportedMimeType.JSON,
+};
+const PERMISSIONS: Probe = {
+  label: 'GET /_permissions',
+  method: 'GET',
+  path: '/_permissions',
+  accept: SupportedMimeType.JSON,
+};
+const READINESS: Probe = {
+  label: 'GET /_readiness-check',
+  method: 'GET',
+  path: '/_readiness-check',
+  accept: SupportedMimeType.RealmInfo,
+};
+const CAPTURE: Probe = {
+  label: 'GET /_capture/',
+  method: 'GET',
+  path: '/_capture/person-1',
+  accept: 'image/png',
+};
+const ATOMIC: Probe = {
+  label: 'POST /_atomic',
+  method: 'POST',
+  path: '/_atomic',
+  accept: SupportedMimeType.JSONAPI,
+  body: '{}',
+};
+
+// What a test reads off an outcome: enough to say what was decided and about
+// whom, in one comparable value.
+interface Seen {
+  outcome: 'cleared' | 'refused';
+  kind?: RefusalKind;
+  code?: RefusalReasonCode;
+  // The status of a refusal worded as a response (the `http` escape hatch).
+  status?: number;
+  // The scopes an OAuth refusal says would do.
+  scope?: string[];
+  requester: string;
+  effectiveUser?: string;
+  // A cleared call: the ACL's verdict, and what the clearance holds.
+  coarse?: string;
+  run?: 'with-card';
+  anonymous?: true;
+  seal?: true;
+}
+
+function requesterLabel(outcome: Clearance | Refusal): string {
+  let { requester } = outcome;
+  switch (requester.kind) {
+    case 'user':
+      return `user:${requester.via}:${requester.bearer}`;
+    case 'run':
+      return `run:${requester.bearer}${requester.run.automationId ? ':with-card' : ''}`;
+    case 'anonymous':
+      return 'anonymous';
+    default:
+      return requester.kind;
+  }
+}
+
+function seen(cleared: Cleared): Seen {
+  let { outcome } = cleared;
+  if (isRefused(cleared)) {
+    let { reason } = cleared.outcome;
+    return {
+      outcome: 'refused',
+      kind: cleared.outcome.kind,
+      code: reason.code,
+      ...(reason.code === 'http' ? { status: reason.response.status } : {}),
+      ...('scope' in reason ? { scope: reason.scope } : {}),
+      requester: requesterLabel(outcome),
+      ...(outcome.effectiveUser
+        ? { effectiveUser: outcome.effectiveUser }
+        : {}),
+    };
+  }
+  let clearance = cleared.outcome;
+  let coarse =
+    typeof clearance.coarse === 'string'
+      ? clearance.coarse
+      : `declined ${clearance.coarse.declined} (${clearance.coarse.kind})`;
+  return {
+    outcome: 'cleared',
+    requester: requesterLabel(outcome),
+    ...(clearance.effectiveUser
+      ? { effectiveUser: clearance.effectiveUser }
+      : {}),
+    coarse,
+    ...(clearance.run?.automationId ? { run: 'with-card' } : {}),
+    ...(clearance.anonymousCaller ? { anonymous: true } : {}),
+    ...(clearance.seal ? { seal: true } : {}),
+  };
+}
+
+module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
+  setupCatalogTestSubset(hooks);
+  let matrix = setupMatrixServer(hooks, import.meta.filename);
+  let started: MatrixServer;
+  let tokens: MintedTokens;
+  let byLabel: Map<string, Credential>;
+
+  hooks.before(async function () {
+    await prepareCredentials();
+  });
+
+  hooks.beforeEach(async function () {
+    started = matrix.current();
+    tokens = await mintTokens(started);
+    byLabel = new Map(credentials(tokens).map((c) => [c.label, c]));
+  });
+
+  function credential(label: string): Credential {
+    let found = byLabel.get(label);
+    if (!found) {
+      throw new Error(`no credential labelled ${label}`);
+    }
+    return found;
+  }
+
+  // Sends `probe` to the `kind` realm as `credential` presents it, through
+  // Clear alone: the entry points' only part is to tell a realm-internal
+  // dispatch and a run-token call from the rest, done here as they do it.
+  async function clear(
+    kind: RealmKind,
+    credential: Credential,
+    probe: Probe,
+    extraHeaders: Record<string, string> = {},
+  ): Promise<Cleared> {
+    let target = started.realms[kind];
+    let url = new URL(`${target.url}${probe.path.slice(1)}`);
+    let body =
+      typeof probe.body === 'function' ? probe.body(target.url) : probe.body;
+    let presented = credential.present?.(target, { url, body }) ?? {
+      headers: {},
+      query: {},
+    };
+    for (let [name, value] of Object.entries(presented.query)) {
+      url.searchParams.set(name, value);
+    }
+    let headers: Record<string, string> = {
+      ...(probe.accept ? { Accept: probe.accept } : {}),
+      ...(probe.contentType ? { 'Content-Type': probe.contentType } : {}),
+      // The realm server's middleware stamps every request with the caller's
+      // address, which anonymous admission reads; a request handed to Clear
+      // in process carries it the same way.
+      [CLIENT_IP_HEADER]: '127.0.0.1',
+      ...presented.headers,
+      ...extraHeaders,
+    };
+    let request = new Request(url.href, {
+      method: probe.method,
+      headers,
+      ...(body !== undefined ? { body } : {}),
+    });
+    return await target.clear(request, {
+      isLocal: credential.realmInternal === true,
+      automation: carriesRunToken(headers.Authorization ?? null),
+    });
+  }
+
+  async function expect(
+    assert: Assert,
+    cleared: Promise<Cleared>,
+    expected: Seen,
+    label: string,
+  ) {
+    assert.deepEqual(seen(await cleared), expected, label);
+  }
+
+  module('each requester state', function () {
+    test('nobody', async function (assert) {
+      await expect(
+        assert,
+        clear('private', credential('none'), CARD_READ),
+        {
+          outcome: 'refused',
+          kind: 'unauthenticated',
+          code: 'authentication-required',
+          requester: 'anonymous',
+        },
+        'a private realm refuses a call with no credential for want of one',
+      );
+      await expect(
+        assert,
+        clear('public', credential('none'), CARD_READ),
+        {
+          outcome: 'cleared',
+          requester: 'anonymous',
+          coarse: 'allowed',
+        },
+        'a public realm clears it as anonymous, allowed by the ACL',
+      );
+      await expect(
+        assert,
+        clear('policy', credential('none'), CARD_READ),
+        {
+          outcome: 'cleared',
+          requester: 'anonymous',
+          coarse: 'declined all (unauthenticated)',
+          anonymous: true,
+        },
+        "a realm whose policy opens reads to callers who are not signed in admits it, with the ACL's refusal recorded for the gate",
+      );
+      await expect(
+        assert,
+        clear('policy', credential('none'), MTIMES),
+        {
+          outcome: 'refused',
+          kind: 'unauthenticated',
+          code: 'authentication-required',
+          requester: 'anonymous',
+        },
+        "but not on a route that does not consume the ACL's outcome",
+      );
+      await expect(
+        assert,
+        clear('public', credential('none'), CARD_WRITE),
+        {
+          outcome: 'refused',
+          kind: 'unauthenticated',
+          code: 'authentication-required',
+          requester: 'anonymous',
+        },
+        'nor to write to a public realm, which opens only its reads',
+      );
+    });
+
+    test('a session', async function (assert) {
+      await expect(
+        assert,
+        clear('private', credential('realm session: reader'), CARD_READ),
+        {
+          outcome: 'cleared',
+          requester: `user:session:${READER}`,
+          effectiveUser: READER,
+          coarse: 'allowed',
+        },
+        'a reader reads',
+      );
+      await expect(
+        assert,
+        clear('private', credential('realm session: writer'), CARD_WRITE),
+        {
+          outcome: 'cleared',
+          requester: `user:session:${WRITER}`,
+          effectiveUser: WRITER,
+          coarse: 'allowed',
+        },
+        'a writer writes',
+      );
+      await expect(
+        assert,
+        clear('private', credential('realm session: owner'), CARD_READ),
+        {
+          outcome: 'cleared',
+          requester: `user:session:${OWNER}`,
+          effectiveUser: OWNER,
+          coarse: 'allowed',
+        },
+        'an owner reads',
+      );
+      await expect(
+        assert,
+        clear('private', credential('realm session: reader'), CARD_WRITE),
+        {
+          outcome: 'refused',
+          kind: 'insufficient',
+          code: 'forbidden',
+          requester: `user:session:${READER}`,
+          effectiveUser: READER,
+        },
+        'a reader asked to write is refused as a known user whose permission fell short',
+      );
+      await expect(
+        assert,
+        clear('private', credential('realm session: stranger'), CARD_READ),
+        {
+          outcome: 'refused',
+          kind: 'insufficient',
+          code: 'forbidden',
+          requester: `user:session:${STRANGER}`,
+          effectiveUser: STRANGER,
+        },
+        'a stranger is refused the same way in a realm with no policy',
+      );
+      await expect(
+        assert,
+        clear('policy', credential('realm session: stranger'), CARD_READ),
+        {
+          outcome: 'cleared',
+          requester: `user:session:${STRANGER}`,
+          effectiveUser: STRANGER,
+          coarse: 'declined all (insufficient)',
+        },
+        "a realm with a policy hands a stranger to it, with the ACL's refusal recorded",
+      );
+      await expect(
+        assert,
+        clear('policy', credential('realm session: stranger'), CARD_WRITE),
+        {
+          outcome: 'cleared',
+          requester: `user:session:${STRANGER}`,
+          effectiveUser: STRANGER,
+          coarse: 'declined all (insufficient)',
+        },
+        'a write too: the policy decides what the stranger may update',
+      );
+      // The permission check refuses a revoked session before it records
+      // whom the session was for, so the refusal names nobody (a gap ADR 056's
+      // remediation lists).
+      await expect(
+        assert,
+        clear('private', credential('realm session: revoked'), CARD_READ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: 'unidentified',
+        },
+        'a revoked session is refused for good',
+      );
+      // A public read verifies the session's signature and nothing else, so
+      // a revoked session reads there as the user it names.
+      await expect(
+        assert,
+        clear('public', credential('realm session: revoked'), CARD_READ),
+        {
+          outcome: 'cleared',
+          requester: `user:session:${REVOKED}`,
+          effectiveUser: REVOKED,
+          coarse: 'allowed',
+        },
+        "on a public realm the read is cleared as the session's user",
+      );
+    });
+
+    test("assume-user, and the realm's own user", async function (assert) {
+      await expect(
+        assert,
+        clear(
+          'private',
+          credential("assume-user: realm's own user as reader"),
+          CARD_READ,
+        ),
+        {
+          outcome: 'cleared',
+          requester: `user:session:${READER}`,
+          effectiveUser: READER,
+          coarse: 'allowed',
+        },
+        'the call acts as the assumed user, who is the effective user',
+      );
+      await expect(
+        assert,
+        clear('private', credential("realm's own Matrix user"), CARD_READ),
+        {
+          outcome: 'cleared',
+          requester: `user:session:${testRealmServerMatrixUserId}`,
+          effectiveUser: testRealmServerMatrixUserId,
+          coarse: 'allowed',
+        },
+        "the realm's own user is cleared without a permission match",
+      );
+    });
+
+    test('render, delegated and diagnostic sessions', async function (assert) {
+      await expect(
+        assert,
+        clear('private', credential('render session: owner'), CARD_READ),
+        {
+          outcome: 'cleared',
+          requester: `user:session:${OWNER}`,
+          effectiveUser: OWNER,
+          coarse: 'allowed',
+        },
+        'a render session reads as its user',
+      );
+      await expect(
+        assert,
+        clear(
+          'private',
+          credential('delegated session: reader, this realm'),
+          CARD_READ,
+        ),
+        {
+          outcome: 'cleared',
+          requester: `user:session:${READER}`,
+          effectiveUser: READER,
+          coarse: 'allowed',
+        },
+        'a delegated session reads the realm it is bound to',
+      );
+      await expect(
+        assert,
+        clear(
+          'private',
+          credential('delegated session: reader, another realm'),
+          CARD_READ,
+        ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: 'unidentified',
+        },
+        'and is refused for good elsewhere; the refusal is thrown before the session is recorded, so it names nobody',
+      );
+      await expect(
+        assert,
+        clear('private', credential('diagnostic session: reader'), CARD_READ),
+        {
+          outcome: 'cleared',
+          requester: `user:diagnostic:${READER}`,
+          effectiveUser: READER,
+          coarse: 'allowed',
+        },
+        'a diagnostic session reads as its user, marked as diagnostic',
+      );
+      await expect(
+        assert,
+        clear('private', credential('diagnostic session: reader'), CARD_WRITE),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'forbidden',
+          requester: 'unidentified',
+        },
+        'and is refused a write for good, likewise before the session is recorded',
+      );
+    });
+
+    test('a capture-URL token, and tokens that fail', async function (assert) {
+      await expect(
+        assert,
+        clear('private', credential('capture-URL token: reader'), CAPTURE),
+        {
+          outcome: 'cleared',
+          requester: `user:session:${READER}`,
+          effectiveUser: READER,
+          coarse: 'allowed',
+        },
+        'a capture-URL token clears exactly the capture it signs, as its user',
+      );
+      await expect(
+        assert,
+        clear('private', credential('capture-URL token: reader'), CARD_READ),
+        {
+          outcome: 'refused',
+          kind: 'unauthenticated',
+          code: 'authentication-required',
+          requester: 'anonymous',
+        },
+        'on any other path it is no credential, and the call is refused for want of one',
+      );
+      await expect(
+        assert,
+        clear('public', credential('capture-URL token: reader'), CARD_READ),
+        {
+          outcome: 'cleared',
+          requester: 'anonymous',
+          coarse: 'allowed',
+        },
+        'so on a public realm the call falls through to the anonymous read',
+      );
+      await expect(
+        assert,
+        clear('private', credential('failed token: not a JWT'), CARD_READ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'token-refused',
+          requester: 'unidentified',
+        },
+        'a token that is not a JWT is refused for good as a token, naming no one',
+      );
+      await expect(
+        assert,
+        clear('private', credential('failed token: JWT-shaped'), CARD_READ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: 'unidentified',
+        },
+        'a JWT that does not verify is refused for good, naming no one',
+      );
+      await expect(
+        assert,
+        clear('public', credential('failed token: JWT-shaped'), CARD_READ),
+        {
+          outcome: 'cleared',
+          requester: 'unidentified',
+          coarse: 'allowed',
+        },
+        'but on a public read the ACL allows the read anyway, and the clearance says the token named nobody',
+      );
+    });
+
+    test('a realm-internal dispatch', async function (assert) {
+      await expect(
+        assert,
+        clear('private', credential('realm-internal'), CARD_READ),
+        {
+          outcome: 'cleared',
+          requester: 'realm-internal',
+          coarse: 'unjudged',
+        },
+        'is cleared without the ACL judging it',
+      );
+      await expect(
+        assert,
+        clear('archived-private', credential('realm-internal'), CARD_READ),
+        {
+          outcome: 'cleared',
+          requester: 'realm-internal',
+          coarse: 'unjudged',
+        },
+        'and meets no seal',
+      );
+    });
+
+    test('an OAuth token', async function (assert) {
+      await expect(
+        assert,
+        clear('private', credential('OAuth token: boxel:read'), CARD_READ),
+        {
+          outcome: 'cleared',
+          requester: `user:oauth:${OWNER}`,
+          effectiveUser: OWNER,
+          coarse: 'allowed',
+        },
+        'reads as the user its grant is for',
+      );
+      await expect(
+        assert,
+        clear('private', credential('OAuth token: boxel:read'), CARD_WRITE),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'insufficient-scope',
+          scope: ['boxel:read', 'boxel:write'],
+          requester: `user:oauth:${OWNER}`,
+          effectiveUser: OWNER,
+        },
+        'a write past its scopes is refused for good by the route map, naming its scopes and then the ones that would do',
+      );
+      await expect(
+        assert,
+        clear(
+          'public',
+          credential('OAuth token: boxel:spend-credit'),
+          CARD_READ,
+        ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'insufficient-scope',
+          scope: ['boxel:spend-credit', 'boxel:read', 'boxel:write'],
+          requester: `user:oauth:${OWNER}`,
+          effectiveUser: OWNER,
+        },
+        'on a public realm too: OAuth admission comes before the ACL, so the public read never admits a token its scopes refuse',
+      );
+      await expect(
+        assert,
+        clear('policy', credential('OAuth token: boxel:read'), CARD_WRITE),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'insufficient-scope',
+          scope: ['boxel:read', 'boxel:write'],
+          requester: `user:oauth:${OWNER}`,
+          effectiveUser: OWNER,
+        },
+        'in a realm with a policy too: the policy is never asked about a token the route map refused',
+      );
+      await expect(
+        assert,
+        clear('private', credential('OAuth token: boxel:write'), PERMISSIONS),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'ceiling-exceeded',
+          scope: [],
+          requester: `user:oauth:${OWNER}`,
+          effectiveUser: OWNER,
+        },
+        'nothing admits administering a realm, so the refusal names no scope',
+      );
+      await expect(
+        assert,
+        clear(
+          'private',
+          credential('OAuth token: boxel:spend-credit'),
+          CARD_READ,
+        ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'insufficient-scope',
+          scope: ['boxel:spend-credit', 'boxel:read', 'boxel:write'],
+          requester: `user:oauth:${OWNER}`,
+          effectiveUser: OWNER,
+        },
+        'a token whose scopes do not reach the route is refused for good',
+      );
+      await expect(
+        assert,
+        clear(
+          'private',
+          credential('OAuth token: boxel:read, assuming the reader'),
+          CARD_READ,
+        ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'assume-user',
+          requester: `user:oauth:${OWNER}`,
+          effectiveUser: OWNER,
+        },
+        'an OAuth caller may not act as another user',
+      );
+      await expect(
+        assert,
+        clear('private', credential('OAuth tab token: capture'), CARD_WRITE),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'ceiling-exceeded',
+          scope: [],
+          requester: `user:tab:${OWNER}`,
+          effectiveUser: OWNER,
+        },
+        'a capture tab token is held to its purpose: it only reads, whatever its grant holds',
+      );
+      await expect(
+        assert,
+        clear(
+          'private',
+          credential('OAuth tab token: run-command'),
+          CARD_WRITE,
+        ),
+        {
+          outcome: 'cleared',
+          requester: `user:tab:${OWNER}`,
+          effectiveUser: OWNER,
+          coarse: 'allowed',
+        },
+        'a run-command tab token writes as its grant allows',
+      );
+    });
+  });
+
+  module('run admission as one unit', function () {
+    // A run-token call takes every one of run admission's checks before any
+    // other, and a refusal names the run the token is for, with the
+    // automation card once the run's row was read, and the person the run
+    // acts as.
+    test('a run in its own realm', async function (assert) {
+      await expect(
+        assert,
+        clear(
+          'private',
+          credential('automation run token: this realm'),
+          CARD_READ,
+        ),
+        {
+          outcome: 'cleared',
+          requester: `run:${WRITER}:with-card`,
+          effectiveUser: WRITER,
+          coarse: 'allowed',
+          run: 'with-card',
+        },
+        'reads as the person it acts as, with the run on the clearance',
+      );
+      await expect(
+        assert,
+        clear(
+          'private',
+          credential('automation run token: this realm'),
+          ATOMIC,
+        ),
+        {
+          outcome: 'cleared',
+          requester: `run:${WRITER}:with-card`,
+          effectiveUser: WRITER,
+          coarse: 'allowed',
+          run: 'with-card',
+        },
+        'writes through a route that stages its writes',
+      );
+      await expect(
+        assert,
+        clear(
+          'private',
+          credential('automation run token: this realm'),
+          INVALIDATE,
+        ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'forbidden',
+          requester: `run:${WRITER}:with-card`,
+          effectiveUser: WRITER,
+        },
+        'and is refused by the run-write gate on a route that does not',
+      );
+    });
+
+    test('each refusal with only the token decoded names the run, not its card', async function (assert) {
+      await expect(
+        assert,
+        clear(
+          'private',
+          credential('automation run token: another realm'),
+          CARD_READ,
+        ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: `run:${WRITER}`,
+          effectiveUser: WRITER,
+        },
+        'wrong realm',
+      );
+      await expect(
+        assert,
+        clear(
+          'private',
+          credential('automation run token: another realm'),
+          PERMISSIONS,
+        ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: `run:${WRITER}`,
+          effectiveUser: WRITER,
+        },
+        "wrong realm comes before administering, in run admission's own order",
+      );
+      await expect(
+        assert,
+        clear(
+          'private',
+          credential('automation run token: may only read this realm'),
+          CARD_WRITE,
+        ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'forbidden',
+          requester: `run:${WRITER}`,
+          effectiveUser: WRITER,
+        },
+        'a read-only realm asked to write',
+      );
+      await expect(
+        assert,
+        clear(
+          'private',
+          credential("automation run token: acts as the realm's own user"),
+          CARD_READ,
+        ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: `run:${testRealmServerMatrixUserId}`,
+          effectiveUser: testRealmServerMatrixUserId,
+        },
+        "acting as the realm's own user",
+      );
+      await expect(
+        assert,
+        clear(
+          'private',
+          credential('automation run token: this realm'),
+          PERMISSIONS,
+        ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'forbidden',
+          requester: `run:${WRITER}`,
+          effectiveUser: WRITER,
+        },
+        'administering',
+      );
+      // Revocation is read in the same round trip as the run's row, but it
+      // refuses before the row's identity is recorded, so this refusal names
+      // the run and not its card, like the ones above it.
+      await expect(
+        assert,
+        clear(
+          'private',
+          credential('automation run token: acts as a revoked user'),
+          CARD_READ,
+        ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: `run:${REVOKED}`,
+          effectiveUser: REVOKED,
+        },
+        "the person's sessions revoked after the token was minted",
+      );
+    });
+
+    test("each refusal after the run's row is read names its card too", async function (assert) {
+      let { dbAdapter } = started;
+      let target = started.realms.private;
+      await expect(
+        assert,
+        clear(
+          'private',
+          credential('automation run token: finished run'),
+          CARD_READ,
+        ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: `run:${WRITER}:with-card`,
+          effectiveUser: WRITER,
+        },
+        'not running',
+      );
+
+      // A token naming this realm for a run whose row says another.
+      let elsewhere = await createAutomationRun(dbAdapter, {
+        automationId: rri(`${realmURLOf('public')}Automation/elsewhere`),
+        realm: ri(realmURLOf('public')),
+        trigger: 'test',
+        slot: 'clear-test-row-disagrees',
+        actsAs: WRITER,
+      });
+      let startedElsewhere = await startAutomationRunAttempt(
+        dbAdapter,
+        elsewhere.id,
+        1,
+      );
+      if (startedElsewhere.kind !== 'run') {
+        throw new Error(
+          `expected the run to start, got ${startedElsewhere.kind}`,
+        );
+      }
+      let disagreeing = mintRunToken({
+        realmSecretSeed,
+        run: startedElsewhere.run,
+        realmURL: target.url,
+        readRealms: [],
+        writesCap: 100,
+        realmServerURL: target.realmServerURL,
+        timeLimitSeconds: 600,
+      });
+      await expect(
+        assert,
+        clear(
+          'private',
+          {
+            label: 'row disagrees',
+            present: () => ({
+              headers: { Authorization: `Bearer ${disagreeing}` },
+              query: {},
+            }),
+          },
+          CARD_READ,
+        ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: `run:${WRITER}:with-card`,
+          effectiveUser: WRITER,
+        },
+        'the row disagrees with the token',
+      );
+
+      // A run acting as someone who is no direct writer of the run's realm.
+      let { token: asReader } = await createAutomationRunToken(
+        dbAdapter,
+        target,
+        READER,
+      );
+      await expect(
+        assert,
+        clear(
+          'private',
+          {
+            label: 'acts as a reader',
+            present: () => ({
+              headers: { Authorization: `Bearer ${asReader}` },
+              query: {},
+            }),
+          },
+          CARD_READ,
+        ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'not-a-direct-writer',
+          requester: `run:${READER}:with-card`,
+          effectiveUser: READER,
+        },
+        "not a direct writer of the run's realm, which ends the run",
+      );
+
+      // A run of another realm's automation that names this realm, acting as
+      // someone who administers that realm but no longer this one.
+      let { token: granted } = await createAutomationRunToken(
+        dbAdapter,
+        started.realms.public,
+        WRITER,
+        { grantedRealms: [target.url] },
+      );
+      await dbAdapter.execute(
+        `DELETE FROM realm_user_permissions WHERE realm_url = $1 AND username = $2`,
+        { bind: [target.url, WRITER] },
+      );
+      await insertPermissions(dbAdapter, new URL(target.url), {
+        [WRITER]: ['read'],
+      });
+      await expect(
+        assert,
+        clear(
+          'private',
+          {
+            label: 'granted, no longer a writer here',
+            present: () => ({
+              headers: { Authorization: `Bearer ${granted}` },
+              query: {},
+            }),
+          },
+          CARD_READ,
+        ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'forbidden',
+          requester: `run:${WRITER}:with-card`,
+          effectiveUser: WRITER,
+        },
+        'not a direct writer of this realm, which the automation names',
+      );
+    });
+
+    test('a commit-apply token', async function (assert) {
+      let { dbAdapter } = started;
+      let target = started.realms.private;
+      let { run } = await createAutomationRunToken(dbAdapter, target, WRITER);
+      let commit = mintRunCommitApplyToken({
+        realmSecretSeed,
+        run,
+        realmURL: target.url,
+        attempt: 1,
+        writeRealms: [],
+        realmServerURL: target.realmServerURL,
+      });
+      let present = () => ({
+        headers: { Authorization: `Bearer ${commit}` },
+        query: {},
+      });
+      await expect(
+        assert,
+        clear('private', { label: 'commit-apply', present }, CARD_READ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: `run:${WRITER}`,
+          effectiveUser: WRITER,
+        },
+        'reaches only the commit route',
+      );
+      await expect(
+        assert,
+        clear(
+          'private',
+          { label: 'commit-apply', present },
+          {
+            label: 'POST /_run-commit',
+            method: 'POST',
+            path: '/_run-commit',
+            accept: SupportedMimeType.JSONAPI,
+            body: '{}',
+          },
+        ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: `run:${WRITER}:with-card`,
+          effectiveUser: WRITER,
+        },
+        'and is refused there while the run has no commit left to finish, naming the card once the row is read',
+      );
+    });
+  });
+
+  module('each posture', function () {
+    test('the archived seal belongs to clearance', async function (assert) {
+      await expect(
+        assert,
+        clear(
+          'archived-private',
+          credential('realm session: reader'),
+          CARD_READ,
+        ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'archived',
+          requester: `user:session:${READER}`,
+          effectiveUser: READER,
+        },
+        'a caller the ACL lets read is sealed',
+      );
+      await expect(
+        assert,
+        clear(
+          'archived-private',
+          credential('realm session: stranger'),
+          CARD_READ,
+        ),
+        {
+          outcome: 'refused',
+          kind: 'insufficient',
+          code: 'forbidden',
+          requester: `user:session:${STRANGER}`,
+          effectiveUser: STRANGER,
+        },
+        "a caller the ACL refuses gets the ACL's refusal, not the seal",
+      );
+      await expect(
+        assert,
+        clear('archived-public', credential('none'), READINESS),
+        {
+          outcome: 'cleared',
+          requester: 'anonymous',
+          coarse: 'allowed',
+        },
+        'an operational endpoint passes the seal',
+      );
+      await expect(
+        assert,
+        clear(
+          'archived-private',
+          credential('realm session: stranger'),
+          DISCOVERY_HEAD,
+        ),
+        {
+          outcome: 'refused',
+          kind: 'insufficient',
+          code: 'http',
+          status: 200,
+          requester: `user:session:${STRANGER}`,
+          effectiveUser: STRANGER,
+        },
+        'a HEAD from a caller who may not read gets the discovery answer, not the seal',
+      );
+
+      // A realm with a policy, archived: a caller the policy judges is
+      // handed the seal, to meet where the route would run what a grant
+      // admits.
+      await archiveRealm(started.dbAdapter, new URL(realmURLOf('policy')));
+      await expect(
+        assert,
+        clear('policy', credential('realm session: stranger'), CARD_READ),
+        {
+          outcome: 'cleared',
+          requester: `user:session:${STRANGER}`,
+          effectiveUser: STRANGER,
+          coarse: 'declined all (insufficient)',
+          seal: true,
+        },
+        'on a route that applies the seal itself, the clearance carries it',
+      );
+      await expect(
+        assert,
+        clear('policy', credential('realm session: stranger'), MTIMES),
+        {
+          outcome: 'refused',
+          kind: 'insufficient',
+          code: 'forbidden',
+          requester: `user:session:${STRANGER}`,
+          effectiveUser: STRANGER,
+        },
+        "on a route the policy never judges, the ACL's refusal comes first, and never says the realm is archived",
+      );
+    });
+
+    test("a non-reader's HEAD on a coarse-read-only route gets the discovery answer", async function (assert) {
+      await expect(
+        assert,
+        clear('private', credential('realm session: stranger'), SOURCE_HEAD),
+        {
+          outcome: 'refused',
+          kind: 'insufficient',
+          code: 'http',
+          status: 200,
+          requester: `user:session:${STRANGER}`,
+          effectiveUser: STRANGER,
+        },
+        "carried as the response it is, with the read probe's kind",
+      );
+      await expect(
+        assert,
+        clear('private', credential('none'), SOURCE_HEAD),
+        {
+          outcome: 'refused',
+          kind: 'unauthenticated',
+          code: 'http',
+          status: 200,
+          requester: 'anonymous',
+        },
+        'and for nobody, the unauthenticated kind',
+      );
+      await expect(
+        assert,
+        clear('private', credential('realm session: reader'), SOURCE_HEAD),
+        {
+          outcome: 'cleared',
+          requester: `user:session:${READER}`,
+          effectiveUser: READER,
+          coarse: 'allowed',
+        },
+        "a reader's HEAD is cleared to answer the read",
+      );
+    });
+
+    test('a realm with a policy words its refusals', async function (assert) {
+      await expect(
+        assert,
+        clear('policy', credential('realm session: stranger'), DIRECTORY),
+        {
+          outcome: 'refused',
+          kind: 'insufficient',
+          code: 'http',
+          status: 404,
+          requester: `user:session:${STRANGER}`,
+          effectiveUser: STRANGER,
+        },
+        "a stranger's read of the file tree is told nothing is there, in the policy's words",
+      );
+      await expect(
+        assert,
+        clear('policy', credential('none'), SEARCH),
+        {
+          outcome: 'refused',
+          kind: 'unauthenticated',
+          code: 'http',
+          status: 401,
+          requester: 'anonymous',
+        },
+        "nobody, on a route a grant cannot admit them to, is told to sign in in the policy's words",
+      );
+    });
+
+    test('the search route admits a verified non-reader without a policy', async function (assert) {
+      await expect(
+        assert,
+        clear('private', credential('realm session: stranger'), SEARCH),
+        {
+          outcome: 'cleared',
+          requester: `user:session:${STRANGER}`,
+          effectiveUser: STRANGER,
+          coarse: 'declined all (insufficient)',
+        },
+        "a stranger is cleared with the ACL's refusal recorded, for the route to find them nothing",
+      );
+      await expect(
+        assert,
+        clear('private', credential('realm session: stranger'), AUTOMATIONS),
+        {
+          outcome: 'refused',
+          kind: 'insufficient',
+          code: 'forbidden',
+          requester: `user:session:${STRANGER}`,
+          effectiveUser: STRANGER,
+        },
+        'no other route admits them',
+      );
+      await expect(
+        assert,
+        clear('policy', credential('realm session: stranger'), AUTOMATIONS),
+        {
+          outcome: 'cleared',
+          requester: `user:session:${STRANGER}`,
+          effectiveUser: STRANGER,
+          coarse: 'declined all (insufficient)',
+        },
+        'the automation view admits a stranger where a policy may have something for them to see',
+      );
+      await expect(
+        assert,
+        clear('policy', credential('none'), AUTOMATIONS),
+        {
+          outcome: 'cleared',
+          requester: 'anonymous',
+          coarse: 'declined all (unauthenticated)',
+          anonymous: true,
+        },
+        'and nobody, where the policy opens reads to callers who are not signed in',
+      );
+      await expect(
+        assert,
+        clear('private', credential('none'), SEARCH),
+        {
+          outcome: 'refused',
+          kind: 'unauthenticated',
+          code: 'authentication-required',
+          requester: 'anonymous',
+        },
+        'and nobody is refused',
+      );
+    });
+
+    test('anonymous admission follows what the policy opens', async function (assert) {
+      await expect(
+        assert,
+        clear('policy', credential('none'), CARD_READ),
+        {
+          outcome: 'cleared',
+          requester: 'anonymous',
+          coarse: 'declined all (unauthenticated)',
+          anonymous: true,
+        },
+        'a read the policy opens to callers who are not signed in is cleared, with the admitted caller on the clearance',
+      );
+      await expect(
+        assert,
+        clear('policy', credential('none'), SEARCH),
+        {
+          outcome: 'refused',
+          kind: 'unauthenticated',
+          code: 'http',
+          status: 401,
+          requester: 'anonymous',
+        },
+        "a query it does not open is told to sign in, in the policy's words",
+      );
+      await expect(
+        assert,
+        clear('private', credential('none'), CARD_READ),
+        {
+          outcome: 'refused',
+          kind: 'unauthenticated',
+          code: 'authentication-required',
+          requester: 'anonymous',
+        },
+        "a realm with no policy refuses them in the ACL's words",
+      );
+    });
+
+    test("administration is the ACL's alone", async function (assert) {
+      await expect(
+        assert,
+        clear('policy', credential('realm session: stranger'), PERMISSIONS),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'forbidden',
+          requester: `user:session:${STRANGER}`,
+          effectiveUser: STRANGER,
+        },
+        'a realm with a policy never hands a refusal of administration to it',
+      );
+      await expect(
+        assert,
+        clear('public', credential('none'), PERMISSIONS),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: 'anonymous',
+        },
+        'a public realm never administers anonymously',
+      );
+    });
+  });
+
+  module('asking again', function () {
+    // A route that needs a second answer after Clear (a `HEAD` asking whether
+    // its caller may read, `_capabilities` asking whether it may write) asks
+    // the clearance Clear granted (`Clearance.ask`).
+
+    // Which of the ACL's two refusals an answer carries for the policy and
+    // anonymous admission to judge, if any.
+    function coarseLabel(coarse: CoarseRefusal | undefined) {
+      if (!coarse) {
+        return undefined;
+      }
+      return coarse instanceof CoarseAuthenticationRequired
+        ? 'unauthenticated'
+        : 'insufficient';
+    }
+
+    async function ask(cleared: Promise<Cleared>, level: Level) {
+      let outcome = await cleared;
+      if (isRefused(outcome)) {
+        throw new Error(`expected a clearance, got ${outcome.outcome.kind}`);
+      }
+      let answer = await outcome.outcome.ask(level);
+      if (answer === 'allowed') {
+        return { answer };
+      }
+      let { refusal } = answer;
+      return {
+        refused: answer.refused,
+        kind: refusal.kind,
+        code: refusal.reason.code,
+        ...('scope' in refusal.reason ? { scope: refusal.reason.scope } : {}),
+        requester: requesterLabel(refusal),
+        ...(refusal.effectiveUser
+          ? { effectiveUser: refusal.effectiveUser }
+          : {}),
+        coarse: coarseLabel(answer.coarse),
+      };
+    }
+
+    test('an OAuth caller is refused past its ceiling before the ACL is asked', async function (assert) {
+      for (let kind of ['private', 'policy'] as const) {
+        assert.deepEqual(
+          await ask(
+            clear(kind, credential('OAuth token: boxel:read'), CARD_READ),
+            'write',
+          ),
+          {
+            refused: 'final',
+            kind: 'final',
+            code: 'ceiling-exceeded',
+            scope: ['boxel:read', 'boxel:write'],
+            requester: `user:oauth:${OWNER}`,
+            effectiveUser: OWNER,
+            coarse: undefined,
+          },
+          `${kind}: a read-only token is refused a write for good, with no ACL refusal for the policy to judge, though its user owns the realm`,
+        );
+      }
+      assert.deepEqual(
+        await ask(
+          clear('private', credential('OAuth token: boxel:write'), CARD_READ),
+          'write',
+        ),
+        { answer: 'allowed' },
+        'a token whose scopes reach writing is asked of the ACL, which lets its user write',
+      );
+    });
+
+    test('a session on a public read is put through the permission check again', async function (assert) {
+      assert.deepEqual(
+        await ask(
+          clear('public', credential('realm session: writer'), CARD_READ),
+          'write',
+        ),
+        { answer: 'allowed' },
+        'a writer whom the public read admitted without a check may write',
+      );
+      assert.deepEqual(
+        await ask(
+          clear('public', credential('realm session: reader'), CARD_READ),
+          'write',
+        ),
+        {
+          refused: 'insufficient',
+          kind: 'insufficient',
+          code: 'forbidden',
+          requester: `user:session:${READER}`,
+          effectiveUser: READER,
+          coarse: 'insufficient',
+        },
+        "a reader may not, with the ACL's refusal for the policy to judge",
+      );
+      assert.deepEqual(
+        await ask(
+          clear(
+            'private',
+            credential('realm session: revoked'),
+            DISCOVERY_HEAD,
+          ),
+          'read',
+        ),
+        {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: `user:session:${REVOKED}`,
+          effectiveUser: REVOKED,
+          coarse: undefined,
+        },
+        'a revoked session, which a HEAD let through, is found out when asked to read, and refused for good',
+      );
+    });
+
+    test('a caller who is not signed in is refused for want of a session', async function (assert) {
+      for (let kind of ['public', 'policy'] as const) {
+        assert.deepEqual(
+          await ask(clear(kind, credential('none'), CARD_READ), 'write'),
+          {
+            refused: 'unauthenticated',
+            kind: 'unauthenticated',
+            code: 'authentication-required',
+            requester: 'anonymous',
+            coarse: 'unauthenticated',
+          },
+          `${kind}: with the ACL's refusal, which the policy and anonymous admission judge`,
+        );
+      }
+    });
+
+    test('a route that asks again finds the clearance Clear granted, from every entry point', async function (assert) {
+      // A handler that asks again reads the clearance Clear held for its call,
+      // and fails if there is none, so each of these would answer a 500.
+      let callers = [
+        ['private', 'realm-internal'],
+        ['private', 'realm session: reader'],
+        ['private', 'OAuth token: boxel:read'],
+        ['private', 'automation run token: this realm'],
+        ['public', 'none'],
+        ['policy', 'none'],
+      ] as const;
+      for (let [kind, label] of callers) {
+        for (let probe of [CARD_HEAD, CAPABILITIES]) {
+          let cleared = await clear(kind, credential(label), probe);
+          if (isRefused(cleared)) {
+            throw new Error(
+              `${kind} | ${probe.label} | ${label}: expected a clearance, got ${cleared.outcome.kind}`,
+            );
+          }
+          let response = await cleared.dispatch.handle();
+          assert.strictEqual(
+            response.status,
+            200,
+            `${kind} | ${probe.label} | ${label}`,
+          );
+        }
+      }
+    });
+
+    test('a run is asked of the ACL as the person it acts as', async function (assert) {
+      let run = () =>
+        clear(
+          'private',
+          credential('automation run token: this realm'),
+          CARD_READ,
+        );
+      assert.deepEqual(
+        await ask(run(), 'write'),
+        { answer: 'allowed' },
+        'a run whose person may write may write',
+      );
+      assert.deepEqual(
+        await ask(run(), 'administer'),
+        {
+          refused: 'final',
+          kind: 'final',
+          code: 'forbidden',
+          requester: `run:${WRITER}:with-card`,
+          effectiveUser: WRITER,
+          coarse: undefined,
+        },
+        'but never administer, a refusal for good that leaves the policy nothing to judge',
+      );
+    });
+  });
+
+  module('the order', function () {
+    test('OAuth admission: scope before the ceiling, the ceiling before assume-user', async function (assert) {
+      await expect(
+        assert,
+        clear(
+          'private',
+          credential('OAuth token: boxel:spend-credit'),
+          CARD_WRITE,
+          { 'X-Boxel-Assume-User': READER },
+        ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'insufficient-scope',
+          scope: ['boxel:spend-credit', 'boxel:write'],
+          requester: `user:oauth:${OWNER}`,
+          effectiveUser: OWNER,
+        },
+        'a token that reaches neither the route nor another user is refused for the route',
+      );
+      await expect(
+        assert,
+        clear('private', credential('OAuth tab token: capture'), CARD_WRITE, {
+          'X-Boxel-Assume-User': READER,
+        }),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'ceiling-exceeded',
+          scope: [],
+          requester: `user:tab:${OWNER}`,
+          effectiveUser: OWNER,
+        },
+        'a token the route map admits but its ceiling refuses, and that also assumes a user, is refused for the ceiling',
+      );
+    });
+
+    test('run admission comes before everything else', async function (assert) {
+      await expect(
+        assert,
+        clear(
+          'archived-private',
+          credential('automation run token: another realm'),
+          CARD_READ,
+        ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: `run:${WRITER}`,
+          effectiveUser: WRITER,
+        },
+        'a run for another realm is refused as such, not sealed',
+      );
+      await expect(
+        assert,
+        clear(
+          'archived-private',
+          credential('automation run token: this realm'),
+          CARD_READ,
+        ),
+        {
+          outcome: 'refused',
+          kind: 'final',
+          code: 'archived',
+          requester: `run:${WRITER}:with-card`,
+          effectiveUser: WRITER,
+        },
+        'an admitted run meets the seal like anyone the ACL lets read',
+      );
+    });
+  });
+});

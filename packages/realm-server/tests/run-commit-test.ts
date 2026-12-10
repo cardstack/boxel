@@ -3,6 +3,7 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 import type { Readable } from 'stream';
 import type { PgAdapter } from '@cardstack/postgres';
+import { readAutomationRunReport } from '@cardstack/runtime-common/automation-manual-runs';
 import {
   finishAutomationRun,
   getAutomationRun,
@@ -11,6 +12,7 @@ import {
 } from '@cardstack/runtime-common';
 import type { Realm } from '@cardstack/runtime-common';
 import {
+  RUN_COMMIT_CHECK_PATH,
   RUN_COMMIT_PATH,
   claimRunOverlayCommit,
   runOverlayFiles,
@@ -18,8 +20,10 @@ import {
 } from '@cardstack/runtime-common/run-overlay';
 import { getAutomationStorage } from '@cardstack/runtime-common/automation-files';
 import {
+  runCommitTokenFor,
   createAutomationRunToken,
   createJWT,
+  createVirtualNetwork,
   realmSecretSeed,
   setupPermissionedRealmCached,
 } from './helpers/index.ts';
@@ -95,7 +99,10 @@ module(basename(import.meta.filename), function (hooks) {
     let response = (await realm.handle(
       new Request(`${realmURL.href}${RUN_COMMIT_PATH.slice(1)}`, {
         method: 'POST',
-        headers: { Accept: JSONAPI, Authorization: `Bearer ${token}` },
+        headers: {
+          Accept: JSONAPI,
+          Authorization: `Bearer ${runCommitTokenFor(token)}`,
+        },
       }),
     ))!;
     let text = await response.text();
@@ -167,6 +174,114 @@ module(basename(import.meta.filename), function (hooks) {
     assert.ok(
       await finishAutomationRun(dbAdapter, run.id, 1, { state: 'complete' }),
       'the run finishes complete',
+    );
+  });
+
+  async function removeFile(token: string, path: string) {
+    let response = (await realm.handle(
+      new Request(`${realmURL.href}${path}`, {
+        method: 'DELETE',
+        headers: { Accept: SOURCE, Authorization: `Bearer ${token}` },
+      }),
+    ))!;
+    return response.status;
+  }
+
+  test('a commit removes each file the run staged the removal of, in the same batch as its writes', async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+    );
+    assert.strictEqual(await stage(token, 'kept.txt', 'written'), 204);
+    assert.strictEqual(await removeFile(token, 'notes.txt'), 204);
+    assert.strictEqual(await stage(token, 'scratch.txt', 'only staged'), 204);
+    assert.strictEqual(
+      await removeFile(token, 'scratch.txt'),
+      204,
+      'a run removes a file only it staged',
+    );
+    let before = await latestIndexJobId();
+
+    let committed = await commit(token);
+    assert.strictEqual(committed.status, 200, JSON.stringify(committed.json));
+    assert.deepEqual(
+      committed.json.data.attributes,
+      { files: ['kept.txt'], removed: ['notes.txt', 'scratch.txt'] },
+      'the commit answers what it saved apart from what it removed',
+    );
+    assert.strictEqual(
+      (await read(session(), 'notes.txt')).status,
+      404,
+      'the realm’s file is removed',
+    );
+    assert.strictEqual(
+      (await read(session(), 'scratch.txt')).status,
+      404,
+      'a removal of a file the realm never held removes nothing',
+    );
+    assert.deepEqual(await read(session(), 'kept.txt'), {
+      status: 200,
+      text: 'written',
+    });
+    let [{ n: passes }] = (await dbAdapter.execute(
+      `SELECT count(*)::int AS n FROM jobs
+         WHERE job_type = 'incremental-index' AND id > $1
+           AND (concurrency_group = $2 OR lane_family = $2)`,
+      { bind: [before, `indexing:${realm.url}`] },
+    )) as { n: number }[];
+    assert.strictEqual(
+      passes,
+      1,
+      'the writes and the removal land in one index pass',
+    );
+    assert.strictEqual(await overlayCount(run.id), 0, 'the overlay is gone');
+
+    let reported = await readAutomationRunReport(
+      dbAdapter,
+      { runId: run.id, user: OWNER },
+      { matrixServerName: 'localhost', virtualNetwork: createVirtualNetwork() },
+    );
+    assert.true(reported.ok, 'the run reports');
+    if (reported.ok) {
+      assert.deepEqual(reported.report.committedPaths, ['kept.txt']);
+      assert.deepEqual(reported.report.removedPaths, [
+        'notes.txt',
+        'scratch.txt',
+      ]);
+      let line = reported.report.log.lines.find(
+        (l) => l.source === 'platform' && l.kind === 'commit',
+      );
+      assert.strictEqual(
+        line?.message,
+        'The commit saved 1 file: kept.txt, and removed 2 files: notes.txt, scratch.txt',
+      );
+    }
+  });
+
+  test('a removal and an empty file are told apart when a commit is claimed', async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+    );
+    let key = { runId: run.id, attempt: 1, grantedRealm: '' };
+    assert.strictEqual(await stage(token, 'empty.txt', ''), 204);
+    let read1 = await runOverlayFiles(dbAdapter, key);
+    assert.strictEqual(await removeFile(token, 'empty.txt'), 204);
+    let read2 = await runOverlayFiles(dbAdapter, key);
+    assert.deepEqual(
+      read2.map(({ path, removed }) => ({ path, removed })),
+      [{ path: 'empty.txt', removed: true }],
+    );
+    assert.deepEqual(
+      await claimRunOverlayCommit(dbAdapter, key, realm.url, read1),
+      { kind: 'overlay-changed' },
+      'the removal staged after the read refuses the claim',
+    );
+    assert.deepEqual(
+      await claimRunOverlayCommit(dbAdapter, key, realm.url, read2),
+      { kind: 'claimed', decided: false },
     );
   });
 
@@ -336,6 +451,61 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('a later attempt that takes over the overlay keeps a staged removal as one, and its commit removes the file', async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+    );
+    assert.strictEqual(await removeFile(token, 'notes.txt'), 204);
+    assert.strictEqual(await stage(token, 'kept.txt', 'written'), 204);
+    // A run that waited on a batch: its next attempt starts from this
+    // attempt's overlay.
+    await dbAdapter.execute(
+      'UPDATE automation_runs SET overlay_base_attempt = 1 WHERE id = $1',
+      { bind: [run.id] },
+    );
+    let start = await startAutomationRunAttempt(dbAdapter, run.id, 2);
+    assert.strictEqual(start.kind, 'run');
+    assert.deepEqual(
+      await dbAdapter.execute(
+        'SELECT path, size, removed FROM run_overlay_files WHERE run_id = $1 AND attempt = 2 ORDER BY path',
+        { bind: [run.id] },
+      ),
+      [
+        { path: 'kept.txt', size: 'written'.length, removed: false },
+        { path: 'notes.txt', size: 0, removed: true },
+      ],
+      'the copy keeps the removal as a removal',
+    );
+    let retry = mintRunToken({
+      realmSecretSeed,
+      run: { ...run, attempt: 2 },
+      realmURL: realmURL.href,
+      readRealms: [],
+      writesCap: 10,
+      realmServerURL: realm.realmServerURL,
+      timeLimitSeconds: 600,
+    });
+    assert.strictEqual(
+      (await read(retry, 'notes.txt')).status,
+      404,
+      'the later attempt reads the path as removed',
+    );
+    let committed = await commit(retry);
+    assert.strictEqual(committed.status, 200, JSON.stringify(committed.json));
+    assert.deepEqual(committed.json.data.attributes, {
+      files: ['kept.txt'],
+      removed: ['notes.txt'],
+    });
+    assert.strictEqual(
+      (await read(session(), 'notes.txt')).status,
+      404,
+      'the commit removed the file rather than writing an empty one',
+    );
+    assert.strictEqual((await read(session(), 'kept.txt')).text, 'written');
+  });
+
   test('a run commits at most once, and asking again after it landed answers the same success', async function (assert) {
     let { token, run } = await createAutomationRunToken(
       dbAdapter,
@@ -460,6 +630,56 @@ module(basename(import.meta.filename), function (hooks) {
       (await latestIndexJobId()) > before,
       'a changed file enqueues an index job, so the count above is live',
     );
+  });
+
+  test("the token the run's tab holds commits nothing, and the commit token reaches only the commit routes", async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+    );
+    assert.strictEqual(await stage(token, 'out/early.txt', 'early'), 204);
+    for (let path of [RUN_COMMIT_PATH, RUN_COMMIT_CHECK_PATH]) {
+      let response = (await realm.handle(
+        new Request(`${realmURL.href}${path.slice(1)}`, {
+          method: 'POST',
+          headers: { Accept: JSONAPI, Authorization: `Bearer ${token}` },
+        }),
+      ))!;
+      assert.strictEqual(
+        response.status,
+        403,
+        `the token the tab holds is refused at ${path}`,
+      );
+    }
+    let after = await getAutomationRun(dbAdapter, run.id);
+    assert.strictEqual(after?.commitStartedAt, null, 'nothing claimed it');
+    assert.strictEqual(after?.committedAt, null);
+    assert.strictEqual(
+      await overlayCount(run.id),
+      1,
+      'the staged file waits in the overlay',
+    );
+    assert.strictEqual(
+      (await read(session(), 'out/early.txt')).status,
+      404,
+      'and the realm does not have it',
+    );
+
+    let commitToken = runCommitTokenFor(token);
+    assert.strictEqual(
+      (await read(commitToken, 'notes.txt')).status,
+      401,
+      'the commit token reads nothing',
+    );
+    assert.strictEqual(
+      await stage(commitToken, 'out/late.txt', 'late'),
+      401,
+      'and stages nothing',
+    );
+    let committed = await commit(token);
+    assert.strictEqual(committed.status, 200, JSON.stringify(committed.json));
+    assert.deepEqual(committed.json.data.attributes.files, ['out/early.txt']);
   });
 
   test('only a run commits, and only in its own realm', async function (assert) {

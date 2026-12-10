@@ -67,6 +67,7 @@ import {
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 import { AllowedProxyDestinations } from '../lib/allowed-proxy-destinations.ts';
 import { mintRunToken } from '../lib/run-token.ts';
+import { outboundSettings } from '../lib/outbound/client.ts';
 import { handleSubmitAIBatch } from '../handlers/handle-ai-batches.ts';
 import { setSecretOpenFailureSink } from '../lib/secrets-at-rest/index.ts';
 import { logLinesDuring } from './helpers/log-capture.ts';
@@ -176,6 +177,8 @@ module(basename(import.meta.filename), function () {
     let sent: { url: string; method: string; body: string; auth: string }[];
     let fetchStub: sinon.SinonStub;
     let submitAnswer: { status: number; body: unknown } | 'network-error';
+    // How many submit records the realm server held as each submit was sent.
+    let submitRecordsAtSend: number[];
     let statusAnswer: { status: number; body: unknown };
     // Answers for the next status reads, in order, before `statusAnswer`.
     let statusQueue: { status: number; body: unknown }[];
@@ -263,6 +266,7 @@ module(basename(import.meta.filename), function () {
         await insertAutomationModels(dbAdapter, [MODEL]);
 
         sent = [];
+        submitRecordsAtSend = [];
         statusQueue = [];
         submitAnswer = {
           status: 202,
@@ -318,6 +322,9 @@ module(basename(import.meta.filename), function () {
                 body,
                 auth: headers.get('authorization') ?? '',
               });
+              if (method === 'POST') {
+                submitRecordsAtSend.push((await submitRecords()).length);
+              }
               let answer =
                 method === 'POST'
                   ? submitAnswer
@@ -480,6 +487,14 @@ module(basename(import.meta.filename), function () {
       };
     }
 
+    // The realm server's records of batch submits in flight, and whether each
+    // was reported to Sentry.
+    async function submitRecords() {
+      return (await dbAdapter.execute(
+        'SELECT reported_at IS NOT NULL AS reported FROM ai_batch_submits',
+      )) as { reported: boolean }[];
+    }
+
     async function payerCredits(): Promise<number> {
       let user = await getUserByMatrixUserId(dbAdapter, PAYER);
       return await sumUpCreditsLedger(dbAdapter, { userId: user!.id });
@@ -594,6 +609,16 @@ module(basename(import.meta.filename), function () {
         `SELECT COUNT(*) AS count FROM credits_ledger WHERE batch_id = 'batch_123'`,
       );
       assert.strictEqual(Number(count), 0, 'no ledger entry names it');
+      assert.deepEqual(
+        submitRecordsAtSend,
+        [1],
+        'the submit was recorded before it was sent',
+      );
+      assert.deepEqual(
+        await submitRecords(),
+        [],
+        'its record is dropped once the batch’s row is written',
+      );
     });
 
     test('a model with no batch listing is estimated at its listed price', async function (assert) {
@@ -1114,14 +1139,21 @@ module(basename(import.meta.filename), function () {
         (await getAutomationRun(dbAdapter, run.id))!.aiCreditsReserved,
         0,
       );
+      assert.deepEqual(
+        await submitRecords(),
+        [],
+        'a refused submit leaves no record',
+      );
     });
 
     test('a 5xx answer to a submit is an unknown outcome: the reservation stays held', async function (assert) {
       await switchOn();
       let { run, token } = await runningRun();
       submitAnswer = { status: 524, body: { error: 'A timeout occurred' } };
+      let before = Date.now();
 
       let response = await submit(token, twoRequests());
+      let after = Date.now();
 
       assert.strictEqual(
         response.status,
@@ -1136,9 +1168,27 @@ module(basename(import.meta.filename), function () {
         (await getAutomationRun(dbAdapter, run.id))!.aiCreditsReserved > 0,
         'the reservation stays held, since a batch may exist',
       );
+      assert.deepEqual(
+        await submitRecords(),
+        [{ reported: true }],
+        'its record says it was reported, so the settle job doesn’t report it again',
+      );
+      let [{ answer_by }] = (await dbAdapter.execute(
+        'SELECT answer_by FROM ai_batch_submits',
+      )) as { answer_by: string | Date }[];
+      let timeout = outboundSettings().totalTimeoutMs;
+      let answerBy = new Date(answer_by).getTime();
+      assert.ok(
+        answerBy >= before + timeout,
+        'the record says when the submit stops waiting: the outbound total timeout from its send, no earlier',
+      );
+      assert.ok(
+        answerBy <= after + timeout,
+        'the record says when the submit stops waiting: the outbound total timeout from its send, no later',
+      );
     });
 
-    test('a submit whose outcome is unknown keeps its reservation and records nothing', async function (assert) {
+    test('a submit whose outcome is unknown keeps its reservation, records no batch, and marks its submit reported', async function (assert) {
       await switchOn();
       let { run, token } = await runningRun();
       submitAnswer = 'network-error';
@@ -1150,10 +1200,15 @@ module(basename(import.meta.filename), function () {
       let [{ count }] = await dbAdapter.execute(
         'SELECT COUNT(*) AS count FROM ai_batches',
       );
-      assert.strictEqual(Number(count), 0, 'nothing is recorded');
+      assert.strictEqual(Number(count), 0, 'no batch is recorded');
       assert.ok(
         (await getAutomationRun(dbAdapter, run.id))!.aiCreditsReserved > 0,
         'the reservation stays held, since a batch may exist',
+      );
+      assert.deepEqual(
+        await submitRecords(),
+        [{ reported: true }],
+        'its record says it was reported, so the settle job doesn’t report it again',
       );
     });
 
@@ -1190,7 +1245,7 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(
         [row?.state, row?.errorReason],
         ['error', 'not-a-direct-writer'],
-        'the refused submit ended the run',
+        'the refused submit ended the run: its first pass has submitted a batch, but the run has never waited',
       );
       let status = await request
         .get('/_ai-batches/batch_123')

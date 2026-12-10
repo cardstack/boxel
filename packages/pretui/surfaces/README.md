@@ -38,7 +38,8 @@ from boxel-ui (ADR 009 §1.6).
   autofix away from them. The one edit a vendoring pass makes is to the
   bundles' import lines: a rebuild that still externalizes
   `@cardstack/boxel-ui/helpers` and `@cardstack/boxel-ui/icons` gets those
-  two specifiers rewritten to the Pret UI modules named above.
+  two specifiers rewritten to the Pret UI modules named above. Pret UI's
+  lint fails on a bundle that still imports boxel-ui.
 - The canvas stylesheet is not imported from the bundle. A side-effect CSS
   import fails at realm indexing, so `../surfaces-canvas-css.ts` carries it as
   a string, and `../internal/surfaces-canvas.gts` injects it.

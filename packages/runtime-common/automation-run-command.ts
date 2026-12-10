@@ -11,7 +11,10 @@
 
 import type * as JSONTypes from 'json-typescript';
 
-import { MAX_RUN_SECONDS } from './automation-declaration.ts';
+import {
+  MAX_RUN_SECONDS,
+  type AutomationCaps,
+} from './automation-declaration.ts';
 
 // The command a run executes, as the command runner resolves it. No other
 // path may run it: `prepareRunCommand` refuses it, so it runs only with a
@@ -149,6 +152,19 @@ export interface AutomationScriptInput extends JSONTypes.Object {
     params: Record<string, string>;
     webhookPayload?: JSONTypes.Value;
     dryRun: boolean;
+    // The limits the run is held to: the card's per-run caps as the run's
+    // first admission read them, which every later pass keeps, with
+    // `seconds` the run's whole time limit, at most `MAX_RUN_SECONDS`, and
+    // the daily and monthly credit caps admission held the run's first pass
+    // to, each the lower of the card's and the payer's agreed one
+    // (`lowerCreditCap`), both null for a run started by hand, which no
+    // credit cap holds. A later pass is told the first pass's credit caps
+    // too, though admission holds it to the card's as they are then. A run
+    // that has waited on a batch has spent part of its time already;
+    // `secondsCap` and `endsAt` are what this pass has.
+    // A mapped copy of `AutomationCaps`, which a JSON object type takes where
+    // the interface itself has no index signature.
+    caps: { [Cap in keyof AutomationCaps]: AutomationCaps[Cap] };
   };
   // What's left of the run's time limit when the worker sends the script.
   secondsCap: number;
@@ -200,7 +216,13 @@ export function isAutomationScriptInput(
     !!automation.params &&
     typeof automation.params === 'object' &&
     !!trigger &&
-    typeof trigger.kind === 'string'
+    typeof trigger.kind === 'string' &&
+    // Absent from a worker built without the caps field; anything else must
+    // be the caps object.
+    (automation.caps === undefined ||
+      (!!automation.caps &&
+        typeof automation.caps === 'object' &&
+        !Array.isArray(automation.caps)))
   );
 }
 
@@ -253,9 +275,10 @@ export interface AutomationScriptTiming extends JSONTypes.Object {
 // was refused or couldn't do what the script asked (a missing file, a
 // refused write, a query the realm rejects), so the run fails the same way
 // every time the script runs.
-// `run-failed`: the runner failed the run, or a realm call failed while the
-// platform was failing the run's requests (a realm or model answered with a
-// server error, or never answered).
+// `run-failed`: the runner failed the run, the run got no tab before its time
+// limit passed, or a realm call failed while the platform was failing the
+// run's requests (a realm or model answered with a server error, or never
+// answered).
 // `stopped`: the run stopped running while its script ran: a person canceled
 // it, a pause or remove canceled it, it ended at a cap, or a newer attempt
 // took it over. The tab stopped the script. The run's row already says how

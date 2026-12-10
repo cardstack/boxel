@@ -10,6 +10,7 @@ import {
   coerceErrorMessage,
   describeError,
   ensureTrailingSlash,
+  humanReadable,
   isAbsoluteIdentifier,
   isBinaryContentType,
   isCardInstance,
@@ -63,6 +64,8 @@ import {
   assertPayloadSuppliesParams,
   invokeOnType,
   loadOperationType,
+  mayStandIn,
+  standInForCard,
   type OperationsBucket,
 } from '../lib/card-operation-invocation';
 import {
@@ -553,11 +556,16 @@ type CardRead =
 
 // One operation a card's type declares, named by the card it acts on, or by
 // the type itself - its module and export - for an operation that acts on the
-// type, such as a create where the realm holds no card of the type.
+// type, such as a create where the realm holds no card of the type. A card may
+// come with its type too, which says what the operation is where the realm
+// doesn't let the user read the card.
 type OperationEntry = {
   operation: string;
   payload: Record<string, unknown> | undefined;
-} & ({ cardId: string } | { type: ResolvedCodeRef });
+} & (
+  | { cardId: string; cardType?: ResolvedCodeRef }
+  | { type: ResolvedCodeRef }
+);
 
 // What the realm answered for one operation: a write names the card it wrote
 // and the version that card now holds, a read answers the document, and a
@@ -680,7 +688,7 @@ const MAX_INDEX_CALLS = {
 } as const;
 type LimitedIndexCall = keyof typeof MAX_INDEX_CALLS;
 
-// Calls that cannot be undone, that spend the user's credit, that change
+// Calls that delete, that spend the user's credit, that change
 // the state of a whole realm for a long time, or that fetch any URL with the
 // user's realm credentials (realm.fs.download). A script that may make one
 // names the call in its code. Such a run always waits for the user's click
@@ -690,7 +698,8 @@ type LimitedIndexCall = keyof typeof MAX_INDEX_CALLS;
 // so the panel and the click rule read the same list.
 const CLICK_REQUIRED_CALLS = {
   'realm.workspaces.delete': 'Deletes a workspace. This cannot be undone.',
-  'realm.fs.delete': 'Deletes a file. This cannot be undone.',
+  'realm.fs.delete':
+    "Deletes a file. If the workspace's history is recorded, it can be restored from there.",
   'realm.images.generate': 'Generates images, which uses your credit.',
   'realm.index.fullReindex':
     'Indexes the whole workspace again from the start, which can take a long time.',
@@ -852,6 +861,54 @@ const REQUIRES_READ: Record<RealmRunnerCallMethod, boolean> = {
   'console.warn': false,
   'console.error': false,
 };
+
+// The calls a table marks, as a script names them: realm.<namespace>.* where
+// the table marks every method of a namespace that has several,
+// realm.<method> otherwise.
+function callsMarkedIn(table: Record<RealmRunnerCallMethod, boolean>) {
+  let methods = Object.keys(table) as RealmRunnerCallMethod[];
+  let names: string[] = [];
+  for (let method of methods.filter((m) => table[m])) {
+    let namespace = method.split('.')[0];
+    let siblings = methods.filter((m) => m.startsWith(`${namespace}.`));
+    let name =
+      siblings.length > 1 && siblings.every((m) => table[m])
+        ? `realm.${namespace}.*`
+        : `realm.${method}`;
+    if (!names.includes(name)) {
+      names.push(name);
+    }
+  }
+  return names.length < 2
+    ? names.join('')
+    : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+// The runner's own refusals, told to the assistant from the tables that make
+// them, so the description can't drift from what a run refuses (ADR 022
+// §1.4, §1.8). The same words for every user: which access this user has is
+// in the AI context, since a tool definition that changes bills the whole
+// conversation again (ADR 022 §2). A table that marks nothing leaves its
+// clause out.
+const REFUSED_CLAUSES = [
+  [
+    callsMarkedIn(REQUIRES_WRITE),
+    'without direct write access to the workspace',
+  ],
+  [callsMarkedIn(REQUIRES_READ), 'without direct read access'],
+]
+  .filter(([calls]) => calls)
+  .map(([calls, access]) => `${calls} ${access}`);
+const RUNNER_REFUSALS =
+  (REFUSED_CLAUSES.length
+    ? `The run refuses some calls before they start: ` +
+      `${REFUSED_CLAUSES.join(', and ')} (the context says which access ` +
+      `the user has in the workspace they're viewing). `
+    : '') +
+  `The realm decides every other call on this workspace's cards and files ` +
+  `by the user's permissions and its policy; for a user it admits only ` +
+  `through its policy, it serves only ` +
+  `what the policy grants and answers anything else as not found.`;
 
 // Runs one search in the run's realm and answers with the entry document.
 type SearchCards = (
@@ -1852,7 +1909,13 @@ class RealmFsSession {
       case 'cards.update':
         return await this.updateCard(args[0], args[1]);
       case 'operations.invoke': {
-        let entry = this.operationEntry(method, args[0], args[1], args[2]);
+        let entry = this.operationEntry(
+          method,
+          args[0],
+          args[1],
+          args[2],
+          this.invokeOptionsType(args[3]),
+        );
         let [answer] = await this.runOperationEntries([entry]);
         return answer;
       }
@@ -1873,12 +1936,17 @@ class RealmFsSession {
               'each realm.operations.invokeBatchOperation entry is { path, operation, payload }',
             );
           }
-          let { path, operation, payload } = item as Record<string, unknown>;
+          let { path, type, operation, payload } = item as Record<
+            string,
+            unknown
+          >;
           // A type is refused where it stands in for the path: as
           // { module, name } in the path slot, which `operationEntry`
           // otherwise reads as a type, or as a `type` member on an entry with
           // no path. An entry with a path names a card even when it carries a
-          // `type` too, as a card spread from realm.cards.search does.
+          // `type` too, as a card spread from realm.cards.search does, and
+          // the type is the card's: it says what the operation is where the
+          // card can't be read.
           if (
             (path !== null && typeof path === 'object') ||
             (path === undefined && 'type' in item)
@@ -1889,15 +1957,24 @@ class RealmFsSession {
               'a realm.operations.invokeBatchOperation entry names a card by its path; run an operation on a type with realm.operations.invoke(type, operation, payload)',
             );
           }
-          return this.operationEntry(method, path, operation, payload);
+          return this.operationEntry(
+            method,
+            path,
+            operation,
+            payload,
+            type === undefined || type === null
+              ? undefined
+              : this.cardType(method, type),
+          );
         });
         return await this.runOperationEntries(entries);
       }
       case 'entries.search':
         return await this.searchEntriesFor(args[0], args[1]);
       // Deletes a file, one this run created or one that was there before
-      // the run. The run waits for the user's click, since the delete cannot
-      // be undone.
+      // the run. The run waits for the user's click, since the file comes
+      // back only by a revert, and only in a realm whose history is
+      // recorded.
       case 'fs.delete': {
         if (!this.namedCalls.has('realm.fs.delete')) {
           throw notNamedError('realm.fs.delete');
@@ -2477,6 +2554,7 @@ class RealmFsSession {
     path: unknown,
     operation: unknown,
     payload: unknown,
+    cardType?: ResolvedCodeRef,
   ): OperationEntry {
     if (typeof operation !== 'string' || operation.length === 0) {
       throw new TypeError(
@@ -2494,6 +2572,11 @@ class RealmFsSession {
     }
     let given = (payload ?? undefined) as Record<string, unknown> | undefined;
     if (path !== null && typeof path === 'object') {
+      if (cardType) {
+        throw new TypeError(
+          `realm.${method} takes a card's type beside its path; an operation on a type names the type alone, in place of the path`,
+        );
+      }
       if (!isResolvedCodeRef(path)) {
         throw new TypeError(
           `realm.${method} names a type as { module, name }: the module that exports it, and the export's name`,
@@ -2510,7 +2593,40 @@ class RealmFsSession {
     // A cards.update of the same card is saved after the script, and would
     // overwrite what the operation did, or be refused for it.
     this.assertNoCardUpdate(`${cardId}.json`);
-    return { cardId, operation, payload: given };
+    return {
+      cardId,
+      ...(cardType ? { cardType } : {}),
+      operation,
+      payload: given,
+    };
+  }
+
+  // The card's type, as realm.operations.invoke's options give it.
+  private invokeOptionsType(options: unknown): ResolvedCodeRef | undefined {
+    if (options === undefined || options === null) {
+      return undefined;
+    }
+    if (typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError(
+        'realm.operations.invoke takes its options as { type }, the type of the card at the path',
+      );
+    }
+    let { type } = options as { type?: unknown };
+    return type === undefined || type === null
+      ? undefined
+      : this.cardType('operations.invoke', type);
+  }
+
+  private cardType(
+    method: RealmRunnerCallMethod,
+    type: unknown,
+  ): ResolvedCodeRef {
+    if (type === null || typeof type !== 'object' || !isResolvedCodeRef(type)) {
+      throw new TypeError(
+        `realm.${method} names a card's type as { module, name }: the module that exports it, and the export's name`,
+      );
+    }
+    return { module: type.module, name: type.name };
   }
 
   // Sends the operations at once, not when the script finishes: the realm
@@ -3172,7 +3288,7 @@ class RealmFsSession {
             ? `Index the file with realm.index.invalidate('${path}'), then ` +
               `read the card again. Do not edit the card to make the ` +
               `workspace index it`
-            : `You can only read this workspace, so tell the user that ` +
+            : `You can't write this workspace directly, so tell the user that ` +
               `${path} needs indexing again by someone who can write to it`)
         );
       case 'not-found':
@@ -4300,8 +4416,9 @@ function failureReport(session: RealmFsSession, error: unknown): string {
   if (session.deleted.size > 0) {
     report += ` Files this run created and already deleted: ${[...session.deleted].join(', ')}`;
   }
-  // A delete of a file from before the run cannot be undone, so the
-  // model must know it happened.
+  // A delete of a file from before the run comes back only by a revert,
+  // and only in a realm whose history is recorded, so the model must know
+  // it happened.
   if (session.deletedExisting.size > 0) {
     report += ` Files that existed before this run and that it already deleted: ${[...session.deletedExisting].join(', ')}`;
   }
@@ -4486,7 +4603,13 @@ export default class RunRealmCodeTool extends HostBaseTool<
     'request with realm.operations.invokeBatchOperation([{ path, operation, ' +
     'payload }]) (prefer them over realm.cards.update when the type ' +
     'declares one for the change; each runs at once and answers { path, ' +
-    'operation, id, version } for a write). To run an operation on a type ' +
+    'operation, id, version } for a write). The realm can grant an ' +
+    "operation on a card the user can't read; give such a card's " +
+    'type as { module, name }, the type that declares the operation, the ' +
+    'way the policy names it, with ' +
+    'realm.operations.invoke(path, operation, payload, { type }) or as a ' +
+    'batch entry\'s "type", and it says what the operation is where the ' +
+    "card can't be read. To run an operation on a type " +
     'itself, such as a create where the workspace holds no card of the ' +
     'type, pass the type as { module, name } in place of the path to ' +
     'realm.operations.invoke (a relative module is read from the realm ' +
@@ -4541,9 +4664,11 @@ export default class RunRealmCodeTool extends HostBaseTool<
     'realm.automations.readRun(run) answers { run, automation, state ' +
     '(pending, running, complete, error or canceled), dryRun, ' +
     'errorReason?, errorMessage?, timings, cost, writes, stagedFiles? ' +
-    "(a complete Preview's [{ path, size, realm? }], realm naming another " +
-    "workspace the file was staged in), committedPaths? (a Run now's saved " +
-    'paths in its own workspace), committedRealms? ([{ realm, paths }] ' +
+    "(a complete Preview's [{ path, size, realm?, removed? }], realm naming " +
+    'another workspace the file was staged in, removed true for a file the ' +
+    "Preview would remove), committedPaths? (a Run now's saved " +
+    'paths in its own workspace), removedPaths? (the paths it removed ' +
+    'there), committedRealms? ([{ realm, paths }] ' +
     'saved in other workspaces), pendingRealms? (workspaces a run still ' +
     'saving, errorReason commit-pending, has yet to reach: read the run ' +
     'again later, and never rerun it for that), unbatchedAI? ({ reason, ' +
@@ -4570,7 +4695,8 @@ export default class RunRealmCodeTool extends HostBaseTool<
     'can change the skills and model of this room with room.*, can read ' +
     "the user's plan, credit balance and this room's spend with " +
     'room.credits(), and can ' +
-    'refresh the index of the workspace with realm.index.*. ' +
+    'refresh the index of the workspace with realm.index.* where the user ' +
+    'can write. ' +
     'realm.cards.get answers the card itself, and realm.cards.search ' +
     'answers { cards, total, truncated } with each card the same: ' +
     `${FOUND_CARD_SHAPE}, where path is its file, type is { module, ` +
@@ -4586,14 +4712,10 @@ export default class RunRealmCodeTool extends HostBaseTool<
     `program, read the realm.transform section of ${SKILLS_REALM_PREFIX}source-code-editing/SKILL.md. ` +
     'A card that ' +
     'realm.cards.get reports as not indexed while the workspace is not ' +
-    'indexing will not index by waiting: run ' +
+    'indexing will not index by waiting: where the user can write, run ' +
     "realm.index.invalidate('<card path>.json') and read it again, and " +
-    "never edit a card's data to make the workspace index it. In a workspace " +
-    'the user can only read, reads work and each write is refused, except ' +
-    'realm.operations, which the realm allows when its policy grants the ' +
-    'operation. In one whose realm admits the user only through its ' +
-    'policy, the realm serves only what the policy grants, answers ' +
-    'anything else as not found, and lists no folder. To learn whether the realm would allow the user an ' +
+    "never edit a card's data to make the workspace index it. " +
+    `${RUNNER_REFUSALS} To learn whether the realm would allow the user an ` +
     'operation now, without running it, ask with ' +
     'realm.operations.capabilities([{ path, operation }, { type: { module, ' +
     'name }, operation }]) (a type for a create; module is a URL, a prefix ' +
@@ -4921,7 +5043,18 @@ export default class RunRealmCodeTool extends HostBaseTool<
     // own. In one the user can only write, the realm refuses each read,
     // including the read that a write to a file makes first. A user the realm
     // admits only through its policy runs too, and the realm decides each
-    // call: it serves what the policy grants and refuses the rest.
+    // call: it serves what the policy grants and refuses the rest. The host
+    // learns that from the session, so a refusal first signs in again: a
+    // session minted before the realm named its policy, or before the realm
+    // put the claim on sessions at all, would otherwise say none judges them.
+    if (realmURL && !this.mayRunIn(realmURL)) {
+      try {
+        await this.realm.reauthenticate(this.realmRootURL(realmURL));
+      } catch {
+        // A sign-in that fails leaves the session as it was, and the run is
+        // refused on it below.
+      }
+    }
     if (!realmURL || !this.mayRunIn(realmURL)) {
       throw new Error(`The current user cannot read or write ${realmInput}`);
     }
@@ -5765,13 +5898,46 @@ export default class RunRealmCodeTool extends HostBaseTool<
     let cards = new Map<string, CardDef>();
     for (let [index, card] of loaded.entries()) {
       let cardId = cardIds[index]!;
-      if (!isCardInstance(card)) {
-        let entry = cardEntries.find((one) => one.cardId === cardId)!;
+      if (isCardInstance(card)) {
+        cards.set(cardId, card);
+        continue;
+      }
+      // A card the realm doesn't let the user read is stood in for by the
+      // type its entry names, which is all the request needs: the realm
+      // judges the operation on the card itself.
+      let entry = cardEntries.find((one) => one.cardId === cardId)!;
+      if (!mayStandIn(card)) {
         throw new Error(
           `cannot run "${entry.operation}": ${cardId} did not load: ${card.message}`,
         );
       }
-      cards.set(cardId, card);
+      let typed = cardEntries.filter(
+        (one) => one.cardId === cardId && one.cardType,
+      );
+      // One card stands in for every entry naming it, so its entries have to
+      // agree on what type it is.
+      let named = new Set(typed.map((one) => humanReadable(one.cardType!)));
+      if (named.size > 1) {
+        throw new Error(
+          `the entries naming ${cardId} give it different types (${[...named].join(', ')}); give each the same type, one that declares every operation they run on it`,
+        );
+      }
+      let [first] = typed;
+      if (!first?.cardType) {
+        throw new Error(
+          `cannot run "${entry.operation}": ${cardId} did not load: ${card.message}. If the realm's policy grants this operation on a card the user can't read, give the card's type as { type: { module, name } }, the way the policy names it: the fourth argument of realm.operations.invoke, or a batch entry's "type"`,
+        );
+      }
+      cards.set(
+        cardId,
+        await standInForCard(
+          first.operation,
+          first.cardType,
+          cardId,
+          realmURL,
+          this.loaderService.loader,
+        ),
+      );
     }
     let bases = cardEntries.map((entry) => {
       let card = cards.get(entry.cardId)!;

@@ -1,10 +1,29 @@
+import { bearerChallenge } from '../../lib/oauth-provider/resource.ts';
 import { randomBytes } from 'node:crypto';
 import { v4 as uuidv4 } from 'uuid';
 import type { PgAdapter } from '@cardstack/postgres';
+import {
+  insertPermissions,
+  param,
+  query,
+  type DBAdapter,
+  type RealmPermissions,
+} from '@cardstack/runtime-common';
+import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import { APP_BOXEL_REALMS_EVENT_TYPE } from '@cardstack/runtime-common/matrix-constants';
 import { fetchAccountData, registerUser } from '../../synapse.ts';
 import { sha256Hex } from '../../lib/oauth-provider/objects.ts';
-import { matrixRegistrationSecret, matrixURL } from './index.ts';
+import {
+  boxelApiResource,
+  buildRegistry,
+} from '../../lib/oauth-provider/registry.ts';
+import type { ListWorkspacesHost } from '../../realm-procedures/procedures/list-workspaces.ts';
+import type { ClearedDeps } from '../../middleware/cleared.ts';
+import {
+  matrixRegistrationSecret,
+  matrixURL,
+  realmSecretSeed,
+} from './index.ts';
 
 export interface ListUser {
   userId: string;
@@ -58,6 +77,63 @@ export async function setWorkspaceListOf(user: ListUser, realms: string[]) {
       `could not set ${user.userId}'s workspace list: HTTP ${response.status}`,
     );
   }
+}
+
+// The realms one test grants under `base`, each `realm(name)` with the
+// owner's row and the `permissions` given, and `archive(name)` to seal one.
+export function realmsOf(
+  dbAdapter: DBAdapter,
+  base: string,
+  owner = `@someone-else-${uuidv4()}:localhost`,
+) {
+  let realm = (name: string) => `${base}/${name}/`;
+  let grant = (name: string, permissions: RealmPermissions) =>
+    insertPermissions(dbAdapter, new URL(realm(name)), {
+      [owner]: ['read', 'write', 'realm-owner'],
+      ...permissions,
+    });
+  let archive = (name: string) =>
+    query(dbAdapter, [
+      'INSERT INTO realm_metadata (url, archived_at) VALUES (',
+      param(realm(name)),
+      ', NOW())',
+    ]);
+  return { realm, grant, archive, owner };
+}
+
+// A Matrix client as a realm server paired with `serverName` holds one, for
+// reading lists without a server under test.
+export function testMatrixClient(serverName = 'localhost'): MatrixClient {
+  return new MatrixClient({
+    matrixURL,
+    serverName,
+    username: 'unused',
+    seed: realmSecretSeed,
+  });
+}
+
+// The host the route's adapter hands `listWorkspaces`.
+export function listWorkspacesHost(dbAdapter: DBAdapter): ListWorkspacesHost {
+  return { dbAdapter, matrixClient: testMatrixClient() };
+}
+
+// What the route's `cleared` middleware hands the realm server's Clear on a
+// server at `issuer`: the database, the test homeserver's name, and the Boxel
+// API's scopes and challenge.
+export function clearedDepsFor(
+  dbAdapter: DBAdapter,
+  issuer: string,
+): ClearedDeps {
+  let resource = boxelApiResource(buildRegistry(issuer), issuer);
+  return {
+    dbAdapter,
+    matrixServerName: testMatrixClient().serverName,
+    serverURL: issuer,
+    oauthResource: {
+      scopes: resource.scopes,
+      challenge: (options) => bearerChallenge(issuer, resource, options),
+    },
+  };
 }
 
 // A Boxel API access token for `user`, stored as the provider stores one: its

@@ -154,30 +154,54 @@ export async function readCgroupMemory(
 }
 
 // The memory limit the container's working set is measured against, in MB:
-// the cgroup's own limit when it has one (`memory.max` on cgroup v2,
-// `memory.limit_in_bytes` on v1), and otherwise the machine's memory. An ECS
-// task that sets its memory only at the task level leaves the container's
-// cgroup unlimited ("max"), and on Fargate the machine is the task's VM, so
-// its total memory is the task's limit. `source` says which one it is.
+// the smallest of the limits this process knows.
+//
+// - `cgroup`: the container's own cgroup limit (`memory.max` on cgroup v2,
+//   `memory.limit_in_bytes` on v1), when it has one.
+// - `task`: the memory of the task the container runs in, when the deployment
+//   names it (`--taskMemoryMb`). A deployment that sets memory only for a
+//   group of containers leaves each container's cgroup unlimited ("max"), and
+//   the machine underneath can report more memory than the group is given, so
+//   neither of the other figures is the group's limit.
+// - `machine`: the machine's memory, which bounds the others.
+//
+// `source` says which one won, so the guard's startup line shows where its
+// threshold comes from.
 export interface MemoryLimit {
   limitMB: number;
-  source: 'cgroup' | 'machine';
+  source: 'cgroup' | 'task' | 'machine';
 }
 
 export async function readMemoryLimitMB(
   cgroupRoot: string,
-  machineMemoryBytes: number = totalmem(),
+  options: {
+    machineMemoryBytes?: number;
+    taskMemoryMB?: number;
+  } = {},
 ): Promise<MemoryLimit> {
-  let machineMB = mb(machineMemoryBytes);
+  let machineMB = mb(options.machineMemoryBytes ?? totalmem());
+  let limit: MemoryLimit = { limitMB: machineMB, source: 'machine' };
+
   let raw =
     (await readOrNull(join(cgroupRoot, 'memory.max'))) ??
     (await readOrNull(join(cgroupRoot, 'memory', 'memory.limit_in_bytes')));
   let bytes = Number(raw?.trim());
-  // v1 writes an unlimited cgroup as a huge number rather than "max".
-  if (!Number.isFinite(bytes) || bytes <= 0 || mb(bytes) >= machineMB) {
-    return { limitMB: machineMB, source: 'machine' };
+  // An unlimited cgroup reads "max" on v2 and a huge number on v1; both fall
+  // out here, the first as NaN and the second as larger than the machine.
+  if (Number.isFinite(bytes) && bytes > 0 && mb(bytes) < limit.limitMB) {
+    limit = { limitMB: mb(bytes), source: 'cgroup' };
   }
-  return { limitMB: mb(bytes), source: 'cgroup' };
+
+  let taskMB = options.taskMemoryMB;
+  if (
+    taskMB !== undefined &&
+    Number.isFinite(taskMB) &&
+    taskMB > 0 &&
+    taskMB < limit.limitMB
+  ) {
+    limit = { limitMB: Math.round(taskMB), source: 'task' };
+  }
+  return limit;
 }
 
 // Reads the browser process and every process descended from it. Never

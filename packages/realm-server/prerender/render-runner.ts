@@ -35,7 +35,11 @@ import {
   commandRequestId,
 } from '@cardstack/runtime-common/command-request-storage';
 import type { ConsoleErrorEntry, PagePool } from './page-pool.ts';
-import { renderSessionOf, toAffinityKey } from './affinity.ts';
+import {
+  isRunAffinityKey,
+  renderSessionOf,
+  toAffinityKey,
+} from './affinity.ts';
 import { batchStaleAfterMs } from './prerender-constants.ts';
 import { raceNodeTimeout, TIMED_OUT } from './node-race.ts';
 import type { UnresponsiveTabReport } from './unresponsive-tab-tracker.ts';
@@ -56,6 +60,7 @@ import {
   renderHTML,
   renderIcon,
   renderMeta,
+  type MetaStepRecord,
   renderTypes,
   type RenderCapture,
   type CaptureOptions,
@@ -66,6 +71,7 @@ import {
   waitForFunctionUntil,
   withTimeout,
   transitionTo,
+  transitionToStartingStep,
   buildCommandRunnerURL,
   buildInvalidModuleResponseError,
   buildInvalidFileExtractResponseError,
@@ -79,6 +85,7 @@ import {
   type VisitMemory,
 } from './chrome-memory.ts';
 import { parsePostRenderResetMs, resetTabToStandby } from './tab-reset.ts';
+import { deliverRunRequest, hasRunChannel, readRunEnd } from './run-channel.ts';
 
 // Budget for reading an automation run's tab heap as its command ends. The
 // read sits between the script's answer and the worker's commit, inside the
@@ -181,10 +188,11 @@ export function renderActorFor(auth: string): string | null {
     : null;
 }
 
-// Whether a tab is handed its sessions in the page's memory rather than in
-// localStorage: an automation run's token (ADR 026 §1.2), and an OAuth app's
-// tab tokens, which reach code the app chose. Anything a tab keeps in storage
-// its BrowserContext's other tabs can read.
+// Whether a capture's tab is handed its sessions in the page's memory rather
+// than in localStorage: an automation run's token (ADR 026 §1.2), and an
+// OAuth app's tab tokens, which reach code the app chose. Anything a tab
+// keeps in storage its BrowserContext's other tabs can read. A command's tab
+// always takes its sessions in memory (`runCommandAttempt`).
 export function sessionsGoInMemory(auth: string): boolean {
   let kind = renderSessionOf(auth).kind;
   return kind === 'run' || kind === 'oauth-tab';
@@ -600,7 +608,11 @@ export class RenderRunner {
     auth: string;
     command: string;
     commandInput?: Record<string, unknown> | null;
-    opts?: { timeoutMs?: number; simulateTimeoutMs?: number };
+    opts?: {
+      timeoutMs?: number;
+      tabWaitMs?: number;
+      simulateTimeoutMs?: number;
+    };
     priority?: number;
     signal?: AbortSignal;
   }): Promise<{
@@ -613,15 +625,57 @@ export class RenderRunner {
     log.info(
       `running command ${command ?? '<unknown>'}, nonce=${this.#nonce} affinity=${affinityKey}`,
     );
+    let isRun = renderSessionOf(auth).kind === 'run';
 
-    const { page, reused, launchMs, waits, pageId, release } =
-      await this.#getPageForAffinity(
+    // A command given `tabWaitMs` waits no longer than that for a tab. When
+    // the wait runs out it answers that it never got one, rather than leaving
+    // its caller to give up on a request that says nothing of why. An
+    // automation run gives what is left of its time limit, past which its
+    // script couldn't start.
+    let tabWaitLimitMs = opts?.tabWaitMs;
+    let tabWaitStart = Date.now();
+    let tabWaitOver =
+      tabWaitLimitMs !== undefined ? new AbortController() : undefined;
+    let tabWaitTimer = tabWaitOver
+      ? setTimeout(
+          () => tabWaitOver.abort('the command waited out its tabWaitMs'),
+          tabWaitLimitMs,
+        )
+      : undefined;
+    tabWaitTimer?.unref?.();
+    let pageInfo: Awaited<ReturnType<PagePool['getPage']>>;
+    try {
+      pageInfo = await this.#getPageForAffinity(
         affinityKey,
         auth,
         'command',
-        signal,
+        tabWaitOver
+          ? AbortSignal.any(
+              signal ? [signal, tabWaitOver.signal] : [tabWaitOver.signal],
+            )
+          : signal,
         priority,
       );
+    } catch (e) {
+      if (
+        e instanceof PrerenderCancelledError &&
+        tabWaitOver?.signal.aborted &&
+        !signal?.aborted
+      ) {
+        return this.#commandWaitedOutItsTabWait({
+          heldByAnotherRun: isRun && e.waitedForTabHolder,
+          affinityKey,
+          affinityType,
+          affinityValue,
+          command,
+          waitedMs: Date.now() - tabWaitStart,
+        });
+      }
+      throw e;
+    } finally {
+      clearTimeout(tabWaitTimer);
+    }
+    const { page, reused, launchMs, waits, pageId, release } = pageInfo;
     const poolInfo: PoolInfo = {
       pageId: pageId ?? 'unknown',
       affinityType,
@@ -631,14 +685,13 @@ export class RenderRunner {
       timedOut: false,
     };
     this.#pagePool.resetConsoleErrors(pageId);
-    // An automation run's token goes to the tab in memory only, never into
-    // anything the tab keeps (ADR 026 §1.2), and so do an OAuth app's tab
-    // tokens. The host drops them as the command answers, and a command that
-    // doesn't answer loses its tab. Such a tab holds no other session, so its
-    // storage is cleared of any. Every other command takes its sessions from
-    // storage.
-    let sessionsInMemory = sessionsGoInMemory(auth);
-    let isRun = renderSessionOf(auth).kind === 'run';
+    // A command's sessions go to the tab in memory only, never into anything
+    // the tab keeps (ADR 026 §1.2): an automation run's token, an OAuth app's
+    // tab tokens, and the sessions any other command holds for its realm and
+    // the realms its caller named. The host drops them as the command
+    // answers, and a command that doesn't answer loses its tab, so the next
+    // command in the tab never finds them. The tab holds no other session,
+    // so its storage is cleared of any.
     const markTimeout = (status?: RunCommandResponse['status']) => {
       if (!poolInfo.timedOut && status === 'unusable') {
         poolInfo.timedOut = true;
@@ -657,17 +710,39 @@ export class RenderRunner {
       // check lives inside the try so `finally { release() }` frees the
       // tab slot if the caller aborted during the getPage handoff.
       throwIfAborted(signal, 'queued');
+      if (isRun && !hasRunChannel(page)) {
+        // A run's request goes in, and how its script ended comes out, only
+        // through the host's run channel, which page code can't reach (ADR
+        // 025 §1.4). A tab whose host offered none runs no automation. The
+        // tab is retired, counted with the tabs retired after a throw, so
+        // the affinity's next run gets a fresh tab, which takes the channel
+        // as it boots, rather than this one again.
+        log.warn(
+          `tab ${pageId} for ${affinityKey} has no run channel; it runs no automation, and is retired`,
+        );
+        await this.#retireUnresetTab(affinityKey, pageId, 'render-threw');
+        return {
+          response: {
+            status: 'error',
+            error:
+              "The run's tab has no run channel to its host, so it runs no automation",
+          },
+          timings: { launchMs, renderMs: 0, waits },
+          pool: poolInfo,
+        };
+      }
       renderStart = Date.now();
       let createdAt = Date.now();
       let requestId = commandRequestId(createdAt, randomUUID());
       let nonce = String(this.#nonce);
       let requestKey = `${COMMAND_REQUEST_STORAGE_KEY_PREFIX}${requestId}`;
-      storageKey = requestKey;
+      // A run's request goes through its tab's run channel, where page code
+      // can't rewrite it; any other command's goes through storage.
+      storageKey = isRun ? undefined : requestKey;
       await abortable(signal, () =>
         page.evaluate(
           (
             sessionAuth,
-            inMemory,
             sessionsGlobal,
             actor,
             key,
@@ -678,13 +753,8 @@ export class RenderRunner {
             requestPrefix,
             abandonedBefore,
           ) => {
-            if (inMemory) {
-              localStorage.removeItem('boxel-session');
-              (globalThis as any)[sessionsGlobal] = JSON.parse(sessionAuth);
-            } else {
-              localStorage.setItem('boxel-session', sessionAuth);
-              delete (globalThis as any)[sessionsGlobal];
-            }
+            localStorage.removeItem('boxel-session');
+            (globalThis as any)[sessionsGlobal] = JSON.parse(sessionAuth);
             (globalThis as any).__boxelRenderActor = actor;
             // Other tabs sharing this browser context may have stored
             // requests their commands haven't read yet, so only a request
@@ -703,29 +773,48 @@ export class RenderRunner {
                 localStorage.removeItem(stored);
               }
             }
-            localStorage.setItem(
-              key,
-              JSON.stringify({
-                command: commandToRun,
-                input,
-                nonce: requestNonce,
-                createdAt,
-              }),
-            );
+            if (key) {
+              localStorage.setItem(
+                key,
+                JSON.stringify({
+                  command: commandToRun,
+                  input,
+                  nonce: requestNonce,
+                  createdAt,
+                }),
+              );
+            }
           },
           auth,
-          sessionsInMemory,
           inMemorySessionsGlobal,
           renderActorFor(auth),
-          requestKey,
-          command,
-          commandInput ?? null,
+          storageKey ?? null,
+          // A run's request goes to the tab once, through its run channel
+          // below, so nothing is stored for it and its input (a script and
+          // any webhook body, which can be large) isn't sent here.
+          isRun ? null : command,
+          isRun ? null : (commandInput ?? null),
           nonce,
           createdAt,
           COMMAND_REQUEST_STORAGE_KEY_PREFIX,
           createdAt - COMMAND_REQUEST_TTL_MS,
         ),
       );
+      if (isRun) {
+        let delivered = await abortable(signal, () =>
+          deliverRunRequest(page, requestId, nonce, {
+            command,
+            input: commandInput ?? null,
+            nonce,
+            createdAt,
+          }),
+        );
+        if (!delivered) {
+          throw new Error(
+            "The run's request couldn't be delivered through its tab's run channel",
+          );
+        }
+      }
       await abortable(signal, () =>
         transitionTo(page, 'command-runner', requestId, nonce),
       );
@@ -807,9 +896,9 @@ export class RenderRunner {
           error: waitResult.error.message,
         };
         markTimeout(response.status);
-        await this.#closeUnansweredRunTab(
-          sessionsInMemory,
+        await this.#closeUnansweredCommandTab(
           affinityKey,
+          pageId,
           poolInfo,
           'timeout',
         );
@@ -840,6 +929,17 @@ export class RenderRunner {
         status: payload.status,
         cardResultString: payload.cardResultString ?? undefined,
       };
+      if (isRun) {
+        // The page's answer is only what the page shows, and page code can
+        // write it. How the run's script ended comes from the host's own
+        // report, through the run channel, keyed by this attempt's request.
+        // It is read whatever the page answered, so no report outlives its
+        // attempt.
+        let scriptEnded = await readRunEnd(page, requestId);
+        if (payload.status === 'ready' && scriptEnded) {
+          response.scriptEnded = scriptEnded;
+        }
+      }
 
       if (payload.status !== 'ready') {
         let consoleErrorSummary =
@@ -894,9 +994,9 @@ export class RenderRunner {
         throw e;
       }
       log.error('Error running command in headless chrome:', e);
-      await this.#closeUnansweredRunTab(
-        sessionsInMemory,
+      await this.#closeUnansweredCommandTab(
         affinityKey,
+        pageId,
         poolInfo,
         'unusable',
       );
@@ -925,6 +1025,62 @@ export class RenderRunner {
       }
       release();
     }
+  }
+
+  // The answer of a command that waited out its `tabWaitMs` without a tab.
+  // `heldByAnotherRun` is true for a run that was queued behind the holder of
+  // its affinity's tab: a run affinity has one tab, so the holder was another
+  // run of the same realm and identity. A command that waited for anything
+  // else (a render slot, a fresh tab, file admission) had no tab free.
+  #commandWaitedOutItsTabWait({
+    heldByAnotherRun,
+    affinityKey,
+    affinityType,
+    affinityValue,
+    command,
+    waitedMs,
+  }: {
+    heldByAnotherRun: boolean;
+    affinityKey: string;
+    affinityType: AffinityType;
+    affinityValue: string;
+    command: string;
+    waitedMs: number;
+  }): { response: RunCommandResponse; timings: Timings; pool: PoolInfo } {
+    log.warn(
+      `command ${command} got no tab within its tabWaitMs: waited ${waitedMs}ms affinity=${affinityKey} heldByAnotherRun=${heldByAnotherRun}`,
+    );
+    return {
+      response: {
+        status: 'error',
+        error: heldByAnotherRun
+          ? `waited ${waitedMs} ms for a tab while another run of the same realm and identity held it`
+          : `waited ${waitedMs} ms for a tab while the prerender server had no tab free for it`,
+        tabWait: { waitedMs, heldByAnotherRun },
+      },
+      // The whole wait is the call's launch. Only a wait behind another run
+      // in the tab's queue is tab-queue time: `getPage` threw, so a wait that
+      // ran out elsewhere has no measure of its stages.
+      timings: {
+        launchMs: waitedMs,
+        renderMs: 0,
+        waits: {
+          semaphoreMs: 0,
+          admissionMs: 0,
+          tabQueueMs: heldByAnotherRun ? waitedMs : 0,
+          tabStartupMs: 0,
+          tabProbeMs: 0,
+        },
+      },
+      pool: {
+        pageId: 'unknown',
+        affinityType,
+        affinityValue,
+        reused: false,
+        evicted: false,
+        timedOut: false,
+      },
+    };
   }
 
   async runCaptureAttempt({
@@ -1659,6 +1815,27 @@ export class RenderRunner {
       > = (diagnostics.indexRoutesMs ??= {});
       (indexRoutesMs[rendering] ??= {})[route] = ms;
     };
+    // The `render.meta` step's sub-step breakdown, recorded beside its
+    // `indexRoutesMs.card.meta` bucket. The record is filled as each sub-step
+    // completes and written out once the step ends, so a step that failed
+    // part-way reports the sub-steps it finished.
+    let newMetaStepRecord = (): MetaStepRecord => ({ stepMs: {} });
+    let recordMetaStep = (record: MetaStepRecord) => {
+      if (Object.keys(record.stepMs).length === 0) {
+        return;
+      }
+      let meta = (response.meta ??= {});
+      let diagnostics = (meta.diagnostics ??= {});
+      // Copied: a step abandoned at its timeout keeps running in the page
+      // and would otherwise keep writing into the response.
+      diagnostics.metaStepMs = { ...record.stepMs };
+      if (record.payloadBytes !== undefined) {
+        diagnostics.metaPayloadBytes = record.payloadBytes;
+      }
+      if (record.settle) {
+        diagnostics.metaSettle = record.settle;
+      }
+    };
 
     let threw = false;
     try {
@@ -2128,21 +2305,30 @@ export class RenderRunner {
           // captured markup, skipping the icon route. On a fused index pass
           // this one transition also returns the file row's extract inside
           // the payload.
+          let metaStep = newMetaStepRecord();
           let metaResult = await runTimedStep<FusedIndexMeta>(
             'visit card render.meta',
             async () => {
-              await transitionTo(
+              let transitionStart = performance.now();
+              await transitionToStartingStep(
                 page,
                 'render.meta',
                 url,
                 nonce,
                 serializedOptions,
               );
-              return await renderMeta(page, captureOptions);
+              metaStep.stepMs.transition = Math.round(
+                performance.now() - transitionStart,
+              );
+              return await renderMeta(page, captureOptions, {
+                startsStep: false,
+                record: metaStep,
+              });
             },
             undefined,
             'meta',
           );
+          recordMetaStep(metaStep);
           if (metaResult !== undefined) {
             // Split the extract off before `meta` is spread into
             // `cardResponse` below — the card row's payload must never
@@ -2400,12 +2586,14 @@ export class RenderRunner {
         // marked the linksTo / linksToMany fields they read as "used"; the
         // index visit ran meta as its entry instead.
         if (!cardShortCircuit && runIndexSteps && runHtmlSteps) {
+          let metaStep = newMetaStepRecord();
           let finalMetaResult = await runTimedStep<PrerenderMeta>(
             'visit card render.meta',
-            () => renderMeta(page, captureOptions),
+            () => renderMeta(page, captureOptions, { record: metaStep }),
             undefined,
             'meta',
           );
+          recordMetaStep(metaStep);
           if (finalMetaResult !== undefined) {
             meta = finalMetaResult;
           }
@@ -3507,20 +3695,36 @@ export class RenderRunner {
     }
   }
 
-  // A run that didn't answer may still be running its script in the tab,
-  // holding its token in the page's memory: the host drops a run's sessions
-  // only as the run answers. Closing the tab ends both, so the pool never
-  // hands that page to another visit.
-  async #closeUnansweredRunTab(
-    sessionsInMemory: boolean,
+  // A command that didn't answer may still be running in the tab, holding
+  // its sessions in the page's memory: the host drops a command's sessions
+  // only as the command answers. Closing the tab ends both, so the pool never
+  // hands that page to another visit. A run's affinity holds its one tab, so
+  // the affinity goes. Any other command's affinity may hold tabs still
+  // serving other commands, and a tab never passes to another affinity, so
+  // only this tab is retired.
+  async #closeUnansweredCommandTab(
     affinityKey: string,
+    pageId: string,
     poolInfo: PoolInfo,
     reason: 'timeout' | 'unusable',
   ) {
-    if (sessionsInMemory) {
+    if (isRunAffinityKey(affinityKey)) {
       await this.#evictAffinity(affinityKey, 'command-runner', reason);
-      poolInfo.evicted = true;
+    } else {
+      log.warn(
+        `retiring tab ${pageId} for ${affinityKey}: its command did not answer (${reason})`,
+      );
+      try {
+        await this.#pagePool.retireUnresettableTab(
+          affinityKey,
+          pageId,
+          'render-threw',
+        );
+      } catch (e) {
+        log.warn(`Error retiring unanswered command tab ${pageId}:`, e);
+      }
     }
+    poolInfo.evicted = true;
   }
 
   async #evictAffinity(
@@ -3540,6 +3744,8 @@ export class RenderRunner {
       // in the BrowserContext is still valid — keep it as an orphan
       // so the next visit for this affinity spawns a fresh page in
       // the warm context and skips the cold module-source waterfall.
+      // An automation run's affinity is the exception: the pool closes
+      // its context with its tab, since a run never opens a page in one.
       await this.#pagePool.disposeAffinity(affinityKey, {
         awaitIdle: false,
         retainConsoleErrors: true,

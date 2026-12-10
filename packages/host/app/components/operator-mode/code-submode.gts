@@ -10,6 +10,7 @@ import { isTesting } from '@embroider/macros';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import { not } from '@cardstack/pretui/helpers';
 import { dropTask, restartableTask, timeout } from 'ember-concurrency';
 
 import perform from 'ember-concurrency/helpers/perform';
@@ -29,7 +30,7 @@ import {
   LoadingIndicator,
   ResizablePanelGroup,
 } from '@cardstack/boxel-ui/components';
-import { not, MenuItem, MenuDivider } from '@cardstack/boxel-ui/helpers';
+import { MenuItem, MenuDivider } from '@cardstack/boxel-ui/helpers';
 import { File, Upload } from '@cardstack/boxel-ui/icons';
 
 import type { CodeRef } from '@cardstack/runtime-common';
@@ -60,6 +61,7 @@ import type {
   ModuleDeclaration,
   State as ModuleState,
 } from '@cardstack/host/resources/module-contents';
+import type CapabilitiesService from '@cardstack/host/services/capabilities';
 import type CardService from '@cardstack/host/services/card-service';
 import type CodeSemanticsService from '@cardstack/host/services/code-semantics-service';
 import type FileUploadService from '@cardstack/host/services/file-upload';
@@ -173,6 +175,7 @@ export default class CodeSubmode extends Component<Signature> {
   @consume(GetCardContextName) declare private getCard: getCard;
   @consume(CardContextName) declare private cardContext: CardContext;
 
+  @service declare private capabilities: CapabilitiesService;
   @service declare private cardService: CardService;
   @service declare private codeSemanticsService: CodeSemanticsService;
   @service('file-upload') declare private fileUpload: FileUploadService;
@@ -791,8 +794,32 @@ export default class CodeSubmode extends Component<Signature> {
         definitionClass?.ref?.module,
       ].filter(Boolean) as string[] | [];
 
-      let destinationRealm =
+      let destinationRealm: URL | undefined =
         this.operatorModeStateService.getWritableRealmURL(sourceURLs);
+      let directory: string | undefined;
+
+      // An instance of a type in a realm this session may read but not
+      // write is created there, in the directory being browsed, when the
+      // realm's policy lets it create the type somewhere in it.
+      let openRealm = this.operatorModeStateService.realmURL;
+      if (
+        fileType.id === 'card-instance' &&
+        definitionClass &&
+        !this.realm.canWrite(openRealm) &&
+        this.realm.canRead(openRealm)
+      ) {
+        let paths = await this.capabilities.grantedPaths(
+          openRealm,
+          definitionClass.ref,
+          'create',
+        );
+        if (this.capabilities.grantsCreateDirectory(paths)) {
+          destinationRealm = new URL(openRealm);
+          let browsing =
+            this.operatorModeStateService.codePathRelativeToRealm ?? '';
+          directory = browsing.slice(0, browsing.lastIndexOf('/') + 1);
+        }
+      }
 
       if (!destinationRealm) {
         throw new Error('No writable realm found');
@@ -804,11 +831,18 @@ export default class CodeSubmode extends Component<Signature> {
         new URL(destinationRealm),
         definitionClass,
         sourceInstance,
+        { directory },
       );
       this.isCreateModalOpen = false;
       if (url) {
         await this.operatorModeStateService.updateCodePath(url);
-        this.setCardPreviewFormat('edit');
+        // Previewed to edit only where the store saves its edits: in a realm
+        // this session may write, or under an `update` grant on the card.
+        let canEdit =
+          await this.operatorModeStateService.canEditCardOnceAnswered(
+            url.href.replace(/\.json$/, ''),
+          );
+        this.setCardPreviewFormat(canEdit ? 'edit' : 'isolated');
       }
     },
   );
@@ -965,7 +999,11 @@ export default class CodeSubmode extends Component<Signature> {
 
   @provide(PermissionsContextName)
   get permissions() {
-    return this.realm.permissions(this.readyFile.url);
+    // A card's preview may edit it where an update grant covers it; the
+    // source itself stays read-only (`isReadOnly`).
+    return this.isCard
+      ? this.operatorModeStateService.cardPermissions(this.readyFile.url)
+      : this.realm.permissions(this.readyFile.url);
   }
 
   get itemToDeleteId() {

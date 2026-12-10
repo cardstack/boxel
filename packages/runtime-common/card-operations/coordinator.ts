@@ -17,6 +17,7 @@ import {
   type LocalPath,
 } from '../paths.ts';
 import {
+  assertCreationPathAllowed,
   createIdentity,
   includedResources,
   localIdOf,
@@ -137,6 +138,13 @@ export interface BatchCore {
   // terms. Absent, the batch refuses it as a reserved path (422
   // `invalid-params`). `reason` says which reservation the path falls under.
   reservedWriteRefusal?(localPath: LocalPath, reason: string): OperationFailure;
+  // The refusal of a staged write beneath `holder`, a file this core already
+  // holds, in this core's own terms. Absent, the batch refuses it as
+  // conflicting entries (400 `invalid-params`).
+  fileBeneathAFileRefusal?(
+    localPath: LocalPath,
+    holder: LocalPath,
+  ): Promise<OperationFailure>;
   // Waits for the indexing already in flight that can move what this batch
   // resolves. A card's serialization resolves the definitions its type is
   // built from, and a module written moments earlier may still be indexing,
@@ -149,10 +157,19 @@ export interface BatchCore {
   // indexing skips this too — see `CommitBatchOptions.waitForIndex`, which
   // owns that trade.
   //
+  // A batch that reads index rows as well — `readsIndexedValues`, set for one
+  // holding a program transform — also waits for every pass over changed
+  // modules to settle, not just for its definitions to be dropped. Those
+  // passes re-render the module's dependents, and until they do a dependent's
+  // row holds the computed values the old module produced (see
+  // `indexedCardValues`).
+  //
   // Undefined when nothing it covers is in flight, the realm gate's own
   // contract, so the coordinator can re-check synchronously once it holds its
   // locks (see `withLocksAfterDrain`).
-  drainIndexing(): Promise<void> | undefined;
+  drainIndexing(opts?: {
+    readsIndexedValues?: boolean;
+  }): Promise<void> | undefined;
   // Whether the realm's ignore rules exclude this URL. An ignored file is
   // never visited by indexing, so it never gets an index row.
   isIgnored(url: URL): Promise<boolean>;
@@ -169,9 +186,13 @@ export interface BatchCore {
   // layered from. Called inside the lock, so
   // no other writer of these files can move the row underneath the batch —
   // but the row is the index as it stands, not as some other card's pending
-  // fan-out will leave it. A program reads indexed values eventually
-  // consistently, and a row that is absent or not yet caught up is reported
-  // as such rather than waited for.
+  // fan-out will leave it. A program reads other cards' edits eventually
+  // consistently, and a row that is absent is reported as such rather than
+  // waited for. A change to the card's own module is the exception, because
+  // it leaves the row stale with no sign of it: a computed the old module left
+  // empty is missing from the row just as one it did not declare is. So a
+  // batch that reads this drains every pass over changed modules to its end
+  // first (see `drainIndexing`).
   indexedCardValues(url: URL): Promise<IndexedCardValues | undefined>;
 
   // The realm's unlocked commit: writes, additions to the end of a file, and
@@ -245,6 +266,10 @@ export interface BatchCore {
     codeRef: CodeRef,
     relativeTo: URL,
   ): Promise<Definition | undefined>;
+  lookupAdoptionChain(
+    codeRef: CodeRef,
+    relativeTo: URL,
+  ): Promise<string[] | undefined>;
   // The realm's own settings, as `realmConfig()` answers with them. A realm
   // that declares none answers with an empty map, which is what tells a
   // program naming a setting that this realm has none.
@@ -384,7 +409,9 @@ export interface CommitBatchOptions {
   // mints is stored under an id the realm mints instead. The `lid` still names
   // the card inside the batch: it is the key another entry links to it by, and
   // the one its result is reported under. It does not name the file, though
-  // it is held to the rule a card's id is, as any caller's is.
+  // it is held to the rule a card's id is, as any caller's is. A creation path
+  // still names its card's file, and is refused unless the create allows one
+  // (see `assertCreationPathAllowed`).
   //
   // It is for a caller the realm ACL won't let read the realm. What a create
   // answers depends on what is stored where it lands: it mints a card where
@@ -515,11 +542,15 @@ export async function commitBatch(
   // read before widening or removing either copy.
   //
   // The set it waits on is narrower too: only passes that touched an
-  // executable module or the realm's config document — the two things a
-  // batch resolves out of the index rather than off disk. An instance-only
-  // fan-out moves neither, so no batch has a reason to wait for one, which
-  // is what keeps a hub card's fan-out from gating every other writer in
-  // the realm.
+  // executable module or the realm's config document — the module's
+  // definitions, which a batch resolves through the definition cache, and the
+  // config document's row, which it reads out of the index. A module pass is
+  // waited for only until its definitions are dropped, unless the batch holds
+  // a transform: a transform reads computed values off the card's index row,
+  // which the pass's re-render of the module's dependents brings up to date,
+  // so such a batch waits for the whole pass. An instance-only fan-out moves
+  // none of these, so no batch has a reason to wait for one, which is what
+  // keeps a hub card's fan-out from gating every other writer in the realm.
   //
   // So this is not reserved for entries that serialize nothing. A caller
   // whose response does not read indexed state can take it, and a
@@ -533,7 +564,13 @@ export async function commitBatch(
   // gate applies the same rule to a commit that only removes files, so such
   // a batch waits for no indexing at all, inside its locks or out.
   let drains = opts.waitForIndex !== false && entries.some(stagesContent);
-  let drain = () => (drains ? core.drainIndexing() : undefined);
+  let readsIndexedValues = entries.some((entry) => entry.op === 'transform');
+  let drain = () =>
+    drains
+      ? core.drainIndexing(
+          readsIndexedValues ? { readsIndexedValues: true } : undefined,
+        )
+      : undefined;
   return await withLocksAfterDrain({
     drain,
     lock: (fn) => core.withWriteLocks(lockPaths(entries, paths, lids), fn),
@@ -775,6 +812,7 @@ async function stageBatch(
           storedLink: core.storedLink,
           resolvedLink: core.resolvedLink,
           lookupDefinition: core.lookupDefinition,
+          lookupAdoptionChain: core.lookupAdoptionChain,
         });
       return entry.admit
         ? stageAdmitted(entry, entry.admit, position, stage, () =>
@@ -1596,6 +1634,9 @@ function indexLids(
       // identities staging will ask for and refuses a malformed payload in
       // the same terms.
       if (entry.op === 'create') {
+        // Checked for every create, not only one a later entry can link to:
+        // staging places an unnamed card at its creation path too.
+        assertCreationPathAllowed(entry, { mintIds });
         let primaryLid = localIdOf(entry);
         if (primaryLid !== undefined) {
           claim(
@@ -1794,6 +1835,10 @@ function targetRead(
     localPath = paths.local(url);
   } catch {
     return undefined;
+  }
+  if (entry.op === 'delete' && entry.rawSource) {
+    // Whether the path holds a file is all a verbatim removal asks.
+    return { path: localPath, form: 'meta' };
   }
   if (entry.op !== 'update' || entry.content === undefined) {
     return { path: cardSourcePath(localPath), form: 'text' };
@@ -2308,6 +2353,96 @@ function adoptsFromOf(content: string): CodeRef | undefined {
     : undefined;
 }
 
+// A file and a file stored beneath it can't both land, since the one path
+// would have to be a file and the directory holding the other. The realm
+// writes a batch's files one at a time, so a commit that reached the pair
+// would store the files ahead of the one that fails and leave them unindexed.
+// Refused here instead, whichever entry comes first, while the realm is still
+// untouched. Entries reach such a pair only through paths their caller names.
+//
+// The file above can also be one already stored rather than one the batch
+// writes, and is refused the same way. That holds even when an entry removes
+// it: the realm writes a batch's files before it removes any, so the stored
+// file is still there when the one beneath it is written. `fileExists` is true
+// of a directory too, which is what every other ancestor is, so a stored
+// ancestor counts only when it reads as a file.
+async function assertNoFileBeneathAFile(
+  core: BatchCore,
+  writes: Map<LocalPath, StagedContent>,
+  appends: Map<LocalPath, string>,
+  writtenBy: Map<LocalPath, number>,
+  appendedBy: Map<LocalPath, number>,
+  positions: readonly EntryPosition[],
+): Promise<void> {
+  let files = new Map<LocalPath, number>();
+  for (let path of appends.keys()) {
+    files.set(path, appendedBy.get(path)!);
+  }
+  for (let path of writes.keys()) {
+    files.set(path, writtenBy.get(path)!);
+  }
+  for (let [path, index] of files) {
+    let segments = path.split('/');
+    for (let depth = 1; depth < segments.length; depth++) {
+      let holder = segments.slice(0, depth).join('/') as LocalPath;
+      let owner = files.get(holder);
+      if (owner === undefined) {
+        continue;
+      }
+      let holderFirst = owner <= index;
+      let earlier = holderFirst
+        ? { index: owner, path: holder }
+        : { index, path };
+      let later = holderFirst
+        ? { index, path }
+        : { index: owner, path: holder };
+      throw new OperationFailure({
+        status: 400,
+        code: 'invalid-params',
+        title: 'Conflicting entries',
+        detail:
+          `entry ${positions[earlier.index]} writes ${earlier.path} and ` +
+          `entry ${positions[later.index]} writes ${later.path}; ${holder} ` +
+          `can't be both a file and the directory ${path} is stored in`,
+        meta: {
+          entry: positions[later.index],
+          conflictsWith: positions[earlier.index],
+        },
+      });
+    }
+  }
+  let storedFile = new Map<LocalPath, Promise<boolean>>();
+  for (let [path, index] of files) {
+    let segments = path.split('/');
+    for (let depth = 1; depth < segments.length; depth++) {
+      let holder = segments.slice(0, depth).join('/') as LocalPath;
+      let isFile = storedFile.get(holder);
+      if (!isFile) {
+        isFile = (async () =>
+          (await core.fileExists(holder)) &&
+          (await core.readSourceFile(holder)) !== undefined)();
+        storedFile.set(holder, isFile);
+      }
+      if (!(await isFile)) {
+        continue;
+      }
+      let refusal = await core.fileBeneathAFileRefusal?.(path, holder);
+      if (refusal) {
+        throw refusal;
+      }
+      throw new OperationFailure({
+        status: 400,
+        code: 'invalid-params',
+        title: 'Conflicting entries',
+        detail:
+          `entry ${positions[index]} writes ${path}, but ${holder} is a ` +
+          `stored file, so it can't be the directory ${path} is stored in`,
+        meta: { entry: positions[index] },
+      });
+    }
+  }
+}
+
 async function commitStaged(
   core: BatchCore,
   entries: BatchEntry[],
@@ -2378,6 +2513,25 @@ async function commitStaged(
         });
       }
       let owner = writtenBy.get(write.path);
+      if (owner !== undefined && change.mints.includes(write.path)) {
+        // A create mints a card rather than replacing one, and that holds for
+        // a card an earlier entry in the batch staged as much as for a stored
+        // one, which `settleDestinations` refuses. Two creates reach one path
+        // only when a caller names it: a creation path, or one that matches
+        // where another entry's local id lands. Letting the later one land
+        // would replace the earlier entry's card while both reported it
+        // created, under one id.
+        throw new OperationFailure({
+          status: 409,
+          code: 'invalid-params',
+          title: 'Resource already exists',
+          detail:
+            `entry ${positions[index]} creates ${write.path}, which entry ` +
+            `${positions[owner]} also writes; a create mints a card rather ` +
+            `than replacing one`,
+          meta: { entry: positions[index], conflictsWith: positions[owner] },
+        });
+      }
       if (owner !== undefined && change.replacesContent) {
         // Two entries changing one card compose because the later one merges
         // over what the earlier staged. A replacement of a file's content
@@ -2452,6 +2606,14 @@ async function commitStaged(
       appends.delete(path);
     }
   }
+  await assertNoFileBeneathAFile(
+    core,
+    writes,
+    appends,
+    writtenBy,
+    appendedBy,
+    positions,
+  );
   let deletes = [...deleted];
   // The file list is assembled, so the window that closes here is that
   // assembly and the refusals above it. Closed before the realm is reached

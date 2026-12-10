@@ -47,7 +47,7 @@ import type Realm from '@cardstack/host/services/realm';
 import CheckCorrectnessTool from '@cardstack/host/tools/check-correctness';
 import SendAiAssistantMessageTool from '@cardstack/host/tools/send-ai-assistant-message';
 
-import HostBaseTool from '../lib/host-base-tool';
+import HostBaseTool, { aiToolContext } from '../lib/host-base-tool';
 import LimitedSet from '../lib/limited-set';
 import {
   isAutomationStartCall,
@@ -1646,16 +1646,22 @@ export default class ToolService extends Service {
           // If we don't find it in the one-offs, start searching for
           // one in the skills we can construct
           let toolCodeRef = command.codeRef;
+          let runContext = commandRequestId
+            ? aiToolContext(this.toolContext, {
+                roomId: command.message.roomId,
+                toolCallId: commandRequestId,
+              })
+            : this.toolContext;
           if (toolCodeRef) {
             let ToolConstructor = (await getClass(
               toolCodeRef,
               this.loaderService.loader,
             )) as { new (context: ToolContext): Command<any, any> };
-            toolToRun = new ToolConstructor(this.toolContext);
+            toolToRun = new ToolConstructor(runContext);
           }
 
           if (!toolToRun && command.name === CHECK_CORRECTNESS_COMMAND_NAME) {
-            toolToRun = new CheckCorrectnessTool(this.toolContext);
+            toolToRun = new CheckCorrectnessTool(runContext);
           }
 
           if (toolToRun) {
@@ -1664,12 +1670,6 @@ export default class ToolService extends Service {
             // from the click, never from the model's arguments.
             if (answer !== undefined) {
               attributes = { ...attributes, answer };
-            }
-            if (toolToRun instanceof HostBaseTool && commandRequestId) {
-              toolToRun.aiToolCall = {
-                roomId: command.message.roomId,
-                toolCallId: commandRequestId,
-              };
             }
             if (
               (toolToRun.constructor as { bindsToInvokingRoom?: boolean })

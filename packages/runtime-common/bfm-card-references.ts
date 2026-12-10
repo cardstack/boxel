@@ -8,7 +8,6 @@ import { FITTED_FORMATS } from './formats.ts';
 import type { TokenizerAndRendererExtension } from './marked.mts';
 
 // Regex patterns for stripping code before extraction.
-// These avoid backtick-in-regex issues that break content-tag in .gts files.
 const FENCED_CODE_RE = /```[\s\S]*?```/g;
 // Match code spans with any number of consecutive backticks as delimiter
 // (e.g. `code`, ``code``, ```code```). Content may span soft line breaks but

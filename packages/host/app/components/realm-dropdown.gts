@@ -6,6 +6,7 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import { and, not } from '@cardstack/pretui/helpers';
 import { ignoredByPasswordManagers } from '@cardstack/pretui/password-managers';
 import { modifier } from 'ember-modifier';
 import { trackedFunction } from 'reactiveweb/function';
@@ -17,7 +18,7 @@ import {
   Menu,
   RealmIcon,
 } from '@cardstack/boxel-ui/components';
-import { MenuItem, and, not } from '@cardstack/boxel-ui/helpers';
+import { MenuItem } from '@cardstack/boxel-ui/helpers';
 import { DropdownArrowDown } from '@cardstack/boxel-ui/icons';
 
 import { RealmPaths, ri } from '@cardstack/runtime-common';
@@ -41,6 +42,9 @@ interface Signature {
     contentClass?: string;
     selectedRealmPrefix?: string;
     displayReadOnlyTag?: boolean;
+    // Lists a realm this session may not write when this answers true, such
+    // as one whose policy lets it create the card being created
+    includeRealm?: (url: string) => boolean;
     // Shows a text input above the realm list that filters it by name
     searchable?: boolean;
   };
@@ -260,15 +264,17 @@ export default class RealmDropdown extends Component<Signature> {
     }
     let items: RealmDropdownItem[] | [] = [];
     for (let [url, realmMeta] of Object.entries(this.allRealmsInfo.value)) {
-      // Skip read-only realms unless explicitly displaying read-only tags
-      if (!realmMeta.canWrite && !this.args.displayReadOnlyTag) {
+      // Skip read-only realms unless explicitly displaying read-only tags,
+      // or the caller includes this one
+      let included = !realmMeta.canWrite && this.args.includeRealm?.(url);
+      if (!realmMeta.canWrite && !included && !this.args.displayReadOnlyTag) {
         continue;
       }
       let item: RealmDropdownItem = {
         path: url,
         ...realmMeta.info,
         iconURL: realmMeta.info.iconURL ?? this.defaultRealmIcon,
-        canWrite: realmMeta.canWrite,
+        canWrite: realmMeta.canWrite || Boolean(included),
       };
       items = [item, ...items];
     }

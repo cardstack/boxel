@@ -3,10 +3,13 @@ import type Koa from 'koa';
 import type Router from '@koa/router';
 import { CLIENT_IP_HEADER } from '@cardstack/runtime-common';
 import { fullRequestURL } from '../../middleware/index.ts';
+import { checksItself } from '../route-guards.ts';
 import {
   handleMCPMethodNotAllowed,
   mcpHandler,
 } from '../../handlers/handle-mcp.ts';
+import { inProcessRealmAccess } from '../mcp-realm-access.ts';
+import type { WorkspaceListDeps } from '../workspace-list.ts';
 import {
   OAUTH_AUTHORIZATION_PATH,
   OAUTH_ERROR_PATH,
@@ -34,6 +37,16 @@ import {
   type OAuthProviderService,
 } from './provider.ts';
 import { MCP_RESOURCE_PATH } from './registry.ts';
+
+// What the provider's routes need of the realm server beyond the provider
+// itself: the consent and connections pages' deps, and what the connector's
+// tools reach through its in-process `RealmAccess`.
+export interface OAuthRouteDeps extends ConsentRouteDeps {
+  workspaceList: WorkspaceListDeps;
+  // This realm server's URL, which the realm server's Clear judges a bot's
+  // own namespace by.
+  serverURL: string;
+}
 
 // Registers the provider's routes on the realm server's router. The library
 // is a whole Koa app that answers every path it knows (its signing keys, its
@@ -76,7 +89,7 @@ export function registerOAuthProviderRoutes(
     resourceController,
     mcpTools,
   }: OAuthProviderService,
-  consentDeps: ConsentRouteDeps,
+  { workspaceList, serverURL, ...consentDeps }: OAuthRouteDeps,
 ) {
   let { handleConsentDetails, handleConsentDecision } =
     consentHandlers(consentDeps);
@@ -114,7 +127,10 @@ export function registerOAuthProviderRoutes(
     (ctxt: Koa.Context): Promise<void> =>
       Promise.resolve(handle(ctxt, async () => {}));
 
-  router.get(OAUTH_DISCOVERY_PATH, onIssuerHost(serve));
+  router.get(
+    OAUTH_DISCOVERY_PATH,
+    checksItself('no credential', onIssuerHost(serve)),
+  );
   // The MCP server (`handle-mcp.ts`), behind its resource's controller. It is
   // stateless, so `GET` (an event stream) and `DELETE` (a session's end)
   // serve nothing and look at no token. `/mcp` is in the registry only where
@@ -125,22 +141,47 @@ export function registerOAuthProviderRoutes(
   );
   if (mcp) {
     let controller = resourceController(mcp);
-    let handleMCP = mcpHandler({ issuer, resource: mcp, tools: mcpTools });
+    // The tools' procedures are hosted here, where the `/mcp` resource is
+    // known: Clear's ceiling refusal names its step-up scopes from it.
+    let resource = mcp;
+    let handleMCP = mcpHandler({
+      issuer,
+      resource,
+      tools: mcpTools,
+      realmAccess: inProcessRealmAccess({
+        ...workspaceList,
+        matrixServerName: workspaceList.matrixClient.serverName,
+        serverURL,
+        oauthResource: { scopes: resource.scopes },
+      }),
+    });
     router.post(
       MCP_RESOURCE_PATH,
-      onIssuerHost((ctxt) =>
-        Promise.resolve(controller(ctxt, () => handleMCP(ctxt))),
+      checksItself(
+        'OAuth access token',
+        onIssuerHost((ctxt) =>
+          Promise.resolve(controller(ctxt, () => handleMCP(ctxt))),
+        ),
       ),
     );
-    router.get(MCP_RESOURCE_PATH, onIssuerHost(handleMCPMethodNotAllowed));
-    router.delete(MCP_RESOURCE_PATH, onIssuerHost(handleMCPMethodNotAllowed));
+    router.get(
+      MCP_RESOURCE_PATH,
+      checksItself('no credential', onIssuerHost(handleMCPMethodNotAllowed)),
+    );
+    router.delete(
+      MCP_RESOURCE_PATH,
+      checksItself('no credential', onIssuerHost(handleMCPMethodNotAllowed)),
+    );
   }
   for (let resource of registry) {
     // Each resource's protected-resource metadata (RFC 9728), which a client
     // reads from the challenge a resource answers without a token.
     router.get(
       `${OAUTH_PROTECTED_RESOURCE_PATH}${resourcePath(resource)}`,
-      onIssuerHost(protectedResourceMetadataHandler(issuer, resource)),
+      checksItself(
+        'no credential',
+        onIssuerHost(protectedResourceMetadataHandler(issuer, resource)),
+      ),
     );
     // A resource a test adds has no route of its own, so each server route
     // its scopes map is served here, behind its controller, answering the
@@ -167,20 +208,23 @@ export function registerOAuthProviderRoutes(
         path,
         [method],
         [
-          onIssuerHost((ctxt) =>
-            Promise.resolve(
-              controller(ctxt, async () => {
-                ctxt.status = 200;
-                ctxt.body = {
-                  caller: ctxt.state.oauthCaller,
-                  authorization: ctxt.get('Authorization') || null,
-                  rawAuthorization: ctxt.req.rawHeaders.filter(
-                    (_value, i, raw) =>
-                      i % 2 === 1 &&
-                      raw[i - 1].toLowerCase() === 'authorization',
-                  ),
-                };
-              }),
+          checksItself(
+            'OAuth access token',
+            onIssuerHost((ctxt) =>
+              Promise.resolve(
+                controller(ctxt, async () => {
+                  ctxt.status = 200;
+                  ctxt.body = {
+                    caller: ctxt.state.oauthCaller,
+                    authorization: ctxt.get('Authorization') || null,
+                    rawAuthorization: ctxt.req.rawHeaders.filter(
+                      (_value, i, raw) =>
+                        i % 2 === 1 &&
+                        raw[i - 1].toLowerCase() === 'authorization',
+                    ),
+                  };
+                }),
+              ),
             ),
           ),
         ],
@@ -192,77 +236,127 @@ export function registerOAuthProviderRoutes(
   if (handleRegistration) {
     router.post(
       OAUTH_REGISTRATION_PATH,
-      onIssuerHost((ctxt) => handleRegistration(ctxt, () => serve(ctxt))),
+      checksItself(
+        'open client registration',
+        onIssuerHost((ctxt) => handleRegistration(ctxt, () => serve(ctxt))),
+      ),
     );
   }
   router.get(
     OAUTH_AUTHORIZATION_PATH,
-    onIssuerHost((ctxt) => handleAuthorization(ctxt, () => serve(ctxt))),
+    checksItself(
+      'OAuth authorization request',
+      onIssuerHost((ctxt) => handleAuthorization(ctxt, () => serve(ctxt))),
+    ),
   );
   // The token and revocation endpoints answer their own CORS, by the client
   // a request names (`clientBasedCORS`), and their preflights; the realm
   // server's CORS leaves the routes to them.
   router.post(
     OAUTH_TOKEN_PATH,
-    onIssuerHost((ctxt) => handleToken(ctxt, () => serve(ctxt))),
+    checksItself(
+      'OAuth client',
+      onIssuerHost((ctxt) => handleToken(ctxt, () => serve(ctxt))),
+    ),
   );
-  router.options(OAUTH_TOKEN_PATH, onIssuerHost(serve));
+  router.options(
+    OAUTH_TOKEN_PATH,
+    checksItself('no credential', onIssuerHost(serve)),
+  );
   router.post(
     OAUTH_REVOCATION_PATH,
-    onIssuerHost((ctxt) => handleRevocation(ctxt, () => serve(ctxt))),
+    checksItself(
+      'OAuth client',
+      onIssuerHost((ctxt) => handleRevocation(ctxt, () => serve(ctxt))),
+    ),
   );
-  router.options(OAUTH_REVOCATION_PATH, onIssuerHost(serve));
+  router.options(
+    OAUTH_REVOCATION_PATH,
+    checksItself('no credential', onIssuerHost(serve)),
+  );
   // Device sign-in (`device.ts`): an app asks for a device code here, and the
   // secure origin's `device` page looks a user code up and decides it. The
   // library's own page for entering a code (`/_oauth-provider/device`) is
   // never registered.
   router.post(
     OAUTH_DEVICE_AUTHORIZATION_PATH,
-    onIssuerHost((ctxt) => handleDeviceAuthorization(ctxt, () => serve(ctxt))),
+    checksItself(
+      'OAuth client',
+      onIssuerHost((ctxt) =>
+        handleDeviceAuthorization(ctxt, () => serve(ctxt)),
+      ),
+    ),
   );
   router.post(
     OAUTH_DEVICE_LOOKUP_PATH,
-    onIssuerHost(boxelOnly(handleDeviceLookup)),
+    checksItself(
+      'secure window session',
+      onIssuerHost(boxelOnly(handleDeviceLookup)),
+    ),
   );
   router.post(
     OAUTH_DEVICE_DECISION_PATH,
-    onIssuerHost(boxelOnly(handleDeviceDecision)),
+    checksItself(
+      'secure window session',
+      onIssuerHost(boxelOnly(handleDeviceDecision)),
+    ),
   );
   router.get(
     `${OAUTH_INTERACTION_PATH}/:uid`,
-    onIssuerHost(boxelOnly(handleInteraction)),
+    checksItself('no credential', onIssuerHost(boxelOnly(handleInteraction))),
   );
   router.get(
     `${OAUTH_INTERACTION_PATH}/:uid/finish`,
-    onIssuerHost(boxelOnly(handleFinish)),
+    checksItself(
+      'OAuth interaction cookie and consent ticket',
+      onIssuerHost(boxelOnly(handleFinish)),
+    ),
   );
   router.get(
     `${OAUTH_AUTHORIZATION_PATH}/:uid`,
-    onIssuerHost((ctxt) => handleResume(ctxt, () => serve(ctxt))),
+    checksItself(
+      'OAuth interaction cookie',
+      onIssuerHost((ctxt) => handleResume(ctxt, () => serve(ctxt))),
+    ),
   );
   router.get(
     `${OAUTH_ERROR_PATH}/:ref`,
-    onIssuerHost(boxelOnly(handleErrorDetails)),
+    checksItself(
+      'secure origin page',
+      onIssuerHost(boxelOnly(handleErrorDetails)),
+    ),
   );
   router.get(
     `${OAUTH_ERROR_PATH}/:ref/return`,
-    onIssuerHost(boxelOnly(handleErrorReturn)),
+    checksItself('no credential', onIssuerHost(boxelOnly(handleErrorReturn))),
   );
   router.get(
     `${OAUTH_CONSENT_PATH}/:uid`,
-    onIssuerHost(boxelOnly(handleConsentDetails)),
+    checksItself(
+      'secure window session',
+      onIssuerHost(boxelOnly(handleConsentDetails)),
+    ),
   );
   router.post(
     `${OAUTH_CONSENT_PATH}/:uid`,
-    onIssuerHost(boxelOnly(handleConsentDecision)),
+    checksItself(
+      'secure window session',
+      onIssuerHost(boxelOnly(handleConsentDecision)),
+    ),
   );
   router.get(
     OAUTH_CONNECTIONS_PATH,
-    onIssuerHost(boxelOnly(handleConnectionsList)),
+    checksItself(
+      'secure window session',
+      onIssuerHost(boxelOnly(handleConnectionsList)),
+    ),
   );
   router.delete(
     `${OAUTH_CONNECTIONS_PATH}/:grantId`,
-    onIssuerHost(boxelOnly(handleConnectionsDisconnect)),
+    checksItself(
+      'secure window session',
+      onIssuerHost(boxelOnly(handleConnectionsDisconnect)),
+    ),
   );
 }
 

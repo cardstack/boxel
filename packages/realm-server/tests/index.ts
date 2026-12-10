@@ -11,12 +11,6 @@
 delete process.env.REALM_SERVER_TLS_CERT_FILE;
 delete process.env.REALM_SERVER_TLS_KEY_FILE;
 
-// A realm's own renders hold render sessions here, as they will in every
-// deployment once realm servers that verify them are out
-// (`mintsRenderSessions` in `prerender/auth.ts`). A test of the older
-// realm-authority session mints one explicitly.
-process.env.BOXEL_MINT_RENDER_SESSIONS = 'true';
-
 // Ensure test timers don't hold the Node event loop open. Wrap setTimeout and
 // setInterval to unref timers so the process can exit once work is done. This
 // does have the effect of masking any issues where code should be clearing

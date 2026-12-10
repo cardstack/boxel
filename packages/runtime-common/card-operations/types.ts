@@ -2,6 +2,7 @@ import type { Readable } from 'stream';
 import type { CodeRef } from '../code-ref.ts';
 import type { JsonValue } from '../json-validation.ts';
 import type { CaptureManifest } from '../capture-spec.ts';
+import type { DeclaredDirectory } from './create-placement.ts';
 import type { RenderErrorSummary } from '../error.ts';
 import type {
   SingleCardDocument,
@@ -264,6 +265,17 @@ export interface OperationDefinition {
   // rather than a program: the coordinator resolves it by substitution, and a
   // link-typed param's value becomes a relationship.
   fill?: Record<string, OperationTemplate>;
+  // Where a named `create` stores its cards when the caller names neither a
+  // directory nor a creation path, and always for a caller who can't read the
+  // realm unless they name a creation path this create allows: a realm setting
+  // and a default (ADR 038 §1.4). The realm resolves it for each create; the
+  // card lands at `<directory>/<type directory>/<id>.json`.
+  directory?: DeclaredDirectory;
+  // Whether a caller who can't read the realm may name a creation path through
+  // this `create`. A caller who can read the realm may always name one. Such a
+  // caller learns whether a path is taken, since a create at a taken path is
+  // refused, so a declaration opts in to that (ADR 038 §1.4).
+  allowCreationPath?: true;
   // The item a named `appendContainsMany` appends, keyed by the `containsMany`
   // field it goes into — a declaration naming several fields carries one entry
   // per field. Templates for the same reason `fill` is one: an append
@@ -423,6 +435,11 @@ export type OperationLoweringIssueCode =
   // A `label` that is not a short line of plain text: empty, longer than the
   // limit, or carrying markup, a line break or another control character.
   | 'invalid-label'
+  // A create's `directory` that doesn't name a realm setting and a default
+  // directory, or whose default isn't a directory a create can store cards
+  // in, or an `allowCreationPath` that isn't a boolean. Also either key on a
+  // base other than `create`, which stores no new card.
+  | 'invalid-create-placement'
   // An `html` declaration on a base other than `read` or `query`. It withholds
   // prerendered HTML a read of the target or a query's rows are served with,
   // and no other base serves any: a write answers with the card's data, and a
@@ -553,10 +570,20 @@ export type PolicyIssueCode =
   // A grant whose `paths` share no path with its rule's. A target has to be
   // under both, so the grant admits nothing. It is kept.
   | 'grant-paths-outside-rule'
+  // A grant on a declared create whose paths, with its rule's, don't cover
+  // the directory the realm stores that create's cards in (its declared
+  // directory, as the realm's settings resolve it), on a create that doesn't
+  // let a caller name a creation path. A caller who can't read the realm
+  // always creates in that directory, so the grant never admits one. It is
+  // kept for callers who can read the realm and name a directory it covers.
+  | 'grant-misses-declared-directory'
   // A grant naming an operation its rule's type neither declares nor carries
   // as a built-in behavior. A grant matches the name a caller invokes, so such
   // a grant would match nothing.
   | 'unknown-operation'
+  // A grant of a history operation on `RealmPath` whose `where` reads the
+  // target. A path has no fields, so the grant is left out.
+  | 'path-grant-reads-target'
   // A grant naming an operation its rule's type declares but that failed to
   // lower. Invoking it is refused for every caller, so the grant would admit
   // nothing. The declaration's own issues are on the type's definition; this
@@ -687,6 +714,7 @@ export const ANONYMOUS_ELIGIBLE_OPERATIONS: readonly BaseOperationName[] = [
 // The codes that leave the part of the policy they are recorded against live.
 export const KEEPS_ITS_PART: ReadonlySet<PolicyIssueCode> = new Set([
   'grant-reaches-ungranted-type',
+  'grant-misses-declared-directory',
   'render-reaches-ungranted-type',
   'module-not-granted',
   'anonymous-write-without-acting-user',
@@ -753,7 +781,26 @@ export type BaseOperation = BaseOperationName;
 // declaration outright.
 export const DEFINITION_FREE_BASE_OPERATIONS: readonly BaseOperation[] = [
   'readSource',
+  'readHistory',
+  'readAtRevision',
+  'dryRunRevert',
+  'revertHistory',
 ];
+
+// The operations that run against a path in a realm rather than a card or a
+// file: the realm's history operations, carried by `RealmPath` alone. Their
+// target names a file, a directory (its URL ends in `/`) or the realm's root,
+// and they are granted by a policy rule on `RealmPath`, narrowed by paths.
+export const REALM_PATH_OPERATIONS: readonly BaseOperation[] = [
+  'readHistory',
+  'readAtRevision',
+  'dryRunRevert',
+  'revertHistory',
+];
+
+export function isRealmPathOperation(name: string): boolean {
+  return (REALM_PATH_OPERATIONS as readonly string[]).includes(name);
+}
 
 export function isDefinitionFreeBaseOperation(name: string): boolean {
   return (DEFINITION_FREE_BASE_OPERATIONS as readonly string[]).includes(name);
@@ -779,21 +826,68 @@ const WRITES: Readonly<Record<BaseOperation, boolean>> = {
   validate: false,
   // A request sent outside the realm changes nothing the realm stores.
   callApi: false,
+  readHistory: false,
+  readAtRevision: false,
+  dryRunRevert: false,
+  // A revert changes stored files, but no entry stages it: it reads the
+  // realm's files and its history itself and commits its own batch under
+  // its own locks (see `revert-history.ts`), so it travels in a batch of its
+  // own, as a `callApi` does, and `REQUIRED_ACCESS` is what asks for write.
+  revertHistory: false,
 };
 
 export function isWrite(base: BaseOperation): boolean {
   return WRITES[base];
 }
 
+// The realm permission a caller needs to invoke a behavior, which the realm
+// checks whatever HTTP method carries it: a batch holding an entry that needs
+// `write` travels as a `POST`, which the realm ACL judges as a write, and a
+// `QUERY` batch holding one is refused. A caller the ACL declines that
+// permission reaches the behavior only through a policy grant.
+//
+// Every write needs `write`. So do a few behaviors that change nothing the
+// realm stores, which is why this is a table of its own rather than read off
+// `WRITES`, and why it is exhaustive over the base operations too:
+//
+//   * a `callApi` acts outside the realm on the realm's behalf, which a
+//     caller only permitted to read the realm may not do;
+//   * the history operations show every past version of every file, deleted
+//     ones among them, and who wrote each, which reading the realm as it is
+//     now does not show.
+//
+// What needs `write` and writes nothing is not staged or committed, so the
+// two questions are asked separately.
+export type RequiredAccess = 'read' | 'write';
+
+const REQUIRED_ACCESS: Readonly<Record<BaseOperation, RequiredAccess>> = {
+  read: 'read',
+  readSource: 'read',
+  query: 'read',
+  create: 'write',
+  update: 'write',
+  delete: 'write',
+  transform: 'write',
+  appendContainsMany: 'write',
+  appendLine: 'write',
+  explain: 'read',
+  validate: 'read',
+  callApi: 'write',
+  readHistory: 'write',
+  readAtRevision: 'write',
+  dryRunRevert: 'write',
+  revertHistory: 'write',
+};
+
+export function requiredAccess(base: BaseOperation): RequiredAccess {
+  return REQUIRED_ACCESS[base];
+}
+
 // Whether invoking the behavior needs the realm's write authority, which is
 // what decides the method a batch carrying it travels on and the permission
-// the realm checks for it. Every write does, and so does a `callApi`: it
-// changes nothing stored, but it acts outside the realm on the realm's
-// behalf, which a caller only permitted to read the realm may not do. A
-// `callApi` is not staged or committed, so the two questions are asked
-// separately.
+// the realm checks for it (see `REQUIRED_ACCESS`).
 export function travelsAsWrite(base: BaseOperation): boolean {
-  return WRITES[base] || base === 'callApi';
+  return REQUIRED_ACCESS[base] === 'write';
 }
 
 // What an operation runs against. An `instance` target is an existing card or
@@ -1170,6 +1264,27 @@ export interface PolicyExplanation {
   // Present for a question asked about a caller who isn't signed in: the
   // rate limit a grant that sets none counts such callers against.
   anonymous?: ExplainedAnonymousAccess;
+  // Present for a question about a create of a type, asked where nothing is
+  // stored yet: where the realm would store the card, worked out as the create
+  // would work it out for the actor.
+  placement?: ExplainedPlacement;
+}
+
+// Where a create would store its card, as an explain reports it.
+export interface ExplainedPlacement {
+  // Realm-relative: the card's file where its path is fixed, as a creation
+  // path fixes it, and otherwise the directory it lands in, where the realm
+  // picks its id. Absent where the realm can't place the card, which
+  // `refusal` then explains.
+  path?: string;
+  kind?: 'file' | 'directory';
+  // What decided the path: the default path at the realm's root, a directory
+  // the question named, a creation path it named, or the directory the create
+  // declares.
+  from: 'default' | 'directory' | 'creation-path' | 'declared-directory';
+  // For a declared directory: the realm setting it is read from, and whether
+  // the realm sets it, or the declaration's default applied.
+  setting?: { name: string; set: boolean };
 }
 
 // How a realm treats callers who aren't signed in, as an explain reports it.
@@ -1239,7 +1354,12 @@ export type PolicyExplanationDecision =
   // Deciding it fails: the policy would not load, or a predicate threw. The
   // invocation would be refused with a 500, and so would every other
   // invocation that reached the same fault.
-  | 'failed';
+  | 'failed'
+  // Asked about a path where nothing is stored yet: no grant admits it
+  // whatever the card, and a grant whose `where` reads the card matches its
+  // type and paths, so the answer depends on the card the caller would send or
+  // the card that would be there. Never the answer about a stored target.
+  | 'depends-on-card';
 
 export type PolicyExplanationReason =
   // The realm's ACL allows the actor this operation's lane, so the policy is
@@ -1273,6 +1393,10 @@ export type PolicyExplanationReason =
   // that reads, changes or mints any policy card, which no grant reaches
   // whatever the card's type declares.
   | 'authorization-infrastructure'
+  // An update of the script file a switched-on automation names, which only
+  // the realm's direct writers may change, whatever the grants say (ADR 028
+  // §1.2).
+  | 'automation-script'
   // The target is nothing a rule can be matched against for this operation:
   // a card whose index row records an error, so its type is unknown; a file,
   // for anything but a read of its stored bytes; or stored bytes with no type
@@ -1296,7 +1420,9 @@ export type PolicyExplanationReason =
   // with a 401 before it runs.
   | 'reads-actor'
   // The realm names a policy it cannot load.
-  | 'policy-unloadable';
+  | 'policy-unloadable'
+  // The decision is `depends-on-card`.
+  | 'depends-on-card';
 
 export interface ExplainedPolicyRule {
   targetType: { module: string; name: string };
@@ -1403,7 +1529,11 @@ export type ExplainedGrantOutcome =
   // evaluate, by failing to load the evaluator or to read the settings or
   // index row the predicate reads, where another grant admitted the
   // invocation. Where none did, the explain fails as the gate did.
-  | 'not-evaluated';
+  | 'not-evaluated'
+  // Asked about a path where nothing is stored yet: the grant's type and
+  // paths match, and its `where` reads the card, which there isn't one of to
+  // read, so it wasn't evaluated.
+  | 'depends-on-card';
 
 // A validate's answer: what the policy card it was invoked on compiles to, or,
 // invoked on a realm's config card, what the card its pointer names compiles
@@ -1598,6 +1728,12 @@ export interface OperationCallApiResult {
   callApi: unknown;
 }
 
+// A history operation's answer: what the realm's history holds for the path,
+// with how far recording has got (see `read-history.ts`).
+export interface OperationHistoryResult {
+  history: Record<string, unknown>;
+}
+
 export type ValidatedGrantInertia =
   // A grant on a query whose `where` compiled no search filter. A query is
   // authorized only by composing a grant's filter into the search, and the
@@ -1618,6 +1754,7 @@ export type OperationResult =
   | OperationExplainListingResult
   | OperationValidateResult
   | OperationCallApiResult
+  | OperationHistoryResult
   | null;
 
 export function isDocumentResult(
@@ -1669,6 +1806,12 @@ export function isCallApiResult(
   result: OperationResult,
 ): result is OperationCallApiResult {
   return result != null && 'callApi' in result;
+}
+
+export function isHistoryResult(
+  result: OperationResult,
+): result is OperationHistoryResult {
+  return result != null && 'history' in result;
 }
 
 export type OperationErrorCode =
@@ -1766,6 +1909,11 @@ export type OperationErrorCode =
   // holds a file's bytes with nothing to mark a removal. Carries a 403.
   // Nothing was staged.
   | 'run-write-not-staged'
+  // An automation run's batch sends a `callApi` in a realm other than its
+  // automation's own. A run's calls are metered and reported in its own
+  // realm, so a run sends them only there. Carries a 403. Nothing was sent
+  // or counted.
+  | 'run-call-not-own-realm'
   // An automation run's batch whose result its overlay refuses for a reason
   // the run's commit has no code of its own for: the overlay's byte bound,
   // or a run that is no longer running (401). Nothing was staged.
@@ -1780,7 +1928,8 @@ export type OperationErrorCode =
   // Carries a 409, as the commit does. Nothing was staged.
   | 'path-clash'
   // An automation run's batch stages more files than the run's `writes` cap
-  // allows. Carries a 403, as the commit does. Nothing was staged.
+  // allows. Carries a 403, as the commit does. Nothing was staged, and the
+  // run has ended.
   | 'writes-cap'
   // Two entries of one parallel group stage a change to the same file. The
   // members of a parallel group are evaluated against the state the group

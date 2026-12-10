@@ -232,6 +232,18 @@ export class EvaluationCard extends CardDef {
   // nothing was written, and no card has to render. Writing anything fails
   // it.
   @field expectsNoWrites = contains(BooleanField);
+  // The browser blocks every popup the app opens on Boxel's secure origin,
+  // as it does a popup the assistant opens outside a click, so the app shows
+  // its "Open the popup" dialog in its place. For an evaluation of what the
+  // assistant tells the user when its popup is blocked.
+  @field blockSecurePopups = contains(BooleanField);
+  // An evaluation whose work is judged from the workspace snapshot (the
+  // files, the indexed cards, the host routes the realm kept) and not from
+  // the screen: its prompts do not ask to see a card, as a person who only
+  // asks for the work would not. The run passes when every prompt was sent
+  // and a write was applied. A card in `expectedChangedCards` must still
+  // change, but need not be shown.
+  @field judgedFromSnapshot = contains(BooleanField);
   // Per prompt, in order: the skill files that cover it. The runner checks
   // each prompt's reads against them. Empty means no routing check.
   @field expectedReads = containsMany(PromptReads);
@@ -275,6 +287,14 @@ export class EvaluationCard extends CardDef {
           {{#if @model.expectsNoWrites}}
             <p class='hint'>Conversation only: the run passes without a write or
               a rendered card, and any write fails it.</p>
+          {{/if}}
+          {{#if @model.blockSecurePopups}}
+            <p class='hint'>The runner simulates a browser that blocks the Boxel
+              popup, so the app shows its “Open the popup” dialog instead.</p>
+          {{/if}}
+          {{#if @model.judgedFromSnapshot}}
+            <p class='hint'>Judged from the workspace snapshot: the run passes
+              without a card on screen.</p>
           {{/if}}
           <@fields.successCriteria />
         </section>

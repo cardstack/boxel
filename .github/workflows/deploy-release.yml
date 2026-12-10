@@ -44,6 +44,9 @@ on:
       worker-image:
         required: true
         type: string
+      realm-historian-image:
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -178,6 +181,28 @@ jobs:
       cluster: ${{ inputs.environment }}
       service-name: "boxel-worker-${{ inputs.environment }}"
       image: ${{ inputs.worker-image }}
+      timeout-minutes: 10
+      wait-for-service-stability: true
+
+  # realm-historian reads the change journal the realm server writes, so it
+  # waits only for the migrations that create its tables. During the rollout
+  # the old and new tasks overlap, and the shard lease keeps one of them
+  # recording; the new task takes over once the old one releases the lease
+  # on SIGTERM, or it expires. Staging only until the production service
+  # exists, but the image is built for both, so a production deploy needs the
+  # boxel-realm-historian-production ECR repository.
+  deploy-realm-historian:
+    name: Deploy realm-historian
+    if: inputs.environment == 'staging'
+    needs: [migrate-db]
+    uses: cardstack/gh-actions/.github/workflows/ecs-deploy.yml@main
+    secrets: inherit
+    with:
+      container-name: "boxel-realm-historian"
+      environment: ${{ inputs.environment }}
+      cluster: ${{ inputs.environment }}
+      service-name: "boxel-realm-historian-${{ inputs.environment }}"
+      image: ${{ inputs.realm-historian-image }}
       timeout-minutes: 10
       wait-for-service-stability: true
 

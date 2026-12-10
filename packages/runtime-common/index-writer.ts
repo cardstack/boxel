@@ -547,6 +547,23 @@ interface FanOutWalk {
   references: Map<string, Promise<ReferencingItem[]>>;
   followRenderEdges: boolean;
   visited: Set<string>;
+  // Whether the walk stops at what the pass already visits. A fan-out that
+  // grows the pass does, since everything past such a node is already in the
+  // pass; `reach` does not, since it asks what a change reaches on its own.
+  stopsAtPass: boolean;
+}
+
+// The node a dependent row `row` is recursed through, as SQL over that row's
+// `url`, `file_alias` and `type`: what `invalidationTraversalAlias` answers.
+// Spelled from `executableExtensions`, with its `.d.ts` exception, so it
+// agrees with the `hasExecutableExtension` the node-by-node walk uses.
+function nextNodeSQL(row: string): string {
+  let executable = executableExtensions
+    .map((extension) => extension.slice(1))
+    .join('|');
+  return `CASE WHEN ${row}.type = 'instance' THEN ${row}.url
+      WHEN ${row}.file_alias IS NOT NULL AND ${row}.url ~ '\\.(${executable})$' AND ${row}.url !~ '\\.d\\.ts$' THEN ${row}.file_alias
+      ELSE ${row}.url END`;
 }
 
 export interface BatchDoneResult extends PendingCleanupResult {
@@ -1435,6 +1452,13 @@ export class Batch {
       };
     }
     return getContentMeta(this.#dbAdapter, this.realmURL.href, localPath);
+  }
+
+  // The content size recorded at write time for a file this batch prefetched,
+  // in bytes; undefined when the batch holds no recorded size for it. Answers
+  // from memory only, for callers that need an estimate before reading.
+  prefetchedContentSize(localPath: string): number | undefined {
+    return this.#fileMetaCache.get(localPath)?.contentSize;
   }
 
   private get nodeResolvedInvalidations() {
@@ -5037,6 +5061,37 @@ export class Batch {
     await this.#fanOut(urls);
   }
 
+  // The URLs a pass invalidating `urls` would visit, read from the index as
+  // this batch sees it: its own staged rows, and the committed rows for
+  // everything it has not staged. The same walk `invalidate()` runs for the
+  // pass's index visit, but it stages nothing and stops at nothing this pass
+  // already visits, so it answers what another pass over `urls` would do
+  // rather than what it would add to this one.
+  async reach(urls: URL[]): Promise<Set<string>> {
+    await this.ready;
+    let walk: FanOutWalk = {
+      references: new Map(),
+      followRenderEdges: !this.#splitPrerenderHtml,
+      visited: new Set(),
+      stopsAtPass: false,
+    };
+    let reached = new Set<string>();
+    let aliases: string[] = [];
+    for (let seedsOfURL of await this.#invalidationSeedsFor(urls)) {
+      for (let seed of seedsOfURL) {
+        reached.add(seed);
+        let alias = trimExecutableExtension(rri(seed));
+        if (alias) {
+          aliases.push(alias);
+        }
+      }
+    }
+    for (let dependent of await this.#dependentsOf(aliases, walk)) {
+      reached.add(dependent);
+    }
+    return reached;
+  }
+
   // Adds `urls` to the pass as render-only dependents, with every renderer
   // that reaches them through render or index edges, leaving out what the
   // pass already visits. Their rows are stamped at commit and their HTML is
@@ -5046,6 +5101,7 @@ export class Batch {
       references: new Map(),
       followRenderEdges: true,
       visited: new Set(),
+      stopsAtPass: true,
     };
     for (let renderer of [...urls, ...(await this.#dependentsOf(urls, walk))]) {
       if (!this.#invalidations.has(renderer)) {
@@ -5075,12 +5131,14 @@ export class Batch {
       references: new Map(),
       followRenderEdges: !this.#splitPrerenderHtml,
       visited: new Set(),
+      stopsAtPass: true,
     };
     let renderFanOut: FanOutWalk | undefined = this.#splitPrerenderHtml
       ? {
           references: fanOut.references,
           followRenderEdges: true,
           visited: new Set(),
+          stopsAtPass: true,
         }
       : undefined;
     let invalidations = new Set<string>();
@@ -5097,13 +5155,15 @@ export class Batch {
         }
       }
     }
-    for (let dependent of await this.#dependentsOf(aliases, fanOut)) {
+    let [indexDependents, renderDependents = []] = await this.#dependentsOfEach(
+      aliases,
+      renderFanOut ? [fanOut, renderFanOut] : [fanOut],
+    );
+    for (let dependent of indexDependents) {
       invalidations.add(dependent);
     }
-    if (renderFanOut) {
-      for (let dependent of await this.#dependentsOf(aliases, renderFanOut)) {
-        renderInvalidations.add(dependent);
-      }
+    for (let dependent of renderDependents) {
+      renderInvalidations.add(dependent);
     }
     for (let url of renderInvalidations) {
       if (!invalidations.has(url) && !this.#invalidations.has(url)) {
@@ -5540,7 +5600,8 @@ export class Batch {
   ): Promise<string[]> {
     if (
       walk.visited.has(resolvedPath) ||
-      this.nodeResolvedInvalidations.includes(rri(resolvedPath))
+      (walk.stopsAtPass &&
+        this.nodeResolvedInvalidations.includes(rri(resolvedPath)))
     ) {
       return [];
     }
@@ -5572,15 +5633,47 @@ export class Batch {
 
   // The union of `calculateInvalidations` over `seeds`. On Postgres the whole
   // closure is one recursive query, so a change that reaches N cards costs
-  // one statement per walk rather than three or four per card.
+  // one statement per walk rather than three or four per card, and the
+  // worker holds only the dependents' URLs rather than every node's scan.
   async #dependentsOf(seeds: string[], walk: FanOutWalk): Promise<string[]> {
+    let [dependents] = await this.#dependentsOfEach(seeds, [walk]);
+    return dependents;
+  }
+
+  // `#dependentsOf` for each of `walks`, from the same seeds. A realm with a
+  // registered prefix answers them all from one read of its edges, which is
+  // most of what its walk costs (see `#walkRealmEdgesInOneQuery`).
+  async #dependentsOfEach(
+    seeds: string[],
+    walks: FanOutWalk[],
+  ): Promise<string[][]> {
     if (seeds.length === 0) {
-      return [];
+      return walks.map(() => []);
     }
+    if (
+      this.#dbAdapter.kind === 'pg' &&
+      this.#prefixSpelling(this.realmURL.href) !== null &&
+      walks.every(({ stopsAtPass }) => stopsAtPass === walks[0].stopsAtPass)
+    ) {
+      return await this.#walkRealmEdgesInOneQuery(
+        seeds,
+        walks.map(({ followRenderEdges }) => followRenderEdges),
+        walks[0].stopsAtPass ? this.nodeResolvedInvalidations : [],
+      );
+    }
+    let results: string[][] = [];
+    for (let walk of walks) {
+      results.push(await this.#walkOne(seeds, walk));
+    }
+    return results;
+  }
+
+  async #walkOne(seeds: string[], walk: FanOutWalk): Promise<string[]> {
     if (this.#dbAdapter.kind === 'pg') {
       let walked = await this.#walkDependentsInOneQuery(
         seeds,
         walk.followRenderEdges,
+        walk.stopsAtPass ? this.nodeResolvedInvalidations : [],
       );
       if (walked) {
         return walked;
@@ -5610,12 +5703,15 @@ export class Batch {
   // (ADR 002 §1.2), so the query can't spell a node it reaches itself. Each
   // seed carries the spelling the virtual network gives it. Every other node
   // is a row of this realm, so the query runs only for a realm with no
-  // registered prefix, where those rows have no second spelling; a node the
+  // registered prefix, where those rows have no second spelling (a realm with
+  // one takes `#walkRealmEdgesInOneQuery`); a node the
   // virtual network spells all the same (a URL mapping) is caught afterwards.
   // Either way it answers `undefined`, and the caller walks node by node.
   async #walkDependentsInOneQuery(
     seeds: string[],
     followRenderEdges: boolean,
+    // Nodes the walk does not cross (see `FanOutWalk.stopsAtPass`).
+    stopAt: string[],
   ): Promise<string[] | undefined> {
     let realm = this.realmURL.href;
     if (this.#prefixSpelling(realm) !== null) {
@@ -5658,21 +5754,13 @@ export class Batch {
         sources.push(containing('boxel_index', 'relationship_deps'));
       }
     }
-    // A node is what `invalidationTraversalAlias` recurses through.
-    // Spelled from `executableExtensions`, with its `.d.ts` exception, so it
-    // agrees with the `hasExecutableExtension` the node-by-node walk uses.
-    let executable = executableExtensions
-      .map((extension) => extension.slice(1))
-      .join('|');
-    let nextNode = `CASE WHEN e.type = 'instance' THEN e.url
-      WHEN e.file_alias IS NOT NULL AND e.url ~ '\\.(${executable})$' AND e.url !~ '\\.d\\.ts$' THEN e.file_alias
-      ELSE e.url END`;
+    let nextNode = nextNodeSQL('e');
     // The walk's rows are (node, spelling, url): the node to recurse through,
     // its second spelling, and the dependent that led to it. UNION drops a
     // row the walk has already produced, which ends it on a cycle.
     let rows = (await this.#query([
       'WITH RECURSIVE resolved AS (SELECT CAST(',
-      param(JSON.stringify(this.nodeResolvedInvalidations)),
+      param(JSON.stringify(stopAt)),
       'AS jsonb) AS nodes),',
       'walk(node, spelling, url) AS (',
       'SELECT s->>0, s->>1, NULL::text FROM jsonb_array_elements(CAST(',
@@ -5698,6 +5786,141 @@ export class Batch {
       urls.add(url);
     }
     return [...urls];
+  }
+
+  // The same walk as `calculateInvalidations`, for a realm with a registered
+  // prefix, as one recursive query over the realm's own dependency edges. It
+  // answers several walks from the same seeds at once, one closure per entry
+  // of `followRenderEdges`, in the order given.
+  //
+  // Such a realm's dependencies are stored in prefix form, and every realm
+  // that uses one of its modules or cards names it in that same form. A GIN
+  // probe for a prefix-form dependency therefore fetches the matching rows of
+  // every realm, and rechecks each by reading its `deps`, only to discard all
+  // but this realm's. The walk instead reads the realm's own rows once,
+  // unnests their dependencies, and follows the edges in the database. That
+  // read is most of what the walk costs, so walks answered together share it.
+  //
+  // Why the walk needs the virtual network at all: the two ends of an edge are
+  // stored in different forms. A row's `deps` hold identifiers, written in
+  // RRI form, so a dependency on a module of this realm reads
+  // `@scope/realm/module`. A row's own keys, `url` and `file_alias`, are
+  // served URLs (ADR 002 §1.1 lists index-row keys as URLs, not identifiers).
+  // Each step of the walk takes a row it reached and looks for the rows whose
+  // `deps` name it, so it has to turn that row's URL into the RRI its
+  // dependents stored. A realm with no prefix has no second form, which is
+  // why the probe walk needs none of this. Rows carry no RRI column to join
+  // on, and a dependency may also be stored under the URL, so a node matches
+  // either spelling, as in the probe walk.
+  //
+  // Only the virtual network may convert between the forms (ADR 002 §1.2),
+  // and it can't run inside SQL, so the conversion happens before the query:
+  // the realm's nodes are read first, the virtual network spells each one,
+  // and each node's URL and prefix form are bound as `spellings`, keyed to
+  // the node. The query then only looks up strings. An edge is a dependency
+  // that is one of those spellings, recorded against its node.
+  async #walkRealmEdgesInOneQuery(
+    seeds: string[],
+    followRenderEdges: boolean[],
+    // Nodes the walk does not cross (see `FanOutWalk.stopsAtPass`).
+    stopAt: string[],
+  ): Promise<string[][]> {
+    let realm = this.realmURL.href;
+    let notDeleted = 'AND (i.is_deleted = false OR i.is_deleted IS NULL)';
+    // The rows a dependent can be found in, and whether a row found there is
+    // a render edge: one found through `prerendered_html.deps`, or on the
+    // split path through `boxel_index.relationship_deps` (see
+    // `itemsThatReference`).
+    let sources: Expression[] = [
+      [
+        'SELECT i.url, i.file_alias, i.type, i.deps AS deps, false AS render FROM boxel_index_pending i WHERE i.realm_url =',
+        param(realm),
+        'AND i.staging_id =',
+        param(this.#stagingId),
+      ],
+      [
+        'SELECT i.url, i.file_alias, i.type, i.deps, false FROM boxel_index i WHERE i.realm_url =',
+        param(realm),
+        notDeleted,
+      ],
+    ];
+    if (followRenderEdges.some(Boolean)) {
+      sources.push([
+        'SELECT i.url, i.file_alias, i.type, i.deps, true FROM prerendered_html i WHERE i.realm_url =',
+        param(realm),
+      ]);
+      if (this.#splitPrerenderHtml) {
+        sources.push([
+          'SELECT i.url, i.file_alias, i.type, i.relationship_deps, true FROM boxel_index i WHERE i.realm_url =',
+          param(realm),
+          notDeleted,
+        ]);
+      }
+    }
+    let union = (): Expression =>
+      sources.flatMap((source, index) =>
+        index === 0 ? source : ['UNION ALL', ...source],
+      );
+    let nodes = (await this.#query([
+      `SELECT DISTINCT ${nextNodeSQL('e')} AS node FROM (`,
+      ...union(),
+      ') e',
+    ] as Expression)) as { node: string }[];
+    // Each spelling a dependency on a node may be stored under, keyed to the
+    // node: its URL, and its prefix form when it has one.
+    let spellings: Record<string, string> = {};
+    for (let node of new Set([...seeds, ...nodes.map(({ node }) => node)])) {
+      spellings[node] = node;
+      let prefixForm = this.#prefixSpelling(node);
+      if (prefixForm !== null) {
+        spellings[prefixForm] = node;
+      }
+    }
+    // `edges` holds (dep, url, node, render): the node a dependency names,
+    // the row that depends on it, the node that row is recursed through, and
+    // whether the edge is a render edge. Each walk's rows are (node, url) as
+    // in the probe walk, and UNION drops a row the walk has already produced,
+    // which ends it on a cycle.
+    let walks = followRenderEdges.map(
+      (followsRender, index): Expression => [
+        `walk${index}(node, url) AS (`,
+        'SELECT s, NULL::text FROM jsonb_array_elements_text(CAST(',
+        param(JSON.stringify(seeds)),
+        'AS jsonb)) s',
+        'UNION',
+        `SELECT e.node, e.url FROM walk${index} w CROSS JOIN resolved JOIN edges e ON e.dep = w.node`,
+        'WHERE NOT (resolved.nodes ? w.node)',
+        ...(followsRender ? [] : ['AND NOT e.render']),
+        ')',
+      ],
+    );
+    let rows = (await this.#query([
+      'WITH RECURSIVE resolved AS (SELECT CAST(',
+      param(JSON.stringify(stopAt)),
+      'AS jsonb) AS nodes),',
+      'spellings AS (SELECT CAST(',
+      param(JSON.stringify(spellings)),
+      'AS jsonb) AS forms),',
+      // A key lookup per dependency rather than a join: the realm's unnested
+      // dependencies outnumber its spellings by hundreds to one, and a join
+      // the planner hashes on the dependencies side spills to disk.
+      'edges AS MATERIALIZED (SELECT sp.forms ->> d.dep AS dep, e.url,',
+      nextNodeSQL('e'),
+      'AS node, e.render FROM (',
+      ...union(),
+      ') e CROSS JOIN spellings sp CROSS JOIN LATERAL jsonb_array_elements_text(e.deps) d(dep)',
+      'WHERE sp.forms ? d.dep),',
+      ...walks.flatMap((walk, index) => (index === 0 ? walk : [',', ...walk])),
+      ...followRenderEdges.flatMap((_, index) => [
+        ...(index === 0 ? [] : ['UNION ALL']),
+        `SELECT DISTINCT ${index} AS walk, url FROM walk${index} WHERE url IS NOT NULL`,
+      ]),
+    ] as Expression)) as { walk: number; url: string }[];
+    let results = followRenderEdges.map(() => new Set<string>());
+    for (let { walk, url } of rows) {
+      results[Number(walk)].add(url);
+    }
+    return results.map((urls) => [...urls]);
   }
 
   private invalidationTraversalAlias({

@@ -4,21 +4,18 @@ import { basename, join } from 'path';
 import fsExtra from 'fs-extra';
 import { dirSync } from 'tmp';
 import { v4 as uuidv4 } from 'uuid';
+import Koa from 'koa';
 import supertest from 'supertest';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
-  insertPermissions,
   param,
   query,
   SupportedMimeType,
   type QueuePublisher,
   type QueueRunner,
-  type RealmPermissions,
 } from '@cardstack/runtime-common';
-import {
-  getMatrixUsername,
-  MatrixClient,
-} from '@cardstack/runtime-common/matrix-client';
+import { getMatrixUsername } from '@cardstack/runtime-common/matrix-client';
+import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import {
   closeServer,
   createVirtualNetwork,
@@ -36,16 +33,36 @@ import {
 } from '../helpers/oauth-provider.ts';
 import {
   boxelApiToken,
+  listWorkspacesHost,
+  realmsOf,
   registerListUser,
   setWorkspaceListOf,
+  clearedDepsFor,
+  testMatrixClient,
   workspaceListOf,
 } from '../helpers/workspace-list.ts';
 import { createJWT as createRealmServerJWT } from '../../utils/jwt.ts';
 import { realmURLFor } from '../../handlers/create-realm.ts';
 import { readWorkspaceList } from '../../lib/workspace-list.ts';
-import { oauthIssuer } from '../../lib/oauth-provider/registry.ts';
+import {
+  boxelApiResource,
+  buildRegistry,
+  oauthIssuer,
+} from '../../lib/oauth-provider/registry.ts';
+import { requesterFromOAuthCaller } from '../../realm-procedures/requester.ts';
+import { setRequester } from '../../middleware/index.ts';
+import { handleFetchWorkspaceList } from '../../handlers/handle-workspace-list.ts';
+import { bearerChallenge } from '../../lib/oauth-provider/resource.ts';
+import {
+  listWorkspaces,
+  listWorkspacesDescriptor,
+} from '../../realm-procedures/procedures/list-workspaces.ts';
+import { clear } from '../../realm-procedures/clear.ts';
+import { callerTarget, cleared } from '../../middleware/cleared.ts';
 import type { RealmHttpServer as Server } from '../../server.ts';
 import { testRealmURL } from './helpers.ts';
+import { logLinesDuring } from '../helpers/log-capture.ts';
+import { pseudonym } from '../../lib/oauth-provider/events.ts';
 
 const { copySync, ensureDirSync, existsSync } = fsExtra;
 
@@ -316,20 +333,10 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
 
     test('GET /_user-realms marks the realms on the list the caller can still reach', async function (assert) {
       let user = await registerListUser('list-reach');
-      let owner = `@someone-else-${uuidv4()}:localhost`;
-      let base = `${testRealmURL.origin}/reach-${uuidv4()}`;
-      let realm = (name: string) => `${base}/${name}/`;
-      let grant = (name: string, permissions: RealmPermissions) =>
-        insertPermissions(context.dbAdapter, new URL(realm(name)), {
-          [owner]: ['read', 'write', 'realm-owner'],
-          ...permissions,
-        });
-      let archive = (name: string) =>
-        query(context.dbAdapter, [
-          'INSERT INTO realm_metadata (url, archived_at) VALUES (',
-          param(realm(name)),
-          ', NOW())',
-        ]);
+      let { realm, grant, archive, owner } = realmsOf(
+        context.dbAdapter,
+        `${testRealmURL.origin}/reach-${uuidv4()}`,
+      );
 
       await grant('own', { [user.userId]: ['read', 'write', 'realm-owner'] });
       await grant('shared', { [user.userId]: ['read'] });
@@ -399,6 +406,125 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       );
     });
 
+    test('a Boxel API caller gets the same answer through GET /_user-realms and through listWorkspaces', async function (assert) {
+      let user = await registerListUser('list-same');
+      let { realm, grant } = realmsOf(
+        context.dbAdapter,
+        `${testRealmURL.origin}/same-${uuidv4()}`,
+      );
+      await grant('own', { [user.userId]: ['read', 'write', 'realm-owner'] });
+      await grant('shared', { [user.userId]: ['read'] });
+      await grant('revoked', {});
+      await setWorkspaceListOf(user, [
+        realm('shared'),
+        realm('revoked'),
+        realm('own'),
+        OTHER_WORKSPACE,
+      ]);
+      let token = await boxelApiToken(
+        context.dbAdapter,
+        user.userId,
+        BOXEL_API,
+        'boxel:read',
+      );
+
+      let response = await read(context.server, '/_user-realms', token);
+      assert.strictEqual(response.status, 200, response.text);
+
+      // The requester the server builds for that token, and the host the
+      // route's adapter hands the procedure.
+      let resource = boxelApiResource(
+        buildRegistry(testRealmURL.origin),
+        testRealmURL.origin,
+      );
+      let requester = requesterFromOAuthCaller(
+        {
+          user: user.userId,
+          userId: 'unused',
+          grantId: 'unused',
+          clientId: 'boxel-cli',
+          scopes: ['boxel:read'],
+          grantCreatedAt: Math.floor(Date.now() / 1000),
+        },
+        resource,
+      );
+      let clearance = await clear(
+        requester,
+        listWorkspacesDescriptor,
+        { kind: 'caller' },
+        clearedDepsFor(context.dbAdapter, testRealmURL.origin),
+      );
+      if (isRefusal(clearance)) {
+        throw new Error(`refused in process: ${clearance.message}`);
+      }
+      let list = await listWorkspaces(
+        {},
+        clearance,
+        listWorkspacesHost(context.dbAdapter),
+      );
+      if (list === undefined || isRefusal(list)) {
+        throw new Error(`no list in process: ${JSON.stringify(list)}`);
+      }
+      assert.deepEqual(response.body.data.attributes.realms, list.realms);
+      assert.deepEqual(
+        response.body.data.attributes.reachableRealms,
+        list.reachableRealms.map(({ url, archived }) => ({ url, archived })),
+      );
+      assert.deepEqual(
+        list.reachableRealms.map(({ url }) => url),
+        [realm('shared'), realm('own')],
+      );
+    });
+
+    test('the route’s Clear answers a ceiling refusal as the Boxel API’s own 403 insufficient_scope', async function (assert) {
+      // No request reaches this through the route: `jwtMiddleware` admits an
+      // OAuth token only on a route its scope maps, which gives it a ceiling.
+      // So the route's `cleared` middleware and adapter are mounted alone,
+      // behind a stand-in for the middleware that identifies a caller whose
+      // scopes read no realm.
+      let user = await registerListUser('list-no-scope');
+      let resource = boxelApiResource(
+        buildRegistry(testRealmURL.origin),
+        testRealmURL.origin,
+      );
+      let requester = requesterFromOAuthCaller(
+        {
+          user: user.userId,
+          userId: 'unused',
+          grantId: 'unused',
+          clientId: 'boxel-cli',
+          scopes: ['boxel:spend-credit'],
+          grantCreatedAt: Math.floor(Date.now() / 1000),
+        },
+        resource,
+      );
+      let app = new Koa();
+      app.use(async (ctxt, next) => {
+        ctxt.state.token = { user: user.userId };
+        setRequester(ctxt, requester);
+        await next();
+      });
+      let deps = clearedDepsFor(context.dbAdapter, testRealmURL.origin);
+      app.use(cleared(listWorkspacesDescriptor, deps, callerTarget));
+      app.use(handleFetchWorkspaceList(listWorkspacesHost(context.dbAdapter)));
+
+      let response = await supertest(app.callback()).get('/_user-realms');
+      assert.strictEqual(response.status, 403, response.text);
+      let scope = ['boxel:spend-credit', 'boxel:read', 'boxel:write'];
+      assert.deepEqual(response.body, {
+        error: 'insufficient_scope',
+        scope: scope.join(' '),
+      });
+      assert.strictEqual(
+        response.headers['www-authenticate'],
+        bearerChallenge(testRealmURL.origin, resource, {
+          error: 'insufficient_scope',
+          scope,
+        }),
+        'the challenge the Boxel API’s admission would give',
+      );
+    });
+
     test('GET /_user-realms answers an empty list for a user who never had one', async function (assert) {
       let user = await registerListUser('list-never');
       let response = await read(
@@ -462,14 +588,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
     });
 
     test('reading a list fails rather than answering that there is none', async function (assert) {
-      let deps = {
-        matrixClient: new MatrixClient({
-          matrixURL,
-          serverName: 'elsewhere.example',
-          username: 'unused',
-          seed: realmSecretSeed,
-        }),
-      };
+      let deps = { matrixClient: testMatrixClient('elsewhere.example') };
       await assert.rejects(
         readWorkspaceList(deps, '@someone:elsewhere.example'),
         /HTTP 400/,
@@ -549,14 +668,25 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       );
     });
 
-    test('GET /_user-realms answers 503, not an empty list', async function (assert) {
+    test('GET /_user-realms answers 503, not an empty list, and logs the caller only by pseudonym', async function (assert) {
       let user = await registerListUser('list-unreadable');
-      let response = await read(
-        context.server,
-        '/_user-realms',
-        sessionToken(user.userId),
+      let response: Awaited<ReturnType<typeof read>>;
+      let lines = await logLinesDuring(['realm-server'], async () => {
+        response = await read(
+          context.server,
+          '/_user-realms',
+          sessionToken(user.userId),
+        );
+      });
+      assert.strictEqual(response!.status, 503, response!.text);
+      assert.deepEqual(
+        lines
+          .filter((line) => line.level === 'error')
+          .map((line) => line.message),
+        [
+          `could not read the workspace list of user ${pseudonym(user.userId)}; the error is in Sentry`,
+        ],
       );
-      assert.strictEqual(response.status, 503, response.text);
     });
   });
 

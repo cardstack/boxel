@@ -162,25 +162,32 @@ module(basename(import.meta.filename), function (hooks) {
       }
     }) as PgAdapter['execute'];
     let start = process.hrtime.bigint();
-    let reached: string[];
+    let visited: string[];
+    let renderOnly: string[];
     try {
       await batch.invalidate(
         (Array.isArray(changed) ? changed : [changed]).map(
           (path) => new URL(path, testRealm),
         ),
       );
-      reached = [...batch.invalidations, ...batch.renderOnlyInvalidations];
+      visited = [...batch.invalidations];
+      renderOnly = [...batch.renderOnlyInvalidations];
     } finally {
       adapter.execute = execute;
     }
     let ms = Number(process.hrtime.bigint() - start) / 1e6;
+    let reached = [...visited, ...renderOnly];
     if (process.env.INVALIDATION_COST_LOG) {
       console.log(
         `invalidation-cost ${label} split=${splitPrerenderHtml} reached=${reached.length} statements=${statements} ms=${ms.toFixed(1)}\n  ${slowest.join('\n  ')}`,
       );
     }
+    let paths = (urls: string[]) =>
+      new Set(urls.map((url) => url.slice(testRealm.length)));
     return {
-      reached: new Set(reached.map((url) => url.slice(testRealm.length))),
+      reached: paths(reached),
+      visited: paths(visited),
+      renderOnly: paths(renderOnly),
       statements,
     };
   }
@@ -295,9 +302,9 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   // A realm named by a registered prefix stores its dependencies in prefix
-  // form, which only the virtual network can spell, so its walk goes node by
-  // node and must still reach every dependent.
-  test('a realm named by a prefix reaches its prefix-form dependents', async function (assert) {
+  // form. The one-query walk spells the realm's own rows in that form, so the
+  // prefixed realm's walk is one query and reaches every dependent.
+  test('a realm named by a prefix reaches its prefix-form dependents in one query', async function (assert) {
     virtualNetwork.addRealmMapping('@fanout-test/realm/', testRealm);
     let entries = [{ path: 'hub.json', deps: [] as string[] }];
     for (let i = 0; i < 5; i++) {
@@ -309,13 +316,23 @@ module(basename(import.meta.filename), function (hooks) {
     await seed(entries);
     let [stored] = (await adapter.execute(
       `SELECT deps FROM boxel_index WHERE url = $1`,
-      { bind: [`${testRealm}mid/0.json`] },
+      { bind: [`${testRealm}leaf/0-0.json`] },
     )) as { deps: string[] }[];
     assert.deepEqual(
       stored?.deps,
-      ['@fanout-test/realm/hub.json'],
-      'the dependency is stored in prefix form',
+      ['@fanout-test/realm/mid/0.json'],
+      'a dependency on a card the walk reaches is stored in prefix form',
     );
+    // A dependency may also be stored under the realm's URL, so the walk
+    // follows edges in either spelling.
+    for (let table of ['boxel_index', 'prerendered_html']) {
+      await adapter.execute(`UPDATE ${table} SET deps = $1 WHERE url = $2`, {
+        bind: [
+          JSON.stringify([`${testRealm}mid/4.json`]),
+          `${testRealm}leaf/4-3.json`,
+        ],
+      });
+    }
     for (let split of [false, true]) {
       let { reached, statements } = await measure(
         'prefixed-realm',
@@ -323,9 +340,146 @@ module(basename(import.meta.filename), function (hooks) {
         split,
       );
       assert.strictEqual(reached.size, 26, `split=${split}: hub, mids, leaves`);
+      assert.ok(reached.has('leaf/4-3.json'));
       assert.ok(
-        statements > ONE_QUERY_STATEMENTS,
-        `split=${split}: node by node (${statements} statements)`,
+        statements <= ONE_QUERY_STATEMENTS,
+        `split=${split}: one query (${statements} statements)`,
+      );
+    }
+  });
+
+  // A deeper realm registered under this one gives the rows beneath it a
+  // spelling of its own. The virtual network spells every node the walk
+  // matches, so the walk is one query here too and reaches the dependents
+  // stored under the deeper prefix.
+  test('a realm with a deeper prefix registered under it reaches its dependents in one query', async function (assert) {
+    virtualNetwork.addRealmMapping('@fanout-test/realm/', testRealm);
+    virtualNetwork.addRealmMapping('@fanout-test/nested/', `${testRealm}mid/`);
+    let entries = [{ path: 'hub.json', deps: [] as string[] }];
+    for (let i = 0; i < 5; i++) {
+      entries.push({ path: `mid/${i}.json`, deps: ['hub.json'] });
+      for (let j = 0; j < 4; j++) {
+        entries.push({ path: `leaf/${i}-${j}.json`, deps: [`mid/${i}.json`] });
+      }
+    }
+    await seed(entries);
+    let [stored] = (await adapter.execute(
+      `SELECT deps FROM boxel_index WHERE url = $1`,
+      { bind: [`${testRealm}leaf/0-0.json`] },
+    )) as { deps: string[] }[];
+    assert.deepEqual(
+      stored?.deps,
+      ['@fanout-test/nested/0.json'],
+      'the dependency is stored under the deeper prefix',
+    );
+    for (let split of [false, true]) {
+      let { reached, statements } = await measure(
+        'nested-prefix',
+        'hub.json',
+        split,
+      );
+      assert.strictEqual(reached.size, 26, `split=${split}: hub, mids, leaves`);
+      assert.ok(reached.has('leaf/4-3.json'));
+      assert.ok(
+        statements <= ONE_QUERY_STATEMENTS,
+        `split=${split}: one query (${statements} statements)`,
+      );
+    }
+  });
+
+  // A dependent found only through its rendered HTML is a render edge. On the
+  // split path the pass re-renders it without visiting it; on the fused path
+  // the pass renders inline, so it visits it.
+  test('a prefixed realm keeps a render-only dependent out of the index visit on the split path', async function (assert) {
+    virtualNetwork.addRealmMapping('@fanout-test/realm/', testRealm);
+    await seed([
+      { path: 'hub.json', deps: [] },
+      { path: 'indexed.json', deps: ['hub.json'] },
+      { path: 'rendered.json', deps: ['hub.json'] },
+      { path: 'below-rendered.json', deps: ['rendered.json'] },
+    ]);
+    await adapter.execute(`UPDATE boxel_index SET deps = '[]' WHERE url = $1`, {
+      bind: [`${testRealm}rendered.json`],
+    });
+    let split = await measure('prefixed-render-edge', 'hub.json', true);
+    assert.deepEqual(
+      [...split.visited].sort(),
+      ['hub.json', 'indexed.json'],
+      'split: the index visit holds only what index edges reach',
+    );
+    assert.deepEqual(
+      [...split.renderOnly].sort(),
+      ['below-rendered.json', 'rendered.json'],
+      'split: the render edge and what lies past it are render-only',
+    );
+    assert.ok(
+      split.statements <= ONE_QUERY_STATEMENTS,
+      `split: one query (${split.statements} statements)`,
+    );
+    let fused = await measure('prefixed-render-edge', 'hub.json', false);
+    assert.deepEqual(
+      [...fused.visited].sort(),
+      ['below-rendered.json', 'hub.json', 'indexed.json', 'rendered.json'],
+      'fused: the index visit follows render edges too',
+    );
+  });
+
+  // The walk stops at what the pass already holds. A URL the pass staged
+  // before its first `invalidate()` is one of those, so here `mid` is staged
+  // first and the walk from `hub` must not go through it to `leaf`. A fresh
+  // pass shows the edge is there to follow.
+  test('a prefixed realm stops at an instance the pass already holds', async function (assert) {
+    virtualNetwork.addRealmMapping('@fanout-test/realm/', testRealm);
+    await seed([
+      { path: 'hub.json', deps: [] },
+      { path: 'mid.json', deps: ['hub.json'] },
+      { path: 'leaf.json', deps: ['mid.json'] },
+    ]);
+    for (let splitPrerenderHtml of [false, true]) {
+      let batch = await indexWriter.createBatch(
+        new URL(testRealm),
+        virtualNetwork,
+        undefined,
+        { splitPrerenderHtml },
+      );
+      await batch.updateEntry(new URL('mid.json', testRealm), {
+        type: 'file',
+        deps: new Set([`${testRealm}hub.json`]),
+        lastModified: Date.now(),
+        resourceCreatedAt: Date.now(),
+      });
+      let execute = adapter.execute.bind(adapter);
+      let statements = 0;
+      adapter.execute = (async (...args: Parameters<PgAdapter['execute']>) => {
+        statements++;
+        return await execute(...args);
+      }) as PgAdapter['execute'];
+      try {
+        await batch.invalidate([new URL('hub.json', testRealm)]);
+      } finally {
+        adapter.execute = execute;
+      }
+      let reached = [
+        ...batch.invalidations,
+        ...batch.renderOnlyInvalidations,
+      ].map((url) => url.slice(testRealm.length));
+      assert.deepEqual(
+        reached.sort(),
+        ['hub.json', 'mid.json'],
+        `split=${splitPrerenderHtml}: the walk stops at mid, which the pass holds`,
+      );
+      assert.ok(
+        statements <= ONE_QUERY_STATEMENTS,
+        `split=${splitPrerenderHtml}: one query (${statements} statements)`,
+      );
+      let fresh = await measure(
+        'prefixed-stop-at-pass',
+        'hub.json',
+        splitPrerenderHtml,
+      );
+      assert.ok(
+        fresh.reached.has('leaf.json'),
+        `split=${splitPrerenderHtml}: a fresh pass reaches leaf through mid`,
       );
     }
   });

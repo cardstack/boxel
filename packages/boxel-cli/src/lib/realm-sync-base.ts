@@ -94,8 +94,24 @@ async function throwUploadError(
 
 // Shared shape for per-file upload errors that need to bubble back to
 // callers (push.ts / sync.ts) so they can format hints and decide which
-// successes to persist alongside the failures.
-type UploadFailure = { path: string; status: number; title: string };
+// successes to persist alongside the failures. `detail` is the realm's
+// account of what went wrong, when it gave one.
+export type UploadFailure = {
+  path: string;
+  status: number;
+  title: string;
+  detail?: string;
+};
+
+// A failed file as push and sync print it: the file and the realm's title for
+// the failure, then the realm's account of it on the next line when that says
+// more than the title.
+export function formatUploadFailure(failure: UploadFailure): string {
+  let line = failure.path ? `${failure.path}: ${failure.title}` : failure.title;
+  return failure.detail && failure.detail !== failure.title
+    ? `${line}\n    ${failure.detail}`
+    : line;
+}
 
 export const SupportedMimeType = {
   CardSource: 'application/vnd.card+source',
@@ -934,6 +950,7 @@ export abstract class RealmSyncBase {
         path: hrefToRelative.get(href) ?? href,
         status: e.status ?? response.status,
         title: e.title ?? 'Error',
+        ...(detail ? { detail } : {}),
       };
     });
 

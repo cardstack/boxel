@@ -946,7 +946,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   test('a write whose module flush was shared names its own instances in the event it announces', async function (assert) {
     let instance = `${testRealmHref}shared-pass-mixed-card`;
-    let peerCard = `${testRealmHref}shared-pass-mixed-peer`;
+    let peerModule = `${testRealmHref}shared-pass-mixed-peer.gts`;
     let { holder, release } = await holdIndexingLane();
     let since = Date.now();
     let mixedWrite: Promise<unknown> | undefined;
@@ -981,18 +981,12 @@ module(basename(import.meta.filename), function (hooks) {
       );
       // Another client's write joins that pending module flush, and so
       // announces it; the instance pass that follows is the mixed write's
-      // alone. It is one that does not wait for indexing before it writes —
-      // a write that does would first drain the pending module pass, and so
-      // could never join it from this replica.
+      // alone. It writes a module too, since a module pass runs in the
+      // writer's fan-out lane and an instance-only pass in the writer's own
+      // lane, so only a module pass can join the flush.
       peerWrite = realm.write(
-        'shared-pass-mixed-peer.json',
-        JSON.stringify({
-          data: {
-            type: 'card',
-            attributes: { firstName: 'Peer' },
-            meta: { adoptsFrom: PERSON },
-          },
-        }),
+        'shared-pass-mixed-peer.gts',
+        `import { CardDef } from "@cardstack/base/card-api";\nexport class SharedPassMixedPeer extends CardDef {}\n`,
         { clientRequestId: 'instance:peer-tab', waitForIndex: false },
       );
       await waitUntil(async () =>
@@ -1013,8 +1007,8 @@ module(basename(import.meta.filename), function (hooks) {
     await waitUntil(async () => (await mixedEvent()) !== undefined);
     let event = (await mixedEvent())!;
     assert.true(
-      event.invalidations.includes(peerCard),
-      "the event carries the shared flush's invalidations, the other writer's card among them",
+      event.invalidations.includes(peerModule),
+      "the event carries the shared flush's invalidations, the other writer's module among them",
     );
     let own = (event.coalescedWrites ?? []).filter(
       ({ clientRequestId }) => clientRequestId === 'instance:mixed-tab',
@@ -1027,9 +1021,9 @@ module(basename(import.meta.filename), function (hooks) {
       (event.coalescedWrites ?? []).some(
         ({ clientRequestId, changed }) =>
           clientRequestId === 'instance:peer-tab' &&
-          !!changed?.includes(peerCard),
+          !!changed?.includes(peerModule),
       ),
-      'beside the other writer and the card it changed',
+      'beside the other writer and the module it changed',
     );
   });
 

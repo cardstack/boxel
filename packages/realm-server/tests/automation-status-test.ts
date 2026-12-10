@@ -24,6 +24,7 @@ import {
   type DBAdapter,
   type Realm,
 } from '@cardstack/runtime-common';
+import { startDueWaitingRuns } from '@cardstack/runtime-common/ai-batch-waits';
 import {
   OPEN_AI_BATCHES_LISTED,
   recordAIBatch,
@@ -51,12 +52,14 @@ import {
 } from '@cardstack/runtime-common/automation-notices';
 import {
   addAutomationRunCounts,
+  addAutomationRunTabTime,
   cancelAutomationRun,
   createAutomationRun,
   endAutomationRunAtCap,
   finishAutomationRun,
   getAutomationRun,
   recordAutomationRunAdmitted,
+  recordAutomationRunScriptEnded,
   startAutomationRunAttempt,
   waitAutomationRun,
 } from '@cardstack/runtime-common/automation-runs';
@@ -380,6 +383,29 @@ module(basename(import.meta.filename), function (hooks) {
       await startAutomationRunAttempt(dbAdapter, runId, attempt);
     }
 
+    // Starts the next pass of a waiting run whose batch is due at
+    // `deadline` the way the tick does once the deadline passes: the run
+    // goes back to pending with its next pass's job queued, and no worker
+    // takes the job.
+    async function queueNextPass(runId: string, deadline: string) {
+      let publisher = new PgQueuePublisher(dbAdapter as PgAdapter);
+      try {
+        let [outcome] = await startDueWaitingRuns(dbAdapter, {
+          queue: publisher,
+          virtualNetwork: createVirtualNetwork(),
+          now: Date.parse(deadline) / 1000 + 60,
+          runId,
+        });
+        if (outcome?.kind !== 'started') {
+          throw new Error(
+            `run ${runId}'s next pass wasn't queued: ${outcome?.kind}`,
+          );
+        }
+      } finally {
+        await publisher.destroy();
+      }
+    }
+
     // Moves a run's start an hour before another run's, so a read that
     // prefers the run can't be preferring the later start.
     async function startedBefore(runId: string, otherRunId: string) {
@@ -595,6 +621,132 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('the last run’s run time is the time its time limit counted, which leaves out a wait for batched AI and the commit', async function (assert) {
+      await writeAutomation();
+      let held = {
+        callApiCalls: 0,
+        responseBytes: 0,
+        resolveCalls: 0,
+        aiCredits: 0,
+        writes: 5,
+        seconds: 1200,
+      };
+      let setRun = (id: string, set: string) =>
+        query(dbAdapter, [
+          `UPDATE automation_runs SET ${set} WHERE id =`,
+          param(id),
+        ]);
+      // A run held to 20 minutes, started and admitted as attempt 1.
+      let startRun = async (slot: string) => {
+        let run = await createAutomationRun(dbAdapter, {
+          automationId: rri(automationURL()),
+          realm: ri(testRealm.url),
+          trigger: 'nightly',
+          slot,
+          actsAs: PAYER,
+        });
+        await startAutomationRunAttempt(dbAdapter, run.id, 1);
+        await recordAutomationRunAdmitted(dbAdapter, run.id, 1, held);
+        return run;
+      };
+      let lastRunUsage = async (runId: string) => {
+        let status = attributesOf(
+          (await statusOf(ADMIN, ['read', 'write'])).body,
+        );
+        assert.strictEqual(status.lastRun?.runId, runId);
+        return status.lastRunUsage;
+      };
+
+      // A first pass of 2 minutes of tab time, a 46-minute wait for its
+      // batch, and a second pass whose script ran for a minute.
+      let waited = await startRun('slot-waited');
+      await addAutomationRunTabTime(dbAdapter, waited.id, 120_000);
+      assert.ok(
+        await waitAutomationRun(dbAdapter, waited.id, 1, {
+          runId: waited.id,
+          scheduledAt: new Date().toISOString(),
+          dryRun: false,
+        }),
+        'the run waits for its batch',
+      );
+      await setRun(
+        waited.id,
+        `state = 'pending', started_at = now() - interval '49 minutes'`,
+      );
+      await startAutomationRunAttempt(dbAdapter, waited.id, 2);
+      await setRun(waited.id, `pass_started_at = now() - interval '1 minute'`);
+      await recordAutomationRunScriptEnded(dbAdapter, waited.id, 2);
+      await addAutomationRunTabTime(dbAdapter, waited.id, 55_000);
+      await finishAutomationRun(dbAdapter, waited.id, 2, {
+        state: 'complete',
+      });
+      assert.strictEqual(
+        (await lastRunUsage(waited.id))?.seconds,
+        180,
+        'the run used 3 minutes of its 20-minute limit: the first pass’s tab time, and the second pass from its start until its script ended',
+      );
+
+      // A pass whose script ran for 3 minutes, then a 2-minute commit.
+      let committed = await startRun('slot-committed');
+      await setRun(
+        committed.id,
+        `started_at = now() - interval '5 minutes', pass_started_at = now() - interval '5 minutes'`,
+      );
+      await recordAutomationRunScriptEnded(dbAdapter, committed.id, 1);
+      await setRun(
+        committed.id,
+        `script_ended_at = now() - interval '2 minutes'`,
+      );
+      await finishAutomationRun(dbAdapter, committed.id, 1, {
+        state: 'complete',
+      });
+      assert.strictEqual(
+        (await lastRunUsage(committed.id))?.seconds,
+        180,
+        'the commit after the script ended doesn’t count',
+      );
+
+      // A pass that ran past its deadline, with the time before its
+      // prerender tab started left out of its tab time.
+      let timedOut = await startRun('slot-timed-out');
+      await setRun(
+        timedOut.id,
+        `started_at = now() - interval '1203 seconds', pass_started_at = now() - interval '1203 seconds'`,
+      );
+      await addAutomationRunTabTime(dbAdapter, timedOut.id, 1_198_000);
+      await finishAutomationRun(dbAdapter, timedOut.id, 1, {
+        state: 'complete',
+      });
+      assert.strictEqual(
+        (await lastRunUsage(timedOut.id))?.seconds,
+        1200,
+        'a run stopped at its time limit reads as reaching it',
+      );
+
+      // A run canceled an hour into its wait for a batch, after a first pass
+      // of 2 minutes of tab time.
+      let canceled = await startRun('slot-canceled');
+      await addAutomationRunTabTime(dbAdapter, canceled.id, 120_000);
+      assert.ok(
+        await waitAutomationRun(dbAdapter, canceled.id, 1, {
+          runId: canceled.id,
+          scheduledAt: new Date().toISOString(),
+          dryRun: false,
+        }),
+        'the run waits for its batch',
+      );
+      await setRun(canceled.id, `started_at = now() - interval '1 hour'`);
+      assert.ok(
+        await cancelAutomationRun(dbAdapter, canceled.id, PAYER),
+        'the waiting run is canceled',
+      );
+      assert.strictEqual(
+        (await lastRunUsage(canceled.id))?.seconds,
+        120,
+        'a run that ends while it waits counts its passes’ tab time, not the wait',
+      );
+    });
+
     test('a Preview never reads as the last run or the run in progress', async function (assert) {
       await writeAutomation();
       let runId = await ranThrough(['Import'], ['Import'], {
@@ -750,6 +902,89 @@ module(basename(import.meta.filename), function (hooks) {
           ?.runId,
         running.id,
         'a running run reads as currentRun over a waiting run',
+      );
+    });
+
+    test('a run whose next pass is queued after batched AI reads as currentRun, still in the milestone the run waited in, between a running run and a waiting run', async function (assert) {
+      await writeAutomation();
+      await switchOn();
+      let deadline = '2026-11-10T19:00:00.000Z';
+      let queued = await waitingRun('batch_queued', deadline, {
+        milestones: {
+          plan: ['Import', 'Write', 'Publish'],
+          reached: ['Import', 'Write'],
+        },
+      });
+      await queueNextPass(queued.id, deadline);
+      assert.strictEqual(await stateOf(queued.id), 'pending');
+
+      let current = attributesOf(
+        (await statusOf(ADMIN, ['read', 'write'])).body,
+      ).currentRun;
+      assert.strictEqual(
+        current?.runId,
+        queued.id,
+        'the run whose next pass is queued is the run in progress',
+      );
+      assert.strictEqual(current?.state, 'pending');
+      assert.deepEqual(
+        current?.milestones.map(({ name, endedAt }) => [name, endedAt]),
+        [
+          ['Import', current?.milestones[1].startedAt],
+          ['Write', null],
+        ],
+        'the milestone the run waited in has not ended',
+      );
+      assert.deepEqual(current?.ahead, ['Publish']);
+      assert.strictEqual(
+        current?.current,
+        null,
+        'no script runs in the milestone until a worker takes the pass',
+      );
+
+      // A run waiting for batched AI started later reads after it.
+      let waiting = await waitingRun(
+        'batch_still_waiting',
+        '2026-11-10T21:00:00.000Z',
+      );
+      await startedBefore(queued.id, waiting.id);
+      assert.strictEqual(
+        attributesOf((await statusOf(ADMIN, ['read', 'write'])).body).currentRun
+          ?.runId,
+        queued.id,
+        'a run whose next pass is queued reads as currentRun over a waiting run',
+      );
+
+      let running = await createAutomationRun(dbAdapter, {
+        automationId: rri(automationURL()),
+        realm: ri(testRealm.url),
+        trigger: 'nightly',
+        slot: 'running-beside-queued-slot',
+        actsAs: PAYER,
+      });
+      await startAutomationRunAttempt(dbAdapter, running.id, 1);
+      await startedBefore(running.id, queued.id);
+      assert.strictEqual(
+        attributesOf((await statusOf(ADMIN, ['read', 'write'])).body).currentRun
+          ?.runId,
+        running.id,
+        'a running run reads as currentRun over a run whose next pass is queued',
+      );
+    });
+
+    test('a run pending for its first pass is not the run in progress', async function (assert) {
+      await writeAutomation();
+      await createAutomationRun(dbAdapter, {
+        automationId: rri(automationURL()),
+        realm: ri(testRealm.url),
+        trigger: 'nightly',
+        slot: 'first-pass-pending-slot',
+        actsAs: PAYER,
+      });
+      assert.strictEqual(
+        attributesOf((await statusOf(ADMIN, ['read', 'write'])).body)
+          .currentRun,
+        null,
       );
     });
 
@@ -2837,6 +3072,7 @@ module(basename(import.meta.filename), function (hooks) {
           task: 'Imported the March invoices',
           committing: false,
           waiting: false,
+          goingOn: false,
         });
         assert.ok(entry.attributes.currentRun?.startedAt, 'with its start');
 
@@ -2869,6 +3105,7 @@ module(basename(import.meta.filename), function (hooks) {
           task: null,
           committing: false,
           waiting: true,
+          goingOn: false,
         });
 
         let running = await createAutomationRun(dbAdapter, {
@@ -2888,6 +3125,41 @@ module(basename(import.meta.filename), function (hooks) {
           ],
           [running.id, false],
           'a running run lists as the run in progress over a waiting run',
+        );
+      });
+
+      test('an automation whose run has its next pass queued after batched AI lists that run as going on, in the milestone the run waited in', async function (assert) {
+        await writeAutomation();
+        await switchOn();
+        let deadline = '2026-11-10T19:00:00.000Z';
+        let queued = await waitingRun('list_batch_queued', deadline, {
+          milestones: {
+            plan: ['Import', 'Write', 'Publish'],
+            reached: ['Import', 'Write'],
+          },
+        });
+        await queueNextPass(queued.id, deadline);
+        let [entry] = await entries();
+        assert.deepEqual(entry.attributes.currentRun, {
+          runId: queued.id,
+          startedAt: entry.attributes.currentRun?.startedAt ?? null,
+          milestone: 'Write',
+          task: null,
+          committing: false,
+          waiting: true,
+          goingOn: true,
+        });
+
+        let waiting = await waitingRun(
+          'list_batch_still_waiting',
+          '2026-11-10T21:00:00.000Z',
+        );
+        await startedBefore(queued.id, waiting.id);
+        [entry] = await entries();
+        assert.strictEqual(
+          entry.attributes.currentRun?.runId,
+          queued.id,
+          'a run whose next pass is queued lists over a waiting run',
         );
       });
 

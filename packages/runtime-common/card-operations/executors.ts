@@ -17,6 +17,7 @@ import {
   isBinaryContentType,
   isJSONContentType,
 } from '../infer-content-type.ts';
+import { segmentNamesFile } from '../file-def-code-ref.ts';
 import { mergeRelationships } from '../merge-relationships.ts';
 import type { RealmPaths } from '../paths.ts';
 import { ensureTrailingSlash, type LocalPath } from '../paths.ts';
@@ -230,8 +231,16 @@ export interface CreateEntry extends EntryCommon {
   document?: BatchDocument;
   // The realm-relative directory the new card's type directory sits under.
   // Absent means the realm root, which is where a `POST` to the realm itself
-  // creates cards.
+  // creates cards. Side-loaded cards land under it too.
   directory?: string;
+  // The realm-relative path the new card is stored at, without `.json`, such
+  // as `blog/my-first-post`. It takes the place of the default path,
+  // `<directory>/<type directory>/<id>.json`, so the card has no type
+  // directory and the path is its id. The `lid` still names the card inside
+  // the batch, so other entries link to it by that. In a batch that mints its
+  // ids, only a create whose operation allows creation paths may name one
+  // (see `assertCreationPathAllowed`).
+  creationPath?: string;
 }
 
 // Replace what is stored at the target. Two targets take an update and they
@@ -275,6 +284,13 @@ export interface UpdateEntry extends EntryCommon {
   // cannot be read. Nothing on the envelope path sets it — a batch reports
   // the version a card holds and never reads the row that would justify it.
   reserialize?: true;
+  // Let the patch name a type the stored card extends, read as a patch of the
+  // card as it is. Set where an update arrives as an operation through the
+  // operations envelope: the caller may not be able to read the card, and
+  // knows it by the type a policy's grant names. A card's own `PATCH` leaves
+  // it unset, so a patch naming any other type there is still refused as a
+  // change of type.
+  acceptsExtendedType?: true;
 }
 
 // Add one line to the end of a text file, without reading what is already
@@ -290,6 +306,13 @@ export interface AppendLineEntry extends EntryCommon {
 export interface DeleteEntry extends EntryCommon {
   op: 'delete';
   href: string;
+  // Remove the file stored at the target verbatim, whatever it is: `href` is
+  // the file's own path, with nothing added to find a card's `.json`, and a
+  // path that holds nothing removes nothing. It is the removal half of an
+  // update's `rawSource`, for the commit of an automation run's staged
+  // removals, which were judged when they were staged. Nothing on the
+  // envelope path sets it.
+  rawSource?: true;
 }
 
 // Run a BXL program over the target's stored JSON:API document.
@@ -490,6 +513,14 @@ export interface StagingContext {
     codeRef: CodeRef,
     relativeTo: URL,
   ): Promise<Definition | undefined>;
+  // The adoption chain the definition cache records beside a type's
+  // definition, the type itself first, keyed as `codeRefKey` keys a type.
+  // Undefined when the type cannot be resolved; a definition that can't be
+  // read just now is a retryable refusal instead.
+  lookupAdoptionChain(
+    codeRef: CodeRef,
+    relativeTo: URL,
+  ): Promise<string[] | undefined>;
 }
 
 // ---------------------------------------------------------------------------
@@ -666,6 +697,35 @@ async function primaryCreateResource(
 // `update`
 // ---------------------------------------------------------------------------
 
+// Whether a patch's type describes the stored card: the card's own type, or
+// one the definition cache records that type extending. A patch naming one it
+// extends is given the card's own type, so the merge keeps the card what it
+// is. The chain is read for the stored type rather than off the card's index
+// row, so a card staged earlier in the same run, or one whose row is stale,
+// is judged by what its file says it is.
+async function patchNamesStoredType(
+  entry: UpdateEntry,
+  patch: CardResource,
+  original: CardResource,
+  url: URL,
+  ctx: StagingContext,
+): Promise<boolean> {
+  let stored = original.meta.adoptsFrom;
+  let sentKey = ctx.codeRefKey(patch.meta.adoptsFrom, url);
+  if (sentKey === ctx.codeRefKey(stored, url)) {
+    return true;
+  }
+  if (!entry.acceptsExtendedType) {
+    return false;
+  }
+  let chain = await ctx.lookupAdoptionChain(stored, url);
+  if (!chain?.includes(sentKey)) {
+    return false;
+  }
+  patch.meta.adoptsFrom = stored;
+  return true;
+}
+
 export async function stageUpdate(
   entry: UpdateEntry,
   ctx: StagingContext,
@@ -748,19 +808,28 @@ export async function stageUpdate(
   // A card's type is fixed for its life: an instance of another type is
   // another card, so changing it is a create and a delete rather than a
   // patch.
+  //
+  // An operation's patch may still name a type the card extends, and is read
+  // as a patch of the card as it is (see `UpdateEntry.acceptsExtendedType`). The card's own type is what the realm resolves the
+  // operation against and judges the caller on, so the type a patch names
+  // only has to describe the card: a caller who can't read it knows it by the
+  // type a policy's grant names, which is often one it extends.
   if (
     original.meta?.adoptsFrom &&
-    ctx.codeRefKey(patch.meta.adoptsFrom, url) !==
-      ctx.codeRefKey(original.meta.adoptsFrom, url)
+    !(await patchNamesStoredType(entry, patch, original, url, ctx))
   ) {
     throw new OperationFailure({
       id: url.href,
       status: 400,
       code: 'invalid-params',
       title: 'Cannot change type',
-      detail: `cannot change card instance type to ${JSON.stringify(
-        patch.meta.adoptsFrom,
-      )}`,
+      detail: entry.acceptsExtendedType
+        ? `the patch names ${JSON.stringify(
+            patch.meta.adoptsFrom,
+          )}, which is neither the card's type nor one it extends, and an update cannot change a card's type`
+        : `cannot change card instance type to ${JSON.stringify(
+            patch.meta.adoptsFrom,
+          )}`,
     });
   }
   let included = includedResources(entry.document);
@@ -839,9 +908,13 @@ export async function stageUpdate(
     let mergedRelationships = mergeRelationships(
       primary.relationships,
       patch.relationships,
+      patch.attributes,
     );
     if (mergedRelationships && Object.keys(mergedRelationships).length !== 0) {
       primary.relationships = mergedRelationships;
+    } else {
+      // The patch shortened an array past the only links the card had.
+      delete primary.relationships;
     }
   }
 
@@ -1262,6 +1335,16 @@ export function stageDelete(
 ): StagedChange {
   let url = targetURL(entry.href);
   let localPath = localPathIn(url, ctx);
+  if (entry.rawSource) {
+    let held = ctx.stored.has(localPath) || ctx.storedMeta.has(localPath);
+    return {
+      writes: [],
+      appends: [],
+      deletes: held ? [localPath] : [],
+      mints: [],
+      id: url.href,
+    };
+  }
   let sourcePath = `${localPath}.json` as LocalPath;
   // The stored file decides whether there is a card here, for the same reason
   // an update merges over it: a card written a moment ago is on disk before it
@@ -1945,7 +2028,11 @@ async function gatherOverlays(
       // A clean row means the indexer rendered this card, so every computed
       // field holds whatever it computed to — including nothing, which is a
       // value rather than an absence. Only the row's absence makes one
-      // unavailable.
+      // unavailable. That holds only for a row rendered under the card's
+      // current module: one rendered under the old module looks the same,
+      // which is why a batch holding a transform drains every pass over
+      // changed modules to its end before it stages (see the coordinator's
+      // `drainIndexing`).
       if (!row) {
         unavailable.push({
           path: field,
@@ -2150,6 +2237,57 @@ export function stagedIdentity(
     getCardDirectoryName(adoptsFrom),
     id,
   ].join('/')}.json` as LocalPath;
+  return identityAt(intended, `a card created as "${id}"`, 'Invalid id', paths);
+}
+
+// The identity a card created at a creation path takes: the path is the card's
+// id, and its file is the path with `.json`. The path comes from the caller,
+// so it is held to what `stagedIdentity` holds an id and a directory to: each
+// segment is one plain name, which refuses an empty segment (a leading or
+// trailing `/` among them), `.`, `..` and a backslash; and the path that comes
+// back is the path that went in, which refuses a percent-encoded `..`, a `?`
+// or a `#`, and anything that resolves outside the realm. Its last segment
+// can't end in an extension the realm reads as a file's, since the card's id
+// would then name a file, and every later operation on it would be judged as
+// one. That includes `.json`: a creation path leaves it off.
+export function creationPathIdentity(
+  creationPath: string,
+  paths: RealmPaths,
+): StagedIdentity {
+  let segments = creationPath.split('/');
+  for (let segment of segments) {
+    assertPathSegment(
+      segment,
+      `segment "${segment}" of creation path "${creationPath}"`,
+      'Invalid creation path',
+    );
+  }
+  if (segmentNamesFile(segments[segments.length - 1])) {
+    throw new OperationFailure({
+      status: 400,
+      code: 'invalid-params',
+      title: 'Invalid creation path',
+      detail:
+        `creation path "${creationPath}" ends in a file's extension, so ` +
+        `the card's id would name a file; a creation path leaves off ".json"`,
+    });
+  }
+  return identityAt(
+    `${creationPath}.json` as LocalPath,
+    `a card created at "${creationPath}"`,
+    'Invalid creation path',
+    paths,
+  );
+}
+
+// The identity of the card stored at `intended`, refused where the realm
+// resolves that path to some other file.
+function identityAt(
+  intended: LocalPath,
+  what: string,
+  title: string,
+  paths: RealmPaths,
+): StagedIdentity {
   let url = paths.fileURL(intended);
   // `paths.local` throws for a URL that resolved outside the realm, which is
   // the loudest of the cases this is here to catch, so the comparison is made
@@ -2164,11 +2302,10 @@ export function stagedIdentity(
     throw new OperationFailure({
       status: 400,
       code: 'invalid-params',
-      title: 'Invalid id',
+      title,
       detail:
-        `a card created as "${id}" would be stored at ` +
-        `${resolved ?? url.href} rather than ${intended}, so the id and the ` +
-        `file would not name each other`,
+        `${what} would be stored at ${resolved ?? url.href} rather than ` +
+        `${intended}, so the id and the file would not name each other`,
     });
   }
   return { id: url.href.replace(/\.json$/, ''), path: intended };
@@ -2177,7 +2314,11 @@ export function stagedIdentity(
 // One name in a path, and nothing else. A separator would spread one card over
 // a path the caller did not ask for, and the relative names address a
 // directory rather than a card.
-function assertPathSegment(value: string, what: string): void {
+function assertPathSegment(
+  value: string,
+  what: string,
+  title = 'Invalid id',
+): void {
   if (
     value.length === 0 ||
     value === '.' ||
@@ -2187,18 +2328,48 @@ function assertPathSegment(value: string, what: string): void {
     throw new OperationFailure({
       status: 400,
       code: 'invalid-params',
-      title: 'Invalid id',
+      title,
       detail: `${what} is not a single path segment`,
     });
   }
+}
+
+// Refuses a creation path from a caller who may not read the realm, unless
+// the create they invoke allows one. Such a caller's batch mints its ids (see
+// `CommitBatchOptions.mintIds`) so that what a create answers never depends on
+// what is stored at a path of their choosing. A creation path is such a path:
+// a create there is refused when it is taken. So only a declared create that
+// accepts telling them so lets them name one (ADR 038 §1.4).
+export function assertCreationPathAllowed(
+  entry: CreateEntry,
+  { mintIds = false }: { mintIds?: boolean } = {},
+): void {
+  if (
+    entry.creationPath === undefined ||
+    !mintIds ||
+    entry.definition?.allowCreationPath
+  ) {
+    return;
+  }
+  throw new OperationFailure({
+    status: 403,
+    code: 'operation-not-permitted',
+    title: 'Operation not permitted',
+    detail:
+      `a caller who may not read the realm names the path a card is stored ` +
+      `at only through a create that allows it, and this create names ` +
+      `"${entry.creationPath}"`,
+  });
 }
 
 // The identity a create entry's card takes, whether the entry sent a document
 // or named an operation that mints the type. The `lid` index is consulted
 // first so the file a create writes and the link another entry records are
 // read from one place; an entry with no `lid` cannot be linked to, so its id
-// is minted here. With `mintIds` the id is minted whatever the entry names
-// (see `CommitBatchOptions.mintIds`).
+// is minted here. A creation path names the card's file and id whoever sends
+// it, once `assertCreationPathAllowed` has let it through. Otherwise, with
+// `mintIds` the id is minted whatever the entry names (see
+// `CommitBatchOptions.mintIds`).
 export function createIdentity(
   entry: CreateEntry,
   resource: CardResource | undefined,
@@ -2213,6 +2384,9 @@ export function createIdentity(
       return staged;
     }
   }
+  if (entry.creationPath !== undefined) {
+    return creationPathIdentity(entry.creationPath, paths);
+  }
   let type = resource?.meta?.adoptsFrom ?? entry.definition?.of;
   return lid !== undefined && mintIds
     ? mintedIdentity(type, lid, entry.directory, paths)
@@ -2221,22 +2395,44 @@ export function createIdentity(
 
 // Where a create's card will be stored, for the gate to match a grant's paths
 // against before anything is written. It is the path `createIdentity` stages:
-// the same type, id and directory go into the same path math. The file is
-// named only where the id is fixed before the batch runs, which is where the
-// create names a `lid` and the batch doesn't mint ids. Otherwise the realm
-// picks the id, so only the directory the card lands in is known.
+// the same type, id and directory, or the same creation path, go into the
+// same path math. The file is named where it is fixed before the batch runs:
+// at a creation path, and where the create names a `lid` and the batch doesn't
+// mint ids. Otherwise the realm picks the id, so only the directory the card
+// lands in is known.
 //
-// A `lid` or directory the path math refuses places the card nowhere, and
-// undefined comes back: only a grant with no path limit, in a rule with none,
-// can admit such a create, and staging it refuses it as it refuses any such
-// create.
+// A `lid`, directory or creation path the path math refuses places the card
+// nowhere, and undefined comes back: only a grant with no path limit, in a
+// rule with none, can admit such a create, and staging it refuses it as it
+// refuses any such create. So does a creation path the batch won't take from
+// its caller (see `assertCreationPathAllowed`).
 export function createLanding(
   adoptsFrom: CodeRef | undefined,
   lid: string | undefined,
   directory: string | undefined,
   paths: RealmPaths,
-  { mintIds = false }: { mintIds?: boolean } = {},
+  {
+    mintIds = false,
+    creationPath,
+    allowCreationPath = false,
+  }: {
+    mintIds?: boolean;
+    creationPath?: string;
+    allowCreationPath?: boolean;
+  } = {},
 ): CreateLanding | undefined {
+  if (creationPath !== undefined) {
+    if (mintIds && !allowCreationPath) {
+      return undefined;
+    }
+    let file: LocalPath;
+    try {
+      ({ path: file } = creationPathIdentity(creationPath, paths));
+    } catch {
+      return undefined;
+    }
+    return { directory: file.slice(0, file.lastIndexOf('/') + 1), file };
+  }
   let fixedId = mintIds ? undefined : lid;
   let path: LocalPath;
   try {

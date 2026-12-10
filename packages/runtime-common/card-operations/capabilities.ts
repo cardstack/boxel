@@ -6,6 +6,8 @@ import {
   CAPABILITY_CHECK_CAP,
   type CapabilityAnswer,
   type CapabilityCheck,
+  type GrantedPathsAnswer,
+  type GrantedPathsCheck,
   type KeyReadiness,
 } from './capability-wire.ts';
 import { settledWithin, STAGING_WIDTH } from './coordinator.ts';
@@ -25,12 +27,16 @@ import {
 } from './dispatch.ts';
 import { needsActor } from './envelope.ts';
 import { GateTrace } from './gate-trace.ts';
-import { storedWriteRefusal } from './gate.ts';
+import { isRealmPathRef, storedWriteRefusal } from './gate.ts';
+import { ANONYMOUS_ACTOR } from './anonymous-actor.ts';
+import { grantedPaths } from './granted-paths.ts';
 import { principalQueryScope, type SearchPrincipal } from './policy-query.ts';
 import {
   OperationFailure,
   isOperationFailure,
+  isRealmPathOperation,
   travelsAsWrite,
+  type BaseOperation,
   type OperationErrorCode,
   type OperationDefinition,
   type OperationTarget,
@@ -167,7 +173,7 @@ export async function checkCapabilities(
   });
   let distinct = new Map<string, CapabilityCheck>();
   let keys = checks.map((check) => {
-    let key = `${check.operation}\u0000${targetKey(check.target)}\u0000${check.readiness ? 'readiness' : ''}`;
+    let key = `${check.operation}\u0000${targetKey(check.target)}\u0000${check.readiness ? 'readiness' : ''}\u0000${check.directory ?? ''}\u0000${check.creationPath ?? ''}`;
     if (!distinct.has(key)) {
       distinct.set(key, check);
     }
@@ -197,6 +203,7 @@ export async function checkCapabilities(
       ...decided.get(keys[index])!.answer,
       operation: check.operation,
       target: check.target,
+      ...aimOf(check),
     })),
     admitted: checks.map((_check, index) => decided.get(keys[index])!.admitted),
     admitsAny: [...decided.values()].some(({ admitted }) => admitted),
@@ -266,7 +273,7 @@ async function decide(
     };
   };
   try {
-    let target = targetFor(core, check.target);
+    let target = targetFor(core, check.target, check.operation);
     // A write the realm declines outright is judged and told as a
     // non-reader's, whatever the ACL says of this caller's reads. An
     // operation that does not resolve travels as a read would, and is told
@@ -278,6 +285,14 @@ async function decide(
     ) {
       bare = true;
       pairScope = scope.derive({ coarseDeclined: 'all' });
+    }
+    // A caller the realm places cards for, which includes one whose writes it
+    // declines outright, never chooses where one lands (ADR 038 §1.4): the
+    // create route refuses one aimed beneath the realm's root. So a pair
+    // aimed at a directory asks about a create they can't make, and judging
+    // it there would tell them which directories a grant covers.
+    if (bare && (check.directory ?? '') !== '') {
+      return refused('operation-not-permitted');
     }
     // A caller the ACL lets read the realm runs a query unscoped, and the gate
     // answers them from the ACL. Anyone else's query the gate refuses, and
@@ -292,7 +307,15 @@ async function decide(
         target,
         check.operation,
         trace ? pairScope.derive({ trace }) : pairScope,
-        { landing: rootLanding(core, target) },
+        {
+          // Where the create the pair asks about would land: where it is
+          // aimed, judged as the create itself would be, with the realm
+          // choosing the card's id for a caller it places cards for.
+          landing: rootLanding(core, target, {
+            ...aimOf(check),
+            ...(bare ? { mintIds: true } : {}),
+          }),
+        },
       );
     } catch (e: unknown) {
       if (trace?.refusal !== 'query-lane') {
@@ -417,7 +440,7 @@ async function signInReadiness(
   }
   let definition = await resolveOperation(
     core,
-    targetFor(core, check.target),
+    targetFor(core, check.target, check.operation),
     check.operation,
     scope.derive({ coarseDeclined: 'none' }),
   );
@@ -496,13 +519,22 @@ async function searchDecision(
 // The target as resolution reads it. An instance is canonicalized first, the
 // same way and in the same place an envelope entry is, so a trailing slash or
 // a query string names the card it hangs off here exactly as it does on the
-// call this check is asked ahead of.
+// call this check is asked ahead of. A history operation reads a path, so the
+// realm's root stays the root and a directory keeps its trailing slash, as
+// the envelope keeps them.
 function targetFor(
   core: OperationCore,
   target: string | ResolvedCodeRef,
+  operation: string,
 ): OperationTarget {
   return typeof target === 'string'
-    ? canonicalizeTarget(core, { kind: 'instance', url: target })
+    ? canonicalizeTarget(
+        core,
+        { kind: 'instance', url: target },
+        isRealmPathOperation(operation)
+          ? { rootNamesIndexCard: false, keepsDirectory: true }
+          : {},
+      )
     : { kind: 'type', codeRef: target, realm: core.realmURL };
 }
 
@@ -520,8 +552,16 @@ function targetKey(target: string | ResolvedCodeRef): string {
 // cap has to send fewer rather than have the tail silently dropped — a
 // truncated answer would read as "these are all denied" to the view driving
 // off it.
+//
+// A body that asks only `grantedPaths` may leave `checks` out.
 export function parseCapabilityChecks(body: unknown): CapabilityCheck[] {
-  let checks = (body as { checks?: unknown } | null)?.checks;
+  let { checks, grantedPaths: asked } = (body ?? {}) as {
+    checks?: unknown;
+    grantedPaths?: unknown;
+  };
+  if (checks === undefined && Array.isArray(asked)) {
+    return [];
+  }
   if (!Array.isArray(checks)) {
     throw invalidCapabilityRequest(
       `a capability check carries its pairs as "checks", an array of ` +
@@ -537,11 +577,28 @@ export function parseCapabilityChecks(body: unknown): CapabilityCheck[] {
   return checks.map((check, index) => parseCheck(check, index));
 }
 
+// Where a pair aims the create it asks about, as the pair names it.
+function aimOf({
+  directory,
+  creationPath,
+}: Pick<CapabilityCheck, 'directory' | 'creationPath'>): Pick<
+  CapabilityCheck,
+  'directory' | 'creationPath'
+> {
+  return {
+    ...(directory === undefined ? {} : { directory }),
+    ...(creationPath === undefined ? {} : { creationPath }),
+  };
+}
+
 function parseCheck(check: unknown, index: number): CapabilityCheck {
-  let { target, operation, readiness } = (check ?? {}) as {
+  let { target, operation, readiness, directory, creationPath } = (check ??
+    {}) as {
     target?: unknown;
     operation?: unknown;
     readiness?: unknown;
+    directory?: unknown;
+    creationPath?: unknown;
   };
   if (typeof operation !== 'string' || !operation) {
     throw invalidCapabilityRequest(
@@ -554,7 +611,33 @@ function parseCheck(check: unknown, index: number): CapabilityCheck {
     );
   }
   let asks = readiness === true ? { readiness: true as const } : {};
+  for (let [name, value] of [
+    ['directory', directory],
+    ['creationPath', creationPath],
+  ] as const) {
+    if (value !== undefined && typeof value !== 'string') {
+      throw invalidCapabilityRequest(
+        `pair ${index} names a ${name} that isn't a string`,
+      );
+    }
+  }
+  if (directory !== undefined && creationPath !== undefined) {
+    throw invalidCapabilityRequest(
+      `pair ${index} names both a directory and a creationPath; a create is ` +
+        `aimed at one or the other`,
+    );
+  }
+  let aim = aimOf({
+    directory: directory as string | undefined,
+    creationPath: creationPath as string | undefined,
+  });
   if (typeof target === 'string' && target) {
+    if (Object.keys(aim).length > 0) {
+      throw invalidCapabilityRequest(
+        `pair ${index} aims a stored card somewhere; only a pair about a type ` +
+          `names a directory or a creationPath`,
+      );
+    }
     return { target, operation, ...asks };
   }
   let { module, name } = (target ?? {}) as { module?: unknown; name?: unknown };
@@ -564,12 +647,178 @@ function parseCheck(check: unknown, index: number): CapabilityCheck {
     typeof name === 'string' &&
     name
   ) {
-    return { target: { module: rri(module), name }, operation, ...asks };
+    return {
+      target: { module: rri(module), name },
+      operation,
+      ...asks,
+      ...aim,
+    };
   }
   throw invalidCapabilityRequest(
     `pair ${index} names no target; a target is a card's URL or a type's ` +
       `{ module, name }`,
   );
+}
+
+// The request's `grantedPaths` questions, none where it asks none. They count
+// against the cap together with the request's `pairs`, so a request asks at
+// most `CAPABILITY_CHECK_CAP` questions of either kind.
+export function parseGrantedPathsChecks(
+  body: unknown,
+  pairs: number,
+): GrantedPathsCheck[] {
+  let asked = (body as { grantedPaths?: unknown } | null)?.grantedPaths;
+  if (asked === undefined) {
+    return [];
+  }
+  if (!Array.isArray(asked)) {
+    throw invalidCapabilityRequest(
+      `a capability check carries its path questions as "grantedPaths", an ` +
+        `array of { type, operation }`,
+    );
+  }
+  if (pairs + asked.length > CAPABILITY_CHECK_CAP) {
+    throw invalidCapabilityRequest(
+      `a capability check carries at most ${CAPABILITY_CHECK_CAP} pairs and ` +
+        `path questions together, and this one carries ${pairs + asked.length}`,
+    );
+  }
+  return asked.map((question, index) => {
+    let { type, operation } = (question ?? {}) as {
+      type?: unknown;
+      operation?: unknown;
+    };
+    if (typeof operation !== 'string' || !operation) {
+      throw invalidCapabilityRequest(
+        `path question ${index} names no operation`,
+      );
+    }
+    let { module, name } = (type ?? {}) as { module?: unknown; name?: unknown };
+    if (
+      typeof module !== 'string' ||
+      !module ||
+      typeof name !== 'string' ||
+      !name
+    ) {
+      throw invalidCapabilityRequest(
+        `path question ${index} names no type; a type is { module, name }`,
+      );
+    }
+    return { type: { module: rri(module), name }, operation };
+  });
+}
+
+// Under which paths the caller may invoke each operation on each type, in the
+// order asked, or undefined for a caller whose permissions don't let them read
+// the realm, who is told nothing about its paths (ADR 038 §1.7). A reader who
+// reads only through the policy's grants is such a caller: they may see only
+// part of the realm, and a list could name directories they can't otherwise
+// see.
+//
+// An operation the caller's permissions allow is theirs at every path, as
+// the policy is never asked about it. One their permissions decline is
+// answered from the policy's grants (`grantedPaths`), and one the realm
+// refuses them whatever a grant says, such as a write by a session that may
+// only read, at none. An operation that doesn't resolve on the type is
+// granted nowhere.
+export async function listGrantedPaths(
+  core: OperationCore,
+  questions: readonly GrantedPathsCheck[],
+  who: CapabilityCaller,
+): Promise<GrantedPathsAnswer[] | undefined> {
+  if (who.coarseDeclined === 'all') {
+    return undefined;
+  }
+  let scope = newOperationScope(core, {
+    caller: who.caller,
+    advisory: true,
+    coarseDeclined: 'none',
+  });
+  let outcomes = await settledWithin(STAGING_WIDTH, questions, (question) =>
+    pathsFor(core, question, who, scope),
+  );
+  return questions.map((question, index) => {
+    let outcome = outcomes[index];
+    return {
+      ...question,
+      // A question the realm couldn't answer is granted nowhere, as a pair it
+      // can't decide is denied.
+      paths: outcome.status === 'fulfilled' ? outcome.value : 'none',
+    };
+  });
+}
+
+async function pathsFor(
+  core: OperationCore,
+  { type, operation }: GrantedPathsCheck,
+  who: CapabilityCaller,
+  scope: OperationScope,
+): Promise<GrantedPathsAnswer['paths']> {
+  let definition: OperationDefinition;
+  if (isRealmPathOperation(operation)) {
+    // A history operation runs on a path, never on a type, so it isn't
+    // resolved on one: `RealmPath` alone carries it.
+    if (!(await namesRealmPath(core, type))) {
+      return 'none';
+    }
+    definition = { base: operation as BaseOperation, deterministic: true };
+  } else {
+    try {
+      definition = await resolveOperation(
+        core,
+        { kind: 'type', codeRef: type, realm: core.realmURL },
+        operation,
+        scope,
+      );
+    } catch {
+      return 'none';
+    }
+  }
+  // An operation that reads `actor()` has no actor to read for a caller who
+  // isn't signed in, so the realm refuses it to them wherever it would run.
+  if (who.caller.kind !== 'user' && needsActor(definition)) {
+    return 'none';
+  }
+  let write = travelsAsWrite(definition.base);
+  let declined =
+    who.coarseDeclined === 'writes' || who.writesDeclinedOutright === true;
+  if (!write || !declined) {
+    return 'every';
+  }
+  if (who.writesRefused) {
+    return 'none';
+  }
+  // A create from a caller whose writes the realm declines outright is
+  // committed as a non-reader's, whose card the realm places itself: it
+  // lands only at the root, beneath its type's directory, whatever a grant
+  // names. So no path is theirs to choose, and their `checks` pair for the
+  // type says whether they may create it there.
+  if (who.writesDeclinedOutright && definition.base === 'create') {
+    return 'none';
+  }
+  let answer = await grantedPaths(core, {
+    operation,
+    type,
+    actor: who.caller.kind === 'user' ? who.caller.actor : ANONYMOUS_ACTOR,
+    anonymousRequest: who.anonymousRequest,
+  });
+  return answer.kind === 'prefixes'
+    ? answer.prefixes.map((prefix) => prefix.path)
+    : answer.kind;
+}
+
+// Whether `type` is `RealmPath` itself, judged by the key of the ref as it
+// resolves, as the policy compile judges a rule's type. `RealmPath` is no
+// card, so it records no adoption chain to judge it by.
+async function namesRealmPath(
+  core: OperationCore,
+  type: CodeRef,
+): Promise<boolean> {
+  let resolved = core.resolveCodeRef(type, new URL(core.realmURL));
+  if (!resolved || !core.policy) {
+    return false;
+  }
+  return await isRealmPathRef(core.policy, resolved);
 }
 
 function invalidCapabilityRequest(detail: string): OperationFailure {
