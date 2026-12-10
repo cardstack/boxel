@@ -2226,6 +2226,35 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(done?.actsAs, WRITER, 'the run acts as the new payer');
   });
 
+  test('a Run now run started while its automation was already paused commits after a batch submit that doesn’t become a batch', async function (assert) {
+    await switchOn(BATCHED);
+    await pauseAutomation(
+      dbAdapter,
+      { automationId: automationId(BATCHED), user: OWNER },
+      { matrixServerName: 'localhost', virtualNetwork },
+    );
+    let run = await newRun(BATCHED);
+
+    let result = await attempt(run, {
+      answer: async (input) => {
+        await recordAIBatchSubmit(dbAdapter, {
+          runId: run.id,
+          actsAs: run.actsAs,
+          realm: run.realm,
+          automationId: run.automationId,
+          model: 'openai/gpt-4o-mini',
+          requestCount: 1,
+          estimatedUsd: 0.01,
+          runAIReservation: randomUUID(),
+          answerBy: new Date(Date.now() + 60_000),
+        });
+        return completes(input);
+      },
+    });
+
+    assert.strictEqual(result.state, 'complete', JSON.stringify(result));
+  });
+
   test('a first pass a pause left running for its batch submit is canceled before its commit once the submit doesn’t become a batch', async function (assert) {
     await switchOn(BATCHED);
     let run = await newRun(BATCHED, { trigger: 'nightly' });
