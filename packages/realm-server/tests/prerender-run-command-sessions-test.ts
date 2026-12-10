@@ -20,17 +20,40 @@ import { PrerenderCancelledError } from '../prerender/prerender-cancel.ts';
 // closed rather than returned to the pool. A run's affinity holds one tab, so a run waits behind another run of the
 // same realm and identity, no longer than its `tabWaitMs`.
 //
-// The stub tab records every evaluate and never settles the command runner's
-// wait, so every command here times out.
+// The stub tab records every evaluate and, unless a test gives the page an
+// answer, never settles the command runner's wait, so a command times out.
+// Its host offers a run channel, as the host app does as it boots, unless a
+// test says it offers none. The channel records what is delivered through it,
+// and answers how a run ended once the test reports it, as the host's does:
+// keyed by the run's request, read once, and dropped by the next delivery.
 
 type StubTab = {
   closed: boolean;
   evaluates: unknown[][];
   evaluateFns: unknown[];
+  // The requests delivered through the tab's run channel.
+  delivered: unknown[][];
+  // How the host reported each run's script ended, by the run's request id.
+  ended: Map<string, 'complete' | 'waiting'>;
 };
 
-function makeBrowserStub() {
+// What the page shows as a command's answer, as the command runner's wait
+// reads it.
+type PageAnswer = {
+  status: 'ready' | 'error' | 'unusable';
+  domError: string | null;
+  cardResultString: string | null;
+};
+
+function makeBrowserStub({ runChannel = true }: { runChannel?: boolean } = {}) {
   let tabs: StubTab[] = [];
+  // A test that sets `answer` has every command's page answer with it. One
+  // that sets `channelGone` has every call through a run channel fail, as
+  // it does once page code reloads the tab.
+  let control: {
+    answer?: (tab: StubTab) => PageAnswer;
+    channelGone?: boolean;
+  } = {};
   let browser = {
     async createBrowserContext() {
       let contextTabs: StubTab[] = [];
@@ -45,7 +68,28 @@ function makeBrowserStub() {
             closed: false,
             evaluates: [],
             evaluateFns: [],
+            delivered: [],
+            ended: new Map(),
           };
+          let channel = runChannel
+            ? {
+                deliver(...args: unknown[]) {
+                  if (control.channelGone) {
+                    throw new Error('Execution context was destroyed');
+                  }
+                  tab.ended.clear();
+                  tab.delivered.push(args);
+                },
+                ended(requestId: string) {
+                  if (control.channelGone) {
+                    throw new Error('Execution context was destroyed');
+                  }
+                  let end = tab.ended.get(requestId) ?? null;
+                  tab.ended.delete(requestId);
+                  return end;
+                },
+              }
+            : null;
           let page: any = {
             async goto() {
               return undefined;
@@ -55,11 +99,33 @@ function makeBrowserStub() {
             },
             async waitForFunction(_fn: unknown, opts?: { timeout?: number }) {
               // The pool's own readiness waits pass no timeout; the command
-              // runner's wait passes one and never sees its container.
+              // runner's wait passes one, and sees its container only when a
+              // test gives the page an answer.
               if (opts?.timeout === undefined) {
                 return true;
               }
+              if (control.answer) {
+                let answer = control.answer(tab);
+                return {
+                  async jsonValue() {
+                    return answer;
+                  },
+                  async dispose() {},
+                };
+              }
               return new Promise<never>(() => {});
+            },
+            async evaluateHandle() {
+              // The pool takes the channel the host offered as it booted.
+              return {
+                async evaluate(
+                  fn: (...args: unknown[]) => unknown,
+                  ...args: unknown[]
+                ) {
+                  return fn(channel, ...args);
+                },
+                async dispose() {},
+              };
             },
             async evaluate(fn: unknown, ...args: unknown[]) {
               // As a real page does, a closed tab evaluates nothing, so an
@@ -109,6 +175,7 @@ function makeBrowserStub() {
       async cleanupUserDataDirs() {},
     },
     tabs,
+    control,
   };
 }
 
@@ -179,8 +246,11 @@ module(basename(import.meta.filename), function (hooks) {
     renderSemaphore?: {
       acquire(signal?: AbortSignal, priority?: number): Promise<() => void>;
     };
+    runChannel?: boolean;
   }) {
-    let { manager, tabs } = makeBrowserStub();
+    let { manager, tabs, control } = makeBrowserStub({
+      runChannel: options?.runChannel,
+    });
     let pool = new PagePool({
       ...(options?.renderSemaphore
         ? { renderSemaphore: options.renderSemaphore }
@@ -203,7 +273,7 @@ module(basename(import.meta.filename), function (hooks) {
       postRenderResetMs: 0,
     });
     await pool.warmStandbys();
-    return { runner, tabs, pool };
+    return { runner, tabs, pool, control };
   }
 
   async function waitFor(condition: () => boolean, label: string) {
@@ -259,14 +329,226 @@ module(basename(import.meta.filename), function (hooks) {
     assert.true(pool.evicted, "the run's tab was evicted");
     await waitFor(() => handoff?.tab.closed === true, "the run's tab to close");
     assert.true(handoff?.tab.closed, "the run's tab was closed");
-    // The run's request holds its script, so the attempt removes it before
-    // the tab closes: the tab's browser context outlives the tab.
-    let requestKey = handoff?.args[3];
+    // The run's request holds its script. It goes to the host through the
+    // tab's run channel, never into the storage the tab's browser context
+    // keeps past the tab, where page code could rewrite it.
+    assert.strictEqual(
+      handoff?.args[3],
+      null,
+      "the run's request was not stored",
+    );
+    assert.strictEqual(
+      handoff?.tab.delivered.length,
+      1,
+      "the run's request went through the tab's run channel",
+    );
+    assert.strictEqual(
+      (handoff?.tab.delivered[0]?.[2] as { command?: string } | undefined)
+        ?.command,
+      '@cardstack/boxel-host/tools/run-automation/default',
+    );
+  });
+
+  test("a run's answer says how its script ended only as the host reported it through the tab's run channel", async function (assert) {
+    let { runner, control } = await setup();
+    let answerOf = (state: 'complete' | 'waiting') =>
+      JSON.stringify({
+        data: { type: 'card', attributes: { json: { state } } },
+      });
+    let run = async (id: string) =>
+      await runner.runCommandAttempt({
+        affinityType: 'realm',
+        affinityValue: REALM,
+        auth: JSON.stringify({
+          [REALM]: token({ user: USER, realm: REALM, run: id }),
+        }),
+        command: '@cardstack/boxel-host/tools/run-automation/default',
+        opts: { timeoutMs: COMMAND_TIMEOUT_MS },
+      });
+
+    // Page code in the run's tab writes the result element while the script
+    // runs: the page shows `complete`, and the host has reported nothing.
+    control.answer = () => ({
+      status: 'ready',
+      domError: null,
+      cardResultString: answerOf('complete'),
+    });
+    let forged = await run('run-forged');
+    assert.strictEqual(forged.response.status, 'ready');
+    assert.strictEqual(
+      forged.response.cardResultString,
+      answerOf('complete'),
+      'the page answered complete',
+    );
+    assert.strictEqual(
+      forged.response.scriptEnded,
+      undefined,
+      "the answer doesn't say how the script ended",
+    );
+
+    // The host's automation tool reports how the run it was armed for ended,
+    // under that run's request, before the page answers.
+    for (let end of ['complete', 'waiting'] as const) {
+      control.answer = (tab) => {
+        let [requestId] = tab.delivered[tab.delivered.length - 1] as [string];
+        tab.ended.set(requestId, end);
+        return {
+          status: 'ready',
+          domError: null,
+          cardResultString: answerOf(end),
+        };
+      };
+      let reported = await run(`run-${end}`);
+      assert.strictEqual(
+        reported.response.scriptEnded,
+        end,
+        `the answer says the script ended ${end}`,
+      );
+    }
+  });
+
+  test('a report of how one run ended never answers for the next run in its tab', async function (assert) {
+    let { runner, control, tabs } = await setup();
+    let run = async (id: string) =>
+      await runner.runCommandAttempt({
+        affinityType: 'realm',
+        affinityValue: REALM,
+        auth: JSON.stringify({
+          [REALM]: token({ user: USER, realm: REALM, run: id }),
+        }),
+        command: '@cardstack/boxel-host/tools/run-automation/default',
+        opts: { timeoutMs: COMMAND_TIMEOUT_MS },
+      });
+
+    // The first run's tool reports that its script finished, and page code
+    // then writes an error as the page's answer.
+    control.answer = (tab) => {
+      let [requestId] = tab.delivered[tab.delivered.length - 1] as [string];
+      tab.ended.set(requestId, 'complete');
+      return { status: 'error', domError: 'forged', cardResultString: null };
+    };
+    let first = await run('run-first');
+    assert.strictEqual(first.response.status, 'error');
+    let tab = tabs.find((t) => t.delivered.length > 0)!;
+    assert.strictEqual(
+      tab.ended.size,
+      0,
+      'the attempt read its own report although the page answered an error',
+    );
+
+    // The first run's tool reports again, after its attempt read the channel.
+    let [firstRequestId] = tab.delivered[0] as [string];
+    tab.ended.set(firstRequestId, 'complete');
+
+    // Page code forges the second run's `complete` while its script runs.
+    control.answer = () => ({
+      status: 'ready',
+      domError: null,
+      cardResultString: JSON.stringify({
+        data: { type: 'card', attributes: { json: { state: 'complete' } } },
+      }),
+    });
+    let second = await run('run-second');
+    assert.strictEqual(
+      tab.delivered.length,
+      2,
+      'both runs went through the same tab',
+    );
+    assert.notStrictEqual(
+      tab.delivered[1]?.[0],
+      firstRequestId,
+      'each run has a request of its own',
+    );
+    assert.strictEqual(
+      second.response.scriptEnded,
+      undefined,
+      "the first run's report doesn't say how the second run's script ended",
+    );
+  });
+
+  test("a tab whose host offered no run channel runs no automation, the run's token never reaches it, and the tab is retired", async function (assert) {
+    let { runner, tabs } = await setup({ runChannel: false });
+    let auth = JSON.stringify({
+      [REALM]: token({ user: USER, realm: REALM, run: 'run-1' }),
+    });
+    let run = async () =>
+      await runner.runCommandAttempt({
+        affinityType: 'realm',
+        affinityValue: REALM,
+        auth,
+        command: '@cardstack/boxel-host/tools/run-automation/default',
+        opts: { timeoutMs: COMMAND_TIMEOUT_MS },
+      });
+
+    let first = await run();
+    assert.strictEqual(first.response.status, 'error');
     assert.true(
-      handoff?.tab.evaluates.some(
-        (args) => args.length === 1 && args[0] === requestKey,
-      ),
-      "the attempt removed the run's request before its tab closed",
+      first.response.error?.includes('no run channel'),
+      `the answer says why: ${first.response.error}`,
+    );
+    assert.notOk(first.response.scriptEnded);
+    assert.strictEqual(
+      sessionsHandoff(tabs, auth),
+      undefined,
+      "the run's token never reached the tab",
+    );
+
+    let second = await run();
+    assert.notStrictEqual(
+      second.pool.pageId,
+      first.pool.pageId,
+      'the next run gets a tab other than the one without a channel',
+    );
+  });
+
+  test('a tab whose run channel stopped answering is dropped from runs, and the next run gets a fresh tab', async function (assert) {
+    let { runner, control, tabs } = await setup();
+    let run = async (id: string) =>
+      await runner.runCommandAttempt({
+        affinityType: 'realm',
+        affinityValue: REALM,
+        auth: JSON.stringify({
+          [REALM]: token({ user: USER, realm: REALM, run: id }),
+        }),
+        command: '@cardstack/boxel-host/tools/run-automation/default',
+        opts: { timeoutMs: COMMAND_TIMEOUT_MS },
+      });
+    let complete = JSON.stringify({
+      data: { type: 'card', attributes: { json: { state: 'complete' } } },
+    });
+
+    // Page code reloads the tab while the run's script runs: the channel's
+    // context is gone by the time the page answers.
+    control.answer = () => {
+      control.channelGone = true;
+      return { status: 'ready', domError: null, cardResultString: complete };
+    };
+    let first = await run('run-reloaded');
+    assert.strictEqual(first.response.status, 'ready');
+    assert.strictEqual(
+      first.response.scriptEnded,
+      undefined,
+      "the run's end couldn't be read, so the answer doesn't say it",
+    );
+
+    control.channelGone = false;
+    let second = await run('run-after-reload');
+    assert.strictEqual(second.pool.pageId, first.pool.pageId);
+    assert.true(
+      second.response.error?.includes('no run channel'),
+      `the next run in that tab runs no automation: ${second.response.error}`,
+    );
+
+    let third = await run('run-on-a-fresh-tab');
+    assert.notStrictEqual(
+      third.pool.pageId,
+      first.pool.pageId,
+      'the run after it gets a fresh tab',
+    );
+    assert.strictEqual(
+      tabs.filter((tab) => tab.delivered.length > 0).length,
+      2,
+      "the fresh tab's channel takes the run's request",
     );
   });
 
@@ -459,6 +741,8 @@ module(basename(import.meta.filename), function (hooks) {
       response.tabWait?.heldByAnotherRun,
       'it waited behind another run of the same realm and identity',
     );
+    // A Node timer can fire a millisecond before `Date.now()` says its delay
+    // passed.
     assert.true(
       (response.tabWait?.waitedMs ?? 0) >= 100 - TIMER_SLACK_MS,
       `it waited its tabWaitMs: ${response.tabWait?.waitedMs} ms`,
@@ -469,7 +753,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.strictEqual(timings.renderMs, 0, 'it held no tab time');
     assert.true(
-      timings.waits.tabQueueMs >= 100,
+      timings.waits.tabQueueMs >= 100 - TIMER_SLACK_MS,
       `the wait behind the other run is tab-queue time: ${timings.waits.tabQueueMs} ms`,
     );
 
@@ -513,6 +797,8 @@ module(basename(import.meta.filename), function (hooks) {
       response.tabWait?.heldByAnotherRun,
       'no other run held its tab',
     );
+    // A Node timer can fire a millisecond before `Date.now()` says its delay
+    // passed.
     assert.true(
       (response.tabWait?.waitedMs ?? 0) >= 100 - TIMER_SLACK_MS,
       `it waited its tabWaitMs: ${response.tabWait?.waitedMs} ms`,

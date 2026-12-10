@@ -152,6 +152,7 @@ https://localhost:4200/command-runner/6f5508cf-0f10-44a8-a288-0f11f74c4f20/2
 ### Host-side consumption behavior
 
 - Host route reads and removes `boxel-command-request:${request_id}` from localStorage (one-time consume).
+- An automation run's request never goes through localStorage: the prerender server delivers it through the tab's run channel, which page code can't reach, and reads through the same channel how the run's script ended (`packages/host/app/lib/run-channel.ts`, `packages/realm-server/prerender/run-channel.ts`).
 - Route validates nonce match before command execution.
 - Route rejects stale entries using `createdAt` TTL checks.
 
