@@ -62,15 +62,9 @@ export interface AutomationVersionKey {
 }
 
 // A version computed from an automation's card and script, which always
-// carries its capability. `versionKey` and `callApiCalls` are the same
-// version in the form the `version_key` and `call_api_calls` columns hold it
-// (the SHA-256 of the capability and the schedule together, and the one cap
-// that form names). Every approval and run version written fills those
-// columns, for code that compares on them; nothing here reads them.
+// carries its capability.
 export type CurrentAutomationVersionKey = {
   capability: { key: string; caps: AutomationCaps };
-  versionKey: string;
-  callApiCalls: number;
 };
 
 // What a confirmation names as the version its approve page was opened on:
@@ -342,16 +336,6 @@ export async function versionKeyOf(
       key: await capabilityKeyOf(version),
       caps: version.caps,
     },
-    versionKey: await sha256Hex(
-      JSON.stringify([
-        version.payer,
-        version.operations,
-        version.scriptHash,
-        version.triggers,
-        version.params,
-      ]),
-    ),
-    callApiCalls: version.caps.callApiCalls,
   };
 }
 

@@ -21,7 +21,9 @@ import {
   buildRegistry,
 } from '../../lib/oauth-provider/registry.ts';
 import { ensureMatrixAdminUser, setupDB } from '../helpers/index.ts';
+import { clear } from '../../realm-procedures/clear.ts';
 import {
+  clearedDepsFor,
   listWorkspacesHost,
   realmsOf,
   registerListUser,
@@ -67,11 +69,26 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
   });
 
   function host(): ListWorkspacesHost {
-    return listWorkspacesHost(db, SERVER);
+    return listWorkspacesHost(db);
+  }
+
+  // Clear, then the procedure, as every caller in the process calls it: the
+  // procedure admits nobody itself.
+  async function outcomeFor(requester: Requester) {
+    let clearance = await clear(
+      requester,
+      listWorkspacesDescriptor,
+      { kind: 'caller' },
+      clearedDepsFor(db, SERVER),
+    );
+    if (isRefusal(clearance)) {
+      return clearance;
+    }
+    return await listWorkspaces({}, clearance, host());
   }
 
   async function listed(requester: Requester) {
-    let outcome = await listWorkspaces({}, requester, host());
+    let outcome = await outcomeFor(requester);
     if (isRefusal(outcome)) {
       throw new Error(`refused: ${outcome.kind}: ${outcome.message}`);
     }
@@ -82,22 +99,24 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
   }
 
   async function refused(requester: Requester) {
-    let outcome = await listWorkspaces({}, requester, host());
+    let outcome = await outcomeFor(requester);
     if (!isRefusal(outcome)) {
       throw new Error(`not refused: ${JSON.stringify(outcome)}`);
     }
     return outcome;
   }
 
-  test('the descriptor asks at read', function (assert) {
+  test('the descriptor asks a user at read, about nothing but the caller', function (assert) {
     assert.strictEqual(listWorkspacesDescriptor.name, 'listWorkspaces');
     assert.strictEqual(listWorkspacesDescriptor.level, 'read');
+    assert.strictEqual(listWorkspacesDescriptor.target, 'caller');
+    assert.deepEqual(listWorkspacesDescriptor.posture, { callers: 'user' });
   });
 
-  // The adapter answers a refusal of the procedure's as a caller it can't
-  // identify. That never happens through the route: every Boxel API token
-  // whose scopes map `GET /_user-realms` holds a scope with a realm
-  // permission, so the requester the server builds for it has a ceiling.
+  // Clear refuses an OAuth caller with no ceiling at `read`. That never
+  // happens through the route: every Boxel API token whose scopes map
+  // `GET /_user-realms` holds a scope with a realm permission, so the
+  // requester the server builds for it has a ceiling.
   test('every Boxel API token the route map admits has a ceiling', function (assert) {
     let names = BOXEL_API.scopes.map(({ name }) => name);
     let admitted = 0;
@@ -235,17 +254,13 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
   });
 
   test('a user this server keeps no list for gets no list, not a refusal', async function (assert) {
-    let outcome = await listWorkspaces(
-      {},
-      {
-        kind: 'user',
-        bearer: `@someone-${uuidv4()}:elsewhere.example`,
-        via: 'session',
-        issuedAt: ISSUED_AT,
-        limits: {},
-      },
-      host(),
-    );
+    let outcome = await outcomeFor({
+      kind: 'user',
+      bearer: `@someone-${uuidv4()}:elsewhere.example`,
+      via: 'session',
+      issuedAt: ISSUED_AT,
+      limits: {},
+    });
     assert.strictEqual(outcome, undefined);
   });
 
@@ -301,7 +316,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     );
   });
 
-  test('refuses a delegated session and a credential bound to one realm, as the route does', async function (assert) {
+  test('Clear refuses a delegated session and a credential bound to one realm, as the route does', async function (assert) {
     let user = await registerListUser('proc-bound');
     let { realm, grant } = realmsOf(db, `${SERVER}bound-${uuidv4()}`);
     await grant('own', { [user.userId]: ['read', 'write', 'realm-owner'] });
@@ -331,7 +346,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     );
   });
 
-  test('refuses a call that names nobody', async function (assert) {
+  test('Clear refuses a call that names nobody', async function (assert) {
     let refusal = await refused({ kind: 'anonymous' });
     assert.strictEqual(refusal.kind, 'unauthenticated');
     assert.deepEqual(refusal.reason, { code: 'authentication-required' });
@@ -339,7 +354,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     assert.strictEqual(refusal.effectiveUser, undefined);
   });
 
-  test('refuses an OAuth caller whose token reads no realm, naming the scopes that would', async function (assert) {
+  test('Clear refuses an OAuth caller whose token reads no realm, naming the scopes that would', async function (assert) {
     let user = await registerListUser('proc-no-scope');
     let refusal = await refused({
       kind: 'user',

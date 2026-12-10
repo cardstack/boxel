@@ -73,9 +73,15 @@ leaked token gives away:
 - A tab that runs a run MUST NOT hold any session or token except the tokens
   of runs with the same realm and the same identity. It MUST NOT hold the run
   identity's ordinary realm session, or the prerender auth that
-  `prepareRunCommand` mints for every realm its `runAs` user can reach.
+  `prepareRunCommand` mints for an ordinary `run-command`.
 - A run's cards MUST load modules only from the automation's realm, the base
   realm and the catalog realm.
+
+The worker MUST commit a run's writes with a token of its own, which it
+never hands to the tab, minted with the run token so a revocation that
+refuses one refuses the other. A realm's commit routes MUST admit only a
+token the worker holds, and MUST refuse the token the run's tab holds
+(ADR 025 §1.4). The worker's commit token MUST NOT admit any other call.
 
 Switching on an automation whose cards load a module from any other realm
 MUST be refused, and the refusal MUST name that realm.
@@ -126,7 +132,8 @@ from the tab. Each automation call MUST be recorded in `key_uses` with
 Every call and write of a run MUST take the full permission check as the
 run's identity (ADR 006). The run's identity MUST be a direct writer of the
 automation's realm when the run is admitted and at each of the run's calls,
-and a call that finds it is not MUST end the run. That MUST be confirmed
+and a call that finds it is not MUST stop the run: end it, or hold a run
+that has waited on a batch as ADR 030 §1.5 says. That MUST be confirmed
 again just before the run's writes commit. A run MUST NOT act as the realm's own
 user, as a service identity, or through `assume-user`. A policy grant MUST
 NOT make a user a payer or a run's identity.
@@ -149,6 +156,10 @@ realm. A run's admission MUST check it again for the run's identity, and a
 refusal of the payer MUST pause the automation. `Realm.handleAutomation` on
 a named realm MUST refuse a call unless the run's identity is a direct
 writer of that realm.
+
+A run's `callApi` calls MUST go only to the automation's own realm, where
+they are metered (§1.4). A named realm MUST refuse a run's `callApi`, whatever
+the access the card gives it, before the call is counted or sent.
 
 The caps snapshot MUST record the realms the payer agreed to and the access
 of each (ADR 028 §1.3). A card edit that names a realm the snapshot lacks, or
@@ -201,8 +212,9 @@ MUST NOT offer to open a card the viewer can't read.
 
 ## 2. Rationale
 
-The tab can reach any address, and a `run-command` job holds auth for every
-realm its `runAs` user can reach (`prepareRunCommand`). The script's sandbox keeps it away
+The tab can reach any address, and a `run-command` job holds a command
+session for its `runAs` user in each realm it names, each good in that realm
+alone (`prepareRunCommand`). The script's sandbox keeps it away
 from both, but a check that ran in the tab would be only as strong as the
 tab. So the token is the boundary. It reaches one realm, it names one run, so
 the server can tie each call to that run's row and declaration, and the
@@ -318,6 +330,8 @@ lists the automations that reach it.
   and it is held by the tab, which the script runs in.
 - **Keep the token secret inside the tab.** Card modules run as page code
   beside the host, so nothing in one page can hide the token from them.
+- **Commit with the token the tab holds.** Page code in the tab could commit
+  the run's writes while its script still runs.
 - **Several identities' or realms' runs in one tab.** Module code loaded for
   one run could use another run's token, for another payer or realm.
 - **Load modules from any public realm.** Their owners need no permission in

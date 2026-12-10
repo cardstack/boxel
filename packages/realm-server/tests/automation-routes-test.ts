@@ -860,10 +860,11 @@ module(basename(import.meta.filename), function (hooks) {
     });
 
     test("a session that isn't the user's own is refused", async function (assert) {
-      // A delegated session is refused by the session check, a
-      // realm-authority session by the route.
+      // Both are refused by the session check: a delegated session, and an
+      // ordinary session carrying realm authority, which only a render or
+      // diagnostic session may carry.
       for (let [claims, status] of [
-        [{ realmAuthority: true as const }, 403],
+        [{ realmAuthority: true as const }, 401],
         [{ delegated: true }, 401],
       ] as const) {
         let response = await post(
@@ -1381,10 +1382,10 @@ module(basename(import.meta.filename), function (hooks) {
     }
 
     // A run of the automation at `path` acting as `actsAs`, whose attempt
-    // read the automation at `version` (a version key, or a confirmation as
-    // switch-on answers it, `versionOfConfirmation`), and the operations its
-    // card declares now, and recorded them. `manual` makes it a Preview's or
-    // a Run now's.
+    // read the automation at `version` (the current version, or a
+    // confirmation as switch-on answers it, `versionOfConfirmation`), and the
+    // operations its card declares now, and recorded them. `manual` makes it
+    // a Preview's or a Run now's.
     async function runReading(
       path: string,
       actsAs: string,
@@ -1423,9 +1424,7 @@ module(basename(import.meta.filename), function (hooks) {
     }
 
     // The version a confirmation names (`confirmationOf`): its capability
-    // key and each cap, in `AUTOMATION_CAP_NAMES` order. A confirmation
-    // doesn't carry the `versionKey` form, which nothing compares, so the
-    // version holds a placeholder in its place.
+    // key and each cap, in `AUTOMATION_CAP_NAMES` order.
     function versionOfConfirmation(
       confirmation: string,
     ): CurrentAutomationVersionKey {
@@ -1436,11 +1435,7 @@ module(basename(import.meta.filename), function (hooks) {
           caps[i] === 'none' ? null : Number(caps[i]),
         ]),
       ) as unknown as AutomationCaps;
-      return {
-        capability: { key, caps: ceilings },
-        versionKey: 'not-read',
-        callApiCalls: Number(ceilings.callApiCalls),
-      };
+      return { capability: { key, caps: ceilings } };
     }
 
     // The automation at `path` as the realm reads it now, with `payer` as
@@ -2618,14 +2613,6 @@ module(basename(import.meta.filename), function (hooks) {
           1,
           'a run that read lower caps is served',
         );
-        let rescheduled = await reading((version) => {
-          version.versionKey = '0'.repeat(version.versionKey.length);
-        });
-        assert.strictEqual(
-          (await fillFor(rescheduled, 'list')).length,
-          1,
-          'a run that read another schedule is served',
-        );
         let noCapability = await reading(() => {});
         await dbAdapter.execute(
           `UPDATE automation_runs SET version_capability_key = NULL, version_caps = NULL WHERE id = $1`,
@@ -2693,6 +2680,40 @@ module(basename(import.meta.filename), function (hooks) {
         let row = await getAutomation(dbAdapter, automationId(KEYED));
         assert.strictEqual(row?.state, 'waiting-for-key-approval');
         assert.strictEqual(row?.nextRun, null);
+      });
+
+      test('a call refused for a key approval puts a run that has waited on a batch back to waiting, and moves the automation to waiting for key approval', async function (assert) {
+        await switchOnApproved();
+        let { version } = await keyApprovalsOf(KEYED);
+        let { token, run } = await runReading(KEYED, OWNER, version);
+        // This pass is a later one: an earlier pass's batch left its base, and
+        // its wait left the job input the next pass starts from.
+        await dbAdapter.execute(
+          `UPDATE automation_runs SET overlay_base_attempt = attempt WHERE id = $1`,
+          { bind: [run.id] },
+        );
+        await dbAdapter.execute(
+          `INSERT INTO automation_run_journals (run_id, entries, chars, job_input) VALUES ($1, '[]'::jsonb, 0, '{}'::jsonb)`,
+          { bind: [run.id] },
+        );
+        await dbAdapter.execute(
+          `DELETE FROM automation_key_approvals WHERE automation_id = $1`,
+          { bind: [automationId(KEYED)] },
+        );
+        let body = await invokeAs(token, 'list');
+        assert.strictEqual(
+          body.errors?.[0]?.code,
+          'key-approval-ended',
+          JSON.stringify(body),
+        );
+        let held = await getAutomationRun(dbAdapter, run.id);
+        assert.deepEqual(
+          [held?.state, held?.errorReason, held?.overlayBaseAttempt],
+          ['waiting', null, run.attempt],
+          'the run waits with the base its batch left',
+        );
+        let row = await getAutomation(dbAdapter, automationId(KEYED));
+        assert.strictEqual(row?.state, 'waiting-for-key-approval');
       });
 
       test('an edit between the attempt’s read and the realm’s check is compared against the attempt’s read', async function (assert) {
@@ -4824,10 +4845,11 @@ module(basename(import.meta.filename), function (hooks) {
         reader.body.errors[0].detail,
       );
 
-      // A delegated session is refused by the session check, a
-      // realm-authority session by the route.
+      // Both are refused by the session check: a delegated session, and an
+      // ordinary session carrying realm authority, which only a render or
+      // diagnostic session may carry.
       for (let [claims, status] of [
-        [{ realmAuthority: true as const }, 403],
+        [{ realmAuthority: true as const }, 401],
         [{ delegated: true }, 401],
       ] as const) {
         let response = await request

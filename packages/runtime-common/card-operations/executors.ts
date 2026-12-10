@@ -306,6 +306,13 @@ export interface AppendLineEntry extends EntryCommon {
 export interface DeleteEntry extends EntryCommon {
   op: 'delete';
   href: string;
+  // Remove the file stored at the target verbatim, whatever it is: `href` is
+  // the file's own path, with nothing added to find a card's `.json`, and a
+  // path that holds nothing removes nothing. It is the removal half of an
+  // update's `rawSource`, for the commit of an automation run's staged
+  // removals, which were judged when they were staged. Nothing on the
+  // envelope path sets it.
+  rawSource?: true;
 }
 
 // Run a BXL program over the target's stored JSON:API document.
@@ -1328,6 +1335,16 @@ export function stageDelete(
 ): StagedChange {
   let url = targetURL(entry.href);
   let localPath = localPathIn(url, ctx);
+  if (entry.rawSource) {
+    let held = ctx.stored.has(localPath) || ctx.storedMeta.has(localPath);
+    return {
+      writes: [],
+      appends: [],
+      deletes: held ? [localPath] : [],
+      mints: [],
+      id: url.href,
+    };
+  }
   let sourcePath = `${localPath}.json` as LocalPath;
   // The stored file decides whether there is a card here, for the same reason
   // an update merges over it: a card written a moment ago is on disk before it
