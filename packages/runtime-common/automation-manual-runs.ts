@@ -211,6 +211,8 @@ export interface StagedRunFile {
   // Local to the file's realm.
   path: string;
   size: number;
+  // Set when the Preview staged the file's removal, which has no bytes.
+  removed?: true;
   // The URL another realm the run writes is served at, when the file was
   // staged there (ADR 026 §1.6); absent for the automation's own realm.
   realm?: string;
@@ -285,6 +287,10 @@ export interface AutomationRunReport {
   // its commit line records them. Absent when the run's log dropped that
   // line at its cap; the row's `writes` still counts them.
   committedPaths?: string[];
+  // A run whose commit landed: the realm-local paths the commit removed, as
+  // its commit line records them. Absent when it removed none, or when the
+  // log dropped that line at its cap.
+  removedPaths?: string[];
   // The other realms the run's commit saved files in, in the order they
   // committed, whether or not the automation's own realm committed after
   // them. Absent when there are none.
@@ -364,6 +370,10 @@ export async function readAutomationRunReport(
     let paths = committedPathsOf(runLog.lines);
     if (paths) {
       report.committedPaths = paths;
+    }
+    let removed = removedPathsOf(runLog.lines);
+    if (removed) {
+      report.removedPaths = removed;
     }
   }
   let realms = await committedRealmsOf(dbAdapter, run, runLog.lines, options);
@@ -446,6 +456,7 @@ export interface AutomationRunSummary {
   stagedFilesDropped?: { at: string; reason: PreviewFilesDropReason };
   stagedFilesKeptUntil?: string;
   committedPaths?: string[];
+  removedPaths?: string[];
   committedRealms?: CommittedRealm[];
   pendingRealms?: string[];
 }
@@ -558,6 +569,10 @@ export async function readAutomationRunSummary(
     if (paths) {
       summary.committedPaths = paths;
     }
+    let removed = removedPathsOf(commitLines);
+    if (removed) {
+      summary.removedPaths = removed;
+    }
   }
   let realms = await committedRealmsOf(dbAdapter, run, commitLines, options);
   if (realms.length > 0) {
@@ -640,13 +655,14 @@ async function listAutomationPreviewFiles(
   runId: string,
 ): Promise<StagedRunFile[]> {
   let rows = await query(dbAdapter, [
-    'SELECT granted_realm, path, size FROM automation_preview_files WHERE run_id =',
+    'SELECT granted_realm, path, size, removed FROM automation_preview_files WHERE run_id =',
     param(runId),
     'ORDER BY granted_realm, path',
   ]);
   return rows.map((row) => ({
     path: String(row.path),
     size: Number(row.size),
+    ...(row.removed === true ? { removed: true as const } : {}),
     ...(row.granted_realm ? { realm: String(row.granted_realm) } : {}),
   }));
 }
@@ -659,7 +675,8 @@ export type AutomationPreviewFileRead =
 // run's realm: at `path` in the automation's own realm, or in `stagedRealm`,
 // another realm the Preview wrote (the URL it is served at). `missing` when
 // there's no such run, or the Preview kept no file there (it staged none
-// there, or a later Preview replaced its batch).
+// there, it staged the file's removal, or a later Preview replaced its
+// batch).
 export async function readAutomationPreviewFile(
   dbAdapter: DBAdapter,
   {
@@ -691,6 +708,7 @@ export async function readAutomationPreviewFile(
     param(stagedRealm ?? ''),
     'AND path =',
     param(path),
+    'AND NOT removed',
   ]);
   return row
     ? { ok: true, content: fromBase64(String(row.content)) }
@@ -735,17 +753,30 @@ async function runCreditsByKind(
 
 type CommitLine = Pick<RunLogLine, 'source' | 'kind' | 'data'>;
 
-// The paths the run's landed commit saved, from its successful commit line,
-// or undefined when the log has no such line (dropped past the log's cap).
-function committedPathsOf(lines: CommitLine[]): string[] | undefined {
-  let line = lines.find(
+// The successful commit line of the run's own realm, or undefined when the
+// log has no such line (dropped past the log's cap).
+function ownCommitLine(lines: CommitLine[]): CommitLine | undefined {
+  return lines.find(
     (l) =>
       l.source === 'platform' &&
       l.kind === 'commit' &&
       l.data?.realm === undefined &&
       Array.isArray(l.data?.paths),
   );
-  return line?.data?.paths as string[] | undefined;
+}
+
+// The paths the run's landed commit saved, from its successful commit line.
+function committedPathsOf(lines: CommitLine[]): string[] | undefined {
+  return ownCommitLine(lines)?.data?.paths as string[] | undefined;
+}
+
+// The paths the run's landed commit removed, from its successful commit
+// line, or undefined when it removed none.
+function removedPathsOf(lines: CommitLine[]): string[] | undefined {
+  let removed = ownCommitLine(lines)?.data?.removedPaths;
+  return Array.isArray(removed) && removed.length > 0
+    ? (removed as string[])
+    : undefined;
 }
 
 // The realms of the run's decided commit whose batch hasn't landed.
