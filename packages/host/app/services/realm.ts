@@ -980,8 +980,12 @@ export default class RealmService extends Service {
       await this.bulkInfoPromise;
     }
 
+    // A realm whose info came from its own lean `_info`, as one loaded before
+    // sign-in does, is fetched again: only the batch serves its timestamps
+    // and host URLs, and the batch always sets `hostURLs`.
     let missingRealmUrls = uniqueRealmUrls.filter((realmURL) => {
-      return !this.knownRealm(realmURL, { tracked: false })?.info;
+      let info = this.knownRealm(realmURL, { tracked: false })?.info;
+      return !info || info.hostURLs === undefined;
     });
     if (missingRealmUrls.length === 0) {
       return;

@@ -1,5 +1,9 @@
 import type Koa from 'koa';
-import type { DBAdapter, RealmInfo } from '@cardstack/runtime-common';
+import type {
+  DBAdapter,
+  RealmHostURL,
+  RealmInfo,
+} from '@cardstack/runtime-common';
 import {
   logger,
   sanitizeConsumingRealmHeader,
@@ -39,12 +43,19 @@ export default function handleRealmInfo({
 
     // Anyone who may read a realm's info may see its host URLs: a realm is
     // mounted only when a visitor who isn't signed in can read its home page
-    // (ADR 033 §1.6, §1.9).
-    let hostURLs = await hostURLsOfRealms(
-      dbAdapter,
-      realmInstances.flatMap((realm) => (realm ? [realm.url] : [])),
-      serverURL,
-    );
+    // (ADR 033 §1.6, §1.9). When they can't be read, the realms' info is
+    // still served, listing none, so the rest of the info doesn't fail with
+    // them.
+    let hostURLs = new Map<string, RealmHostURL[]>();
+    try {
+      hostURLs = await hostURLsOfRealms(
+        dbAdapter,
+        realmInstances.flatMap((realm) => (realm ? [realm.url] : [])),
+        serverURL,
+      );
+    } catch (error) {
+      log.warn(`Failed to read host URLs for realm info: ${error}`);
+    }
 
     let data: { id: string; type: 'realm-info'; attributes: RealmInfo }[] = [];
 
