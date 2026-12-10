@@ -222,6 +222,18 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           [['not a url'], 'invalid realm URL: not a url'],
           [['file:///etc/'], 'invalid realm URL: file:///etc/'],
           [
+            ['http://alice:secret@localhost:4201/alice-notes/'],
+            'a realm URL has no user name, password, query or fragment',
+          ],
+          [
+            ['http://localhost:4201/alice-notes/?x=1'],
+            'a realm URL has no user name, password, query or fragment',
+          ],
+          [
+            ['http://localhost:4201/alice-notes/#top'],
+            'a realm URL has no user name, password, query or fragment',
+          ],
+          [
             Array.from(
               { length: 33 },
               (_, i) => `http://localhost:4201/realm-${i}/`,
@@ -238,6 +250,10 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           assert.true(
             response.text.includes(error),
             `the error says ${error}: ${response.text}`,
+          );
+          assert.false(
+            response.text.includes('secret'),
+            'the error never repeats a password',
           );
         }
         let rows = await context.dbAdapter.execute(

@@ -49,6 +49,16 @@ export function parseNamedRealms(value: unknown): ParseNamedRealmsResult {
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
       return { ok: false, error: `invalid realm URL: ${realm}` };
     }
+    // A realm URL is an origin and a path. Anything else could never match a
+    // realm, and a user name or password would be a credential stored with
+    // the registration and listed back, so the error doesn't repeat it.
+    if (url.username || url.password || url.search || url.hash) {
+      return {
+        ok: false,
+        error:
+          'invalid realm URL: a realm URL has no user name, password, query or fragment',
+      };
+    }
     let normalized = ensureTrailingSlash(url.href);
     if (!realms.includes(normalized)) {
       realms.push(normalized);
