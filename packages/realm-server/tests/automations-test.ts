@@ -3261,7 +3261,7 @@ module(basename(import.meta.filename), function () {
             },
           );
           assert.deepEqual(outcomes, [
-            { kind: 'paused', automationId: AUTOMATION },
+            { kind: 'paused', automationId: AUTOMATION, reason: 'caps-raised' },
           ]);
           let automation = await getAutomation(dbAdapter, AUTOMATION);
           assert.deepEqual(
@@ -3273,6 +3273,44 @@ module(basename(import.meta.filename), function () {
             { bind: [AUTOMATION] },
           )) as { count: number }[];
           assert.strictEqual(count, 0, 'no run started');
+        });
+
+        // The card is judged as it stands against the row as it stands: one
+        // edited back within the snapshot, and resumed, while the delivery
+        // waited for the row's lock is no reason to pause.
+        test('a delivery reads the card while it holds the automation row', async function (assert) {
+          await switchOn(OWNER, webhookDeclaration(OWNER_WEBHOOK));
+          let rowWasHeld: boolean | undefined;
+          let outcomes = await startWebhookAutomationRuns(
+            dbAdapter,
+            {
+              webhookPath: OWNER_WEBHOOK,
+              owner: OWNER,
+              deliveryId: 'held',
+              payload: {},
+            },
+            {
+              queue: {} as QueuePublisher,
+              readDeclaration: async () => {
+                try {
+                  await dbAdapter.execute(
+                    `SELECT 1 FROM automations WHERE automation_id = $1 FOR UPDATE NOWAIT`,
+                    { bind: [AUTOMATION] },
+                  );
+                  rowWasHeld = false;
+                } catch {
+                  rowWasHeld = true;
+                }
+                return { ok: false, message: 'stop here' };
+              },
+              virtualNetwork: options.virtualNetwork,
+              matrixServerName: 'localhost',
+            },
+          );
+          assert.true(rowWasHeld, 'the card is read under the row lock');
+          assert.deepEqual(outcomes, [
+            { kind: 'skipped', automationId: AUTOMATION, reason: 'unreadable' },
+          ]);
         });
 
         test('an automation paused for an invalid declaration whose fixed card names another webhook pauses for the webhook', async function (assert) {

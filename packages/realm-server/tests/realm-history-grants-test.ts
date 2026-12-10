@@ -930,6 +930,50 @@ export class RealmPath extends BaseDef {}
         "a direct writer's revert lands",
       );
     });
+
+    // A revert to a revision from before a file existed removes it, which is
+    // the most a grantee could take: the card's `delete`, and the script out
+    // from under its automation.
+    test("a grant's revert to before an automation's card and script existed is refused", async function (assert) {
+      await write('automations/notes.txt', 'notes');
+      await write('scripts/notes.txt', 'notes');
+      let [beforeCard] = await revisionsOf('/automations/');
+      let [beforeScript] = await revisionsOf('/scripts/');
+      await write('scripts/nightly.js', SCRIPT_ONE);
+      await write('automations/nightly.json', automationCard(5));
+      await switchOn();
+
+      for (let [path, revision] of [
+        ['/automations/', beforeCard.id],
+        ['/scripts/', beforeScript.id],
+      ]) {
+        let preview = await invoke(reverter, 'dryRunRevert', path, {
+          revision,
+        });
+        assert.strictEqual(
+          preview.status,
+          404,
+          `the dry run of ${path} is refused`,
+        );
+        let refused = await invoke(reverter, 'revertHistory', path, {
+          revision,
+          force: true,
+        });
+        assert.strictEqual(refused.status, 404, `so is the revert of ${path}`);
+      }
+      assert.strictEqual(
+        JSON.parse(await stored('automations/nightly.json')).data.attributes
+          .caps.writes,
+        5,
+        'the card is still there',
+      );
+      assert.strictEqual(
+        await stored('scripts/nightly.js'),
+        SCRIPT_ONE,
+        'so is the script',
+      );
+      assert.strictEqual(await revertEvents(), 0, 'nothing was journaled');
+    });
   });
 
   test('the compile leaves out grants that cannot apply, with an issue', async function (assert) {

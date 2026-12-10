@@ -48,7 +48,11 @@ import {
   webhookDeliverySlot,
 } from './automation-run-command.ts';
 import { emitAutomationRunEvent } from './automation-run-telemetry.ts';
-import { takeWebhookDelivery, type AutomationRow } from './automations.ts';
+import {
+  takeWebhookDelivery,
+  type AutomationPauseReason,
+  type AutomationRow,
+} from './automations.ts';
 import type { DBAdapter } from './db.ts';
 import { param, query } from './expression.ts';
 import { enqueueAutomationRunJob } from './jobs/run-command.ts';
@@ -154,8 +158,9 @@ export interface WebhookRunOptions {
 //   the first in the automation's concurrency group, finds the run started
 //   or over and leaves it. A first delivery that made the run and failed to
 //   enqueue its job is made good this way.
-// - `paused`: the webhook's owner lost write, so the automation paused with
-//   `webhook-owner-lost-access`.
+// - `paused`: the automation paused, with `reason`: the webhook's owner lost
+//   write (`webhook-owner-lost-access`), or the card asks for more than the
+//   caps snapshot agreed to (`agreementExceededBy`'s reasons).
 // - `skipped`: the automation took no delivery (`reason`):
 //   `takeWebhookDelivery`'s reasons, `unreadable` for a card that doesn't
 //   read as a declaration, or `not-named` for a card that names the webhook
@@ -172,7 +177,11 @@ export type WebhookRunOutcome =
         jobId?: number;
       }[];
     }
-  | { kind: 'paused'; automationId: RealmResourceIdentifier }
+  | {
+      kind: 'paused';
+      automationId: RealmResourceIdentifier;
+      reason: AutomationPauseReason | null;
+    }
   | {
       kind: 'skipped';
       automationId: RealmResourceIdentifier;
@@ -226,28 +235,13 @@ async function startRunsOf(
   delivery: WebhookDelivery,
   options: WebhookRunOptions,
 ): Promise<WebhookRunOutcome> {
-  let read = await options.readDeclaration(automationId);
-  if (!read.ok) {
-    return { kind: 'skipped', automationId, reason: 'unreadable' };
-  }
-  let { declaration } = read;
-  let triggers = declaration.triggers
-    .filter(
-      (trigger) =>
-        trigger.kind === 'webhook' &&
-        trigger.webhookPath === delivery.webhookPath,
-    )
-    .map(({ label }) => label);
-  if (triggers.length === 0) {
-    return { kind: 'skipped', automationId, reason: 'not-named' };
-  }
   let taken = await takeWebhookDelivery(
     dbAdapter,
     {
       automationId,
       owner: delivery.owner,
-      declaration,
-      triggers,
+      webhookPath: delivery.webhookPath,
+      readDeclaration: () => options.readDeclaration(automationId),
       slot: webhookDeliverySlot(delivery.deliveryId),
     },
     options,
@@ -256,8 +250,13 @@ async function startRunsOf(
     return { kind: 'skipped', automationId, reason: taken.reason };
   }
   if (taken.kind === 'paused') {
-    return { kind: 'paused', automationId };
+    return {
+      kind: 'paused',
+      automationId,
+      reason: taken.automation.pauseReason,
+    };
   }
+  let { declaration } = taken;
   let runs: Extract<WebhookRunOutcome, { kind: 'started' }>['runs'] = [];
   for (let { run, created } of taken.runs) {
     // A redelivery that finds the run ended starts nothing: the run already

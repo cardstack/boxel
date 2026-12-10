@@ -11,6 +11,7 @@ scope:
   - packages/catalog/test-subset.json
   - packages/runtime-common/realm.ts
   - packages/runtime-common/card-operations/gate.ts
+  - packages/runtime-common/card-operations/dry-run-revert.ts
 ---
 
 # 028. Define an automation in a card, and keep its payer and status in a server row

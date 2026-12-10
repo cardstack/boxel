@@ -11,7 +11,7 @@ import type {
   TreeFileAtRevision,
 } from '../realm-history.ts';
 import type { RecordingStatus } from '../realm-history-status.ts';
-import { pathsFor, type OperationCore } from './dispatch.ts';
+import type { OperationCore } from './dispatch.ts';
 import type { BatchCore } from './coordinator.ts';
 import {
   contentCardChain,
@@ -307,6 +307,8 @@ export class RevertScope {
   #core: OperationCore;
   #visibility: HistoryVisibility;
   #decision: GateDecision | undefined;
+  // The scripts switched-on automations name, read once per revert.
+  #automationScripts: Promise<ReadonlySet<string>> | undefined;
 
   constructor(
     core: OperationCore,
@@ -389,9 +391,9 @@ export class RevertScope {
     }
     let core = this.#core;
     let path = change.path as LocalPath;
-    if (
-      await core.policy?.namesAutomationScript?.(pathsFor(core).fileURL(path))
-    ) {
+    this.#automationScripts ??=
+      core.policy?.automationScripts?.() ?? Promise.resolve(new Set<string>());
+    if ((await this.#automationScripts).has(path)) {
       return true;
     }
     if (!path.endsWith('.json')) {

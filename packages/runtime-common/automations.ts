@@ -949,25 +949,16 @@ export async function checkAutomationCaps(
     Partial<Pick<AutomationDeclaration, 'triggers' | 'realms'>>,
   reporters: AutomationReporters = {},
 ): Promise<AutomationRow | undefined> {
-  return await withChanges(dbAdapter, reporters, async (txQuery, changes) => {
-    let row = await selectAutomation(txQuery, automationId, { lock: true });
-    if (!row) {
-      return undefined;
-    }
-    let automation = automationFromRow(row);
-    if (automation.state === 'paused') {
-      return automation;
-    }
-    let reason = agreementExceededBy(automation.capsSnapshot, {
+  return await pauseForExceededAgreement(
+    dbAdapter,
+    automationId,
+    async () => ({
       ...card,
       triggers: card.triggers ?? [],
       realms: card.realms ?? [],
-    });
-    if (!reason) {
-      return automation;
-    }
-    return await pause(txQuery, changes, automationId, reason);
-  });
+    }),
+    reporters,
+  );
 }
 
 // Checks that the automation's payer is still a direct writer of its realm,
@@ -1293,33 +1284,43 @@ export async function pauseAfterRepeatedFailures(
 // - `started`: the automation takes the delivery. `runs` holds a run for each
 //   of the triggers named, acting as the payer, with the delivery's slot. A run is `created` by this call, or found: a redelivery finds the
 //   run the first delivery made, whatever its state.
+//   `declaration` is the card the runs were made from.
 // - `paused`: the automation paused and the delivery starts no run: with
 //   `webhook-owner-lost-access` when the webhook's owner is no longer a direct
 //   writer of the automation's realm, or with the reason the index hook gives
 //   when the card asks for more than the caps snapshot agreed to (ADR 028
 //   §1.3), so the pause holds even where the hook's sync of the edit failed.
+//   The row carries the reason.
 // - `skipped`: the automation takes no delivery. It isn't switched
-//   on (`not-switched-on`), or it is paused, waiting for key approval or
-//   *done* (`not-active`).
+//   on (`not-switched-on`), it is paused, waiting for key approval or
+//   *done* (`not-active`), its card doesn't read as a declaration
+//   (`unreadable`), or its card names the webhook in no trigger
+//   (`not-named`).
 export type WebhookDeliveryTaken =
   | {
       kind: 'started';
       automation: AutomationRow;
+      declaration: AutomationDeclaration;
       runs: { run: AutomationRun; created: boolean }[];
     }
   | { kind: 'paused'; automation: AutomationRow }
   | {
       kind: 'skipped';
-      reason: 'not-switched-on' | 'not-active';
+      reason: 'not-switched-on' | 'not-active' | 'unreadable' | 'not-named';
       automation: AutomationRow | undefined;
     };
 
-// Takes a delivery to an incoming webhook, which `owner` made, for the
-// automation, whose card names the webhook in the triggers labeled
-// `triggers`. Only an automation that is active or *waiting for credits*,
-// and whose card asks for no more than its caps snapshot agreed to, takes a
-// delivery; the run's admission then decides whether the run goes ahead, as
-// it does for a scheduled run.
+// Takes a delivery to the incoming webhook at `webhookPath`, which `owner`
+// made, for the automation, making a run for each trigger on its card that
+// names the webhook. Only an automation that is active or *waiting for
+// credits*, and whose card asks for no more than its caps snapshot agreed
+// to, takes a delivery; the run's admission then decides whether the run
+// goes ahead, as it does for a scheduled run.
+//
+// The card is read under the automation's lock, after its state is known,
+// so the pause, the triggers and the runs all follow the card as it stands
+// against the row as it stands: a card edited back within the snapshot, and
+// resumed, while the delivery waited for the lock is no reason to pause.
 //
 // The webhook must be one the realm can use, which switch-on and resume
 // check (`unusableWebhookProblems`) and which can stop being true while the
@@ -1337,19 +1338,18 @@ export async function takeWebhookDelivery(
   {
     automationId,
     owner,
-    declaration,
-    triggers,
+    webhookPath,
+    readDeclaration,
     slot,
   }: {
     automationId: RealmResourceIdentifier;
     // Who made the incoming webhook the delivery came to.
     owner: string;
-    // The automation's card, as the caller read it.
-    declaration: Pick<
-      AutomationDeclaration,
-      'caps' | 'batchedAI' | 'triggers' | 'realms'
+    webhookPath: string;
+    // Reads the automation's card from the index.
+    readDeclaration: () => Promise<
+      { ok: true; declaration: AutomationDeclaration } | { ok: false }
     >;
-    triggers: string[];
     // Each run's slot: the delivery's (`webhookDeliverySlot`).
     slot: string;
   },
@@ -1380,6 +1380,20 @@ export async function takeWebhookDelivery(
       automation.state !== 'waiting-for-credits'
     ) {
       return { kind: 'skipped', reason: 'not-active', automation };
+    }
+    let read = await readDeclaration();
+    if (!read.ok) {
+      return { kind: 'skipped', reason: 'unreadable', automation };
+    }
+    let { declaration } = read;
+    let triggers = declaration.triggers
+      .filter(
+        (trigger) =>
+          trigger.kind === 'webhook' && trigger.webhookPath === webhookPath,
+      )
+      .map(({ label }) => label);
+    if (triggers.length === 0) {
+      return { kind: 'skipped', reason: 'not-named', automation };
     }
     let exceeded = agreementExceededBy(automation.capsSnapshot, declaration);
     if (exceeded) {
@@ -1417,7 +1431,7 @@ export async function takeWebhookDelivery(
         param(automationId),
       ]);
     }
-    return { kind: 'started', automation, runs };
+    return { kind: 'started', automation, declaration, runs };
   });
 }
 
