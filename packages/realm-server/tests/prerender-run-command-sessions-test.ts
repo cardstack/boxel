@@ -48,8 +48,13 @@ type PageAnswer = {
 
 function makeBrowserStub({ runChannel = true }: { runChannel?: boolean } = {}) {
   let tabs: StubTab[] = [];
-  // A test that sets `answer` has every command's page answer with it.
-  let control: { answer?: (tab: StubTab) => PageAnswer } = {};
+  // A test that sets `answer` has every command's page answer with it. One
+  // that sets `channelGone` has every call through a run channel fail, as
+  // it does once page code reloads the tab.
+  let control: {
+    answer?: (tab: StubTab) => PageAnswer;
+    channelGone?: boolean;
+  } = {};
   let browser = {
     async createBrowserContext() {
       let contextTabs: StubTab[] = [];
@@ -70,10 +75,16 @@ function makeBrowserStub({ runChannel = true }: { runChannel?: boolean } = {}) {
           let channel = runChannel
             ? {
                 deliver(...args: unknown[]) {
+                  if (control.channelGone) {
+                    throw new Error('Execution context was destroyed');
+                  }
                   tab.ended.clear();
                   tab.delivered.push(args);
                 },
                 ended(requestId: string) {
+                  if (control.channelGone) {
+                    throw new Error('Execution context was destroyed');
+                  }
                   let end = tab.ended.get(requestId) ?? null;
                   tab.ended.delete(requestId);
                   return end;
@@ -485,6 +496,57 @@ module(basename(import.meta.filename), function (hooks) {
       second.pool.pageId,
       first.pool.pageId,
       'the next run gets a tab other than the one without a channel',
+    );
+  });
+
+  test('a tab whose run channel stopped answering is dropped from runs, and the next run gets a fresh tab', async function (assert) {
+    let { runner, control, tabs } = await setup();
+    let run = async (id: string) =>
+      await runner.runCommandAttempt({
+        affinityType: 'realm',
+        affinityValue: REALM,
+        auth: JSON.stringify({
+          [REALM]: token({ user: USER, realm: REALM, run: id }),
+        }),
+        command: '@cardstack/boxel-host/tools/run-automation/default',
+        opts: { timeoutMs: COMMAND_TIMEOUT_MS },
+      });
+    let complete = JSON.stringify({
+      data: { type: 'card', attributes: { json: { state: 'complete' } } },
+    });
+
+    // Page code reloads the tab while the run's script runs: the channel's
+    // context is gone by the time the page answers.
+    control.answer = () => {
+      control.channelGone = true;
+      return { status: 'ready', domError: null, cardResultString: complete };
+    };
+    let first = await run('run-reloaded');
+    assert.strictEqual(first.response.status, 'ready');
+    assert.strictEqual(
+      first.response.scriptEnded,
+      undefined,
+      "the run's end couldn't be read, so the answer doesn't say it",
+    );
+
+    control.channelGone = false;
+    let second = await run('run-after-reload');
+    assert.strictEqual(second.pool.pageId, first.pool.pageId);
+    assert.true(
+      second.response.error?.includes('no run channel'),
+      `the next run in that tab runs no automation: ${second.response.error}`,
+    );
+
+    let third = await run('run-on-a-fresh-tab');
+    assert.notStrictEqual(
+      third.pool.pageId,
+      first.pool.pageId,
+      'the run after it gets a fresh tab',
+    );
+    assert.strictEqual(
+      tabs.filter((tab) => tab.delivered.length > 0).length,
+      2,
+      "the fresh tab's channel takes the run's request",
     );
   });
 

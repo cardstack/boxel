@@ -433,15 +433,29 @@ async function flushBefore(
 }
 
 // How a pass's script ended, as the tool reports it through the run channel:
-// `complete` or `waiting`, the outcomes whose staged writes the worker
-// commits or keeps for the run's next pass. An error reports nothing, since
-// the worker keeps nothing of it.
-export function runScriptEndOf(
-  outcome: Pick<AutomationScriptOutcome, 'state'>,
-): 'complete' | 'waiting' | undefined {
-  return outcome.state === 'complete' || outcome.state === 'waiting'
-    ? outcome.state
-    : undefined;
+// `complete` (it finished) or `waiting` (it ended on a batch it sent), the
+// outcomes whose staged writes the worker commits or keeps for the run's
+// next pass. A pass whose script threw reports nothing, since the worker
+// keeps nothing of it, and that includes the `waiting` outcomes a throw
+// becomes when the run's batch wasn't due (`batchNotDue`) or couldn't be
+// read (`batchUnreadable`): the worker tells those from a pass that sent a
+// batch only by flags the page's answer carries, which page code can write.
+export function runScriptEndOf(outcome: {
+  state: AutomationScriptOutcome['state'];
+  batchNotDue?: boolean;
+  batchUnreadable?: boolean;
+}): 'complete' | 'waiting' | undefined {
+  if (outcome.state === 'complete') {
+    return 'complete';
+  }
+  if (
+    outcome.state === 'waiting' &&
+    !outcome.batchNotDue &&
+    !outcome.batchUnreadable
+  ) {
+    return 'waiting';
+  }
+  return undefined;
 }
 
 // `scriptOutcome` for a run in this tab, with `platformFailed` read from

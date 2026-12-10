@@ -134,5 +134,15 @@ module('Unit | run-automation outcome', function () {
     assert.strictEqual(runScriptEndOf({ state: 'complete' }), 'complete');
     assert.strictEqual(runScriptEndOf({ state: 'waiting' }), 'waiting');
     assert.strictEqual(runScriptEndOf({ state: 'error' }), undefined);
+    assert.strictEqual(
+      runScriptEndOf({ state: 'waiting', batchNotDue: true }),
+      undefined,
+      'a pass that threw because its batch was not due',
+    );
+    assert.strictEqual(
+      runScriptEndOf({ state: 'waiting', batchUnreadable: true }),
+      undefined,
+      "a pass that threw because its batch's results couldn't be read",
+    );
   });
 });

@@ -75,8 +75,19 @@ export async function deliverRunRequest(
     return true;
   } catch (e) {
     log.warn("couldn't deliver the run's request through its tab's channel", e);
+    dropRunChannel(page);
     return false;
   }
+}
+
+// A channel whose call failed points at a context the tab no longer has (page
+// code reloaded it, or the page crashed), and no call through it will work
+// again. Dropping it sends the tab's next run down the no-channel path, which
+// retires the tab.
+function dropRunChannel(page: Page) {
+  let handle = channels.get(page);
+  channels.delete(page);
+  void handle?.dispose().catch(() => undefined);
 }
 
 // How the run delivered under `requestId` ended its script, as the host's
@@ -100,6 +111,7 @@ export async function readRunEnd(
     return end === 'complete' || end === 'waiting' ? end : null;
   } catch (e) {
     log.warn("couldn't read how the run ended from its tab's channel", e);
+    dropRunChannel(page);
     return null;
   }
 }

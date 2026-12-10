@@ -2496,8 +2496,11 @@ of storing it. A delivery drops whatever an earlier run in the tab left (an
 untaken request, an unread report). The `command-runner` route takes a
 delivered request (`takeDeliveredRunRequest`) and arms the tool it
 constructs under the request's id (`armRunEnd`). The automation tool reports
-`reportRunEnd(this, end)` when its outcome is `complete` or `waiting`
-(`runScriptEndOf`), after the pass ended with every write it made staged. A
+`reportRunEnd(this, end)` when its outcome is `complete`, or `waiting` on a
+batch the pass sent (`runScriptEndOf`), after the pass ended with every write
+it made staged. A pass whose script threw reports nothing, including the
+`waiting` outcomes a throw becomes (`batchNotDue`, `batchUnreadable`), since
+the worker tells those apart only by flags the page writes. A
 tool page code constructs is never armed, so its report reaches nothing.
 Whatever the page answers, `runCommandAttempt` reads `ended(requestId)`
 through the handle (`readRunEnd`, read once), so no report outlives its
