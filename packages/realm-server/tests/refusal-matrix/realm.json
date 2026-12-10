@@ -596,6 +596,17 @@
     }
   },
   "answers": {
+    "0018168d88": {
+      "status": 401,
+      "headers": "7ac87b2536",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <realm>/_invalidate",
+        "warn realm: auth failed for POST <realm>/_invalidate (accept: application/vnd.api+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> POST application/vnd.api+json <realm>/_invalidate: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "010f2c68a4": {
       "status": 401,
       "headers": "f9d70d3041",
@@ -1196,6 +1207,17 @@
       ],
       "telemetry": []
     },
+    "0e42d365a2": {
+      "status": 401,
+      "headers": "7ac87b2536",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+json <realm>/",
+        "warn realm: auth failed for POST <realm>/ (accept: application/vnd.card+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> POST application/vnd.card+json <realm>/: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "0e72ef9acd": {
       "status": 200,
       "headers": "64f95b749d",
@@ -1222,6 +1244,17 @@
         "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
         "warn realm: auth failed for PATCH <realm>/person-1 (accept: application/vnd.card+json), for user @matrix-owner:localhost token permissions do not match realm permissions for user. token permissions: undefined, user's realm permissions: [\"read\",\"realm-owner\",\"write\"]",
         "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "0f3837139b": {
+      "status": 401,
+      "headers": "f9d70d3041",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.card+source <realm>/person-1.json",
+        "warn realm: auth failed for GET <realm>/person-1.json (accept: application/vnd.card+source), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> GET application/vnd.card+source <realm>/person-1.json: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -1327,6 +1360,17 @@
         "info realm:requests: <-- POST application/json <realm>/_session",
         "warn realm: run-token call POST <realm>/_session refused: run <uuid> is in realm <private>/, not <realm>/",
         "info realm:requests: --> POST application/json <realm>/_session: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "11565f795f": {
+      "status": 401,
+      "headers": "f9d70d3041",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <realm>/",
+        "warn realm: auth failed for GET <realm>/ (accept: application/vnd.api+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> GET application/vnd.api+json <realm>/: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -1577,6 +1621,17 @@
       ],
       "telemetry": []
     },
+    "16e3da21b0": {
+      "status": 401,
+      "headers": "7ac87b2536",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <realm>/_run-commit-check",
+        "warn realm: auth failed for POST <realm>/_run-commit-check (accept: application/vnd.api+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> POST application/vnd.api+json <realm>/_run-commit-check: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "16fabc424d": {
       "status": 401,
       "headers": "8643503448",
@@ -1665,6 +1720,17 @@
         "info realm:requests: <-- GET application/vnd.api+json <realm>/_permissions",
         "warn realm: auth failed for GET <realm>/_permissions (accept: application/vnd.api+json), diagnostic session a-mint attempted administer; diagnostic sessions are read-only",
         "info realm:requests: --> GET application/vnd.api+json <realm>/_permissions: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "18e123f07f": {
+      "status": 401,
+      "headers": "7ac87b2536",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- PATCH application/vnd.api+json <realm>/_permissions",
+        "warn realm: auth failed for PATCH <realm>/_permissions (accept: application/vnd.api+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> PATCH application/vnd.api+json <realm>/_permissions: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -1854,6 +1920,17 @@
       "logs": [
         "info realm:requests: <-- POST application/json <realm>/_session",
         "info realm:requests: --> POST application/json <realm>/_session: 400 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "1af4fff661": {
+      "status": 401,
+      "headers": "f9d70d3041",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <realm>/_atomic",
+        "warn realm: auth failed for POST <realm>/_atomic (accept: application/vnd.api+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> POST application/vnd.api+json <realm>/_atomic: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -2112,6 +2189,17 @@
         "info realm:requests: <-- POST application/vnd.api+json <realm>/_invalidate",
         "warn realm: JWT verification failed for POST <realm>/_invalidate (accept: application/vnd.api+json): jwt expired, expired at <time>",
         "info realm:requests: --> POST application/vnd.api+json <realm>/_invalidate: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "21f7bf0795": {
+      "status": 401,
+      "headers": "af1a7e0ee6",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST text/plain <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: text/plain), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> POST text/plain <realm>/sample.md: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -2418,6 +2506,17 @@
       ],
       "telemetry": []
     },
+    "2918879742": {
+      "status": 401,
+      "headers": "f9d70d3041",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+json <realm>/no-such-card",
+        "warn realm: auth failed for DELETE <realm>/no-such-card (accept: application/vnd.card+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "2939f296fc": {
       "status": 401,
       "headers": "f9d70d3041",
@@ -2666,6 +2765,17 @@
         "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
         "warn realm: run-token call POST <realm>/_operations refused: run <uuid> is in realm <private>/, not <realm>/",
         "info realm:requests: --> POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "2c09ec652a": {
+      "status": 401,
+      "headers": "f9d70d3041",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.card+json <realm>/person-1",
+        "warn realm: auth failed for GET <realm>/person-1 (accept: application/vnd.card+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> GET application/vnd.card+json <realm>/person-1: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -3042,6 +3152,17 @@
       "logs": [
         "info realm:requests: <-- GET application/vnd.api+json <realm>/_info",
         "warn realm: auth failed for GET <realm>/_info (accept: application/vnd.api+json), for user @matrix-owner:localhost token permissions do not match realm permissions for user. token permissions: undefined, user's realm permissions: [\"read\",\"realm-owner\",\"write\"]",
+        "info realm:requests: --> GET application/vnd.api+json <realm>/_info: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "3512a90759": {
+      "status": 401,
+      "headers": "f9d70d3041",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <realm>/_info",
+        "warn realm: auth failed for GET <realm>/_info (accept: application/vnd.api+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
         "info realm:requests: --> GET application/vnd.api+json <realm>/_info: 401 dur=<n>"
       ],
       "telemetry": []
@@ -3814,6 +3935,17 @@
       "logs": [
         "info realm:requests: <-- GET application/vnd.card+source <realm>/person-1.json",
         "info realm:requests: --> GET application/vnd.card+source <realm>/person-1.json: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "43154d8f19": {
+      "status": 403,
+      "headers": "921c69c749",
+      "body": "Render sessions are read-only",
+      "logs": [
+        "info realm:requests: <-- POST text/plain <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: text/plain), render session for user @matrix-owner:localhost attempted write; render sessions are read-only",
+        "info realm:requests: --> POST text/plain <realm>/sample.md: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -5051,6 +5183,17 @@
       ],
       "telemetry": []
     },
+    "5e0415a74e": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Render sessions are read-only",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
+        "warn realm: auth failed for POST <realm>/_operations (accept: application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\"), render session for user @matrix-owner:localhost attempted write; render sessions are read-only",
+        "info realm:requests: --> POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "5e15556006": {
       "status": 401,
       "headers": "e47ded3ed9",
@@ -5092,6 +5235,17 @@
         "info realm: OAuth token refused for POST <realm>/_session, client boxel-cli, run-command tab token: route not mapped",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"route-not-mapped\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: route not mapped, Boxel API realm route, client boxel-cli\"}",
         "info realm:requests: --> POST application/json <realm>/_session: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "5f67ad84a2": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Render sessions are read-only",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <realm>/_run-commit-check",
+        "warn realm: auth failed for POST <realm>/_run-commit-check (accept: application/vnd.api+json), render session for user @matrix-owner:localhost attempted write; render sessions are read-only",
+        "info realm:requests: --> POST application/vnd.api+json <realm>/_run-commit-check: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -5168,6 +5322,17 @@
       "logs": [],
       "telemetry": []
     },
+    "60b5d79269": {
+      "status": 401,
+      "headers": "7ac87b2536",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+json <realm>/no-such-card",
+        "warn realm: auth failed for DELETE <realm>/no-such-card (accept: application/vnd.card+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "60ec611020": {
       "status": 403,
       "headers": "c814fa5239",
@@ -5198,6 +5363,17 @@
         "info realm:requests: <-- POST application/vnd.card+json <realm>/",
         "warn realm: auth failed for POST <realm>/ (accept: application/vnd.card+json), for user @matrix-reader:localhost permissions insufficient. requires write, but user permissions: [\"read\"]",
         "info realm:requests: --> POST application/vnd.card+json <realm>/: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "62e68bf197": {
+      "status": 401,
+      "headers": "f9d70d3041",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- PATCH application/vnd.api+json <realm>/_permissions",
+        "warn realm: auth failed for PATCH <realm>/_permissions (accept: application/vnd.api+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> PATCH application/vnd.api+json <realm>/_permissions: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -5502,6 +5678,17 @@
         "info realm:requests: <-- GET application/vnd.card+source <realm>/person-1.json",
         "info diagnostic-render: diagnostic session a-mint read GET <realm>/person-1.json as @matrix-reader:localhost; minted for card <realm>/person-1, operator note: \"refusal matrix\"",
         "info realm:requests: --> GET application/vnd.card+source <realm>/person-1.json: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "6a9166476f": {
+      "status": 401,
+      "headers": "f9d70d3041",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/json <realm>/_capabilities",
+        "warn realm: auth failed for POST <realm>/_capabilities (accept: application/json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> POST application/json <realm>/_capabilities: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -5993,6 +6180,17 @@
       ],
       "telemetry": []
     },
+    "756eb62270": {
+      "status": 401,
+      "headers": "f9d70d3041",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- GET application/json <realm>/_automations",
+        "warn realm: auth failed for GET <realm>/_automations (accept: application/json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> GET application/json <realm>/_automations: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "75fd871fd5": {
       "status": 401,
       "headers": "f9d70d3041",
@@ -6213,6 +6411,17 @@
         "info realm:requests: <-- POST application/vnd.api+json <realm>/_invalidate",
         "warn realm: JWT verification failed for POST <realm>/_invalidate (accept: application/vnd.api+json): invalid token",
         "info realm:requests: --> POST application/vnd.api+json <realm>/_invalidate: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "79e7e22051": {
+      "status": 401,
+      "headers": "7ac87b2536",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
+        "warn realm: auth failed for PATCH <realm>/person-1 (accept: application/vnd.card+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -6689,6 +6898,17 @@
       ],
       "telemetry": []
     },
+    "845743c96d": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Render sessions are read-only",
+      "logs": [
+        "info realm:requests: <-- PATCH application/vnd.api+json <realm>/_permissions",
+        "warn realm: auth failed for PATCH <realm>/_permissions (accept: application/vnd.api+json), render session for user @matrix-owner:localhost attempted administer; render sessions are read-only",
+        "info realm:requests: --> PATCH application/vnd.api+json <realm>/_permissions: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "8465a67d63": {
       "status": 401,
       "headers": "af1a7e0ee6",
@@ -6945,6 +7165,17 @@
       ],
       "telemetry": []
     },
+    "8b2408c4ee": {
+      "status": 401,
+      "headers": "f9d70d3041",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+json <realm>/",
+        "warn realm: auth failed for POST <realm>/ (accept: application/vnd.card+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> POST application/vnd.card+json <realm>/: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "8b4d5dbecc": {
       "status": 200,
       "headers": "e4c26bb3b9",
@@ -7040,6 +7271,17 @@
       ],
       "telemetry": []
     },
+    "8cc27f4b66": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Render sessions are read-only",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <realm>/_permissions",
+        "warn realm: auth failed for GET <realm>/_permissions (accept: application/vnd.api+json), render session for user @matrix-owner:localhost attempted administer; render sessions are read-only",
+        "info realm:requests: --> GET application/vnd.api+json <realm>/_permissions: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "8d6b089379": {
       "status": 401,
       "headers": "e47ded3ed9",
@@ -7087,6 +7329,17 @@
         "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
         "warn realm: run-token call QUERY <realm>/_operations refused: run <uuid> attempt 1: not-running (state complete, attempt 1)",
         "info realm:requests: --> QUERY application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "8e20342de0": {
+      "status": 401,
+      "headers": "f9d70d3041",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
+        "warn realm: auth failed for POST <realm>/_operations (accept: application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\"), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -7176,6 +7429,28 @@
         "info realm: OAuth token refused for POST <realm>/_atomic, client boxel-cli: insufficient scope",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"insufficient-scope\",\"resource\":\"Boxel API\",\"client\":\"boxel-cli\",\"grant\":\"<pseudonym>\",\"user\":\"<pseudonym>\",\"message\":\"token refused: insufficient scope, Boxel API realm route, client boxel-cli\"}",
         "info realm:requests: --> POST application/vnd.api+json <realm>/_atomic: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "8f52610805": {
+      "status": 401,
+      "headers": "7ac87b2536",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <realm>/_atomic",
+        "warn realm: auth failed for POST <realm>/_atomic (accept: application/vnd.api+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> POST application/vnd.api+json <realm>/_atomic: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "8f6217f45c": {
+      "status": 401,
+      "headers": "7ac87b2536",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
+        "warn realm: auth failed for POST <realm>/_operations (accept: application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\"), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -7516,6 +7791,17 @@
         "info realm:requests: <-- GET application/vnd.card+json <realm>/person-1",
         "warn realm: auth failed for GET <realm>/person-1 (accept: application/vnd.card+json), for user @matrix-stranger:localhost permissions insufficient. requires read, but user permissions: []",
         "info realm:requests: --> GET application/vnd.card+json <realm>/person-1: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "985222cf54": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Render sessions are read-only",
+      "logs": [
+        "info realm:requests: <-- DELETE application/vnd.card+json <realm>/no-such-card",
+        "warn realm: auth failed for DELETE <realm>/no-such-card (accept: application/vnd.card+json), render session for user @matrix-owner:localhost attempted write; render sessions are read-only",
+        "info realm:requests: --> DELETE application/vnd.card+json <realm>/no-such-card: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -8203,6 +8489,17 @@
       "logs": [],
       "telemetry": []
     },
+    "a7d83d5363": {
+      "status": 401,
+      "headers": "f9d70d3041",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <realm>/_permissions",
+        "warn realm: auth failed for GET <realm>/_permissions (accept: application/vnd.api+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> GET application/vnd.api+json <realm>/_permissions: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "a8d219539c": {
       "status": 401,
       "headers": "7ac87b2536",
@@ -8583,6 +8880,17 @@
       ],
       "telemetry": []
     },
+    "b136ba7abf": {
+      "status": 401,
+      "headers": "f9d70d3041",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <realm>/_invalidate",
+        "warn realm: auth failed for POST <realm>/_invalidate (accept: application/vnd.api+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> POST application/vnd.api+json <realm>/_invalidate: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "b16e9af9c0": {
       "status": 401,
       "headers": "f9d70d3041",
@@ -8916,6 +9224,17 @@
       ],
       "telemetry": []
     },
+    "b7731b255f": {
+      "status": 401,
+      "headers": "f9d70d3041",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations",
+        "warn realm: auth failed for QUERY <realm>/_operations (accept: application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\"), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> QUERY application/vnd.api+json;ext=\"https://boxel.ai/ext/operations\" <realm>/_operations: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "b81fb8d11c": {
       "status": 403,
       "headers": "7dd969dcfc",
@@ -8923,6 +9242,17 @@
       "logs": [
         "info realm:requests: <-- GET image/png <realm>/_capture/person-1",
         "info realm:requests: --> GET image/png <realm>/_capture/person-1: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "b835f127e1": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Render sessions are read-only",
+      "logs": [
+        "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
+        "warn realm: auth failed for PATCH <realm>/person-1 (accept: application/vnd.card+json), render session for user @matrix-owner:localhost attempted write; render sessions are read-only",
+        "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -9072,6 +9402,17 @@
       ],
       "telemetry": []
     },
+    "bc821d0b09": {
+      "status": 401,
+      "headers": "7ac87b2536",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <realm>/_permissions",
+        "warn realm: auth failed for GET <realm>/_permissions (accept: application/vnd.api+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> GET application/vnd.api+json <realm>/_permissions: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "bdb04a6920": {
       "status": 401,
       "headers": "7ac87b2536",
@@ -9168,6 +9509,17 @@
         "info realm:requests: <-- GET application/vnd.api+json <realm>/_permissions",
         "warn realm: auth failed for GET <realm>/_permissions (accept: application/vnd.api+json), for user @matrix-owner:localhost token permissions do not match realm permissions for user. token permissions: undefined, user's realm permissions: [\"read\",\"realm-owner\",\"write\"]",
         "info realm:requests: --> GET application/vnd.api+json <realm>/_permissions: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "be826d7281": {
+      "status": 401,
+      "headers": "f9d70d3041",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <realm>/_run-commit-check",
+        "warn realm: auth failed for POST <realm>/_run-commit-check (accept: application/vnd.api+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> POST application/vnd.api+json <realm>/_run-commit-check: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -9290,6 +9642,17 @@
         "info realm:requests: <-- GET application/vnd.api+json <realm>/_info",
         "warn realm: run-token call GET <realm>/_info refused: the sessions of @matrix-revoked:localhost, whom run <uuid> acts as, were revoked after the token was minted",
         "info realm:requests: --> GET application/vnd.api+json <realm>/_info: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "c046f62ed9": {
+      "status": 401,
+      "headers": "f9d70d3041",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+json <realm>/_search",
+        "warn realm: auth failed for QUERY <realm>/_search (accept: application/vnd.card+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> QUERY application/vnd.card+json <realm>/_search: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -10020,6 +10383,17 @@
       ],
       "telemetry": []
     },
+    "d1b3e52e07": {
+      "status": 401,
+      "headers": "f9d70d3041",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- GET application/vnd.api+json <realm>/_mtimes",
+        "warn realm: auth failed for GET <realm>/_mtimes (accept: application/vnd.api+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> GET application/vnd.api+json <realm>/_mtimes: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "d1d83a6ab3": {
       "status": 400,
       "headers": "aaf1238cf2",
@@ -10165,6 +10539,17 @@
         "info realm:requests: <-- GET application/vnd.api+json <realm>/_mtimes",
         "info diagnostic-render: diagnostic session a-mint presented on GET <realm>/_mtimes as @matrix-reader:localhost; minted for card <realm>/person-1, operator note: \"refusal matrix\"",
         "info realm:requests: --> GET application/vnd.api+json <realm>/_mtimes: 200 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "d6c8560ca7": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Render sessions are read-only",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <realm>/_invalidate",
+        "warn realm: auth failed for POST <realm>/_invalidate (accept: application/vnd.api+json), render session for user @matrix-owner:localhost attempted write; render sessions are read-only",
+        "info realm:requests: --> POST application/vnd.api+json <realm>/_invalidate: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -10321,6 +10706,17 @@
       ],
       "telemetry": []
     },
+    "d92a60ce95": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Render sessions are read-only",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.card+json <realm>/",
+        "warn realm: auth failed for POST <realm>/ (accept: application/vnd.card+json), render session for user @matrix-owner:localhost attempted write; render sessions are read-only",
+        "info realm:requests: --> POST application/vnd.card+json <realm>/: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "d95ad89166": {
       "status": 401,
       "headers": "7ac87b2536",
@@ -10414,6 +10810,17 @@
         "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
         "warn realm: JWT verification failed for PATCH <realm>/person-1 (accept: application/vnd.card+json): an operator token is not a realm session",
         "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "dd1ecfd541": {
+      "status": 401,
+      "headers": "8643503448",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- GET image/png <realm>/_capture/person-1",
+        "warn realm: auth failed for GET <realm>/_capture/person-1 (accept: image/png), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> GET image/png <realm>/_capture/person-1: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -10878,6 +11285,17 @@
       ],
       "telemetry": []
     },
+    "e6aac24ec2": {
+      "status": 401,
+      "headers": "8643503448",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- POST text/plain <realm>/sample.md",
+        "warn realm: auth failed for POST <realm>/sample.md (accept: text/plain), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> POST text/plain <realm>/sample.md: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "e6d4b4c8d5": {
       "status": 401,
       "headers": "7ac87b2536",
@@ -11111,6 +11529,17 @@
         "info realm:requests: <-- POST application/json <realm>/_capabilities",
         "warn realm: run-token call POST <realm>/_capabilities refused: run <uuid> acts as the realm's own user, which no run may (ADR 026 §1.5)",
         "info realm:requests: --> POST application/json <realm>/_capabilities: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "ec1c79fb44": {
+      "status": 401,
+      "headers": "f9d70d3041",
+      "body": "Token invalid",
+      "logs": [
+        "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
+        "warn realm: auth failed for PATCH <realm>/person-1 (accept: application/vnd.card+json), session for user @matrix-owner:localhost carries realmAuthority but is neither a render session nor a diagnostic session",
+        "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 401 dur=<n>"
       ],
       "telemetry": []
     },
@@ -11558,6 +11987,17 @@
         "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
         "warn realm: JWT verification failed for PATCH <realm>/person-1 (accept: application/vnd.card+json): invalid token",
         "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "f541b4484d": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Render sessions are read-only",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <realm>/_atomic",
+        "warn realm: auth failed for POST <realm>/_atomic (accept: application/vnd.api+json), render session for user @matrix-owner:localhost attempted write; render sessions are read-only",
+        "info realm:requests: --> POST application/vnd.api+json <realm>/_atomic: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -12173,6 +12613,7 @@
         "operator token: system-keys": "4a687859e6",
         "realm session: expired": "4e9a51eefe",
         "realm session: owner": "3878b9563d",
+        "realm session: owner, carrying realm authority": "2918879742",
         "realm session: reader": "8208388e74",
         "realm session: revoked": "59c642ab14",
         "realm session: stale permissions": "b95305ee70",
@@ -12184,7 +12625,7 @@
         "realm-server session: owner": "592bc5c344",
         "realm-server session: revoked": "59c642ab14",
         "realm's own Matrix user": "3878b9563d",
-        "render session: owner": "3878b9563d",
+        "render session: owner": "985222cf54",
         "webhook signature": "ecdb378d1d"
       },
       "GET /_automations": {
@@ -12215,6 +12656,7 @@
         "operator token: system-keys": "f72278271b",
         "realm session: expired": "77f0c4273f",
         "realm session: owner": "0e20965c73",
+        "realm session: owner, carrying realm authority": "756eb62270",
         "realm session: reader": "0e20965c73",
         "realm session: revoked": "ad3150ad2f",
         "realm session: stale permissions": "6c27c2b361",
@@ -12257,6 +12699,7 @@
         "operator token: system-keys": "b38f1087dd",
         "realm session: expired": "a1f368a6b6",
         "realm session: owner": "cbf115ec31",
+        "realm session: owner, carrying realm authority": "dd1ecfd541",
         "realm session: reader": "cbf115ec31",
         "realm session: revoked": "713b68b26c",
         "realm session: stale permissions": "553df13c26",
@@ -12299,6 +12742,7 @@
         "operator token: system-keys": "99a272aa2d",
         "realm session: expired": "c5438d87e8",
         "realm session: owner": "dbeb20afc0",
+        "realm session: owner, carrying realm authority": "3512a90759",
         "realm session: reader": "dbeb20afc0",
         "realm session: revoked": "aef3f33872",
         "realm session: stale permissions": "93f82df140",
@@ -12341,6 +12785,7 @@
         "operator token: system-keys": "4a92f66a92",
         "realm session: expired": "810882d095",
         "realm session: owner": "793ac83294",
+        "realm session: owner, carrying realm authority": "d1b3e52e07",
         "realm session: reader": "793ac83294",
         "realm session: revoked": "a4115d9b71",
         "realm session: stale permissions": "8a32ab1b88",
@@ -12383,6 +12828,7 @@
         "operator token: system-keys": "86372f3f97",
         "realm session: expired": "079662dbe2",
         "realm session: owner": "9ca1e2b7e9",
+        "realm session: owner, carrying realm authority": "a7d83d5363",
         "realm session: reader": "483f2b8bbf",
         "realm session: revoked": "d124ca760a",
         "realm session: stale permissions": "8e8fb426a7",
@@ -12394,7 +12840,7 @@
         "realm-server session: owner": "3d36c52532",
         "realm-server session: revoked": "d124ca760a",
         "realm's own Matrix user": "9ca1e2b7e9",
-        "render session: owner": "9ca1e2b7e9",
+        "render session: owner": "8cc27f4b66",
         "webhook signature": "40af3f89d6"
       },
       "GET /_readiness-check": {
@@ -12425,6 +12871,7 @@
         "operator token: system-keys": "f6cf5fcd08",
         "realm session: expired": "f6cf5fcd08",
         "realm session: owner": "f6cf5fcd08",
+        "realm session: owner, carrying realm authority": "f6cf5fcd08",
         "realm session: reader": "f6cf5fcd08",
         "realm session: revoked": "f6cf5fcd08",
         "realm session: stale permissions": "f6cf5fcd08",
@@ -12467,6 +12914,7 @@
         "operator token: system-keys": "755de72e21",
         "realm session: expired": "f1da794f47",
         "realm session: owner": "cda1bceb3b",
+        "realm session: owner, carrying realm authority": "11565f795f",
         "realm session: reader": "cda1bceb3b",
         "realm session: revoked": "d8d4605b51",
         "realm session: stale permissions": "f7959e91ce",
@@ -12509,6 +12957,7 @@
         "operator token: system-keys": "2b6c6e0241",
         "realm session: expired": "b76750537b",
         "realm session: owner": "028331c45b",
+        "realm session: owner, carrying realm authority": "2c09ec652a",
         "realm session: reader": "028331c45b",
         "realm session: revoked": "39b2b0e2c6",
         "realm session: stale permissions": "1de9c27289",
@@ -12551,6 +13000,7 @@
         "operator token: system-keys": "2da83d4436",
         "realm session: expired": "95171c1535",
         "realm session: owner": "1246372d61",
+        "realm session: owner, carrying realm authority": "0f3837139b",
         "realm session: reader": "1246372d61",
         "realm session: revoked": "12eecd87bc",
         "realm session: stale permissions": "ee2545b038",
@@ -12593,6 +13043,7 @@
         "operator token: system-keys": "e25b4a0765",
         "realm session: expired": "e25b4a0765",
         "realm session: owner": "0242cc2046",
+        "realm session: owner, carrying realm authority": "e25b4a0765",
         "realm session: reader": "0242cc2046",
         "realm session: revoked": "e25b4a0765",
         "realm session: stale permissions": "e25b4a0765",
@@ -12635,6 +13086,7 @@
         "operator token: system-keys": "d07614c137",
         "realm session: expired": "d07614c137",
         "realm session: owner": "4fbe2b1ab8",
+        "realm session: owner, carrying realm authority": "d07614c137",
         "realm session: reader": "4fbe2b1ab8",
         "realm session: revoked": "d07614c137",
         "realm session: stale permissions": "d07614c137",
@@ -12677,6 +13129,7 @@
         "operator token: system-keys": "3cf94b40fa",
         "realm session: expired": "3cf94b40fa",
         "realm session: owner": "71395f8c75",
+        "realm session: owner, carrying realm authority": "3cf94b40fa",
         "realm session: reader": "71395f8c75",
         "realm session: revoked": "3cf94b40fa",
         "realm session: stale permissions": "3cf94b40fa",
@@ -12719,6 +13172,7 @@
         "operator token: system-keys": "b5fc0576c8",
         "realm session: expired": "6eaaba9c9b",
         "realm session: owner": "ee6829703c",
+        "realm session: owner, carrying realm authority": "62e68bf197",
         "realm session: reader": "23de001523",
         "realm session: revoked": "8bc20bae6d",
         "realm session: stale permissions": "15b9bbc4eb",
@@ -12730,7 +13184,7 @@
         "realm-server session: owner": "8a22af8018",
         "realm-server session: revoked": "8bc20bae6d",
         "realm's own Matrix user": "ee6829703c",
-        "render session: owner": "ee6829703c",
+        "render session: owner": "845743c96d",
         "webhook signature": "a62755002b"
       },
       "PATCH card+json": {
@@ -12761,6 +13215,7 @@
         "operator token: system-keys": "dc83845cea",
         "realm session: expired": "e1bbc47ceb",
         "realm session: owner": "8b7826a834",
+        "realm session: owner, carrying realm authority": "ec1c79fb44",
         "realm session: reader": "c5018294d9",
         "realm session: revoked": "bf53d10ec9",
         "realm session: stale permissions": "d6d568555a",
@@ -12772,7 +13227,7 @@
         "realm-server session: owner": "29ffb6c829",
         "realm-server session: revoked": "bf53d10ec9",
         "realm's own Matrix user": "8b7826a834",
-        "render session: owner": "8b7826a834",
+        "render session: owner": "b835f127e1",
         "webhook signature": "9938e948a5"
       },
       "POST /_atomic": {
@@ -12803,6 +13258,7 @@
         "operator token: system-keys": "8a46200bca",
         "realm session: expired": "64915ed0fd",
         "realm session: owner": "f499433835",
+        "realm session: owner, carrying realm authority": "1af4fff661",
         "realm session: reader": "32960d944a",
         "realm session: revoked": "141a02e5d8",
         "realm session: stale permissions": "93b790a013",
@@ -12814,7 +13270,7 @@
         "realm-server session: owner": "bdc9979a7d",
         "realm-server session: revoked": "141a02e5d8",
         "realm's own Matrix user": "f499433835",
-        "render session: owner": "f499433835",
+        "render session: owner": "f541b4484d",
         "webhook signature": "a0f7f6b1ae"
       },
       "POST /_capabilities": {
@@ -12845,6 +13301,7 @@
         "operator token: system-keys": "b486995973",
         "realm session: expired": "46d812bbf3",
         "realm session: owner": "ca9e212052",
+        "realm session: owner, carrying realm authority": "6a9166476f",
         "realm session: reader": "ca9e212052",
         "realm session: revoked": "bec781fa6c",
         "realm session: stale permissions": "1f5fe4fade",
@@ -12887,6 +13344,7 @@
         "operator token: system-keys": "cfc4e79d16",
         "realm session: expired": "ccd5471731",
         "realm session: owner": "f74e9f347e",
+        "realm session: owner, carrying realm authority": "b136ba7abf",
         "realm session: reader": "727f6a1cde",
         "realm session: revoked": "321295d462",
         "realm session: stale permissions": "29f041e179",
@@ -12898,7 +13356,7 @@
         "realm-server session: owner": "110c22434f",
         "realm-server session: revoked": "321295d462",
         "realm's own Matrix user": "f74e9f347e",
-        "render session: owner": "f74e9f347e",
+        "render session: owner": "d6c8560ca7",
         "webhook signature": "07f054d05e"
       },
       "POST /_operations": {
@@ -12929,6 +13387,7 @@
         "operator token: system-keys": "ef3d4ad916",
         "realm session: expired": "aad5a1166a",
         "realm session: owner": "1d7d07a80d",
+        "realm session: owner, carrying realm authority": "8e20342de0",
         "realm session: reader": "317a7ac741",
         "realm session: revoked": "29988b29d8",
         "realm session: stale permissions": "7e84a9b3e6",
@@ -12940,7 +13399,7 @@
         "realm-server session: owner": "60feeb6ee2",
         "realm-server session: revoked": "29988b29d8",
         "realm's own Matrix user": "1d7d07a80d",
-        "render session: owner": "1d7d07a80d",
+        "render session: owner": "5e0415a74e",
         "webhook signature": "f0237a1afe"
       },
       "POST /_run-commit-check": {
@@ -12971,6 +13430,7 @@
         "operator token: system-keys": "b9608cd419",
         "realm session: expired": "a73dd5a834",
         "realm session: owner": "817fb5fde6",
+        "realm session: owner, carrying realm authority": "be826d7281",
         "realm session: reader": "b4711fd819",
         "realm session: revoked": "808f0290f8",
         "realm session: stale permissions": "010f2c68a4",
@@ -12982,7 +13442,7 @@
         "realm-server session: owner": "323fd565c0",
         "realm-server session: revoked": "808f0290f8",
         "realm's own Matrix user": "817fb5fde6",
-        "render session: owner": "817fb5fde6",
+        "render session: owner": "5f67ad84a2",
         "webhook signature": "a219cf4763"
       },
       "POST /_session": {
@@ -13013,6 +13473,7 @@
         "operator token: system-keys": "1af311f93e",
         "realm session: expired": "1af311f93e",
         "realm session: owner": "1af311f93e",
+        "realm session: owner, carrying realm authority": "1af311f93e",
         "realm session: reader": "1af311f93e",
         "realm session: revoked": "1af311f93e",
         "realm session: stale permissions": "1af311f93e",
@@ -13055,6 +13516,7 @@
         "operator token: system-keys": "7762ae86e2",
         "realm session: expired": "e7006bebb3",
         "realm session: owner": "7e2c5cec5c",
+        "realm session: owner, carrying realm authority": "8b2408c4ee",
         "realm session: reader": "618a5c7e10",
         "realm session: revoked": "b3412f02fc",
         "realm session: stale permissions": "b19bf373fa",
@@ -13066,7 +13528,7 @@
         "realm-server session: owner": "eb2bc8bfdd",
         "realm-server session: revoked": "b3412f02fc",
         "realm's own Matrix user": "7e2c5cec5c",
-        "render session: owner": "7e2c5cec5c",
+        "render session: owner": "d92a60ce95",
         "webhook signature": "bfb2eeff51"
       },
       "POST with no route": {
@@ -13097,6 +13559,7 @@
         "operator token: system-keys": "f41961ca68",
         "realm session: expired": "8379add2af",
         "realm session: owner": "5ea3efff96",
+        "realm session: owner, carrying realm authority": "e6aac24ec2",
         "realm session: reader": "e5a223e2a2",
         "realm session: revoked": "b21d93d055",
         "realm session: stale permissions": "ba44b9a016",
@@ -13108,7 +13571,7 @@
         "realm-server session: owner": "e66d42e4cf",
         "realm-server session: revoked": "b21d93d055",
         "realm's own Matrix user": "5ea3efff96",
-        "render session: owner": "5ea3efff96",
+        "render session: owner": "43154d8f19",
         "webhook signature": "25b2150c09"
       },
       "QUERY /_operations": {
@@ -13139,6 +13602,7 @@
         "operator token: system-keys": "bfb3d8a8fc",
         "realm session: expired": "52d006717e",
         "realm session: owner": "1fdf91c86a",
+        "realm session: owner, carrying realm authority": "b7731b255f",
         "realm session: reader": "1fdf91c86a",
         "realm session: revoked": "1a9789d926",
         "realm session: stale permissions": "c5099c115d",
@@ -13181,6 +13645,7 @@
         "operator token: system-keys": "4035575024",
         "realm session: expired": "865dc0e868",
         "realm session: owner": "c51eec476f",
+        "realm session: owner, carrying realm authority": "c046f62ed9",
         "realm session: reader": "c51eec476f",
         "realm session: revoked": "181b977835",
         "realm session: stale permissions": "32c3ab8647",
@@ -13225,6 +13690,7 @@
         "operator token: system-keys": "ea84368fed",
         "realm session: expired": "44cc540533",
         "realm session: owner": "39138e632e",
+        "realm session: owner, carrying realm authority": "60b5d79269",
         "realm session: reader": "8208388e74",
         "realm session: revoked": "f69fdef560",
         "realm session: stale permissions": "57e77f727f",
@@ -13236,7 +13702,7 @@
         "realm-server session: owner": "ec716ca515",
         "realm-server session: revoked": "f69fdef560",
         "realm's own Matrix user": "39138e632e",
-        "render session: owner": "39138e632e",
+        "render session: owner": "985222cf54",
         "webhook signature": "a3cb35ba7c"
       },
       "GET /_automations": {
@@ -13267,6 +13733,7 @@
         "operator token: system-keys": "d19e0c4b63",
         "realm session: expired": "d19e0c4b63",
         "realm session: owner": "d19e0c4b63",
+        "realm session: owner, carrying realm authority": "d19e0c4b63",
         "realm session: reader": "d19e0c4b63",
         "realm session: revoked": "d19e0c4b63",
         "realm session: stale permissions": "d19e0c4b63",
@@ -13309,6 +13776,7 @@
         "operator token: system-keys": "b81fb8d11c",
         "realm session: expired": "b81fb8d11c",
         "realm session: owner": "b81fb8d11c",
+        "realm session: owner, carrying realm authority": "b81fb8d11c",
         "realm session: reader": "b81fb8d11c",
         "realm session: revoked": "b81fb8d11c",
         "realm session: stale permissions": "b81fb8d11c",
@@ -13351,6 +13819,7 @@
         "operator token: system-keys": "2b7f928503",
         "realm session: expired": "2b7f928503",
         "realm session: owner": "2b7f928503",
+        "realm session: owner, carrying realm authority": "2b7f928503",
         "realm session: reader": "2b7f928503",
         "realm session: revoked": "2b7f928503",
         "realm session: stale permissions": "2b7f928503",
@@ -13393,6 +13862,7 @@
         "operator token: system-keys": "97635402f9",
         "realm session: expired": "97635402f9",
         "realm session: owner": "97635402f9",
+        "realm session: owner, carrying realm authority": "97635402f9",
         "realm session: reader": "97635402f9",
         "realm session: revoked": "97635402f9",
         "realm session: stale permissions": "97635402f9",
@@ -13435,6 +13905,7 @@
         "operator token: system-keys": "7b713074a0",
         "realm session: expired": "bf55a707cc",
         "realm session: owner": "07730a98a3",
+        "realm session: owner, carrying realm authority": "bc821d0b09",
         "realm session: reader": "483f2b8bbf",
         "realm session: revoked": "7df512c8b7",
         "realm session: stale permissions": "2afcfc5c25",
@@ -13446,7 +13917,7 @@
         "realm-server session: owner": "be79379046",
         "realm-server session: revoked": "7df512c8b7",
         "realm's own Matrix user": "07730a98a3",
-        "render session: owner": "07730a98a3",
+        "render session: owner": "8cc27f4b66",
         "webhook signature": "78c4df31e2"
       },
       "GET /_readiness-check": {
@@ -13477,6 +13948,7 @@
         "operator token: system-keys": "5bef165857",
         "realm session: expired": "5bef165857",
         "realm session: owner": "5bef165857",
+        "realm session: owner, carrying realm authority": "5bef165857",
         "realm session: reader": "5bef165857",
         "realm session: revoked": "5bef165857",
         "realm session: stale permissions": "5bef165857",
@@ -13519,6 +13991,7 @@
         "operator token: system-keys": "e572a16ad8",
         "realm session: expired": "e572a16ad8",
         "realm session: owner": "e572a16ad8",
+        "realm session: owner, carrying realm authority": "e572a16ad8",
         "realm session: reader": "e572a16ad8",
         "realm session: revoked": "e572a16ad8",
         "realm session: stale permissions": "e572a16ad8",
@@ -13561,6 +14034,7 @@
         "operator token: system-keys": "e445639d5c",
         "realm session: expired": "e445639d5c",
         "realm session: owner": "e445639d5c",
+        "realm session: owner, carrying realm authority": "e445639d5c",
         "realm session: reader": "e445639d5c",
         "realm session: revoked": "e445639d5c",
         "realm session: stale permissions": "e445639d5c",
@@ -13603,6 +14077,7 @@
         "operator token: system-keys": "430050e1a6",
         "realm session: expired": "430050e1a6",
         "realm session: owner": "430050e1a6",
+        "realm session: owner, carrying realm authority": "430050e1a6",
         "realm session: reader": "430050e1a6",
         "realm session: revoked": "430050e1a6",
         "realm session: stale permissions": "430050e1a6",
@@ -13645,6 +14120,7 @@
         "operator token: system-keys": "abda6027ed",
         "realm session: expired": "abda6027ed",
         "realm session: owner": "abda6027ed",
+        "realm session: owner, carrying realm authority": "abda6027ed",
         "realm session: reader": "abda6027ed",
         "realm session: revoked": "abda6027ed",
         "realm session: stale permissions": "abda6027ed",
@@ -13687,6 +14163,7 @@
         "operator token: system-keys": "ae2cb6fbac",
         "realm session: expired": "ae2cb6fbac",
         "realm session: owner": "ae2cb6fbac",
+        "realm session: owner, carrying realm authority": "ae2cb6fbac",
         "realm session: reader": "ae2cb6fbac",
         "realm session: revoked": "ae2cb6fbac",
         "realm session: stale permissions": "ae2cb6fbac",
@@ -13729,6 +14206,7 @@
         "operator token: system-keys": "116732b496",
         "realm session: expired": "116732b496",
         "realm session: owner": "116732b496",
+        "realm session: owner, carrying realm authority": "116732b496",
         "realm session: reader": "116732b496",
         "realm session: revoked": "116732b496",
         "realm session: stale permissions": "116732b496",
@@ -13771,6 +14249,7 @@
         "operator token: system-keys": "cc76d961fa",
         "realm session: expired": "a98d2b2f18",
         "realm session: owner": "771eb4642c",
+        "realm session: owner, carrying realm authority": "18e123f07f",
         "realm session: reader": "23de001523",
         "realm session: revoked": "af36f2d6e4",
         "realm session: stale permissions": "af2199f491",
@@ -13782,7 +14261,7 @@
         "realm-server session: owner": "191520f3da",
         "realm-server session: revoked": "af36f2d6e4",
         "realm's own Matrix user": "771eb4642c",
-        "render session: owner": "771eb4642c",
+        "render session: owner": "845743c96d",
         "webhook signature": "2b80ce0180"
       },
       "PATCH card+json": {
@@ -13813,6 +14292,7 @@
         "operator token: system-keys": "b619052a14",
         "realm session: expired": "a2d749dc23",
         "realm session: owner": "87081a21c7",
+        "realm session: owner, carrying realm authority": "79e7e22051",
         "realm session: reader": "c5018294d9",
         "realm session: revoked": "a8d219539c",
         "realm session: stale permissions": "a2d474bd80",
@@ -13824,7 +14304,7 @@
         "realm-server session: owner": "0f0ac9ce90",
         "realm-server session: revoked": "a8d219539c",
         "realm's own Matrix user": "87081a21c7",
-        "render session: owner": "87081a21c7",
+        "render session: owner": "b835f127e1",
         "webhook signature": "5d27d94665"
       },
       "POST /_atomic": {
@@ -13855,6 +14335,7 @@
         "operator token: system-keys": "02dafbe5f7",
         "realm session: expired": "5ab936b567",
         "realm session: owner": "db0f9f1da0",
+        "realm session: owner, carrying realm authority": "8f52610805",
         "realm session: reader": "32960d944a",
         "realm session: revoked": "3bbee05da9",
         "realm session: stale permissions": "02809e59ae",
@@ -13866,7 +14347,7 @@
         "realm-server session: owner": "5c1e8e1345",
         "realm-server session: revoked": "3bbee05da9",
         "realm's own Matrix user": "db0f9f1da0",
-        "render session: owner": "db0f9f1da0",
+        "render session: owner": "f541b4484d",
         "webhook signature": "524623cb4a"
       },
       "POST /_capabilities": {
@@ -13897,6 +14378,7 @@
         "operator token: system-keys": "7a93368f88",
         "realm session: expired": "7a93368f88",
         "realm session: owner": "7a93368f88",
+        "realm session: owner, carrying realm authority": "7a93368f88",
         "realm session: reader": "7a93368f88",
         "realm session: revoked": "7a93368f88",
         "realm session: stale permissions": "7a93368f88",
@@ -13939,6 +14421,7 @@
         "operator token: system-keys": "5c9f870f07",
         "realm session: expired": "21e27066b2",
         "realm session: owner": "5b8a7f9c04",
+        "realm session: owner, carrying realm authority": "0018168d88",
         "realm session: reader": "727f6a1cde",
         "realm session: revoked": "35efe18bf3",
         "realm session: stale permissions": "81d44faa8a",
@@ -13950,7 +14433,7 @@
         "realm-server session: owner": "be24d40dfb",
         "realm-server session: revoked": "35efe18bf3",
         "realm's own Matrix user": "5b8a7f9c04",
-        "render session: owner": "5b8a7f9c04",
+        "render session: owner": "d6c8560ca7",
         "webhook signature": "77977013d4"
       },
       "POST /_operations": {
@@ -13981,6 +14464,7 @@
         "operator token: system-keys": "f17509c9ce",
         "realm session: expired": "443e5b927b",
         "realm session: owner": "a04059c0fe",
+        "realm session: owner, carrying realm authority": "8f6217f45c",
         "realm session: reader": "317a7ac741",
         "realm session: revoked": "75342a67c9",
         "realm session: stale permissions": "4370db48cb",
@@ -13992,7 +14476,7 @@
         "realm-server session: owner": "f3a893a770",
         "realm-server session: revoked": "75342a67c9",
         "realm's own Matrix user": "a04059c0fe",
-        "render session: owner": "a04059c0fe",
+        "render session: owner": "5e0415a74e",
         "webhook signature": "303e3ab56c"
       },
       "POST /_run-commit-check": {
@@ -14023,6 +14507,7 @@
         "operator token: system-keys": "63f2758789",
         "realm session: expired": "1918f0d1f9",
         "realm session: owner": "f16207bbc4",
+        "realm session: owner, carrying realm authority": "16e3da21b0",
         "realm session: reader": "b4711fd819",
         "realm session: revoked": "3e00aa5da3",
         "realm session: stale permissions": "de6068f084",
@@ -14034,7 +14519,7 @@
         "realm-server session: owner": "2fb817f6b7",
         "realm-server session: revoked": "3e00aa5da3",
         "realm's own Matrix user": "f16207bbc4",
-        "render session: owner": "f16207bbc4",
+        "render session: owner": "5f67ad84a2",
         "webhook signature": "37ee1ba05f"
       },
       "POST /_session": {
@@ -14065,6 +14550,7 @@
         "operator token: system-keys": "4015e14a05",
         "realm session: expired": "4015e14a05",
         "realm session: owner": "4015e14a05",
+        "realm session: owner, carrying realm authority": "4015e14a05",
         "realm session: reader": "4015e14a05",
         "realm session: revoked": "4015e14a05",
         "realm session: stale permissions": "4015e14a05",
@@ -14107,6 +14593,7 @@
         "operator token: system-keys": "302a458b33",
         "realm session: expired": "3bfbcf2cf8",
         "realm session: owner": "1166dd0375",
+        "realm session: owner, carrying realm authority": "0e42d365a2",
         "realm session: reader": "618a5c7e10",
         "realm session: revoked": "e64cae9554",
         "realm session: stale permissions": "5dc7122b3d",
@@ -14118,7 +14605,7 @@
         "realm-server session: owner": "b9eff449f2",
         "realm-server session: revoked": "e64cae9554",
         "realm's own Matrix user": "1166dd0375",
-        "render session: owner": "1166dd0375",
+        "render session: owner": "d92a60ce95",
         "webhook signature": "6d7f2f7a2c"
       },
       "POST with no route": {
@@ -14149,6 +14636,7 @@
         "operator token: system-keys": "b493b4a88b",
         "realm session: expired": "fcedd2cb87",
         "realm session: owner": "491a7b8a9b",
+        "realm session: owner, carrying realm authority": "21f7bf0795",
         "realm session: reader": "e5a223e2a2",
         "realm session: revoked": "fd9d720038",
         "realm session: stale permissions": "933d508af5",
@@ -14160,7 +14648,7 @@
         "realm-server session: owner": "c7ad1185cf",
         "realm-server session: revoked": "fd9d720038",
         "realm's own Matrix user": "491a7b8a9b",
-        "render session: owner": "491a7b8a9b",
+        "render session: owner": "43154d8f19",
         "webhook signature": "dd4c07997a"
       },
       "QUERY /_operations": {
@@ -14191,6 +14679,7 @@
         "operator token: system-keys": "8dd8f771d2",
         "realm session: expired": "8dd8f771d2",
         "realm session: owner": "8dd8f771d2",
+        "realm session: owner, carrying realm authority": "8dd8f771d2",
         "realm session: reader": "8dd8f771d2",
         "realm session: revoked": "8dd8f771d2",
         "realm session: stale permissions": "8dd8f771d2",
@@ -14233,6 +14722,7 @@
         "operator token: system-keys": "81cac03878",
         "realm session: expired": "81cac03878",
         "realm session: owner": "81cac03878",
+        "realm session: owner, carrying realm authority": "81cac03878",
         "realm session: reader": "81cac03878",
         "realm session: revoked": "81cac03878",
         "realm session: stale permissions": "81cac03878",
@@ -14277,6 +14767,7 @@
         "operator token: system-keys": "4a687859e6",
         "realm session: expired": "4e9a51eefe",
         "realm session: owner": "883bde9f63",
+        "realm session: owner, carrying realm authority": "2918879742",
         "realm session: reader": "370364272c",
         "realm session: revoked": "59c642ab14",
         "realm session: stale permissions": "b95305ee70",
@@ -14288,7 +14779,7 @@
         "realm-server session: owner": "592bc5c344",
         "realm-server session: revoked": "59c642ab14",
         "realm's own Matrix user": "883bde9f63",
-        "render session: owner": "883bde9f63",
+        "render session: owner": "985222cf54",
         "webhook signature": "8c45a60b72"
       },
       "GET /_automations": {
@@ -14319,6 +14810,7 @@
         "operator token: system-keys": "f72278271b",
         "realm session: expired": "77f0c4273f",
         "realm session: owner": "51937970d2",
+        "realm session: owner, carrying realm authority": "756eb62270",
         "realm session: reader": "51937970d2",
         "realm session: revoked": "ad3150ad2f",
         "realm session: stale permissions": "6c27c2b361",
@@ -14361,6 +14853,7 @@
         "operator token: system-keys": "b38f1087dd",
         "realm session: expired": "a1f368a6b6",
         "realm session: owner": "694720cfe7",
+        "realm session: owner, carrying realm authority": "dd1ecfd541",
         "realm session: reader": "694720cfe7",
         "realm session: revoked": "713b68b26c",
         "realm session: stale permissions": "553df13c26",
@@ -14403,6 +14896,7 @@
         "operator token: system-keys": "99a272aa2d",
         "realm session: expired": "c5438d87e8",
         "realm session: owner": "10f2e38285",
+        "realm session: owner, carrying realm authority": "3512a90759",
         "realm session: reader": "10f2e38285",
         "realm session: revoked": "aef3f33872",
         "realm session: stale permissions": "93f82df140",
@@ -14445,6 +14939,7 @@
         "operator token: system-keys": "4a92f66a92",
         "realm session: expired": "810882d095",
         "realm session: owner": "106ef77b0f",
+        "realm session: owner, carrying realm authority": "d1b3e52e07",
         "realm session: reader": "106ef77b0f",
         "realm session: revoked": "a4115d9b71",
         "realm session: stale permissions": "8a32ab1b88",
@@ -14487,6 +14982,7 @@
         "operator token: system-keys": "86372f3f97",
         "realm session: expired": "079662dbe2",
         "realm session: owner": "1b4426c907",
+        "realm session: owner, carrying realm authority": "a7d83d5363",
         "realm session: reader": "483f2b8bbf",
         "realm session: revoked": "d124ca760a",
         "realm session: stale permissions": "8e8fb426a7",
@@ -14498,7 +14994,7 @@
         "realm-server session: owner": "3d36c52532",
         "realm-server session: revoked": "d124ca760a",
         "realm's own Matrix user": "1b4426c907",
-        "render session: owner": "1b4426c907",
+        "render session: owner": "8cc27f4b66",
         "webhook signature": "40af3f89d6"
       },
       "GET /_readiness-check": {
@@ -14529,6 +15025,7 @@
         "operator token: system-keys": "f6cf5fcd08",
         "realm session: expired": "f6cf5fcd08",
         "realm session: owner": "f6cf5fcd08",
+        "realm session: owner, carrying realm authority": "f6cf5fcd08",
         "realm session: reader": "f6cf5fcd08",
         "realm session: revoked": "f6cf5fcd08",
         "realm session: stale permissions": "f6cf5fcd08",
@@ -14571,6 +15068,7 @@
         "operator token: system-keys": "755de72e21",
         "realm session: expired": "f1da794f47",
         "realm session: owner": "99e6b7cc7f",
+        "realm session: owner, carrying realm authority": "11565f795f",
         "realm session: reader": "99e6b7cc7f",
         "realm session: revoked": "d8d4605b51",
         "realm session: stale permissions": "f7959e91ce",
@@ -14613,6 +15111,7 @@
         "operator token: system-keys": "2b6c6e0241",
         "realm session: expired": "b76750537b",
         "realm session: owner": "8f75848236",
+        "realm session: owner, carrying realm authority": "2c09ec652a",
         "realm session: reader": "8f75848236",
         "realm session: revoked": "39b2b0e2c6",
         "realm session: stale permissions": "1de9c27289",
@@ -14655,6 +15154,7 @@
         "operator token: system-keys": "2da83d4436",
         "realm session: expired": "95171c1535",
         "realm session: owner": "995fb185d7",
+        "realm session: owner, carrying realm authority": "0f3837139b",
         "realm session: reader": "995fb185d7",
         "realm session: revoked": "12eecd87bc",
         "realm session: stale permissions": "ee2545b038",
@@ -14697,6 +15197,7 @@
         "operator token: system-keys": "e25b4a0765",
         "realm session: expired": "e25b4a0765",
         "realm session: owner": "73e677943a",
+        "realm session: owner, carrying realm authority": "e25b4a0765",
         "realm session: reader": "73e677943a",
         "realm session: revoked": "e25b4a0765",
         "realm session: stale permissions": "e25b4a0765",
@@ -14739,6 +15240,7 @@
         "operator token: system-keys": "d07614c137",
         "realm session: expired": "d07614c137",
         "realm session: owner": "f2ecee0e1c",
+        "realm session: owner, carrying realm authority": "d07614c137",
         "realm session: reader": "f2ecee0e1c",
         "realm session: revoked": "d07614c137",
         "realm session: stale permissions": "d07614c137",
@@ -14781,6 +15283,7 @@
         "operator token: system-keys": "3cf94b40fa",
         "realm session: expired": "3cf94b40fa",
         "realm session: owner": "3cf94b40fa",
+        "realm session: owner, carrying realm authority": "3cf94b40fa",
         "realm session: reader": "3cf94b40fa",
         "realm session: revoked": "3cf94b40fa",
         "realm session: stale permissions": "3cf94b40fa",
@@ -14823,6 +15326,7 @@
         "operator token: system-keys": "b5fc0576c8",
         "realm session: expired": "6eaaba9c9b",
         "realm session: owner": "5046042382",
+        "realm session: owner, carrying realm authority": "62e68bf197",
         "realm session: reader": "23de001523",
         "realm session: revoked": "8bc20bae6d",
         "realm session: stale permissions": "15b9bbc4eb",
@@ -14834,7 +15338,7 @@
         "realm-server session: owner": "8a22af8018",
         "realm-server session: revoked": "8bc20bae6d",
         "realm's own Matrix user": "5046042382",
-        "render session: owner": "5046042382",
+        "render session: owner": "845743c96d",
         "webhook signature": "a62755002b"
       },
       "PATCH card+json": {
@@ -14865,6 +15369,7 @@
         "operator token: system-keys": "dc83845cea",
         "realm session: expired": "e1bbc47ceb",
         "realm session: owner": "ce14ffe75d",
+        "realm session: owner, carrying realm authority": "ec1c79fb44",
         "realm session: reader": "b3d434c332",
         "realm session: revoked": "bf53d10ec9",
         "realm session: stale permissions": "d6d568555a",
@@ -14876,7 +15381,7 @@
         "realm-server session: owner": "29ffb6c829",
         "realm-server session: revoked": "bf53d10ec9",
         "realm's own Matrix user": "ce14ffe75d",
-        "render session: owner": "ce14ffe75d",
+        "render session: owner": "b835f127e1",
         "webhook signature": "14242fb605"
       },
       "POST /_atomic": {
@@ -14907,6 +15412,7 @@
         "operator token: system-keys": "8a46200bca",
         "realm session: expired": "64915ed0fd",
         "realm session: owner": "09e5039542",
+        "realm session: owner, carrying realm authority": "1af4fff661",
         "realm session: reader": "8956e7e1e5",
         "realm session: revoked": "141a02e5d8",
         "realm session: stale permissions": "93b790a013",
@@ -14918,7 +15424,7 @@
         "realm-server session: owner": "bdc9979a7d",
         "realm-server session: revoked": "141a02e5d8",
         "realm's own Matrix user": "09e5039542",
-        "render session: owner": "09e5039542",
+        "render session: owner": "f541b4484d",
         "webhook signature": "a6fb31fc2e"
       },
       "POST /_capabilities": {
@@ -14949,6 +15455,7 @@
         "operator token: system-keys": "b486995973",
         "realm session: expired": "46d812bbf3",
         "realm session: owner": "6a29ca2074",
+        "realm session: owner, carrying realm authority": "6a9166476f",
         "realm session: reader": "6a29ca2074",
         "realm session: revoked": "bec781fa6c",
         "realm session: stale permissions": "1f5fe4fade",
@@ -14991,6 +15498,7 @@
         "operator token: system-keys": "cfc4e79d16",
         "realm session: expired": "ccd5471731",
         "realm session: owner": "145a25ca74",
+        "realm session: owner, carrying realm authority": "b136ba7abf",
         "realm session: reader": "727f6a1cde",
         "realm session: revoked": "321295d462",
         "realm session: stale permissions": "29f041e179",
@@ -15002,7 +15510,7 @@
         "realm-server session: owner": "110c22434f",
         "realm-server session: revoked": "321295d462",
         "realm's own Matrix user": "145a25ca74",
-        "render session: owner": "145a25ca74",
+        "render session: owner": "d6c8560ca7",
         "webhook signature": "07f054d05e"
       },
       "POST /_operations": {
@@ -15033,6 +15541,7 @@
         "operator token: system-keys": "ef3d4ad916",
         "realm session: expired": "aad5a1166a",
         "realm session: owner": "af867100bc",
+        "realm session: owner, carrying realm authority": "8e20342de0",
         "realm session: reader": "ccd3e9647d",
         "realm session: revoked": "29988b29d8",
         "realm session: stale permissions": "7e84a9b3e6",
@@ -15044,7 +15553,7 @@
         "realm-server session: owner": "60feeb6ee2",
         "realm-server session: revoked": "29988b29d8",
         "realm's own Matrix user": "af867100bc",
-        "render session: owner": "af867100bc",
+        "render session: owner": "5e0415a74e",
         "webhook signature": "65a2250829"
       },
       "POST /_run-commit-check": {
@@ -15075,6 +15584,7 @@
         "operator token: system-keys": "b9608cd419",
         "realm session: expired": "a73dd5a834",
         "realm session: owner": "e0906d409b",
+        "realm session: owner, carrying realm authority": "be826d7281",
         "realm session: reader": "b4711fd819",
         "realm session: revoked": "808f0290f8",
         "realm session: stale permissions": "010f2c68a4",
@@ -15086,7 +15596,7 @@
         "realm-server session: owner": "323fd565c0",
         "realm-server session: revoked": "808f0290f8",
         "realm's own Matrix user": "e0906d409b",
-        "render session: owner": "e0906d409b",
+        "render session: owner": "5f67ad84a2",
         "webhook signature": "a219cf4763"
       },
       "POST /_session": {
@@ -15117,6 +15627,7 @@
         "operator token: system-keys": "1af311f93e",
         "realm session: expired": "1af311f93e",
         "realm session: owner": "1af311f93e",
+        "realm session: owner, carrying realm authority": "1af311f93e",
         "realm session: reader": "1af311f93e",
         "realm session: revoked": "1af311f93e",
         "realm session: stale permissions": "1af311f93e",
@@ -15159,6 +15670,7 @@
         "operator token: system-keys": "7762ae86e2",
         "realm session: expired": "e7006bebb3",
         "realm session: owner": "663dfa989c",
+        "realm session: owner, carrying realm authority": "8b2408c4ee",
         "realm session: reader": "a08a70f0fd",
         "realm session: revoked": "b3412f02fc",
         "realm session: stale permissions": "b19bf373fa",
@@ -15170,7 +15682,7 @@
         "realm-server session: owner": "eb2bc8bfdd",
         "realm-server session: revoked": "b3412f02fc",
         "realm's own Matrix user": "663dfa989c",
-        "render session: owner": "663dfa989c",
+        "render session: owner": "d92a60ce95",
         "webhook signature": "8e7d86a476"
       },
       "POST with no route": {
@@ -15201,6 +15713,7 @@
         "operator token: system-keys": "f41961ca68",
         "realm session: expired": "8379add2af",
         "realm session: owner": "f3ea2645bb",
+        "realm session: owner, carrying realm authority": "e6aac24ec2",
         "realm session: reader": "e5a223e2a2",
         "realm session: revoked": "b21d93d055",
         "realm session: stale permissions": "ba44b9a016",
@@ -15212,7 +15725,7 @@
         "realm-server session: owner": "e66d42e4cf",
         "realm-server session: revoked": "b21d93d055",
         "realm's own Matrix user": "f3ea2645bb",
-        "render session: owner": "f3ea2645bb",
+        "render session: owner": "43154d8f19",
         "webhook signature": "25b2150c09"
       },
       "QUERY /_operations": {
@@ -15243,6 +15756,7 @@
         "operator token: system-keys": "bfb3d8a8fc",
         "realm session: expired": "52d006717e",
         "realm session: owner": "398489175a",
+        "realm session: owner, carrying realm authority": "b7731b255f",
         "realm session: reader": "398489175a",
         "realm session: revoked": "1a9789d926",
         "realm session: stale permissions": "c5099c115d",
@@ -15285,6 +15799,7 @@
         "operator token: system-keys": "4035575024",
         "realm session: expired": "865dc0e868",
         "realm session: owner": "3789755206",
+        "realm session: owner, carrying realm authority": "c046f62ed9",
         "realm session: reader": "3789755206",
         "realm session: revoked": "181b977835",
         "realm session: stale permissions": "32c3ab8647",
@@ -15329,6 +15844,7 @@
         "operator token: system-keys": "4a687859e6",
         "realm session: expired": "4e9a51eefe",
         "realm session: owner": "883bde9f63",
+        "realm session: owner, carrying realm authority": "2918879742",
         "realm session: reader": "8208388e74",
         "realm session: revoked": "59c642ab14",
         "realm session: stale permissions": "b95305ee70",
@@ -15340,7 +15856,7 @@
         "realm-server session: owner": "592bc5c344",
         "realm-server session: revoked": "59c642ab14",
         "realm's own Matrix user": "883bde9f63",
-        "render session: owner": "883bde9f63",
+        "render session: owner": "985222cf54",
         "webhook signature": "ecdb378d1d"
       },
       "GET /_automations": {
@@ -15371,6 +15887,7 @@
         "operator token: system-keys": "f72278271b",
         "realm session: expired": "77f0c4273f",
         "realm session: owner": "51937970d2",
+        "realm session: owner, carrying realm authority": "756eb62270",
         "realm session: reader": "51937970d2",
         "realm session: revoked": "ad3150ad2f",
         "realm session: stale permissions": "6c27c2b361",
@@ -15413,6 +15930,7 @@
         "operator token: system-keys": "b38f1087dd",
         "realm session: expired": "a1f368a6b6",
         "realm session: owner": "694720cfe7",
+        "realm session: owner, carrying realm authority": "dd1ecfd541",
         "realm session: reader": "694720cfe7",
         "realm session: revoked": "713b68b26c",
         "realm session: stale permissions": "553df13c26",
@@ -15455,6 +15973,7 @@
         "operator token: system-keys": "99a272aa2d",
         "realm session: expired": "c5438d87e8",
         "realm session: owner": "10f2e38285",
+        "realm session: owner, carrying realm authority": "3512a90759",
         "realm session: reader": "10f2e38285",
         "realm session: revoked": "aef3f33872",
         "realm session: stale permissions": "93f82df140",
@@ -15497,6 +16016,7 @@
         "operator token: system-keys": "4a92f66a92",
         "realm session: expired": "810882d095",
         "realm session: owner": "106ef77b0f",
+        "realm session: owner, carrying realm authority": "d1b3e52e07",
         "realm session: reader": "106ef77b0f",
         "realm session: revoked": "a4115d9b71",
         "realm session: stale permissions": "8a32ab1b88",
@@ -15539,6 +16059,7 @@
         "operator token: system-keys": "86372f3f97",
         "realm session: expired": "079662dbe2",
         "realm session: owner": "1b4426c907",
+        "realm session: owner, carrying realm authority": "a7d83d5363",
         "realm session: reader": "483f2b8bbf",
         "realm session: revoked": "d124ca760a",
         "realm session: stale permissions": "8e8fb426a7",
@@ -15550,7 +16071,7 @@
         "realm-server session: owner": "3d36c52532",
         "realm-server session: revoked": "d124ca760a",
         "realm's own Matrix user": "1b4426c907",
-        "render session: owner": "1b4426c907",
+        "render session: owner": "8cc27f4b66",
         "webhook signature": "40af3f89d6"
       },
       "GET /_readiness-check": {
@@ -15581,6 +16102,7 @@
         "operator token: system-keys": "f6cf5fcd08",
         "realm session: expired": "f6cf5fcd08",
         "realm session: owner": "f6cf5fcd08",
+        "realm session: owner, carrying realm authority": "f6cf5fcd08",
         "realm session: reader": "f6cf5fcd08",
         "realm session: revoked": "f6cf5fcd08",
         "realm session: stale permissions": "f6cf5fcd08",
@@ -15623,6 +16145,7 @@
         "operator token: system-keys": "755de72e21",
         "realm session: expired": "f1da794f47",
         "realm session: owner": "99e6b7cc7f",
+        "realm session: owner, carrying realm authority": "11565f795f",
         "realm session: reader": "99e6b7cc7f",
         "realm session: revoked": "d8d4605b51",
         "realm session: stale permissions": "f7959e91ce",
@@ -15665,6 +16188,7 @@
         "operator token: system-keys": "2b6c6e0241",
         "realm session: expired": "b76750537b",
         "realm session: owner": "8f75848236",
+        "realm session: owner, carrying realm authority": "2c09ec652a",
         "realm session: reader": "8f75848236",
         "realm session: revoked": "39b2b0e2c6",
         "realm session: stale permissions": "1de9c27289",
@@ -15707,6 +16231,7 @@
         "operator token: system-keys": "2da83d4436",
         "realm session: expired": "95171c1535",
         "realm session: owner": "995fb185d7",
+        "realm session: owner, carrying realm authority": "0f3837139b",
         "realm session: reader": "995fb185d7",
         "realm session: revoked": "12eecd87bc",
         "realm session: stale permissions": "ee2545b038",
@@ -15749,6 +16274,7 @@
         "operator token: system-keys": "e25b4a0765",
         "realm session: expired": "e25b4a0765",
         "realm session: owner": "73e677943a",
+        "realm session: owner, carrying realm authority": "e25b4a0765",
         "realm session: reader": "73e677943a",
         "realm session: revoked": "e25b4a0765",
         "realm session: stale permissions": "e25b4a0765",
@@ -15791,6 +16317,7 @@
         "operator token: system-keys": "d07614c137",
         "realm session: expired": "d07614c137",
         "realm session: owner": "f2ecee0e1c",
+        "realm session: owner, carrying realm authority": "d07614c137",
         "realm session: reader": "f2ecee0e1c",
         "realm session: revoked": "d07614c137",
         "realm session: stale permissions": "d07614c137",
@@ -15833,6 +16360,7 @@
         "operator token: system-keys": "3cf94b40fa",
         "realm session: expired": "3cf94b40fa",
         "realm session: owner": "3cf94b40fa",
+        "realm session: owner, carrying realm authority": "3cf94b40fa",
         "realm session: reader": "3cf94b40fa",
         "realm session: revoked": "3cf94b40fa",
         "realm session: stale permissions": "3cf94b40fa",
@@ -15875,6 +16403,7 @@
         "operator token: system-keys": "b5fc0576c8",
         "realm session: expired": "6eaaba9c9b",
         "realm session: owner": "5046042382",
+        "realm session: owner, carrying realm authority": "62e68bf197",
         "realm session: reader": "23de001523",
         "realm session: revoked": "8bc20bae6d",
         "realm session: stale permissions": "15b9bbc4eb",
@@ -15886,7 +16415,7 @@
         "realm-server session: owner": "8a22af8018",
         "realm-server session: revoked": "8bc20bae6d",
         "realm's own Matrix user": "5046042382",
-        "render session: owner": "5046042382",
+        "render session: owner": "845743c96d",
         "webhook signature": "a62755002b"
       },
       "PATCH card+json": {
@@ -15917,6 +16446,7 @@
         "operator token: system-keys": "dc83845cea",
         "realm session: expired": "e1bbc47ceb",
         "realm session: owner": "ce14ffe75d",
+        "realm session: owner, carrying realm authority": "ec1c79fb44",
         "realm session: reader": "c5018294d9",
         "realm session: revoked": "bf53d10ec9",
         "realm session: stale permissions": "d6d568555a",
@@ -15928,7 +16458,7 @@
         "realm-server session: owner": "29ffb6c829",
         "realm-server session: revoked": "bf53d10ec9",
         "realm's own Matrix user": "ce14ffe75d",
-        "render session: owner": "ce14ffe75d",
+        "render session: owner": "b835f127e1",
         "webhook signature": "9938e948a5"
       },
       "POST /_atomic": {
@@ -15959,6 +16489,7 @@
         "operator token: system-keys": "8a46200bca",
         "realm session: expired": "64915ed0fd",
         "realm session: owner": "09e5039542",
+        "realm session: owner, carrying realm authority": "1af4fff661",
         "realm session: reader": "32960d944a",
         "realm session: revoked": "141a02e5d8",
         "realm session: stale permissions": "93b790a013",
@@ -15970,7 +16501,7 @@
         "realm-server session: owner": "bdc9979a7d",
         "realm-server session: revoked": "141a02e5d8",
         "realm's own Matrix user": "09e5039542",
-        "render session: owner": "09e5039542",
+        "render session: owner": "f541b4484d",
         "webhook signature": "a0f7f6b1ae"
       },
       "POST /_capabilities": {
@@ -16001,6 +16532,7 @@
         "operator token: system-keys": "b486995973",
         "realm session: expired": "46d812bbf3",
         "realm session: owner": "6a29ca2074",
+        "realm session: owner, carrying realm authority": "6a9166476f",
         "realm session: reader": "6a29ca2074",
         "realm session: revoked": "bec781fa6c",
         "realm session: stale permissions": "1f5fe4fade",
@@ -16043,6 +16575,7 @@
         "operator token: system-keys": "cfc4e79d16",
         "realm session: expired": "ccd5471731",
         "realm session: owner": "145a25ca74",
+        "realm session: owner, carrying realm authority": "b136ba7abf",
         "realm session: reader": "727f6a1cde",
         "realm session: revoked": "321295d462",
         "realm session: stale permissions": "29f041e179",
@@ -16054,7 +16587,7 @@
         "realm-server session: owner": "110c22434f",
         "realm-server session: revoked": "321295d462",
         "realm's own Matrix user": "145a25ca74",
-        "render session: owner": "145a25ca74",
+        "render session: owner": "d6c8560ca7",
         "webhook signature": "07f054d05e"
       },
       "POST /_operations": {
@@ -16085,6 +16618,7 @@
         "operator token: system-keys": "ef3d4ad916",
         "realm session: expired": "aad5a1166a",
         "realm session: owner": "af867100bc",
+        "realm session: owner, carrying realm authority": "8e20342de0",
         "realm session: reader": "317a7ac741",
         "realm session: revoked": "29988b29d8",
         "realm session: stale permissions": "7e84a9b3e6",
@@ -16096,7 +16630,7 @@
         "realm-server session: owner": "60feeb6ee2",
         "realm-server session: revoked": "29988b29d8",
         "realm's own Matrix user": "af867100bc",
-        "render session: owner": "af867100bc",
+        "render session: owner": "5e0415a74e",
         "webhook signature": "f0237a1afe"
       },
       "POST /_run-commit-check": {
@@ -16127,6 +16661,7 @@
         "operator token: system-keys": "b9608cd419",
         "realm session: expired": "a73dd5a834",
         "realm session: owner": "e0906d409b",
+        "realm session: owner, carrying realm authority": "be826d7281",
         "realm session: reader": "b4711fd819",
         "realm session: revoked": "808f0290f8",
         "realm session: stale permissions": "010f2c68a4",
@@ -16138,7 +16673,7 @@
         "realm-server session: owner": "323fd565c0",
         "realm-server session: revoked": "808f0290f8",
         "realm's own Matrix user": "e0906d409b",
-        "render session: owner": "e0906d409b",
+        "render session: owner": "5f67ad84a2",
         "webhook signature": "a219cf4763"
       },
       "POST /_session": {
@@ -16169,6 +16704,7 @@
         "operator token: system-keys": "1af311f93e",
         "realm session: expired": "1af311f93e",
         "realm session: owner": "1af311f93e",
+        "realm session: owner, carrying realm authority": "1af311f93e",
         "realm session: reader": "1af311f93e",
         "realm session: revoked": "1af311f93e",
         "realm session: stale permissions": "1af311f93e",
@@ -16211,6 +16747,7 @@
         "operator token: system-keys": "7762ae86e2",
         "realm session: expired": "e7006bebb3",
         "realm session: owner": "663dfa989c",
+        "realm session: owner, carrying realm authority": "8b2408c4ee",
         "realm session: reader": "618a5c7e10",
         "realm session: revoked": "b3412f02fc",
         "realm session: stale permissions": "b19bf373fa",
@@ -16222,7 +16759,7 @@
         "realm-server session: owner": "eb2bc8bfdd",
         "realm-server session: revoked": "b3412f02fc",
         "realm's own Matrix user": "663dfa989c",
-        "render session: owner": "663dfa989c",
+        "render session: owner": "d92a60ce95",
         "webhook signature": "bfb2eeff51"
       },
       "POST with no route": {
@@ -16253,6 +16790,7 @@
         "operator token: system-keys": "f41961ca68",
         "realm session: expired": "8379add2af",
         "realm session: owner": "f3ea2645bb",
+        "realm session: owner, carrying realm authority": "e6aac24ec2",
         "realm session: reader": "e5a223e2a2",
         "realm session: revoked": "b21d93d055",
         "realm session: stale permissions": "ba44b9a016",
@@ -16264,7 +16802,7 @@
         "realm-server session: owner": "e66d42e4cf",
         "realm-server session: revoked": "b21d93d055",
         "realm's own Matrix user": "f3ea2645bb",
-        "render session: owner": "f3ea2645bb",
+        "render session: owner": "43154d8f19",
         "webhook signature": "25b2150c09"
       },
       "QUERY /_operations": {
@@ -16295,6 +16833,7 @@
         "operator token: system-keys": "bfb3d8a8fc",
         "realm session: expired": "52d006717e",
         "realm session: owner": "398489175a",
+        "realm session: owner, carrying realm authority": "b7731b255f",
         "realm session: reader": "398489175a",
         "realm session: revoked": "1a9789d926",
         "realm session: stale permissions": "c5099c115d",
@@ -16337,6 +16876,7 @@
         "operator token: system-keys": "4035575024",
         "realm session: expired": "865dc0e868",
         "realm session: owner": "3789755206",
+        "realm session: owner, carrying realm authority": "c046f62ed9",
         "realm session: reader": "3789755206",
         "realm session: revoked": "181b977835",
         "realm session: stale permissions": "32c3ab8647",
@@ -16381,6 +16921,7 @@
         "operator token: system-keys": "ea84368fed",
         "realm session: expired": "44cc540533",
         "realm session: owner": "b4581bff52",
+        "realm session: owner, carrying realm authority": "60b5d79269",
         "realm session: reader": "8208388e74",
         "realm session: revoked": "f69fdef560",
         "realm session: stale permissions": "57e77f727f",
@@ -16392,7 +16933,7 @@
         "realm-server session: owner": "ec716ca515",
         "realm-server session: revoked": "f69fdef560",
         "realm's own Matrix user": "b4581bff52",
-        "render session: owner": "b4581bff52",
+        "render session: owner": "985222cf54",
         "webhook signature": "a3cb35ba7c"
       },
       "GET /_automations": {
@@ -16423,6 +16964,7 @@
         "operator token: system-keys": "c8f7d5688d",
         "realm session: expired": "c8f7d5688d",
         "realm session: owner": "c8f7d5688d",
+        "realm session: owner, carrying realm authority": "c8f7d5688d",
         "realm session: reader": "c8f7d5688d",
         "realm session: revoked": "c8f7d5688d",
         "realm session: stale permissions": "c8f7d5688d",
@@ -16465,6 +17007,7 @@
         "operator token: system-keys": "388ad150e7",
         "realm session: expired": "388ad150e7",
         "realm session: owner": "388ad150e7",
+        "realm session: owner, carrying realm authority": "388ad150e7",
         "realm session: reader": "388ad150e7",
         "realm session: revoked": "388ad150e7",
         "realm session: stale permissions": "388ad150e7",
@@ -16507,6 +17050,7 @@
         "operator token: system-keys": "396abc183d",
         "realm session: expired": "396abc183d",
         "realm session: owner": "396abc183d",
+        "realm session: owner, carrying realm authority": "396abc183d",
         "realm session: reader": "396abc183d",
         "realm session: revoked": "396abc183d",
         "realm session: stale permissions": "396abc183d",
@@ -16549,6 +17093,7 @@
         "operator token: system-keys": "66d392ad31",
         "realm session: expired": "66d392ad31",
         "realm session: owner": "66d392ad31",
+        "realm session: owner, carrying realm authority": "66d392ad31",
         "realm session: reader": "66d392ad31",
         "realm session: revoked": "66d392ad31",
         "realm session: stale permissions": "66d392ad31",
@@ -16591,6 +17136,7 @@
         "operator token: system-keys": "7b713074a0",
         "realm session: expired": "bf55a707cc",
         "realm session: owner": "3bea18137e",
+        "realm session: owner, carrying realm authority": "bc821d0b09",
         "realm session: reader": "483f2b8bbf",
         "realm session: revoked": "7df512c8b7",
         "realm session: stale permissions": "2afcfc5c25",
@@ -16602,7 +17148,7 @@
         "realm-server session: owner": "be79379046",
         "realm-server session: revoked": "7df512c8b7",
         "realm's own Matrix user": "3bea18137e",
-        "render session: owner": "3bea18137e",
+        "render session: owner": "8cc27f4b66",
         "webhook signature": "78c4df31e2"
       },
       "GET /_readiness-check": {
@@ -16633,6 +17179,7 @@
         "operator token: system-keys": "5bef165857",
         "realm session: expired": "5bef165857",
         "realm session: owner": "5bef165857",
+        "realm session: owner, carrying realm authority": "5bef165857",
         "realm session: reader": "5bef165857",
         "realm session: revoked": "5bef165857",
         "realm session: stale permissions": "5bef165857",
@@ -16675,6 +17222,7 @@
         "operator token: system-keys": "0c2befd3c3",
         "realm session: expired": "0c2befd3c3",
         "realm session: owner": "0c2befd3c3",
+        "realm session: owner, carrying realm authority": "0c2befd3c3",
         "realm session: reader": "0c2befd3c3",
         "realm session: revoked": "0c2befd3c3",
         "realm session: stale permissions": "0c2befd3c3",
@@ -16717,6 +17265,7 @@
         "operator token: system-keys": "d6b559b7ec",
         "realm session: expired": "d6b559b7ec",
         "realm session: owner": "d6b559b7ec",
+        "realm session: owner, carrying realm authority": "d6b559b7ec",
         "realm session: reader": "d6b559b7ec",
         "realm session: revoked": "d6b559b7ec",
         "realm session: stale permissions": "d6b559b7ec",
@@ -16759,6 +17308,7 @@
         "operator token: system-keys": "eb75d372bc",
         "realm session: expired": "eb75d372bc",
         "realm session: owner": "eb75d372bc",
+        "realm session: owner, carrying realm authority": "eb75d372bc",
         "realm session: reader": "eb75d372bc",
         "realm session: revoked": "eb75d372bc",
         "realm session: stale permissions": "eb75d372bc",
@@ -16801,6 +17351,7 @@
         "operator token: system-keys": "960e3ce24f",
         "realm session: expired": "960e3ce24f",
         "realm session: owner": "960e3ce24f",
+        "realm session: owner, carrying realm authority": "960e3ce24f",
         "realm session: reader": "960e3ce24f",
         "realm session: revoked": "960e3ce24f",
         "realm session: stale permissions": "960e3ce24f",
@@ -16843,6 +17394,7 @@
         "operator token: system-keys": "cdcb222c45",
         "realm session: expired": "cdcb222c45",
         "realm session: owner": "cdcb222c45",
+        "realm session: owner, carrying realm authority": "cdcb222c45",
         "realm session: reader": "cdcb222c45",
         "realm session: revoked": "cdcb222c45",
         "realm session: stale permissions": "cdcb222c45",
@@ -16885,6 +17437,7 @@
         "operator token: system-keys": "ae55c495c8",
         "realm session: expired": "ae55c495c8",
         "realm session: owner": "ae55c495c8",
+        "realm session: owner, carrying realm authority": "ae55c495c8",
         "realm session: reader": "ae55c495c8",
         "realm session: revoked": "ae55c495c8",
         "realm session: stale permissions": "ae55c495c8",
@@ -16927,6 +17480,7 @@
         "operator token: system-keys": "cc76d961fa",
         "realm session: expired": "a98d2b2f18",
         "realm session: owner": "4efff9e13a",
+        "realm session: owner, carrying realm authority": "18e123f07f",
         "realm session: reader": "23de001523",
         "realm session: revoked": "af36f2d6e4",
         "realm session: stale permissions": "af2199f491",
@@ -16938,7 +17492,7 @@
         "realm-server session: owner": "191520f3da",
         "realm-server session: revoked": "af36f2d6e4",
         "realm's own Matrix user": "4efff9e13a",
-        "render session: owner": "4efff9e13a",
+        "render session: owner": "845743c96d",
         "webhook signature": "2b80ce0180"
       },
       "PATCH card+json": {
@@ -16969,6 +17523,7 @@
         "operator token: system-keys": "b619052a14",
         "realm session: expired": "a2d749dc23",
         "realm session: owner": "f473656672",
+        "realm session: owner, carrying realm authority": "79e7e22051",
         "realm session: reader": "c5018294d9",
         "realm session: revoked": "a8d219539c",
         "realm session: stale permissions": "a2d474bd80",
@@ -16980,7 +17535,7 @@
         "realm-server session: owner": "0f0ac9ce90",
         "realm-server session: revoked": "a8d219539c",
         "realm's own Matrix user": "f473656672",
-        "render session: owner": "f473656672",
+        "render session: owner": "b835f127e1",
         "webhook signature": "5d27d94665"
       },
       "POST /_atomic": {
@@ -17011,6 +17566,7 @@
         "operator token: system-keys": "02dafbe5f7",
         "realm session: expired": "5ab936b567",
         "realm session: owner": "82429f229c",
+        "realm session: owner, carrying realm authority": "8f52610805",
         "realm session: reader": "32960d944a",
         "realm session: revoked": "3bbee05da9",
         "realm session: stale permissions": "02809e59ae",
@@ -17022,7 +17578,7 @@
         "realm-server session: owner": "5c1e8e1345",
         "realm-server session: revoked": "3bbee05da9",
         "realm's own Matrix user": "82429f229c",
-        "render session: owner": "82429f229c",
+        "render session: owner": "f541b4484d",
         "webhook signature": "524623cb4a"
       },
       "POST /_capabilities": {
@@ -17053,6 +17609,7 @@
         "operator token: system-keys": "b40a9ec010",
         "realm session: expired": "b40a9ec010",
         "realm session: owner": "b40a9ec010",
+        "realm session: owner, carrying realm authority": "b40a9ec010",
         "realm session: reader": "b40a9ec010",
         "realm session: revoked": "b40a9ec010",
         "realm session: stale permissions": "b40a9ec010",
@@ -17095,6 +17652,7 @@
         "operator token: system-keys": "5c9f870f07",
         "realm session: expired": "21e27066b2",
         "realm session: owner": "0c605f0277",
+        "realm session: owner, carrying realm authority": "0018168d88",
         "realm session: reader": "727f6a1cde",
         "realm session: revoked": "35efe18bf3",
         "realm session: stale permissions": "81d44faa8a",
@@ -17106,7 +17664,7 @@
         "realm-server session: owner": "be24d40dfb",
         "realm-server session: revoked": "35efe18bf3",
         "realm's own Matrix user": "0c605f0277",
-        "render session: owner": "0c605f0277",
+        "render session: owner": "d6c8560ca7",
         "webhook signature": "77977013d4"
       },
       "POST /_operations": {
@@ -17137,6 +17695,7 @@
         "operator token: system-keys": "f17509c9ce",
         "realm session: expired": "443e5b927b",
         "realm session: owner": "2d93ea0a3f",
+        "realm session: owner, carrying realm authority": "8f6217f45c",
         "realm session: reader": "317a7ac741",
         "realm session: revoked": "75342a67c9",
         "realm session: stale permissions": "4370db48cb",
@@ -17148,7 +17707,7 @@
         "realm-server session: owner": "f3a893a770",
         "realm-server session: revoked": "75342a67c9",
         "realm's own Matrix user": "2d93ea0a3f",
-        "render session: owner": "2d93ea0a3f",
+        "render session: owner": "5e0415a74e",
         "webhook signature": "303e3ab56c"
       },
       "POST /_run-commit-check": {
@@ -17179,6 +17738,7 @@
         "operator token: system-keys": "63f2758789",
         "realm session: expired": "1918f0d1f9",
         "realm session: owner": "a2ceb67df9",
+        "realm session: owner, carrying realm authority": "16e3da21b0",
         "realm session: reader": "b4711fd819",
         "realm session: revoked": "3e00aa5da3",
         "realm session: stale permissions": "de6068f084",
@@ -17190,7 +17750,7 @@
         "realm-server session: owner": "2fb817f6b7",
         "realm-server session: revoked": "3e00aa5da3",
         "realm's own Matrix user": "a2ceb67df9",
-        "render session: owner": "a2ceb67df9",
+        "render session: owner": "5f67ad84a2",
         "webhook signature": "37ee1ba05f"
       },
       "POST /_session": {
@@ -17221,6 +17781,7 @@
         "operator token: system-keys": "4015e14a05",
         "realm session: expired": "4015e14a05",
         "realm session: owner": "4015e14a05",
+        "realm session: owner, carrying realm authority": "4015e14a05",
         "realm session: reader": "4015e14a05",
         "realm session: revoked": "4015e14a05",
         "realm session: stale permissions": "4015e14a05",
@@ -17263,6 +17824,7 @@
         "operator token: system-keys": "302a458b33",
         "realm session: expired": "3bfbcf2cf8",
         "realm session: owner": "5c79453bc9",
+        "realm session: owner, carrying realm authority": "0e42d365a2",
         "realm session: reader": "618a5c7e10",
         "realm session: revoked": "e64cae9554",
         "realm session: stale permissions": "5dc7122b3d",
@@ -17274,7 +17836,7 @@
         "realm-server session: owner": "b9eff449f2",
         "realm-server session: revoked": "e64cae9554",
         "realm's own Matrix user": "5c79453bc9",
-        "render session: owner": "5c79453bc9",
+        "render session: owner": "d92a60ce95",
         "webhook signature": "6d7f2f7a2c"
       },
       "POST with no route": {
@@ -17305,6 +17867,7 @@
         "operator token: system-keys": "b493b4a88b",
         "realm session: expired": "fcedd2cb87",
         "realm session: owner": "1d01e8533e",
+        "realm session: owner, carrying realm authority": "21f7bf0795",
         "realm session: reader": "e5a223e2a2",
         "realm session: revoked": "fd9d720038",
         "realm session: stale permissions": "933d508af5",
@@ -17316,7 +17879,7 @@
         "realm-server session: owner": "c7ad1185cf",
         "realm-server session: revoked": "fd9d720038",
         "realm's own Matrix user": "1d01e8533e",
-        "render session: owner": "1d01e8533e",
+        "render session: owner": "43154d8f19",
         "webhook signature": "dd4c07997a"
       },
       "QUERY /_operations": {
@@ -17347,6 +17910,7 @@
         "operator token: system-keys": "b7638bdbf4",
         "realm session: expired": "b7638bdbf4",
         "realm session: owner": "b7638bdbf4",
+        "realm session: owner, carrying realm authority": "b7638bdbf4",
         "realm session: reader": "b7638bdbf4",
         "realm session: revoked": "b7638bdbf4",
         "realm session: stale permissions": "b7638bdbf4",
@@ -17389,6 +17953,7 @@
         "operator token: system-keys": "c9d1071303",
         "realm session: expired": "c9d1071303",
         "realm session: owner": "c9d1071303",
+        "realm session: owner, carrying realm authority": "c9d1071303",
         "realm session: reader": "c9d1071303",
         "realm session: revoked": "c9d1071303",
         "realm session: stale permissions": "c9d1071303",

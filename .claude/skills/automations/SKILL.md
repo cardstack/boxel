@@ -960,7 +960,11 @@ anything but a reserved path, such as an oversize automation card) answers
 staged as both a file and a directory among the run's own files either (409
 `path-clash`). The token's
 `run.writesCap` bounds how many files the attempt stages (403 `writes-cap`,
-titled `Writes cap reached`), and `RUN_OVERLAY_MAX_BYTES` (100 MiB) bounds their bytes together
+titled `Writes cap reached`). A file past the cap also ends the run, as a
+call past one of its call caps does (`endRunAtCap`): an error with reason
+`hit-a-cap` and the message `The run hit its writes cap`, which drops what
+the run staged, so a script that catches the refusal commits nothing.
+`RUN_OVERLAY_MAX_BYTES` (100 MiB) bounds the staged files' bytes together
 (413). Rewriting a staged path replaces it and doesn't count again. The run's
 row is locked for the check, so racing writes can't pass the cap or stage a
 path as both a file and a directory, and a write after the run stopped
@@ -1898,7 +1902,7 @@ step or its run milestone changes. The event is `JobEventContent` in
   "state": "running",
   "step": "script",
   "milestone": "Write digest",
-  "realmURL": "<the realm's URL>"
+  "realmURL": "<the run's realm's URL>"
 }
 ```
 
@@ -1928,7 +1932,13 @@ step or its run milestone changes. The event is `JobEventContent` in
 ### Who receives it
 
 `Realm.broadcastJobEvent` sends the event only to the session rooms of the
-realm's direct writers (`fetchDirectWriters`). It hands the adapter a
+direct writers of the run's realm, the run row's `realm`
+(`fetchDirectWriters`), with that realm's URL as `realmURL`. A realm the
+automation's card gives `write` reports the changes it makes to the run, its
+end at the `writes` cap or for a person no longer a direct writer and its part
+of the run's commit, the same way: the event goes to the automation's realm,
+through that realm's place in the process's line of events, without that realm
+being mounted. It hands the adapter a
 `RealmEventDelivery.refresh`, which the node adapter asks when the event
 reaches the head of the realm's line of events (`realm-event-dispatcher.ts`):
 the run's event and the writers are read again then, so an event that waited
@@ -2017,8 +2027,9 @@ remove) sends a `job` event for each run and one `automation` event.
 
 ### Who receives it, who reports it
 
-It goes where a `job` event goes: `Realm.broadcastAutomationEvent` sends it to
-the session rooms of the realm's direct writers alone, read again as it is
+It goes to the automation's realm's direct writers, as a `job` event goes to
+its run's realm's: `Realm.broadcastAutomationEvent` sends it to the session
+rooms of the sending realm's direct writers alone, read again as it is
 sent, never into the realm's own room. `Realm.broadcastEvent` (the worker's
 bridge) and the realm's private broadcast route any `automation` event there.
 

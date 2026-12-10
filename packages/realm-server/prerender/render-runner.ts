@@ -3675,6 +3675,8 @@ export class RenderRunner {
       // in the BrowserContext is still valid — keep it as an orphan
       // so the next visit for this affinity spawns a fresh page in
       // the warm context and skips the cold module-source waterfall.
+      // An automation run's affinity is the exception: the pool closes
+      // its context with its tab, since a run never opens a page in one.
       await this.#pagePool.disposeAffinity(affinityKey, {
         awaitIdle: false,
         retainConsoleErrors: true,
