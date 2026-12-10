@@ -1,5 +1,9 @@
 import { createServer, type Server } from 'node:net';
 
+import { logger } from '../../src/logger.ts';
+
+let log = logger('software-factory:playwright');
+
 // Port-allocation strategy for per-worker service blocks:
 //
 //   - The Playwright harness pre-reserves a 3-port block per worker for
@@ -126,8 +130,21 @@ export type TestWorkerPortReservation = TestWorkerPortSet & {
 async function bindHolderSocket(port: number): Promise<Server | null> {
   // Bind a `net.Server` to the given port and return it (still listening).
   // Returns null if the port is already in use.
+  //
+  // The holder only reserves the port; it serves nothing. A client can still
+  // connect while it is bound: the compat proxy retrying a request after the
+  // realm child it targeted has exited is the usual one. Reset each such
+  // connection at once: left open, the client waits out its own timeout
+  // (300s for undici's response headers), and `server.close()` in
+  // `release()` waits for it, stalling the next realm child's spawn.
   return await new Promise<Server | null>((resolvePromise, rejectPromise) => {
-    let s = createServer();
+    let s = createServer((socket) => {
+      log.info(
+        `port-holder: reset a connection from ${socket.remoteAddress}:${socket.remotePort} ` +
+          `to held port ${port}; nothing serves this port while it is held`,
+      );
+      socket.resetAndDestroy();
+    });
     let onError = (error: NodeJS.ErrnoException) => {
       s.close();
       if (error.code === 'EADDRINUSE' || error.code === 'EACCES') {
