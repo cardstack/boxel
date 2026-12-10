@@ -52,6 +52,7 @@ import {
   waitAutomationRun,
 } from '@cardstack/runtime-common/automation-runs';
 import { saveRunJournal } from '@cardstack/runtime-common/automation-run-journal';
+import { pendingDecidedRunCommits } from '@cardstack/runtime-common/run-overlay';
 import { readRunDeclaration } from '@cardstack/runtime-common/automation-run-limits';
 import { MAX_WEBHOOK_PAYLOAD_CHARS } from '@cardstack/runtime-common/automation-run-command';
 import {
@@ -1007,6 +1008,52 @@ module(basename(import.meta.filename), function (hooks) {
       let ranAs = await ended(run.id);
       assert.strictEqual(ranAs.state, 'error');
       assert.strictEqual(ranAs.errorReason, 'webhook-payload-too-large');
+    });
+
+    test("a delivery whose body is too large ends saying so while an earlier run's commit is still landing", async function (assert) {
+      await switchOnHooked();
+      let first = await deliver('delivery-earlier', { attempt: 1 });
+      assert.strictEqual(first.body.automationRunsStarted, 1, first.text);
+      let [earlier] = await runsOfHooked();
+      let earlierEnded = await ended(earlier.id);
+      // The earlier run decided a commit to a realm that can't be reached,
+      // so the commit is still landing when the next run starts.
+      await dbAdapter.execute(
+        `UPDATE automation_runs SET state = 'error', committed_at = NULL WHERE id = $1`,
+        { bind: [earlier.id] },
+      );
+      await dbAdapter.execute(
+        `INSERT INTO automation_run_realm_commits (run_id, realm_url, attempt, decided_at) VALUES ($1, $2, $3, now())`,
+        {
+          bind: [
+            earlier.id,
+            'http://127.0.0.1:1/unreachable/',
+            earlierEnded.attempt,
+          ],
+        },
+      );
+      assert.strictEqual(
+        (
+          await pendingDecidedRunCommits(dbAdapter, {
+            automationId: automationId(HOOKED),
+            limit: 5,
+          })
+        ).length,
+        1,
+        "the earlier run's commit is still landing",
+      );
+
+      let payload = { blob: 'x'.repeat(MAX_WEBHOOK_PAYLOAD_CHARS) };
+      let response = await deliver('delivery-too-large-behind', payload);
+      assert.strictEqual(response.body.automationRunsStarted, 1, response.text);
+      let run = (await runsOfHooked()).find(({ id }) => id !== earlier.id)!;
+      let ranAs = await ended(run.id);
+      assert.strictEqual(ranAs.state, 'error');
+      assert.strictEqual(
+        ranAs.errorReason,
+        'webhook-payload-too-large',
+        'the run says the body was too large, not that it waited on the earlier commit',
+      );
     });
 
     test('a redelivery joins the run the first delivery started', async function (assert) {

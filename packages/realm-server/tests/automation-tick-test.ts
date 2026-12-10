@@ -1012,7 +1012,10 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual((await row()).state, 'active');
   });
 
-  test('a card that raises a cap above the snapshot enqueues nothing', async function (assert) {
+  // The index hook pauses an automation for an edit that asks for more than
+  // its snapshot, and the tick pauses it too, so the pause holds where the
+  // hook's sync of the edit failed (ADR 028 §1.3).
+  test('a card that raises a cap above the snapshot enqueues nothing, and pauses the automation', async function (assert) {
     await switchOn();
     card = {
       ok: true,
@@ -1020,10 +1023,74 @@ module(basename(import.meta.filename), function (hooks) {
     };
     let outcomes = await tick(NOON + 30);
     assert.deepEqual(outcomes, [
-      { kind: 'caps-raised', automationId: AUTOMATION, reason: 'caps-raised' },
+      {
+        kind: 'agreement-exceeded',
+        automationId: AUTOMATION,
+        reason: 'caps-raised',
+        paused: true,
+      },
     ]);
     assert.deepEqual(await runs(), []);
     assert.deepEqual(await queuedRuns(), []);
+    let paused = await row();
+    assert.deepEqual(
+      [paused.state, paused.pauseReason],
+      ['paused', 'caps-raised'],
+    );
+  });
+
+  test('a card that names a realm the snapshot does not pauses the automation', async function (assert) {
+    await switchOn();
+    card = {
+      ok: true,
+      declaration: declaration({
+        realms: [
+          { realm: ri('http://127.0.0.1:4444/other/'), access: 'write' },
+        ],
+      }),
+    };
+    let [outcome] = await tick(NOON + 30);
+    assert.deepEqual(
+      [
+        outcome.kind,
+        outcome.kind === 'agreement-exceeded' && outcome.reason,
+        outcome.kind === 'agreement-exceeded' && outcome.paused,
+      ],
+      ['agreement-exceeded', 'realms-changed', true],
+    );
+    assert.deepEqual(await runs(), []);
+    let paused = await row();
+    assert.deepEqual(
+      [paused.state, paused.pauseReason],
+      ['paused', 'realms-changed'],
+    );
+  });
+
+  test('a card edited back within the snapshot before the pause is no reason to pause', async function (assert) {
+    await switchOn();
+    let reads = 0;
+    let outcomes = await tickAutomations(dbAdapter, {
+      queue: publisher,
+      virtualNetwork,
+      // The claim reads the raised cap; the pause reads the card as edited
+      // back.
+      readDeclaration: async () => ({
+        ok: true,
+        declaration:
+          reads++ === 0
+            ? declaration({ caps: { ...CAPS, writes: 500 } })
+            : declaration(),
+      }),
+      now: NOON + 30,
+    });
+    assert.deepEqual(
+      outcomes.map((o) => [
+        o.kind,
+        o.kind === 'agreement-exceeded' && o.paused,
+      ]),
+      [['agreement-exceeded', false]],
+    );
+    assert.strictEqual((await row()).state, 'active');
   });
 
   test('a paused automation is not due', async function (assert) {

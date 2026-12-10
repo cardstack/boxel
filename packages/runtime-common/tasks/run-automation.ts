@@ -368,6 +368,15 @@ async function attemptRun(
   let run = start.run;
   let fail = (reason: string, message: string) =>
     finish(ctx, tag, runId, attempt, { state: 'error', reason, message });
+  // A delivery whose body was too large to send to the tab ends its run
+  // before anything else, so its run always says the body was too large
+  // (ADR 028 §1.5), and a redelivery of the same body ends the same way.
+  if (input.webhookPayloadChars !== undefined) {
+    return await fail(
+      WEBHOOK_PAYLOAD_TOO_LARGE_REASON,
+      `The webhook delivery's body is ${input.webhookPayloadChars} characters, more than the ${MAX_WEBHOOK_PAYLOAD_CHARS} a run takes, so the script didn't run`,
+    );
+  }
   // The page answered how the script ended, and the host's own report
   // through the tab's run channel didn't confirm it. Page code in the run's
   // tab can write the page's answer while the script runs, so nothing the
@@ -461,15 +470,6 @@ async function attemptRun(
     return await fail(
       'dry-run-mismatch',
       `The run's job ${input.dryRun ? 'is' : "isn't"} a Preview and its row ${dryRun ? 'is' : "isn't"}, so the run didn't start`,
-    );
-  }
-
-  // A delivery whose body was too large to send to the tab ends its run
-  // before anything else, so a redelivery of the same body ends the same way.
-  if (input.webhookPayloadChars !== undefined) {
-    return await fail(
-      WEBHOOK_PAYLOAD_TOO_LARGE_REASON,
-      `The webhook delivery's body is ${input.webhookPayloadChars} characters, more than the ${MAX_WEBHOOK_PAYLOAD_CHARS} a run takes, so the script didn't run`,
     );
   }
 

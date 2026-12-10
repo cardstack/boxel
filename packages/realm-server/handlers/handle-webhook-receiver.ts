@@ -343,7 +343,9 @@ async function startAutomationRuns(
       );
     } else if (outcome.kind === 'paused') {
       console.warn(
-        `Automation ${outcome.automationId} paused: the owner of webhook ${delivery.webhookPath} is no longer a direct writer of its realm`,
+        outcome.reason === 'webhook-owner-lost-access'
+          ? `Automation ${outcome.automationId} paused: the owner of webhook ${delivery.webhookPath} is no longer a direct writer of its realm`
+          : `Automation ${outcome.automationId} paused on a delivery to webhook ${delivery.webhookPath}: ${outcome.reason}`,
       );
     } else if (outcome.kind === 'skipped' && outcome.reason === 'unreadable') {
       console.warn(

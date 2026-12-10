@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-10
 scope:
   - packages/runtime-common/**/*automation*
@@ -11,6 +11,7 @@ scope:
   - packages/catalog/test-subset.json
   - packages/runtime-common/realm.ts
   - packages/runtime-common/card-operations/gate.ts
+  - packages/runtime-common/card-operations/dry-run-revert.ts
 ---
 
 # 028. Define an automation in a card, and keep its payer and status in a server row
@@ -190,7 +191,3 @@ its body.
 - **The type in the base realm.** Base holds the card and field primitives
   that every realm is built from. `Automation` is a system card that platform
   code reads, like the policy cards, which live in the catalog.
-
-## 4. Remediation
-
-Known gaps are listed in [remediation/028.md](remediation/028.md).

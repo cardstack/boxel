@@ -108,7 +108,7 @@ export interface AutomationRun extends AutomationRunCounts {
   automationId: RealmResourceIdentifier;
   realm: RealmIdentifier;
   // The trigger's label, and the slot it fired for: the scheduled instant,
-  // a webhook delivery's id, a batch's id, or a click's.
+  // a webhook delivery's id, or a click's.
   trigger: string;
   slot: string;
   // The Matrix user id of the person the run acts as.
