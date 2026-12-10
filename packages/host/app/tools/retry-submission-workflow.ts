@@ -75,6 +75,7 @@ export default class RetrySubmissionWorkflowTool extends HostBaseTool<
     let realms = await realmsASubmissionReads(listingId, {
       network: this.network,
       realm: this.realm,
+      loader: this.loaderService.loader,
     });
 
     // Snapshot the prior failedStep so we can restore it if the send fails

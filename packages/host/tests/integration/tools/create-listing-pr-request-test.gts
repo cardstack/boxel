@@ -7,15 +7,17 @@ import {
   field,
   linksToMany,
 } from '@cardstack/base/card-api';
+import CodeRefField from '@cardstack/base/code-ref';
 import StringField from '@cardstack/base/string';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
-import { isBotTriggerEvent } from '@cardstack/runtime-common';
+import { isBotTriggerEvent, type Loader } from '@cardstack/runtime-common';
 
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import RealmService from '@cardstack/host/services/realm';
 import CreateListingPRRequestTool from '@cardstack/host/tools/bot-requests/create-listing-pr-request';
+import { realmsASubmissionReads } from '@cardstack/host/utils/submission-realms';
 
 import {
   setupIntegrationTestRealm,
@@ -28,6 +30,7 @@ import { setupRenderingTest } from '../../helpers/setup';
 
 const testRealm2URL = 'http://test-realm/test2/';
 const testRealm3URL = 'http://test-realm/test3/';
+const testRealm4URL = 'http://test-realm/test4/';
 
 class StubRealmService extends RealmService {
   get defaultReadableRealm() {
@@ -44,7 +47,7 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
 
   let mockMatrixUtils = setupMockMatrix(hooks, {
     loggedInAs: '@testuser:localhost',
-    activeRealms: [testRealmURL, testRealm2URL, testRealm3URL],
+    activeRealms: [testRealmURL, testRealm2URL, testRealm3URL, testRealm4URL],
     autostart: true,
   });
 
@@ -60,12 +63,35 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
       @field specs = linksToMany(CardDef);
       @field examples = linksToMany(CardDef);
     }
+    class SpecLike extends CardDef {
+      @field ref = contains(CodeRefField);
+    }
 
     await setupIntegrationTestRealm({
       mockMatrixUtils,
       contents: {
         'listing.gts': { Listing },
         'Listing/test-listing.json': new Listing({ name: 'Some Listing' }),
+        'Listing/spec-listing.json': {
+          data: {
+            type: 'card',
+            attributes: { name: 'Spec Listing' },
+            relationships: {
+              'specs.0': { links: { self: `${testRealm2URL}Spec/widget` } },
+            },
+            meta: { adoptsFrom: { module: '../listing', name: 'Listing' } },
+          },
+        },
+        'Listing/example-listing.json': {
+          data: {
+            type: 'card',
+            attributes: { name: 'Example Listing' },
+            relationships: {
+              'examples.0': { links: { self: `${testRealm2URL}Gadget/one` } },
+            },
+            meta: { adoptsFrom: { module: '../listing', name: 'Listing' } },
+          },
+        },
         'Listing/linked-listing.json': {
           data: {
             type: 'card',
@@ -81,10 +107,52 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
     });
     await setupIntegrationTestRealm({
       mockMatrixUtils,
+      realmURL: testRealm4URL,
+      // A private realm the submitter can read, which only modules import.
+      permissions: { '@testuser:localhost': ['read', 'write'] },
+      contents: {
+        'helper.ts': `export const widgetName = 'Widget';`,
+      },
+    });
+    await setupIntegrationTestRealm({
+      mockMatrixUtils,
       realmURL: testRealm2URL,
       // A private realm the submitter can read.
       permissions: { '@testuser:localhost': ['read', 'write'] },
       contents: {
+        'spec-like.gts': { SpecLike },
+        // A module only the spec points at, which imports a module from a
+        // private realm no card adopts from.
+        'widget.gts': `
+          import { CardDef } from '@cardstack/base/card-api';
+          import { widgetName } from '${testRealm4URL}helper';
+          export class Widget extends CardDef {
+            static displayName = widgetName;
+          }
+        `,
+        // A module a card adopts from, which imports from the same private
+        // realm.
+        'gadget.gts': `
+          import { CardDef } from '@cardstack/base/card-api';
+          import { widgetName } from '${testRealm4URL}helper';
+          export class Gadget extends CardDef {
+            static displayName = widgetName;
+          }
+        `,
+        'Gadget/one.json': {
+          data: {
+            type: 'card',
+            attributes: {},
+            meta: { adoptsFrom: { module: '../gadget', name: 'Gadget' } },
+          },
+        },
+        'Spec/widget.json': {
+          data: {
+            type: 'card',
+            attributes: { ref: { module: '../widget', name: 'Widget' } },
+            meta: { adoptsFrom: { module: '../spec-like', name: 'SpecLike' } },
+          },
+        },
         'Thing/one.json': {
           data: {
             type: 'card',
@@ -149,6 +217,60 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
       (trigger.content.input as Record<string, unknown>).realms,
       [testRealm2URL, testRealm3URL],
       "the trigger names the realms of the listing's spec and example, and not the listing's own",
+    );
+  });
+
+  test("names the realm of a module that a listing's spec's module imports", async function (assert) {
+    createAndJoinRoom({
+      sender: '@testuser:localhost',
+      name: 'room-test',
+    });
+    let toolService = getService('tool-service');
+
+    let command = new CreateListingPRRequestTool(toolService.toolContext);
+    await command.execute({
+      realm: testRealmURL,
+      listingId: `${testRealmURL}Listing/spec-listing`,
+    });
+
+    let triggers = mockMatrixUtils
+      .getRoomIds()
+      .flatMap((roomId) => getRoomEvents(roomId))
+      .filter(
+        (event) =>
+          isBotTriggerEvent(event) &&
+          event.content.type === 'pr-listing-create',
+      );
+    assert.strictEqual(triggers.length, 1, 'one trigger is sent');
+    let trigger = triggers[0]!;
+    assert.ok(isBotTriggerEvent(trigger));
+    assert.deepEqual(
+      (trigger.content.input as Record<string, unknown>).realms,
+      [testRealm2URL, testRealm4URL],
+      "the trigger names the spec's realm and the private realm its module imports from",
+    );
+  });
+
+  test("reads the realms a card's modules import from the card's index entry", async function (assert) {
+    // A loader that walks nothing, so every realm past the card's own comes
+    // from the index's answer.
+    let loader = {
+      getConsumedModules: async () => {
+        throw new Error('the loader walks no module here');
+      },
+    } as unknown as Loader;
+    let realms = await realmsASubmissionReads(
+      `${testRealmURL}Listing/example-listing`,
+      {
+        network: getService('network'),
+        realm: getService('realm'),
+        loader,
+      },
+    );
+    assert.deepEqual(
+      realms,
+      [testRealm2URL, testRealm4URL],
+      "the example's realm and the private realm its adopted module imports from are named",
     );
   });
 

@@ -158,6 +158,7 @@ export default class CreateSubmissionWorkflowTool extends HostBaseTool<
     let realms = await realmsASubmissionReads(listingId, {
       network: this.network,
       realm: this.realm,
+      loader: this.loaderService.loader,
     });
 
     await new SendBotTriggerEventTool(this.toolContext).execute({
