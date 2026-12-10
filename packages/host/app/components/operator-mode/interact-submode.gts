@@ -286,12 +286,24 @@ export default class InteractSubmode extends Component {
       cardModeAfterCreation?: Format;
     },
   ): Promise<string | undefined> => {
+    let addOpts = { realm: opts?.realmURL?.href, localDir: opts?.localDir };
+    // A realm known to be readable and not writable takes the card only
+    // through a grant to create it. Such a card is created on its own and
+    // waited for: the realm refuses a card created as a side-load of another
+    // write from a caller it admits by a grant, as a field linking to the card
+    // would send it while it has no id. The id also says whether a grant lets
+    // the user edit it. A realm whose permissions aren't known yet reads as
+    // neither, and the card is created without waiting, as before.
+    let realmHref = addOpts.realm;
+    let throughPolicy =
+      !!realmHref &&
+      this.realm.canRead(realmHref) &&
+      !this.realm.canWrite(realmHref);
     let instance: CardDef;
     if (opts?.doc) {
-      instance = await this.store.addWithoutWaiting(opts.doc, {
-        realm: opts?.realmURL?.href,
-        localDir: opts?.localDir,
-      });
+      instance = throughPolicy
+        ? await this.store.addWithoutPersisting(opts.doc, addOpts)
+        : await this.store.addWithoutWaiting(opts.doc, addOpts);
     } else {
       let CardKlass = await loadCardDef(
         codeRefWithAbsoluteIdentifier(
@@ -305,33 +317,35 @@ export default class InteractSubmode extends Component {
         },
       );
       instance = new CardKlass() as CardDef;
-      await this.store.addWithoutWaiting(instance, {
-        realm: opts?.realmURL?.href,
-        localDir: opts?.localDir,
-      });
+      if (!throughPolicy) {
+        await this.store.addWithoutWaiting(instance, addOpts);
+      }
     }
     let localId = instance[localIdSymbol];
-    // Opened to read where the card's realm is known to be readable and not
-    // writable, as a grant to create can place it: the store saves edits only
-    // in a realm this session may write. A realm whose permissions aren't
-    // known yet reads as neither, and opens in `edit` as before.
-    let realmHref = opts?.realmURL?.href;
-    let format =
-      opts?.cardModeAfterCreation ??
-      (realmHref &&
-      this.realm.canRead(realmHref) &&
-      !this.realm.canWrite(realmHref)
-        ? 'isolated'
-        : 'edit');
+    let created: string | undefined = localId;
+    let canEdit = true;
+    if (throughPolicy) {
+      let saved = await this.store.add(instance, addOpts);
+      // A create the realm refused still opens, to show its error, but names
+      // no card for a field to link.
+      if (isCardInstance(saved) && saved.id) {
+        canEdit = await this.operatorModeStateService.canEditCardOnceAnswered(
+          saved.id,
+        );
+      } else {
+        created = undefined;
+        canEdit = false;
+      }
+    }
     let newItem = new StackItem({
       id: localId,
-      format,
+      format: opts?.cardModeAfterCreation ?? (canEdit ? 'edit' : 'isolated'),
       request: new Deferred(),
       stackIndex,
       type: 'card',
     });
     this.addToStack(newItem);
-    return localId;
+    return created;
   };
 
   private viewCard = (
