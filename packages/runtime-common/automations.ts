@@ -939,6 +939,11 @@ export function agreementExceededBy(
   );
 }
 
+// Tests' way to check a card against its caps snapshot. The card's index
+// hook pauses for the same reasons inside its own transaction
+// (`syncAutomationWithCard`), the tick and a webhook delivery through
+// `pauseForExceededAgreement` and `takeWebhookDelivery`.
+//
 // Checks the automation's card, as just indexed, against its caps snapshot,
 // and pauses it when the card asks for more (`capsRaisedAbove`,
 // `webhooksChangedFrom` when `card` carries its triggers, and
