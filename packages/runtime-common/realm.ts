@@ -15702,6 +15702,31 @@ export class Realm {
         refused,
       );
     }
+    // A run's writes land only after its script has finished (ADR 025 §1.4).
+    // Card modules the run loads are page code in its tab and can reach the
+    // token the tab holds, so the commit routes refuse that token and admit
+    // the worker's commit token, which the tab never holds, and that token
+    // reaches nothing else. Both come after every check above, so a token
+    // those refuse is refused the same way at every route.
+    let localPath = this.paths.local(new URL(request.url));
+    let atCommit =
+      request.method === 'POST' &&
+      (localPath === RUN_COMMIT_PATH.slice(1) ||
+        localPath === RUN_COMMIT_CHECK_PATH.slice(1));
+    if (context.commit && !atCommit) {
+      return refuse(
+        `run ${context.runId}'s commit token reaches only ${RUN_COMMIT_PATH} and ${RUN_COMMIT_CHECK_PATH}`,
+      );
+    }
+    if (!context.commit && atCommit) {
+      this.#log.warn(
+        `run-token call ${described} refused: run ${context.runId}'s token isn't its commit token`,
+      );
+      throw new AuthorizationError(
+        "Only Boxel commits an automation run's writes, once the run's script has finished",
+        refused,
+      );
+    }
     return {
       runId: context.runId,
       attempt: context.attempt,
@@ -15738,7 +15763,7 @@ export class Realm {
       this.paths.local(new URL(request.url)) !== RUN_COMMIT_PATH.slice(1)
     ) {
       return refuse(
-        `run ${context.runId}'s commit token reaches only ${RUN_COMMIT_PATH}`,
+        `run ${context.runId}'s apply token reaches only ${RUN_COMMIT_PATH}`,
       );
     }
     let realmURL = this.#sameRealmSpelling(this.url);
@@ -15751,7 +15776,7 @@ export class Realm {
       context.writeRealms.some((r) => this.#sameRealmSpelling(r) === realmURL);
     if (!ownRealm && !writable) {
       return refuse(
-        `run ${context.runId}'s commit token doesn't reach ${this.url}`,
+        `run ${context.runId}'s apply token doesn't reach ${this.url}`,
       );
     }
     let run = await getAutomationRun(this.#dbAdapter, context.runId);
