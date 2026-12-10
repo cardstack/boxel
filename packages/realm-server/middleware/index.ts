@@ -1,5 +1,6 @@
 import http from 'http';
 import https from 'https';
+import { tagGuard } from '../lib/route-guards.ts';
 import type {
   DBAdapter,
   ResponseWithNodeStream,
@@ -777,7 +778,7 @@ export function jwtMiddleware(
   } = {},
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   let { boxelApi, admitsCommandTabTokens, ...sessionOpts } = opts;
-  return async function (ctxt: Koa.Context, next: Koa.Next) {
+  let guard = async function (ctxt: Koa.Context, next: Koa.Next) {
     if (boxelApi) {
       let presented = await presentedCredential(ctxt);
       if (
@@ -897,6 +898,14 @@ export function jwtMiddleware(
 
     await next();
   };
+  return tagGuard(guard, {
+    guard: 'jwtMiddleware',
+    options: {
+      ...sessionOpts,
+      admitsCommandTabTokens,
+      admitsOAuthTokens: boxelApi !== undefined,
+    },
+  });
 }
 
 // The user a request that passed `jwtMiddleware` acts for: the one its
@@ -985,7 +994,7 @@ export function grafanaAuthorization(
   grafanaIdentity: GrafanaIdentityVerifier | undefined,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   let secretAuthorization = sharedSecretAuthorization(grafanaSecret);
-  return async function (ctxt: Koa.Context, next: Koa.Next) {
+  let guard = async function (ctxt: Koa.Context, next: Koa.Next) {
     await secretAuthorization(ctxt, async () => {
       if (ctxt.req.headers[GRAFANA_PROXY_HEADER] !== undefined) {
         let idToken = ctxt.req.headers[GRAFANA_ID_HEADER];
@@ -1019,6 +1028,10 @@ export function grafanaAuthorization(
       await next();
     });
   };
+  return tagGuard(guard, {
+    guard: 'grafanaAuthorization',
+    options: { checksGrafanaIdentity: grafanaIdentity !== undefined },
+  });
 }
 
 export async function sendResponseForBadRequest(
@@ -1058,7 +1071,7 @@ export function operatorAuthorization(
   serverURL: string | URL,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   let audience = new URL(serverURL).origin;
-  return async function (ctxt: Koa.Context, next: Koa.Next) {
+  let guard = async function (ctxt: Koa.Context, next: Koa.Next) {
     let authorization = ctxt.req.headers['authorization'];
     if (!authorization) {
       await sendResponseForUnauthorizedRequest(
@@ -1083,6 +1096,10 @@ export function operatorAuthorization(
     }
     await next();
   };
+  return tagGuard(guard, {
+    guard: 'operatorAuthorization',
+    options: { scope },
+  });
 }
 
 export async function sendResponseForUnauthorizedRequest(
