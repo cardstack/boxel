@@ -632,6 +632,39 @@ module('Integration | realm policy', function (hooks) {
         'Remove grant 1 (read)',
         'each remove button names the grant it removes',
       );
+    // Each rule is a group named by its position, so the groups inside it
+    // ("Rule paths", "Grant 1 (read)") are unique in context.
+    assert
+      .dom(`${ruleEditor(1)} > [role="group"]`)
+      .hasAttribute('aria-label', 'Rules, item 2');
+    assert
+      .dom(`${ruleEditor(1)} > [data-test-remove="1"]`)
+      .hasAttribute(
+        'aria-label',
+        'Remove Rules, item 2',
+        'the button that removes a rule names it',
+      );
+    // Every path editor names its controls alike ("Path prefix 1"), so each
+    // sits in a group named for the rule or the grant it edits.
+    assert
+      .dom(
+        `${ruleEditor(0)} [role="group"][aria-label="Rule paths"] [data-test-path-specifier-edit]`,
+      )
+      .exists("the rule's path editor is in a group named for the rule");
+    assert
+      .dom(
+        `${ruleEditor(1)} [data-test-policy-rule-grant="0"] > [role="group"]`,
+      )
+      .hasAttribute(
+        'aria-label',
+        'Grant 1 (read)',
+        'each grant is a group named by its position and operation',
+      );
+    assert
+      .dom(
+        `${ruleEditor(1)} [data-test-policy-rule-grant="0"] > [role="group"] [data-test-field="paths"] [data-test-path-specifier-edit]`,
+      )
+      .exists("and holds the grant's path editor");
 
     let studentPredicate = '.studentIds | any(. == actor())';
     await fillIn(

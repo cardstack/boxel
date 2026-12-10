@@ -28,6 +28,7 @@ import {
 import { RunLogSink } from '../lib/realm-runner/run-log-sink';
 import { RunStateWatch } from '../lib/realm-runner/run-state-watch';
 import { RealmCallFailure, RealmScriptError } from '../lib/realm-runner/runner';
+import { reportRunEnd } from '../lib/run-channel';
 import { claimsFromRawToken } from '../services/realm';
 
 import RunRealmCodeTool, {
@@ -245,6 +246,15 @@ export default class RunAutomationTool extends HostBaseTool<
     if (typeof scriptInput.replayFrom === 'string') {
       outcome.replayedFrom = scriptInput.replayFrom;
     }
+    // The pass ended with every write it made staged: its script finished,
+    // or it sent its AI requests as a batch. The worker commits the run's
+    // writes, or keeps them as the base of the run's next pass, only on this
+    // report, which it reads through the run channel: page code can write
+    // the answer the page shows, and can't make this report (ADR 025 §1.4).
+    let end = runScriptEndOf(outcome);
+    if (end) {
+      reportRunEnd(this, end);
+    }
     let commandModule = await this.loadToolModule();
     return new commandModule.JsonCard({ json: outcome });
   }
@@ -420,6 +430,32 @@ async function flushBefore(
   } finally {
     clearTimeout(timer);
   }
+}
+
+// How a pass's script ended, as the tool reports it through the run channel:
+// `complete` (it finished) or `waiting` (it ended on a batch it sent), the
+// outcomes whose staged writes the worker commits or keeps for the run's
+// next pass. A pass whose script threw reports nothing, since the worker
+// keeps nothing of it, and that includes the `waiting` outcomes a throw
+// becomes when the run's batch wasn't due (`batchNotDue`) or couldn't be
+// read (`batchUnreadable`): the worker tells those from a pass that sent a
+// batch only by flags the page's answer carries, which page code can write.
+export function runScriptEndOf(outcome: {
+  state: AutomationScriptOutcome['state'];
+  batchNotDue?: boolean;
+  batchUnreadable?: boolean;
+}): 'complete' | 'waiting' | undefined {
+  if (outcome.state === 'complete') {
+    return 'complete';
+  }
+  if (
+    outcome.state === 'waiting' &&
+    !outcome.batchNotDue &&
+    !outcome.batchUnreadable
+  ) {
+    return 'waiting';
+  }
+  return undefined;
 }
 
 // `scriptOutcome` for a run in this tab, with `platformFailed` read from

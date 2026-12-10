@@ -137,6 +137,27 @@ const log = logger('pg-adapter');
 // another transaction and is expected to succeed when run again.
 const RETRYABLE_TRANSACTION_SQLSTATES = new Set(['40P01', '40001']);
 
+// COMMIT, or its synonym END, with or without WORK / TRANSACTION and
+// AND [NO] CHAIN.
+const COMMIT_STATEMENT =
+  /^\s*(COMMIT|END)\b(\s+(WORK|TRANSACTION))?(\s+AND\s+(NO\s+)?CHAIN)?\s*;?\s*$/i;
+
+// Thrown for a COMMIT that Postgres answered with ROLLBACK, the way it ends a
+// transaction an earlier failed statement left aborted. It carries
+// in_failed_sql_transaction, the SQLSTATE of any other statement sent to that
+// transaction, so it reads like the error the COMMIT would have raised and is
+// not retried as a lost race. `cause` is the statement error that aborted the
+// transaction, which the caller caught and so never reported.
+class CommitRolledBackError extends Error {
+  code = '25P02';
+  constructor(cause: unknown) {
+    super(
+      'COMMIT was answered with ROLLBACK: the transaction had been aborted by an earlier error, and none of its writes were saved',
+      { cause },
+    );
+  }
+}
+
 // One line per file-write lock acquisition. Separate from `pg-adapter`'s own
 // channel because it is operational signal rather than adapter diagnostics,
 // and it answers the question request latency cannot: a write that took a
@@ -1678,7 +1699,13 @@ export class PgAdapter implements DBAdapter {
           return result;
         });
       } catch (err: unknown) {
-        let code = (err as { code?: unknown })?.code;
+        // A lost race the callback caught still aborted the transaction, and
+        // surfaces at COMMIT with the race as its cause.
+        let code = (
+          (err instanceof CommitRolledBackError ? err.cause : err) as {
+            code?: unknown;
+          }
+        )?.code;
         if (
           attempt >= maxAttempts ||
           typeof code !== 'string' ||
@@ -1713,11 +1740,31 @@ export class PgAdapter implements DBAdapter {
       hold: holding,
     });
     let stopRecording = recordConnectionErrors(client, this.url, 'warn');
+    // The first statement error since the last statement that succeeded. Once
+    // a statement aborts the transaction every later one fails until it ends,
+    // and one that succeeds (such as ROLLBACK TO SAVEPOINT) means it no longer
+    // is aborted, so this is the error that aborted it.
+    let abortedBy: unknown;
     let query = async (expression: Expression) => {
       let sql = expressionToSql(this.kind, expression);
       log.debug('search: %s trace: %j', sql.text, sql.values);
-      let { rows } = await client.query(sql);
-      return rows;
+      let result;
+      try {
+        result = await client.query(sql);
+      } catch (e) {
+        abortedBy ??= e;
+        throw e;
+      }
+      let cause = abortedBy;
+      abortedBy = undefined;
+      // Postgres answers the COMMIT of a transaction a failed statement left
+      // aborted with ROLLBACK rather than an error, so a caller that caught
+      // that statement's error would otherwise see its discarded writes as
+      // committed.
+      if (result.command === 'ROLLBACK' && COMMIT_STATEMENT.test(sql.text)) {
+        throw new CommitRolledBackError(cause);
+      }
+      return result.rows;
     };
     try {
       return await holding.run(() => fn(query));

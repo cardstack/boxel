@@ -8,6 +8,7 @@ import { htmlSafe, type SafeString } from '@ember/template';
 import Component from '@glimmer/component';
 import { tracked, cached } from '@glimmer/tracking';
 
+import { eq, or } from '@cardstack/pretui/helpers';
 import { restartableTask, task } from 'ember-concurrency';
 import ToElsewhere from 'ember-elsewhere/components/to-elsewhere';
 import { consume, provide } from 'ember-provide-consume-context';
@@ -17,7 +18,7 @@ import {
   CardContainer,
   LoadingIndicator,
 } from '@cardstack/boxel-ui/components';
-import { eq, MenuItem, or } from '@cardstack/boxel-ui/helpers';
+import { MenuItem } from '@cardstack/boxel-ui/helpers';
 import { Folder, IconPlusThin } from '@cardstack/boxel-ui/icons';
 import type { Icon } from '@cardstack/boxel-ui/icons';
 
@@ -311,26 +312,39 @@ export default class PlaygroundPanel extends Component<Signature> {
     return url ? this.realm.realmURLTextOf(url) : undefined;
   }
 
+  // Editable where the user may write the card's realm, or where the realm's
+  // policy grants an `update` on the card, as everywhere else a card is
+  // edited (`OperatorModeStateService.canEditCard`).
   private get canEditCard() {
     let realmHref = this.selectedCardRealmHref;
-    if (realmHref) {
-      return this.realm.canWrite(realmHref);
-    }
     let selectedCardId = this.selectedCardId;
-    return Boolean(selectedCardId && this.realm.canWrite(selectedCardId));
+    if (realmHref && this.realm.canWrite(realmHref)) {
+      return true;
+    }
+    if (!selectedCardId) {
+      return false;
+    }
+    return realmHref
+      ? this.operatorModeStateService.hasUpdateGrant(selectedCardId)
+      : this.operatorModeStateService.canEditCard(selectedCardId);
   }
 
   @provide(PermissionsContextName)
   get permissions(): Permissions | undefined {
-    let realmHref = this.selectedCardRealmHref;
-    if (realmHref) {
-      return this.realm.permissions(realmHref);
+    let realmHref = this.selectedCardRealmHref ?? this.selectedCardId;
+    if (!realmHref) {
+      return undefined;
     }
-    let selectedCardId = this.selectedCardId;
-    if (selectedCardId) {
-      return this.realm.permissions(selectedCardId);
-    }
-    return undefined;
+    let self = this;
+    let realmPermissions = this.realm.permissions(realmHref);
+    return {
+      get canRead() {
+        return realmPermissions.canRead;
+      },
+      get canWrite() {
+        return self.canEditCard;
+      },
+    };
   }
 
   private get setEditMode() {

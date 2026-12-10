@@ -1534,6 +1534,160 @@ module('Integration | tools | check-correctness', function (hooks) {
     }
   });
 
+  // The nested rule is under a card id rule and names no `parent` link, so
+  // the realm drops it.
+  let droppedChildRules = [
+    {
+      path: '/pets/:id',
+      name: 'pet',
+      card: './Pet/:id',
+      routes: [
+        {
+          path: '/tickets/:status',
+          name: 'ticket',
+          type: { module: './ticket', name: 'Ticket' },
+          match: { status: ':status' },
+        },
+      ],
+    },
+  ];
+
+  // Writes realm.json with the routing rules and runs the correctness check
+  // against it, as the check that follows the assistant's write does.
+  async function checkRealmConfig(
+    hostRoutingRules: Record<string, unknown>[],
+    opts: { module?: string; overwrite?: true } = {},
+  ) {
+    let toolService = getService('tool-service') as {
+      toolContext: CommandContext;
+    };
+    let command = new CheckCorrectnessTool(toolService.toolContext);
+    let roomId = '!room:example.com';
+    let runRealmCodeCommand = new RunRealmCodeTool(toolService.toolContext);
+    await runRealmCodeCommand.execute({
+      realm: testRealmURL,
+      roomId,
+      code: (opts.overwrite ? overwriteScript : writeTextScript)(
+        'realm.json',
+        JSON.stringify(
+          {
+            data: {
+              type: 'card',
+              attributes: {
+                cardInfo: { name: 'Routed Realm' },
+                hostRoutingRules,
+              },
+              meta: {
+                adoptsFrom: {
+                  module: opts.module ?? '@cardstack/base/realm-config',
+                  name: 'RealmConfig',
+                },
+              },
+            },
+          },
+          null,
+          2,
+        ),
+      ),
+    });
+    return command.execute({
+      targetType: 'file',
+      targetRef: `${testRealmURL}realm.json`,
+      roomId,
+    });
+  }
+
+  test('warns about a routing rule the realm dropped', async function (assert) {
+    let result = await checkRealmConfig(droppedChildRules);
+
+    assert.true(result.correct, 'a dropped rule does not fail the check');
+    assert.deepEqual(result.errors, [], 'no errors are reported');
+    let { warnings } = await testRealm.getHostRoutes();
+    let dropped = warnings.find(
+      (warning) => warning.code === 'invalid-parent-link',
+    );
+    assert.ok(dropped?.dropped, 'the realm dropped the nested rule');
+    assert.deepEqual(
+      result.warnings,
+      [
+        `${testRealmURL}realm: routing rule ${JSON.stringify(
+          dropped?.path,
+        )} was dropped, so the realm does not serve it (invalid-parent-link): ${
+          dropped?.message
+        }`,
+      ],
+      "the warning gives the code, the rule's path and the message",
+    );
+  });
+
+  test('words a rule whose type could not be read as not served yet', async function (assert) {
+    let result = await checkRealmConfig([
+      {
+        path: '/things/:name',
+        name: 'thing',
+        type: { module: './no-such-module', name: 'Thing' },
+        match: { name: ':name' },
+      },
+    ]);
+
+    let { warnings } = await testRealm.getHostRoutes();
+    let unavailable = warnings.find(
+      (warning) => warning.code === 'type-unavailable',
+    );
+    assert.ok(unavailable, 'the realm could not read the type');
+    assert.deepEqual(
+      result.warnings,
+      [
+        `${testRealmURL}realm: routing rule "/things/:name" is not served yet (type-unavailable): ${unavailable?.message}. The definition of its type could not be read when the realm was indexed; check that the module exists and loads`,
+      ],
+      'the warning does not say the rule was dropped for good',
+    );
+  });
+
+  test('reports no route warnings for a realm config that has an error', async function (assert) {
+    // The first write leaves a tree with a dropped rule in the index.
+    let first = await checkRealmConfig(droppedChildRules);
+    assert.strictEqual(first.warnings.length, 1, 'the first write warns');
+
+    let result = await checkRealmConfig(droppedChildRules, {
+      module: './no-such-realm-config',
+      overwrite: true,
+    });
+
+    assert.false(result.correct, 'the realm config has an error');
+    assert.deepEqual(
+      result.warnings,
+      [],
+      'the warnings of the routes from before the write are not reported',
+    );
+  });
+
+  test('reports no route warnings when the routes can not be read', async function (assert) {
+    getService('network').virtualNetwork.mount(
+      async (request: Request) =>
+        new URL(request.url).href === `${testRealmURL}_host-routes?noCache`
+          ? new Response('Service Unavailable', { status: 503 })
+          : null,
+      { prepend: true },
+    );
+
+    let result = await checkRealmConfig(droppedChildRules);
+
+    assert.true(result.correct, 'a failed read does not fail the check');
+    assert.deepEqual(result.errors, [], 'no errors are reported');
+    assert.deepEqual(result.warnings, [], 'no warnings are reported');
+  });
+
+  test('a realm config whose routing rules are all served passes with no warnings', async function (assert) {
+    let result = await checkRealmConfig([
+      { path: '/pets/:id', name: 'pet', card: './Pet/:id' },
+    ]);
+
+    assert.true(result.correct, 'the realm config is correct');
+    assert.deepEqual(result.errors, [], 'no errors are reported');
+    assert.deepEqual(result.warnings, [], 'no warnings are reported');
+  });
+
   // Writes Ticket/t1.json (when overrides are given) and runs the correctness
   // check against it through the inferred-card file path.
   async function checkTicket(overrides?: Parameters<typeof ticketDocument>[0]) {

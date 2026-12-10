@@ -37,7 +37,15 @@ import type {
   AutomationKeyApprovalStatus,
   SlotKeyApprovalStatus,
 } from '@cardstack/runtime-common/automation-key-approval-status';
-import { MANUAL_RUN_TRIGGER } from '@cardstack/runtime-common/automation-declaration';
+import {
+  AUTOMATION_CAP_NAMES,
+  MANUAL_RUN_TRIGGER,
+  type AutomationCaps,
+} from '@cardstack/runtime-common/automation-declaration';
+import {
+  versionKeyOf,
+  type CurrentAutomationVersionKey,
+} from '@cardstack/runtime-common/automation-key-approval';
 import {
   recordAutomationRunVersion,
   startAutomationRunAttempt,
@@ -852,10 +860,11 @@ module(basename(import.meta.filename), function (hooks) {
     });
 
     test("a session that isn't the user's own is refused", async function (assert) {
-      // A delegated session is refused by the session check, a
-      // realm-authority session by the route.
+      // Both are refused by the session check: a delegated session, and an
+      // ordinary session carrying realm authority, which only a render or
+      // diagnostic session may carry.
       for (let [claims, status] of [
-        [{ realmAuthority: true as const }, 403],
+        [{ realmAuthority: true as const }, 401],
         [{ delegated: true }, 401],
       ] as const) {
         let response = await post(
@@ -1373,13 +1382,14 @@ module(basename(import.meta.filename), function (hooks) {
     }
 
     // A run of the automation at `path` acting as `actsAs`, whose attempt
-    // read the automation at `version` (`<versionKey>.<callApiCalls>`, as
-    // switch-on answers it), and the operations its card declares now, and
-    // recorded them. `manual` makes it a Preview's or a Run now's.
+    // read the automation at `version` (the current version, or a
+    // confirmation as switch-on answers it, `versionOfConfirmation`), and the
+    // operations its card declares now, and recorded them. `manual` makes it
+    // a Preview's or a Run now's.
     async function runReading(
       path: string,
       actsAs: string,
-      version: string,
+      version: string | CurrentAutomationVersionKey,
       { manual = false }: { manual?: boolean } = {},
     ) {
       let { token, run } = await createAutomationRunToken(
@@ -1403,15 +1413,51 @@ module(basename(import.meta.filename), function (hooks) {
       if (!read.ok) {
         throw new Error(`the card doesn't read: ${read.message}`);
       }
-      let [versionKey, callApiCalls] = version.split('.');
       let recorded = await recordAutomationRunVersion(
         dbAdapter,
         run.id,
         run.attempt!,
-        { versionKey, callApiCalls: Number(callApiCalls) },
+        typeof version === 'string' ? versionOfConfirmation(version) : version,
         read.declaration.operations,
       );
       return { token, run: recorded! };
+    }
+
+    // The version a confirmation names (`confirmationOf`): its capability
+    // key and each cap, in `AUTOMATION_CAP_NAMES` order.
+    function versionOfConfirmation(
+      confirmation: string,
+    ): CurrentAutomationVersionKey {
+      let [key, ...caps] = confirmation.split('.');
+      let ceilings = Object.fromEntries(
+        AUTOMATION_CAP_NAMES.map((name, i) => [
+          name,
+          caps[i] === 'none' ? null : Number(caps[i]),
+        ]),
+      ) as unknown as AutomationCaps;
+      return { capability: { key, caps: ceilings } };
+    }
+
+    // The automation at `path` as the realm reads it now, with `payer` as
+    // its payer.
+    async function versionRead(
+      path: string,
+      payer: string,
+    ): Promise<CurrentAutomationVersionKey> {
+      let read = await readRunDeclaration({
+        dbAdapter,
+        definitionLookup: {} as DefinitionLookup,
+        virtualNetwork,
+        automationId: automationId(path),
+      });
+      if (!read.ok) {
+        throw new Error(`the card doesn't read: ${read.message}`);
+      }
+      let version = await realm.automationVersionOf({
+        declaration: read.declaration,
+        payer,
+      });
+      return await versionKeyOf(version!);
     }
 
     // The realm's answer to the run's admission request.
@@ -2139,6 +2185,24 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(n, 0, 'no approval is recorded at a cap never shown');
     });
 
+    test('an approval shown before a change to the schedule still lands', async function (assert) {
+      await fund(OWNER);
+      let shown = (await switchOn(OWNER, KEYED)).body.meta.keyApprovals;
+      await editCard(KEYED, (attributes) => {
+        attributes.triggers = [
+          {
+            kind: 'cron',
+            label: 'daily',
+            expression: '0 10 * * *',
+            timeZone: 'UTC',
+          },
+        ];
+      });
+      await approveOwnKey(OWNER, shown.version);
+      await reachesState(KEYED, 'active');
+      assert.true((await keyApprovalsOf(KEYED)).approved);
+    });
+
     test('an approval lasts for the life of the automation: a pause and a resume by the same payer need no approval again', async function (assert) {
       await fund(OWNER);
       await switchOnApproved();
@@ -2157,20 +2221,6 @@ module(basename(import.meta.filename), function (hooks) {
       [
         'the script',
         async () => realm.write(`${KEYED}-script.js`, `return 'changed';`),
-      ],
-      [
-        'a trigger',
-        async () =>
-          editCard(KEYED, (attributes) => {
-            attributes.triggers = [
-              {
-                kind: 'cron',
-                label: 'daily',
-                expression: '0 10 * * *',
-                timeZone: 'UTC',
-              },
-            ];
-          }),
       ],
       [
         'the params',
@@ -2222,21 +2272,79 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
-    test('a change to a trigger’s run count moves the automation back to waiting for key approval', async function (assert) {
+    for (let [what, raise] of [
+      [
+        'callApiCalls',
+        (caps: Record<string, number | null>) => ({
+          ...caps,
+          callApiCalls: Number(caps.callApiCalls) + 1,
+        }),
+      ],
+      [
+        'writes',
+        (caps: Record<string, number | null>) => ({
+          ...caps,
+          writes: Number(caps.writes) + 1,
+        }),
+      ],
+      [
+        'seconds',
+        (caps: Record<string, number | null>) => ({
+          ...caps,
+          seconds: Number(caps.seconds) + 1,
+        }),
+      ],
+      [
+        'monthlyCredits',
+        (caps: Record<string, number | null>) => ({
+          ...caps,
+          monthlyCredits: Number(caps.monthlyCredits) + 1,
+        }),
+      ],
+    ] as const) {
+      test(`raising the ${what} cap ends the approval's match`, async function (assert) {
+        await switchOnApproved();
+        await editCard(KEYED, (attributes) => {
+          attributes.caps = raise(
+            attributes.caps as Record<string, number | null>,
+          );
+        });
+        await syncAfterEdit();
+        let approvals = await keyApprovalsOf(KEYED);
+        assert.false(
+          approvals.approved,
+          'the key’s owner is asked to approve the higher cap',
+        );
+        assert.notStrictEqual(
+          (await getAutomation(dbAdapter, automationId(KEYED)))?.state,
+          'active',
+          'the automation stops running at the higher cap',
+        );
+      });
+    }
+
+    test('a change to the schedule keeps the approval', async function (assert) {
       await switchOnApproved();
       await editCard(KEYED, (attributes) => {
         attributes.triggers = [
           {
             kind: 'cron',
-            label: 'daily',
-            expression: '0 9 * * *',
-            timeZone: 'UTC',
+            label: 'twice daily',
+            expression: '0 9,21 * * *',
+            timeZone: 'America/Denver',
             count: 3,
           },
         ];
       });
-      let row = await reachesState(KEYED, 'waiting-for-key-approval');
-      assert.strictEqual(row.nextRun, null);
+      let synced = await syncAfterEdit();
+      assert.strictEqual(synced?.kind, 'recomputed');
+      let row = await getAutomation(dbAdapter, automationId(KEYED));
+      assert.strictEqual(row?.state, 'active', 'the automation keeps running');
+      assert.notStrictEqual(row?.nextRun, null, 'on its new schedule');
+      assert.true(
+        (await keyApprovalsOf(KEYED)).approved,
+        'a new timing, label and run count still match the approval',
+      );
     });
 
     test('an approval a former payer gave with their own key doesn’t hold the automation back once a new payer approves theirs', async function (assert) {
@@ -2464,38 +2572,75 @@ module(basename(import.meta.filename), function (hooks) {
 
       test('a run’s call is served only by an approval that matches the version the run read', async function (assert) {
         await switchOnApproved();
-        let { version } = await keyApprovalsOf(KEYED);
-        let [versionKey, cap] = version.split('.');
-        let { run: other } = await runReading(
-          KEYED,
-          OWNER,
-          `${'0'.repeat(versionKey.length)}.${cap}`,
-        );
+        let approved = await versionRead(KEYED, OWNER);
+        let reading = async (
+          change: (version: CurrentAutomationVersionKey) => void,
+        ) => {
+          let version = structuredClone(approved);
+          change(version);
+          return (await runReading(KEYED, OWNER, version)).run;
+        };
+        let other = await reading((version) => {
+          version.capability.key = '0'.repeat(version.capability.key.length);
+        });
         assert.strictEqual(
           await refusalOf(fillFor(other, 'list')),
           'key-approval-ended',
-          'a run that read another version is refused',
+          'a run that read another capability is refused',
         );
-        let { run: lower } = await runReading(
-          KEYED,
-          OWNER,
-          `${versionKey}.${Number(cap) - 1}`,
+        let raised = await reading((version) => {
+          version.capability.caps.writes += 1;
+        });
+        assert.strictEqual(
+          await refusalOf(fillFor(raised, 'list')),
+          'key-approval-ended',
+          'a run that read a higher cap is refused',
         );
+        let unbounded = await reading((version) => {
+          version.capability.caps.monthlyCredits = null;
+        });
+        assert.strictEqual(
+          await refusalOf(fillFor(unbounded, 'list')),
+          'key-approval-ended',
+          'a run that read no credit limit where one was approved is refused',
+        );
+        let lower = await reading((version) => {
+          version.capability.caps.callApiCalls -= 1;
+          version.capability.caps.seconds -= 1;
+        });
         assert.strictEqual(
           (await fillFor(lower, 'list')).length,
           1,
-          'a run that read a lower callApiCalls cap is served',
+          'a run that read lower caps is served',
         );
-        let { run: unrecorded } = await createAutomationRunToken(
-          dbAdapter,
-          realm,
-          OWNER,
-          { automation: KEYED },
+        let noCapability = await reading(() => {});
+        await dbAdapter.execute(
+          `UPDATE automation_runs SET version_capability_key = NULL, version_caps = NULL WHERE id = $1`,
+          { bind: [noCapability.id] },
         );
         assert.strictEqual(
-          await refusalOf(fillFor(unrecorded, 'list')),
+          await refusalOf(fillFor(noCapability, 'list')),
           'key-approval-ended',
-          'a run whose attempt recorded no version is refused',
+          'a run whose recorded version has no capability is refused',
+        );
+      });
+
+      test('an approval recorded with no capability matches no version', async function (assert) {
+        await switchOnApproved();
+        let approved = await versionRead(KEYED, OWNER);
+        await dbAdapter.execute(
+          `UPDATE automation_key_approvals SET capability_key = NULL, caps = NULL WHERE automation_id = $1`,
+          { bind: [automationId(KEYED)] },
+        );
+        assert.false(
+          (await keyApprovalsOf(KEYED)).approved,
+          'the version the approval was given at doesn’t match it',
+        );
+        let { run } = await runReading(KEYED, OWNER, approved);
+        assert.strictEqual(
+          await refusalOf(fillFor(run, 'list')),
+          'key-approval-ended',
+          'and a run that read that version is refused',
         );
       });
 
@@ -2535,6 +2680,40 @@ module(basename(import.meta.filename), function (hooks) {
         let row = await getAutomation(dbAdapter, automationId(KEYED));
         assert.strictEqual(row?.state, 'waiting-for-key-approval');
         assert.strictEqual(row?.nextRun, null);
+      });
+
+      test('a call refused for a key approval puts a run that has waited on a batch back to waiting, and moves the automation to waiting for key approval', async function (assert) {
+        await switchOnApproved();
+        let { version } = await keyApprovalsOf(KEYED);
+        let { token, run } = await runReading(KEYED, OWNER, version);
+        // This pass is a later one: an earlier pass's batch left its base, and
+        // its wait left the job input the next pass starts from.
+        await dbAdapter.execute(
+          `UPDATE automation_runs SET overlay_base_attempt = attempt WHERE id = $1`,
+          { bind: [run.id] },
+        );
+        await dbAdapter.execute(
+          `INSERT INTO automation_run_journals (run_id, entries, chars, job_input) VALUES ($1, '[]'::jsonb, 0, '{}'::jsonb)`,
+          { bind: [run.id] },
+        );
+        await dbAdapter.execute(
+          `DELETE FROM automation_key_approvals WHERE automation_id = $1`,
+          { bind: [automationId(KEYED)] },
+        );
+        let body = await invokeAs(token, 'list');
+        assert.strictEqual(
+          body.errors?.[0]?.code,
+          'key-approval-ended',
+          JSON.stringify(body),
+        );
+        let held = await getAutomationRun(dbAdapter, run.id);
+        assert.deepEqual(
+          [held?.state, held?.errorReason, held?.overlayBaseAttempt],
+          ['waiting', null, run.attempt],
+          'the run waits with the base its batch left',
+        );
+        let row = await getAutomation(dbAdapter, automationId(KEYED));
+        assert.strictEqual(row?.state, 'waiting-for-key-approval');
       });
 
       test('an edit between the attempt’s read and the realm’s check is compared against the attempt’s read', async function (assert) {
@@ -2617,11 +2796,11 @@ module(basename(import.meta.filename), function (hooks) {
           );
           let before = await getAutomation(dbAdapter, automationId(SHARED));
           assert.strictEqual(before?.state, 'active');
-          let [versionKey, cap] = shown.version.split('.');
+          let [capabilityKey, ...caps] = shown.version.split('.');
           let { token, run } = await runReading(
             SHARED,
             WRITER,
-            `${'0'.repeat(versionKey.length)}.${cap}`,
+            ['0'.repeat(capabilityKey.length), ...caps].join('.'),
             { manual: true },
           );
           let body = await invokeAs(token, 'shared');
@@ -2739,7 +2918,7 @@ module(basename(import.meta.filename), function (hooks) {
 
     async function approvalRowsOf(path: string) {
       return await dbAdapter.execute(
-        `SELECT binding_id, approved_by, version_key, updated_at FROM automation_key_approvals WHERE automation_id = $1 ORDER BY binding_id`,
+        `SELECT binding_id, approved_by, capability_key, caps, updated_at FROM automation_key_approvals WHERE automation_id = $1 ORDER BY binding_id`,
         { bind: [automationId(path)] },
       );
     }
@@ -4666,10 +4845,11 @@ module(basename(import.meta.filename), function (hooks) {
         reader.body.errors[0].detail,
       );
 
-      // A delegated session is refused by the session check, a
-      // realm-authority session by the route.
+      // Both are refused by the session check: a delegated session, and an
+      // ordinary session carrying realm authority, which only a render or
+      // diagnostic session may carry.
       for (let [claims, status] of [
-        [{ realmAuthority: true as const }, 403],
+        [{ realmAuthority: true as const }, 401],
         [{ delegated: true }, 401],
       ] as const) {
         let response = await request

@@ -208,6 +208,9 @@ export class MockClient implements ExtendedClient {
       // between different tokens created in the same second
       nonce: nonce++,
       permissions,
+      ...(this.sdkOpts.realmsNamingPolicy?.includes(realmURL.href)
+        ? { policy: true }
+        : {}),
     };
 
     let stringifiedHeader = JSON.stringify(header);

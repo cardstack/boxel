@@ -1,11 +1,10 @@
 import type Koa from 'koa';
 import * as Sentry from '@sentry/node';
+import { logger, SupportedMimeType } from '@cardstack/runtime-common';
 import {
-  fetchReachableRealms,
-  logger,
-  SupportedMimeType,
-} from '@cardstack/runtime-common';
-import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
+  isRefusal,
+  type Refusal,
+} from '@cardstack/runtime-common/realm-procedures/refusal';
 import {
   fetchRequestFromContext,
   requestUser,
@@ -18,40 +17,50 @@ import {
 import {
   editWorkspaceList,
   readDisplayName,
-  readWorkspaceList,
   type WorkspaceListDeps,
 } from '../lib/workspace-list.ts';
+import { clearanceOfRequest } from '../middleware/cleared.ts';
+import { answerRefusal } from '../realm-procedures/http.ts';
+import {
+  listWorkspaces,
+  listWorkspacesDescriptor,
+  type ListWorkspacesHost,
+} from '../realm-procedures/procedures/list-workspaces.ts';
+import { pseudonym } from '../lib/oauth-provider/events.ts';
 
 const log = logger('realm-server');
 
-// `GET /_user-realms`: the caller's workspace list (`app.boxel.realms`), for
-// a caller that holds no Matrix token of its own. Only ever the caller's: the
-// user comes from the request's token, and nothing in the request names one.
-//
-// `realms` is the list as the account stores it. `reachableRealms` is the
-// part of it the caller can still open on this realm server, each marked
-// archived or not (`fetchReachableRealms`): not the realms whose permission
-// was revoked, that were deleted, or that another realm server serves. It is
-// what a caller that can't ask `_realm-auth`, and whose token reaches only
-// this server, lists as the user's workspaces.
+// `GET /_user-realms`: the caller's workspace list, for a caller that holds
+// no Matrix token of its own. The adapter over `listWorkspaces`, which says
+// what the list is: the route's `cleared` middleware has admitted the caller
+// (`middleware/cleared.ts`), so this only takes the clearance it granted and
+// words the answer. Each reachable realm is answered as its URL and whether
+// it is archived, which is what released clients read; what the caller may
+// do there stays with the procedure's in-process callers.
 export function handleFetchWorkspaceList(
-  deps: WorkspaceListDeps,
+  deps: ListWorkspacesHost,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
-    await answer(ctxt, 'workspace list', async (user) => {
-      let realms = await readWorkspaceList(deps, user);
-      if (realms === undefined) {
-        return undefined;
+    // Read before `answer`, whose 503 is for a Matrix server or database that
+    // can't be read: a route wired without the middleware that clears the
+    // caller is a wiring fault, and throws as one.
+    let clearance = clearanceOfRequest(ctxt, listWorkspacesDescriptor);
+    let user = clearance.requester.bearer;
+    await answer(ctxt, user, 'workspace list', async () => {
+      let list = await listWorkspaces({}, clearance, deps);
+      if (list === undefined || isRefusal(list)) {
+        return list;
       }
-      let reachableRealms = await fetchReachableRealms(deps.dbAdapter, {
-        userId: user,
-        realmURLs: [...new Set(realms.map(ensureTrailingSlash))],
-        matrixServerName: deps.matrixClient.serverName,
-      });
       return {
         type: 'user-realms',
         id: user,
-        attributes: { realms, reachableRealms },
+        attributes: {
+          realms: list.realms,
+          reachableRealms: list.reachableRealms.map(({ url, archived }) => ({
+            url,
+            archived,
+          })),
+        },
       };
     });
   };
@@ -178,7 +187,12 @@ export function handleFetchDisplayName(
   deps: WorkspaceListDeps,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
-    await answer(ctxt, 'display name', async (user) => {
+    let user = requestUser(ctxt);
+    if (!user) {
+      await sendResponseForUnauthorizedRequest(ctxt, 'a token is required');
+      return;
+    }
+    await answer(ctxt, user, 'display name', async () => {
       let displayName = await readDisplayName(deps, user);
       return displayName === undefined
         ? undefined
@@ -187,24 +201,26 @@ export function handleFetchDisplayName(
   };
 }
 
-// Answers with what `read` finds for the caller: 404 when this server keeps
-// no account for them, and 503 when the Matrix server or the database can't
-// be read, never an empty answer that a caller could take for the real one.
+// Answers with what `read` finds for `user`, the caller: a refusal as the
+// realm server words every refusal (`realm-procedures/http.ts`), 404 when
+// this server keeps no account for them, and 503 when the Matrix server or
+// the database can't be read, never an empty answer that a caller could take
+// for the real one.
 async function answer(
   ctxt: Koa.Context,
+  user: string,
   what: string,
-  read: (user: string) => Promise<Record<string, unknown> | undefined>,
+  read: () => Promise<Record<string, unknown> | undefined | Refusal>,
 ) {
-  let user = requestUser(ctxt);
-  if (!user) {
-    await sendResponseForUnauthorizedRequest(ctxt, 'a token is required');
-    return;
-  }
-  let data: Record<string, unknown> | undefined;
+  let data: Record<string, unknown> | undefined | Refusal;
   try {
-    data = await read(user);
+    data = await read();
   } catch (e: any) {
-    log.error(`could not read ${user}'s ${what}: ${e?.message ?? e}`);
+    // The caller only by pseudonym, and the error only in Sentry: a Matrix
+    // ID and an error's text stay out of log lines (ADR 011, ADR 054).
+    log.error(
+      `could not read the ${what} of user ${pseudonym(user)}; the error is in Sentry`,
+    );
     Sentry.captureException(e);
     await sendResponseForError(
       ctxt,
@@ -212,6 +228,10 @@ async function answer(
       'Service Unavailable',
       `Your ${what} could not be read. Try again.`,
     );
+    return;
+  }
+  if (isRefusal(data)) {
+    await answerRefusal(ctxt, data);
     return;
   }
   if (!data) {

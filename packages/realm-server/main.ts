@@ -41,6 +41,7 @@ import {
   SessionProbe,
   startSessionSampling,
 } from '@cardstack/postgres';
+import { GitRealmHistoryReader } from '@cardstack/realm-historian/src/reader';
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 
 import 'decorator-transforms/globals';
@@ -800,6 +801,16 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     process.env.REALM_HISTORY_JOURNAL === 'off'
       ? undefined
       : new PostgresChangeJournal();
+  // One history reader for every realm this server mounts, so its cap on git
+  // processes is this task's. It reads the repos realm-historian writes under
+  // `REALM_HISTORY_ROOT`, read-only, and never calls realm-historian. Without
+  // the variable the history operations answer `history-unavailable`.
+  let historyReader =
+    changeJournal && process.env.REALM_HISTORY_ROOT
+      ? new GitRealmHistoryReader({
+          historyRoot: process.env.REALM_HISTORY_ROOT,
+        })
+      : undefined;
 
   // One card+json response cache for the whole process, shared across every
   // realm it mounts: entries are keyed on absolute card URLs, and the byte
@@ -1002,7 +1013,14 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
           }),
           policyWriteAuditor,
           ...(realmOAuth ? { oauth: realmOAuth } : {}),
-          ...(changeJournal ? { history: { journal: changeJournal } } : {}),
+          ...(changeJournal
+            ? {
+                history: {
+                  journal: changeJournal,
+                  ...(historyReader ? { reader: historyReader } : {}),
+                },
+              }
+            : {}),
         },
         {
           ...(fullIndexOnStartup ? { fullIndexOnStartup: true as const } : {}),
@@ -1255,6 +1273,26 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     stopRealmServer(false);
   });
 
+  // CS-11119: cross-instance #inFlightSearch invalidation. Sibling of
+  // fileChangesListener — same lookup function, different channel. Fires
+  // at INDEX-UPDATE time (peer's worker batch.done committed boxel_index)
+  // rather than write time, so post-update callers on this replica don't
+  // coalesce into pre-update pending promises.
+  indexUpdatedListener = new RealmIndexUpdatedListener({
+    dbAdapter,
+    lookupMountedRealm: (url) => realms.find((r) => r.url === url),
+    listMountedRealms: () => realms,
+    isRealmRegistered: async (url) =>
+      (
+        await dbAdapter.execute('SELECT 1 FROM realm_registry WHERE url = $1', {
+          bind: [url],
+        })
+      ).length > 0,
+  });
+  // Armed before any realm mounts, so a database crash after a realm reads
+  // its index is never missed (see `RealmIndexUpdatedListener`).
+  await indexUpdatedListener.armCrashDetection();
+
   // Phase 3: server.start() awaits reconciler.reconcile() to do the
   // initial pinned mount (bootstrap realms — base, catalog) before the
   // HTTP listener accepts traffic. Non-pinned realms (source, published)
@@ -1299,16 +1337,6 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   });
   await fileChangesListener.start();
 
-  // CS-11119: cross-instance #inFlightSearch invalidation. Sibling of
-  // fileChangesListener — same lookup function, different channel. Fires
-  // at INDEX-UPDATE time (peer's worker batch.done committed boxel_index)
-  // rather than write time, so post-update callers on this replica don't
-  // coalesce into pre-update pending promises.
-  indexUpdatedListener = new RealmIndexUpdatedListener({
-    dbAdapter,
-    lookupMountedRealm: (url) => realms.find((r) => r.url === url),
-    listMountedRealms: () => realms,
-  });
   await indexUpdatedListener.start();
 
   // CS-11179: NOTIFY-driven eviction for the DB-backed JobScopedSearchCache.

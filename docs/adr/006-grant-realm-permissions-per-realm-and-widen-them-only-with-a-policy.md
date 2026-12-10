@@ -4,6 +4,7 @@ date: 2023-04-18
 retroactive: true
 recorded: 2026-10-19
 scope:
+  - packages/realm-server/realm-procedures/authorize-realms.ts
   - packages/postgres/migrations/*permission*
   - packages/runtime-common/realm.ts
   - packages/runtime-common/realm-permission-checker.ts

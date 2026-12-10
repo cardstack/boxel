@@ -33,6 +33,8 @@ import {
   validateRedirectTarget,
   type HostRoutingRule,
   type RedirectStatusCode,
+  isStatusPagePath,
+  type StatusPagePath,
 } from './host-routing-validation.ts';
 import {
   parseCardIdPattern,
@@ -451,6 +453,10 @@ export type HostRouteWarningCode =
   // the parent's card holds the link, and the type has no route of its
   // own. The route is kept.
   | 'no-address-from-one-card'
+  // A status page (path `404` or `500`) that isn't usable: it sets
+  // something other than `card`, its `card` isn't the id of a card of this
+  // realm, or an earlier rule already names the page.
+  | 'invalid-status-page'
   // A nested route whose `parent` names a query-backed link on the one card
   // type validation can read. The other route's card may store a link of
   // that name. The route is kept.
@@ -471,7 +477,14 @@ export interface HostRouteWarning {
 export interface HostRoutesValidation {
   routes: readonly HostRoute[];
   warnings: readonly HostRouteWarning[];
+  // The cards the realm shows as status pages, by status: the URL of the
+  // card each top-level rule with the path `404` or `500` names. They are
+  // not routes, so they are not in `routes`. Absent when the rules name
+  // none.
+  statusCards?: HostStatusCards;
 }
+
+export type HostStatusCards = Readonly<Partial<Record<StatusPagePath, string>>>;
 
 // The definitions of the types a realm's field-match routes name, by
 // `typeLookupKey`, as `ValidateHostRoutesOptions.lookupType` answers for
@@ -621,6 +634,7 @@ type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 class Validator {
   private warnings: HostRouteWarning[] = [];
+  private statusCards: Partial<Record<StatusPagePath, string>> = {};
   private realmPaths: RealmPaths;
   private options: ValidateHostRoutesOptions;
 
@@ -636,7 +650,78 @@ class Validator {
     routes = this.applyRealmWideRules(routes);
     routes = this.dropRedirectCycles(routes);
     this.warnNoAddressFromOneCard(routes);
-    return { routes, warnings: this.warnings };
+    return {
+      routes,
+      warnings: this.warnings,
+      ...(Object.keys(this.statusCards).length > 0
+        ? { statusCards: this.statusCards }
+        : {}),
+    };
+  }
+
+  // A top-level rule whose path is `404` or `500` names a status page: its
+  // `card` is the id of the card the site shows with that status, relative
+  // to the realm. The card must be in this realm, as a fixed route's is. It
+  // is not a route: it serves no path and takes no part in matching.
+  private validateStatusPage(
+    rule: RawHostRoutingRule,
+    path: StatusPagePath,
+    position: readonly number[],
+  ): void {
+    let drop = (message: string) => {
+      this.warn('invalid-status-page', message, position, path, true);
+      this.warnDescendantsDropped(rule.routes, position, path);
+    };
+    if (
+      rule.instance !== undefined ||
+      !isBlank(rule.redirectTo) ||
+      rule.type !== undefined ||
+      !isEmptyObject(rule.match) ||
+      !isEmptyObject(rule.where)
+    ) {
+      return drop(`The ${path} page must set only card`);
+    }
+    if (typeof rule.card !== 'string' || isBlank(rule.card)) {
+      return drop(`The ${path} page must set card to the id of a card`);
+    }
+    let card = rule.card.trim();
+    let cardURL: URL | undefined;
+    try {
+      cardURL = new URL(card, this.options.realmURL);
+    } catch {
+      cardURL = undefined;
+    }
+    if (
+      !cardURL ||
+      cardURL.search ||
+      cardURL.hash ||
+      hasParamSegment(cardURL.pathname)
+    ) {
+      return drop(`The ${path} page's card ${card} is not the id of a card`);
+    }
+    // A card's id has no `.json`; the file name of the card is taken as its
+    // id.
+    cardURL.pathname = cardURL.pathname.replace(/\.json$/, '');
+    if (!this.realmPaths.inRealm(cardURL)) {
+      return drop(`The ${path} page's card ${card} is outside this realm`);
+    }
+    if (this.statusCards[path]) {
+      return drop(`An earlier rule already names the ${path} page`);
+    }
+    // The page is kept. It serves no path, so nothing can nest under it.
+    for (let [index, child] of (rule.routes ?? []).entries()) {
+      this.warn(
+        'invalid-status-page',
+        `The ${path} page cannot have child routes`,
+        [...position, index],
+        joinRoutingPaths(
+          path,
+          typeof child.path === 'string' ? child.path : '',
+        ),
+        true,
+      );
+    }
+    this.statusCards[path] = cardURL.href;
   }
 
   private validateList(
@@ -646,6 +731,11 @@ class Validator {
   ): HostRoute[] {
     let out: HostRoute[] = [];
     for (let [index, rule] of rules.entries()) {
+      let path = typeof rule.path === 'string' ? rule.path.trim() : undefined;
+      if (!parent && position.length === 0 && isStatusPagePath(path)) {
+        this.validateStatusPage(rule, path, [index]);
+        continue;
+      }
       let route = this.validateRoute(rule, [...position, index], parent);
       if (route) {
         out.push(route);
@@ -1094,19 +1184,9 @@ class Validator {
       if (byParam.has(param)) {
         return invalid(`:${param} is matched by more than one field`);
       }
-      let [topField, ...rest] = field.split('.');
-      if (!Object.prototype.hasOwnProperty.call(typeInfo.fields, topField!)) {
-        return {
-          code: 'unknown-field',
-          message: `Card type has no field ${topField}`,
-        };
-      }
-      // A path value is one string, so it can only equal a primitive value:
-      // a link or a compound field is matched through a dotted path into it.
-      if (rest.length === 0 && !typeInfo.fields[topField!]!.isPrimitive) {
-        return invalid(
-          `${field} is a link or a compound field; match one of its fields with a dotted path, such as ${field}.slug`,
-        );
+      let problem = hostRouteMatchFieldProblem(typeInfo, field);
+      if (problem) {
+        return problem;
       }
       byParam.set(param, field);
     }
@@ -1182,9 +1262,7 @@ class Validator {
     // Only the route's own type is read here. A field-match search also
     // returns cards of its subtypes, and a subtype can declare a field of
     // the same name as stored or as query-backed.
-    let candidates = all
-      .filter((c) => !c.isQueryBacked)
-      .map(({ isQueryBacked: _, ...link }) => link);
+    let candidates = hostRouteParentLinkCandidates(childType, parentType);
     if (named) {
       let matching = candidates.filter((c) => c.field === named);
       if (matching.length === 1) {
@@ -1513,6 +1591,56 @@ function linkCandidates(
   return out;
 }
 
+// The stored link fields a nested route's `parent` may name, as validation
+// counts them: each field that connects the child route's card type and its
+// parent route's card type, in either direction, less the query-backed ones.
+// The routes editor offers these. It writes none of them: with one, the
+// route leaves `parent` out and validation infers it (ADR 036 §1.3).
+export function hostRouteParentLinkCandidates(
+  childType: HostRouteTypeInfo,
+  parentType: HostRouteTypeInfo,
+): {
+  field: string;
+  side: 'child' | 'parent';
+  kind: 'linksTo' | 'linksToMany';
+}[] {
+  return linkCandidates(childType, parentType)
+    .filter((c) => !c.isQueryBacked)
+    .map(({ isQueryBacked: _, ...link }) => link);
+}
+
+// What is wrong with a field that a field-match route's `match` names on a
+// card type, or nothing: a field the type doesn't have, or a link or a
+// compound field without a dotted path into it.
+export function hostRouteMatchFieldProblem(
+  typeInfo: HostRouteTypeInfo,
+  field: string,
+): { code: 'invalid-match' | 'unknown-field'; message: string } | undefined {
+  let [topField, ...rest] = field.split('.');
+  if (!Object.prototype.hasOwnProperty.call(typeInfo.fields, topField!)) {
+    return {
+      code: 'unknown-field',
+      message: `Card type has no field ${topField}`,
+    };
+  }
+  // A path value is one string, so it can only equal a primitive value: a
+  // link or a compound field is matched through a dotted path into it.
+  if (rest.length === 0 && !typeInfo.fields[topField!]!.isPrimitive) {
+    return {
+      code: 'invalid-match',
+      message: `${field} is a link or a compound field; match one of its fields with a dotted path, such as ${field}.slug`,
+    };
+  }
+  return undefined;
+}
+
+// Why a field-match route's `where` would be dropped, as validation words it,
+// or `undefined` when the filter is one the browser can check. An empty
+// filter is no filter, as validation reads it.
+export function hostRouteWhereProblem(where: unknown): string | undefined {
+  return isEmptyObject(where) ? undefined : checkWhere(where);
+}
+
 type Fields = HostRouteTypeInfo['fields'];
 
 function isLinkType(
@@ -1572,7 +1700,9 @@ function redirectTargetPath(redirectTo: unknown): string {
   return target.replace(EXTERNAL_ORIGIN, '');
 }
 
-function redirectTargetHasParam(redirectTo: unknown): boolean {
+// Whether a redirect target's path, without its origin, query and
+// fragment, has a `:name` segment.
+export function redirectTargetHasParam(redirectTo: unknown): boolean {
   return hasParamSegment(redirectTargetPath(redirectTo));
 }
 
@@ -1581,7 +1711,7 @@ const EXTERNAL_ORIGIN = /^(https?:\/\/[^/?#]*)/i;
 // Splits a dynamic redirect target into its origin, its path as a pattern,
 // and its query and fragment. Returns a warning when the path doesn't
 // parse.
-function parseRedirectTargetTemplate(
+export function parseRedirectTargetTemplate(
   target: string,
 ): HostRedirectTargetTemplate | string {
   let origin = target.match(EXTERNAL_ORIGIN)?.[1] ?? '';

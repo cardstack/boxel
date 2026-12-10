@@ -68,8 +68,8 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=automations \
   --exclude-table-and-children=automation_changes \
   --exclude-table-and-children=ai_batches \
-  --exclude-table-and-children=unrecorded_ai_batches \
   --exclude-table-and-children=ai_batch_requests \
+  --exclude-table-and-children=ai_batch_submits \
   --exclude-table-and-children=automation_files \
   --exclude-table-and-children=automation_storage_days \
   --exclude-table-and-children=key_policy_notices \
@@ -94,6 +94,7 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=retired_realm_event_rooms \
   --exclude-table-and-children=realm_event_watchers \
   --exclude-table-and-children=host_shell_generation \
+  --exclude-table-and-children=crash_recovery_sentinels \
   --no-tablespaces \
   --no-table-access-method \
   --no-owner \

@@ -17,6 +17,7 @@ import type { AutomationDeclaration } from '@cardstack/runtime-common/automation
 import {
   approvalMatches,
   automationVersion,
+  recordedVersionKey,
   versionKeyOf,
   type AutomationKeyApprovals,
   type AutomationVersionKey,
@@ -342,15 +343,17 @@ async function approvalsOf(
   automationId: string,
 ): Promise<Map<string, RecordedApproval>> {
   let rows = await query(dbAdapter, [
-    'SELECT binding_id, version_key, call_api_calls, updated_at FROM automation_key_approvals WHERE automation_id =',
+    'SELECT binding_id, capability_key, caps, updated_at FROM automation_key_approvals WHERE automation_id =',
     param(automationId),
   ]);
   return new Map(
     rows.map((row) => [
       String(row.binding_id),
       {
-        versionKey: String(row.version_key),
-        callApiCalls: Number(row.call_api_calls),
+        ...recordedVersionKey({
+          capabilityKey: row.capability_key,
+          caps: row.caps,
+        }),
         approvedAt: new Date(row.updated_at as string | Date).toISOString(),
       },
     ]),

@@ -10,6 +10,7 @@ scope:
   - packages/realm-server/prerender/prerenderer.ts
   - packages/runtime-common/tasks/run-command.ts
   - packages/runtime-common/run-command-request.ts
+  - packages/runtime-common/realm.ts
 ---
 
 # 025. Run automations as Realm Runner scripts in a warm prerender tab
@@ -30,8 +31,12 @@ An automation's script MUST run in QuickJS, in a tab of the host app on the
 prerender server. It MUST NOT run in a Node process of the realm server, the
 worker or the prerender server, in any form (`node:vm`, `isolated-vm`, a
 worker thread). The sandbox rules of ADR 022 §1.2 and §1.3 apply to it, with
-one change: a run's writes don't act at once, but land together after the
-script finishes (§1.4).
+two changes: a run's writes don't act at once, but land together after the
+script finishes (§1.4); and besides its script, workspace URL and time limit,
+a run gets its automation context as `realm.current.automation`: the card's
+URL, the trigger that started the run and when it was scheduled, the last
+successful run, the card's params, a webhook's payload, whether the run is a
+dry run, and the caps it is held to.
 
 A script MUST reach anything outside QuickJS only through the methods of the
 automation surface (§1.4). Its `console` methods MUST be surface methods that
@@ -41,7 +46,9 @@ token.
 ### 1.2. Runs share warm tabs
 
 A run MUST run as a QuickJS worker in a prerender tab that is already open.
-A run MUST NOT start a tab or hold a tab for itself. A tab MUST serve runs of
+A run MUST NOT start a tab, and MUST NOT keep a tab once its script ends.
+A run MAY hold its realm and identity's tab for the length of its script,
+while other runs of that realm and identity queue for it. A tab MUST serve runs of
 only one realm and one identity at a time. Each run MUST get its own QuickJS
 worker (ADR 022 §1.2). The number of runs that one tab and one server
 take at a time SHOULD come from measured capacity.
@@ -90,8 +97,8 @@ every call leaves the sandbox through one host function that checks it.
 
 The tab itself is not a safe place for arbitrary code. It has no egress
 controls: no request interception, no proxy and no `connect-src`. A
-`run-command` job also mints prerender auth for every realm its `runAs` user
-can reach (`prepareRunCommand`), because a card can link across realms. A
+`run-command` job also mints prerender auth for its realm and each realm its
+publisher names (`prepareRunCommand`), because a card can link across realms. A
 host command would run with that network and that reach, whoever chose it.
 A script acts only through the automation surface (§1.4): a pinned allowlist,
 writes held back to land together, and caps (§1.5). So an automation runs
@@ -111,6 +118,13 @@ spreads a burst over warm tabs instead.
 Runs share a tab only with runs of the same realm and identity, because the
 modules a run's cards load run as page code in the tab, and can reach
 whatever the tab holds for any run in it.
+That page code can write the page and its storage, so the worker hears how a
+run's script ended (finished, or sent a batch to wait on) through a channel
+to the host that the prerender server takes as the tab boots, before any card
+module loads, and never from the page. Page code shares the host's
+JavaScript realm, so code that rewrites the built-ins or host classes the
+host runs on can change what the host does. That is the same reach: such
+code can already stage any write with the run's token, which the tab holds.
 
 The assistant already writes Realm Runner scripts, so a description of an
 automation produces code that the platform already runs. The script is an

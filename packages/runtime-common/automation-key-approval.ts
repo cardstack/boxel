@@ -2,12 +2,15 @@
 // they let one automation use one of their bindings, and how a later version
 // of the automation is compared with it.
 //
-// An automation's *version* is what the key's owner can judge: who pays, the
-// operations it declares, its script, its triggers (each one's label,
-// timing, run count and webhook), its params, and its `callApiCalls` cap. An approval *matches* the
-// automation when every part but the cap is the same, and the cap is no
-// higher than the approved one: a lower cap spends less, so it asks nothing
-// again. A version that changes back to the approved one matches again.
+// An automation's *version* is what the key's owner can judge. Its
+// *capability* is who pays, the operations it declares, its script, its
+// params and the webhooks that can start it; its caps bound how much each
+// run, day and month may spend. An approval *matches* the automation when
+// the capability is the same and no cap is higher than the approved one: a
+// lower cap spends less, so it asks nothing again. The schedule (each
+// trigger's label, timing and run count) is part of the version only as
+// information an approval shows, and no change to it asks again. A version
+// that changes back to an approved one matches again.
 //
 // The records live beside the bindings, in `automation_key_approvals`, which
 // the realm server writes and reads (`lib/automation-key-approvals.ts`). This
@@ -15,9 +18,11 @@
 
 import { Sha256 } from '@aws-crypto/sha256-js';
 
-import type {
-  AutomationDeclaration,
-  AutomationTriggerDeclaration,
+import {
+  AUTOMATION_CAP_NAMES,
+  type AutomationCaps,
+  type AutomationDeclaration,
+  type AutomationTriggerDeclaration,
 } from './automation-declaration.ts';
 import { param, type Querier } from './expression.ts';
 
@@ -30,8 +35,7 @@ export interface AutomationVersion {
   scriptHash: string;
   // Each trigger's label, timing (`triggerTiming`), run count (null when
   // unbounded) and webhook (null for a scheduled trigger), sorted by label.
-  // A changed count asks again, even a lower one: the count is part of what
-  // the key's owner judged, unlike the cap, which only ever bounds a run.
+  // Only the webhooks are part of the capability: the rest is the schedule.
   triggers: {
     label: string;
     timing: string;
@@ -39,21 +43,41 @@ export interface AutomationVersion {
     webhookPath: string | null;
   }[];
   params: Record<string, string>;
-  callApiCalls: number;
+  caps: AutomationCaps;
 }
 
-// A version as an approval records it, and as one is compared with it:
-// `versionKey` is the SHA-256 of everything but the cap.
+// The most an approval lets the automation's caps be: each cap as the
+// approval recorded it. A cap that is null, or that the approval doesn't
+// name, sets no ceiling.
+export type AutomationCapCeilings = {
+  [name in keyof AutomationCaps]?: number | null;
+};
+
+// A version as an approval or a run records it, and as one is compared with
+// it: `capability` is the SHA-256 of the capability (`capabilityKeyOf`) and
+// the caps as ceilings. It is null for a row recorded with no capability,
+// which matches no version.
 export interface AutomationVersionKey {
-  versionKey: string;
-  callApiCalls: number;
+  capability: { key: string; caps: AutomationCapCeilings } | null;
 }
 
-// What a confirmation names as the version its approver was shown: the
-// version and the cap together, so a confirmation is refused when either has
-// changed since, and never records a cap its approver didn't see.
-export function confirmationOf(version: AutomationVersionKey): string {
-  return `${version.versionKey}.${version.callApiCalls}`;
+// A version computed from an automation's card and script, which always
+// carries its capability.
+export type CurrentAutomationVersionKey = {
+  capability: { key: string; caps: AutomationCaps };
+};
+
+// What a confirmation names as the version its approve page was opened on:
+// the capability and every cap together, so a confirmation is refused when
+// either has changed since the page read it, and never records caps other
+// than the ones that page was given. A schedule change since doesn't refuse
+// it.
+export function confirmationOf(version: CurrentAutomationVersionKey): string {
+  let { key, caps } = version.capability;
+  return [
+    key,
+    ...AUTOMATION_CAP_NAMES.map((name) => caps[name] ?? 'none'),
+  ].join('.');
 }
 
 // Who can give an approval an automation is missing:
@@ -188,7 +212,7 @@ export interface AwaitedKeyApproval {
 export interface AutomationKeyApprovals {
   // Every operation is `approved` or `unavailable`.
   approved: boolean;
-  version: AutomationVersionKey;
+  version: CurrentAutomationVersionKey;
   operations: OperationKeyApproval[];
   // Whom each missing approval waits on, besides the payer, for the key
   // approval notices. Kept on the realm server: a route that answers the
@@ -267,42 +291,102 @@ export async function automationVersion(
         webhookPath: trigger.kind === 'webhook' ? trigger.webhookPath : null,
       }))
       .sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0)),
-    params: Object.fromEntries(
-      Object.entries(declaration.params).sort(([a], [b]) =>
-        a < b ? -1 : a > b ? 1 : 0,
-      ),
-    ),
-    callApiCalls: declaration.caps.callApiCalls,
+    params: sortedParams(declaration.params),
+    caps: Object.fromEntries(
+      AUTOMATION_CAP_NAMES.map((name) => [name, declaration.caps[name]]),
+    ) as unknown as AutomationCaps,
   };
+}
+
+// The SHA-256 of the version's capability: its payer, operations, script,
+// params, and the webhook path of each webhook trigger, sorted. Every stored
+// approval is matched on this key, and the migration that adds
+// `capability_key` computes the same key from each approval's recorded
+// `version`; `automation-key-approval-test.ts` in the realm server pins both
+// to one value.
+export async function capabilityKeyOf(
+  version: Pick<
+    AutomationVersion,
+    'payer' | 'operations' | 'scriptHash' | 'triggers' | 'params'
+  >,
+): Promise<string> {
+  let webhookPaths = [
+    ...new Set(
+      version.triggers
+        .map(({ webhookPath }) => webhookPath)
+        .filter((path): path is string => typeof path === 'string'),
+    ),
+  ].sort();
+  return await sha256Hex(
+    JSON.stringify([
+      version.payer,
+      version.operations,
+      version.scriptHash,
+      webhookPaths,
+      sortedParams(version.params),
+    ]),
+  );
 }
 
 export async function versionKeyOf(
   version: AutomationVersion,
-): Promise<AutomationVersionKey> {
-  let { callApiCalls, ...rest } = version;
+): Promise<CurrentAutomationVersionKey> {
   return {
-    versionKey: await sha256Hex(
-      JSON.stringify([
-        rest.payer,
-        rest.operations,
-        rest.scriptHash,
-        rest.triggers,
-        rest.params,
-      ]),
-    ),
-    callApiCalls,
+    capability: {
+      key: await capabilityKeyOf(version),
+      caps: version.caps,
+    },
   };
 }
 
-// Whether an approval of `approved` matches the automation at `current`.
+// Whether every cap in `current` is at or below its ceiling in `approved`.
+export function capsWithin(
+  current: AutomationCapCeilings,
+  approved: AutomationCapCeilings,
+): boolean {
+  return AUTOMATION_CAP_NAMES.every((name) => {
+    let ceiling = approved[name];
+    if (ceiling === null || ceiling === undefined) {
+      return true;
+    }
+    let cap = current[name];
+    return typeof cap === 'number' && cap <= ceiling;
+  });
+}
+
+// Whether an approval of `approved` matches the automation at `current`:
+// the same capability with no cap above its ceiling. A side with no
+// capability matches nothing.
 export function approvalMatches(
   approved: AutomationVersionKey,
   current: AutomationVersionKey,
 ): boolean {
   return (
-    approved.versionKey === current.versionKey &&
-    current.callApiCalls <= approved.callApiCalls
+    approved.capability !== null &&
+    current.capability !== null &&
+    approved.capability.key === current.capability.key &&
+    capsWithin(current.capability.caps, approved.capability.caps)
   );
+}
+
+// An approval's or a run's recorded version, read from its capability key
+// and caps columns (null when recorded without them).
+export function recordedVersionKey({
+  capabilityKey,
+  caps,
+}: {
+  capabilityKey: unknown;
+  caps: unknown;
+}): AutomationVersionKey {
+  let ceilings = typeof caps === 'string' ? JSON.parse(caps) : caps;
+  return {
+    capability:
+      typeof capabilityKey === 'string' &&
+      ceilings !== null &&
+      typeof ceilings === 'object'
+        ? { key: capabilityKey, caps: ceilings as AutomationCapCeilings }
+        : null,
+  };
 }
 
 // The versions recorded by the automation's approvals of the bindings its
@@ -331,7 +415,7 @@ export async function readApprovedVersions(
     return [];
   }
   let rows = await querier([
-    'SELECT a.version_key, a.call_api_calls FROM automation_key_approvals a JOIN key_bindings b ON b.id = a.binding_id WHERE a.automation_id =',
+    'SELECT a.capability_key, a.caps FROM automation_key_approvals a JOIN key_bindings b ON b.id = a.binding_id WHERE a.automation_id =',
     param(automationId),
     'AND b.realm_url =',
     param(realmURL),
@@ -350,10 +434,12 @@ export async function readApprovedVersions(
     ]),
     ')',
   ]);
-  return rows.map((row) => ({
-    versionKey: String(row.version_key),
-    callApiCalls: Number(row.call_api_calls),
-  }));
+  return rows.map((row) =>
+    recordedVersionKey({
+      capabilityKey: row.capability_key,
+      caps: row.caps,
+    }),
+  );
 }
 
 // Whether every approval the automation's declaration could use
@@ -406,6 +492,12 @@ export async function approvalsStillMatch(
     await automationVersion(declaration, { payer, script }),
   );
   return approved.every((version) => approvalMatches(version, current));
+}
+
+function sortedParams(params: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(params).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+  );
 }
 
 async function sha256Hex(text: string): Promise<string> {

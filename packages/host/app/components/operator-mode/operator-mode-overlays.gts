@@ -5,6 +5,7 @@ import { service } from '@ember/service';
 
 import Pin from '@cardstack/boxel-icons/pin';
 import PinOff from '@cardstack/boxel-icons/pin-off';
+import { or } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
 import { consume } from 'ember-provide-consume-context';
 import { velcro } from 'ember-velcro';
@@ -17,7 +18,7 @@ import {
   Menu,
 } from '@cardstack/boxel-ui/components';
 
-import { cn, or } from '@cardstack/boxel-ui/helpers';
+import { cn } from '@cardstack/boxel-ui/helpers';
 import type { MenuItemOptions } from '@cardstack/boxel-ui/helpers';
 
 import {
@@ -38,7 +39,6 @@ import {
 import {
   CardCrudFunctionsContextName,
   CommandContextName,
-  getMenuItems,
 } from '@cardstack/runtime-common';
 
 import AdornContext from '@cardstack/host/components/adorn/adorn-context';
@@ -59,7 +59,7 @@ import { detectStackItemTypeForTarget } from '../../lib/stack-item';
 import Overlays from './overlays';
 
 import type ActionFailuresService from '../../services/action-failures';
-import type OperatorModeStateService from '../../services/operator-mode-state-service';
+import type RealmExtensionsService from '../../services/realm-extensions';
 import type StoreService from '../../services/store';
 import type WorkspacePinsService from '../../services/workspace-pins';
 import type { CardDefOrId } from './stack-item';
@@ -68,6 +68,7 @@ import type {
   BaseDef,
   CardCrudFunctions,
   CardDef,
+  FileDef,
   Format,
 } from '@cardstack/base/card-api';
 
@@ -82,7 +83,7 @@ function shouldRenderCompact(width: number, height: number): boolean {
 export default class OperatorModeOverlays extends Overlays {
   overlayClassName = 'actions-overlay';
   @service declare private actionFailures: ActionFailuresService;
-  @service declare private operatorModeStateService: OperatorModeStateService;
+  @service declare private realmExtensions: RealmExtensionsService;
   @service declare private store: StoreService;
   @service declare private workspacePins: WorkspacePinsService;
 
@@ -388,7 +389,9 @@ export default class OperatorModeOverlays extends Overlays {
         if (this.isFileMetaTarget(renderedCard)) {
           return false;
         }
-        return this.realm.canWrite(this.getCardId(renderedCard.cardDefOrId));
+        return this.operatorModeStateService.canEditCard(
+          this.getCardId(renderedCard.cardDefOrId),
+        );
       default:
         return false;
     }
@@ -656,9 +659,10 @@ export default class OperatorModeOverlays extends Overlays {
       return this.actionFailures.menuItems(menuItems, { subject });
     }
 
-    const cardMenuItems =
-      (cardDefOrId as CardDef)[getMenuItems]?.({
-        canEdit: this.realm.canWrite(cardId),
+    const cardMenuItems = this.realmExtensions.menuItems(
+      cardDefOrId as CardDef | FileDef,
+      {
+        canEdit: this.operatorModeStateService.canEditCard(cardId),
         // A field overlay offers no Delete, so it asks the realm nothing.
         canDelete:
           !isField && this.operatorModeStateService.canDeleteCard(cardId),
@@ -669,7 +673,8 @@ export default class OperatorModeOverlays extends Overlays {
           isField || isFile
             ? undefined
             : this.workspacePins.pinStateFor(rri(cardId)),
-      }) ?? [];
+      },
+    );
 
     // Delete and New Card of This Type don't make sense from an embedded field
     // overlay — suppress them by context, not by misreporting canEdit

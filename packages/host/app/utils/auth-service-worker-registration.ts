@@ -9,7 +9,10 @@ import { isTesting } from '@embroider/macros';
 import window from 'ember-window-mock';
 
 import { SessionLocalStorageKey } from './local-storage-keys';
-import { heldOAuthTabTokens, realmSessionsAreInMemory } from './realm-sessions';
+import {
+  realmSessionsAreInMemory,
+  sessionsForWorkerRequests,
+} from './realm-sessions';
 
 // Structural so tests can stub without the full service surface.
 export interface AuthServiceWorkerDeps {
@@ -209,15 +212,15 @@ function readTokensFromStorage(): Record<string, string> | undefined {
 }
 
 // The sessions the tab answers the worker's ask with. A tab holding its
-// sessions in memory answers only with tab tokens, and only for the request
-// asked about: the worker uses the token for that request and doesn't keep
+// sessions in memory answers only for the request asked about, never with a
+// run's token: the worker uses the session for that request and doesn't keep
 // it (`forThisRequestOnly`).
 function tokensToAnswerWith(): {
   tokens?: Record<string, string>;
   forThisRequestOnly?: true;
 } {
   if (realmSessionsAreInMemory()) {
-    let tokens = heldOAuthTabTokens();
+    let tokens = sessionsForWorkerRequests();
     return tokens ? { tokens, forThisRequestOnly: true } : {};
   }
   return { tokens: readTokensFromStorage() };

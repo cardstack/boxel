@@ -15,6 +15,7 @@ import type {
   AutomationAdmissionChecks,
 } from '@cardstack/runtime-common/automation-admission';
 import { automationRef } from '@cardstack/runtime-common/automation-declaration';
+import { runTokenSecret } from '@cardstack/runtime-common/run-token';
 import {
   createAutomationRun,
   startAutomationRunAttempt,
@@ -374,6 +375,7 @@ export const testRealmInfo = {
   publishable: null,
   lastPublishedAt: null,
   includePrerenderedDefaultRealmIndex: null,
+  realmExtensionModules: null,
   anonymousRateLimitDefault: { requests: 300, windowSeconds: 60 },
 };
 
@@ -729,6 +731,13 @@ async function dropDatabase(databaseName: string): Promise<void> {
 // failing brings that growth back.
 async function dropTestDatabase(databaseName: string): Promise<void> {
   try {
+    await reportJobIdsPastRange(databaseName);
+  } catch (e) {
+    console.warn(
+      `could not check the job ids of test database ${databaseName}: ${String(e)}`,
+    );
+  }
+  try {
     await dropDatabase(databaseName);
   } catch (e) {
     console.warn(`could not drop test database ${databaseName}: ${String(e)}`);
@@ -800,6 +809,104 @@ async function cloneTestDBFromTemplate(
       );
     }
     throw e;
+  } finally {
+    await client.end();
+  }
+  await startJobIdsAboveEarlierDatabases(database);
+}
+
+// The job ids test databases hand out start at this floor. Ids below it are
+// free for a test to give a pass that has no `jobs` row, and never meet an id
+// the table hands out.
+export const TEST_DATABASE_JOB_ID_BASE = 100_000_000;
+// Each test database's job ids start this far above the previous database's.
+// A database that hands out more is reported when it is dropped (see
+// `reportJobIdsPastRange`).
+export const JOB_IDS_PER_TEST_DATABASE = 10_000;
+// `jobs.id` is a 4-byte serial.
+const MAX_JOB_ID = 2 ** 31 - 1;
+let nextTestDatabaseJobIdFloor = TEST_DATABASE_JOB_ID_BASE;
+// The floor each test database's job ids start at, by database name.
+const testDatabaseJobIdFloors = new Map<string, number>();
+
+// A job id names one job for as long as the prerender server runs, as it does
+// in a deployment, where one database hands out every id. The test process
+// shares one prerender server across every database it creates, and its tab
+// keeps state keyed by the job a render is for: the realm routes an HTML
+// visit read, and the store's caches for the render's scope. Two databases
+// copied from one template would otherwise hand out the same ids, and a
+// render for a job in one database would find state a job with the same id
+// in an earlier database left on the tab: in a realm at the same URL, the
+// routes that realm had.
+async function startJobIdsAboveEarlierDatabases(
+  databaseName: string,
+): Promise<void> {
+  let floor = nextTestDatabaseJobIdFloor;
+  if (floor + JOB_IDS_PER_TEST_DATABASE > MAX_JOB_ID) {
+    throw new Error(
+      `test database ${databaseName} has no job ids left to start at: the next range starts at ${floor}, each test database's range is ${JOB_IDS_PER_TEST_DATABASE} ids, and jobs.id ends at ${MAX_JOB_ID}`,
+    );
+  }
+  nextTestDatabaseJobIdFloor += JOB_IDS_PER_TEST_DATABASE;
+  testDatabaseJobIdFloors.set(databaseName, floor);
+  let client = new PgClient({
+    ...pgAdminConnectionConfig(),
+    database: databaseName,
+  });
+  try {
+    await client.connect();
+    let {
+      rows: [{ next_id }],
+    } = await client.query<{ next_id: string }>(
+      `SELECT setval(
+         pg_get_serial_sequence('jobs', 'id'),
+         GREATEST((SELECT COALESCE(MAX(id), 0) FROM jobs), $1::bigint)
+       ) + 1 AS next_id`,
+      [floor],
+    );
+    if (Number(next_id) > floor + 1) {
+      // A template whose jobs reach past the floor this copy was given. The
+      // next database's ids start past the ids this copy hands out.
+      nextTestDatabaseJobIdFloor = Math.max(
+        nextTestDatabaseJobIdFloor,
+        Number(next_id) + JOB_IDS_PER_TEST_DATABASE,
+      );
+      console.warn(
+        `test database ${databaseName} starts its job ids at ${next_id}, above its floor ${floor}`,
+      );
+    }
+  } finally {
+    await client.end();
+  }
+}
+
+// Reports a test database that handed out job ids past its range, into the
+// range of the database after it, whose jobs can then meet its jobs' ids on
+// the prerender tab. Called before the database is dropped.
+async function reportJobIdsPastRange(databaseName: string): Promise<void> {
+  let floor = testDatabaseJobIdFloors.get(databaseName);
+  testDatabaseJobIdFloors.delete(databaseName);
+  if (floor === undefined) {
+    return;
+  }
+  let client = new PgClient({
+    ...pgAdminConnectionConfig(),
+    database: databaseName,
+  });
+  try {
+    await client.connect();
+    let {
+      rows: [{ max_id }],
+    } = await client.query<{ max_id: string | null }>(
+      `SELECT MAX(id) AS max_id FROM jobs`,
+    );
+    if (Number(max_id ?? 0) >= floor + JOB_IDS_PER_TEST_DATABASE) {
+      console.warn(
+        `test database ${databaseName} handed out job ids up to ${max_id}, past its range ${floor}-${
+          floor + JOB_IDS_PER_TEST_DATABASE - 1
+        }; raise JOB_IDS_PER_TEST_DATABASE`,
+      );
+    }
   } finally {
     await client.end();
   }
@@ -1520,10 +1627,23 @@ export function setupDB(
   const runBeforeHook = async () => {
     prepareTestDB();
     databaseName = process.env.PGDATABASE;
-    let templateDatabase =
-      typeof args.templateDatabase === 'function'
-        ? args.templateDatabase()
-        : args.templateDatabase;
+    let templateDatabase: string | undefined;
+    if (typeof args.templateDatabase === 'function') {
+      templateDatabase = args.templateDatabase();
+      // A provider names its template once the module's `before` hook has
+      // built it. QUnit times out each hook on its own and then runs the
+      // next one, so a build that failed or overran its `before` hook reaches
+      // here with no name. Cloning the plain migrated database instead would
+      // index every realm from scratch inside this hook and fail as a second,
+      // misleading timeout.
+      if (!templateDatabase) {
+        throw new Error(
+          'the template database was not built; see the failure of this module’s `before` hook',
+        );
+      }
+    } else {
+      templateDatabase = args.templateDatabase;
+    }
     dbAdapter = await createTestPgAdapter({
       templateDatabase,
     });
@@ -1656,6 +1776,7 @@ export async function createRealm({
   transpilerIdentity,
   fullIndexOnStartup,
   skipBootIndex,
+  skipPrerenderHtml,
   mediaCacheAdapter,
   captureSyncWaitMs,
   readIndexDrainBudgetMs,
@@ -1704,6 +1825,15 @@ export async function createRealm({
   // the realm-server test stack, which starts it with
   // `REALM_SERVER_SKIP_BOOT_INDEX=true`.
   skipBootIndex?: true;
+  // Lists this realm in the `skipPrerenderHtmlRealms` of the worker started
+  // with `withWorker`, as the worker's `--skipPrerenderHtmlRealm` flag does:
+  // a from-scratch index of the realm spawns no `prerender_html` job, so that
+  // pass writes no `prerendered_html` rows and runs no module pre-warm. An
+  // incremental pass, such as one after a write, still spawns one. The worker
+  // registers its handlers on `runner`, and a runner keeps the handlers of
+  // the last worker started on it, so when several realms share one runner
+  // only the last `createRealm` call's setting applies.
+  skipPrerenderHtml?: true;
   // Forwarded to the Realm constructor's `published` option. Production sets
   // it from the realm's registry row; a test realm has none to read it from.
   published?: true;
@@ -1784,6 +1914,7 @@ export async function createRealm({
       automationAdmissionChecks: testAutomationAdmissionChecks,
       mediaCacheAdapter,
       meteredCharges: meteredChargesFor(dbAdapter, testPricing),
+      ...(skipPrerenderHtml ? { skipPrerenderHtmlRealms: [realmURL] } : {}),
     });
   }
   let matrixClient = new MatrixClient({
@@ -2212,6 +2343,7 @@ export async function runTestRealmServerWithRealms({
   secureOriginURL,
   googleSignIn,
   oauthProvider,
+  matrixInviteCheckSecret,
 }: {
   realmsRootPath: string;
   realms: {
@@ -2252,6 +2384,9 @@ export async function runTestRealmServerWithRealms({
   // `secureOriginURL` and `clientAddress` too.
   oauthProvider?: ConstructorParameters<typeof RealmServer>[0]['oauthProvider'];
   googleSignIn?: ConstructorParameters<typeof RealmServer>[0]['googleSignIn'];
+  // The secret the homeserver's invite check signs with. Omit and
+  // `/_invite-check` answers that it isn't configured.
+  matrixInviteCheckSecret?: string;
 }) {
   stripTlsEnvVars();
   ensureDirSync(realmsRootPath);
@@ -2390,6 +2525,7 @@ export async function runTestRealmServerWithRealms({
     ...(secureOriginURL ? { secureOriginURL } : {}),
     ...(googleSignIn ? { googleSignIn } : {}),
     ...(oauthProvider ? { oauthProvider } : {}),
+    ...(matrixInviteCheckSecret ? { matrixInviteCheckSecret } : {}),
   });
   let testRealmHttpServer = await awaitListening(
     testRealmServer.listen(parseInt(serverURL.port)),
@@ -3589,12 +3725,42 @@ export async function withIndexProgressHeartbeat<T>(
       let rows = await dbAdapter.execute(
         `SELECT realm_url, COUNT(*)::int AS rows FROM boxel_index GROUP BY realm_url ORDER BY realm_url`,
       );
-      let jobs = await dbAdapter.execute(
-        `SELECT COUNT(*)::int AS count FROM jobs WHERE status = 'unfulfilled'`,
-      );
+      // Each unfulfilled job by type, age, and reservation state, so a slow
+      // phase names the job it is waiting on. A reservation holds its job
+      // only while `locked_until` is in the future, as the queue's claim
+      // queries require: `running` is a held reservation, `stalled` one whose
+      // lock lapsed without completing (a dead or wedged worker), and
+      // `queued` a job nobody has reserved.
+      let jobs = (await dbAdapter.execute(
+        `SELECT j.id, j.job_type,
+           EXTRACT(EPOCH FROM (now() - j.created_at))::int AS age_s,
+           EXISTS (
+             SELECT 1 FROM job_reservations r
+             WHERE r.job_id = j.id AND r.completed_at IS NULL
+               AND r.locked_until > NOW()
+           ) AS held,
+           EXISTS (
+             SELECT 1 FROM job_reservations r
+             WHERE r.job_id = j.id AND r.completed_at IS NULL
+           ) AS reserved
+         FROM jobs j WHERE j.status = 'unfulfilled' ORDER BY j.id`,
+      )) as {
+        id: number;
+        job_type: string;
+        age_s: number;
+        held: boolean;
+        reserved: boolean;
+      }[];
       detail = ` boxel_index=[${rows
         .map((r) => `${r.realm_url}:${r.rows}`)
-        .join(', ')}] unfulfilled_jobs=${jobs[0]?.count ?? '?'}`;
+        .join(', ')}] unfulfilled_jobs=${jobs.length} [${jobs
+        .map(
+          (j) =>
+            `${j.job_type}#${j.id} ${
+              j.held ? 'running' : j.reserved ? 'stalled' : 'queued'
+            } ${j.age_s}s`,
+        )
+        .join(', ')}]`;
     } catch (e) {
       detail = ` (progress query failed: ${(e as Error).message})`;
     }
@@ -3624,19 +3790,21 @@ export async function withIndexProgressHeartbeat<T>(
   }
 }
 
-// Template-database cache for a fully-indexed base realm. Cold-indexing the
-// whole base realm (every `.gts` definition rendered through the single-tab
+// Template-database cache for an indexed base realm. Cold-indexing the whole
+// base realm (every `.gts` definition rendered through the single-tab
 // in-process prerenderer) is the most expensive setup in the suite — tens of
 // seconds — and any test that does it inline pays that cost inside a QUnit
 // phase bounded by `config.testTimeout`. Building it once here, snapshotting
 // to a template database, and cloning that per test turns each test's
 // `base.start()` into a no-op: the cloned database already holds base's
-// `boxel_index` rows (so `isNewIndex()` is false and startup skips the
-// from-scratch pass) and its `modules` definition cache (so a later
-// `reindex()` re-derives every definition from a cache hit instead of a fresh
-// prerender). Keyed by base source path + prerenderer identity so a different
-// base directory or unrelated injected prerenderer doesn't reuse the wrong
-// snapshot; built at most once per qunit process.
+// `boxel_index` rows, so `isNewIndex()` is false and startup skips the
+// from-scratch pass. It also holds the module definitions base's index pass
+// looked up. It holds no prerendered HTML for base (see
+// `buildBaseRealmTemplate`). A `reindex()` clears the realm's definitions
+// when it completes, so a test that reindexes base renders its definitions
+// again either way. Keyed by base source path + prerenderer identity so a
+// different base directory or unrelated injected prerenderer doesn't reuse the
+// wrong snapshot; built at most once per qunit process.
 let baseRealmTemplateCache = new Map<string, { ready: Promise<void> }>();
 
 function baseRealmTemplateCacheKey(
@@ -3651,10 +3819,12 @@ function baseRealmTemplateCacheKey(
   });
 }
 
-// Build (or reuse) a template database with the base realm fully indexed and
+// Build (or reuse) a template database with the base realm indexed and
 // return its name. Pass the resulting name as `setupDB`'s `templateDatabase`
 // so each test clones a base-indexed database instead of re-indexing base.
-// `basePath` is the on-disk base realm source (packages/base).
+// The template carries base's index but none of base's prerendered HTML, so
+// it does not suit a test that reads base's HTML. `basePath` is the on-disk
+// base realm source (packages/base).
 export async function acquireBaseRealmTemplate(
   basePath: string,
   prerenderer: Prerenderer,
@@ -3739,9 +3909,17 @@ async function buildBaseRealmTemplate(
       testCreatePrerenderAuth,
     );
 
+    // The template holds base's index, not its prerendered HTML. A
+    // from-scratch index of base spawns a whole-realm `prerender_html` job
+    // that pre-warms base's module definitions and renders every base file
+    // through the single in-process prerender tab. It takes longer than the
+    // index itself, varies most under load, and the snapshot would wait for
+    // it to drain. Nothing that clones this template reads base's HTML, and a
+    // definition the pre-warm would have cached is looked up on first use.
     ({ realm: base } = await createRealm({
       definitionLookup,
       withWorker: true,
+      skipPrerenderHtml: true,
       prerenderer,
       dir: basePath,
       realmURL: baseRealm.url,
@@ -3780,13 +3958,27 @@ async function buildBaseRealmTemplate(
       prerenderer,
     });
     httpServer = server.listen(baseRealmTemplateBuilderPort);
+    let phaseStartedAt = Date.now();
+    let logPhase = (phase: string) => {
+      let now = Date.now();
+      console.log(
+        `[base-template-build] ${phase} took ${now - phaseStartedAt}ms`,
+      );
+      phaseStartedAt = now;
+    };
     await withIndexProgressHeartbeat(
       'base-realm template build (base.start)',
       dbAdapter,
       () => base!.start(),
     );
+    logPhase('base.start');
 
-    await waitForQueueIdle(builderDatabaseName);
+    await withIndexProgressHeartbeat(
+      'base-realm template build (queue drain)',
+      dbAdapter,
+      () => waitForQueueIdle(builderDatabaseName),
+    );
+    logPhase('queue drain');
 
     await closeServer(httpServer);
     httpServer = undefined;
@@ -3799,8 +3991,10 @@ async function buildBaseRealmTemplate(
     runner = undefined;
     await dbAdapter.close();
     dbAdapter = undefined;
+    logPhase('teardown');
 
     await createTemplateSnapshot(builderDatabaseName, templateDatabaseName);
+    logPhase('snapshot');
   } finally {
     if (httpServer) {
       try {
@@ -4253,7 +4447,25 @@ export async function createAutomationRunToken(
   return { token, run: start.run };
 }
 
-const TEST_RUN_VERSION = { versionKey: 'test-run-version', callApiCalls: 1000 };
+// The worker's commit token for the run that `runToken` names: the same
+// claims, marked `commit`, which only a realm's `/_run-commit` and
+// `/_run-commit-check` admit, and which those routes require.
+// A token that finishes a decided commit (`applyOnly`) comes back as it is.
+export function runCommitTokenFor(runToken: string): string {
+  let claims = jsonwebtoken.decode(runToken) as jsonwebtoken.JwtPayload;
+  if (claims.run?.applyOnly) {
+    return runToken;
+  }
+  return jsonwebtoken.sign(
+    { ...claims, run: { ...claims.run, commit: true } },
+    runTokenSecret(realmSecretSeed),
+  );
+}
+
+const TEST_RUN_VERSION = {
+  capabilityKey: 'test-run-capability',
+  caps: JSON.stringify({ callApiCalls: 1000 }),
+};
 
 // Approves `run`'s automation for every binding in `realm`, whatever its
 // state (so a suspended or changed binding still answers its own refusal), at the
@@ -4274,27 +4486,25 @@ async function approveRunForRealmBindings(
   // The run records a version but no operations, so its admission checks
   // the operations its card declares as the realm reads them.
   await dbAdapter.execute(
-    `UPDATE automation_runs SET version_key = $1, version_call_api_calls = $2 WHERE id = $3`,
+    `UPDATE automation_runs
+        SET version_capability_key = $1, version_caps = $2::jsonb
+      WHERE id = $3`,
     {
-      bind: [
-        TEST_RUN_VERSION.versionKey,
-        TEST_RUN_VERSION.callApiCalls,
-        run.id,
-      ],
+      bind: [TEST_RUN_VERSION.capabilityKey, TEST_RUN_VERSION.caps, run.id],
     },
   );
   await dbAdapter.execute(
-    `INSERT INTO automation_key_approvals (automation_id, binding_id, approved_by, version, version_key, call_api_calls)
-     SELECT $1, b.id, b.approved_by, '{}'::jsonb, $2, $3
+    `INSERT INTO automation_key_approvals (automation_id, binding_id, approved_by, version, capability_key, caps)
+     SELECT $1, b.id, b.approved_by, '{"caps": {}}'::jsonb, $2, $3::jsonb
        FROM key_bindings b
       WHERE b.realm_url = $4
      ON CONFLICT (automation_id, binding_id) DO UPDATE
-       SET version_key = EXCLUDED.version_key, call_api_calls = EXCLUDED.call_api_calls`,
+       SET capability_key = EXCLUDED.capability_key, caps = EXCLUDED.caps`,
     {
       bind: [
         run.automationId,
-        TEST_RUN_VERSION.versionKey,
-        TEST_RUN_VERSION.callApiCalls,
+        TEST_RUN_VERSION.capabilityKey,
+        TEST_RUN_VERSION.caps,
         realm.url,
       ],
     },

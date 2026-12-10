@@ -17,7 +17,10 @@ import {
   type MatrixEvent,
 } from './matrix-api.ts';
 import { analyzeRoom } from './room-analysis.ts';
-import { REALM_SERVER_URL } from './eval-config.ts';
+import {
+  REALM_SERVER_URL,
+  RELAX_BROWSER_CERTIFICATE_CHECKS,
+} from './eval-config.ts';
 import {
   readBeforeWriteLines,
   readBeforeWriteVerdict,
@@ -166,6 +169,66 @@ function slugify(s: string) {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '');
+}
+
+// A browser blocks a popup a page opens outside a click, and the assistant
+// opens the Boxel popup a model turn or more after the user's last click, so
+// a blocked popup may be what most users get. The browser the evals drive
+// never blocks one: Playwright launches Chromium with popup blocking off, and
+// headless Chromium opens a popup outside a click even with it on. So for an
+// evaluation with `blockSecurePopups`, `window.open` answers `null` for any
+// URL on Boxel's secure origin (the host's `secureOriginURL`), the answer a
+// blocked popup gives: `SecureWindowService.open` returns "blocked" and the
+// app shows its "Open the popup" dialog. Every other window opens as usual.
+// Installed on the context, so it holds across reloads, and on the page that
+// is already open. Answers a function that reads how many popups it blocked,
+// counted here rather than in the page so a reload doesn't reset the count.
+// The runner never clicks the dialog's "Open the popup" button, so every
+// popup counted is one the assistant's tool call opened.
+const OPEN_SECURE_WINDOW_TOOL = 'open-secure-window';
+
+async function blockSecurePopups(page: Page): Promise<() => number> {
+  let blocked = 0;
+  await page.context().exposeFunction('__evalSecurePopupBlocked', () => {
+    blocked++;
+  });
+  let install = () => {
+    let w = window as Window & {
+      __evalBlockingSecurePopups?: true;
+      __evalSecurePopupBlocked?: () => void;
+    };
+    if (w.__evalBlockingSecurePopups) {
+      return;
+    }
+    w.__evalBlockingSecurePopups = true;
+    let open = window.open.bind(window);
+    // Read at call time: an init script runs before the config meta tag is
+    // parsed.
+    let secureOrigin = () => {
+      let meta = document.querySelector<HTMLMetaElement>(
+        'meta[name="@cardstack/host/config/environment"]',
+      );
+      let url: unknown = meta
+        ? JSON.parse(decodeURIComponent(meta.content)).secureOriginURL
+        : undefined;
+      return typeof url === 'string' ? new URL(url).origin : undefined;
+    };
+    window.open = (url?: string | URL, target?: string, features?: string) => {
+      let origin = secureOrigin();
+      if (
+        origin !== undefined &&
+        url !== undefined &&
+        new URL(String(url), window.location.href).origin === origin
+      ) {
+        void w.__evalSecurePopupBlocked?.();
+        return null;
+      }
+      return open(url, target, features);
+    };
+  };
+  await page.context().addInitScript(install);
+  await page.evaluate(install);
+  return () => blocked;
 }
 
 async function loginViaLocalStorage(page: Page, username: string) {
@@ -1095,6 +1158,43 @@ async function waitForIndexedChange(
   }
 }
 
+// Waits until the realm has indexed, with no error, at least one card whose
+// file was not in the workspace before the prompt. Returns why it gave up, if
+// it did.
+async function waitForIndexedNewCard(
+  client: RealmClient,
+  realmUrl: string,
+  pathsBefore: Set<string>,
+  timeoutMs = 60_000,
+): Promise<string | undefined> {
+  let deadline = Date.now() + timeoutMs;
+  let realm = realmPaths(realmUrl);
+  for (;;) {
+    let created = (await client.listFiles(realmUrl)).filter(
+      (path) => path.endsWith('.json') && !pathsBefore.has(path),
+    );
+    for (let path of created) {
+      try {
+        await client.getCard(
+          realmUrl,
+          realm.fileRRI(path.replace(/\.json$/, '')),
+        );
+        return undefined;
+      } catch (error) {
+        if (!(error instanceof RealmResponseError)) {
+          throw error;
+        }
+      }
+    }
+    if (Date.now() > deadline) {
+      return created.length === 0
+        ? 'the assistant created no card'
+        : `none of the ${created.length} card files the assistant created indexed without an error within ${timeoutMs / 1000}s`;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+  }
+}
+
 function skillsUsed(events: MatrixEvent[]): string[] {
   let latest = [...events]
     .filter((e) => e.type === 'app.boxel.room.skills')
@@ -1130,6 +1230,7 @@ function classify(
   promptsSent: number,
   promptsTotal: number,
   expectsNoWrites = false,
+  judgedFromSnapshot = false,
 ): { verdict: Verdict; reasons: string[] } {
   let reasons: string[] = [];
   // A run the runner cut short is a failure whatever is on screen when it
@@ -1225,8 +1326,12 @@ function classify(
       `only ${promptsSent} of ${promptsTotal} prompts were sent before the run ended`,
     );
   }
+  // An evaluation judged from the workspace snapshot asks for no card on
+  // screen. `cardReasons` then holds an expected change that did not happen,
+  // or, when the evaluation names none, that no card the assistant created
+  // is indexed.
   if (
-    cardId &&
+    (cardId || judgedFromSnapshot) &&
     cardReasons.length === 0 &&
     writes > 0 &&
     promptsSent === promptsTotal
@@ -1319,6 +1424,8 @@ async function runModel(
   let realmClient: RealmClient | undefined;
   let expected: ExpectedSeed[] = [];
   let seededCards: RealmResourceIdentifier[] = [];
+  let pathsBeforePrompt: Set<string> | undefined;
+  let securePopupsBlocked: (() => number) | undefined;
   let step = 'start';
   let setStep = (next: string) => {
     step = next;
@@ -1334,6 +1441,10 @@ async function runModel(
     result.prompts = prompts;
     result.evalCardUrl = evaluation?.url;
     result.secondsPerPrompt = evaluation?.secondsPerPrompt;
+    if (evaluation?.blockSecurePopups) {
+      setStep('block popups on the secure origin');
+      securePopupsBlocked = await blockSecurePopups(page);
+    }
     // Human-readable stamp so the workspace list reads "Models Claude Opus
     // 4.8 2026-09-07 12:43"; the endpoint gets the same stamp, slug-safe.
     let now = new Date();
@@ -1389,6 +1500,12 @@ async function runModel(
           },
         );
       }
+    }
+    // An evaluation judged from the workspace snapshot is checked for a card
+    // the assistant created, so what is in the workspace before the prompt
+    // is noted first.
+    if (evaluation?.judgedFromSnapshot && realmClient && result.realmUrl) {
+      pathsBeforePrompt = new Set(await realmClient.listFiles(result.realmUrl));
     }
     setStep('open room');
     result.roomId = await openRoom(page);
@@ -1543,22 +1660,37 @@ async function runModel(
       ),
     );
     cardReasons.push(...indexProblems.filter((p): p is string => !!p));
+    // An evaluation judged from the workspace snapshot that names no card to
+    // change is one that asks for new work: a run that left no card the realm
+    // could index did not do it, whatever it wrote.
+    if (pathsBeforePrompt && expected.length === 0) {
+      let problem = await waitForIndexedNewCard(
+        checkClient,
+        checkRealmUrl,
+        pathsBeforePrompt,
+      );
+      if (problem) {
+        cardReasons.push(problem);
+      }
+    }
     // A conversation-only evaluation renders no card of its own, so there is
     // nothing to wait for.
-    let rendered = evaluation?.expectsNoWrites
-      ? { cardId: undefined, reasons: [], where: undefined }
-      : expected.length === 0
-        ? await findRenderedCard(page, result.realmUrl, {
-            seeded: seededCards,
-          })
-        : changed.length === 0
-          ? { cardId: undefined, reasons: [], where: undefined }
-          : await findRenderedCard(page, result.realmUrl, {
-              required: result.changedCards,
-              missingReason: `no card the evaluation expects to change is shown in the stack or the preview panel (${changed
-                .map(({ seed }) => seed.path)
-                .join(', ')} changed)`,
-            });
+    // Nor does one judged from the workspace snapshot look at the screen.
+    let rendered =
+      evaluation?.expectsNoWrites || evaluation?.judgedFromSnapshot
+        ? { cardId: undefined, reasons: [], where: undefined }
+        : expected.length === 0
+          ? await findRenderedCard(page, result.realmUrl, {
+              seeded: seededCards,
+            })
+          : changed.length === 0
+            ? { cardId: undefined, reasons: [], where: undefined }
+            : await findRenderedCard(page, result.realmUrl, {
+                required: result.changedCards,
+                missingReason: `no card the evaluation expects to change is shown in the stack or the preview panel (${changed
+                  .map(({ seed }) => seed.path)
+                  .join(', ')} changed)`,
+              });
     rendered.reasons = [...cardReasons, ...rendered.reasons];
     result.cardRendered = rendered.cardId;
     result.renderedIn = rendered.where;
@@ -1581,9 +1713,60 @@ async function runModel(
       result.promptsSent,
       prompts.length,
       evaluation?.expectsNoWrites ?? false,
+      evaluation?.judgedFromSnapshot ?? false,
     );
     result.verdict = verdict.verdict;
     result.reasons = verdict.reasons;
+    // A run with no blocked popup never reached the blocked case, and there
+    // are three ways that happens. The host ran an `open-secure-window`
+    // request and answered it: the tool only answers after it asked for the
+    // popup, so with nothing blocked the popup opened. The block missed, the
+    // judge would read the opened case, and the run is unscored like any
+    // other runner fault. Or the host rejected every request (its arguments
+    // failed the tool's checks, so no popup was asked for), or the assistant
+    // never called the tool. Both are the model's misses, which the
+    // evaluation's criteria score.
+    if (securePopupsBlocked) {
+      result.securePopupsBlocked = securePopupsBlocked();
+      // A tool request's name can carry a suffix after the tool's own name,
+      // as `switch-submode` calls do.
+      let isOpenSecureWindow = (name: string) =>
+        name.startsWith(OPEN_SECURE_WINDOW_TOOL);
+      let count = (calls: Record<string, number>) =>
+        Object.entries(calls)
+          .filter(([name]) => isOpenSecureWindow(name))
+          .reduce((sum, [, n]) => sum + n, 0);
+      let toolCalls = count(result.analysis.toolCalls);
+      let applied = count(result.analysis.appliedToolCalls);
+      let rejected = result.analysis.failedToolCalls.filter(({ name }) =>
+        isOpenSecureWindow(name),
+      );
+      if (result.securePopupsBlocked) {
+        result.reasons.push(
+          `the browser blocked ${result.securePopupsBlocked} Boxel popup(s)`,
+        );
+      } else if (applied > 0) {
+        result.verdict = 'runner-failure';
+        result.reasons.push(
+          `${OPEN_SECURE_WINDOW_TOOL} ran ${applied} time(s) but no popup on the secure origin was blocked, so the popup opened and the run never reached the blocked case`,
+        );
+      } else if (rejected.length > 0) {
+        let why = [...new Set(rejected.map(({ reason }) => reason))]
+          .filter(Boolean)
+          .join('; ');
+        result.reasons.push(
+          `the host rejected ${rejected.length} of ${toolCalls} ${OPEN_SECURE_WINDOW_TOOL} call(s)${why ? ` (${why})` : ''} and ran none, so no popup was asked for and the run never reached the blocked case`,
+        );
+      } else if (toolCalls > 0) {
+        result.reasons.push(
+          `the host never answered ${OPEN_SECURE_WINDOW_TOOL}, so the run never reached the blocked case`,
+        );
+      } else {
+        result.reasons.push(
+          `popups on the secure origin were blocked, but the assistant never called ${OPEN_SECURE_WINDOW_TOOL}, so the run never reached the blocked case`,
+        );
+      }
+    }
     // An enabled feature whose skill the model never opened means the run
     // did not exercise it, whatever the verdict says. This assumes each
     // feature's skill is <feature name>/SKILL.md in the skills realm. A
@@ -1770,7 +1953,7 @@ if (TABS_MODE) {
         // browser): the login lives in localStorage, so one context can only
         // be one user.
         let context = await browser.newContext({
-          ignoreHTTPSErrors: true,
+          ignoreHTTPSErrors: RELAX_BROWSER_CERTIFICATE_CHECKS,
           viewport: { width: 1600, height: 1000 },
           baseURL: baseURL ?? undefined,
         });

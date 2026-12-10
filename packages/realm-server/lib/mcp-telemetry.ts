@@ -8,8 +8,10 @@
 // a request key's hash: the record holds none, and the caller is named only
 // as above (ADR 054).
 
+import * as Sentry from '@sentry/node';
 import { logger } from '@cardstack/runtime-common';
 import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';
+import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
 import type {
   McpCaller,
   McpToolCallRecord,
@@ -22,10 +24,12 @@ export const MCP_CHANNEL = 'boxel:mcp';
 
 const log = logger(MCP_CHANNEL);
 
-// The caller the realm server hands the MCP server: the scopes it reads, and
-// the verified OAuth caller this telemetry names.
+// The caller the realm server hands the MCP server: the scopes it reads, the
+// verified OAuth caller this telemetry names, and the requester that caller
+// is.
 export interface RealmServerMcpCaller extends McpCaller {
   oauthCaller: OAuthCaller;
+  requester: Requester;
 }
 
 export interface McpToolCallEvent extends McpToolCallRecord {
@@ -52,6 +56,12 @@ export const mcpTelemetry: Telemetry<RealmServerMcpCaller> = {
         message: message(event),
       }),
     );
+  },
+  // What a tool threw goes to Sentry, tagged with the tool, and never onto
+  // the channel's line, since its message may hold content (ADR 054 §1.2).
+  // The call's own line marks it `error`.
+  toolThrew(tool, error) {
+    Sentry.captureException(error, { tags: { mcpTool: tool } });
   },
 };
 

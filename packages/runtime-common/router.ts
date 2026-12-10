@@ -8,9 +8,32 @@ import type { RequestContext } from './index.ts';
 import { RealmPaths, logger } from './index.ts';
 import { isTransientDefinitionLookupError } from './definition-lookup.ts';
 import { isDefinitionNotReadyError } from './search-bounds.ts';
+import type { Requester } from './realm-procedures/requester.ts';
+import type { Level } from './realm-procedures/clearance.ts';
 
-export class AuthenticationError extends Error {}
-export class AuthorizationError extends Error {}
+// Whom a refusal thrown during admission refused, when the request context
+// cannot say. A run is recorded on the context only once it is admitted, so
+// a run-token call refused after its token decoded carries the run the token
+// names here, and `refusalOf` keeps it (`realm-procedures/clearance.ts`).
+export interface RefusedIdentity {
+  requester: Requester;
+  // Whom the call would have acted as.
+  effectiveUser?: string;
+}
+export class AuthenticationError extends Error {
+  refused?: RefusedIdentity;
+  constructor(message?: string, refused?: RefusedIdentity) {
+    super(message);
+    this.refused = refused;
+  }
+}
+export class AuthorizationError extends Error {
+  refused?: RefusedIdentity;
+  constructor(message?: string, refused?: RefusedIdentity) {
+    super(message);
+    this.refused = refused;
+  }
+}
 // The realm's ACL declining a caller, as distinct from a credential that could
 // not be accepted at all. A request with no credentials the ACL would honor
 // and a caller whose permissions fall short are the two decisions a realm's
@@ -33,6 +56,13 @@ export function isCoarseRefusal(error: unknown): error is CoarseRefusal {
 // (sealed) realm. Surfaced as a 403 carrying an "archived" marker so the
 // client can render the sealed state rather than a generic forbidden error.
 export class ArchivedRealmError extends Error {}
+// A run-token call refused because the person the run acts as is not a direct
+// writer of the run's realm. It answers 403 with the `not-a-direct-writer`
+// code the commit's own check answers. The refusal also stops the run
+// (`stopAutomationRunNotADirectWriter`): it ends with that reason, so the
+// run's row says why it ended whether the refused call was the commit or one
+// the script made, or, when it has waited on a batch, goes back to waiting.
+export class RunActsAsNoDirectWriter extends AuthorizationError {}
 // A `const` object (rather than a TS `enum`) so the declaration is
 // erasable and runs under Node's native `--experimental-strip-types`.
 export const AuthenticationErrorMessages = {
@@ -348,6 +378,20 @@ export interface AnonymousRouteOptions {
   counted: 'once-served' | 'by-handler' | 'never';
 }
 
+// What a route declares about itself, beside its registration: its name,
+// the level a call to it asks for, and its posture, which is how it wants
+// clearance's answer treated, as the options its route is registered with.
+// The router reads the level and the options from here, so a route's level
+// comes from what the route declares and never from its HTTP method
+// (ADR 055 §1.2). A procedure's `OperationDescriptor` is the same shape with
+// a posture that may depend on the call's input; a route registered from one
+// passes the posture its input resolves to.
+export interface RouteDescriptor {
+  name: string;
+  level: Level;
+  posture: RouteOptions;
+}
+
 // A route as its router registered it, which an OAuth controller matches a
 // scope's route map against (ADR 021 §1.3).
 export interface RegisteredRoute {
@@ -359,6 +403,7 @@ export interface RegisteredRoute {
 export interface Route {
   handler: Handler;
   registered: RegisteredRoute;
+  descriptor: RouteDescriptor;
   consumesCoarseOutcome: boolean;
   coarseReadOnly: boolean;
   appliesArchivedSeal: boolean;
@@ -374,6 +419,8 @@ export interface RouteDescription {
   method: Method;
   mimeType: SupportedMimeType;
   path: string;
+  name: string;
+  level: Level;
   consumesCoarseOutcome: boolean;
   coarseReadOnly: boolean;
   appliesArchivedSeal: boolean;
@@ -381,6 +428,24 @@ export interface RouteDescription {
   grantableBytes: boolean;
   operationalEndpoint: boolean;
   aclOnly: boolean;
+  takesRunWrites: boolean;
+  anonymous?: AnonymousRouteOptions;
+}
+
+// The flags a route's posture generates, which a registered route and every
+// dispatch answering a request carry.
+export function routeFlagsOf(posture: RouteOptions) {
+  return {
+    consumesCoarseOutcome: posture.consumesCoarseOutcome === true,
+    coarseReadOnly: posture.coarseReadOnly === true,
+    appliesArchivedSeal: posture.appliesArchivedSeal === true,
+    admitsVerifiedNonReaders: posture.admitsVerifiedNonReaders === true,
+    grantableBytes: posture.grantableBytes === true,
+    operationalEndpoint: posture.operationalEndpoint === true,
+    aclOnly: posture.aclOnly === true,
+    takesRunWrites: posture.takesRunWrites === true,
+    ...(posture.anonymous ? { anonymous: posture.anonymous } : {}),
+  };
 }
 
 export class Router {
@@ -398,63 +463,66 @@ export class Router {
     path: string,
     mimeType: SupportedMimeType,
     handler: Handler,
-    opts?: RouteOptions,
+    descriptor: RouteDescriptor,
   ): Router {
-    this.setRoute(mimeType, 'GET', path, handler, opts);
+    this.setRoute(mimeType, 'GET', path, handler, descriptor);
     return this;
   }
   query(
     path: string,
     mimeType: SupportedMimeType,
     handler: Handler,
-    opts?: RouteOptions,
+    descriptor: RouteDescriptor,
   ): Router {
-    this.setRoute(mimeType, 'QUERY', path, handler, opts);
+    this.setRoute(mimeType, 'QUERY', path, handler, descriptor);
     return this;
   }
   post(
     path: string,
     mimeType: SupportedMimeType,
     handler: Handler,
-    opts?: RouteOptions,
+    descriptor: RouteDescriptor,
   ): Router {
-    this.setRoute(mimeType, 'POST', path, handler, opts);
+    this.setRoute(mimeType, 'POST', path, handler, descriptor);
     return this;
   }
   patch(
     path: string,
     mimeType: SupportedMimeType,
     handler: Handler,
-    opts?: RouteOptions,
+    descriptor: RouteDescriptor,
   ): Router {
-    this.setRoute(mimeType, 'PATCH', path, handler, opts);
+    this.setRoute(mimeType, 'PATCH', path, handler, descriptor);
     return this;
   }
   delete(
     path: string,
     mimeType: SupportedMimeType,
     handler: Handler,
-    opts?: RouteOptions,
+    descriptor: RouteDescriptor,
   ): Router {
-    this.setRoute(mimeType, 'DELETE', path, handler, opts);
+    this.setRoute(mimeType, 'DELETE', path, handler, descriptor);
     return this;
   }
   head(
     path: string,
     mimeType: SupportedMimeType,
     handler: Handler,
-    opts?: RouteOptions,
+    descriptor: RouteDescriptor,
   ): Router {
-    this.setRoute(mimeType, 'HEAD', path, handler, opts);
+    this.setRoute(mimeType, 'HEAD', path, handler, descriptor);
     return this;
   }
 
+  // Registers a route under its descriptor: the route's level is the
+  // descriptor's, and its options are generated from the descriptor's
+  // posture.
   private setRoute(
     mimeType: SupportedMimeType,
     method: Method,
     path: string,
     handler: Handler,
-    opts: RouteOptions = {},
+    descriptor: RouteDescriptor,
   ) {
     let routeFamily = this.#routeTable.get(mimeType);
     if (!routeFamily) {
@@ -469,21 +537,16 @@ export class Router {
     routes.set(path, {
       handler,
       registered: { method, mimeType, path },
-      consumesCoarseOutcome: opts.consumesCoarseOutcome === true,
-      coarseReadOnly: opts.coarseReadOnly === true,
-      appliesArchivedSeal: opts.appliesArchivedSeal === true,
-      admitsVerifiedNonReaders: opts.admitsVerifiedNonReaders === true,
-      grantableBytes: opts.grantableBytes === true,
-      operationalEndpoint: opts.operationalEndpoint === true,
-      aclOnly: opts.aclOnly === true,
-      takesRunWrites: opts.takesRunWrites === true,
-      ...(opts.anonymous ? { anonymous: opts.anonymous } : {}),
+      descriptor,
+      ...routeFlagsOf(descriptor.posture),
     });
   }
 
   // Every registered route, in registration order within each family, so a
-  // caller can check what each route does with the realm ACL's outcome
-  // without having to reach it with a request.
+  // caller can check what each route is named, the level it asks for, and
+  // what it does with the realm ACL's outcome, with an automation run's
+  // writes and with a caller who isn't signed in, without having to reach it
+  // with a request.
   routes(): RouteDescription[] {
     let descriptions: RouteDescription[] = [];
     for (let [mimeType, family] of this.#routeTable) {
@@ -493,6 +556,8 @@ export class Router {
             method,
             mimeType,
             path,
+            name: route.descriptor.name,
+            level: route.descriptor.level,
             consumesCoarseOutcome: route.consumesCoarseOutcome,
             coarseReadOnly: route.coarseReadOnly,
             appliesArchivedSeal: route.appliesArchivedSeal,
@@ -500,6 +565,8 @@ export class Router {
             grantableBytes: route.grantableBytes,
             operationalEndpoint: route.operationalEndpoint,
             aclOnly: route.aclOnly,
+            takesRunWrites: route.takesRunWrites,
+            ...(route.anonymous ? { anonymous: route.anonymous } : {}),
           });
         }
       }

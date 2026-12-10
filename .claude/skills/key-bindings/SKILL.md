@@ -358,7 +358,8 @@ removes its automation approvals, and so does moving it to another share or
 key (`writeApproval`, `moveShareBindingsIn`) unless the same confirmation
 approves those automations again. Each call of the run (`fillSlots`) checks it
 too, against the version the run's attempt recorded on its row
-(`automation_runs.version_key`; `runApprovalOf`), so a binding revoked
+(`automation_runs.version_capability_key` and `version_caps`;
+`runApprovalOf`, `runApprovedColumn`), so a binding revoked
 mid-run serves none of the run's later calls, refused `key-approval-ended`
 (409). A Preview or a Run now acts as the person who started it: a slot is
 filled only from a key that person owns, a binding approved `interactive`, or

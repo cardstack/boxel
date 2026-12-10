@@ -1187,9 +1187,43 @@ module(
       }
     });
 
-    test('a tab holding a run’s sessions in memory gives the worker none', async function (assert) {
+    test('a command’s tab answers with its own in-memory session for this request only, never from storage', async function (assert) {
+      let session = tokenWithClaims({ user: '@user:localhost' });
+      holdSessionsInMemory({ 'http://realm/': session });
+      window.localStorage.setItem(
+        SessionLocalStorageKey,
+        JSON.stringify({ 'http://realm/': 'tok-from-storage' }),
+      );
+      try {
+        let posted: PostedMessage[] = [];
+        let { deps, reauthCalls } = makeDeps({
+          realmOf: () => 'http://realm/',
+          reauthenticate: async () => 'should-not-be-called',
+        });
+
+        await createTokenRequestHandler(deps)(
+          makeEvent('http://realm/img.png', posted),
+        );
+
+        assert.deepEqual(posted, [
+          {
+            realmURL: 'http://realm/',
+            token: session,
+            forThisRequestOnly: true,
+          },
+        ]);
+        assert.deepEqual(reauthCalls, [], 'reauthenticate not invoked');
+      } finally {
+        clearInMemorySessions();
+      }
+    });
+
+    test('a tab holding a run’s token in memory gives the worker none', async function (assert) {
       holdSessionsInMemory({
-        'http://realm/': tokenWithClaims({ user: '@user:localhost' }),
+        'http://realm/': tokenWithClaims({
+          user: '@user:localhost',
+          run: { id: 'run-1' },
+        }),
       });
       window.localStorage.setItem(
         SessionLocalStorageKey,

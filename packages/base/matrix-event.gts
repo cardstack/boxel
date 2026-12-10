@@ -204,7 +204,10 @@ export interface RealmPolicyForContext {
   // Absent when the policy card can't be read, and when `tooLarge` is set.
   rules?: {
     targetType: ResolvedCodeRef;
-    grants: { operation: string; where?: string }[];
+    // `paths` are the path prefixes, as the policy writes them, under both
+    // the grant's paths and its rule's: the grant admits only a target under
+    // one of them. Absent when neither the grant nor its rule limits paths.
+    grants: { operation: string; where?: string; paths?: string[] }[];
   }[];
   // Set in place of `rules` when they would take the context past what it may
   // carry: the context rides inline in every message and tool-result event

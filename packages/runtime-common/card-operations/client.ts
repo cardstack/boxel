@@ -590,14 +590,26 @@ const SCOPE: Readonly<Record<BaseOperation, 'instance' | 'type'>> = {
   query: 'type',
   // Invocable in both scopes; see `carriesMember`.
   callApi: 'instance',
+  readHistory: 'instance',
+  readAtRevision: 'instance',
+  dryRunRevert: 'instance',
+  revertHistory: 'instance',
 };
 
-// The behaviors reached somewhere other than a batch, which therefore have no
-// member at all: stored bytes are served by the card source and byte routes.
-// Their absence is the API — a member that only ever threw would be a name
-// TypeScript has to hide and a caller can only reach through a cast, which
-// says less than not being there.
-const REACHED_ELSEWHERE: readonly BaseOperation[] = ['readSource'];
+// The behaviors reached somewhere other than a card's or file's bucket, which
+// therefore have no member at all: stored bytes are served by the card source
+// and byte routes, and a realm's history is read by path, through an
+// `/_operations` entry that names the path, never through the card a path
+// holds. Their absence is the API — a member that only ever threw would be a
+// name TypeScript has to hide and a caller can only reach through a cast,
+// which says less than not being there.
+const REACHED_ELSEWHERE: readonly BaseOperation[] = [
+  'readSource',
+  'readHistory',
+  'readAtRevision',
+  'dryRunRevert',
+  'revertHistory',
+];
 
 // A base behavior with no declaration on it runs whatever the realm's own
 // executor does, and a transform's executor runs a program — which a batch

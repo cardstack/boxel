@@ -139,6 +139,19 @@ export function normalizeRoutingPath(path: string): string {
   return path.replace(/\/+$/, '') || '/';
 }
 
+// The paths of a routing rule that name a status page, not an address: the
+// rule's `card` is the page the site shows with that status. A path of a
+// real address starts with `/`, so neither can be one.
+export const STATUS_PAGE_PATHS = ['404', '500'] as const;
+export type StatusPagePath = (typeof STATUS_PAGE_PATHS)[number];
+
+export function isStatusPagePath(path: unknown): path is StatusPagePath {
+  return (
+    typeof path === 'string' &&
+    (STATUS_PAGE_PATHS as readonly string[]).includes(path)
+  );
+}
+
 /**
  * Returns a warning message for a routing rule path that is non-empty
  * but malformed. Empty / whitespace-only / null / undefined input
@@ -159,6 +172,7 @@ export function validateRoutingPath(
   if (path == null) return undefined;
   let trimmed = path.trim();
   if (!trimmed) return undefined;
+  if (isStatusPagePath(trimmed)) return undefined;
   if (!trimmed.startsWith('/')) {
     return 'Path must start with /';
   }

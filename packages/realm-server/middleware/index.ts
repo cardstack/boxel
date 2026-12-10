@@ -1,5 +1,6 @@
 import http from 'http';
 import https from 'https';
+import { tagGuard } from '../lib/route-guards.ts';
 import type {
   DBAdapter,
   ResponseWithNodeStream,
@@ -25,6 +26,8 @@ import {
   presentedCredential,
   refuseOAuthToken,
   refusePresentation,
+  resourceLabel,
+  tabTokenResource,
   type BoxelApi,
 } from '../lib/oauth-provider/boxel-api.ts';
 import {
@@ -34,6 +37,11 @@ import {
 } from '../lib/oauth-provider/lookup.ts';
 import { verifyOAuthTabToken } from '../lib/oauth-tab-token.ts';
 import { oauthTabTokenOf } from '@cardstack/runtime-common/oauth-tab-token';
+import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
+import {
+  requesterFromOAuthCaller,
+  requesterFromSessionClaim,
+} from '../realm-procedures/requester.ts';
 import { getPublicInstanceId, INSTANCE_ID_HEADER } from '../lib/instance-id.ts';
 import {
   verifyOperatorToken,
@@ -770,7 +778,7 @@ export function jwtMiddleware(
   } = {},
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   let { boxelApi, admitsCommandTabTokens, ...sessionOpts } = opts;
-  return async function (ctxt: Koa.Context, next: Koa.Next) {
+  let guard = async function (ctxt: Koa.Context, next: Koa.Next) {
     if (boxelApi) {
       let presented = await presentedCredential(ctxt);
       if (
@@ -785,16 +793,28 @@ export function jwtMiddleware(
           ? oauthTabTokenOf(ctxt.get('Authorization'))
           : undefined;
       if (tabToken) {
-        let verified = verifyOAuthTabToken(tabToken, secretSeed);
+        let verified = verifyOAuthTabToken(
+          tabToken,
+          secretSeed,
+          boxelApi.resource.id,
+        );
         if (!verified.ok) {
           tabTokenLog.info(`tab token refused: ${verified.reason}, Boxel API`);
           refuseOAuthToken(ctxt, boxelApi);
           return;
         }
         let { grantId, user, scopes, purpose } = verified.context;
+        let resource = tabTokenResource(boxelApi, verified.context.resource);
+        if (!resource) {
+          tabTokenLog.info(
+            `tab token refused: names resource ${verified.context.resource}, which no tab token may name`,
+          );
+          refuseOAuthToken(ctxt, boxelApi);
+          return;
+        }
         if (purpose !== 'run-command') {
           tabTokenLog.info(
-            `tab token refused: a ${purpose} tab token on a route that spends credits, Boxel API`,
+            `tab token refused: a ${purpose} tab token on a route that spends credits, ${resourceLabel(boxelApi, resource.id)}`,
           );
           refuseOAuthToken(ctxt, boxelApi);
           return;
@@ -802,16 +822,22 @@ export function jwtMiddleware(
         let result = await resolveOAuthGrant(
           boxelApi.dbAdapter,
           { grantId, user, scopes },
-          boxelApi.resource.id,
+          resource.id,
         );
         if (!result.ok) {
           refuseOAuthToken(ctxt, boxelApi);
           return;
         }
-        if (!admitOAuthCaller(ctxt, boxelApi, result.caller)) {
+        if (!admitOAuthCaller(ctxt, boxelApi, result.caller, resource)) {
           return;
         }
         ctxt.state.oauthCaller = result.caller;
+        setRequester(
+          ctxt,
+          requesterFromOAuthCaller(result.caller, resource, {
+            purpose,
+          }),
+        );
         await next();
         return;
       }
@@ -829,6 +855,10 @@ export function jwtMiddleware(
           return;
         }
         ctxt.state.oauthCaller = result.caller;
+        setRequester(
+          ctxt,
+          requesterFromOAuthCaller(result.caller, boxelApi.resource),
+        );
         await next();
         return;
       }
@@ -857,6 +887,7 @@ export function jwtMiddleware(
         dbAdapter,
         sessionOpts,
       );
+      setRequester(ctxt, requesterFromSessionClaim(ctxt.state.token));
     } catch (e) {
       if (e instanceof AuthenticationError) {
         await sendResponseForUnauthorizedRequest(ctxt, e.message);
@@ -867,6 +898,14 @@ export function jwtMiddleware(
 
     await next();
   };
+  return tagGuard(guard, {
+    guard: 'jwtMiddleware',
+    options: {
+      ...sessionOpts,
+      admitsCommandTabTokens,
+      admitsOAuthTokens: boxelApi !== undefined,
+    },
+  });
 }
 
 // The user a request that passed `jwtMiddleware` acts for: the one its
@@ -887,6 +926,29 @@ export function requestUser(ctxt: Koa.Context): string | undefined {
 // token rather than a session token.
 export function isOAuthRequest(ctxt: Koa.Context): boolean {
   return ctxt.state.oauthCaller !== undefined;
+}
+
+const REQUESTER_STATE = 'requester';
+
+// The requester a request's credential names, as the middleware that
+// verified it built it (`realm-procedures/requester.ts`): on a route behind
+// `jwtMiddleware` or `multiRealmAuthorization`, the one shape that says who
+// is calling. It is distinct from runtime-common's `requesterOf`, which
+// reads a realm's own request context. Throws on a route whose middleware
+// builds none, since a route that reads a requester it was never given has a
+// wiring fault, not an anonymous caller.
+export function requesterOfRequest(ctxt: Koa.Context): Requester {
+  let requester = (ctxt.state as Record<string, unknown>)[REQUESTER_STATE] as
+    | Requester
+    | undefined;
+  if (!requester) {
+    throw new Error('the request was never identified');
+  }
+  return requester;
+}
+
+export function setRequester(ctxt: Koa.Context, requester: Requester): void {
+  (ctxt.state as Record<string, unknown>)[REQUESTER_STATE] = requester;
 }
 
 // Admits a request whose `Authorization: Bearer <token>` carries `secret`,
@@ -932,7 +994,7 @@ export function grafanaAuthorization(
   grafanaIdentity: GrafanaIdentityVerifier | undefined,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   let secretAuthorization = sharedSecretAuthorization(grafanaSecret);
-  return async function (ctxt: Koa.Context, next: Koa.Next) {
+  let guard = async function (ctxt: Koa.Context, next: Koa.Next) {
     await secretAuthorization(ctxt, async () => {
       if (ctxt.req.headers[GRAFANA_PROXY_HEADER] !== undefined) {
         let idToken = ctxt.req.headers[GRAFANA_ID_HEADER];
@@ -966,6 +1028,10 @@ export function grafanaAuthorization(
       await next();
     });
   };
+  return tagGuard(guard, {
+    guard: 'grafanaAuthorization',
+    options: { checksGrafanaIdentity: grafanaIdentity !== undefined },
+  });
 }
 
 export async function sendResponseForBadRequest(
@@ -1005,7 +1071,7 @@ export function operatorAuthorization(
   serverURL: string | URL,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   let audience = new URL(serverURL).origin;
-  return async function (ctxt: Koa.Context, next: Koa.Next) {
+  let guard = async function (ctxt: Koa.Context, next: Koa.Next) {
     let authorization = ctxt.req.headers['authorization'];
     if (!authorization) {
       await sendResponseForUnauthorizedRequest(
@@ -1030,6 +1096,10 @@ export function operatorAuthorization(
     }
     await next();
   };
+  return tagGuard(guard, {
+    guard: 'operatorAuthorization',
+    options: { scope },
+  });
 }
 
 export async function sendResponseForUnauthorizedRequest(

@@ -6,6 +6,7 @@ import { service } from '@ember/service';
 
 import Component from '@glimmer/component';
 
+import { and, eq, not, or } from '@cardstack/pretui/helpers';
 import Modifier from 'ember-modifier';
 import { consume, provide } from 'ember-provide-consume-context';
 
@@ -14,7 +15,6 @@ import {
   BoxelButton,
   CardContainer,
 } from '@cardstack/boxel-ui/components';
-import { and, eq, not, or } from '@cardstack/boxel-ui/helpers';
 import { Eye, IconCode } from '@cardstack/boxel-ui/icons';
 
 import {
@@ -165,7 +165,9 @@ export default class PreviewPanel extends Component<Signature> {
     }
     return this.actionFailures.menuItems(
       (this.args.card as CardDef)[getMenuItems]({
-        canEdit: this.cardId ? this.realm.canWrite(this.cardId) : false,
+        canEdit: this.cardId
+          ? this.operatorModeStateService.canEditCard(this.cardId)
+          : false,
         cardCrudFunctions: {},
         menuContext: 'code-mode-preview',
         toolContext: this.toolService.toolContext,
@@ -182,7 +184,7 @@ export default class PreviewPanel extends Component<Signature> {
       this.isCard &&
       this.format !== 'edit' &&
       this.cardId &&
-      this.realm.canWrite(this.cardId),
+      this.operatorModeStateService.canEditCard(this.cardId),
     );
   }
 

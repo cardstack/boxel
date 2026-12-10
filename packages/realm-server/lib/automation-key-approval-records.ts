@@ -36,7 +36,7 @@ export async function writeAutomationKeyApprovalsIn(
   let key = await versionKeyOf(version);
   for (let bindingId of bindingIds) {
     await txQuery([
-      'INSERT INTO automation_key_approvals (automation_id, binding_id, approved_by, version, version_key, call_api_calls) VALUES (',
+      'INSERT INTO automation_key_approvals (automation_id, binding_id, approved_by, version, capability_key, caps) VALUES (',
       param(automationId),
       ',',
       param(bindingId),
@@ -45,10 +45,10 @@ export async function writeAutomationKeyApprovalsIn(
       ',',
       param(JSON.stringify(version)),
       '::jsonb,',
-      param(key.versionKey),
+      param(key.capability.key),
       ',',
-      param(key.callApiCalls),
-      ') ON CONFLICT (automation_id, binding_id) DO UPDATE SET approved_by = EXCLUDED.approved_by, version = EXCLUDED.version, version_key = EXCLUDED.version_key, call_api_calls = EXCLUDED.call_api_calls, updated_at = now()',
+      param(JSON.stringify(key.capability.caps)),
+      '::jsonb) ON CONFLICT (automation_id, binding_id) DO UPDATE SET approved_by = EXCLUDED.approved_by, version = EXCLUDED.version, capability_key = EXCLUDED.capability_key, caps = EXCLUDED.caps, updated_at = now()',
     ]);
   }
 }

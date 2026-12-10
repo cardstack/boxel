@@ -103,6 +103,7 @@ export {
   resetCatalogRealmURL,
   setRealmArchived,
   setRealmAuthFailure,
+  setRealmAuthNamesPolicy,
   setRealmEventRoom,
   setupAuthEndpoints,
   setupPublicReadableRealms,
@@ -1757,6 +1758,12 @@ async function setupTestRealm({
   await worker.run();
   await realm.start();
   if (enforcePermissions) {
+    if (mockMatrixUtils.loggedInAs) {
+      mockMatrixUtils.setRealmNamesPolicy(
+        realmURL,
+        (await realm.getRealmPolicy()) !== undefined,
+      );
+    }
     await settleRealmRenders();
   }
   if (startMatrix) {
@@ -2698,6 +2705,8 @@ export function realmConfigCardJSON(
     // The realm's own settings, which a card operation reads with
     // `realmConfig("key")`.
     config?: Record<string, unknown>;
+    // Code refs to the realm's extensions (ADR 050).
+    realmExtensionModules?: { module: string; name: string }[];
   } = {},
 ): string {
   let attrs: Record<string, unknown> = {};
@@ -2719,6 +2728,9 @@ export function realmConfigCardJSON(
   }
   if (config.config !== undefined) {
     attrs.config = config.config;
+  }
+  if (config.realmExtensionModules !== undefined) {
+    attrs.realmExtensionModules = config.realmExtensionModules;
   }
   return JSON.stringify({
     data: {

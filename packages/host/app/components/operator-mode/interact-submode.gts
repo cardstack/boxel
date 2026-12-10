@@ -8,6 +8,7 @@ import { isTesting } from '@embroider/macros';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import { gt } from '@cardstack/pretui/helpers';
 import { dropTask, restartableTask, timeout } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
 import onKeyMod from 'ember-keyboard/modifiers/on-key';
@@ -17,7 +18,7 @@ import { consume } from 'ember-provide-consume-context';
 import window from 'ember-window-mock';
 import { get } from 'lodash-es';
 
-import { cn, gt, MenuItem, MenuDivider } from '@cardstack/boxel-ui/helpers';
+import { cn, MenuItem, MenuDivider } from '@cardstack/boxel-ui/helpers';
 import {
   IconCode,
   IconSearch,
@@ -71,6 +72,7 @@ import { usesEscape } from '@cardstack/host/utils/stack-item-focus';
 
 import consumeContext from '../../helpers/consume-context';
 
+import CreateFileModal from './create-file-modal';
 import DeleteModal from './delete-modal';
 import NeighborStackTriggerButton, {
   SearchSheetTriggers,
@@ -80,6 +82,7 @@ import OperatorModeStack from './stack';
 
 import SubmodeLayout from './submode-layout';
 
+import type CapabilitiesService from '../../services/capabilities';
 import type CardService from '../../services/card-service';
 import type FileUploadService from '../../services/file-upload';
 import type HostRouteLinksService from '../../services/host-route-links';
@@ -145,6 +148,7 @@ export default class InteractSubmode extends Component {
   declare private getCardCollection: getCardCollection;
   @consume(CardContextName) declare private cardContext: CardContext;
 
+  @service declare private capabilities: CapabilitiesService;
   @service declare private cardService: CardService;
   @service('file-upload') declare private fileUpload: FileUploadService;
   @service declare private toolService: ToolService;
@@ -850,6 +854,22 @@ export default class InteractSubmode extends Component {
       throw new Error(`"${specId}" is not a card instance.`);
     }
 
+    let absoluteRef = codeRefWithAbsoluteIdentifier(
+      spec.ref,
+      rri(specId),
+      undefined,
+      this.network.virtualNetwork,
+    );
+    if (
+      isResolvedCodeRef(absoluteRef) &&
+      (await this.createThroughPolicy(
+        absoluteRef,
+        spec.cardTitle ?? absoluteRef.name,
+      ))
+    ) {
+      return;
+    }
+
     // assumption: take actions in the right-most stack
     await this.createCard(this.rightMostStackIndex, spec.ref, rri(specId), {
       realmURL: this.operatorModeStateService.getWritableRealmURL(),
@@ -858,12 +878,71 @@ export default class InteractSubmode extends Component {
 
   private createNewFromRecentType = restartableTask(
     async (codeRef: ResolvedCodeRef) => {
+      if (await this.createThroughPolicy(codeRef, codeRef.name)) {
+        return;
+      }
       // assumption: take actions in the right-most stack
       this.createCard(this.rightMostStackIndex, codeRef, undefined, {
         realmURL: this.operatorModeStateService.getWritableRealmURL(),
       });
     },
   );
+
+  // The create dialog is rendered only once a create goes through it: it
+  // loads every known realm's info as it renders, which nothing else here
+  // needs.
+  @tracked private createFileModalShown = false;
+  #createFileModal = new Deferred<CreateFileModal>();
+
+  private setupCreateFileModal = (createFileModal: CreateFileModal) => {
+    this.#createFileModal.fulfill(createFileModal);
+  };
+
+  // A card created from the New menu in the open realm, where this session
+  // may read the realm but not write it, goes through the create dialog when
+  // the realm's policy lets it create the type somewhere there: the dialog
+  // offers the directories the grants name, and creates nowhere they don't
+  // reach. Answers whether it took the create; anywhere else the card is
+  // created in a realm this session may write, as before.
+  private async createThroughPolicy(
+    ref: ResolvedCodeRef,
+    displayName: string,
+  ): Promise<boolean> {
+    let realmURL = this.operatorModeStateService.openRealmURL;
+    if (
+      !realmURL ||
+      this.realm.canWrite(realmURL) ||
+      !this.realm.canRead(realmURL)
+    ) {
+      return false;
+    }
+    let paths = await this.capabilities.grantedPaths(realmURL, ref, 'create');
+    if (!this.capabilities.grantsCreateDirectory(paths)) {
+      return false;
+    }
+    this.createFileModalShown = true;
+    let createFileModal = await this.#createFileModal.promise;
+    let url = await createFileModal.createNewFile(
+      { id: 'card-instance', displayName: 'Card Instance' },
+      new URL(realmURL),
+      { displayName, ref },
+    );
+    if (url) {
+      // Opened to edit only where the store saves its edits: in a realm this
+      // session may write, or under an `update` grant on the card. A grant
+      // to create alone opens it to read.
+      let cardId = url.href.replace(/\.json$/, '');
+      let canEdit =
+        await this.operatorModeStateService.canEditCardOnceAnswered(cardId);
+      // assumption: take actions in the right-most stack
+      this.viewCard(
+        this.rightMostStackIndex,
+        cardId,
+        canEdit ? 'edit' : 'isolated',
+      );
+    }
+    return true;
+  }
   get rightMostStackIndex() {
     // assumption: take actions in the right-most stack
     let stackCount = this.operatorModeStateService.numberOfStacks();
@@ -953,6 +1032,12 @@ export default class InteractSubmode extends Component {
               this.showSearchWithTrigger
               search.openSearchToPrompt
             }}
+          />
+        {{/if}}
+        {{#if this.createFileModalShown}}
+          <CreateFileModal
+            @owner={{this}}
+            @onCreate={{this.setupCreateFileModal}}
           />
         {{/if}}
         {{#if this.cardToDelete}}

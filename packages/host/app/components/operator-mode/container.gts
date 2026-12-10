@@ -9,6 +9,7 @@ import { isTesting } from '@embroider/macros';
 import Component from '@glimmer/component';
 import { cached } from '@glimmer/tracking';
 
+import { not } from '@cardstack/pretui/helpers';
 import { task } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
 
@@ -17,8 +18,6 @@ import FromElseWhere from 'ember-elsewhere/components/from-elsewhere';
 import { provide } from 'ember-provide-consume-context';
 
 import stringify from 'safe-stable-stringify';
-
-import { not } from '@cardstack/boxel-ui/helpers';
 
 import {
   CardContextName,
