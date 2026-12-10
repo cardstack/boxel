@@ -682,7 +682,15 @@ class RealmResource {
       );
     }
     this.realmPermissions = undefined;
-    await this.fetchInfo();
+    // The realm's visibility is part of its info, so read the info again:
+    // `fetchInfo` does nothing once the info has loaded.
+    try {
+      await this.refreshInfo();
+    } catch (error) {
+      if (!didCancel(error)) {
+        throw error;
+      }
+    }
   }
 
   async fetchPrivateDependencyReport(): Promise<RealmPrivateDependencyReport> {
@@ -1312,6 +1320,12 @@ export default class RealmService extends Service {
     } else {
       return resource.info;
     }
+  };
+
+  // The info this session holds for the realm now, with no placeholder and
+  // no fetch: `undefined` until the info has loaded.
+  currentInfo = (url: string): EnhancedRealmInfo | undefined => {
+    return this.knownRealm(this.toLookupURL(url))?.info;
   };
 
   // `info()` returns a placeholder synchronously and kicks off a background

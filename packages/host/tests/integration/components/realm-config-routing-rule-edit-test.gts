@@ -1916,6 +1916,56 @@ module(
         .doesNotExist('a page with no card has no warning');
     });
 
+    // The info the session holds for the test realm, once it has loaded.
+    async function currentRealmInfo() {
+      let realm = getService('realm');
+      await waitUntil(() => realm.currentInfo(testRealmURL));
+      return realm.currentInfo(testRealmURL)!;
+    }
+
+    test('a status page warning names the published sites of the realm', async function (assert) {
+      await renderRealmConfigEdit([{ path: '404', card: './Pet/mango' }]);
+
+      await waitFor(
+        '[data-test-status-page="404"] [data-test-status-page-not-public="no"]',
+      );
+      assert
+        .dom('[data-test-status-page-published-sites]')
+        .doesNotExist('a realm with no published site has no such sentence');
+
+      let info = await currentRealmInfo();
+      info.lastPublishedAt = { 'https://site.example/': String(Date.now()) };
+      await settled();
+
+      assert
+        .dom(
+          '[data-test-status-page="404"] [data-test-status-page-not-public="no"]',
+        )
+        .containsText(
+          'Sites published from this workspace are public, so their visitors see it.',
+          'the warning says that visitors of the published sites see the card',
+        );
+    });
+
+    test('a status page warning goes away when the realm gets public read', async function (assert) {
+      await renderRealmConfigEdit([{ path: '404', card: './Pet/mango' }]);
+
+      await waitFor(
+        '[data-test-status-page="404"] [data-test-status-page-not-public="no"]',
+      );
+
+      let info = await currentRealmInfo();
+      info.visibility = 'public';
+      await settled();
+
+      assert
+        .dom('[data-test-status-page-not-public]')
+        .doesNotExist('the warning follows the realm’s current info');
+      assert
+        .dom('[data-test-status-page="404"] [data-test-status-page-card]')
+        .exists('the card was not loaded again');
+    });
+
     test('a status page says the policy decides when the realm has a policy and no public read', async function (assert) {
       await renderRealmConfigEdit(
         [{ path: '404', card: './Pet/mango' }],

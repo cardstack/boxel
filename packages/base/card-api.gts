@@ -243,6 +243,7 @@ import type {
   CardResource,
   LooseLinkableResource,
   LooseSingleResourceDocument,
+  RealmInfo,
 } from '@cardstack/runtime-common';
 
 export const BULK_GENERATED_ITEM_COUNT = 3;
@@ -471,6 +472,12 @@ export interface CardContext<T extends CardDef = CardDef> {
   // tool results render in the assistant's chat, and absent everywhere else,
   // so consumers guard on it.
   loadRoomMedia?: (url: string) => Promise<string>;
+  // The info the session holds for a realm now, where the `realmInfo` of a
+  // loaded card is the info as it was when the card loaded. Answers
+  // synchronously, `undefined` until the session has the realm's info, and a
+  // template that reads it renders again when the info changes. Absent where
+  // nothing can answer, so consumers guard on it.
+  currentRealmInfo?: (realmURL: string) => RealmInfo | undefined;
   // Optional runtime mode/submode hints used by cards that render differently per context.
   mode?: 'host' | 'operator';
   submode?: 'interact' | 'code' | 'host';

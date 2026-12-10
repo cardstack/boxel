@@ -58,6 +58,7 @@ import type CardService from '../../services/card-service';
 import type MatrixService from '../../services/matrix-service';
 import type OperatorModeStateService from '../../services/operator-mode-state-service';
 import type { SerializedState as OperatorModeSerializedState } from '../../services/operator-mode-state-service';
+import type RealmService from '../../services/realm';
 import type RealmServerService from '../../services/realm-server';
 import type StoreService from '../../services/store';
 import type ToolService from '../../services/tool-service';
@@ -79,6 +80,7 @@ export default class OperatorModeContainer extends Component<Signature> {
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private messageService: MessageService;
   @service declare private markdownEmbedChooser: MarkdownEmbedChooserService;
+  @service declare private realm: RealmService;
   @service declare realmServer: RealmServerService;
   @service declare private toolService: ToolService;
   @service declare private store: StoreService;
@@ -178,6 +180,7 @@ export default class OperatorModeContainer extends Component<Signature> {
       getCardCollection: this.getCardCollection,
       canInvoke: this.capabilities.canInvoke,
       keyReadiness: this.capabilities.keyReadiness,
+      currentRealmInfo: this.realm.currentInfo,
       store: this.cardStore,
       toolContext: this.toolContext,
       // populated alongside toolContext for content still reading the

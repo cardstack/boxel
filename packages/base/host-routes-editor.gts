@@ -1530,11 +1530,9 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
   // a realm with public read, that is every card. In any other realm it is
   // only a card the realm's policy opens to such a visitor, which the editor
   // cannot tell: with a policy the answer is `unknown`, with none it is `no`.
-  // The realm's info on the loaded card says whether the realm has public
-  // read. The card gets that info when it loads, so the answer stays as it
-  // is until the card loads again, also after the realm gets public read.
+  // The realm's info says whether the realm has public read.
   private get visitorRead(): 'yes' | 'no' | 'unknown' | undefined {
-    let visibility = this.card?.[realmInfo]?.visibility;
+    let visibility = this.cardRealmInfo?.visibility;
     if (!visibility) {
       return undefined;
     }
@@ -1542,6 +1540,34 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
       return 'yes';
     }
     return this.args.hasPolicy ? 'unknown' : 'no';
+  }
+
+  // The info of the chosen card's realm. The session's current info comes
+  // first, so the answer follows a change to the realm, such as the author
+  // giving it public read. The info on the loaded card is the info as it was
+  // when the card loaded, and serves where the session has none.
+  private get cardRealmInfo() {
+    let card = this.card;
+    if (!card) {
+      return undefined;
+    }
+    let realm = card[realmURL]?.href;
+    return (
+      (realm ? this.args.context?.currentRealmInfo?.(realm) : undefined) ??
+      card[realmInfo]
+    );
+  }
+
+  // Whether the realm has published sites. A published site is a copy with
+  // public read, so its visitors see the card when the realm's own visitors
+  // do not. The info names the sites as a map of site URL to publish time,
+  // or as one publish time.
+  private get hasPublishedSites(): boolean {
+    let published = this.cardRealmInfo?.lastPublishedAt;
+    if (!published) {
+      return false;
+    }
+    return typeof published === 'string' || Object.keys(published).length > 0;
   }
 
   @action private choose() {
@@ -1670,6 +1696,10 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
                 workspace isn’t public. They see the standard page. To show this
                 card, make the workspace public, or add a policy that lets them
                 read it.
+                {{#if this.hasPublishedSites}}
+                  <span data-test-status-page-published-sites>Sites published
+                    from this workspace are public, so their visitors see it.</span>
+                {{/if}}
               </Alert>
             {{else if (eq this.visitorRead 'unknown')}}
               <Alert
