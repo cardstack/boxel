@@ -15,6 +15,7 @@ import { TrackedArray, TrackedMap, TrackedObject } from 'tracked-built-ins';
 
 import type {
   CodeRef,
+  Permissions,
   RealmIdentifier,
   RealmResourceIdentifier,
 } from '@cardstack/runtime-common';
@@ -649,6 +650,51 @@ export default class OperatorModeStateService extends Service {
       this.capabilities.canInvoke('delete', cardId.replace(/\.json$/, '')) ===
       true
     );
+  }
+
+  // Whether to let the user edit this card: at once where the user may write
+  // the realm, and otherwise on an `update` grant in the realm's policy,
+  // reading `false` until the realm answers. Only a realm whose session says
+  // it names a policy is asked. The store saves the card's edits on this same
+  // answer, and the realm judges each save against the grant.
+  canEditCard(cardId: string): boolean {
+    if (this.realm.canWrite(cardId)) {
+      return true;
+    }
+    // An unsaved card is named by its local id, which no realm can answer
+    // about.
+    if (!URL.canParse(cardId) || !this.realm.namesPolicy(cardId)) {
+      return false;
+    }
+    return (
+      this.capabilities.canInvoke('update', cardId.replace(/\.json$/, '')) ===
+      true
+    );
+  }
+
+  // `canEditCard` once the realm has answered, for a card nothing has asked
+  // about yet, such as one just created.
+  async canEditCardOnceAnswered(cardId: string): Promise<boolean> {
+    if (!this.realm.canWrite(cardId) && this.realm.namesPolicy(cardId)) {
+      await this.capabilities.answered('update', cardId.replace(/\.json$/, ''));
+    }
+    return this.canEditCard(cardId);
+  }
+
+  // The permissions a view of this card gives the fields it renders, which
+  // render their editors disabled where `canWrite` is false: the realm's,
+  // with write wherever the user may edit the card.
+  cardPermissions(cardId: string): Permissions {
+    let self = this;
+    let realmPermissions = this.realm.permissions(cardId);
+    return {
+      get canRead() {
+        return realmPermissions.canRead;
+      },
+      get canWrite() {
+        return self.canEditCard(cardId);
+      },
+    };
   }
 
   // Deletes a card instance, or a file when the id names one (a FileDef row

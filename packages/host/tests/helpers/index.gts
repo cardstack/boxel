@@ -103,6 +103,7 @@ export {
   resetCatalogRealmURL,
   setRealmArchived,
   setRealmAuthFailure,
+  setRealmAuthNamesPolicy,
   setRealmEventRoom,
   setupAuthEndpoints,
   setupPublicReadableRealms,

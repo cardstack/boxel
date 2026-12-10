@@ -1420,6 +1420,13 @@ export default class RealmService extends Service {
     );
   };
 
+  // Whether the user's session with the realm says the realm names a policy,
+  // which judges them wherever their permissions fall short. Fixed when the
+  // session is minted, like the claim it reads.
+  namesPolicy = (url: string): boolean => {
+    return this.knownRealm(url)?.claims?.policy === true;
+  };
+
   url = (url: string): string | undefined => {
     return this.knownRealm(url)?.url;
   };
