@@ -79,6 +79,7 @@ import {
   type LooseSingleCardDocument,
   type LooseCardResource,
   type CardErrorJSONAPI,
+  type RenderErrorSummary,
   type CardErrorsJSONAPI,
   type ErrorEntry,
   type RenderError,
@@ -405,6 +406,10 @@ export default class StoreService extends Service implements StoreInterface {
   // files such a read's instance and error under file-meta, so an untyped read
   // of one of these ids is served from that bucket (see `readTypeFor`).
   private fileReadIds = new TrackedSet<string>();
+  // The cards whose document, as the realm last served it, reports a current
+  // render error: the card's data is intact, and its prerendered output is
+  // not. Keyed as the store keys its instances.
+  private renderErrors = new TrackedMap<string, RenderErrorSummary>();
   // Bumped whenever a hydrated card instance's fields change (edit / save).
   // Adds and deletes are already observable through the tracked identity map
   // (see `allCardInstances`); this signal covers the in-place mutations that
@@ -668,6 +673,7 @@ export default class StoreService extends Service implements StoreInterface {
     this.newReferencePromises = [];
     this.autoSaveStates = new TrackedMap();
     this.fileReadIds.clear();
+    this.renderErrors.clear();
     this.inflightGetCards = new Map();
     this.#builtFromSource.clear();
     this.inflightGetFileMeta = new Map();
@@ -762,6 +768,7 @@ export default class StoreService extends Service implements StoreInterface {
     this.cardApiCache = undefined;
     this.autoSaveStates = new TrackedMap();
     this.fileReadIds.clear();
+    this.renderErrors.clear();
     this.newReferencePromises = [];
     this.inflightGetCards = new Map();
     this.#builtFromSource.clear();
@@ -1353,6 +1360,31 @@ export default class StoreService extends Service implements StoreInterface {
   readTypeFor(id: string): StoreReadType {
     let url = asURL(id, this.network.virtualNetwork);
     return url && this.fileReadIds.has(url) ? 'file-meta' : 'card';
+  }
+
+  // The error the card's current render recorded, as the realm's document
+  // for the card last reported it. The card itself loads: its index visit
+  // succeeded, so it has no card error.
+  peekRenderError(id: string): RenderErrorSummary | undefined {
+    return this.renderErrors.get(asURL(id, this.network.virtualNetwork));
+  }
+
+  private noteRenderError(
+    doc: SingleCardDocument,
+    ...ids: (string | undefined)[]
+  ) {
+    let renderError = doc.meta?.renderError;
+    for (let id of [doc.data.id, ...ids]) {
+      if (!id) {
+        continue;
+      }
+      let key = asURL(id, this.network.virtualNetwork);
+      if (renderError) {
+        this.renderErrors.set(key, renderError);
+      } else if (this.renderErrors.has(key)) {
+        this.renderErrors.delete(key);
+      }
+    }
   }
 
   // peekError will always return the current server state regarding errors for this id
@@ -4378,6 +4410,9 @@ export default class StoreService extends Service implements StoreInterface {
           // (card-api.gts's "cannot change the id" guard).
           json.data.id = rri(url);
         }
+        if (!builtFromSource) {
+          this.noteRenderError(json, url, id);
+        }
         if (!json.data.meta?.realmURL) {
           // Source-mode loads in render context don't include realm metadata.
           // Query-backed relationship fields require realmURL to build their
@@ -5527,6 +5562,7 @@ export default class StoreService extends Service implements StoreInterface {
         ${JSON.stringify(incomingDoc, null, 2)}`,
         );
       }
+      this.noteRenderError(incomingDoc, instance.id);
 
       // Scenario: a saved card instance changes its type — its JSON
       // `meta.adoptsFrom` is edited to point at a different card definition

@@ -18,6 +18,7 @@ import {
 } from '@cardstack/runtime-common/run-overlay';
 import type { Realm } from '@cardstack/runtime-common';
 import {
+  runCommitTokenFor,
   createAutomationRunToken,
   createJWT,
   realmSecretSeed,
@@ -1731,7 +1732,7 @@ export class Mine extends Automation {}`;
         method: 'POST',
         headers: {
           Accept: SupportedMimeType.JSONAPI,
-          Authorization: `Bearer ${other.token}`,
+          Authorization: `Bearer ${runCommitTokenFor(other.token)}`,
         },
       }),
     );

@@ -1282,7 +1282,7 @@ export async function runApprovalOf(
 ): Promise<RunApproval> {
   let [row] = runId
     ? await query(dbAdapter, [
-        'SELECT automation_id, trigger, version_key, version_call_api_calls, version_capability_key, version_caps FROM automation_runs WHERE id =',
+        'SELECT automation_id, trigger, version_capability_key, version_caps FROM automation_runs WHERE id =',
         param(runId),
       ])
     : [];
@@ -1293,13 +1293,11 @@ export async function runApprovalOf(
     automationId: String(row.automation_id),
     manual: row.trigger === MANUAL_RUN_TRIGGER,
     version:
-      row.version_key == null
+      row.version_capability_key == null
         ? null
         : recordedVersionKey({
             capabilityKey: row.version_capability_key,
             caps: row.version_caps,
-            versionKey: row.version_key,
-            callApiCalls: row.version_call_api_calls,
           }),
   };
 }
@@ -1308,38 +1306,27 @@ export async function runApprovalOf(
 // matches the version the run read (`approvalMatches`), as a column of the
 // slot's binding.
 function runApprovedColumn(run: RunApproval | undefined): Expression {
-  if (!run?.automationId || !run.version) {
+  let capability = run?.version?.capability;
+  if (!run?.automationId || !capability) {
     return ['FALSE'];
   }
-  let byVersionKey: Expression = [
-    'a.version_key = ',
-    param(run.version.versionKey),
-    ' AND a.call_api_calls >= ',
-    param(run.version.callApiCalls),
+  let matches: Expression = [
+    'a.capability_key = ',
+    param(capability.key),
+    ...AUTOMATION_CAP_NAMES.flatMap((name): Expression => {
+      // A ceiling the approval leaves null or unnamed bounds nothing; a cap
+      // the run leaves unbounded fits only such a ceiling.
+      let ceiling = `(a.caps->>'${name}')`;
+      let cap = capability.caps[name];
+      return typeof cap === 'number'
+        ? [
+            ` AND (${ceiling} IS NULL OR ${ceiling}::numeric >= `,
+            param(cap),
+            ')',
+          ]
+        : [` AND ${ceiling} IS NULL`];
+    }),
   ];
-  let { capability } = run.version;
-  let matches: Expression = capability
-    ? [
-        '((a.capability_key IS NOT NULL AND a.capability_key = ',
-        param(capability.key),
-        ...AUTOMATION_CAP_NAMES.flatMap((name): Expression => {
-          // A ceiling the approval leaves null or unnamed bounds nothing; a
-          // cap the run leaves unbounded fits only such a ceiling.
-          let ceiling = `(a.caps->>'${name}')`;
-          let cap = capability.caps[name];
-          return typeof cap === 'number'
-            ? [
-                ` AND (${ceiling} IS NULL OR ${ceiling}::numeric >= `,
-                param(cap),
-                ')',
-              ]
-            : [` AND ${ceiling} IS NULL`];
-        }),
-        ') OR (a.capability_key IS NULL AND ',
-        ...byVersionKey,
-        '))',
-      ]
-    : byVersionKey;
   return [
     'EXISTS (SELECT 1 FROM automation_key_approvals a WHERE a.binding_id = b.id AND a.automation_id = ',
     param(run.automationId),

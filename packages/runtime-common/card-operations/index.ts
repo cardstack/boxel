@@ -200,6 +200,23 @@ export {
 export type { CardSourceLayout, StoredContainer } from './json-splice.ts';
 export { readSourceOperation } from './read-source.ts';
 export {
+  HISTORY_READ_CHANNEL,
+  readHistoryOperation,
+  setHistoryReadSink,
+  type HistoryReadEvent,
+  type OperationHistoryAccess,
+} from './read-history.ts';
+export { readAtRevisionOperation } from './read-at-revision.ts';
+export {
+  dryRunRevertOperation,
+  REVERT_PREVIEW_SCOPE,
+  REVERT_PREVIEW_TTL,
+  revertPreviewSecret,
+  type RevertAccess,
+  type RevertPreviewClaims,
+} from './dry-run-revert.ts';
+export { revertHistoryOperation } from './revert-history.ts';
+export {
   assertTravelsInEnvelope,
   atEntry,
   batchEntryFor,
@@ -282,7 +299,11 @@ export {
   isSourceResult,
   isWrite,
   travelsAsWrite,
+  requiredAccess,
+  isRealmPathOperation,
+  REALM_PATH_OPERATIONS,
   isCallApiResult,
+  isHistoryResult,
   linkStrategyOf,
   readLinkStrategyOf,
   refusalForNonReader,
@@ -328,6 +349,8 @@ export type {
   EntryPosition,
   OperationCallApi,
   OperationCallApiResult,
+  OperationHistoryResult,
+  RequiredAccess,
   LowerOperationDeclarationsResult,
   OperationDefinition,
   ExplainedGrant,
