@@ -3,6 +3,7 @@ import type {
   Expression,
   Querier,
   RealmResourceIdentifier,
+  VirtualNetwork,
 } from '@cardstack/runtime-common';
 import {
   addExplicitParens,
@@ -87,8 +88,11 @@ export async function removeRealmDatabaseArtifacts(args: {
   dbAdapter: DBAdapter;
   realmURL: string;
   querier?: Querier;
+  // Spells the realm as automation snapshots name it. Without it the realm
+  // is taken from snapshots under the URL it is served at.
+  virtualNetwork?: Pick<VirtualNetwork, 'unresolveURL'>;
 }): Promise<RealmResourceIdentifier[]> {
-  let { dbAdapter, realmURL, querier } = args;
+  let { dbAdapter, realmURL, querier, virtualNetwork } = args;
   let q = querier ?? dbAdapterQuerier(dbAdapter);
   // Both of the realm's job lane families must be drained, every lane of
   // each: a surviving prerender_html job would run against whatever realm
@@ -208,5 +212,8 @@ export async function removeRealmDatabaseArtifacts(args: {
   // And the realm from the snapshots of the automations in other realms whose
   // runs read it, so a realm later made at the same URL isn't read by an
   // automation whose payer agreed to reading this one.
-  return await forgetDeletedReadRealm(q, ri(realmURL));
+  return await forgetDeletedReadRealm(
+    q,
+    ri(virtualNetwork ? virtualNetwork.unresolveURL(realmURL) : realmURL),
+  );
 }

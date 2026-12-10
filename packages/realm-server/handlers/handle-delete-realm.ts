@@ -1,5 +1,5 @@
 import type Koa from 'koa';
-import type { DBAdapter } from '@cardstack/runtime-common';
+import type { DBAdapter, VirtualNetwork } from '@cardstack/runtime-common';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import {
   asExpressions,
@@ -297,6 +297,9 @@ export interface SourceRealmDeletionDeps {
   // The journal the realm's `delete-realm` event goes to. Absent when the
   // realm server records no history (`REALM_HISTORY_JOURNAL=off`).
   changeJournal?: ChangeJournal;
+  // Spells the realm as automation snapshots name it, so the delete takes it
+  // from every snapshot that reads it.
+  virtualNetwork: Pick<VirtualNetwork, 'unresolveURL'>;
 }
 
 // Deletes a source realm and its published realms: their registry rows,
@@ -317,6 +320,7 @@ export async function deleteSourceRealm(
     realmsRootPath,
     hostURLResolver,
     changeJournal,
+    virtualNetwork,
   }: SourceRealmDeletionDeps,
   {
     realmURL,
@@ -400,6 +404,7 @@ export async function deleteSourceRealm(
           dbAdapter,
           realmURL: publishedRealm.url,
           querier: txQuerier,
+          virtualNetwork,
         });
       }
 
@@ -445,6 +450,7 @@ export async function deleteSourceRealm(
         dbAdapter,
         realmURL,
         querier: txQuerier,
+        virtualNetwork,
       });
     }),
   );

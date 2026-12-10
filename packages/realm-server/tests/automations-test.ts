@@ -2825,6 +2825,27 @@ module(basename(import.meta.filename), function () {
           assert.true((await resumeAs(OWNER, CALENDAR_URL)).ok);
         });
 
+        test('deleting a realm takes it out of the snapshots that name it as automations spell it, not as it is served', async function (assert) {
+          await switchOn(OWNER, reading(ROSTER_URL, CALENDAR_URL));
+          // The realm is served at another URL than the one automations name
+          // it by.
+          let servedAt = 'http://127.0.0.1:4444/served-roster/';
+          let readers = await removeRealmDatabaseArtifacts({
+            dbAdapter,
+            realmURL: servedAt,
+            virtualNetwork: {
+              unresolveURL: (url: string) =>
+                rri(url === servedAt ? ROSTER_URL : url),
+            },
+          });
+          assert.deepEqual(readers, [AUTOMATION]);
+          assert.deepEqual(
+            (await getAutomation(dbAdapter, AUTOMATION))?.capsSnapshot
+              .readRealms,
+            [CALENDAR_URL],
+          );
+        });
+
         test('a realm’s list names each automation by the title its payer agreed to, and opens only what the viewer can read', async function (assert) {
           await switchOn(OWNER, {
             ...reading(ROSTER_URL),
