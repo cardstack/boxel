@@ -707,15 +707,28 @@ module(
           .exists(
             'it opens to read, since edits save only in a realm the user may write',
           );
-        let petId = petURL.replace(/\.json$/, '');
-        await waitUntil(() =>
-          saved.some(
-            ({ url, doc }) =>
-              url.startsWith(`${testRealm2URL}Person/hassan`) &&
-              JSON.stringify(doc.data.relationships ?? {}).includes(petId),
-          ),
+        // Hassan already has one friend, so the new card is the second.
+        let friendLink = () =>
+          saved
+            .filter(({ url }) =>
+              url.startsWith(`${testRealm2URL}Person/hassan`),
+            )
+            .map(
+              ({ doc }) =>
+                (
+                  doc.data.relationships?.['friends.1'] as
+                    | { links?: { self?: string | null } }
+                    | undefined
+                )?.links?.self,
+            )
+            .filter(Boolean)
+            .pop();
+        await waitUntil(() => friendLink());
+        assert.strictEqual(
+          friendLink(),
+          petURL.replace(/\.json$/, ''),
+          'the new card is linked from the friends field',
         );
-        assert.ok(true, 'the new card is linked from the friends field');
       });
 
       test('the delete item is not present in "..." menu of stack item', async function (assert) {

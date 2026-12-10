@@ -290,6 +290,7 @@ export default class InteractSubmode extends Component {
     if (opts?.doc) {
       instance = await this.store.addWithoutWaiting(opts.doc, {
         realm: opts?.realmURL?.href,
+        localDir: opts?.localDir,
       });
     } else {
       let CardKlass = await loadCardDef(
@@ -310,12 +311,16 @@ export default class InteractSubmode extends Component {
       });
     }
     let localId = instance[localIdSymbol];
-    // Opened to read where the card's realm isn't writable, as a grant to
-    // create can place it: the store saves edits only in a realm this
-    // session may write.
+    // Opened to read where the card's realm is known to be readable and not
+    // writable, as a grant to create can place it: the store saves edits only
+    // in a realm this session may write. A realm whose permissions aren't
+    // known yet reads as neither, and opens in `edit` as before.
+    let realmHref = opts?.realmURL?.href;
     let format =
       opts?.cardModeAfterCreation ??
-      (opts?.realmURL && !this.realm.canWrite(opts.realmURL.href)
+      (realmHref &&
+      this.realm.canRead(realmHref) &&
+      !this.realm.canWrite(realmHref)
         ? 'isolated'
         : 'edit');
     let newItem = new StackItem({
