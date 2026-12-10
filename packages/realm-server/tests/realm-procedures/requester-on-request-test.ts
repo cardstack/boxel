@@ -10,6 +10,7 @@ import {
   insertPermissions,
   param,
   query,
+  renderSessionSecret,
   VirtualNetwork,
   type Realm,
   type RealmPermissions,
@@ -101,7 +102,9 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       });
     });
 
-    test('a realm-authority session carries that as a limit', async function (assert) {
+    test('a session carrying realm authority under the bare seed is refused', async function (assert) {
+      // Only a render session or a diagnostic session carries the claim, and
+      // neither is signed under the bare seed.
       let { token } = session({
         user: LEE,
         sessionRoom: '',
@@ -110,8 +113,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       let response = await supertest(app())
         .get('/_protected')
         .set('Authorization', `Bearer ${token}`);
-      assert.strictEqual(response.status, 200);
-      assert.deepEqual(response.body.limits, { realmAuthority: true });
+      assert.strictEqual(response.status, 401);
     });
   });
 
@@ -175,6 +177,33 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
         },
         realmList: [OWN],
         grantCandidates: [PRIVATE],
+      });
+    });
+
+    test('a render session is its user, with realm authority as a limit', async function (assert) {
+      let iat = Math.floor(Date.now() / 1000);
+      let token = jsonwebtoken.sign(
+        {
+          user: LEE,
+          realm: OWN,
+          permissions: ['read'],
+          sessionRoom: '',
+          realmServerURL: SERVER,
+          realmAuthority: true,
+          renderSession: { scope: 'owner-read-set' },
+          iat,
+          exp: iat + 600,
+        },
+        renderSessionSecret(realmSecretSeed),
+      );
+      let response = await search([OWN], token);
+      assert.strictEqual(response.status, 200);
+      assert.deepEqual(response.body.requester, {
+        kind: 'user',
+        bearer: LEE,
+        via: 'session',
+        issuedAt: iat,
+        limits: { realmAuthority: true },
       });
     });
 

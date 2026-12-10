@@ -39,6 +39,7 @@ import {
 } from '../lib/metered-charge.ts';
 import { RUN_COMMIT_PATH } from '@cardstack/runtime-common/run-overlay';
 import {
+  runCommitTokenFor,
   createAutomationRunToken,
   insertUser,
   setupPermissionedRealmCached,
@@ -264,7 +265,7 @@ module(basename(import.meta.filename), function (hooks) {
         method: 'POST',
         headers: {
           Accept: 'application/vnd.api+json',
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${runCommitTokenFor(token)}`,
         },
       }),
     );

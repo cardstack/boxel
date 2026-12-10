@@ -2,6 +2,7 @@ import stableStringify from 'safe-stable-stringify';
 
 import { isResolvedCodeRef } from '../card-document-shape.ts';
 import { now } from '../clock.ts';
+import { realmPathRef } from '../constants.ts';
 import type { CodeRef, ResolvedCodeRef } from '../code-ref.ts';
 import { computeContentHash } from '../content-hash.ts';
 import { isFilterRefersToNonexistentTypeError } from '../definition-lookup.ts';
@@ -59,6 +60,7 @@ import {
 import {
   ANONYMOUS_ELIGIBLE_OPERATIONS,
   isDefinitionFreeBaseOperation,
+  isRealmPathOperation,
   isWrite,
   linkStrategyOf,
   readLinkStrategyOf,
@@ -1592,7 +1594,11 @@ async function compileDocument(
       // A grant is matched on the name a caller invokes, so a name the type
       // does not answer would match no invocation of it. Recorded, so a
       // misspelled operation is not a grant that silently never admits.
-      let granted = grantedOperation(definition, operation);
+      let granted = grantedOperation(
+        definition,
+        operation,
+        env.typeKey(resolved) === env.typeKey(realmPathRef),
+      );
       if (!granted) {
         issue(
           'unknown-operation',
@@ -1736,6 +1742,21 @@ async function compileDocument(
       let outcome = where ? await compilePredicate(where.source) : undefined;
       if (outcome && 'problem' in outcome) {
         issue(outcome.code, `${grantPath}.where`, outcome.problem);
+        continue;
+      }
+      // A path has nothing for a condition to read: a history operation's
+      // grant is judged on the caller, the realm's settings and the policy
+      // card alone.
+      if (
+        outcome &&
+        isRealmPathOperation(granted.base) &&
+        !readsNothingOfTheCard(outcome.body)
+      ) {
+        issue(
+          'path-grant-reads-target',
+          `${grantPath}.where`,
+          `\`${operation}\` reads a path in the realm, which has no fields for \`where\` to read, so this grant is left out.\n\nA condition on it can use only \`actor()\`, \`realmConfig()\` and \`policy()\`.`,
+        );
         continue;
       }
       // Only a grant whose `where` names the caller who isn't signed in admits
@@ -2267,7 +2288,13 @@ function admittingBase(
   definition: Definition,
   grant: CompiledOperationGrant,
 ): BaseOperation | undefined {
-  let granted = grantedOperation(definition, grant.operation);
+  // The compile keeps a history grant only on a rule whose type is
+  // `RealmPath`, so a kept one is carried.
+  let granted = grantedOperation(
+    definition,
+    grant.operation,
+    isRealmPathOperation(grant.operation),
+  );
   if (!granted) {
     return undefined;
   }
@@ -2321,9 +2348,14 @@ function splitTypeKey(key: string): ResolvedCodeRef | undefined {
 // built-in behavior its kind carries. Undefined when it reaches neither. A
 // stored-bytes read is never a declaration's, since the realm answers it
 // before reading any definition.
+// `isRealmPath` says whether the rule's type is `RealmPath` itself, judged by
+// the key of the type the rule resolved to, since `RealmPath` is no card and
+// records no adoption chain. It alone carries the history operations; a type
+// of that name in some other module carries none.
 function grantedOperation(
   definition: Definition,
   name: string,
+  isRealmPath: boolean,
 ):
   | {
       base: BaseOperation;
@@ -2351,7 +2383,10 @@ function grantedOperation(
         declared.callApi?.slots.some(({ key }) => key !== 'userKey') ?? false,
     };
   }
-  return carriesBuiltIn(definition.type, name)
+  let carried = isRealmPathOperation(name)
+    ? isRealmPath
+    : carriesBuiltIn(definition.type, name);
+  return carried
     ? {
         base: name as BaseOperation,
         nonGrantable: false,

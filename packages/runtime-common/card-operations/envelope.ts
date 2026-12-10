@@ -8,6 +8,7 @@ import {
   isOperationFailure,
   isValidateResult,
   isCallApiResult,
+  isHistoryResult,
   isWrite,
   type BaseOperation,
   type EntryPosition,
@@ -1211,6 +1212,9 @@ export function readResult(
   // that to, as the card reads it back.
   if (isCallApiResult(result)) {
     return result.callApi as Record<string, unknown>;
+  }
+  if (isHistoryResult(result)) {
+    return result.history;
   }
   if (!isDocumentResult(result)) {
     throw new OperationFailure({
