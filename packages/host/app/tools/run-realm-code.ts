@@ -3767,8 +3767,9 @@ function redactEvent(
 
 // The other realms an automation run reaches besides its own (ADR 026 §1.6),
 // and how it reads them. A run reads another realm's files as text and its
-// cards as the realm serves them, as data, so no module of that realm loads
-// into the run's tab (ADR 026 §1.2). A run writes only those the card gives
+// cards as the realm serves them, as data, so a read loads none of that
+// realm's modules into the run's tab (ADR 026 §1.6). A run writes only those
+// the card gives
 // `write`, through the same calls as its own realm (`AutomationRealmIO`
 // routes each to its realm with the run's token), and the realm stages the
 // write in the run's overlay.
@@ -6263,7 +6264,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
   // realm the run reads that is public (the base and catalog realms) answers
   // a run's read the same way. A card is read as the realm serves it, as
   // card+json data with its computed fields, so the read loads none of the
-  // realm's modules into the tab (ADR 026 §1.2).
+  // realm's modules into the tab (ADR 026 §1.6).
   private otherRealmReads(
     realms: string[],
     writeRealms: string[],
