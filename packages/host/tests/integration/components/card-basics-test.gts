@@ -494,6 +494,16 @@ module('Integration | card-basics', function (hooks) {
           { count: 2 },
           'FileDef uses delegated fitted view for each item',
         );
+      assert
+        .dom('[data-test-links-to-many="attachments"] [data-test-sort="1"]')
+        .hasAttribute(
+          'aria-label',
+          'Sort Attachments, item 2',
+          'each control names the item it acts on',
+        );
+      assert
+        .dom('[data-test-links-to-many="attachments"] [data-test-remove="1"]')
+        .hasAttribute('aria-label', 'Remove Attachments, item 2');
     });
 
     test('linksTo FileDef renders delegated embedded view', async function (assert) {
@@ -4809,10 +4819,33 @@ module('Integration | card-basics', function (hooks) {
 
       await click('[data-test-add-new]');
       assert.dom('[data-test-item]').exists({ count: 2 });
+      assert
+        .dom('[data-test-item="1"] [role="group"]')
+        .hasAttribute(
+          'aria-label',
+          'Posts, item 2',
+          'each item is a group named by its field and position',
+        );
+      assert
+        .dom('[data-test-sort="1"]')
+        .hasAttribute('aria-label', 'Sort Posts, item 2');
+      assert
+        .dom('[data-test-remove="1"]')
+        .hasAttribute('aria-label', 'Remove Posts, item 2');
 
       await click('[data-test-remove="0"]');
       assert.dom('[data-test-item]').exists({ count: 1 });
       assert.dom('[data-test-output]').hasText('');
+      assert
+        .dom('[data-test-item="0"] [role="group"]')
+        .hasAttribute(
+          'aria-label',
+          'Posts, item 1',
+          'an item is renamed for its new position',
+        );
+      assert
+        .dom('[data-test-remove="0"]')
+        .hasAttribute('aria-label', 'Remove Posts, item 1');
 
       await fillIn(
         '[data-test-field="cardTitle"] input',
