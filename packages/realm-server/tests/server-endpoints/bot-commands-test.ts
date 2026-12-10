@@ -119,6 +119,134 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       assert.ok(rows[0].created_at, 'created_at is persisted');
     });
 
+    module('realms a bot command names', function (hooks) {
+      let matrixUserId = '@user:localhost';
+      let botRegistrationId: string;
+
+      hooks.beforeEach(async function () {
+        await insertUser(
+          context.dbAdapter,
+          matrixUserId,
+          'cus_123',
+          'user@example.com',
+        );
+        botRegistrationId = uuidv4();
+        await query(context.dbAdapter, [
+          `INSERT INTO bot_registrations (id, username, created_at) VALUES (`,
+          param(botRegistrationId),
+          `,`,
+          param(matrixUserId),
+          `,`,
+          `CURRENT_TIMESTAMP`,
+          `)`,
+        ]);
+      });
+
+      function authorization() {
+        return `Bearer ${createRealmServerJWT(
+          { user: matrixUserId, sessionRoom: 'session-room-test' },
+          realmSecretSeed,
+        )}`;
+      }
+
+      function addBotCommand(realms: unknown) {
+        return context.request
+          .post('/_bot-commands')
+          .set('Accept', 'application/vnd.api+json')
+          .set('Content-Type', 'application/vnd.api+json')
+          .set('Authorization', authorization())
+          .send({
+            data: {
+              type: 'bot-command',
+              attributes: {
+                botId: botRegistrationId,
+                command: 'https://example.com/bot/command/default',
+                filter: {
+                  type: 'matrix-event',
+                  event_type: 'app.boxel.bot-trigger',
+                  content_type: 'summarize-notes',
+                },
+                ...(realms === undefined ? {} : { realms }),
+              },
+            },
+          });
+      }
+
+      test('stores the realms a bot command names, each with its trailing slash, and lists them', async function (assert) {
+        let response = await addBotCommand([
+          'http://localhost:4201/alice-notes',
+          'http://localhost:4201/alice-notes/',
+          'http://localhost:4201/alice-drafts/',
+        ]);
+
+        assert.strictEqual(response.status, 201, 'HTTP 201 status');
+        let expected = [
+          'http://localhost:4201/alice-notes/',
+          'http://localhost:4201/alice-drafts/',
+        ];
+        assert.deepEqual(response.body.data.attributes.realms, expected);
+
+        let rows = await context.dbAdapter.execute(
+          `SELECT realms FROM bot_commands`,
+        );
+        assert.deepEqual(rows[0].realms, expected, 'realms are persisted');
+
+        let list = await context.request
+          .get('/_bot-commands')
+          .set('Accept', 'application/vnd.api+json')
+          .set('Authorization', authorization());
+        assert.strictEqual(list.status, 200, 'HTTP 200 status');
+        assert.deepEqual(list.body.data[0].attributes.realms, expected);
+      });
+
+      test('a bot command that names no realms stores none', async function (assert) {
+        for (let realms of [undefined, null, []]) {
+          let response = await addBotCommand(realms);
+          assert.strictEqual(response.status, 201, 'HTTP 201 status');
+          assert.strictEqual(response.body.data.attributes.realms, null);
+        }
+        let rows = await context.dbAdapter.execute(
+          `SELECT realms FROM bot_commands`,
+        );
+        assert.deepEqual(
+          rows.map((row) => row.realms),
+          [null, null, null],
+          'no realms are persisted',
+        );
+      });
+
+      test('rejects realms that are not a list of realm URLs', async function (assert) {
+        for (let [realms, error] of [
+          ['http://localhost:4201/alice-notes/', 'realms must be an array'],
+          [[42], 'realms must be an array'],
+          [['not a url'], 'invalid realm URL: not a url'],
+          [['file:///etc/'], 'invalid realm URL: file:///etc/'],
+          [
+            Array.from(
+              { length: 33 },
+              (_, i) => `http://localhost:4201/realm-${i}/`,
+            ),
+            'realms names at most 32 realms',
+          ],
+        ] as [unknown, string][]) {
+          let response = await addBotCommand(realms);
+          assert.strictEqual(
+            response.status,
+            400,
+            `HTTP 400 for ${JSON.stringify(realms)}`,
+          );
+          assert.true(
+            response.text.includes(error),
+            `the error says ${error}: ${response.text}`,
+          );
+        }
+        let rows = await context.dbAdapter.execute(
+          `SELECT id FROM bot_commands`,
+        );
+        assert.strictEqual(rows.length, 0, 'no bot command is persisted');
+      });
+    });
+
     test('accepts @cardstack/boxel-host command specifier', async function (assert) {
       let matrixUserId = '@user:localhost';
       await insertUser(

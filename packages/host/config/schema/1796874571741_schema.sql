@@ -18,6 +18,7 @@
    command TEXT NOT NULL,
    command_filter BLOB NOT NULL,
    created_at NOT NULL,
+   realms BLOB,
    PRIMARY KEY ( id ) 
 );
 
@@ -311,5 +312,6 @@
    command_filter BLOB,
    created_at NOT NULL,
    updated_at NOT NULL,
+   realms BLOB,
    PRIMARY KEY ( id ) 
 );

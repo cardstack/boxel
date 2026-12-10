@@ -89,7 +89,7 @@ const event = {
 
 ## Run Command Job Payload
 
-`RunCommandArgs.realmURL` is derived from `event.content.realm`.
+`RunCommandArgs.realmURL` is derived from `event.content.realm`. `RunCommandArgs.realms` is the `realms` list the bot command was registered with (`POST /_bot-commands`, attribute `realms`), or `null` when it names none. The command's tab holds a session for `realmURL`, for the realm its module is served from, and for each realm in `realms`, each held to the bot registration owner's permissions there, and for no other realm. A webhook command registered with `realms` (`POST /_webhook-commands`) runs the same way.
 
 ```json
 {
@@ -100,7 +100,8 @@ const event = {
   "commandInput": {
     "cardId": "https://localhost:4201/experiments/Author/jane-doe",
     "format": "isolated"
-  }
+  },
+  "realms": ["https://localhost:4201/alice-notes/"]
 }
 ```
 

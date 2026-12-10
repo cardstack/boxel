@@ -181,6 +181,138 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       );
     });
 
+    module('realms a webhook command names', function (hooks) {
+      let matrixUserId = '@user:localhost';
+      let incomingWebhookId: string;
+
+      hooks.beforeEach(async function () {
+        await insertUser(
+          context.dbAdapter,
+          matrixUserId,
+          'cus_123',
+          'user@example.com',
+        );
+        incomingWebhookId = uuidv4();
+        await query(context.dbAdapter, [
+          `INSERT INTO incoming_webhooks (id, username, webhook_path, verification_type, verification_config, created_at, updated_at) VALUES (`,
+          param(incomingWebhookId),
+          `,`,
+          param(matrixUserId),
+          `,`,
+          param('whk_realms'),
+          `,`,
+          param('HMAC_SHA256_HEADER'),
+          `,`,
+          `'{"header": "X-Hub-Signature-256", "encoding": "hex"}'::jsonb`,
+          `,`,
+          `CURRENT_TIMESTAMP`,
+          `,`,
+          `CURRENT_TIMESTAMP`,
+          `)`,
+        ]);
+      });
+
+      function authorization() {
+        return `Bearer ${createRealmServerJWT(
+          { user: matrixUserId, sessionRoom: 'session-room-test' },
+          realmSecretSeed,
+        )}`;
+      }
+
+      function addWebhookCommand(realms: unknown) {
+        return context.request
+          .post('/_webhook-commands')
+          .set('Accept', 'application/vnd.api+json')
+          .set('Content-Type', 'application/vnd.api+json')
+          .set('Authorization', authorization())
+          .send({
+            data: {
+              type: 'webhook-command',
+              attributes: {
+                incomingWebhookId,
+                command: 'https://example.com/webhook-handler',
+                filter: null,
+                ...(realms === undefined ? {} : { realms }),
+              },
+            },
+          });
+      }
+
+      test('stores the realms a webhook command names, each with its trailing slash, and lists them', async function (assert) {
+        let response = await addWebhookCommand([
+          'http://localhost:4201/alice-notes',
+          'http://localhost:4201/alice-notes/',
+          'http://localhost:4201/alice-drafts/',
+        ]);
+
+        assert.strictEqual(response.status, 201, response.text);
+        let expected = [
+          'http://localhost:4201/alice-notes/',
+          'http://localhost:4201/alice-drafts/',
+        ];
+        assert.deepEqual(response.body.data.attributes.realms, expected);
+
+        let rows = await context.dbAdapter.execute(
+          `SELECT realms FROM webhook_commands`,
+        );
+        assert.deepEqual(rows[0].realms, expected, 'realms are persisted');
+
+        let list = await context.request
+          .get('/_webhook-commands')
+          .set('Accept', 'application/vnd.api+json')
+          .set('Authorization', authorization());
+        assert.strictEqual(list.status, 200, 'HTTP 200 status');
+        assert.deepEqual(list.body.data[0].attributes.realms, expected);
+      });
+
+      test('a webhook command that names no realms stores none', async function (assert) {
+        for (let realms of [undefined, null, []]) {
+          let response = await addWebhookCommand(realms);
+          assert.strictEqual(response.status, 201, response.text);
+          assert.strictEqual(response.body.data.attributes.realms, null);
+        }
+        let rows = await context.dbAdapter.execute(
+          `SELECT realms FROM webhook_commands`,
+        );
+        assert.deepEqual(
+          rows.map((row) => row.realms),
+          [null, null, null],
+          'no realms are persisted',
+        );
+      });
+
+      test('rejects realms that are not a list of realm URLs', async function (assert) {
+        for (let [realms, error] of [
+          ['http://localhost:4201/alice-notes/', 'realms must be an array'],
+          [[42], 'realms must be an array'],
+          [['not a url'], 'invalid realm URL: not a url'],
+          [['file:///etc/'], 'invalid realm URL: file:///etc/'],
+          [
+            Array.from(
+              { length: 33 },
+              (_, i) => `http://localhost:4201/realm-${i}/`,
+            ),
+            'realms names at most 32 realms',
+          ],
+        ] as [unknown, string][]) {
+          let response = await addWebhookCommand(realms);
+          assert.strictEqual(
+            response.status,
+            400,
+            `HTTP 400 for ${JSON.stringify(realms)}`,
+          );
+          assert.true(
+            response.text.includes(error),
+            `the error says ${error}: ${response.text}`,
+          );
+        }
+        let rows = await context.dbAdapter.execute(
+          `SELECT id FROM webhook_commands`,
+        );
+        assert.strictEqual(rows.length, 0, 'no webhook command is persisted');
+      });
+    });
+
     test('rejects webhook command for another user webhook', async function (assert) {
       let matrixUserId = '@user:localhost';
       let otherMatrixUserId = '@other-user:localhost';

@@ -29,6 +29,7 @@ let home: string;
 let profileManager: ProfileManager;
 let cleanupProfile: () => void;
 let realmUrl: string;
+let otherRealmUrl: string;
 
 beforeAll(async () => {
   await startTestRealmServer();
@@ -40,6 +41,7 @@ beforeAll(async () => {
   await setupTestProfile(profileManager);
 
   ({ realmUrl } = await createTestRealmViaCli(home));
+  ({ realmUrl: otherRealmUrl } = await createTestRealmViaCli(home));
 });
 
 afterAll(async () => {
@@ -104,6 +106,41 @@ describe('run-command (integration)', () => {
     }
   });
 
+  it('executes a command that names another realm with --with-realm', async () => {
+    let res = await runBoxel(
+      [
+        'run-command',
+        '@cardstack/boxel-host/commands/get-card-type-schema/default',
+        '--realm',
+        realmUrl,
+        '--with-realm',
+        otherRealmUrl,
+        '--json',
+      ],
+      { home },
+    );
+    expect(res.ok, res.stderr).toBe(true);
+    let result = res.json<RunCommandResult>();
+    expect(result.status).toBe('ready');
+  });
+
+  it('sends the realms it names', async () => {
+    // White-box: see note on request-shape test above.
+    let fetchSpy = vi.spyOn(profileManager, 'authedRealmServerFetch');
+    try {
+      await runCommand(
+        '@cardstack/boxel-host/commands/get-card-type-schema/default',
+        realmUrl,
+        { profileManager, realms: [otherRealmUrl] },
+      );
+
+      let body = JSON.parse(fetchSpy.mock.calls[0][1]!.body as string);
+      expect(body.data.attributes.realms).toEqual([otherRealmUrl]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('sends null commandInput when no input provided', async () => {
     // White-box: see note on request-shape test above.
     let fetchSpy = vi.spyOn(profileManager, 'authedRealmServerFetch');
@@ -116,6 +153,7 @@ describe('run-command (integration)', () => {
 
       let body = JSON.parse(fetchSpy.mock.calls[0][1]!.body as string);
       expect(body.data.attributes.commandInput).toBeNull();
+      expect('realms' in body.data.attributes).toBe(false);
     } finally {
       fetchSpy.mockRestore();
     }
