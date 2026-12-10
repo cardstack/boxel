@@ -49,18 +49,18 @@ module('Pretui | components/image', function (hooks) {
 
   test('@position sets the crop knob on the img, and the default leaves it unset', async function (assert) {
     await render(<template>
-      <div class='t-a'><Image @src={{GOOD}} @alt='A' /></div>
-      <div class='t-b'><Image @src={{GOOD}} @alt='B' @position='center 30%' /></div>
-      <div class='t-c'><Image @src={{GOOD}} @alt='C' @position='top; color: red' /></div>
+      <div data-test-position-unset><Image @src={{GOOD}} @alt='A' /></div>
+      <div data-test-position-set><Image @src={{GOOD}} @alt='B' @position='center 30%' /></div>
+      <div data-test-position-rejected><Image @src={{GOOD}} @alt='C' @position='top; color: red' /></div>
     </template>);
     let knob = (sel: string) =>
       (document.querySelector(`${sel} [data-test-pretui-image-img]`) as HTMLElement).style
         .getPropertyValue('--pretui-image-position')
         .trim();
     // unset, so the stylesheet's centered default (or a caller's knob on an ancestor) applies
-    assert.strictEqual(knob('.t-a'), '');
-    assert.strictEqual(knob('.t-b'), 'center 30%');
-    assert.strictEqual(knob('.t-c'), '', 'a value that fails the CSS guard is dropped');
+    assert.strictEqual(knob('[data-test-position-unset]'), '');
+    assert.strictEqual(knob('[data-test-position-set]'), 'center 30%');
+    assert.strictEqual(knob('[data-test-position-rejected]'), '', 'a value that fails the CSS guard is dropped');
   });
 
   test('a loaded image is a real img with its alt, and attributes land on the frame', async function (assert) {
