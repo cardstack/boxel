@@ -3238,6 +3238,43 @@ module(basename(import.meta.filename), function () {
           assert.strictEqual(reads, 1, 'the card is read only as a candidate');
         });
 
+        // The index hook pauses an automation for an edit that asks for more
+        // than its snapshot, and a delivery pauses it too, so the pause holds
+        // where the hook's sync of the edit failed (ADR 028 §1.3).
+        test('a delivery to an automation whose card raised a cap pauses it and starts no run', async function (assert) {
+          await switchOn(OWNER, webhookDeclaration(OWNER_WEBHOOK));
+          let raised = webhookDeclaration(OWNER_WEBHOOK);
+          raised = { ...raised, caps: { ...raised.caps, writes: 5_000 } };
+          let outcomes = await startWebhookAutomationRuns(
+            dbAdapter,
+            {
+              webhookPath: OWNER_WEBHOOK,
+              owner: OWNER,
+              deliveryId: 'raised',
+              payload: {},
+            },
+            {
+              queue: {} as QueuePublisher,
+              readDeclaration: async () => ({ ok: true, declaration: raised }),
+              virtualNetwork: options.virtualNetwork,
+              matrixServerName: 'localhost',
+            },
+          );
+          assert.deepEqual(outcomes, [
+            { kind: 'paused', automationId: AUTOMATION },
+          ]);
+          let automation = await getAutomation(dbAdapter, AUTOMATION);
+          assert.deepEqual(
+            [automation?.state, automation?.pauseReason],
+            ['paused', 'caps-raised'],
+          );
+          let [{ count }] = (await dbAdapter.execute(
+            `SELECT count(*)::int AS count FROM automation_runs WHERE automation_id = $1`,
+            { bind: [AUTOMATION] },
+          )) as { count: number }[];
+          assert.strictEqual(count, 0, 'no run started');
+        });
+
         test('an automation paused for an invalid declaration whose fixed card names another webhook pauses for the webhook', async function (assert) {
           await switchOn(OWNER, webhookDeclaration(OWNER_WEBHOOK));
           await pauseForInvalidDeclaration(dbAdapter, AUTOMATION, async () => [

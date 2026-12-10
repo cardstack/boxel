@@ -912,21 +912,18 @@ export function webhooksChangedFrom(
 // The reason a switched-on automation pauses for a card that asks for more
 // than its payer agreed to (`capsRaisedAbove`, `webhooksChangedFrom`,
 // `readRealmsWidenedFrom`), or undefined when the card asks for no more.
-function agreementExceededBy(
+export type AgreementExceededReason = Extract<
+  AutomationPauseReason,
+  'caps-raised' | 'batched-ai-enabled' | 'webhook-changed' | 'realms-changed'
+>;
+
+export function agreementExceededBy(
   snapshot: AutomationCapsSnapshot,
   declaration: Pick<
     AutomationDeclaration,
     'caps' | 'batchedAI' | 'triggers' | 'realms'
   >,
-):
-  | Extract<
-      AutomationPauseReason,
-      | 'caps-raised'
-      | 'batched-ai-enabled'
-      | 'webhook-changed'
-      | 'realms-changed'
-    >
-  | undefined {
+): AgreementExceededReason | undefined {
   return (
     capsRaisedAbove(snapshot, declaration) ??
     (webhooksChangedFrom(snapshot, declaration)
@@ -1296,13 +1293,14 @@ export async function pauseAfterRepeatedFailures(
 // - `started`: the automation takes the delivery. `runs` holds a run for each
 //   of the triggers named, acting as the payer, with the delivery's slot. A run is `created` by this call, or found: a redelivery finds the
 //   run the first delivery made, whatever its state.
-// - `paused`: the webhook's owner is no longer a direct writer of the
-//   automation's realm, so the automation paused with
-//   `webhook-owner-lost-access` and the delivery starts no run.
+// - `paused`: the automation paused and the delivery starts no run: with
+//   `webhook-owner-lost-access` when the webhook's owner is no longer a direct
+//   writer of the automation's realm, or with the reason the index hook gives
+//   when the card asks for more than the caps snapshot agreed to (ADR 028
+//   §1.3), so the pause holds even where the hook's sync of the edit failed.
 // - `skipped`: the automation takes no delivery. It isn't switched
-//   on (`not-switched-on`); it is paused, waiting for key approval or *done*
-//   (`not-active`); or its card asks for more than the caps snapshot agreed
-//   to (`agreement-exceeded`), which the card's index hook pauses it for.
+//   on (`not-switched-on`), or it is paused, waiting for key approval or
+//   *done* (`not-active`).
 export type WebhookDeliveryTaken =
   | {
       kind: 'started';
@@ -1312,7 +1310,7 @@ export type WebhookDeliveryTaken =
   | { kind: 'paused'; automation: AutomationRow }
   | {
       kind: 'skipped';
-      reason: 'not-switched-on' | 'not-active' | 'agreement-exceeded';
+      reason: 'not-switched-on' | 'not-active';
       automation: AutomationRow | undefined;
     };
 
@@ -1383,8 +1381,12 @@ export async function takeWebhookDelivery(
     ) {
       return { kind: 'skipped', reason: 'not-active', automation };
     }
-    if (agreementExceededBy(automation.capsSnapshot, declaration)) {
-      return { kind: 'skipped', reason: 'agreement-exceeded', automation };
+    let exceeded = agreementExceededBy(automation.capsSnapshot, declaration);
+    if (exceeded) {
+      return {
+        kind: 'paused',
+        automation: await pause(txQuery, changes, automationId, exceeded),
+      };
     }
     if (!ownerWrites) {
       return {
@@ -1944,6 +1946,43 @@ export async function pauseForInvalidDeclaration(
       problems,
       keepRunning: true,
     });
+  });
+}
+
+// Pauses a switched-on automation whose card asks for more than its payer
+// agreed to, with the reason `agreementExceededBy` gives, as the card's index
+// hook does (ADR 028 §1.3). The tick calls it for a due automation, so the
+// pause holds even where the hook's sync of the edit failed. It locks the row
+// and reads the card again under the lock, so an edit back within the
+// snapshot meanwhile is no reason to pause. An automation already paused
+// keeps its reason. Returns the row, or undefined when the automation isn't
+// switched on.
+export async function pauseForExceededAgreement(
+  dbAdapter: DBAdapter,
+  automationId: RealmResourceIdentifier,
+  readDeclaration: () => Promise<
+    | Pick<AutomationDeclaration, 'caps' | 'batchedAI' | 'triggers' | 'realms'>
+    | undefined
+  >,
+  reporters: AutomationReporters = {},
+): Promise<AutomationRow | undefined> {
+  return await withChanges(dbAdapter, reporters, async (txQuery, changes) => {
+    let row = await selectAutomation(txQuery, automationId, { lock: true });
+    if (!row) {
+      return undefined;
+    }
+    let automation = automationFromRow(row);
+    if (automation.state === 'paused') {
+      return automation;
+    }
+    let declaration = await readDeclaration();
+    let reason = declaration
+      ? agreementExceededBy(automation.capsSnapshot, declaration)
+      : undefined;
+    if (!reason) {
+      return automation;
+    }
+    return await pause(txQuery, changes, automationId, reason);
   });
 }
 

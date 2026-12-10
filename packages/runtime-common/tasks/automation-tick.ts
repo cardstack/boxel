@@ -24,7 +24,7 @@ export interface AutomationTickResult extends JSONTypes.Object {
   started: number;
   skipped: number;
   unreadable: number;
-  capsRaised: number;
+  agreementExceeded: number;
   failed: number;
   // Waiting runs whose batch was answered or due, by what came of starting
   // their next pass.
@@ -101,7 +101,7 @@ const automationTick: Task<AutomationTickArgs, AutomationTickResult> = ({
         started: 0,
         skipped: 0,
         unreadable: 0,
-        capsRaised: 0,
+        agreementExceeded: 0,
         failed: 0,
         passesStarted: 0,
         passesFailed: 0,
@@ -138,10 +138,10 @@ const automationTick: Task<AutomationTickArgs, AutomationTickResult> = ({
               `${tag}: automation ${outcome.automationId} is due but its card can't be read, so nothing was enqueued${outcome.paused ? ' and it is paused with invalid-declaration' : ''}: ${outcome.message}`,
             );
             break;
-          case 'caps-raised':
-            result.capsRaised++;
+          case 'agreement-exceeded':
+            result.agreementExceeded++;
             log.warn(
-              `${tag}: automation ${outcome.automationId} is due but its card asks for more than its caps snapshot (${outcome.reason}), so nothing was enqueued`,
+              `${tag}: automation ${outcome.automationId} is due but its card asks for more than its caps snapshot (${outcome.reason}), so nothing was enqueued${outcome.paused ? ` and it is paused with ${outcome.reason}` : ''}`,
             );
             break;
           case 'failed':
@@ -155,7 +155,7 @@ const automationTick: Task<AutomationTickArgs, AutomationTickResult> = ({
       }
       if (outcomes.length > 0) {
         log.info(
-          `${tag}: ${result.automations} due, ${result.started} started, ${result.skipped} skipped, ${result.unreadable} unreadable, ${result.capsRaised} caps raised, ${result.failed} failed`,
+          `${tag}: ${result.automations} due, ${result.started} started, ${result.skipped} skipped, ${result.unreadable} unreadable, ${result.agreementExceeded} asking for more than agreed, ${result.failed} failed`,
         );
       }
 

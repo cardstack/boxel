@@ -176,12 +176,7 @@ export type WebhookRunOutcome =
   | {
       kind: 'skipped';
       automationId: RealmResourceIdentifier;
-      reason:
-        | 'not-switched-on'
-        | 'not-active'
-        | 'agreement-exceeded'
-        | 'unreadable'
-        | 'not-named';
+      reason: 'not-switched-on' | 'not-active' | 'unreadable' | 'not-named';
     }
   | { kind: 'failed'; automationId: RealmResourceIdentifier; error: unknown };
 
