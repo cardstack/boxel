@@ -134,9 +134,10 @@ async function bindHolderSocket(port: number): Promise<Server | null> {
   // The holder only reserves the port; it serves nothing. A client can still
   // connect while it is bound: the compat proxy retrying a request after the
   // realm child it targeted has exited is the usual one. Reset each such
-  // connection at once: left open, the client waits out its own timeout
-  // (300s for undici's response headers), and `server.close()` in
-  // `release()` waits for it, stalling the next realm child's spawn.
+  // connection at once. Left open, the client's request sits unread, so the
+  // holder never sees the client close the connection, even after it gives
+  // up (undici after 300s). `server.close()` in `release()` then never
+  // resolves, and the next realm child never spawns.
   return await new Promise<Server | null>((resolvePromise, rejectPromise) => {
     let s = createServer((socket) => {
       log.info(
