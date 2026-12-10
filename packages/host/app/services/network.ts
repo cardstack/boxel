@@ -202,7 +202,8 @@ export default class NetworkService extends Service {
     let authed = fetcher(
       this.fetch,
       [
-        this.writeContextMiddleware(),
+        // TEMPORARY, to be reverted: off to time host shard 1 without it.
+        // this.writeContextMiddleware(),
         authorizationMiddleware(this.realm),
         authErrorEventMiddleware(),
         createServerRequestTimingMiddleware(getOwner(this)!),
