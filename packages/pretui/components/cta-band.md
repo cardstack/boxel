@@ -37,8 +37,8 @@ Where it is thinner: no background media, no split arrangement, and no dismissal
 
 - **The headline is a real heading at `@headingLevel`**, so the band participates in the document outline.
 - **`@eyebrow` is context, not a heading**, and does not compete in the outline.
-- **The band's tone reads the theme's tokens**: an accent band writes the text color the theme pairs with the tone's fill, and a filled or filled-outlined band writes its text in the tone's `-ink` mixed toward `--foreground`. That is what stops a strongly-colored CTA from failing contrast when a theme changes its primary.
-- **`@align='center'` centres the text**, which is harder to read at length — keep the lead short, and use `start` inside prose.
+- **The band's tone reads the theme's tokens**: an accent band writes the text color the theme pairs with the tone's fill. A filled or filled-outlined band writes its headline in the tone's `-ink` mixed toward `--foreground`, and its eyebrow and lead in a muted gray tinted with that ink. That is what stops a strongly colored CTA from failing contrast when a theme changes its primary.
+- **`@align='center'` centers the text**, which is harder to read at length — keep the lead short, and use `start` inside prose.
 - **The actions are whatever the caller puts there**, and their names are the caller's responsibility.
 
 ## Theming

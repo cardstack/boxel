@@ -137,7 +137,7 @@ class CtaBandUsage extends Component {
           @value={{this.tone}}
           @defaultValue='primary'
           @options={{this.toneOptions}}
-          @description='Semantic hue. It sets two custom properties and nothing else in the stylesheet knows a hue.'
+          @description='Semantic hue. It sets three custom properties and nothing else in the stylesheet knows a hue.'
           @onInput={{this.setTone}}
         />
         <Args.String
@@ -175,7 +175,7 @@ class CtaBandUsage extends Component {
         <Css.Basic
           @name='pretui-cta-measure'
           @type='dimension'
-          @description='Maximum measure of the inner column, so a centred band never runs a 120-character line.'
+          @description='Maximum measure of the inner column, so a centered band never runs a 120-character line.'
         />
         <Css.Basic
           @name='pretui-cta-headline-size'
