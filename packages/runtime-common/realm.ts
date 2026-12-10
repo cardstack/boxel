@@ -330,6 +330,13 @@ import {
   type RealmHistoryReader,
   type WriteContext,
 } from './realm-history.ts';
+import { readRecordingStatus } from './realm-history-status.ts';
+import type { OperationHistoryAccess } from './card-operations/read-history.ts';
+import {
+  REVERT_PREVIEW_TTL,
+  revertPreviewSecret,
+  type RevertPreviewClaims,
+} from './card-operations/dry-run-revert.ts';
 import {
   forgetAutomationFiles,
   recordAutomationFiles,
@@ -458,6 +465,7 @@ import {
   policyGateStats,
   policyPredicatePreparations,
   policyTargetReads,
+  namesPolicyCard,
   policyUnavailable,
   settleForSearch,
   type PolicyGateStats,
@@ -543,6 +551,8 @@ import {
   isOperationFailure,
   isSourceResult,
   isWrite,
+  isRealmPathOperation,
+  travelsAsWrite,
   refusalForNonReader,
   refusalSeenBy,
   AUTHENTICATION_REQUIRED,
@@ -6297,7 +6307,8 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
   ): Promise<Response> {
-    let json: { data?: { attributes?: { urls?: unknown } } };
+    // JSON `null` parses, but has no `data` to read the urls from.
+    let json: { data?: { attributes?: { urls?: unknown } } } | null;
     try {
       json = await request.json();
     } catch (e: any) {
@@ -6307,7 +6318,7 @@ export class Realm {
       });
     }
 
-    let rawURLs = json.data?.attributes?.urls;
+    let rawURLs = json?.data?.attributes?.urls;
     if (rawURLs === undefined) {
       return badRequest({
         message: `The request body was missing urls`,
@@ -9762,22 +9773,30 @@ export class Realm {
             meta: { entry: write.entry.position },
           });
         }
-        // A request sent outside the realm is made on the realm's behalf,
-        // which needs the authority a write does.
-        let outbound = resolved.find(
-          ({ definition }) => definition.base === 'callApi',
+        // What writes nothing and still needs the realm's write authority
+        // (see `requiredAccess`): a request sent outside the realm on its
+        // behalf, and a read of its history.
+        let needsWrite = resolved.find(({ definition }) =>
+          travelsAsWrite(definition.base),
         );
-        if (outbound) {
+        if (needsWrite) {
           throw new OperationFailure({
-            ...(outbound.entry.href ? { id: outbound.entry.href } : {}),
+            ...(needsWrite.entry.href ? { id: needsWrite.entry.href } : {}),
             status: 400,
             code: 'wrong-entry-point',
-            title: 'Outside request in a read-only batch',
+            title:
+              needsWrite.definition.base === 'callApi'
+                ? 'Outside request in a read-only batch'
+                : 'Operation needs write in a read-only batch',
             detail:
-              `operation "${outbound.entry.name}" sends a request to an ` +
-              `outside service on the realm's behalf, and a QUERY batch is ` +
-              `authorized to read; send it as a POST`,
-            meta: { entry: outbound.entry.position },
+              needsWrite.definition.base === 'callApi'
+                ? `operation "${needsWrite.entry.name}" sends a request to an ` +
+                  `outside service on the realm's behalf, and a QUERY batch is ` +
+                  `authorized to read; send it as a POST`
+                : `operation "${needsWrite.entry.name}" needs the realm's ` +
+                  `write permission, and a QUERY batch is authorized to ` +
+                  `read; send it as a POST`,
+            meta: { entry: needsWrite.entry.position },
           });
         }
       }
@@ -9790,20 +9809,30 @@ export class Realm {
         let removal = resolved.find(
           ({ definition }) => definition.base === 'delete',
         );
-        let write = run
-          ? removal
-          : resolved.find(({ definition }) => isWrite(definition.base));
+        // A revert commits its own batch, removals among it, so a run makes
+        // none.
+        let reverts = resolved.find(
+          ({ definition }) => definition.base === 'revertHistory',
+        );
+        let write =
+          reverts ??
+          (run
+            ? removal
+            : resolved.find(({ definition }) => isWrite(definition.base)));
         if (write) {
           throw new OperationFailure({
             ...(write.entry.href ? { id: write.entry.href } : {}),
             status: 403,
             code: 'run-write-not-staged',
             title: 'Forbidden',
-            detail: run
-              ? `operation "${write.entry.name}" removes a card, and an ` +
-                `automation run's overlay can't hold a removal`
-              : `operation "${write.entry.name}" writes a realm the ` +
-                `automation run may only read`,
+            detail: reverts
+              ? `operation "${write.entry.name}" reverts files, and an ` +
+                `automation run can't make a revert`
+              : run
+                ? `operation "${write.entry.name}" removes a card, and an ` +
+                  `automation run's overlay can't hold a removal`
+                : `operation "${write.entry.name}" writes a realm the ` +
+                  `automation run may only read`,
             meta: { entry: write.entry.position },
           });
         }
@@ -9827,6 +9856,24 @@ export class Realm {
             `outside service, which cannot be undone, so it is sent in a ` +
             `batch of its own`,
           meta: { entry: sendsOutside.entry.position },
+        });
+      }
+
+      // A revert commits its own batch under its own locks, so it travels
+      // alone: beside other entries, the batch would no longer be one commit.
+      let reverting = resolved.find(
+        ({ definition }) => definition.base === 'revertHistory',
+      );
+      if (reverting && entries.length > 1) {
+        throw new OperationFailure({
+          ...(reverting.entry.href ? { id: reverting.entry.href } : {}),
+          status: 400,
+          code: 'invalid-params',
+          title: 'Revert in a batch',
+          detail:
+            `operation "${reverting.entry.name}" commits a revert of its ` +
+            `own, so it is sent in a batch of its own`,
+          meta: { entry: reverting.entry.position },
         });
       }
 
@@ -9953,6 +10000,9 @@ export class Realm {
                 : {}),
               ...(definition.base === 'callApi'
                 ? this.#callApiAnonymous(requestContext)
+                : {}),
+              ...(definition.base === 'revertHistory'
+                ? { writeContext: writeContextFromHeaders(request.headers) }
                 : {}),
             },
           );
@@ -10126,7 +10176,15 @@ export class Realm {
       // exact URL — so resolving the raw spelling would report a declared
       // operation as unknown on a card whose type declares it, and would leave
       // the entry's result carrying an id no other surface spells that way.
-      let target = canonicalizeTarget(core, targetFor(entry, this.url));
+      // A history operation reads a path, so the realm's root stays the
+      // root and a directory keeps its trailing slash.
+      let target = canonicalizeTarget(
+        core,
+        targetFor(entry, this.url),
+        isRealmPathOperation(entry.name)
+          ? { rootNamesIndexCard: false, keepsDirectory: true }
+          : {},
+      );
       let canonical =
         target.kind === 'instance' && target.url !== entry.href
           ? { ...entry, href: target.url }
@@ -11008,14 +11066,142 @@ export class Realm {
         },
         targetRealm: (href) => this.#targetRealm(href),
         // Compiled as this realm's own policy cache compiles the card its
-        // pointer names, and kept by neither.
-        compilePolicyCard: (card) =>
-          compilePolicyCard(card.href, this.#policyCompileEnvironment()),
+        // pointer names, and kept by neither. Only that card is judged
+        // against this realm's settings: any other card here governs another
+        // realm, or none, whose settings this realm doesn't hold.
+        compilePolicyCard: async (card) => {
+          let { realmSettings, ...env } = this.#policyCompileEnvironment();
+          let governs = await namesPolicyCard(this.operationCore.policy!, card);
+          return compilePolicyCard(
+            card.href,
+            governs ? { ...env, realmSettings } : env,
+          );
+        },
         readsRealmOf: (href, caller) => this.#readsRealmOf(href, caller),
         ...(this.#callApi ? { callApi: this.#callApi } : {}),
+        ...(this.#history?.reader
+          ? { history: this.#operationHistory(this.#history.reader) }
+          : {}),
       };
     }
     return this.#operationCore;
+  }
+
+  // What the history operations read: the realm's repo through `reader`, how
+  // far recording has got from the change journal, and authors' display
+  // names from their Matrix profiles as they are now.
+  #operationHistory(reader: RealmHistoryReader): OperationHistoryAccess {
+    return {
+      reader,
+      recording: (path) => readRecordingStatus(this.#dbAdapter, this.url, path),
+      displayNames: async (users) => {
+        let names = new Map<string, string>();
+        // A profile lookup is authenticated, and answers nothing until the
+        // client has logged in, which nothing else may have done yet.
+        if (users.length > 0 && !this.#matrixClient.isLoggedIn()) {
+          try {
+            await this.#matrixClient.login();
+          } catch (e: unknown) {
+            this.#log.warn(
+              `history read could not log in to look up authors' display names: ${e instanceof Error ? e.message : String(e)}`,
+            );
+            return names;
+          }
+        }
+        await Promise.all(
+          users.map(async (user) => {
+            let name = await this.#matrixClient.getDisplayName(user);
+            if (name) {
+              names.set(user, name);
+            }
+          }),
+        );
+        return names;
+      },
+      revert: {
+        listFiles: (path) => this.#filesUnder(path),
+        readFile: async (path) => {
+          let file = await this.#adapter.openFile(path as LocalPath);
+          return file ? await fileContentToBytes(file) : undefined;
+        },
+        fileExists: (path) => this.#adapter.exists(path as LocalPath),
+        cardsLinkingTo: (cardURLs) => this.#cardsLinkingTo(cardURLs),
+        indexBehind: async () =>
+          (
+            (await indexLag(this.#dbAdapter, this.url)) ??
+            this.#realmIndexUpdater.indexLag()
+          ).pending > 0,
+        signPreview: (claims) =>
+          this.#adapter.createJWT(
+            claims as unknown as TokenClaims,
+            REVERT_PREVIEW_TTL,
+            revertPreviewSecret(this.#realmSecretSeed),
+          ),
+        verifyPreview: (token) =>
+          this.#adapter.verifyJWT(
+            token,
+            revertPreviewSecret(this.#realmSecretSeed),
+          ) as unknown as RevertPreviewClaims,
+        batch: this.batchCore,
+      },
+    };
+  }
+
+  // Every file stored at or under `path` (`''` for the whole realm, a
+  // directory ending in `/`, or a file), as realm-relative paths. A revert
+  // restores what history holds, which is every file, so ignored paths are
+  // listed too.
+  async #filesUnder(path: string): Promise<string[]> {
+    if (path !== '' && !path.endsWith('/')) {
+      return (await this.#adapter.exists(path as LocalPath)) ? [path] : [];
+    }
+    let files: string[] = [];
+    let walk = async (directory: string) => {
+      if (
+        directory !== '' &&
+        !(await this.#adapter.exists(directory as LocalPath))
+      ) {
+        return;
+      }
+      for await (let entry of this.#adapter.readdir(directory as LocalPath)) {
+        let inner = join(directory, entry.name);
+        if (entry.kind === 'directory') {
+          await walk(inner);
+        } else if (entry.kind === 'file') {
+          files.push(inner);
+        }
+      }
+    };
+    await walk(path.replace(/\/$/, ''));
+    return files;
+  }
+
+  // Each card whose index row depends on one of `cardURLs`, paired with the
+  // URL it depends on, which is how a revert's dry run finds the links a
+  // removal would break. Undefined where there is no index database to ask.
+  async #cardsLinkingTo(
+    cardURLs: string[],
+  ): Promise<{ from: string; to: string }[] | undefined> {
+    if (this.#dbAdapter.kind !== 'pg' || cardURLs.length === 0) {
+      return this.#dbAdapter.kind === 'pg' ? [] : undefined;
+    }
+    let targets = cardURLs.flatMap((url, index) => [
+      ...(index > 0 ? [','] : []),
+      '(',
+      param(url),
+      '::text)',
+    ]);
+    let rows = (await query(this.#dbAdapter, [
+      'SELECT DISTINCT i.url AS from_url, t.target AS to_url',
+      'FROM boxel_index i JOIN (VALUES',
+      ...targets,
+      ') AS t(target) ON (i.deps @> jsonb_build_array(t.target)',
+      'OR i.relationship_deps @> jsonb_build_array(t.target))',
+      'WHERE i.realm_url =',
+      param(this.url),
+      "AND i.type = 'instance' AND i.is_deleted IS NOT TRUE",
+    ])) as { from_url: string; to_url: string }[];
+    return rows.map(({ from_url, to_url }) => ({ from: from_url, to: to_url }));
   }
 
   // The realm an explain's target belongs to, reached on the realm server's
@@ -20466,7 +20652,12 @@ export class Realm {
         requestContext,
       });
     }
-    let { data: primaryResource, included: maybeIncluded } = json;
+    // JSON that isn't an object, such as `null`, has no `data`.
+    let {
+      data: primaryResource,
+      included: maybeIncluded,
+    }: Record<string, any> =
+      json !== null && typeof json === 'object' ? json : {};
     if (!isCardResource(primaryResource)) {
       return badRequest({
         message: `Request body is not valid card JSON-API`,
@@ -21038,7 +21229,22 @@ export class Realm {
     // for a patch that changed nothing.
     let answerFromEcho = skipsIndexWait(request) || run !== undefined;
 
-    let { data: patch, included: maybeIncluded } = await request.json();
+    // A body that isn't JSON is the caller's mistake, and gets a 400 like the
+    // other bodies this route can't use. JSON that isn't an object has no
+    // `data`, so it falls through to the not-a-card-document 400.
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch (e: any) {
+      return await admission.answer(
+        badRequest({
+          message: `The request body was not json: ${e.message}`,
+          requestContext,
+        }),
+      );
+    }
+    let { data: patch, included: maybeIncluded }: Record<string, any> =
+      body !== null && typeof body === 'object' ? body : {};
     if (!isCardResource(patch)) {
       return await admission.answer(
         badRequest({
@@ -25944,7 +26150,10 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
   ): Promise<Response> {
-    let json: { data?: { attributes?: { permissions?: RealmPermissions } } };
+    // JSON `null` parses, but has no `data` to read the permissions from.
+    let json: {
+      data?: { attributes?: { permissions?: RealmPermissions } };
+    } | null;
     try {
       json = await request.json();
     } catch (e: any) {
@@ -25953,7 +26162,7 @@ export class Realm {
         requestContext,
       });
     }
-    let patch = json.data?.attributes?.permissions;
+    let patch = json?.data?.attributes?.permissions;
     if (!patch) {
       return badRequest({
         message: `The request body was missing permissions`,
@@ -27153,6 +27362,7 @@ export class Realm {
         (await this.#realmIndexQueryEngine.fetchCardTypeSummary()).instances
           .map((summary) => summary.code_ref)
           .sort(),
+      realmSettings: () => this.getRealmConfig(),
       ...(this.#published ? { sharedKeyCallsOnly: true } : {}),
     };
   }

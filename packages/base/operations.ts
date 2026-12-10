@@ -47,6 +47,7 @@ import {
   type FileDefConstructor,
   type LinkableDefConstructor,
 } from './card-api';
+import { RealmPath } from './realm-path';
 
 // ============================================================================
 // The `@operation` authoring surface for card definitions.
@@ -119,6 +120,10 @@ export const BASE_OPERATIONS = [
   'explain',
   'validate',
   'callApi',
+  'readHistory',
+  'readAtRevision',
+  'dryRunRevert',
+  'revertHistory',
 ] as const;
 
 export type BaseOperationName = (typeof BASE_OPERATIONS)[number];
@@ -126,8 +131,10 @@ export type BaseOperationName = (typeof BASE_OPERATIONS)[number];
 // The def families a base operation belongs to. `base` is every addressable
 // def that is neither a card nor a file — `BaseDef` itself and a direct
 // subclass of one — which carries the two reads and nothing else; a field is
-// not addressable at all, so it appears here nowhere.
-type DefFamily = 'card' | 'file' | 'base';
+// not addressable at all, so it appears here nowhere. `path` is `RealmPath`,
+// a path in a realm, which carries the realm's history operations and nothing
+// else.
+type DefFamily = 'card' | 'file' | 'base' | 'path';
 
 // Which families carry which behavior. The table is keyed by base operation
 // rather than by family so it is exhaustive over `BASE_OPERATIONS`: a tenth
@@ -155,6 +162,11 @@ const CARRIED_BY: Record<BaseOperationName, readonly DefFamily[]> = {
   explain: [],
   validate: [],
   callApi: [],
+  // A realm's history is read by path, whatever the path holds, or held once.
+  readHistory: ['path'],
+  readAtRevision: ['path'],
+  dryRunRevert: ['path'],
+  revertHistory: ['path'],
 };
 
 // The behaviors a def reaches only by declaring an operation built on them.
@@ -190,6 +202,7 @@ function declarationOnlyBases(family: DefFamily): readonly BaseOperationName[] {
 const CARD_OPERATIONS = operationsCarriedBy('card');
 const FILE_OPERATIONS = operationsCarriedBy('file');
 const BASE_DEF_OPERATIONS = operationsCarriedBy('base');
+const PATH_OPERATIONS = operationsCarriedBy('path');
 
 // The base operations a declaration may neither build on nor be named after.
 // A stored-bytes read serves what is on disk: there is no payload to reshape,
@@ -204,7 +217,16 @@ const BASE_DEF_OPERATIONS = operationsCarriedBy('base');
 // what keeps a new declaration out of that state, and refusing the base is
 // what stops the behavior being reached under some other name. Lowering
 // refuses the name too, so no stored definition can carry one either.
-const NOT_DECLARABLE: readonly BaseOperationName[] = ['readSource'];
+//
+// The history operations are refused for the same reason: the realm answers
+// them by name, from the realm's history, and reads no definition.
+const NOT_DECLARABLE: readonly BaseOperationName[] = [
+  'readSource',
+  'readHistory',
+  'readAtRevision',
+  'dryRunRevert',
+  'revertHistory',
+];
 
 // The operations a card's write routes carry out: a card+json `POST`, `PATCH`
 // or `DELETE` runs the one its verb is named for, and an `/_atomic` or
@@ -1022,6 +1044,12 @@ const CLAUSE_KEYS: Record<BaseOperationName, readonly string[]> = {
   explain: [],
   // Nor a validate: the card it is invoked on is the whole question.
   validate: [],
+  // The history operations take no declaration at all, as `readSource`
+  // doesn't.
+  readHistory: [],
+  readAtRevision: [],
+  dryRunRevert: [],
+  revertHistory: [],
   // The parts of the request it sends.
   callApi: [
     'method',
@@ -1187,6 +1215,9 @@ function impliedOperations(
     // not its document is the interesting one.
     return BASE_DEF_OPERATIONS;
   }
+  if (family === 'path') {
+    return PATH_OPERATIONS;
+  }
   return [];
 }
 
@@ -1213,6 +1244,9 @@ function defFamily(owner: typeof BaseDef): DefFamily | undefined {
   }
   if (isSubclassOf(owner, FileDef)) {
     return 'file';
+  }
+  if (isSubclassOf(owner, RealmPath)) {
+    return 'path';
   }
   return 'base';
 }
