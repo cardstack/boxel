@@ -25,6 +25,7 @@ import {
   isAffinityOfRealm,
   isRealmAuthorityAffinityKey,
   isRunAffinityKey,
+  isUserRealmSetAffinityKey,
   renderSessionOf,
   routingAffinityKeyOf,
   toAffinityKey,
@@ -261,7 +262,8 @@ export class Prerenderer {
     )) {
       if (
         !isRealmAuthorityAffinityKey(affinityKey) &&
-        !isRunAffinityKey(affinityKey)
+        !isRunAffinityKey(affinityKey) &&
+        !isUserRealmSetAffinityKey(affinityKey)
       ) {
         continue;
       }

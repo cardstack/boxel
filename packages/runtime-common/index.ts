@@ -2181,6 +2181,7 @@ export * from './capture-disposition.ts';
 export * from './capture-url-token.ts';
 export * from './diagnostic-session.ts';
 export * from './render-session.ts';
+export * from './command-session.ts';
 export * from './run-token.ts';
 export * from './expression.ts';
 export * from './searchable-parity.ts';

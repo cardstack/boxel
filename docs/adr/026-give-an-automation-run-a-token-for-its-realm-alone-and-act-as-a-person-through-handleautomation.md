@@ -73,7 +73,7 @@ leaked token gives away:
 - A tab that runs a run MUST NOT hold any session or token except the tokens
   of runs with the same realm and the same identity. It MUST NOT hold the run
   identity's ordinary realm session, or the prerender auth that
-  `prepareRunCommand` mints for every realm its `runAs` user can reach.
+  `prepareRunCommand` mints for an ordinary `run-command`.
 - A run's cards MUST load modules only from the automation's realm, the base
   realm and the catalog realm.
 
@@ -212,8 +212,9 @@ MUST NOT offer to open a card the viewer can't read.
 
 ## 2. Rationale
 
-The tab can reach any address, and a `run-command` job holds auth for every
-realm its `runAs` user can reach (`prepareRunCommand`). The script's sandbox keeps it away
+The tab can reach any address, and a `run-command` job holds a command
+session for its `runAs` user in each realm it names, each good in that realm
+alone (`prepareRunCommand`). The script's sandbox keeps it away
 from both, but a check that ran in the tab would be only as strong as the
 tab. So the token is the boundary. It reaches one realm, it names one run, so
 the server can tie each call to that run's row and declaration, and the

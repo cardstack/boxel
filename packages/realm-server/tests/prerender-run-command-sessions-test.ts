@@ -13,12 +13,11 @@ import { toAffinityKey } from '../prerender/affinity.ts';
 import { PrerenderCancelledError } from '../prerender/prerender-cancel.ts';
 
 // How a run-command attempt hands its tab the command's sessions, and what
-// becomes of a tab whose command never answers. An automation run's token
-// goes to the tab in the page's memory only, and the host drops it as the run
-// answers; a run that doesn't answer may still be running its script with the
-// token, so its tab is closed rather than returned to the pool. Any other
-// command's tab holds only storage-based sessions and goes back to the pool.
-// A run's affinity holds one tab, so a run waits behind another run of the
+// becomes of a tab whose command never answers. Every command's sessions go
+// to the tab in the page's memory only (an automation run's token, and any
+// other command's sessions), and the host drops them as the command answers;
+// a command that doesn't answer may still be running with them, so its tab is
+// closed rather than returned to the pool. A run's affinity holds one tab, so a run waits behind another run of the
 // same realm and identity, no longer than its `tabWaitMs`.
 //
 // The stub tab records every evaluate and never settles the command runner's
@@ -121,6 +120,7 @@ function token(claims: Record<string, unknown>): string {
 }
 
 const REALM = 'http://localhost:4201/run-sessions/';
+const OTHER_REALM = 'http://localhost:4201/run-sessions-other/';
 const USER = '@run-sessions-user:localhost';
 
 const ENV_KEYS = [
@@ -137,6 +137,10 @@ const ENV_KEYS = [
 ];
 
 const COMMAND_TIMEOUT_MS = 200;
+
+// A timer can fire a millisecond or so before `Date.now()` shows its full
+// delay passed, so a wait measured that way can read just under its limit.
+const TIMER_SLACK_MS = 5;
 
 module(basename(import.meta.filename), function (hooks) {
   let pools: PagePool[] = [];
@@ -220,8 +224,7 @@ module(basename(import.meta.filename), function (hooks) {
       if (args) {
         return {
           tab,
-          inMemory: args[1],
-          sessionsGlobal: args[2],
+          sessionsGlobal: args[1],
           args,
           fn: tab.evaluateFns[tab.evaluates.indexOf(args)] as (
             ...args: unknown[]
@@ -248,18 +251,17 @@ module(basename(import.meta.filename), function (hooks) {
 
     assert.strictEqual(response.status, 'unusable', 'the run never answered');
     let handoff = sessionsHandoff(tabs, auth);
-    assert.true(handoff?.inMemory, 'the sessions went to the tab in memory');
     assert.strictEqual(
       handoff?.sessionsGlobal,
       inMemorySessionsGlobal,
-      'on the global the host reads them from',
+      'the sessions went to the tab in memory, on the global the host reads them from',
     );
     assert.true(pool.evicted, "the run's tab was evicted");
     await waitFor(() => handoff?.tab.closed === true, "the run's tab to close");
     assert.true(handoff?.tab.closed, "the run's tab was closed");
     // The run's request holds its script, so the attempt removes it before
     // the tab closes: the tab's browser context outlives the tab.
-    let requestKey = handoff?.args[4];
+    let requestKey = handoff?.args[3];
     assert.true(
       handoff?.tab.evaluates.some(
         (args) => args.length === 1 && args[0] === requestKey,
@@ -317,6 +319,7 @@ module(basename(import.meta.filename), function (hooks) {
     } finally {
       global.localStorage = saved;
       delete global.__boxelRenderActor;
+      delete global[inMemorySessionsGlobal];
     }
 
     let ownKey = [...stored.keys()].find(
@@ -351,7 +354,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test("another command's sessions go through storage, and its tab outlives a timeout", async function (assert) {
+  test("another command's sessions go to its tab in memory too, and a command that never answers loses its tab", async function (assert) {
     let { runner, tabs } = await setup();
     let auth = JSON.stringify({
       [REALM]: token({ user: USER, realm: REALM }),
@@ -370,12 +373,45 @@ module(basename(import.meta.filename), function (hooks) {
       'unusable',
       'the command never answered',
     );
-    let handoff = sessionsHandoff(tabs, auth);
-    assert.false(handoff?.inMemory, 'the sessions went through storage');
-    assert.false(pool.evicted, "the command's tab was not evicted");
-    // Long enough for an eviction's close to have landed.
-    await new Promise<void>((r) => setTimeout(r, 100));
-    assert.false(handoff?.tab.closed, "the command's tab is still open");
+    let handoff = sessionsHandoff(tabs, auth)!;
+    assert.strictEqual(
+      handoff.sessionsGlobal,
+      inMemorySessionsGlobal,
+      'the sessions went to the tab in memory',
+    );
+
+    // Run the handoff as the tab does: the sessions land on the global, and
+    // storage holds no session, even one an earlier render left there.
+    let stored = new Map<string, string>([
+      ['boxel-session', JSON.stringify({ [OTHER_REALM]: 'left-behind' })],
+    ]);
+    let storage = {
+      get length() {
+        return stored.size;
+      },
+      key: (index: number) => [...stored.keys()][index] ?? null,
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => void stored.set(key, value),
+      removeItem: (key: string) => void stored.delete(key),
+    };
+    let global = globalThis as Record<string, unknown>;
+    let saved = global.localStorage;
+    global.localStorage = storage;
+    let held: unknown;
+    try {
+      handoff.fn(...handoff.args);
+      held = global[inMemorySessionsGlobal];
+    } finally {
+      global.localStorage = saved;
+      delete global.__boxelRenderActor;
+      delete global[inMemorySessionsGlobal];
+    }
+    assert.deepEqual(held, JSON.parse(auth), 'the tab holds them in memory');
+    assert.false(stored.has('boxel-session'), 'storage holds no session');
+
+    assert.true(pool.evicted, "the command's tab was evicted");
+    await waitFor(() => handoff.tab.closed, "the command's tab to close");
+    assert.true(handoff.tab.closed, "the command's tab was closed");
   });
 
   test('a run in its tab makes its run affinity busy, and a run behind it that waits out its tabWaitMs answers that it never got a tab', async function (assert) {
@@ -424,7 +460,7 @@ module(basename(import.meta.filename), function (hooks) {
       'it waited behind another run of the same realm and identity',
     );
     assert.true(
-      (response.tabWait?.waitedMs ?? 0) >= 100,
+      (response.tabWait?.waitedMs ?? 0) >= 100 - TIMER_SLACK_MS,
       `it waited its tabWaitMs: ${response.tabWait?.waitedMs} ms`,
     );
     assert.true(
@@ -478,7 +514,7 @@ module(basename(import.meta.filename), function (hooks) {
       'no other run held its tab',
     );
     assert.true(
-      (response.tabWait?.waitedMs ?? 0) >= 100,
+      (response.tabWait?.waitedMs ?? 0) >= 100 - TIMER_SLACK_MS,
       `it waited its tabWaitMs: ${response.tabWait?.waitedMs} ms`,
     );
     assert.strictEqual(timings.renderMs, 0, 'it held no tab time');

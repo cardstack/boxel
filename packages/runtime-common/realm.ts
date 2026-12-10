@@ -220,6 +220,12 @@ import {
   type RenderSessionClaim,
 } from './render-session.ts';
 import {
+  acceptedCommandSessionClaim,
+  commandSessionSecret,
+  presentsAsCommandSession,
+  type CommandSessionClaim,
+} from './command-session.ts';
+import {
   carriesRunToken,
   runTokenOf,
   runTokenContext,
@@ -3040,8 +3046,8 @@ export interface TokenClaims {
   // so its searches find what the realm ACL grants it and nothing more — no
   // policy, which admits a caller by who is asking, scopes them. The `user`
   // beside it is the identity the session reads as, not someone a grant was
-  // written for. A render a user asks for — a capture, a command — carries that
-  // user's ordinary session instead.
+  // written for. A render a user asks for carries that user's own session
+  // instead: an ordinary one for a capture, a command session for a command.
   realmAuthority?: true;
   // Set on a diagnostic session (see `diagnostic-session.ts`): read-only,
   // within its scope (the card's realm, or the realms its owner may read),
@@ -3057,6 +3063,12 @@ export interface TokenClaims {
   // own key, which `Realm.#verifySession` picks for a token carrying this
   // claim.
   renderSession?: RenderSessionClaim;
+  // Set on a command session (see `command-session.ts`): the session the tab
+  // of a command a user runs holds for one realm the command was given. It is
+  // good only in the realm its `realm` names, and otherwise judged as an
+  // ordinary session. It is signed under its own key, which
+  // `Realm.#verifySession` picks for a token carrying this claim.
+  commandSession?: CommandSessionClaim;
   // Set on a run token (see `run-token.ts`): the session an automation run's
   // calls carry, naming the run and the attempt it was minted for. It is
   // signed under its own key and accepted only by `Realm.handleAutomation`,
@@ -15238,6 +15250,14 @@ export class Realm {
         } catch (e) {
           // fall through with no identity
         }
+        // A command session for another realm is not good here, so it
+        // identifies no one.
+        if (
+          publicToken?.commandSession &&
+          !this.#commandSessionIsForThisRealm(publicToken)
+        ) {
+          publicToken = undefined;
+        }
         if (publicToken?.diagnostic) {
           await this.#admitDiagnosticSession(
             request,
@@ -15300,6 +15320,16 @@ export class Realm {
         throw new AuthenticationError(
           AuthenticationErrorMessages.SessionRevoked,
         );
+      }
+
+      // A command session is good only in the realm it names, so a command's
+      // tab can't replay one realm's session at another realm its user may
+      // reach. In its own realm it is judged as an ordinary session below.
+      if (token.commandSession && !this.#commandSessionIsForThisRealm(token)) {
+        warnRefusal(
+          `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), command session for user ${token.user} is for realm ${token.realm}, not ${this.url}`,
+        );
+        throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
       }
 
       let realmPermissionChecker = new RealmPermissionChecker(
@@ -16277,11 +16307,12 @@ export class Realm {
     requestContext.principal = caller.user;
   }
 
-  // Verifies a session presented to this realm: a diagnostic session or a
-  // render session under its family's own key, any other under the realm
-  // secret seed. The token's own claim picks the key, so one that claims to be
-  // of a family and is not fails verification. A session of neither family
-  // that carries `realmAuthority` is refused as an invalid token
+  // Verifies a session presented to this realm: a diagnostic session, a
+  // render session or a command session under its family's own key, any other
+  // under the realm secret seed. The token's own claim picks the key, so one
+  // that claims to be of a family and is not fails verification. A session
+  // that carries `realmAuthority` but is neither a render session nor a
+  // diagnostic session is refused as an invalid token
   // (`carriesRealmAuthorityOutOfPlace`); `warnRefusal` is told why, so the
   // main path logs it with the request while the public path, which answers
   // without a token anyway, stays quiet.
@@ -16295,7 +16326,9 @@ export class Realm {
         ? diagnosticSessionSecret(this.#realmSecretSeed)
         : presentsAsRenderSession(tokenString)
           ? renderSessionSecret(this.#realmSecretSeed)
-          : this.#realmSecretSeed,
+          : presentsAsCommandSession(tokenString)
+            ? commandSessionSecret(this.#realmSecretSeed)
+            : this.#realmSecretSeed,
     );
     if (carriesRealmAuthorityOutOfPlace(claims)) {
       warnRefusal?.(
@@ -16304,6 +16337,14 @@ export class Realm {
       throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
     }
     return claims;
+  }
+
+  // Whether a verified command session is well formed and names this realm.
+  #commandSessionIsForThisRealm(token: TokenClaims): boolean {
+    return (
+      acceptedCommandSessionClaim(token) !== undefined &&
+      this.#sameRealmSpelling(token.realm) === this.#sameRealmSpelling(this.url)
+    );
   }
 
   // Admits a verified diagnostic session to a read: the caller is the realm
