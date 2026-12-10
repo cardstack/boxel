@@ -299,13 +299,16 @@ module('reconciler', (hooks) => {
     );
   });
 
-  test('a write whose transaction is still open is left alone', async function (assert) {
+  test('a lost write whose path a write still in its transaction has changed on disk is left alone', async function (assert) {
     let target = recorder();
     await recordStart(target);
     let [before] = await history();
 
-    // The write's bytes are on disk before its transaction commits.
-    let change = await put('a.json', '{"a":2}');
+    // A write whose journal row was lost: its file meta and the disk agree.
+    await put('a.json', '{"a":2}');
+    await setMeta('a.json', '{"a":2}');
+    // A newer write has its bytes on disk, and its transaction is open.
+    let change = await put('a.json', '{"a":3}');
     let other = database.another();
     await other.withTransaction(async (query) => {
       await query([
@@ -320,14 +323,126 @@ module('reconciler', (hooks) => {
       await appendEventOn(query, realm, {
         author: BOB,
         changes: [{ ...change, status: 'M' }],
+        occurredAt: new Date(T0 + 60_000),
       });
       assert.strictEqual(await reconcile(target), 'ran');
     });
-    assert.strictEqual((await history())[0].id, before.id, 'nothing recorded');
+    assert.strictEqual(
+      (await history())[0].id,
+      before.id,
+      'the disk agrees with neither the file meta nor the path state',
+    );
 
-    // Once it commits, its event is still on its way.
+    // Once it commits, its event records it.
     assert.strictEqual(await reconcile(target), 'ran');
     assert.strictEqual((await history())[0].id, before.id, 'nothing recorded');
+  });
+
+  test('a mismatch checked and left to the sweep is read again only once a hash changes, or for a gap', async function (assert) {
+    let kind = reconcileKind({ db: database.db });
+    let target = recorder();
+    await recordStart(target);
+    let [before] = await history();
+
+    // File meta and the disk disagree: left to the sweep.
+    await setMeta('a.json', '{"a":2}');
+    await put('a.json', '{"a":"edited on disk"}');
+    await setMeta('b.json', '{"b":2}');
+    await put('b.json', '{"b":"edited on disk"}');
+    assert.strictEqual(await reconcile(target, kind), 'ran');
+    assert.strictEqual((await history())[0].id, before.id);
+
+    // The disk comes to agree with the file meta, with neither hash it
+    // compared changing: the pass doesn't read the files again.
+    await put('a.json', '{"a":2}');
+    await put('b.json', '{"b":2}');
+    assert.strictEqual(await reconcile(target, kind), 'ran');
+    assert.strictEqual(
+      (await history())[0].id,
+      before.id,
+      'remembered mismatches are not read',
+    );
+
+    // b.json's file meta changes, so it is read again.
+    await setMeta('b.json', '{"b":3}');
+    await put('b.json', '{"b":3}');
+    assert.strictEqual(await reconcile(target, kind), 'ran');
+    let [revision] = await history();
+    assert.deepEqual(revision.changedPaths, ['b.json']);
+
+    // A gap pass reads every mismatch.
+    await setEnabled(false);
+    await setEnabled(true);
+    assert.strictEqual(await reconcile(target, kind), 'ran');
+    let [gap] = await history();
+    assert.deepEqual(gap.trailers.gap, ['true']);
+    assert.deepEqual(gap.changedPaths, ['a.json']);
+  });
+
+  test('a pass under which another writer moves HEAD records nothing, and the next records the lost write', async function (assert) {
+    let kind = reconcileKind({ db: database.db });
+    let target = recorder();
+    await recordStart(target);
+    await put('a.json', '{"a":2}');
+    await setMeta('a.json', '{"a":2}');
+
+    // Another task commits a revision of the same tree.
+    let [head] = await history();
+    let commit = (
+      await runGit(gitDir, [
+        '-c',
+        'user.name=other',
+        '-c',
+        'user.email=other@localhost',
+        'commit-tree',
+        `${head.id}^{tree}`,
+        '-p',
+        head.id,
+        '-m',
+        'Another task',
+      ])
+    )
+      .toString()
+      .trim();
+    await runGit(gitDir, ['update-ref', MAIN_REF, commit]);
+
+    let results: unknown[] = [];
+    await target.runBackground({
+      kind: 'reconcile',
+      run: async (context) => {
+        results.push(await kind.run(recordedRealm(), context));
+      },
+    });
+    assert.deepEqual(results, [{ againAfterMs: 1000 }], 'tried again soon');
+    assert.strictEqual((await history())[0].id, commit, 'nothing recorded');
+
+    assert.strictEqual(await reconcile(target, kind), 'ran');
+    let [revision, previous] = await history();
+    assert.strictEqual(previous.id, commit);
+    assert.deepEqual(revision.changedPaths, ['a.json']);
+    assert.strictEqual(await show(revision.id, 'a.json'), '{"a":2}');
+  });
+
+  test("a realm's gap is recorded before the first revision after its recording was turned back on", async function (assert) {
+    let target = recorder();
+    await recordStart(target);
+    await setEnabled(false);
+    await put('a.json', '{"a":"while off"}');
+    await setMeta('a.json', '{"a":"while off"}');
+    await setEnabled(true);
+
+    await write(target, 'b.json', '{"b":2}');
+    let [revision, gap] = await history();
+    assert.deepEqual(gap.trailers.gap, ['true'], 'the gap comes first');
+    assert.deepEqual(gap.changedPaths, ['a.json']);
+    assert.strictEqual(await authorOf(revision.id), BOB);
+    assert.deepEqual(revision.changedPaths, ['b.json']);
+    assert.strictEqual(
+      await show(revision.id, 'a.json'),
+      '{"a":"while off"}',
+      "the write's revision is built on the gap",
+    );
+    assert.false(await gapPending());
   });
 
   test('file meta an out-of-band edit left stale, and meta with no hash, are the sweep’s', async function (assert) {
@@ -550,6 +665,44 @@ module('journal retention', (hooks) => {
         .sort((a, b) => Number(a) - Number(b)),
       'the path rows of the deleted events go with them',
     );
+  });
+
+  test('the cursor compares events by transaction before seq, so an event with a lower seq in a later transaction is kept', async function (assert) {
+    let realm = await insertRealm(database.db, {
+      url: 'http://localhost:4201/test-user/recorded/',
+    });
+    // `early` takes its transaction id first and its seq last; `late`
+    // commits in a later transaction with a lower seq.
+    let other = database.another();
+    let early!: { xid: string; seq: number };
+    let late!: { xid: string; seq: number };
+    await other.withTransaction(async (query) => {
+      await query([`SELECT pg_current_xact_id()`]);
+      late = await appendEvent(database.db, realm, {
+        changes: [{ path: 'late.json', status: 'M' }],
+        occurredAt: OLD,
+      });
+      early = await appendEventOn(query, realm, {
+        changes: [{ path: 'early.json', status: 'M' }],
+        occurredAt: OLD,
+      });
+    });
+    assert.true(
+      late.seq < early.seq,
+      'the later transaction has the lower seq',
+    );
+    // Recorded through `early`, not `late`.
+    await database.db.execute(
+      `UPDATE realm_history_state SET cursor_xid = $2::xid8, cursor_seq = $3
+       WHERE realm_id = $1`,
+      { bind: [realm.id, early.xid, early.seq] },
+    );
+
+    assert.strictEqual(
+      await expireJournal({ db: database.db, holder: HOLDER }),
+      1,
+    );
+    assert.deepEqual((await remaining()).events, [String(late.seq)]);
   });
 
   test('a task that does not hold shard 0 deletes nothing', async function (assert) {

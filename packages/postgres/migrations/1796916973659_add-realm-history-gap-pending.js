@@ -9,7 +9,9 @@
 //
 // The trigger fires on `enabled` turning on through any statement, among them
 // `scripts/enable.ts`'s upsert. A realm with no HEAD has no history to have a
-// gap in: its first revision is its initial snapshot.
+// gap in: its first revision is its initial snapshot. It also notifies the
+// journal's channel with `gap:` and the realm's id, so the task records the
+// gap of a realm that writes nothing after it (`historian.ts`).
 
 exports.up = (pgm) => {
   pgm.sql(`
@@ -21,6 +23,7 @@ exports.up = (pgm) => {
     LANGUAGE plpgsql AS $$
     BEGIN
       NEW.gap_pending := true;
+      PERFORM pg_notify('realm_change_events', 'gap:' || NEW.realm_id);
       RETURN NEW;
     END;
     $$

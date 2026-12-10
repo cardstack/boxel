@@ -181,6 +181,7 @@ import {
 import { checkLease, LeaseLostError } from './lease.ts';
 import { Semaphore } from './semaphore.ts';
 import type { RecordedRealm } from './realms.ts';
+import { reconcileRealm } from './reconciler.ts';
 import {
   readRealmFile,
   walkRealm,
@@ -982,21 +983,26 @@ export class Recorder implements ManagedRecorder {
     if (wanted.length === 0) {
       return;
     }
+    // A revision whose last event the journal's retention has deleted is
+    // older than the retention period, and the cursor has passed it, so it
+    // counts as settled: the revision of the newer write it waited for comes
+    // seconds after it, not days.
     let rows = await this.#query(
       `SELECT DISTINCT wanted.path, wanted.ordinal
        FROM jsonb_to_recordset($2::jsonb)
          AS wanted(path text, ordinal int, since_seq bigint, until_seq bigint)
-       JOIN realm_change_events since
+       LEFT JOIN realm_change_events since
          ON since.realm_id = $1 AND since.seq = wanted.since_seq
        LEFT JOIN realm_change_events bound
          ON bound.realm_id = $1 AND bound.seq = wanted.until_seq
-       JOIN realm_change_event_paths paths
-         ON paths.realm_id = $1 AND paths.path = wanted.path
-       JOIN realm_change_events events ON events.seq = paths.seq
-       WHERE (events.xid, events.seq) > (since.xid, since.seq)
-         AND (events.xid, events.seq) <= ($3::xid8, $4::bigint)
-         AND (wanted.until_seq IS NULL
-              OR (events.xid, events.seq) < (bound.xid, bound.seq))`,
+       WHERE since.seq IS NULL OR EXISTS (
+         SELECT 1 FROM realm_change_event_paths paths
+         JOIN realm_change_events events ON events.seq = paths.seq
+         WHERE paths.realm_id = $1 AND paths.path = wanted.path
+           AND (events.xid, events.seq) > (since.xid, since.seq)
+           AND (events.xid, events.seq) <= ($3::xid8, $4::bigint)
+           AND (wanted.until_seq IS NULL
+                OR (events.xid, events.seq) < (bound.xid, bound.seq)))`,
       [
         this.#options.realm.id,
         JSON.stringify(wanted),
@@ -1219,6 +1225,10 @@ export class Recorder implements ManagedRecorder {
       }
     }
 
+    if ((await this.#recordGapIfPending()) === 'stale') {
+      this.#regroup();
+      return 'regrouped';
+    }
     await this.#hook('commit');
     if (await this.#syncWithRepo()) {
       this.#regroup();
@@ -1941,6 +1951,56 @@ export class Recorder implements ManagedRecorder {
     );
   }
 
+  // When the realm's recording has been turned back on and its gap not yet
+  // recorded, records the gap first (`reconciler.ts`), so the group about
+  // to commit isn't built on the HEAD from before recording was turned off.
+  // Its paths have events after the cursor, so the gap leaves them to it. A
+  // sweep under way records what differs itself, so the gap waits for it.
+  // A gap pass that fails for any reason but the task's end leaves the flag
+  // set, for the reconcile pass to try again, and the group commits anyway.
+  async #recordGapIfPending(): Promise<
+    UnattributedOutcome['outcome'] | undefined
+  > {
+    let { db, realm } = this.#options;
+    if (this.#sweep) {
+      return undefined;
+    }
+    let [state] = await this.#query(
+      `SELECT gap_pending FROM realm_history_state WHERE realm_id = $1`,
+      [realm.id],
+    );
+    if (!state?.gap_pending) {
+      return undefined;
+    }
+    try {
+      let { outcome } = await reconcileRealm({
+        db,
+        realm,
+        gap: true,
+        context: {
+          gitDir: this.#gitDir,
+          signal: this.#outsideAbort.signal,
+          recordUnattributed: (changes, options) =>
+            this.#recordForJob(changes, options),
+        },
+        sizeOnlyAboveBytes: this.#sizeOnlyAbove,
+        sizeOnlyThresholdBytes: this.#sizeOnlyThreshold,
+      });
+      return outcome.outcome;
+    } catch (error) {
+      if (
+        error instanceof LeaseLostError ||
+        error instanceof RecorderFatalError
+      ) {
+        throw error;
+      }
+      log.warn(
+        `recording the gap of ${realm.url} before its next revision failed, so the reconcile pass records it: ${String(error)}`,
+      );
+      return undefined;
+    }
+  }
+
   // Records what a job in the queue found on disk with no event behind it
   // (`BackgroundContext.recordUnattributed`).
   async #recordForJob(
@@ -2102,13 +2162,30 @@ export class Recorder implements ManagedRecorder {
         [realm.id, [...lastSeqs].map(String)],
       );
       if (rows.length === 0) {
-        throw new Error(
-          `the journal no longer holds the events that revisions ${revisions.map((revision) => revision.id).join(', ')} of ${realm.url} cover`,
+        // Retention deleted them: the realm stopped recording after a crash
+        // left its cursor behind these revisions, and its events expired.
+        // The cursor moves past the furthest event they cover that is left,
+        // if any. Turning its recording back on marked a gap, which records
+        // whatever that leaves out.
+        let maxSeq = Math.max(...lastSeqs);
+        rows = await this.#query(
+          `SELECT xid::text AS xid, seq::text AS seq FROM realm_change_events
+           WHERE realm_id = $1 AND seq <= $2
+           ORDER BY xid DESC, seq DESC LIMIT 1`,
+          [realm.id, String(maxSeq)],
+        );
+        log.warn(
+          `the journal no longer holds the events that revisions ${revisions.map((revision) => revision.id).join(', ')} of ${realm.url} cover; moving the cursor past ${rows.length > 0 ? `seq ${rows[0].seq}` : 'none of them'}`,
         );
       }
-      let furthest = { xid: rows[0].xid as string, seq: Number(rows[0].seq) };
-      if (comparePositions(furthest, cursor) > 0) {
-        cursor = furthest;
+      if (rows.length > 0) {
+        let furthest = {
+          xid: rows[0].xid as string,
+          seq: Number(rows[0].seq),
+        };
+        if (comparePositions(furthest, cursor) > 0) {
+          cursor = furthest;
+        }
       }
     }
     let tree = await HeadTree.load(this.#gitDir, actual);

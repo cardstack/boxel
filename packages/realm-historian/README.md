@@ -204,7 +204,10 @@ was off have no events, and neither have the events retention deleted before
 they were recorded. The next reconcile pass records the difference as a
 revision with a `Boxel-Gap: true` trailer, which `readHistory` reports as
 `gap`, and clears the flag in the same transaction, or on its own when nothing
-differs.
+differs. The recorder runs that pass before it commits the realm's next
+revision, so no revision is built on the HEAD from before recording was turned
+off, and the trigger notifies the task, so a realm with no writes since gets a
+pass at once.
 
 The task that holds shard 0 deletes expired journal events and their path
 rows every hour, in batches of 1000 (`src/journal-retention.ts`).

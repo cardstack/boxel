@@ -85,6 +85,11 @@ import {
 
 const log = logger('realm-historian');
 
+// The journal channel's payload for a realm whose recording was turned back
+// on with a gap to record, before its id: the trigger that sets
+// `gap_pending` sends it.
+const GAP_NOTIFICATION_PREFIX = 'gap:';
+
 export interface HistorianOptions {
   db: PgAdapter;
   historyRoot: string;
@@ -596,13 +601,27 @@ export class Historian {
   }
 
   // An empty payload wakes the task. A payload naming a realm wakes it only
-  // when the realm's shard is held.
+  // when the realm's shard is held. A gap's names a realm whose recording was
+  // turned back on, which may write nothing to bring it in: a realm not
+  // loaded makes the next turn load the realms again, and a loaded one gets
+  // a reconcile pass now, either of which records the gap.
   #onNotification(payload: string): void {
+    let gapOf = payload.startsWith(GAP_NOTIFICATION_PREFIX)
+      ? payload.slice(GAP_NOTIFICATION_PREFIX.length)
+      : undefined;
+    let realmId = gapOf ?? payload;
     if (
-      payload !== '' &&
-      !this.#lease.holds(shardOf(payload, this.#options.lease.shardCount))
+      realmId !== '' &&
+      !this.#lease.holds(shardOf(realmId, this.#options.lease.shardCount))
     ) {
       return;
+    }
+    if (gapOf !== undefined) {
+      if (this.#realms.has(gapOf)) {
+        this.#background.request(gapOf, 'reconcile');
+      } else {
+        this.#realmsStale = true;
+      }
     }
     this.#wakeUp();
   }

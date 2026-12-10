@@ -10,7 +10,10 @@
 // turning its recording back on marks the gap (`reconciler.ts`). A
 // `delete-realm` event stays while its realm still has a state row, since
 // the task removes a deleted realm's history only on the strength of that
-// event (`deletion.ts`).
+// event (`deletion.ts`). A recorder that starts reads events below its
+// cursor too, to learn which superseded writes are settled; it counts a
+// revision whose events are gone as settled, and its HEAD check moves past
+// revisions whose events are gone (`recorder.ts`).
 //
 // One task runs retention, the holder of shard 0. Each batch's transaction
 // checks that lease, so a task that has lost it deletes nothing more.
