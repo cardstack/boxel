@@ -1727,30 +1727,35 @@ module(basename(import.meta.filename), function (hooks) {
       await usePolicy([
         {
           targetType: FILE_DEF,
-          grants: [{ operation: 'readSource', paths: ['notes/'] }],
+          grants: [
+            { operation: 'readSource', paths: ['notes/'] },
+            { operation: 'update', paths: ['notes/'] },
+          ],
         },
       ]);
-      let check = (pairs: { target: string; operation: string }[]) =>
+      let check = (
+        auth: string,
+        pairs: { target: string; operation: string }[],
+      ) =>
         request
           .post(`${path(EDUCATION)}_capabilities`)
           .set('Accept', SupportedMimeType.JSON)
           .set('Content-Type', SupportedMimeType.JSON)
-          .set('Authorization', AUTH.teacher())
+          .set('Authorization', auth)
           .send({ checks: pairs });
 
       let before = education.__testOnlyPolicyTargetReads();
-      let refused = await check([
+      let refused = await check(AUTH.teacher(), [
         { target: OTHER_FILE, operation: 'readSource' },
         { target: `${EDUCATION}styles/site.css`, operation: 'readSource' },
-        { target: `${EDUCATION}styles/site.css`, operation: 'update' },
       ]);
       assert.strictEqual(refused.status, 200);
       assert.deepEqual(
         (refused.body as { checks: CapabilityAnswer[] }).checks.map(
           ({ allowed }) => allowed,
         ),
-        [false, false, false],
-        'a readSource outside notes/, and an update no grant names',
+        [false, false],
+        'a readSource outside notes/',
       );
       assert.strictEqual(
         education.__testOnlyPolicyTargetReads(),
@@ -1758,7 +1763,35 @@ module(basename(import.meta.filename), function (hooks) {
         'no index row and no stored bytes were read',
       );
 
-      let admitted = await check([
+      // An update resolves against the target's index row before the gate
+      // matches paths (ADR 038's remediation lists that read). For a caller
+      // the ACL declined outright, and for a reader of the realm whose writes
+      // the policy judges, that row is all that is read: the file stored at a
+      // path no update grant covers is not opened.
+      for (let [who, auth] of [
+        ['a caller the ACL declined', AUTH.teacher()],
+        ['a reader of the realm', AUTH.reader()],
+      ]) {
+        before = education.__testOnlyPolicyTargetReads();
+        let update = await check(auth, [
+          { target: `${EDUCATION}styles/site.css`, operation: 'update' },
+        ]);
+        assert.deepEqual(
+          (update.body as { checks: CapabilityAnswer[] }).checks.map(
+            ({ allowed }) => allowed,
+          ),
+          [false],
+          `${who}: an update outside notes/`,
+        );
+        assert.strictEqual(
+          education.__testOnlyPolicyTargetReads(),
+          before + 1,
+          `${who}: the index row resolution reads, and no stored bytes`,
+        );
+      }
+
+      before = education.__testOnlyPolicyTargetReads();
+      let admitted = await check(AUTH.teacher(), [
         { target: NOTE_FILE, operation: 'readSource' },
       ]);
       assert.deepEqual(

@@ -310,13 +310,13 @@ async function decide(
     let gateScope = trace ? pairScope.derive({ trace }) : pairScope;
     // An `update` of a file is judged as the file stored at its URL, as the
     // verbatim write routes that carry it out judge it, whatever its extension
-    // names (see `updatesStoredFile`). For a caller the realm ACL declined
-    // outright, the policy the gate decides on is loaded first, so an update
-    // no grant covers at the path reads nothing stored there.
+    // names (see `updatesStoredFile`). For a caller whose writes the policy
+    // judges, the policy the gate decides on is loaded first, so an update no
+    // grant covers at the path reads nothing stored there.
     let loaded: LoadedPolicy | undefined;
     let asFile = false;
     if (check.operation === 'update' && updateTurnsOnStoredFile(core, target)) {
-      if (gateScope.coarseDeclined === 'all') {
+      if (gateScope.coarseDeclined !== 'none') {
         loaded = await loadPolicyToGate(core, gateScope, check.operation);
       }
       asFile = await updatesStoredFile(core, target, gateScope, loaded);
