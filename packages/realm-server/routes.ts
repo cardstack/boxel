@@ -1046,7 +1046,7 @@ export function createRoutes(args: CreateRoutesArgs) {
     router.post(
       path,
       jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-      handleCapture(args),
+      handleCapture({ ...args, boxelApi }),
     );
   }
   router.post(

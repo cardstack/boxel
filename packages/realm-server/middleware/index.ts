@@ -26,6 +26,8 @@ import {
   presentedCredential,
   refuseOAuthToken,
   refusePresentation,
+  resourceLabel,
+  tabTokenResource,
   type BoxelApi,
 } from '../lib/oauth-provider/boxel-api.ts';
 import {
@@ -791,16 +793,28 @@ export function jwtMiddleware(
           ? oauthTabTokenOf(ctxt.get('Authorization'))
           : undefined;
       if (tabToken) {
-        let verified = verifyOAuthTabToken(tabToken, secretSeed);
+        let verified = verifyOAuthTabToken(
+          tabToken,
+          secretSeed,
+          boxelApi.resource.id,
+        );
         if (!verified.ok) {
           tabTokenLog.info(`tab token refused: ${verified.reason}, Boxel API`);
           refuseOAuthToken(ctxt, boxelApi);
           return;
         }
         let { grantId, user, scopes, purpose } = verified.context;
+        let resource = tabTokenResource(boxelApi, verified.context.resource);
+        if (!resource) {
+          tabTokenLog.info(
+            `tab token refused: names resource ${verified.context.resource}, which no tab token may name`,
+          );
+          refuseOAuthToken(ctxt, boxelApi);
+          return;
+        }
         if (purpose !== 'run-command') {
           tabTokenLog.info(
-            `tab token refused: a ${purpose} tab token on a route that spends credits, Boxel API`,
+            `tab token refused: a ${purpose} tab token on a route that spends credits, ${resourceLabel(boxelApi, resource.id)}`,
           );
           refuseOAuthToken(ctxt, boxelApi);
           return;
@@ -808,19 +822,19 @@ export function jwtMiddleware(
         let result = await resolveOAuthGrant(
           boxelApi.dbAdapter,
           { grantId, user, scopes },
-          boxelApi.resource.id,
+          resource.id,
         );
         if (!result.ok) {
           refuseOAuthToken(ctxt, boxelApi);
           return;
         }
-        if (!admitOAuthCaller(ctxt, boxelApi, result.caller)) {
+        if (!admitOAuthCaller(ctxt, boxelApi, result.caller, resource)) {
           return;
         }
         ctxt.state.oauthCaller = result.caller;
         setRequester(
           ctxt,
-          requesterFromOAuthCaller(result.caller, boxelApi.resource, {
+          requesterFromOAuthCaller(result.caller, resource, {
             purpose,
           }),
         );
