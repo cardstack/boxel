@@ -34,6 +34,7 @@ import {
   testRealmServerMatrixUserId,
 } from '../helpers/index.ts';
 import { mintRunCommitApplyToken, mintRunToken } from '../../lib/run-token.ts';
+import { NodeAdapter } from '../../node-realm.ts';
 import {
   credentials,
   mintTokens,
@@ -297,7 +298,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       headers,
       ...(body !== undefined ? { body } : {}),
     });
-    return await target.clear(request, {
+    return await target.clearRequest(request, {
       isLocal: credential.realmInternal === true,
       automation: carriesRunToken(headers.Authorization ?? null),
     });
@@ -450,9 +451,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         },
         'a write too: the policy decides what the stranger may update',
       );
-      // The permission check refuses a revoked session before it records
-      // whom the session was for, so the refusal names nobody (a gap ADR 056's
-      // remediation lists).
+      // Identify verified the session before Clear judged it, so the refusal
+      // names the session it refused.
       await expect(
         assert,
         clear('private', credential('realm session: revoked'), CARD_READ),
@@ -460,7 +460,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
           outcome: 'refused',
           kind: 'final',
           code: 'authentication-required',
-          requester: 'unidentified',
+          requester: `user:session:${REVOKED}`,
+          effectiveUser: REVOKED,
         },
         'a revoked session is refused for good',
       );
@@ -546,9 +547,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
           outcome: 'refused',
           kind: 'final',
           code: 'authentication-required',
-          requester: 'unidentified',
+          requester: `user:delegated:${READER}`,
+          effectiveUser: READER,
         },
-        'and is refused for good elsewhere; the refusal is thrown before the session is recorded, so it names nobody',
+        'and is refused for good elsewhere, naming the session',
       );
       await expect(
         assert,
@@ -568,9 +570,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
           outcome: 'refused',
           kind: 'final',
           code: 'forbidden',
-          requester: 'unidentified',
+          requester: `user:diagnostic:${READER}`,
+          effectiveUser: READER,
         },
-        'and is refused a write for good, likewise before the session is recorded',
+        'and is refused a write for good, naming the session',
       );
     });
 
@@ -1582,6 +1585,227 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             `${kind} | ${probe.label} | ${label}`,
           );
         }
+      }
+    });
+
+    // Clear checks only a session's signature on a public read and on a
+    // `HEAD`, so a re-ask is where its revocation, its permission claim and
+    // its user's permissions are first judged. Each answer here is the one the
+    // full check gives the session at that level.
+    test("a session's re-ask on a public read and on a HEAD", async function (assert) {
+      let asked: Record<string, unknown> = {};
+      for (let [kind, probe] of [
+        ['public', CARD_READ],
+        ['public', DISCOVERY_HEAD],
+        ['private', DISCOVERY_HEAD],
+      ] as const) {
+        for (let label of [
+          'realm session: reader',
+          'realm session: writer',
+          'realm session: revoked',
+          'realm session: expired',
+          'diagnostic session: reader',
+          'failed token: JWT-shaped',
+        ]) {
+          for (let level of ['read', 'write'] as const) {
+            asked[`${kind} | ${probe.label} | ${label} | ${level}`] = await ask(
+              clear(kind, credential(label), probe),
+              level,
+            );
+          }
+        }
+      }
+      let allowed = { answer: 'allowed' };
+      assert.deepEqual(asked, {
+        'public | GET card+json | realm session: reader | read': allowed,
+        'public | GET card+json | realm session: reader | write': {
+          refused: 'insufficient',
+          kind: 'insufficient',
+          code: 'forbidden',
+          requester: `user:session:${READER}`,
+          effectiveUser: READER,
+          coarse: 'insufficient',
+        },
+        'public | GET card+json | realm session: writer | read': allowed,
+        'public | GET card+json | realm session: writer | write': allowed,
+        'public | GET card+json | realm session: revoked | read': allowed,
+        'public | GET card+json | realm session: revoked | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: `user:session:${REVOKED}`,
+          effectiveUser: REVOKED,
+          coarse: undefined,
+        },
+        'public | GET card+json | realm session: expired | read': allowed,
+        'public | GET card+json | realm session: expired | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: 'unidentified',
+          coarse: undefined,
+        },
+        'public | GET card+json | diagnostic session: reader | read': allowed,
+        'public | GET card+json | diagnostic session: reader | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'forbidden',
+          requester: `user:diagnostic:${READER}`,
+          effectiveUser: READER,
+          coarse: undefined,
+        },
+        'public | GET card+json | failed token: JWT-shaped | read': allowed,
+        'public | GET card+json | failed token: JWT-shaped | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: 'unidentified',
+          coarse: undefined,
+        },
+        'public | HEAD discovery | realm session: reader | read': allowed,
+        'public | HEAD discovery | realm session: reader | write': {
+          refused: 'insufficient',
+          kind: 'insufficient',
+          code: 'forbidden',
+          requester: `user:session:${READER}`,
+          effectiveUser: READER,
+          coarse: 'insufficient',
+        },
+        'public | HEAD discovery | realm session: writer | read': allowed,
+        'public | HEAD discovery | realm session: writer | write': allowed,
+        'public | HEAD discovery | realm session: revoked | read': allowed,
+        'public | HEAD discovery | realm session: revoked | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: `user:session:${REVOKED}`,
+          effectiveUser: REVOKED,
+          coarse: undefined,
+        },
+        'public | HEAD discovery | realm session: expired | read': allowed,
+        'public | HEAD discovery | realm session: expired | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: 'unidentified',
+          coarse: undefined,
+        },
+        'public | HEAD discovery | diagnostic session: reader | read': allowed,
+        'public | HEAD discovery | diagnostic session: reader | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'forbidden',
+          requester: `user:diagnostic:${READER}`,
+          effectiveUser: READER,
+          coarse: undefined,
+        },
+        'public | HEAD discovery | failed token: JWT-shaped | read': allowed,
+        'public | HEAD discovery | failed token: JWT-shaped | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: 'unidentified',
+          coarse: undefined,
+        },
+        'private | HEAD discovery | realm session: reader | read': allowed,
+        'private | HEAD discovery | realm session: reader | write': {
+          refused: 'insufficient',
+          kind: 'insufficient',
+          code: 'forbidden',
+          requester: `user:session:${READER}`,
+          effectiveUser: READER,
+          coarse: 'insufficient',
+        },
+        'private | HEAD discovery | realm session: writer | read': allowed,
+        'private | HEAD discovery | realm session: writer | write': allowed,
+        'private | HEAD discovery | realm session: revoked | read': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: `user:session:${REVOKED}`,
+          effectiveUser: REVOKED,
+          coarse: undefined,
+        },
+        'private | HEAD discovery | realm session: revoked | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: `user:session:${REVOKED}`,
+          effectiveUser: REVOKED,
+          coarse: undefined,
+        },
+        'private | HEAD discovery | realm session: expired | read': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: 'unidentified',
+          coarse: undefined,
+        },
+        'private | HEAD discovery | realm session: expired | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: 'unidentified',
+          coarse: undefined,
+        },
+        'private | HEAD discovery | diagnostic session: reader | read': allowed,
+        'private | HEAD discovery | diagnostic session: reader | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'forbidden',
+          requester: `user:diagnostic:${READER}`,
+          effectiveUser: READER,
+          coarse: undefined,
+        },
+        'private | HEAD discovery | failed token: JWT-shaped | read': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: 'unidentified',
+          coarse: undefined,
+        },
+        'private | HEAD discovery | failed token: JWT-shaped | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: 'unidentified',
+          coarse: undefined,
+        },
+      });
+    });
+
+    // Identify reads the credential once, when the call reaches Clear. A
+    // re-ask judges the requester it found, so it verifies no token again,
+    // whatever it then decides.
+    test('a re-ask verifies no credential again', async function (assert) {
+      let verify = NodeAdapter.prototype.verifyJWT;
+      let verified = 0;
+      NodeAdapter.prototype.verifyJWT = function (
+        this: NodeAdapter,
+        ...args: Parameters<NodeAdapter['verifyJWT']>
+      ) {
+        verified++;
+        return verify.apply(this, args);
+      };
+      try {
+        for (let [kind, label, probe] of [
+          ['public', 'realm session: writer', CARD_READ],
+          ['private', 'realm session: revoked', DISCOVERY_HEAD],
+          ['private', 'diagnostic session: reader', DISCOVERY_HEAD],
+        ] as const) {
+          let cleared = clear(kind, credential(label), probe);
+          await cleared;
+          let before = verified;
+          await ask(cleared, 'read');
+          await ask(cleared, 'write');
+          assert.strictEqual(
+            verified,
+            before,
+            `${kind} | ${probe.label} | ${label}: asked twice, verified nothing`,
+          );
+        }
+      } finally {
+        NodeAdapter.prototype.verifyJWT = verify;
       }
     });
 

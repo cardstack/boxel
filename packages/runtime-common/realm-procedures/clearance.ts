@@ -96,6 +96,10 @@ export interface Clearance {
   // nobody.
   anonymousCaller?: AnonymousCaller;
   gateInputs: GateInputs;
+  // Set on a call that came in through the connector's `/mcp` resource
+  // rather than over HTTP, which the policy's decisions are recorded under
+  // (`policyRouteFor`).
+  via?: 'mcp';
   // Asks whether the caller may act at `level`, after Clear admitted the call
   // at its own: a `HEAD` asking whether it may read, `_capabilities` asking
   // whether it may write. It asks, never enforces: a refusal is an answer

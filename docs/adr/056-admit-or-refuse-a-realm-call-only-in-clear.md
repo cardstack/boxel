@@ -30,9 +30,20 @@ target a call names and stops short of any realm's policy (§1.5).
 
 ### 1.1. One place
 
-A realm MUST admit or refuse a call only in `Realm.clear`. Every check that
-admits or refuses a call MUST run inside Clear, in this order: run admission
-as one unit; OAuth admission (lookup, route map, scope, ceiling, assume-user);
+A realm MUST admit or refuse a call only in `Realm.clear`. Clear MUST take
+the caller as its transport identified them, a `Requester`, and how the call
+came in (`ClearEntry`: over HTTP, or through `/mcp`), for every transport, and
+MUST NOT read a credential. Each transport identifies its caller before Clear
+and does nothing else: HTTP in `Realm.clearRequest` (`#identify`), `/mcp` in
+its controller. Identify MUST NOT refuse: a credential that does not verify is
+an `unidentified` requester that says why, and Clear decides what that means
+for the call. Identify checks only what the credential is (a signature, an
+expiry, an OAuth token's provider lookup); revocation, the permission-claim
+match and assume-user are decisions, made in Clear.
+
+Every check that admits or refuses a call MUST run inside Clear, in this
+order: run admission as one unit; OAuth admission (a token Identify could not
+take, then the route map for an HTTP call, scope, ceiling, assume-user);
 the run-write gate; the capture-URL token or the realm ACL, whose decision is
 recorded; the archived seal for a caller the ACL allowed; policy and
 anonymous admission for a caller the ACL declined, then the seal for one they
@@ -65,7 +76,8 @@ MUST NOT run a check Clear ran. A route that needs the ACL's answer at another
 level or posture (a `HEAD` that answers a read, the capabilities check, a
 byte serve a grant may reach) MAY ask the clearance it holds again, and MUST
 do so through the clearance (`Clearance.ask`), not by running the permission
-check anew. The policy gate judges an operation under the clearance's inputs
+check anew. A re-ask MUST decide from the requester Identify found when the
+call reached Clear, and MUST NOT verify its credential again. The policy gate judges an operation under the clearance's inputs
 (`Clearance.gateInputs`); it is not a second admission.
 
 ### 1.4. The OAuth ceiling is Clear's
