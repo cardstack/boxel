@@ -24872,6 +24872,14 @@ export class Realm {
       ? [normalizedType]
       : ['instance', 'file'];
 
+    // The answer comes after any in-flight incremental indexing settles, so
+    // a module edit that adds an import is reflected in the rows of the
+    // cards that load it, as with the publishability report.
+    let pending = this.incrementalIndexing();
+    if (pending) {
+      await pending;
+    }
+
     let rows = (await query(this.#dbAdapter, [
       `SELECT url, realm_url, deps, type, has_error FROM boxel_index WHERE (url =`,
       param(resourceUrl),
