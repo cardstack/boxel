@@ -1,7 +1,11 @@
 import { createHash } from 'crypto';
 import type Koa from 'koa';
 import type { Readable } from 'stream';
-import { HtmlResourceType, RealmPaths } from '@cardstack/runtime-common';
+import {
+  ensureTrailingSlash,
+  HtmlResourceType,
+  RealmPaths,
+} from '@cardstack/runtime-common';
 import {
   fullRequestURL,
   readRequestText,
@@ -680,52 +684,177 @@ async function responseText(body: unknown): Promise<string | undefined> {
   return undefined;
 }
 
+const BODY_METHODS = ['POST', 'PATCH', 'PUT', 'QUERY', 'DELETE'];
+
+// A request's conditional headers, query string and, when `body` is set, its
+// body, translated by each of `translators` into the realm's terms.
+async function translateRequest(
+  ctxt: Koa.Context,
+  translators: readonly HostURLTranslator[],
+  { body }: { body: boolean },
+): Promise<void> {
+  let headers = ctxt.req.headers as Record<string, string | undefined>;
+  for (let name of CONDITIONAL_HEADERS) {
+    let value = headers[name];
+    if (typeof value === 'string') {
+      // The last translator marked the ETag last, so its mark comes off
+      // first.
+      for (let translator of [...translators].reverse()) {
+        value = translator.inboundConditional(value);
+      }
+      headers[name] = value;
+    }
+  }
+  let querystring = ctxt.querystring;
+  if (querystring) {
+    let translated = translators.reduce(
+      (text, translator) => translator.inbound(text),
+      querystring,
+    );
+    if (translated !== querystring) {
+      ctxt.querystring = translated;
+      ctxt.originalUrl = ctxt.url;
+    }
+  }
+  if (body) {
+    let text = await readRequestText(ctxt);
+    let translated = translators.reduce(
+      (text, translator) => translator.inbound(text),
+      text,
+    );
+    if (translated !== text) {
+      setRequestText(ctxt, translated);
+    }
+  }
+}
+
+// A response's headers and body, translated by each of `translators` into
+// the terms of the host URL it was made for.
+async function translateResponse(
+  ctxt: Koa.Context,
+  translators: readonly HostURLTranslator[],
+): Promise<void> {
+  for (let [name, value] of Object.entries(ctxt.response.headers)) {
+    if (typeof value === 'string') {
+      let translated = translators.reduce(
+        (text, translator) => translator.outboundHeader(name, text),
+        value,
+      );
+      if (translated !== value) {
+        ctxt.set(name, translated);
+      }
+    }
+  }
+  let type = ctxt.response.type;
+  if (!hasTranslatableBody(ctxt)) {
+    return;
+  }
+  if (ctxt.body == null) {
+    // A HEAD answered without its body gives the length of the untranslated
+    // body, which is not the length a GET of it returns. Koa sets the
+    // length when there is a body to translate below, HEAD or not.
+    if (ctxt.method === 'HEAD') {
+      ctxt.remove('Content-Length');
+    }
+    return;
+  }
+  let text = await responseText(ctxt.body);
+  if (text === undefined) {
+    return;
+  }
+  let translated = translators.reduce(
+    (text, translator) => translator.outboundBody(text, type),
+    text,
+  );
+  if (translated !== text || typeof ctxt.body !== 'string') {
+    // Content-Type is already set, so assigning a string keeps it and sets
+    // the new length.
+    ctxt.body = translated;
+  }
+}
+
+// A translator for each host URL that a federated search names in `realms`.
+// The search is answered for each such realm as the realm's own search on
+// that host URL is: the request names the realm's URL, and the response the
+// host URL. Only an entry that is a host URL itself counts, as only a realm's
+// own URL does.
+async function federatedSearchTranslators(
+  ctxt: Koa.Context,
+  resolver: HostURLResolver,
+): Promise<HostURLTranslator[]> {
+  if (
+    ctxt.path !== FEDERATED_SEARCH_PATH ||
+    !BODY_METHODS.includes(ctxt.method)
+  ) {
+    return [];
+  }
+  let realms: unknown;
+  try {
+    realms = JSON.parse(await readRequestText(ctxt))?.realms;
+  } catch {
+    // The search refuses a body that isn't JSON itself.
+    return [];
+  }
+  if (!Array.isArray(realms)) {
+    return [];
+  }
+  let urls = new Set<string>();
+  for (let realm of realms) {
+    if (typeof realm !== 'string') {
+      continue;
+    }
+    let url = URL.parse(ensureTrailingSlash(realm.trim()));
+    if (url && (url.protocol === 'http:' || url.protocol === 'https:')) {
+      urls.add(url.href);
+    }
+  }
+  let matches = await Promise.all(
+    [...urls].map((url) => resolver.resolve(new URL(url))),
+  );
+  let translators = new Map<string, HostURLTranslator>();
+  for (let match of matches) {
+    if (match && urls.has(match.hostURL)) {
+      translators.set(match.hostURL, translatorFor(match));
+    }
+  }
+  return [...translators.values()];
+}
+
 // Translates a request on a host URL and its response, and maps stored HTML
-// in a response on the realm's own URL back to the realm's URL. Runs right
-// after `resolveHostURLs`, so it is the outermost code that sees the request
-// in the realm's terms.
+// in a response on the realm's own URL back to the realm's URL. A federated
+// search that names a realm by a host URL is translated for that host URL as
+// well. Runs right after `resolveHostURLs`, so it is the outermost code that
+// sees the request in the realm's terms.
 export function translateAtHostURLs(
   resolver: HostURLResolver,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function translateAtHostURL(ctxt, next) {
     let match = requestHostURL(ctxt);
     if (!match) {
+      let translators = await federatedSearchTranslators(ctxt, resolver);
+      if (translators.length > 0) {
+        await translateRequest(ctxt, translators, { body: true });
+      }
       await next();
       await backMapAtRealmURL(ctxt, resolver);
+      // After the back-mapping, so that stored HTML names the realm's URL
+      // where it names a URL it was rendered against, and from there the
+      // host URL.
+      if (translators.length > 0) {
+        await translateResponse(ctxt, translators);
+      }
       return;
     }
-    let translator = translatorFor(match);
+    let translators = [translatorFor(match)];
 
-    // Inbound.
-    let headers = ctxt.req.headers as Record<string, string | undefined>;
-    for (let name of CONDITIONAL_HEADERS) {
-      let value = headers[name];
-      if (typeof value === 'string') {
-        headers[name] = translator.inboundConditional(value);
-      }
-    }
-    let querystring = ctxt.querystring;
-    if (querystring) {
-      let translated = translator.inbound(querystring);
-      if (translated !== querystring) {
-        ctxt.querystring = translated;
-        ctxt.originalUrl = ctxt.url;
-      }
-    }
-    if (
-      ['POST', 'PATCH', 'PUT', 'QUERY', 'DELETE'].includes(ctxt.method) &&
-      isJSONType(ctxt.get('content-type'))
-    ) {
-      let body = await readRequestText(ctxt);
-      let translated = translator.inbound(body);
-      if (translated !== body) {
-        setRequestText(ctxt, translated);
-      }
-    }
+    await translateRequest(ctxt, translators, {
+      body:
+        BODY_METHODS.includes(ctxt.method) &&
+        isJSONType(ctxt.get('content-type')),
+    });
 
     await next();
 
-    // Outbound.
     // A response on a host URL can depend on the visitor: the realm answers
     // a card or file path by the visitor's access, so one visitor can get a
     // response where another gets a 404. A response that doesn't say how it
@@ -738,36 +867,6 @@ export function translateAtHostURLs(
     if (!ctxt.response.get('Cache-Control')) {
       ctxt.set('Cache-Control', DEFAULT_CACHE_CONTROL);
     }
-    for (let [name, value] of Object.entries(ctxt.response.headers)) {
-      if (typeof value === 'string') {
-        let translated = translator.outboundHeader(name, value);
-        if (translated !== value) {
-          ctxt.set(name, translated);
-        }
-      }
-    }
-    let type = ctxt.response.type;
-    if (!hasTranslatableBody(ctxt)) {
-      return;
-    }
-    if (ctxt.body == null) {
-      // A HEAD answered without its body gives the length of the untranslated
-      // body, which is not the length a GET of it returns. Koa sets the
-      // length when there is a body to translate below, HEAD or not.
-      if (ctxt.method === 'HEAD') {
-        ctxt.remove('Content-Length');
-      }
-      return;
-    }
-    let text = await responseText(ctxt.body);
-    if (text === undefined) {
-      return;
-    }
-    let translated = translator.outboundBody(text, type);
-    if (translated !== text || typeof ctxt.body !== 'string') {
-      // Content-Type is already set, so assigning a string keeps it and sets
-      // the new length.
-      ctxt.body = translated;
-    }
+    await translateResponse(ctxt, translators);
   };
 }
