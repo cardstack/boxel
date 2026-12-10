@@ -791,8 +791,11 @@ export class RenderRunner {
           inMemorySessionsGlobal,
           renderActorFor(auth),
           storageKey ?? null,
-          command,
-          commandInput ?? null,
+          // A run's request goes to the tab once, through its run channel
+          // below, so nothing is stored for it and its input (a script and
+          // any webhook body, which can be large) isn't sent here.
+          isRun ? null : command,
+          isRun ? null : (commandInput ?? null),
           nonce,
           createdAt,
           COMMAND_REQUEST_STORAGE_KEY_PREFIX,
