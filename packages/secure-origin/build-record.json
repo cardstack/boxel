@@ -1686,7 +1686,7 @@
       ]
     },
     "shell.css": {
-      "bytes": 146287,
+      "bytes": 146367,
       "sources": [
         {
           "package": "@cardstack/boxel-ui@0.0.0",
@@ -1738,6 +1738,10 @@
         },
         {
           "package": "@cardstack/pretui@0.0.0",
+          "module": "components/1f85fc164e.css"
+        },
+        {
+          "package": "@cardstack/pretui@0.0.0",
           "module": "components/24df79f237.css"
         },
         {
@@ -1763,10 +1767,6 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/64fe82e6e1.css"
-        },
-        {
-          "package": "@cardstack/pretui@0.0.0",
-          "module": "components/72d645a2c2.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -2030,6 +2030,10 @@
         },
         {
           "package": "@cardstack/secure-origin",
+          "module": "src/shell/keys/936f4099f7.css"
+        },
+        {
+          "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/a45c1c02bd.css"
         },
         {
@@ -2047,10 +2051,6 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/cff92bc523.css"
-        },
-        {
-          "package": "@cardstack/secure-origin",
-          "module": "src/shell/keys/d3b59e55ad.css"
         },
         {
           "package": "@cardstack/secure-origin",
@@ -2336,7 +2336,7 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/collapsible.gts",
-          "sha256": "9c27c1f7afeba60e05fed392df3d46777248a612f25f00fc7104e187458ad306",
+          "sha256": "4de464dc975e0b26ca260ae07d05d3e4e2b650f112b07ed2c26b762f12a47c59",
           "size": 3003
         },
         {
