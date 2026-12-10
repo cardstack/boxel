@@ -284,11 +284,24 @@ export class Memo extends CardDef {
     path: string,
     accept: string,
     method = 'GET',
+    body?: string,
   ) {
     let response = (await realm.handle(
       new Request(`${realmURL.href}${path}`, {
         method,
-        headers: { Accept: accept, Authorization: `Bearer ${token}` },
+        headers: {
+          Accept: accept,
+          Authorization: `Bearer ${token}`,
+          ...(body
+            ? {
+                'Content-Type': 'application/json',
+                ...(path === '_search'
+                  ? { 'X-HTTP-Method-Override': 'QUERY' }
+                  : {}),
+              }
+            : {}),
+        },
+        body,
       }),
     ))!;
     return {
@@ -1130,6 +1143,8 @@ export class Pal extends CardDef {
       ],
       ['_types', SupportedMimeType.CardTypeSummary],
       ['_indexing-errors', SupportedMimeType.JSONAPI],
+      ['_publishability', SupportedMimeType.JSONAPI],
+      ['_host-routes', SupportedMimeType.JSON],
     ];
     let renderingReads: [string, string][] = [
       ['pals/cy', SupportedMimeType.CardHtml],
@@ -1144,6 +1159,17 @@ export class Pal extends CardDef {
         (await readAs(token, path, accept)).status,
         ordinary.status,
         `${path} as ${accept}: before the run stages, it is answered as the realm answers`,
+      );
+    }
+    // The test realm prerenders html but no markdown, so the html read is
+    // the one that shows the refusal below comes from the run's staging.
+    for (let [path, accept] of renderingReads.filter(
+      ([, accept]) => accept === SupportedMimeType.CardHtml,
+    )) {
+      assert.strictEqual(
+        realmStatus.get(`${path} ${accept}`),
+        200,
+        `${path} as ${accept}: the realm has a rendering to answer with`,
       );
     }
 
@@ -1180,12 +1206,79 @@ export class Pal extends CardDef {
         406,
         `${path} as ${accept}: indexing made this from the committed card: ${refused.text}`,
       );
+      assert.ok(
+        refused.text.includes('this run'),
+        `${path} as ${accept}: the refusal names the run's staged files: ${refused.text}`,
+      );
       assert.strictEqual(
         (await readAs(session(), path, accept)).status,
         realmStatus.get(`${path} ${accept}`),
         `${path} as ${accept}: an ordinary reader is answered as the realm answers`,
       );
     }
+
+    let html = await readAs(
+      token,
+      '_search',
+      SupportedMimeType.CardJson,
+      'POST',
+      JSON.stringify({
+        filter: {
+          'item.on': { module: `${realmURL.href}person`, name: 'Person' },
+        },
+      }),
+    );
+    assert.strictEqual(
+      html.status,
+      406,
+      `a run’s search for html is refused once it has staged: ${html.text}`,
+    );
+    let items = await searchPeople(token);
+    assert.strictEqual(items.status, 200, items.text);
+    assert.strictEqual(
+      items.names['people/ada'],
+      'Ada Lovelace',
+      'a run’s item search answers the card as staged',
+    );
+
+    let canClose = async (t: string) => {
+      let response = await readAs(
+        t,
+        '_capabilities',
+        SupportedMimeType.JSON,
+        'POST',
+        JSON.stringify({
+          checks: [
+            { operation: 'close', target: `${realmURL.href}notices/fresh` },
+          ],
+        }),
+      );
+      return JSON.parse(response.text).checks?.[0]?.allowed;
+    };
+    assert.false(
+      await canClose(token),
+      'no card is there before the run stages one',
+    );
+    let notice = await atomic(token, [
+      {
+        op: 'add',
+        href: './notices/fresh.json',
+        data: {
+          type: 'card',
+          attributes: { body: 'Fresh', status: 'open' },
+          meta: { adoptsFrom: { module: '../notice', name: 'Notice' } },
+        },
+      },
+    ]);
+    assert.strictEqual(notice.status, 201, notice.text);
+    assert.true(
+      await canClose(token),
+      'the run’s capability check judges the notice it staged',
+    );
+    assert.false(
+      await canClose(session()),
+      'an ordinary caller’s check finds no notice there',
+    );
 
     let mtimes = async (t: string) =>
       JSON.parse((await readAs(t, '_mtimes', SupportedMimeType.Mtimes)).text)

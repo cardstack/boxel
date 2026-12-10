@@ -943,10 +943,11 @@ What goes through it, for a run-token call in the run's own realm
   first staged. A `delete` operation stages the card's removal (below). A
   result the overlay refuses answers with the status and code below
   (`run-write-refused` where the commit has no code for it). A `callApi` entry still
-  runs at once and isn't staged. The envelope still resolves each entry, and
-  runs its `read` and `readSource` entries, against the realm and its index:
-  a declared operation on a card created in this run doesn't resolve, and a
-  read entry answers the realm's version (`docs/adr/remediation/027.md`).
+  runs at once and isn't staged. The envelope resolves, gates and reads
+  through `Realm.#runOperationCore`, which reads the run's staged files
+  (ADR 027 §1.3): a declared operation on a card the run created resolves
+  against its staged type, a `read` entry answers the staged card, and a
+  linked card the run staged is among its `included` as staged.
 - **Removals** (the card+json `DELETE`, the card+source `DELETE`, and a
   `delete` operation, which is how a script removes a card: `fs.delete` isn't
   on the automation surface): each stages the file's

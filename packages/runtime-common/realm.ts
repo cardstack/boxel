@@ -17035,11 +17035,16 @@ export class Realm {
 
   // Whether the run has staged a file or a removal anywhere in this realm.
   async #runHasStaged(run: RunOverlayKey): Promise<boolean> {
-    let [files, removed] = await Promise.all([
-      runOverlayPathsUnder(this.#dbAdapter, run, ''),
-      runOverlayRemovedPathsUnder(this.#dbAdapter, run, ''),
+    let rows = await query(this.#dbAdapter, [
+      'SELECT 1 FROM run_overlay_files WHERE run_id =',
+      param(run.runId),
+      'AND attempt =',
+      param(run.attempt),
+      'AND granted_realm =',
+      param(run.grantedRealm),
+      'LIMIT 1',
     ]);
-    return files.length > 0 || removed.length > 0;
+    return rows.length > 0;
   }
 
   // A search's or a card read's answer with each card the run staged swapped
@@ -17305,7 +17310,19 @@ export class Realm {
       cardDocument: async (url, opts) => {
         let staged = await stagedCard(url);
         if (!staged) {
-          return await index.cardDocument(url, opts);
+          // A card the run hasn't staged is the index's, but its `included`
+          // holds the linked cards as the run sees them, as the run's card
+          // read does: a linked card it staged as it staged it, and one it
+          // removed left out. The index may hand back a document it keeps,
+          // so the swap is made on a copy.
+          let result = await index.cardDocument(url, opts);
+          if (result?.type !== 'doc') {
+            return result;
+          }
+          return {
+            ...result,
+            doc: await this.#withStagedCards(run, structuredClone(result.doc)),
+          };
         }
         if ('removed' in staged) {
           return undefined;
@@ -24701,6 +24718,23 @@ export class Realm {
 
     try {
       let searchEntryQuery = parseSearchEntryQueryFromPayload(payload);
+      // A run reads its own writes (ADR 027 §1.3), and a result's html is
+      // made only by indexing: once the run has staged anything, the index's
+      // html may describe a card the run changed or removed, or embed one, so
+      // a search that asks for html is refused. A run's search asks for
+      // `item` alone, which is answered with what the run staged.
+      let searchRun = this.#runOverlay(requestContext);
+      if (
+        searchRun &&
+        searchEntryQuery.fieldset.html &&
+        (await this.#runHasStaged(searchRun))
+      ) {
+        return notAcceptable(
+          request,
+          requestContext,
+          `html unavailable: this run has staged files, and a search's html is made only when the run's commit indexes them; ask for fields[entry]=item`,
+        );
+      }
       let duringPrerender = isDuringPrerenderRequest(request);
       // What this realm's policy contributes, for a caller its ACL declined.
       // A caller it allows is never asked: a policy widens what the ACL
