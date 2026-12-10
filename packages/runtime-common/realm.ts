@@ -237,7 +237,10 @@ import {
   recordAutomationRunCredentialRefusal,
 } from './automation-runs.ts';
 import { readJobEvent, runChangeReporter } from './automation-run-events.ts';
-import { automationTouchedBy } from './automation-index-hook.ts';
+import {
+  automationTouchedBy,
+  switchedOnAutomationNamesScript,
+} from './automation-index-hook.ts';
 import {
   automationsInRealm,
   followKeyApprovals,
@@ -6150,7 +6153,8 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
   ): Promise<Response> {
-    let json: { data?: { attributes?: { urls?: unknown } } };
+    // JSON `null` parses, but has no `data` to read the urls from.
+    let json: { data?: { attributes?: { urls?: unknown } } } | null;
     try {
       json = await request.json();
     } catch (e: any) {
@@ -6160,7 +6164,7 @@ export class Realm {
       });
     }
 
-    let rawURLs = json.data?.attributes?.urls;
+    let rawURLs = json?.data?.attributes?.urls;
     if (rawURLs === undefined) {
       return badRequest({
         message: `The request body was missing urls`,
@@ -10637,6 +10641,22 @@ export class Realm {
           platformAnonymousRateLimit: () => ({
             ...this.#platformAnonymousRateLimit,
           }),
+          namesAutomationScript: (url) =>
+            switchedOnAutomationNamesScript({
+              dbAdapter: this.#dbAdapter,
+              definitionLookup: this.#definitionLookup,
+              virtualNetwork: this.#virtualNetwork,
+              realmURL: this.url,
+              fileURL: url.href,
+              readCardDocument: async (cardURL) => {
+                let card = new URL(`${cardURL}.json`);
+                return this.paths.inRealm(card)
+                  ? await this.operationCore.readFileAsText(
+                      this.paths.local(card),
+                    )
+                  : undefined;
+              },
+            }),
         },
         targetRealm: (href) => this.#targetRealm(href),
         // Compiled as this realm's own policy cache compiles the card its
@@ -15682,6 +15702,31 @@ export class Realm {
         refused,
       );
     }
+    // A run's writes land only after its script has finished (ADR 025 §1.4).
+    // Card modules the run loads are page code in its tab and can reach the
+    // token the tab holds, so the commit routes refuse that token and admit
+    // the worker's commit token, which the tab never holds, and that token
+    // reaches nothing else. Both come after every check above, so a token
+    // those refuse is refused the same way at every route.
+    let localPath = this.paths.local(new URL(request.url));
+    let atCommit =
+      request.method === 'POST' &&
+      (localPath === RUN_COMMIT_PATH.slice(1) ||
+        localPath === RUN_COMMIT_CHECK_PATH.slice(1));
+    if (context.commit && !atCommit) {
+      return refuse(
+        `run ${context.runId}'s commit token reaches only ${RUN_COMMIT_PATH} and ${RUN_COMMIT_CHECK_PATH}`,
+      );
+    }
+    if (!context.commit && atCommit) {
+      this.#log.warn(
+        `run-token call ${described} refused: run ${context.runId}'s token isn't its commit token`,
+      );
+      throw new AuthorizationError(
+        "Only Boxel commits an automation run's writes, once the run's script has finished",
+        refused,
+      );
+    }
     return {
       runId: context.runId,
       attempt: context.attempt,
@@ -15718,7 +15763,7 @@ export class Realm {
       this.paths.local(new URL(request.url)) !== RUN_COMMIT_PATH.slice(1)
     ) {
       return refuse(
-        `run ${context.runId}'s commit token reaches only ${RUN_COMMIT_PATH}`,
+        `run ${context.runId}'s apply token reaches only ${RUN_COMMIT_PATH}`,
       );
     }
     let realmURL = this.#sameRealmSpelling(this.url);
@@ -15731,7 +15776,7 @@ export class Realm {
       context.writeRealms.some((r) => this.#sameRealmSpelling(r) === realmURL);
     if (!ownRealm && !writable) {
       return refuse(
-        `run ${context.runId}'s commit token doesn't reach ${this.url}`,
+        `run ${context.runId}'s apply token doesn't reach ${this.url}`,
       );
     }
     let run = await getAutomationRun(this.#dbAdapter, context.runId);
@@ -20472,7 +20517,12 @@ export class Realm {
         requestContext,
       });
     }
-    let { data: primaryResource, included: maybeIncluded } = json;
+    // JSON that isn't an object, such as `null`, has no `data`.
+    let {
+      data: primaryResource,
+      included: maybeIncluded,
+    }: Record<string, any> =
+      json !== null && typeof json === 'object' ? json : {};
     if (!isCardResource(primaryResource)) {
       return badRequest({
         message: `Request body is not valid card JSON-API`,
@@ -21043,7 +21093,22 @@ export class Realm {
     // for a patch that changed nothing.
     let answerFromEcho = skipsIndexWait(request) || run !== undefined;
 
-    let { data: patch, included: maybeIncluded } = await request.json();
+    // A body that isn't JSON is the caller's mistake, and gets a 400 like the
+    // other bodies this route can't use. JSON that isn't an object has no
+    // `data`, so it falls through to the not-a-card-document 400.
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch (e: any) {
+      return await admission.answer(
+        badRequest({
+          message: `The request body was not json: ${e.message}`,
+          requestContext,
+        }),
+      );
+    }
+    let { data: patch, included: maybeIncluded }: Record<string, any> =
+      body !== null && typeof body === 'object' ? body : {};
     if (!isCardResource(patch)) {
       return await admission.answer(
         badRequest({
@@ -25506,7 +25571,10 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
   ): Promise<Response> {
-    let json: { data?: { attributes?: { permissions?: RealmPermissions } } };
+    // JSON `null` parses, but has no `data` to read the permissions from.
+    let json: {
+      data?: { attributes?: { permissions?: RealmPermissions } };
+    } | null;
     try {
       json = await request.json();
     } catch (e: any) {
@@ -25515,7 +25583,7 @@ export class Realm {
         requestContext,
       });
     }
-    let patch = json.data?.attributes?.permissions;
+    let patch = json?.data?.attributes?.permissions;
     if (!patch) {
       return badRequest({
         message: `The request body was missing permissions`,

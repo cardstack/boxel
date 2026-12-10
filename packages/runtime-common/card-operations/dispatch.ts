@@ -914,18 +914,23 @@ export type LandingFor = (
   definition: OperationDefinition,
 ) => Promise<CreateLanding | undefined>;
 
-// Where a create asked about without its document lands: in the directory its
-// declaration names, or at the realm's root, under the type its declaration
-// mints, or for the base create the type the question names. A capability
-// check and an explain ask about a create this way.
+// Where a create asked about without its document lands: where `aim` sends
+// it, or else in the directory its declaration names, or at the realm's root,
+// under the type its declaration mints, or for the base create the type the
+// question names. A capability check and an explain ask about a create this
+// way.
 export function rootLanding(
   core: OperationCore,
   target: OperationTarget,
+  aim: Pick<
+    CreatePlacementRequest,
+    'directory' | 'creationPath' | 'mintIds'
+  > = {},
 ): LandingFor {
   return async (definition) => {
     let type =
       definition.of ?? (target.kind === 'type' ? target.codeRef : undefined);
-    return (await placeCreate(core, definition, { type })).landing;
+    return (await placeCreate(core, definition, { type, ...aim })).landing;
   };
 }
 

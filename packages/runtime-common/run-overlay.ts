@@ -38,13 +38,15 @@
 import type { DBAdapter } from './db.ts';
 import { param, query, type Querier } from './expression.ts';
 
-// The realm route a run commits its overlay at: a `POST` carrying the run's
-// token, with no body, to the automation's own realm or to another realm the
-// run may write. Each commits the files the run staged for it. It answers the
+// The realm route a run commits its overlay at: a `POST` carrying the
+// worker's commit token for the run, with no body, to the automation's own
+// realm or to another realm the run may write. The token the run's tab holds
+// is refused here, so page code in the tab holds no token that commits
+// (ADR 025 §1.4). Each commits the files the run staged for it. It answers the
 // files it saved, or a refusal that says why nothing was saved.
 export const RUN_COMMIT_PATH = '/_run-commit';
 
-// The realm route a run asks, with the same `POST` and token, whether the
+// The realm route the worker asks, with the same `POST` and token, whether the
 // realm would commit the run's files now. It answers the files the realm
 // would save, or the refusal the commit would give, and writes and claims
 // nothing. A run that writes other realms asks every realm it commits in
