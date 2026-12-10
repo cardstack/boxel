@@ -14,7 +14,7 @@ Segmented entry for a one-time code: N single-character slots that behave as one
 @onValueChange?  — receives the joined string, dense — no holes — on every edit
 ```
 
-**A controlled `@value` updates in the same tick.** Assign the value `@onValueChange` receives to tracked state right away. A value applied later, after an `await` or a timer, isn't supported: characters typed in between are written against the old value.
+**A controlled `@value` updates in the same tick.** Assign the value `@onValueChange` receives to tracked state right away. A value applied later, after an `await` or a timer, isn't supported: characters typed in between are written against the old value. To decline an edit, leave `@value` as it was: the slots keep showing it, and after a typed or pasted edit focus stays where it was. A parent that changes only a character's case still accepts the edit; any other change that maps a retyped character back to the one already there reads as a decline.
 
 **The emitted value is always dense.** A write never lands past the current value, so `@onValueChange` never reports a string with gaps in it, and a caller never has to compact one. A click on a slot past the value moves focus to the fill edge, the first empty slot, where the next character lands.
 

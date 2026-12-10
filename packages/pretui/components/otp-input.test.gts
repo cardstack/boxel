@@ -235,21 +235,72 @@ module('Pretui | components/otp-input', function (hooks) {
     assert.strictEqual(document.activeElement, otpSegs()[3], 'focus walked forward to the next slot');
   });
 
-  test('OtpInput does not redirect a focus move it made itself', async function (assert) {
+  test('OtpInput shows the kept value when a controlled @value declines an edit', async function (assert) {
+    let seen: string[] = [];
+    const record = (v: string) => seen.push(v);
+    await render(<template><OtpInput @length={{6}} @value='48' @onValueChange={{record}} /></template>);
+    await fillIn(otpSegs()[2] as HTMLElement, '9');
+    assert.strictEqual(otpText(), '4|8||||', 'a declined keystroke leaves its slot empty');
+    let event = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(event, 'clipboardData', {
+      value: { getData: () => '13' },
+    });
+    (otpSegs()[0] as HTMLElement).dispatchEvent(event);
+    await settled();
+    assert.strictEqual(otpText(), '4|8||||', 'a declined paste leaves the slots as they were');
+    assert.deepEqual(seen, ['489', '13']);
+  });
+
+  test('OtpInput advances when a keystroke rewrites a slot with the same character', async function (assert) {
+    await render(<template><OtpInput @length={{6}} @defaultValue='482' /></template>);
+    await fillIn(otpSegs()[1] as HTMLElement, '8');
+    assert.strictEqual(otpText(), '4|8|2|||');
+    assert.strictEqual(document.activeElement, otpSegs()[2], 'an unchanged value is not a declined edit');
+  });
+
+  test('OtpInput keeps focus on the slot when a controlled @value declines an edit, and advances when it rewrites one', async function (assert) {
     class Code {
-      @tracked value = '48';
+      @tracked value = 'AB';
     }
     let code = new Code();
-    let apply = () => {};
-    const update = (v: string) => (apply = () => (code.value = v));
+    let accept = false;
+    const update = (v: string) => {
+      if (accept) code.value = v.toUpperCase();
+    };
+    await render(
+      <template>
+        <OtpInput @length={{6}} @type='alpha' @value={{code.value}} @onValueChange={{update}} />
+      </template>,
+    );
+    await fillIn(otpSegs()[0] as HTMLElement, 'c');
+    assert.strictEqual(document.activeElement, otpSegs()[0], 'a declined keystroke does not advance');
+    assert.strictEqual(otpText(), 'A|B||||');
+    let first = otpSegs()[0] as HTMLInputElement;
+    assert.deepEqual([first.selectionStart, first.selectionEnd], [0, 1], 'the kept character is selected');
+    accept = true;
+    await fillIn(otpSegs()[2] as HTMLElement, 'c');
+    assert.strictEqual(code.value, 'ABC');
+    assert.strictEqual(otpText(), 'A|B|C|||', 'the slot shows the rewritten character');
+    assert.strictEqual(document.activeElement, otpSegs()[3], 'a rewritten edit still advances');
+    await fillIn(otpSegs()[0] as HTMLElement, 'a');
+    assert.strictEqual(code.value, 'ABC');
+    assert.strictEqual(document.activeElement, otpSegs()[1], 'a lowercase retype the parent uppercases advances');
+    assert.strictEqual(otpText(), 'A|B|C|||', "the slot shows the parent's case");
+  });
+
+  test('OtpInput moves focus no further than a value the parent shortened', async function (assert) {
+    class Code {
+      @tracked value = '';
+    }
+    let code = new Code();
+    const update = (v: string) => (code.value = v.slice(0, 2));
     await render(<template><OtpInput @length={{6}} @value={{code.value}} @onValueChange={{update}} /></template>);
-    await fillIn(otpSegs()[2] as HTMLElement, '9');
-    assert.strictEqual(document.activeElement, otpSegs()[3], 'focus is not pulled back to the old fill edge');
-    assert.strictEqual(otpText(), '4|8|9|||', 'the focus move does not re-render the typed slot');
-    apply();
-    await settled();
-    assert.strictEqual(otpText(), '4|8|9|||');
-    assert.strictEqual(document.activeElement, otpSegs()[3]);
+    let first = otpSegs()[0] as HTMLInputElement;
+    await focus(first);
+    first.value = '4829';
+    await triggerEvent(first, 'input');
+    assert.strictEqual(code.value, '48');
+    assert.strictEqual(document.activeElement, otpSegs()[2], 'focus lands on the fill edge of the kept value');
   });
 
   test('OtpInput keeps one Tab stop when @length shrinks under the focused slot', async function (assert) {

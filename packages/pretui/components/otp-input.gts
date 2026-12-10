@@ -133,11 +133,15 @@ export class OtpInput extends Component<OtpInputSignature> {
     }
     this.args.onValueChange?.(next);
   }
+  // A controlled @value left as it was declines the edit. Case is ignored, so
+  // a parent that uppercases accepts a lowercase retype of the same character.
+  private declined(prev: string, next: string) {
+    return (
+      this.current === prev &&
+      this.current.toLowerCase() !== next.toLowerCase()
+    );
+  }
   private segmentEls: (HTMLInputElement | undefined)[] = [];
-  // Set while focusSegment moves focus, so the redirect in handleFocus acts
-  // only on focus a user brings. A controlled @value that kept its old value
-  // still has the old fill edge, and the redirect would pull focus back.
-  private movingFocus = false;
 
   registerSegment = modifier((el: HTMLInputElement, [index]: [number]) => {
     this.segmentEls[index] = el;
@@ -152,12 +156,7 @@ export class OtpInput extends Component<OtpInputSignature> {
     let el = this.segmentEls[index];
     if (!el) return;
     this.focusedIndex = index;
-    this.movingFocus = true;
-    try {
-      el.focus();
-    } finally {
-      this.movingFocus = false;
-    }
+    el.focus();
     // An edit leaves the slot's caret collapsed and maxlength then blocks the
     // next key, so select again after the render, unless focus has moved on
     // (select() would pull it back).
@@ -171,7 +170,7 @@ export class OtpInput extends Component<OtpInputSignature> {
   handleFocus = (index: number, ev: Event) => {
     // A slot past the fill edge would write elsewhere, so focus goes where the
     // next character lands.
-    if (!this.movingFocus && index > this.fillEdge) {
+    if (index > this.fillEdge) {
       this.focusSegment(this.fillEdge);
       return;
     }
@@ -188,21 +187,27 @@ export class OtpInput extends Component<OtpInputSignature> {
   handleInput = (index: number, ev: Event) => {
     let input = ev.target as HTMLInputElement;
     let filtered = this.filter(input.value);
-    if (!filtered) {
-      // Rejected character (or native clear) — restore the slot's display.
-      input.value = this.current[index] ?? '';
-      if ((input.getRootNode() as Document | ShadowRoot).activeElement === input) {
-        input.select();
-      }
-      return;
+    let advanceTo: number | undefined;
+    if (filtered) {
+      // A multi-char burst (browser OTP autofill into the first input)
+      // distributes like a paste; a single keystroke writes one slot.
+      let chars = filtered.length > 1 ? filtered : filtered.slice(-1);
+      let prev = this.current;
+      let { next, caret } = this.writeAt(index, chars);
+      this.commit(next);
+      // a caret past a value the parent shortened is redirected in handleFocus
+      if (!this.declined(prev, next)) advanceTo = caret;
     }
-    // A multi-char burst (browser OTP autofill into the first input)
-    // distributes like a paste; a single keystroke writes one slot.
-    let chars = filtered.length > 1 ? filtered : filtered.slice(-1);
-    let { next, caret } = this.writeAt(index, chars);
-    this.commit(next);
-    input.value = next[index] ?? '';
-    this.focusSegment(caret);
+    // the kept value, which a rejected character or a declined edit leaves
+    input.value = this.current[index] ?? '';
+    if (advanceTo !== undefined) {
+      this.focusSegment(advanceTo);
+    } else if (
+      (input.getRootNode() as Document | ShadowRoot).activeElement === input
+    ) {
+      // stay on the slot, its character selected so the next key replaces it
+      input.select();
+    }
   };
   handleKeyDown = (index: number, ev: Event) => {
     let e = ev as KeyboardEvent;
@@ -230,7 +235,7 @@ export class OtpInput extends Component<OtpInputSignature> {
       this.focusSegment(Math.max(index - 1, 0));
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
-      // never left of the focused slot, when a controlled @value kept the old fill edge
+      // never left of the focused slot, which a controlled reset can leave past the fill edge
       this.focusSegment(Math.min(index + 1, Math.max(index, this.fillEdge)));
     } else if (e.key === 'Home') {
       e.preventDefault();
@@ -246,10 +251,10 @@ export class OtpInput extends Component<OtpInputSignature> {
     e.preventDefault();
     let filtered = this.filter(e.clipboardData?.getData('text/plain') ?? '');
     if (!filtered) return;
+    let prev = this.current;
     let { next, caret } = this.writeAt(index, filtered);
     this.commit(next);
-    (e.target as HTMLInputElement).value = next[index] ?? '';
-    this.focusSegment(caret);
+    if (!this.declined(prev, next)) this.focusSegment(caret);
   };
 
   <template>
