@@ -1,0 +1,380 @@
+// `RealmAccess`: the one interface the server's tools reach Boxel through.
+// One call per route-shaped operation a tool needs, each taking the verified
+// caller and returning its result or a `RealmRefusal` as a value (ADR 057
+// §1.1). Whoever mounts the handler implements it: the realm server does so
+// in its own process, over the procedures its routes share, so a call and its
+// route give one answer for one caller; a standalone server would do so over
+// HTTP, mapping each call to its route, which is why every input and result
+// mirrors the route's request and response.
+//
+// The types here import nothing from the realm's code (ADR 053 §1.2), so they
+// are the contract, not a view of an implementation. Each call's input and
+// result mirror its route's bodies, under the route's name, and a call an
+// implementation does not serve is refused `not-implemented`.
+
+import type { McpCaller } from './types.ts';
+
+// Why a call was refused, as a code a tool passes on to the model (ADR 057
+// §1.2). The first nine are the refusals a realm or the realm server makes,
+// named as the connector names them; `not-implemented` is this contract's own,
+// for a call the implementation does not serve; `unavailable` is for a
+// call the implementation could not make at all.
+export const REALM_REFUSAL_CODES = [
+  'authentication-required',
+  'forbidden',
+  'read-only-session',
+  'ceiling-exceeded',
+  'not-found',
+  'archived',
+  'rate-limited',
+  'version-conflict',
+  'invalid-input',
+  'not-implemented',
+  'unavailable',
+] as const;
+
+export type RealmRefusalCode = (typeof REALM_REFUSAL_CODES)[number];
+
+// A refusal as a value: the code, and a message worded for the model. No
+// result of any call has a `refused` key holding one of the codes, which is
+// how a refusal is told from a result.
+export interface RealmRefusal {
+  refused: RealmRefusalCode;
+  message: string;
+}
+
+export type Outcome<T> = T | RealmRefusal;
+
+export function isRealmRefusal(value: unknown): value is RealmRefusal {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'refused' in value &&
+    (REALM_REFUSAL_CODES as readonly unknown[]).includes(
+      (value as { refused: unknown }).refused,
+    )
+  );
+}
+
+// --- listWorkspaces: the list-realms route (`GET /_user-realms`) ------------
+
+// The call names nothing but its caller.
+export type ListWorkspacesInput = Record<string, never>;
+
+// One workspace the caller can open on this realm server: what the route
+// lists as a reachable realm, with what the caller's connection may do there.
+// `write` includes reading. A realm the connection can't read is not a
+// workspace of the connection, and is left out. The URL ends in `/`; the
+// workspace's index card is at `<url>index`.
+export interface Workspace {
+  url: string;
+  archived: boolean;
+  permission: 'read' | 'write';
+}
+
+export interface WorkspaceList {
+  workspaces: Workspace[];
+}
+
+// --- The other calls, typed from their routes' bodies ----------------------
+//
+// A change to one is a change to this file and the contract suite alone. A
+// JSON:API body is carried as it is.
+
+export interface JsonApiResource {
+  id?: string;
+  type: string;
+  attributes?: Record<string, unknown>;
+  relationships?: Record<string, unknown>;
+  meta?: Record<string, unknown>;
+  links?: Record<string, unknown>;
+}
+
+export interface JsonApiDocument {
+  data: JsonApiResource | JsonApiResource[] | null;
+  included?: JsonApiResource[];
+  meta?: Record<string, unknown>;
+  links?: Record<string, unknown>;
+}
+
+// A realm's card query, as `/_search` and `/_federated-search` take one in
+// their query string or body. The realm parses and validates it.
+export type CardQuery = Record<string, unknown>;
+
+// `/_federated-search`: the realms to search are the caller's readable
+// realms when none are named.
+export interface SearchCardsInput {
+  query: CardQuery;
+  realms?: readonly string[];
+}
+
+// `/_federated-search` (entry search).
+export interface SearchEntriesInput {
+  query: CardQuery;
+  realms?: readonly string[];
+}
+
+// Card `GET`, by the card's URL.
+export interface ReadCardInput {
+  url: string;
+}
+
+// Source `GET`, by the file's URL.
+export interface ReadFileInput {
+  url: string;
+}
+
+// What source `GET` answers: the file's text, and the version header it
+// carries, which a write names in `ifMatch`.
+export interface SourceFile {
+  url: string;
+  content: string;
+  version?: string;
+}
+
+// Directory `GET`, by the directory's URL (ending in `/`).
+export interface ListDirectoryInput {
+  url: string;
+}
+
+// The definition route: a card or field definition by its module URL
+// and exported name.
+export interface ReadDefinitionInput {
+  module: string;
+  name: string;
+}
+
+// `POST`/`QUERY /_operations`: one batch of card operations in the realm at
+// `realm`, as the route's body carries them.
+export interface RunOperationsInput {
+  realm: string;
+  body: Record<string, unknown>;
+}
+
+// `POST /_atomic` with `add` operations only.
+export interface AtomicAddOperation {
+  op: 'add';
+  href: string;
+  data?: JsonApiResource;
+}
+
+export interface AddFilesInput {
+  realm: string;
+  operations: readonly AtomicAddOperation[];
+}
+
+export interface AtomicResult {
+  data: { id: string };
+  meta?: Record<string, unknown>;
+}
+
+export interface AtomicResults {
+  'atomic:results': AtomicResult[];
+}
+
+// Source `POST`: the file's new text. `ifMatch` is the version the caller
+// read, so a write over a newer file is refused `version-conflict`.
+export interface WriteSourceInput {
+  url: string;
+  content: string;
+  ifMatch?: string;
+}
+
+// Binary `POST`.
+export interface WriteBinaryInput {
+  url: string;
+  contentType: string;
+  bytes: Uint8Array;
+  ifMatch?: string;
+}
+
+// What a write answers: the written file's URL and its new version.
+export interface WriteResult {
+  url: string;
+  version?: string;
+}
+
+// Card `DELETE` and source `DELETE`, by URL.
+export interface DeleteInput {
+  url: string;
+  ifMatch?: string;
+}
+
+// A call that answers nothing beyond having been done.
+export type Done = Record<string, never>;
+
+// `QUERY _lint`: the file's text under its name, which picks the rules.
+export interface LintInput {
+  realm: string;
+  filename: string;
+  source: string;
+}
+
+// `_lint`'s report, as the route answers it.
+export type LintReport = Record<string, unknown>;
+
+// `POST /_capabilities`: what the caller may do in the realm.
+export interface CheckCapabilitiesInput {
+  realm: string;
+}
+
+export type Capabilities = Record<string, unknown>;
+
+// `_indexing-errors`.
+export interface IndexingErrorsInput {
+  realm: string;
+}
+
+// `/_create-realm`: the workspace's endpoint (its path segment under the
+// user's prefix) and name, with the route's optional appearance fields.
+export interface CreateWorkspaceInput {
+  endpoint: string;
+  name: string;
+  backgroundURL?: string;
+  iconURL?: string;
+}
+
+// `/_capture`: a card rendered to an image or a document, by the capture
+// URL's parts.
+export interface CaptureInput {
+  realm: string;
+  cardId?: string;
+  fileURL?: string;
+  format?: string;
+  includeBase64?: boolean;
+  captureSpec?: {
+    viewport?: { width: number; height: number };
+    deviceScaleFactor?: number;
+    fullPage?: boolean;
+    clip?: { x: number; y: number; width: number; height: number };
+  };
+}
+
+export interface CaptureResult {
+  contentType: string;
+  bytes: Uint8Array;
+}
+
+// `/_prerender-module`.
+export interface PrerenderModuleInput {
+  url: string;
+}
+
+// --- The interface -----------------------------------------------------------
+
+// Every call takes the verified caller, never a token. The caller is whatever
+// whoever mounted the handler verified (`McpCaller` and more): an
+// implementation names the caller type it needs.
+export interface RealmAccess<C extends McpCaller = McpCaller> {
+  listWorkspaces(
+    input: ListWorkspacesInput,
+    caller: C,
+  ): Promise<Outcome<WorkspaceList>>;
+  searchCards(
+    input: SearchCardsInput,
+    caller: C,
+  ): Promise<Outcome<JsonApiDocument>>;
+  searchEntries(
+    input: SearchEntriesInput,
+    caller: C,
+  ): Promise<Outcome<JsonApiDocument>>;
+  readCard(input: ReadCardInput, caller: C): Promise<Outcome<JsonApiDocument>>;
+  readFile(input: ReadFileInput, caller: C): Promise<Outcome<SourceFile>>;
+  listDirectory(
+    input: ListDirectoryInput,
+    caller: C,
+  ): Promise<Outcome<JsonApiDocument>>;
+  readDefinition(
+    input: ReadDefinitionInput,
+    caller: C,
+  ): Promise<Outcome<JsonApiDocument>>;
+  runOperations(
+    input: RunOperationsInput,
+    caller: C,
+  ): Promise<Outcome<JsonApiDocument>>;
+  addFiles(input: AddFilesInput, caller: C): Promise<Outcome<AtomicResults>>;
+  writeSource(
+    input: WriteSourceInput,
+    caller: C,
+  ): Promise<Outcome<WriteResult>>;
+  writeBinary(
+    input: WriteBinaryInput,
+    caller: C,
+  ): Promise<Outcome<WriteResult>>;
+  deleteCard(input: DeleteInput, caller: C): Promise<Outcome<Done>>;
+  deleteFile(input: DeleteInput, caller: C): Promise<Outcome<Done>>;
+  lint(input: LintInput, caller: C): Promise<Outcome<LintReport>>;
+  checkCapabilities(
+    input: CheckCapabilitiesInput,
+    caller: C,
+  ): Promise<Outcome<Capabilities>>;
+  indexingErrors(
+    input: IndexingErrorsInput,
+    caller: C,
+  ): Promise<Outcome<JsonApiDocument>>;
+  createWorkspace(
+    input: CreateWorkspaceInput,
+    caller: C,
+  ): Promise<Outcome<JsonApiDocument>>;
+  capture(input: CaptureInput, caller: C): Promise<Outcome<CaptureResult>>;
+  prerenderModule(
+    input: PrerenderModuleInput,
+    caller: C,
+  ): Promise<Outcome<JsonApiDocument>>;
+}
+
+export type RealmAccessCall = keyof RealmAccess;
+
+// Every call of the interface, by name, so an implementation can be completed
+// (`realmAccessWith`) and the contract suite can call each. A call added to
+// the interface without being listed fails to compile here.
+export const REALM_ACCESS_CALLS = [
+  'listWorkspaces',
+  'searchCards',
+  'searchEntries',
+  'readCard',
+  'readFile',
+  'listDirectory',
+  'readDefinition',
+  'runOperations',
+  'addFiles',
+  'writeSource',
+  'writeBinary',
+  'deleteCard',
+  'deleteFile',
+  'lint',
+  'checkCapabilities',
+  'indexingErrors',
+  'createWorkspace',
+  'capture',
+  'prerenderModule',
+] as const satisfies readonly RealmAccessCall[];
+
+type UnlistedCall = Exclude<
+  RealmAccessCall,
+  (typeof REALM_ACCESS_CALLS)[number]
+>;
+const everyCallListed: [UnlistedCall] extends [never] ? true : never = true;
+void everyCallListed;
+
+// A whole `RealmAccess` from the calls an implementation serves: every other
+// call refuses `not-implemented`, as a value a tool can pass on, rather than
+// being missing. So the interface stays the full contract while
+// implementations grow call by call.
+export function realmAccessWith<C extends McpCaller>(
+  served: Partial<RealmAccess<C>>,
+): RealmAccess<C> {
+  let access: Partial<RealmAccess<C>> = {};
+  for (let call of REALM_ACCESS_CALLS) {
+    let implementation = served[call];
+    // The calls' signatures differ only in their types, which the caller of
+    // each sees through `RealmAccess<C>`; here each is the same shape.
+    (access as Record<RealmAccessCall, unknown>)[call] =
+      implementation ??
+      (async (): Promise<RealmRefusal> => ({
+        refused: 'not-implemented',
+        message: `${call} is not supported by this server`,
+      }));
+  }
+  return access as RealmAccess<C>;
+}
