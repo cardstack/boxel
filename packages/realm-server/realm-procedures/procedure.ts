@@ -1,30 +1,32 @@
-import type { Level } from '@cardstack/runtime-common/realm-procedures/clearance';
-import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
+import type {
+  BaseDescriptor,
+  Procedure,
+} from '@cardstack/runtime-common/realm-procedures/contract';
 import type {
   Requester,
   UserRequester,
 } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { ServerClearance, TargetKind } from './clearance.ts';
 
-// A realm-server route's work with HTTP taken out, as a realm's `Procedure`
-// (`runtime-common/realm-procedures/procedure.ts`) is a realm route's. It
-// takes the clearance the realm server's Clear granted (`clear.ts`), and the
-// collaborators it works with as its last argument, a host, so it is a free
-// function a test calls with no server mounted.
+// A realm-server route's work with HTTP taken out: the one `Procedure` shape
+// (`runtime-common/realm-procedures/contract.ts`) a realm route's procedure
+// has too, run under the clearance the realm server's Clear granted
+// (`clear.ts`). The collaborators it works with are its last argument, a
+// host, so it is a free function a test calls with no server mounted.
 //
-// Like a realm's procedure, it reads no credential, seeks no clearance,
-// builds no response and throws no refusal: a refusal is returned as a value
-// (ADR 055 §1.3). What fails rather than refuses (the Matrix server or the
-// database can't be read) throws, and the adapter words it as the route
-// does.
+// It reads no credential, seeks no clearance, builds no response and throws
+// no refusal: a refusal is returned as a value (ADR 055 §1.3). What fails
+// rather than refuses (the Matrix server or the database can't be read)
+// throws, and the adapter words it as the route does.
 //
 // `R` is the requester the procedure's posture admits: a user, unless the
 // posture opens the route to callers with no credential.
-export type ServerProcedure<I, O, H, R extends Requester = UserRequester> = (
-  input: I,
-  clearance: ServerClearance<R>,
-  host: H,
-) => Promise<O | Refusal>;
+export type ServerProcedure<
+  I,
+  O,
+  H,
+  R extends Requester = UserRequester,
+> = Procedure<I, O, ServerClearance<R>, H>;
 
 // How a realm-server route wants Clear to judge its caller, beside the level
 // it asks at. A route sets only the options it needs.
@@ -58,12 +60,9 @@ export interface ServerPosture {
   };
 }
 
-// What a realm-server procedure declares beside its code: its name, the
-// level it needs, what kind of target it names, and its posture. Its
-// registration reads all four from here (ADR 055 §1.2).
-export interface ServerOperationDescriptor {
-  name: string;
-  level: Level;
+// What a realm-server procedure declares beside its code: the name, level
+// and posture every descriptor has (`BaseDescriptor`), and what kind of
+// target it names. Its registration reads all four from here (ADR 055 §1.2).
+export interface ServerOperationDescriptor extends BaseDescriptor<ServerPosture> {
   target: TargetKind;
-  posture: ServerPosture;
 }
