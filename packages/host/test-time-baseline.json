@@ -1,15 +1,6 @@
 {
   "main": [
     {
-      "run": 47128719377,
-      "at": "2026-12-03T14:37:04Z",
-      "minutes": 192.4,
-      "slowestShard": 17.5,
-      "shards": 16,
-      "runsOn": true,
-      "indexCache": false
-    },
-    {
       "run": 47150206414,
       "at": "2026-12-03T16:24:33Z",
       "minutes": 193.5,
@@ -359,27 +350,18 @@
       "shards": 16,
       "runsOn": true,
       "indexCache": false
+    },
+    {
+      "run": 48437929903,
+      "at": "2026-12-10T00:14:32Z",
+      "minutes": 205.1,
+      "slowestShard": 20.4,
+      "shards": 16,
+      "runsOn": true,
+      "indexCache": false
     }
   ],
   "pullRequest": [
-    {
-      "run": 47443715199,
-      "at": "2026-12-04T23:04:42Z",
-      "minutes": 275.2,
-      "slowestShard": 26.4,
-      "shards": 16,
-      "runsOn": false,
-      "indexCache": false
-    },
-    {
-      "run": 47449407569,
-      "at": "2026-12-04T23:46:38Z",
-      "minutes": 266.1,
-      "slowestShard": 21.2,
-      "shards": 16,
-      "runsOn": false,
-      "indexCache": false
-    },
     {
       "run": 47457166486,
       "at": "2026-12-05T00:49:42Z",
@@ -2982,6 +2964,15 @@
       "minutes": null
     },
     {
+      "run": 48426058557,
+      "at": "2026-12-09T23:00:09Z",
+      "minutes": 280,
+      "slowestShard": 28.7,
+      "shards": 16,
+      "runsOn": true,
+      "indexCache": true
+    },
+    {
       "run": 48430196476,
       "at": "2026-12-09T23:24:47Z",
       "minutes": 274.5,
@@ -2989,6 +2980,15 @@
       "shards": 16,
       "runsOn": false,
       "indexCache": true
+    },
+    {
+      "run": 48436276473,
+      "at": "2026-12-10T00:03:52Z",
+      "minutes": 247.7,
+      "slowestShard": 25.6,
+      "shards": 16,
+      "runsOn": true,
+      "indexCache": false
     }
   ]
 }
