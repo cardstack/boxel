@@ -269,6 +269,7 @@ export async function explainOperation(
     question.search || question.list || question.unstored,
   );
   let target: OperationTarget | undefined;
+  let stored: StoredAs | undefined;
   if (asksOfRealm) {
     // A search and a listing run in a realm rather than on a card, so their
     // target names the realm. Refused only once the caller may read it, since
@@ -296,12 +297,14 @@ export async function explainOperation(
     );
     // A history operation reads a path whatever it holds now, a deleted one
     // included, so its target needn't exist.
-    if (
-      target.kind !== 'instance' ||
-      (!isRealmPathOperation(question.operation) &&
-        !(await exists(targetCore, target)))
-    ) {
+    if (target.kind !== 'instance') {
       throw noSuchTarget();
+    }
+    if (!isRealmPathOperation(question.operation)) {
+      stored = await storedAs(targetCore, target);
+      if (!stored) {
+        throw noSuchTarget();
+      }
     }
   }
   if (
@@ -453,6 +456,7 @@ export async function explainOperation(
     actor,
     acl,
     anonymous,
+    { asFile: stored === 'file' },
   );
   return { explanation: await answered(explanation) };
 }
@@ -1013,11 +1017,18 @@ async function explain(
   actor: ScopeCaller,
   acl: Acl,
   anonymous: ExplainAnonymous | undefined,
-  unstored?: {
-    url: string;
-    landing: LandingFor;
-    answer: Partial<PolicyExplanation>;
-  },
+  {
+    asFile,
+    unstored,
+  }: {
+    // The target is the file stored at its URL (see `storedAs`).
+    asFile?: boolean;
+    unstored?: {
+      url: string;
+      landing: LandingFor;
+      answer: Partial<PolicyExplanation>;
+    };
+  } = {},
 ): Promise<PolicyExplanation> {
   let base: PolicyExplanation = {
     ...unstored?.answer,
@@ -1068,7 +1079,10 @@ async function explain(
       target,
       question.operation,
       scope,
-      { landing: unstored?.landing ?? rootLanding(core, target) },
+      {
+        landing: unstored?.landing ?? rootLanding(core, target),
+        ...(asFile ? { asFile: true as const } : {}),
+      },
     ));
   } catch (e: unknown) {
     if (!isOperationFailure(e)) {
@@ -1331,24 +1345,33 @@ function admittedBy(
     : { admittedBy: { rule: policyRuleIndex, grant: grantIndex } };
 }
 
-// Whether the target is there to explain. A card is there when the index
-// holds a row for it, a row recording that it failed to index included: that
-// card exists, and the gate refuses it for the row it has. A file is there when
-// its bytes are.
-async function exists(
+type StoredAs = 'card' | 'file';
+
+// What the target is, or `undefined` where nothing is there to explain. A card
+// is there when the index holds a row for it, a row recording that it failed to
+// index included: that card exists, and the gate refuses it for the row it has.
+// A file is there when its bytes are.
+//
+// A path whose extension names a file def is a file. Any other path is a card
+// where the index holds one, and otherwise the file stored there, as a
+// verbatim write judges it: the extension table does not name every file a
+// realm stores (module source in `.js`, a `.css`). So a file is explained, and
+// gated, as the file it is whatever its extension, and a card id carrying a
+// dot is still the card.
+async function storedAs(
   core: OperationCore,
   target: OperationTarget & { kind: 'instance' },
-): Promise<boolean> {
+): Promise<StoredAs | undefined> {
   let url = new URL(target.url);
-  if (urlNamesFile(url)) {
-    try {
-      return (await core.openStoredFile(localPathFor(core, url))) !== undefined;
-    } catch {
-      return false;
+  if (!urlNamesFile(url)) {
+    let row = await core.indexQueryEngine.instance(url, {
+      includeErrors: true,
+    });
+    if (row) {
+      return 'card';
     }
   }
-  let row = await core.indexQueryEngine.instance(url, { includeErrors: true });
-  return row !== undefined;
+  return (await storedAt(core, localPathFor(core, url))) ? 'file' : undefined;
 }
 
 // ============================================================================
@@ -1410,8 +1433,12 @@ async function explainUnstored(
     { kind: 'instance', url: url.href.replace(/\.json$/, '') },
     { rootNamesIndexCard: true },
   );
-  if (stored.kind === 'instance' && (await exists(core, stored))) {
-    return await explain(core, stored, question, actor, acl, anonymous);
+  let storedKind =
+    stored.kind === 'instance' ? await storedAs(core, stored) : undefined;
+  if (stored.kind === 'instance' && storedKind) {
+    return await explain(core, stored, question, actor, acl, anonymous, {
+      asFile: storedKind === 'file',
+    });
   }
   return await explainUnstoredTarget(core, unstored, url, question, actor, acl);
 }
@@ -1547,9 +1574,7 @@ async function explainUnstoredCreate(
     );
   }
   return await explain(core, target, question, actor, acl, anonymous, {
-    url,
-    landing: async () => landing,
-    answer: { placement },
+    unstored: { url, landing: async () => landing, answer: { placement } },
   });
 }
 
