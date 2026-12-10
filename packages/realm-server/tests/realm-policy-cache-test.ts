@@ -423,6 +423,13 @@ module(basename(import.meta.filename), function (hooks) {
       module: rri(`${ELSEWHERE}submission`),
       name: 'Submission',
     };
+    // A `Survey` descends from `Submission`. Its `submit` is the one it
+    // inherits until a test gives it its own, and the realm holds no survey
+    // until a test adds one.
+    let survey: ResolvedCodeRef = {
+      module: rri(`${ELSEWHERE}survey`),
+      name: 'Survey',
+    };
     let definition = {
       type: 'card-def',
       codeRef: submission,
@@ -442,9 +449,34 @@ module(basename(import.meta.filename), function (hooks) {
         },
       },
     } as unknown as Definition;
-    let state = { settings: {} as Record<string, unknown> };
+    let state = {
+      settings: {} as Record<string, unknown>,
+      surveyHeld: false,
+      // The directory Survey's own `submit` declares, where it redeclares one.
+      surveyDirectory: undefined as
+        | { setting: string; default: string }
+        | undefined,
+    };
     let typeKey = (codeRef: ResolvedCodeRef) =>
       `${codeRef.module}/${codeRef.name}`;
+    let surveyDefinition = (): Definition => {
+      let inherited = (definition as unknown as { operations: any }).operations
+        .submit;
+      return {
+        ...definition,
+        codeRef: survey,
+        displayName: 'Survey',
+        operations: {
+          submit: state.surveyDirectory
+            ? { ...inherited, of: survey, directory: state.surveyDirectory }
+            : inherited,
+        },
+      } as unknown as Definition;
+    };
+    let held = () => [
+      typeKey(submission),
+      ...(state.surveyHeld ? [typeKey(survey)] : []),
+    ];
     let cache = new RealmPolicyCache({
       policyCard: async () => card,
       readCard: async (): Promise<IndexedInstanceSource> => ({
@@ -478,19 +510,30 @@ module(basename(import.meta.filename), function (hooks) {
         },
       }),
       resolveCodeRef: (codeRef) =>
-        codeRef.name === 'Submission' ? submission : undefined,
+        codeRef.name === 'Submission'
+          ? submission
+          : codeRef.name === 'Survey'
+            ? survey
+            : undefined,
       lookupDefinitionEntry: async (codeRef) => {
-        if (codeRef.name !== 'Submission') {
-          throw new FilterRefersToNonexistentTypeError(codeRef);
+        if (codeRef.name === 'Submission') {
+          return { definition, types: [typeKey(submission)] };
         }
-        return { definition, types: [typeKey(submission)] };
+        if (codeRef.name === 'Survey') {
+          return {
+            definition: surveyDefinition(),
+            types: [typeKey(survey), typeKey(submission)],
+          };
+        }
+        throw new FilterRefersToNonexistentTypeError(codeRef);
       },
       toURL: (identifier) => new URL(identifier),
       isPolicyCard: (types) => types.includes(typeKey(realmPolicyRef)),
       typeKey,
       realmURL: EDUCATION,
-      instanceTypesUnder: async () => [],
-      instanceTypeKeys: async () => [],
+      instanceTypesUnder: async (codeRef) =>
+        typeKey(codeRef) === typeKey(submission) ? held().sort() : [],
+      instanceTypeKeys: async () => held().sort(),
       realmSettings: async () => state.settings,
       revisitCard: async () => {},
     });
@@ -638,6 +681,60 @@ module(basename(import.meta.filename), function (hooks) {
           ),
           [],
           'a grant on the type directory the card lands in covers it',
+        );
+      });
+
+      test('a descendant the realm holds cards of is checked against the directory its own create declares, as its definition and the realm setting change', async function (assert) {
+        let { cache, state } = declaredDirectorySetup({
+          grantPaths: ['submissions/'],
+        });
+        assert.deepEqual(await directoryIssues(cache), [], 'no survey yet');
+
+        state.surveyHeld = true;
+        noteRealmIndexMoved(EDUCATION);
+        await until(
+          () => cache.stats.compiles === 2,
+          'the first survey recompiles the policy',
+        );
+        assert.deepEqual(
+          await directoryIssues(cache),
+          [],
+          'a survey whose `submit` is the one it inherits lands where its rule’s type’s does',
+        );
+
+        state.surveyDirectory = {
+          setting: 'surveyDirectory',
+          default: 'surveys/',
+        };
+        noteRealmIndexMoved(ELSEWHERE);
+        await until(
+          () => cache.stats.compiles === 3,
+          'the change to Survey’s definition recompiles the policy',
+        );
+        let policy = await cache.get();
+        assert.deepEqual(await directoryIssues(cache), [
+          { path: 'rules[0].grants[0].paths', names: 'surveys/Survey/' },
+        ]);
+        assert.true(
+          policy?.issues.some(
+            ({ code, message }) =>
+              code === 'grant-misses-declared-directory' &&
+              message.includes('as Survey declares it') &&
+              message.includes('`surveyDirectory`'),
+          ),
+          'the issue names the descendant and its setting',
+        );
+
+        state.settings = { surveyDirectory: 'submissions/surveys/' };
+        noteRealmIndexMoved(EDUCATION);
+        await until(
+          () => cache.stats.compiles === 4,
+          'the realm.json change recompiles the policy',
+        );
+        assert.deepEqual(
+          await directoryIssues(cache),
+          [],
+          'the setting moved Survey’s directory inside the grant’s paths',
         );
       });
     },
