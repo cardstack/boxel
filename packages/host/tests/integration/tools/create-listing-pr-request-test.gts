@@ -32,6 +32,7 @@ import { setupRenderingTest } from '../../helpers/setup';
 const testRealm2URL = 'http://test-realm/test2/';
 const testRealm3URL = 'http://test-realm/test3/';
 const testRealm4URL = 'http://test-realm/test4/';
+const testRealm5URL = 'http://test-realm/test5/';
 
 class StubRealmService extends RealmService {
   get defaultReadableRealm() {
@@ -48,7 +49,13 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
 
   let mockMatrixUtils = setupMockMatrix(hooks, {
     loggedInAs: '@testuser:localhost',
-    activeRealms: [testRealmURL, testRealm2URL, testRealm3URL, testRealm4URL],
+    activeRealms: [
+      testRealmURL,
+      testRealm2URL,
+      testRealm3URL,
+      testRealm4URL,
+      testRealm5URL,
+    ],
     autostart: true,
   });
 
@@ -101,7 +108,7 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
               'specs.0': { links: { self: `${testRealm2URL}Thing/one` } },
               'examples.0': { links: { self: `${testRealm3URL}Thing/two` } },
               'examples.1': {
-                links: { self: `${testRealm4URL}Thing/three` },
+                links: { self: `${testRealm5URL}Thing/three` },
               },
             },
             meta: { adoptsFrom: { module: '../listing', name: 'Listing' } },
@@ -195,7 +202,8 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
     // there, and names no realm for it.
     await setupIntegrationTestRealm({
       mockMatrixUtils,
-      realmURL: testRealm4URL,
+      realmURL: testRealm5URL,
+      enforcePermissions: true,
       permissions: {
         '@someone-else:localhost': ['read', 'write', 'realm-owner'],
       },
