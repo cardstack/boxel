@@ -212,7 +212,9 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
       },
     });
     // A private realm the submitter can't read: the walk reads nothing
-    // there, and names no realm for it.
+    // there, and names no realm for it. The realm judges the host's requests
+    // by its permissions, so it refuses the submitter as a deployed realm
+    // would.
     await setupIntegrationTestRealm({
       mockMatrixUtils,
       realmURL: testRealm5URL,
