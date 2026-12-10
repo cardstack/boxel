@@ -3708,16 +3708,6 @@
       ],
       "telemetry": []
     },
-    "40fc3a7cdb": {
-      "status": 200,
-      "headers": "b195c05a54",
-      "body": "<served application/vnd.api+json>",
-      "logs": [
-        "info realm:requests: <-- POST application/vnd.api+json <realm>/_run-commit-check",
-        "info realm:requests: --> POST application/vnd.api+json <realm>/_run-commit-check: 200 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "4103aa4a0b": {
       "status": 401,
       "headers": "f9d70d3041",
@@ -7708,6 +7698,17 @@
       ],
       "telemetry": []
     },
+    "9c3393bfce": {
+      "status": 403,
+      "headers": "c814fa5239",
+      "body": "Only Boxel commits an automation run's writes, once the run's script has finished",
+      "logs": [
+        "info realm:requests: <-- POST application/vnd.api+json <realm>/_run-commit-check",
+        "warn realm: run-token call POST <realm>/_run-commit-check refused: run <uuid>'s token isn't its commit token",
+        "info realm:requests: --> POST application/vnd.api+json <realm>/_run-commit-check: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
     "9c6cae791d": {
       "status": 400,
       "headers": "b75cd67d4a",
@@ -7821,16 +7822,6 @@
       "logs": [
         "info realm:requests: <-- POST application/json <realm>/_capabilities?token=REDACTED",
         "info realm:requests: --> POST application/json <realm>/_capabilities?token=REDACTED: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "a0284c275c": {
-      "status": 200,
-      "headers": "f992711a4b",
-      "body": "<served application/vnd.api+json>",
-      "logs": [
-        "info realm:requests: <-- POST application/vnd.api+json <realm>/_run-commit-check",
-        "info realm:requests: --> POST application/vnd.api+json <realm>/_run-commit-check: 200 dur=<n>"
       ],
       "telemetry": []
     },
@@ -12959,7 +12950,7 @@
         "automation run token: another realm": "959b40f6f7",
         "automation run token: finished run": "f91d8a4083",
         "automation run token: may only read this realm": "88e885c87b",
-        "automation run token: this realm": "817fb5fde6",
+        "automation run token: this realm": "9c3393bfce",
         "capture-URL token: reader": "9a06a293f5",
         "delegated session: reader, another realm": "b41d7691ca",
         "delegated session: reader, this realm": "c18ff1e4a8",
@@ -14011,7 +14002,7 @@
         "automation run token: another realm": "143f08799e",
         "automation run token: finished run": "e94e055a90",
         "automation run token: may only read this realm": "88e885c87b",
-        "automation run token: this realm": "f16207bbc4",
+        "automation run token: this realm": "9c3393bfce",
         "capture-URL token: reader": "9e00bcd1d1",
         "delegated session: reader, another realm": "df67cb44a1",
         "delegated session: reader, this realm": "c18ff1e4a8",
@@ -15063,7 +15054,7 @@
         "automation run token: another realm": "959b40f6f7",
         "automation run token: finished run": "f91d8a4083",
         "automation run token: may only read this realm": "88e885c87b",
-        "automation run token: this realm": "a0284c275c",
+        "automation run token: this realm": "9c3393bfce",
         "capture-URL token: reader": "9a06a293f5",
         "delegated session: reader, another realm": "b41d7691ca",
         "delegated session: reader, this realm": "c18ff1e4a8",
@@ -16115,7 +16106,7 @@
         "automation run token: another realm": "4179ca2387",
         "automation run token: finished run": "f91d8a4083",
         "automation run token: may only read this realm": "88e885c87b",
-        "automation run token: this realm": "a0284c275c",
+        "automation run token: this realm": "9c3393bfce",
         "capture-URL token: reader": "9a06a293f5",
         "delegated session: reader, another realm": "1687c89ec3",
         "delegated session: reader, this realm": "c18ff1e4a8",
@@ -17167,7 +17158,7 @@
         "automation run token: another realm": "143f08799e",
         "automation run token: finished run": "e94e055a90",
         "automation run token: may only read this realm": "88e885c87b",
-        "automation run token: this realm": "40fc3a7cdb",
+        "automation run token: this realm": "9c3393bfce",
         "capture-URL token: reader": "9e00bcd1d1",
         "delegated session: reader, another realm": "df67cb44a1",
         "delegated session: reader, this realm": "c18ff1e4a8",

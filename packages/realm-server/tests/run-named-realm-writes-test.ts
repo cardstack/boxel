@@ -26,6 +26,7 @@ import {
   mintRunCommitApplyToken,
 } from '../lib/run-token.ts';
 import {
+  runCommitTokenFor,
   createAutomationRunToken,
   createJWT,
   createVirtualNetwork,
@@ -150,7 +151,10 @@ module(basename(import.meta.filename), function (hooks) {
     let response = (await realm.handle(
       new Request(`${realm.url}${path.slice(1)}`, {
         method: 'POST',
-        headers: { Accept: JSONAPI, Authorization: `Bearer ${token}` },
+        headers: {
+          Accept: JSONAPI,
+          Authorization: `Bearer ${runCommitTokenFor(token)}`,
+        },
       }),
     ))!;
     let text = await response.text();
@@ -604,7 +608,7 @@ module(basename(import.meta.filename), function (hooks) {
     });
   });
 
-  test('a commit token reaches only the commit, and only a decided commit that hasn’t landed', async function (assert) {
+  test('an apply token reaches only the commit, and only a decided commit that hasn’t landed', async function (assert) {
     let { token, run } = await startRun();
     await stage(roster, token, 'people.txt', 'Ada\nGrace\n');
     let apply = applyToken(run);
