@@ -214,6 +214,7 @@ import {
 } from './diagnostic-session.ts';
 import {
   acceptedRenderSessionClaim,
+  carriesRealmAuthorityOutOfPlace,
   presentsAsRenderSession,
   renderSessionSecret,
   type RenderSessionClaim,
@@ -9705,8 +9706,8 @@ export class Realm {
   }
 
   // Whether a request is part of a render: one marked as a prerender's own
-  // fetch, or one made on a realm-authority session, which a realm's own
-  // render and a diagnostic session carry.
+  // fetch, or one made on a realm-authority session, which only a render
+  // session or a diagnostic session carries (`carriesRealmAuthorityOutOfPlace`).
   // A render reaches no `callApi` today: one in a `QUERY` batch is refused as
   // the wrong entry point, and a render session's `POST` batch as not a read.
   // The session half is kept as a second line of defence, should either of
@@ -15243,7 +15244,11 @@ export class Realm {
     let token: TokenClaims & { iat: number; exp: number };
 
     try {
-      token = this.#verifySession(tokenString);
+      token = this.#verifySession(tokenString, (reason) =>
+        warnRefusal(
+          `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), ${reason}`,
+        ),
+      );
       if (token.realmAuthority) {
         requestContext.realmAuthority = true;
       }
@@ -16218,9 +16223,14 @@ export class Realm {
   // Verifies a session presented to this realm: a diagnostic session or a
   // render session under its family's own key, any other under the realm
   // secret seed. The token's own claim picks the key, so one that claims to be
-  // of a family and is not fails verification.
+  // of a family and is not fails verification. A session of neither family
+  // that carries `realmAuthority` is refused as an invalid token
+  // (`carriesRealmAuthorityOutOfPlace`); `warnRefusal` is told why, so the
+  // main path logs it with the request while the public path, which answers
+  // without a token anyway, stays quiet.
   #verifySession(
     tokenString: string,
+    warnRefusal?: (reason: string) => void,
   ): TokenClaims & { iat: number; exp: number } {
     let claims = this.#adapter.verifyJWT(
       tokenString,
@@ -16230,6 +16240,12 @@ export class Realm {
           ? renderSessionSecret(this.#realmSecretSeed)
           : this.#realmSecretSeed,
     );
+    if (carriesRealmAuthorityOutOfPlace(claims)) {
+      warnRefusal?.(
+        `session for user ${claims.user} carries realmAuthority but is neither a render session nor a diagnostic session`,
+      );
+      throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
+    }
     return claims;
   }
 
