@@ -26,6 +26,7 @@ import {
   type AIBatchRequest,
   type AutomationRun,
   type DBAdapter,
+  type DefinitionLookup,
   type ReportRunChange,
   type VirtualNetwork,
 } from '@cardstack/runtime-common';
@@ -70,7 +71,10 @@ import { readPlatformSecret } from '../lib/platform-secrets.ts';
 import { verifyRunToken } from '../lib/run-token.ts';
 import { aiBatchSubmitsEnabled } from '../lib/ai-batch-submits-config.ts';
 import { runTokenOf } from '@cardstack/runtime-common/run-token';
-import { countRunCall } from '@cardstack/runtime-common/automation-run-limits';
+import {
+  countRunCall,
+  readRunDeclaration,
+} from '@cardstack/runtime-common/automation-run-limits';
 import {
   boxelCreditsText,
   creditsText,
@@ -182,7 +186,12 @@ async function readWebhookSigningSecret(
   }
 }
 
-export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
+export function handleSubmitAIBatch(
+  args: AIBatchHandlerArgs & {
+    // Reads the automation's card, whose `batchedAI` a submit needs on.
+    definitionLookup: DefinitionLookup;
+  },
+) {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
     let { dbAdapter, virtualNetwork } = args;
     let caller = await batchCaller(ctxt, args);
@@ -204,7 +213,25 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
       );
       return;
     }
-    if (!automation.capsSnapshot.batchedAI) {
+    // The automation opts in through its card (ADR 030 §1.1), and its payer
+    // agreed to it in the caps snapshot. The snapshot keeps `batchedAI` on
+    // after the card turns it off, so the card is read too: a pass that
+    // started before the card turned batching off can't submit a batch. A
+    // card with no indexed declaration to read was deleted or broken, which
+    // removes or pauses the automation and stops its runs, so the snapshot
+    // answers for it.
+    let card = automation.capsSnapshot.batchedAI
+      ? await readRunDeclaration({
+          dbAdapter,
+          definitionLookup: args.definitionLookup,
+          virtualNetwork,
+          automationId: run.automationId,
+        })
+      : undefined;
+    if (
+      !automation.capsSnapshot.batchedAI ||
+      (card?.ok && !card.declaration.batchedAI)
+    ) {
       await sendResponseForForbiddenRequest(
         ctxt,
         "This automation hasn't turned on batched AI, so its runs can't submit batches",

@@ -878,6 +878,7 @@ export function createRoutes(args: CreateRoutesArgs) {
       'run token',
       handleSubmitAIBatch({
         dbAdapter: args.dbAdapter,
+        definitionLookup: args.definitionLookup,
         realmSecretSeed: args.realmSecretSeed,
         virtualNetwork: args.virtualNetwork,
         matrixServerName: args.matrixClient.serverName,

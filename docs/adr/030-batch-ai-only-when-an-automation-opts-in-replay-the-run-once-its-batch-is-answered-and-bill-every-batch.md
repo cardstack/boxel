@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-10
 scope:
   - packages/host/app/lib/realm-runner/research.ts
@@ -106,6 +106,14 @@ cost OpenRouter reports, the same as a plain AI call, with no margin. A batch
 that ends with no reported cost MUST be billed at the batch price of its
 requests, estimated at submit.
 
+A submit counts only once OpenRouter's answer names its batch and the run's
+journal is kept. A submit whose outcome is unknown (no answer, a server
+error, or an answer with no batch id) MUST count as refused: the pass sends
+the requests at the normal price and goes on. The realm server MUST record
+each submit before sending it, and MUST report one whose outcome stays
+unknown for an operator to look up; a batch an operator records that way is
+billed as any batch is.
+
 Wherever the platform bounds a run's AI spending before a request is sent (a
 run's caps, its payer's minimum balance and its estimate), each batched
 request MUST count at twice the most it can cost at the normal price: once
@@ -166,7 +174,8 @@ answered or the script makes a call the journal doesn't hold. A pass that
 ends with journaled calls the script never made MUST end the run as an error
 that says the script took another path, and MUST NOT commit. A later pass
 whose script isn't the one its earlier passes ran MUST end the run the same
-way. The script's clock MUST read the time the run's first pass started, plus the time spent in
+way. A pass stopped by the run's time limit MUST end the run at its time
+limit, whatever journaled calls it never reached. The script's clock MUST read the time the run's first pass started, plus the time spent in
 the current pass, so a script that names the date in a request asks the same
 thing again.
 
@@ -331,7 +340,3 @@ case, batches exactly as one that names none.
 - Temporal, [Workflow execution](https://docs.temporal.io/workflow-execution):
   a workflow resumes by replaying its code against its event history, and
   its code must be deterministic for the replay to reach the same state.
-
-## 5. Remediation
-
-Known gaps are listed in [remediation/030.md](remediation/030.md).

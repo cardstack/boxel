@@ -25,6 +25,7 @@ import {
   getAutomationRun,
   finishAutomationRun,
   startAutomationRunAttempt,
+  keepRunJournalAndBase,
   logger,
   param,
   query,
@@ -106,7 +107,7 @@ import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 import { runCostCeiling } from '../lib/automation-estimate.ts';
 import { buildAdmitSpending } from '../lib/automation-spending.ts';
 import { meteredChargesFor } from '../lib/metered-charge.ts';
-import { buildMintRunToken } from '../lib/run-token.ts';
+import { buildMintRunToken, mintRunToken } from '../lib/run-token.ts';
 
 // An automation run's admission: before a run costs anything, the worker
 // checks the automation's row, the person the run acts as, the script, every
@@ -1865,6 +1866,51 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('a later pass whose person’s sessions are revoked once its script has finished, before its commit, puts the run back to waiting rather than ending it', async function (assert) {
+    await switchOn(BATCHED);
+    let run = await pendAgain(
+      await waitOnBatch(await newRun(BATCHED, { trigger: 'nightly' })),
+    );
+    let finished = false;
+
+    let result = await attempt(run, {
+      reservationId: 8,
+      answer: async (input) => {
+        await stageRunOverlayFile(
+          dbAdapter,
+          { runId: run.id, attempt: 8, grantedRealm: '' },
+          'out/second-pass.txt',
+          new TextEncoder().encode('never lands'),
+          10,
+        );
+        finished = true;
+        return completes(input);
+      },
+      // The run's change is reported once its script's end is recorded,
+      // right before its commit: the revocation lands between the two.
+      reportRunChange: async () => {
+        if (!finished) {
+          return;
+        }
+        finished = false;
+        await revokeSessionsAt(OWNER, Math.floor(Date.now() / 1000) + 10);
+      },
+    });
+
+    assert.deepEqual(result, { state: 'waiting', reason: 'session-revoked' });
+    let held = (await getAutomationRun(dbAdapter, run.id))!;
+    assert.deepEqual(
+      [held.state, held.overlayBaseAttempt, held.committedAt ?? null],
+      ['waiting', 7, null],
+      'the run waits with the base its batch left, and nothing is committed',
+    );
+    assert.deepEqual(
+      await stagedFiles(run.id),
+      ['7:out/first-pass.txt'],
+      'nothing the pass staged lands, and the base stays',
+    );
+  });
+
   test('a later pass whose person’s sessions are revoked while its script runs puts the run back to waiting with its base, rather than ending it', async function (assert) {
     await switchOn(BATCHED);
     let run = await pendAgain(
@@ -2067,6 +2113,55 @@ module(basename(import.meta.filename), function (hooks) {
       [Number(batch.unreadable_count), batch.retry_at],
       [0, null],
       'the batch gets no backoff',
+    );
+  });
+
+  test('an attempt that takes a pass over right after its batch submit keeps the run’s job input when it puts the run back to waiting', async function (assert) {
+    await switchOn(BATCHED);
+    let run = await newRun(BATCHED);
+    let started = await startAutomationRunAttempt(dbAdapter, run.id, 7);
+    if (started.kind !== 'run') {
+      throw new Error(`expected the attempt to run, got ${started.kind}`);
+    }
+    // The first pass submitted its batch, which kept its journal and base,
+    // and its worker stopped before it waited the run.
+    await sentBatch(started.run);
+    assert.true(
+      await keepRunJournalAndBase(dbAdapter, run.id, 7, JOURNAL),
+      'the submit kept the journal and base',
+    );
+    assert.strictEqual(
+      (await getRunJournal(dbAdapter, run.id))?.jobInput,
+      null,
+      'the submit keeps no job input',
+    );
+
+    let result = await attempt(run, {
+      reservationId: 8,
+      answer: (input) => ({
+        state: 'waiting',
+        batchNotDue: true,
+        ...(input.replayFrom ? { replayedFrom: input.replayFrom } : {}),
+      }),
+    });
+
+    assert.deepEqual(result, { state: 'waiting', reason: 'batch-not-due' });
+    let journal = await getRunJournal(dbAdapter, run.id);
+    assert.strictEqual(
+      journal?.jobInput?.triggerKind,
+      'manual',
+      'the run keeps its job’s input, so its next pass starts as a Run now',
+    );
+    assert.strictEqual(journal?.jobInput?.runId, run.id);
+    assert.notStrictEqual(
+      journal?.scriptHash,
+      null,
+      'and the hash of the script its passes run',
+    );
+    assert.deepEqual(
+      journal?.entries,
+      JOURNAL,
+      'the journal the batch carried is kept as it was',
     );
   });
 
@@ -2394,6 +2489,76 @@ module(basename(import.meta.filename), function (hooks) {
       'a pass that has used its time is over',
     );
     assert.strictEqual(calls.length, 0, 'the script never ran');
+  });
+
+  test('the realm server refuses a batch submit once the card turns batched AI off, though the caps snapshot still has it on', async function (assert) {
+    let submitsEnabled = process.env.AI_BATCH_SUBMITS_ENABLED;
+    process.env.AI_BATCH_SUBMITS_ENABLED = 'true';
+    let original = automationCard(BATCHED, {
+      caps: SPENDING_CAPS,
+      batchedAI: true,
+    })[`${BATCHED}.json`];
+    try {
+      await switchOn(BATCHED);
+      let pending = await newRun(BATCHED, { trigger: 'nightly' });
+      let started = await startAutomationRunAttempt(dbAdapter, pending.id, 1);
+      if (started.kind !== 'run') {
+        throw new Error(`expected the attempt to run, got ${started.kind}`);
+      }
+      let token = mintRunToken({
+        realmSecretSeed,
+        run: started.run,
+        realmURL: realm.url,
+        readRealms: [],
+        writesCap: 10,
+        realmServerURL: new URL('/', realm.url).href,
+        timeLimitSeconds: 600,
+      });
+      let submit = () =>
+        request
+          .post('/_ai-batches')
+          .set('Accept', 'application/json')
+          .set('Content-Type', 'application/json')
+          .set('Authorization', `Bearer ${token}`)
+          .send({
+            model: 'openai/gpt-4o-mini',
+            deadlineSeconds: 3600,
+            requests: [
+              {
+                customId: 'r1',
+                body: { messages: [{ role: 'user', content: 'hi' }] },
+              },
+            ],
+            journal: [{ method: 'resolve', args: '[{}]', customId: 'r1' }],
+          });
+      let optedIn = await submit();
+      assert.notOk(
+        optedIn.text.includes("hasn't turned on batched AI"),
+        `a card with batched AI on passes the opt-in: ${optedIn.status} ${optedIn.text}`,
+      );
+
+      let doc = JSON.parse(original);
+      delete doc.data.attributes.batchedAI;
+      await realm.write(`${BATCHED}.json`, JSON.stringify(doc, null, 2));
+      assert.true(
+        (await getAutomation(dbAdapter, automationId(BATCHED)))?.capsSnapshot
+          .batchedAI,
+        'the caps snapshot still has batched AI on',
+      );
+      let optedOut = await submit();
+      assert.strictEqual(optedOut.status, 403, optedOut.text);
+      assert.true(
+        optedOut.text.includes("hasn't turned on batched AI"),
+        optedOut.text,
+      );
+    } finally {
+      await realm.write(`${BATCHED}.json`, original);
+      if (submitsEnabled === undefined) {
+        delete process.env.AI_BATCH_SUBMITS_ENABLED;
+      } else {
+        process.env.AI_BATCH_SUBMITS_ENABLED = submitsEnabled;
+      }
+    }
   });
 
   test('a pass batches only for a run, not a Preview, whose card and automation both turn batched AI on, while the run has batches left, and a pass of such a card that can’t batch says why', async function (assert) {

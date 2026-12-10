@@ -30,6 +30,7 @@ import {
   revokeUserSessions,
   VirtualNetwork,
   type AutomationRun,
+  type DefinitionLookup,
 } from '@cardstack/runtime-common';
 import {
   recordAutomationRunAdmitted,
@@ -2360,6 +2361,9 @@ module(basename(import.meta.filename), function () {
           '/_ai-batches',
           handleSubmitAIBatch({
             dbAdapter,
+            // The test realm indexes no automation card, so the caps
+            // snapshot answers for the opt-in.
+            definitionLookup: {} as DefinitionLookup,
             realmSecretSeed,
             virtualNetwork,
             matrixServerName: 'localhost',

@@ -8,6 +8,7 @@ import {
   finishAutomationRun,
   getAutomationRun,
   insertPermissions,
+  param,
   query,
   recordAIBatch,
   recordAutomationRunCommitted,
@@ -791,6 +792,53 @@ module(basename(import.meta.filename), function (hooks) {
         outcomes.map((o) => [o.kind, 'run' in o ? o.run.id : undefined]),
         [['ended', run.id]],
         'it does not stay running for good',
+      );
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, run.id))?.errorReason,
+        JOB_LOST_REASON,
+      );
+    });
+
+    test("a paused automation's lost running pass that has sent nothing out of the realm goes back to waiting", async function (assert) {
+      await switchOn();
+      let run = await lostWaitedRun(await noonRun());
+      let start = await startAutomationRunAttempt(dbAdapter, run.id, 2);
+      assert.strictEqual(start.kind, 'run');
+      await query(dbAdapter, [
+        `UPDATE automations SET state = 'paused', pause_reason = 'requested'`,
+      ]);
+
+      let outcomes = (await reconcile(NOON + 10 * 60)).lostRuns;
+
+      assert.deepEqual(
+        outcomes.map((o) => [o.kind, 'run' in o ? o.run.id : undefined]),
+        [['held', run.id]],
+      );
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, run.id))?.state,
+        'waiting',
+      );
+    });
+
+    test("a paused automation's lost running pass that sent a call out of the realm is ended, since its replay would send it again", async function (assert) {
+      await switchOn();
+      let run = await lostWaitedRun(await noonRun());
+      let start = await startAutomationRunAttempt(dbAdapter, run.id, 2);
+      assert.strictEqual(start.kind, 'run');
+      await query(dbAdapter, [
+        'UPDATE automation_runs SET pass_sent_out = true WHERE id =',
+        param(run.id),
+      ]);
+      await query(dbAdapter, [
+        `UPDATE automations SET state = 'paused', pause_reason = 'requested'`,
+      ]);
+
+      let outcomes = (await reconcile(NOON + 10 * 60)).lostRuns;
+
+      assert.deepEqual(
+        outcomes.map((o) => [o.kind, 'run' in o ? o.run.id : undefined]),
+        [['ended', run.id]],
+        'it is not put back to waiting',
       );
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, run.id))?.errorReason,

@@ -332,7 +332,10 @@ async function reconcileLostRun(
     // A run that has waited on a batch, and whose next pass's job is lost.
     // While its automation is stopped it waits again; otherwise it is
     // enqueued again or ended as any lost run is, so a pass whose jobs keep
-    // being lost can't go round for good.
+    // being lost can't go round for good. A lost pass that started is held
+    // only while holding it sends nothing twice (`holdWaitedAutomationRuns`);
+    // one that has sent a `callApi` call or an AI request its journal doesn't
+    // hold ends as a lost running run does (ADR 030 §1.6).
     let waited = run.overlayBaseAttempt !== null;
     if (
       waited &&
@@ -343,7 +346,12 @@ async function reconcileLostRun(
       let [held] = await holdWaitedAutomationRuns(txQuery, automationId, {
         runId,
       });
-      return held ? ({ kind: 'held', run: held } as const) : undefined;
+      if (held) {
+        return { kind: 'held', run: held } as const;
+      }
+      if (run.state !== 'running') {
+        return undefined;
+      }
     }
     if (row.reconciled_at != null) {
       return await end(
