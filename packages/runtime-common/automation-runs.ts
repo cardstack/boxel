@@ -515,7 +515,7 @@ export async function startAutomationRunAttempt(
           started.version_capability_key != null
         ) {
           let [readmitting] = await txQuery([
-            'UPDATE automation_runs SET admitted_at = NULL, version_key = NULL, version_call_api_calls = NULL, version_capability_key = NULL, version_caps = NULL, version_operations = NULL WHERE id =',
+            'UPDATE automation_runs SET admitted_at = NULL, version_capability_key = NULL, version_caps = NULL, version_operations = NULL WHERE id =',
             param(id),
             'RETURNING *',
           ]);
@@ -574,11 +574,7 @@ export async function recordAutomationRunVersion(
   operations: readonly AutomationOperationDeclaration[],
 ): Promise<AutomationRun | undefined> {
   return await updateOwned(dbAdapter, id, attempt, [
-    'version_key =',
-    param(version.versionKey),
-    ', version_call_api_calls =',
-    param(version.callApiCalls),
-    ', version_capability_key =',
+    'version_capability_key =',
     param(version.capability.key),
     ', version_caps =',
     param(JSON.stringify(version.capability.caps)),
@@ -1376,7 +1372,7 @@ export async function automationRunHoldsOnRefusal(
 // keeps an attempt that ran it from taking it again.
 const WAITING_RUN: Expression = [
   "state = 'waiting', pass_started_at = NULL, admitted_at = NULL, script_ended_at = NULL, passes_tab_ms = prerender_tab_ms, pass_sent_out = false,",
-  'version_key = NULL, version_call_api_calls = NULL, version_capability_key = NULL, version_caps = NULL, version_operations = NULL,',
+  'version_capability_key = NULL, version_caps = NULL, version_operations = NULL,',
   'credit_hold_released_at = CASE WHEN cost_ceiling_credits IS NULL THEN credit_hold_released_at ELSE now() END',
 ];
 
