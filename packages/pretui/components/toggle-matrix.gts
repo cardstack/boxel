@@ -766,19 +766,19 @@ export class ToggleMatrix extends Component<ToggleMatrixSignature> {
         }
         .pretui-tm[data-tone='neutral'] {
           --pretui-tm-tone: var(--foreground);
-          --pretui-tm-on: var(--pretui-on-neutral, var(--background));
+          --pretui-tm-on: var(--background);
         }
         .pretui-tm[data-tone='info'] {
-          --pretui-tm-tone: var(--pretui-info, var(--boxel-blue));
-          --pretui-tm-on: var(--pretui-on-info, var(--background));
+          --pretui-tm-tone: var(--info);
+          --pretui-tm-on: var(--info-foreground);
         }
         .pretui-tm[data-tone='success'] {
-          --pretui-tm-tone: var(--success, var(--boxel-success));
-          --pretui-tm-on: var(--pretui-on-success, var(--background));
+          --pretui-tm-tone: var(--success);
+          --pretui-tm-on: var(--success-foreground);
         }
         .pretui-tm[data-tone='warning'] {
-          --pretui-tm-tone: var(--warning, var(--boxel-warning));
-          --pretui-tm-on: var(--pretui-on-warning, var(--background));
+          --pretui-tm-tone: var(--warning);
+          --pretui-tm-on: var(--warning-foreground);
         }
         .pretui-tm[data-tone='danger'] {
           --pretui-tm-tone: var(--destructive);

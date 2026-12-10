@@ -180,7 +180,7 @@ export class CtaBand extends Component<CtaBandSignature> {
            else in this stylesheet knows a hue. ── */
         .pretui-cta[data-tone='neutral'] {
           --pretui-tone: var(--foreground);
-          --pretui-tone-on: var(--pretui-on-neutral, var(--background));
+          --pretui-tone-on: var(--background);
         }
         .pretui-cta[data-tone='primary'] {
           --pretui-tone: var(--primary);
@@ -258,8 +258,9 @@ export class CtaBand extends Component<CtaBandSignature> {
           box-shadow: 0 0 0 1px
             color-mix(in oklch, var(--pretui-tone) 40%, var(--border));
         }
-        /* 60% amber into a light foreground falls below 4.5:1 on the dark
-           tinted surface; the theme's ink holds in both modes. */
+        /* On the dark tint the 60% mix misses 4.5:1 for info, success,
+           danger, and attention. Attention reads the theme's ink, which
+           holds in both modes. */
         .pretui-cta[data-tone='attention'][data-appearance='filled'],
         .pretui-cta[data-tone='attention'][data-appearance='filled-outlined'] {
           --pretui-band-ink: var(--attention-ink);

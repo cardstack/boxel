@@ -50,9 +50,9 @@ No APG pattern. A Result is a section with a heading, and it is only as good as 
 
 ## Theming
 
-`--pretui-result-hue` (set from the status: `--success`, `--info`, `--warning` or `--destructive`), `--pretui-result-code-size` (the numerals, default 4.5rem), `--pretui-chip-mix` (the disc tint, shared with **Chip**), `--font-serif` (title and numerals), `--text-heading`, `--text-ui-md`, `--foreground`, `--muted-foreground`, `--card`, `--border`, and `--space-2` / `--space-3` / `--space-6` / `--space-9` for rhythm.
+`--pretui-result-hue` (set from the status: `--success`, `--info`, `--warning` or `--destructive`), `--pretui-result-ink` (the matching `--*-ink`, which colors an `icon` block), `--pretui-result-code-size` (the numerals, default 4.5rem), `--pretui-chip-mix` (the disc tint, shared with **Chip**), `--font-serif` (title and numerals), `--text-heading`, `--text-ui-md`, `--foreground`, `--muted-foreground`, `--card`, `--border`, and `--space-2` / `--space-3` / `--space-6` / `--space-9` for rhythm.
 
-A theme changes every Result through the four status hues and the chip mix, the same knobs that retune Chip. The centered layout, the 3.5rem disc and the description's 44ch measure are fixed.
+A theme changes every Result through the four status hues, their `--*-ink` partners (the icon), and the chip mix, the same knobs that retune Chip. The centered layout, the 3.5rem disc and the description's 44ch measure are fixed.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 
