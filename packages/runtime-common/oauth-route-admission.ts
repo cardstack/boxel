@@ -72,6 +72,23 @@ export function realmPermissionCeiling(
       : undefined;
 }
 
+// The scopes each scope includes, by name: a scope whose realm permission is
+// `write` includes each scope whose realm permission is `read`, since a
+// `write` ceiling reads as well (ADR 021 §1.3). A scope with no realm
+// permission includes none and is included by none.
+export function includedScopes(
+  scopes: readonly OAuthScope[],
+): Record<string, string[]> {
+  let reading = scopes
+    .filter(({ realmPermission }) => realmPermission === 'read')
+    .map(({ name }) => name);
+  return Object.fromEntries(
+    scopes
+      .filter(({ realmPermission }) => realmPermission === 'write')
+      .map(({ name }) => [name, reading]),
+  );
+}
+
 // The route a request reached, as its router registered it, after any method
 // override (§1.3). On the realm server a HEAD request reaches the GET route
 // registered for its path. In a realm, `mimeType` names the route's MIME type,
@@ -99,6 +116,24 @@ export function admitsRoute(
     return { admitted: true };
   }
   return { admitted: false, scopes: admitting };
+}
+
+// Whether `level`, what a call asks of a realm, is more than `ceiling`, the
+// most the caller's scopes allow there (`realmPermissionCeiling`, capped for
+// a tab token by `oauthTabPermissionCeiling`). Nothing allows administering a
+// realm, and a caller whose scopes allow nothing is over every ceiling. The
+// one statement of the ceiling: Clear decides it here, and a re-ask after
+// Clear reads the ceiling Clear recorded through it rather than deciding
+// again (ADR 056 §1.3, §1.4).
+export function exceedsCeiling(
+  ceiling: 'read' | 'write' | undefined,
+  level: 'read' | 'write' | 'administer',
+): boolean {
+  return (
+    level === 'administer' ||
+    !ceiling ||
+    (level === 'write' && ceiling !== 'write')
+  );
 }
 
 function matches(mapped: OAuthRoute, route: SelectedRoute): boolean {

@@ -13,12 +13,14 @@ import type {
   ServedRealm,
 } from '@cardstack/runtime-common';
 import {
+  effectiveHasError,
   executableExtensions,
   resolveHostRoute,
   fetchRealmPermissions,
   hasExtension,
   logger,
   param,
+  prerenderedJoin,
   query,
   RealmPaths,
   unavailableRouteMayAnswer,
@@ -405,6 +407,35 @@ export async function isIndexedCardInstance(
   }
 
   return true;
+}
+
+// Whether the card at `cardURL` is in an error state in the index, so no
+// page can be built from it: its index visit failed, or its current render
+// did. A render error is on `prerendered_html`, beside the last good markup
+// it keeps, so the index row alone does not show it.
+export async function isCardInstanceInError(
+  cardURL: URL,
+  deps: RealmRoutingDeps,
+): Promise<boolean> {
+  let candidates = indexURLCandidates(cardURL);
+  if (candidates.length === 0) {
+    return false;
+  }
+  let rows = await query(deps.dbAdapter, [
+    `
+      SELECT 1
+      FROM boxel_index AS i ${prerenderedJoin()}
+      WHERE i.type = 'instance'
+        AND i.is_deleted IS NOT TRUE
+        AND ${effectiveHasError()}
+        AND
+      `,
+    ...indexCandidateExpressions(candidates, 'i'),
+    `
+      LIMIT 1
+    `,
+  ]);
+  return rows.length > 0;
 }
 
 export async function hasExtensionlessSourceModule(

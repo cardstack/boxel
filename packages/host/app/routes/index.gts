@@ -10,6 +10,7 @@ import stringify from 'safe-stable-stringify';
 
 import {
   HOST_APP_QUERY_PARAMS,
+  isCardErrorJSONAPI,
   isRedirectRoutingRule,
 } from '@cardstack/runtime-common';
 import { isFileDefInstance } from '@cardstack/runtime-common/code-ref';
@@ -516,8 +517,19 @@ export default class Card extends Route {
     let stackItems = this.hostModeStateService.stackItems;
     let headCardId =
       stackItems.length > 0 ? stackItems[stackItems.length - 1] : primaryCardId;
+    // A page whose card is not found or failed shows the realm's 404 or
+    // 500 page, so the page's head, its title included, is that card's.
+    let statusCardId =
+      stackItems.length === 0 && model
+        ? this.hostModeService.statusCardIdFor(
+            primaryCardId,
+            isCardErrorJSONAPI(model) ? model : undefined,
+          )
+        : undefined;
 
-    await this.hostModeService.updateHeadTemplate(headCardId);
+    await this.hostModeService.updateHeadTemplate(statusCardId ?? headCardId, {
+      statusPage: Boolean(statusCardId),
+    });
   }
 
   private async resolvePathToStackItem(

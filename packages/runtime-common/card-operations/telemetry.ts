@@ -335,6 +335,7 @@ export type PolicyDecisionReason =
   | 'non-grantable'
   | 'query-lane'
   | 'authorization-infrastructure'
+  | 'automation-script'
   | 'unmatchable-target'
   | 'no-grant'
   | 'outside-paths'

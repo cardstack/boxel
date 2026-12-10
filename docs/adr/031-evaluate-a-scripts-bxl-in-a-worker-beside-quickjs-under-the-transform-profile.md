@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-10
 scope:
   - packages/host/app/lib/realm-runner/transform*
@@ -88,7 +88,3 @@ program meets.
   transforms two sets of rules.
 - **A worker per call.** Every call pays the worker's start-up and BXL's
   load.
-
-## 4. Remediation
-
-Known gaps are listed in [remediation/031.md](remediation/031.md).

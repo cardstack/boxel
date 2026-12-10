@@ -373,7 +373,7 @@ Each place's readings are their own population: the local stack, staging and pro
 | staging    |            5 |                          1 / 1 / 3                           |    5120 MiB |                454 MB |
 | production |            5 |                          1 / 1 / 3                           |   10240 MiB |               1222 MB |
 
-`WORKER_AUTOMATION_PRIORITY_COUNT` is an SSM parameter the infra repo's boxel-worker config creates at 1 and then leaves to the console, like `WORKER_ALL_PRIORITY_COUNT` and `WORKER_HIGH_PRIORITY_COUNT`. The task count is the worker service's desired count, which Terraform doesn't change after it creates the service; set it with `aws ecs update-service --desired-count`. A change to the workers per task or the task memory also changes `PRICING_WORKER_TASK_PROCESSES` and `PRICING_WORKER_TASK_MEMORY_GB`, which Terraform doesn't update after creating them: edit them in the same deploy (see the `pricing` skill).
+`WORKER_AUTOMATION_PRIORITY_COUNT` is an SSM parameter the infra repo's boxel-worker config creates at 1 and then leaves to the console, like `WORKER_ALL_PRIORITY_COUNT` and `WORKER_HIGH_PRIORITY_COUNT`. The task count is the worker service's desired count, which Terraform doesn't change after it creates the service; set it with `aws ecs update-service --desired-count`. A change to the workers per task also changes `PRICING_WORKER_TASK_PROCESSES`, which Terraform doesn't update after creating it: edit it in the same deploy. A change to the task memory reaches `PRICING_WORKER_TASK_MEMORY_GB` at the next apply of the infra repo's boxel-realm-server config, which reads the worker's task definition; never edit it in the console (see the `pricing` skill).
 
 Why these values:
 
