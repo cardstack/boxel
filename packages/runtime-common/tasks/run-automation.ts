@@ -51,6 +51,7 @@ import { chargeAutomationRun } from '../automation-run-charge.ts';
 import {
   addAutomationRunTabTime,
   finishAutomationRun,
+  automationRunHoldsOnRefusal,
   getAutomationRun,
   returnAutomationRunToWaiting,
   recordAutomationRunAdmitted,
@@ -64,6 +65,7 @@ import {
   type AutomationRunOutcome,
 } from '../automation-runs.ts';
 import type { DBAdapter } from '../db.ts';
+import { isSessionRevoked } from '../db-queries/user-queries.ts';
 import type { MeteredCharges } from '../metered-charges.ts';
 import type { DefinitionLookup } from '../definition-lookup.ts';
 import { dbAdapterQuerier, param, query } from '../expression.ts';
@@ -108,6 +110,15 @@ export type MintRunToken = (args: {
   // commit's files. Such a token admits only `/_run-commit`, and outlasts
   // the run's time limit.
   applyOnly?: { attempt: number };
+  // Mints the token the worker commits the run's writes with instead: it
+  // admits only `/_run-commit` and `/_run-commit-check`, and the run's tab
+  // never holds it (ADR 025 §1.4).
+  commit?: boolean;
+  // When the token is minted, in milliseconds since the epoch; now when
+  // absent. The run token and its commit token share one, so a revocation of
+  // the identity's sessions after the run token was minted refuses the
+  // commit too.
+  now?: number;
 }) => string;
 
 // The realms a run's cards' modules load from, which its token lets it read.
@@ -125,6 +136,10 @@ export const BATCH_UNREADABLE_REASON = 'batch-unreadable';
 export const BATCH_NOT_DUE_REASON = 'batch-not-due';
 // Why a run that waited on a batch ended when its script changed meanwhile.
 export const SCRIPT_CHANGED_REASON = 'script-changed';
+// Why a run ended when its tab answered that its script finished, or that it
+// sent a batch to wait on, and the host's report through the tab's run
+// channel didn't confirm it.
+export const SCRIPT_END_UNCONFIRMED_REASON = 'script-end-unconfirmed';
 
 // How many times a commit is sent again when a write was staged while it
 // started (`overlay-changed`).
@@ -352,6 +367,17 @@ async function attemptRun(
   let run = start.run;
   let fail = (reason: string, message: string) =>
     finish(ctx, tag, runId, attempt, { state: 'error', reason, message });
+  // The page answered how the script ended, and the host's own report
+  // through the tab's run channel didn't confirm it. Page code in the run's
+  // tab can write the page's answer while the script runs, so nothing the
+  // run staged lands, or becomes the base of a later pass (ADR 025 §1.4). A
+  // channel that couldn't be read, or a prerender server that sends no
+  // report, ends a run here too, so the message says only what is known.
+  let failUnconfirmedEnd = (claimed: string) =>
+    fail(
+      SCRIPT_END_UNCONFIRMED_REASON,
+      `The run's tab answered that its script ${claimed}, and Boxel couldn't confirm it, so nothing the run wrote was saved`,
+    );
   // An earlier run's commit decided for every realm together lands before
   // this run reads anything, so this run never works from realms missing
   // those writes, and its own writes never land under the older ones.
@@ -629,6 +655,7 @@ async function attemptRun(
         access === 'write' && (!agreedWrites || agreedWrites.has(realm)),
     )
     .map(({ realm }) => realm as string);
+  let mintedAt = Date.now();
   let token = ctx.mintRunToken({
     run,
     realmURL,
@@ -637,7 +664,27 @@ async function attemptRun(
     writeRealms,
     writesCap: caps.writes,
     timeLimitSeconds,
+    now: mintedAt,
   });
+  // The token the worker commits with: the run token's claims and issue
+  // time, admitted only at the realms' commit routes, which admit no token
+  // the tab holds. The worker keeps it and never hands it to the tab, so
+  // page code in the run's tab holds no token that commits the run's writes
+  // (ADR 025 §1.4).
+  let commitToken = ctx.mintRunToken({
+    run,
+    realmURL,
+    readRealms: [],
+    grantedRealms,
+    writeRealms,
+    writesCap: caps.writes,
+    timeLimitSeconds,
+    commit: true,
+    now: mintedAt,
+  });
+  // No earlier than the token's own issue time, which is in whole seconds:
+  // a revocation after it refuses the token's calls.
+  let tokenIssuedBy = Math.floor(Date.now() / 1000);
   let redact = (text: string) => text.split(token).join('[REDACTED]');
 
   // The script: read with the run's token, so the read is the run's own and
@@ -845,10 +892,14 @@ async function attemptRun(
       timeoutMs: remainingMs + AUTOMATION_TAB_GRACE_MS,
       tabWaitMs: remainingMs,
     });
-    tabMs = Math.max(
-      0,
-      Math.min(renderTabMs(result?.meta, tabStartedAt), remainingMs),
-    );
+    // A call answered with `tabWait` got no tab, so it held none: the wait
+    // for a tab is not tab time, whatever measure the answer carries.
+    tabMs = result?.tabWait
+      ? 0
+      : Math.max(
+          0,
+          Math.min(renderTabMs(result?.meta, tabStartedAt), remainingMs),
+        );
     await addTabTime(ctx, runId, tabMs);
     outcome = outcomeOf(result, redact, run.actsAs);
   } catch (e: any) {
@@ -866,6 +917,36 @@ async function attemptRun(
   emitAutomationRunEvent(() =>
     scriptEvent(ids, tabStartedAt, tabMs, answered, answer),
   );
+  if (waited) {
+    // A call the pass made was refused for a key approval, or for the person
+    // the run acts as losing direct write or their sessions, and the realm server put the run back to waiting rather than ending it
+    // (`holdWaitedAutomationRunOnRefusal`), which stopped the script. Nothing
+    // the pass staged lands, whatever the tab answered.
+    let current = await getAutomationRun(dbAdapter, runId);
+    if (current?.state === 'waiting' && current.attempt === attempt) {
+      log.info(`${tag} held: a call its pass made was refused`);
+      return { state: 'waiting' };
+    }
+  }
+  if (
+    waited &&
+    (await isSessionRevoked(dbAdapter, run.actsAs, tokenIssuedBy)) &&
+    (await automationRunHoldsOnRefusal(dbAdapter, runId))
+  ) {
+    // The sessions of the person the run acts as were revoked while the pass
+    // ran, so the realm server refused the pass's calls, and would refuse
+    // its commit: its tab stopped the script, or the script caught the
+    // refusal. The run waits with its batch's results rather than ending
+    // (ADR 030 §1.5); its next pass's admission refuses the revocation, and
+    // pauses its automation or ends it. A pass that has sent a `callApi`
+    // call or an AI request isn't held, since its next pass would send it
+    // again (ADR 030 §1.6): it ends as a first pass does.
+    return await hold(
+      'session-revoked',
+      'Boxel revoked the sessions of the person the run acts as while its pass ran',
+      { atAdmission: false },
+    );
+  }
   if (
     waited &&
     result?.status === 'ready' &&
@@ -907,6 +988,9 @@ async function attemptRun(
     );
   }
   if (outcome.state === 'waiting') {
+    if (result?.scriptEnded !== 'waiting') {
+      return await failUnconfirmedEnd('sent its AI requests as a batch');
+    }
     // The pass sent the AI requests its script waits on as one batch: the
     // run waits on it, keeping what the pass staged as the base of its next
     // pass (ADR 030 §1.2).
@@ -939,6 +1023,9 @@ async function attemptRun(
       scriptErrorText(outcome.message, outcome.line),
     );
   }
+  if (result?.scriptEnded !== 'complete') {
+    return await failUnconfirmedEnd('finished');
+  }
   if (dryRun) {
     // A Preview stops before the commit. Its finish keeps a copy of what it
     // staged as the batch it shows, discards the overlay, and nothing
@@ -963,7 +1050,7 @@ async function attemptRun(
     run,
     attempt,
     realmURL,
-    token,
+    commitToken,
     writeRealms,
   );
 }
@@ -1006,7 +1093,8 @@ async function commit(
   run: AutomationRun,
   attempt: number,
   realmURL: string,
-  token: string,
+  // The worker's commit token, which only the commit routes admit.
+  commitToken: string,
   writeRealms: string[],
 ): Promise<AutomationAttemptResult> {
   let staged = new Set(
@@ -1016,14 +1104,19 @@ async function commit(
     .map((realm) => ensureTrailingSlash(ctx.virtualNetwork.toURLHref(realm)))
     .filter((url) => staged.has(url));
   if (others.length === 0) {
-    let answer = await commitRealm(ctx, ids, realmURL, token, true);
+    let answer = await commitRealm(ctx, ids, realmURL, commitToken, true);
     return answer.ok
       ? await finish(ctx, tag, run.id, attempt, { state: 'complete' })
       : await finishAfterCommit(ctx, tag, run.id, attempt, answer.outcome);
   }
   let order = [...others, realmURL];
   for (let realm of order) {
-    let checked = await checkRealmCommit(ctx, realm, token, realm === realmURL);
+    let checked = await checkRealmCommit(
+      ctx,
+      realm,
+      commitToken,
+      realm === realmURL,
+    );
     if (!checked.ok) {
       await logRunPlatformLine(ctx.dbAdapter, run.id, {
         kind: 'commit',
@@ -1193,7 +1286,7 @@ const COMMIT_RETRY_BACKOFF_SECONDS = 5 * 60;
 
 // Finishes decided commits whose realms haven't all landed: a run whose
 // attempt ran out of tries, or whose attempt stopped while it wrote. Each
-// realm still to write is written again with a commit token, and a run whose
+// realm still to write is written again with an apply token, and a run whose
 // realms have all landed becomes complete (`recordAutomationRunCommitted`).
 // Answers how many realms landed.
 export async function finishDecidedRunCommits(ctx: {

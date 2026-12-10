@@ -144,6 +144,8 @@ export default class CapabilitiesService
   // Cleared the moment it takes them, not when their requests answer, so a
   // pair enrolled while a request is in flight schedules a flush of its own.
   #scheduled = false;
+  // The flush scheduled last, settled once its requests have answered.
+  #flushed: Promise<void> = Promise.resolve();
   // Which session a request was asked for. A request that answers after the
   // session ended belongs to its caller, not to whoever signed in next.
   #generation = 0;
@@ -191,6 +193,22 @@ export default class CapabilitiesService
     opts?: { realm?: string },
   ): KeyReadiness | undefined =>
     this.#read(operation, target, opts, true) as KeyReadiness | undefined;
+
+  // Settles once the realm has answered `canInvoke` for this pair, for a
+  // caller that decides something once, such as the format a card it just
+  // created opens in, and wants that decision and every later read of the
+  // pair to see the same answer. A pair already being asked about by an
+  // earlier request may settle before that request answers, so a caller
+  // reads `canInvoke` afterwards and treats `undefined` as no.
+  async answered(
+    operation: string,
+    target: Target,
+    opts?: { realm?: string },
+  ): Promise<void> {
+    if (this.canInvoke(operation, target, opts) === undefined) {
+      await this.#flushed;
+    }
+  }
 
   #read(
     operation: string,
@@ -306,7 +324,7 @@ export default class CapabilitiesService
     if (!this.#scheduled) {
       this.#scheduled = true;
       let token = waiter.beginAsync();
-      Promise.resolve()
+      this.#flushed = Promise.resolve()
         .then(() => this.#flush())
         .finally(() => waiter.endAsync(token));
     }

@@ -1,6 +1,6 @@
 import {
   automationRunForCall,
-  endAutomationRunNotADirectWriter,
+  stopAutomationRunNotADirectWriter,
   runActsAsDirectWriter,
   isSessionRevoked,
   logger,
@@ -150,7 +150,7 @@ export async function admitRunForward(
     ))
   ) {
     if (
-      await endAutomationRunNotADirectWriter(
+      await stopAutomationRunNotADirectWriter(
         dbAdapter,
         context.runId,
         context.attempt,
@@ -160,8 +160,8 @@ export async function admitRunForward(
     }
     return refuse(
       403,
-      "The person this run acts as is not a direct writer of the automation's workspace, so the run has ended",
-      `${context.actsAs}, whom run ${context.runId} acts as, is not a direct writer of ${call.run.realm}; the run ends`,
+      "The person this run acts as is not a direct writer of the automation's workspace, so the run has stopped",
+      `${context.actsAs}, whom run ${context.runId} acts as, is not a direct writer of ${call.run.realm}; the run stops`,
     );
   }
   let run = {

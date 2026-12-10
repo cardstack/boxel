@@ -4,8 +4,8 @@
 // in describes its caller with. A builder verifies nothing and never
 // refuses: the middleware or controller that calls it has checked the
 // credential's signature and expiry, and answers whatever it refuses. What
-// is built is what the realm server's clearance (`authorize-realms.ts`)
-// reads, and what `/mcp` hands each tool it serves.
+// is built is what the realm server's Clear (`clear.ts`) reads, and what
+// `/mcp` hands each tool it serves.
 
 import { ensureTrailingSlash } from '@cardstack/runtime-common';
 import {
@@ -65,7 +65,12 @@ export function requesterFromOAuthCaller(
 // - a diagnostic session scoped to its card's realm is good for that realm
 //   alone, and one scoped to the owner's read set carries no bound;
 // - a session carrying the realm-authority claim, which a render session
-//   does, reads what the realm ACL grants it and reaches no policy grant.
+//   does, reads what the realm ACL grants it and reaches no policy grant;
+// - a command session reads as its user only in the realms its command was
+//   given (`commandRealms`).
+//
+// A session signed in on the secure origin carries the `secure_sessions` row
+// its claim names, so the realm server's Clear can ask whether it is live.
 export function requesterFromSessionClaim(
   claim: RealmServerTokenClaim & { iat: number },
 ): UserRequester {
@@ -82,12 +87,19 @@ export function requesterFromSessionClaim(
     if (claim.diagnostic.scope === 'realm') {
       limits.boundRealm = ensureTrailingSlash(claim.diagnostic.realm);
     }
+  } else if (claim.commandSession) {
+    limits.commandRealms = claim.commandSession.realms.map((realm) =>
+      ensureTrailingSlash(realm),
+    );
   }
   return {
     kind: 'user',
     bearer: claim.user,
     via,
     issuedAt: claim.iat,
+    ...(typeof claim.secureSession === 'string'
+      ? { secureSession: claim.secureSession }
+      : {}),
     limits,
   };
 }

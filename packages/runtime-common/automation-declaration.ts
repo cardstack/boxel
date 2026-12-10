@@ -282,6 +282,32 @@ export function readAutomationDeclaration(
   };
 }
 
+// The script an automation card links, read on its own: undefined only when
+// the card links no script inside its realm. Whatever the card's other fields
+// hold, and whatever type its document claims, the link is read, so a card
+// that doesn't read as a declaration still names the script its automation
+// runs once it reads again.
+export function readAutomationScript(
+  card: {
+    url: string;
+    realmURL: string;
+    instance: Pick<CardResource, 'id' | 'relationships'>;
+  },
+  virtualNetwork?: ReadAutomationOptions['virtualNetwork'],
+): RealmResourceIdentifier | undefined {
+  return readScript(
+    {
+      url: card.url,
+      realmURL: card.realmURL,
+      types: null,
+      instance: card.instance as CardResource,
+    },
+    card.instance.id ?? rri(card.url),
+    virtualNetwork,
+    () => {},
+  );
+}
+
 function readTitle(cardInfo: unknown): { title?: string } {
   let name =
     cardInfo && typeof cardInfo === 'object'

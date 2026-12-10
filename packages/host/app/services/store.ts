@@ -4637,6 +4637,12 @@ export default class StoreService extends Service implements StoreInterface {
   // only use-case for this function is determining if a preview instance in
   // catalog realm (which is a read-only), st a card can be mutable without
   // persisting to the server
+  //
+  // A saved card in a realm the user may not write is still saved where the
+  // realm's policy grants an `update` on it: the answer that decides whether
+  // the host offers an edit form for it (`canEditCard`). The realm judges
+  // each save against the grant. An edit made before the realm has answered
+  // stays in memory, as in any realm the user may not write.
   private useEphemeralState(instance: CardDef | undefined): boolean {
     if (!instance) {
       return false;
@@ -4646,8 +4652,12 @@ export default class StoreService extends Service implements StoreInterface {
       // if a proper cannot derived, I just revert to the default behavior of auto-save
       return false;
     }
-    let permissionToWrite = this.realm.permissions(realmURL.href).canWrite;
-    return !permissionToWrite;
+    if (this.realm.permissions(realmURL.href).canWrite) {
+      return false;
+    }
+    return !(
+      instance.id && this.operatorModeStateService.hasUpdateGrant(instance.id)
+    );
   }
 
   private doAutoSave(
