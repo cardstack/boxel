@@ -11782,9 +11782,13 @@ export class Realm {
         // fetches the host's auth service worker cannot reach (`<object>`/
         // `<embed>` loads, top-level navigations). A missing or failing token
         // falls through to the normal permission check, so a public realm
-        // still serves and a private realm still 401s the usual way.
+        // still serves and a private realm still 401s the usual way. A run's
+        // call is judged as the run's identity alone (ADR 026 §1.5), so a
+        // capture token it carries authorizes nothing.
         let captureTokenUser =
-          request.method === 'GET' && isCaptureServingPath(localPath)
+          !automation &&
+          request.method === 'GET' &&
+          isCaptureServingPath(localPath)
             ? await this.verifyCaptureURLToken(
                 request,
                 localPath,
