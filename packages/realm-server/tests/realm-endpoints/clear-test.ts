@@ -12,9 +12,16 @@ import {
 } from '@cardstack/runtime-common';
 import { CLIENT_IP_HEADER } from '@cardstack/runtime-common/anonymous-access';
 import { carriesRunToken } from '@cardstack/runtime-common/run-token';
+import {
+  CoarseAuthenticationRequired,
+  type CoarseRefusal,
+} from '@cardstack/runtime-common/router';
 import type { Cleared } from '@cardstack/runtime-common/realm';
 import { isRefused } from '@cardstack/runtime-common/realm';
-import type { Clearance } from '@cardstack/runtime-common/realm-procedures/clearance';
+import type {
+  Clearance,
+  Level,
+} from '@cardstack/runtime-common/realm-procedures/clearance';
 import type {
   Refusal,
   RefusalKind,
@@ -1408,10 +1415,18 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     // A route that needs a second answer after Clear (a `HEAD` asking whether
     // its caller may read, `_capabilities` asking whether it may write) asks
     // the clearance Clear granted (`Clearance.ask`).
-    async function ask(
-      cleared: Promise<Cleared>,
-      level: 'read' | 'write' | 'administer',
-    ) {
+    // Which of the ACL's two refusals an answer carries for the policy and
+    // anonymous admission to judge, if any.
+    function coarseLabel(coarse: CoarseRefusal | undefined) {
+      if (!coarse) {
+        return undefined;
+      }
+      return coarse instanceof CoarseAuthenticationRequired
+        ? 'unauthenticated'
+        : 'insufficient';
+    }
+
+    async function ask(cleared: Promise<Cleared>, level: Level) {
       let outcome = await cleared;
       if (isRefused(outcome)) {
         throw new Error(`expected a clearance, got ${outcome.outcome.kind}`);
@@ -1430,7 +1445,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         ...(refusal.effectiveUser
           ? { effectiveUser: refusal.effectiveUser }
           : {}),
-        coarse: answer.coarse?.constructor.name,
+        coarse: coarseLabel(answer.coarse),
       };
     }
 
@@ -1483,7 +1498,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
           code: 'forbidden',
           requester: `user:session:${READER}`,
           effectiveUser: READER,
-          coarse: 'CoarsePermissionInsufficient',
+          coarse: 'insufficient',
         },
         "a reader may not, with the ACL's refusal for the policy to judge",
       );
@@ -1528,9 +1543,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
           code: 'forbidden',
           requester: `run:${WRITER}:with-card`,
           effectiveUser: WRITER,
-          coarse: 'CoarsePermissionInsufficient',
+          coarse: undefined,
         },
-        'but never administer',
+        'but never administer, a refusal for good that leaves the policy nothing to judge',
       );
     });
   });

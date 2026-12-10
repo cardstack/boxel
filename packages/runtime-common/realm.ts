@@ -10225,7 +10225,7 @@ export class Realm {
       return { coarseDeclined: 'none' };
     }
     let readAllowed = requestContext.coarseAllowed === true;
-    let write = await this.#askHeld(request, requestContext, 'write');
+    let write = await this.#askHeld(requestContext, 'write');
     if (write === 'allowed') {
       return { coarseDeclined: readAllowed ? 'none' : 'all' };
     }
@@ -12200,7 +12200,7 @@ export class Realm {
       anonymous: ANONYMOUS_BYTES_READ,
       handle: async () => {
         if (request.method === 'HEAD' && requestContext.coarseAllowed) {
-          let read = await this.#askHeld(request, requestContext, 'read');
+          let read = await this.#askHeld(requestContext, 'read');
           if (read !== 'allowed') {
             let { coarse } = read;
             if (!coarse) {
@@ -22374,7 +22374,7 @@ export class Realm {
     // answered by the realm's policy, as their `GET` is, where the policy has
     // them to judge, including a caller who isn't signed in where the policy
     // opens `read` to one. Everyone else it refuses gets the discovery answer.
-    let read = await this.#askHeld(request, requestContext, 'read');
+    let read = await this.#askHeld(requestContext, 'read');
     let coarseDeclined: { coarseDeclined?: true } = {};
     if (read !== 'allowed') {
       if (
@@ -22564,17 +22564,21 @@ export class Realm {
   }
 
   // Asks again for a call Clear admitted, through the clearance Clear granted
-  // it (`Clearance.ask`). A context Clear never returned a clearance for is
-  // asked the same question directly.
+  // it (`Clearance.ask`, ADR 056 §1.3). A handler is reached only through
+  // Clear, which holds the clearance before it hands over the dispatch, so a
+  // context with none is a handler run around Clear, which fails rather than
+  // asking around the clearance.
   async #askHeld(
-    request: Request,
     requestContext: RequestContext,
     level: Level,
   ): Promise<Answer> {
     let clearance = this.#clearances.get(requestContext);
-    return clearance
-      ? await clearance.ask(level)
-      : await this.#ask(request, requestContext, level);
+    if (!clearance) {
+      throw new Error(
+        'a route asked again for a call Clear granted no clearance to',
+      );
+    }
+    return await clearance.ask(level);
   }
 
   // The answer to asking whether a caller may act at `level` (`Clearance.ask`
@@ -22603,24 +22607,26 @@ export class Realm {
       requester.oauth &&
       exceedsCeiling(requester.limits.ceiling, level)
     ) {
+      let oauth = this.#oauth;
+      if (!oauth) {
+        throw new Error(
+          'an OAuth requester reached a realm that is no OAuth resource',
+        );
+      }
       let { authenticatedUser } = requestContext;
       return {
         refused: 'final',
         refusal: {
           refusal: true,
           kind: 'final',
-          reason: ceilingExceeded(
-            this.#oauth?.scopes ?? [],
-            requester.oauth.scopes,
-            level,
-          ),
+          reason: ceilingExceeded(oauth.scopes, requester.oauth.scopes, level),
           requester,
           ...(authenticatedUser ? { effectiveUser: authenticatedUser } : {}),
           message: 'This OAuth token does not allow this action',
         },
       };
     }
-    let quiet = () => {};
+    let noWarning = () => {};
     try {
       let { oauthCaller, automationRun } = requestContext;
       if (oauthCaller) {
@@ -22629,7 +22635,7 @@ export class Realm {
           requestContext,
           oauthCaller,
           level,
-          quiet,
+          noWarning,
         );
       } else if (automationRun) {
         await this.#checkRunPermission(
@@ -22637,7 +22643,7 @@ export class Realm {
           requestContext,
           automationRun,
           level,
-          quiet,
+          noWarning,
         );
       } else {
         await this.checkPermission(request, requestContext, level, {
@@ -22653,10 +22659,15 @@ export class Realm {
       if (!refusal) {
         throw e;
       }
+      // A final refusal goes to neither the policy nor anonymous admission,
+      // so it carries no ACL refusal for them to judge, even where the ACL
+      // made it (administration).
       return {
         refused: refusal.kind,
         refusal,
-        ...(isCoarseRefusal(e) ? { coarse: e } : {}),
+        ...(isCoarseRefusal(e) && refusal.kind !== 'final'
+          ? { coarse: e }
+          : {}),
       };
     }
   }

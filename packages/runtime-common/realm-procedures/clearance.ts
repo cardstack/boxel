@@ -57,11 +57,13 @@ export type GateInputs = Pick<
 >;
 
 // The answer to asking a cleared call's permission again at another level
-// (`Clearance.ask`): allowed, or refused with the refusal's kind and the
-// refusal as a value. `coarse` is the ACL's own refusal where the ACL is
-// what said no, which is what the realm's policy and its anonymous
-// admission judge; a refusal no grant could change (an OAuth ceiling, a
-// credential the realm cannot accept) has none.
+// (`Clearance.ask`): allowed, or refused with the refusal's kind (the same
+// as the refusal's own, kept beside it so a caller branches on the answer
+// without opening the value) and the refusal as a value. `coarse` is the
+// ACL's own refusal where the ACL is what said no and a grant could still
+// change it, which is what the realm's policy and its anonymous admission
+// judge. A final refusal (an OAuth ceiling, a credential the realm cannot
+// accept, administration) has none.
 export type Answer =
   | 'allowed'
   | { refused: RefusalKind; refusal: Refusal; coarse?: CoarseRefusal };
