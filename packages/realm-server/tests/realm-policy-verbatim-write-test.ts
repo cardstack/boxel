@@ -14,6 +14,7 @@ import type {
   QueuePublisher,
   QueueRunner,
   Realm,
+  RealmAdapter,
 } from '@cardstack/runtime-common';
 import type { LocalPath } from '@cardstack/runtime-common/paths';
 import {
@@ -254,6 +255,9 @@ function automationCard({
 
 module(basename(import.meta.filename), function (hooks) {
   let education: Realm;
+  // Writes to the education realm's files without indexing them: the file
+  // watcher is off in this suite.
+  let educationFiles: RealmAdapter;
   let org: Realm;
   let request: SuperTest<Test>;
   let server: Server;
@@ -325,7 +329,11 @@ module(basename(import.meta.filename), function (hooks) {
     db = dbAdapter;
     server = result.testRealmHttpServer;
     request = supertest(server);
-    education = result.realms.find((realm) => realm.url === EDUCATION)!;
+    let educationIndex = result.realms.findIndex(
+      (realm) => realm.url === EDUCATION,
+    );
+    education = result.realms[educationIndex];
+    educationFiles = result.realmAdapters[educationIndex];
     org = result.realms.find((realm) => realm.url === ORG)!;
   }
 
@@ -1170,6 +1178,34 @@ module(basename(import.meta.filename), function (hooks) {
         erroring.status,
         404,
         `so is a card whose index row is an error: ${status(erroring)}`,
+      );
+      assert.strictEqual(await stored('scripts/nightly.js'), SCRIPT);
+    });
+
+    test('the script the index names is closed to a grant while the stored card names another', async function (assert) {
+      await pointAt('policies/files');
+      await switchOn();
+      // A run reads its declaration from the index, so the script the index
+      // names stays closed even once the stored card names another file.
+      await educationFiles.write(
+        'automations/nightly.json',
+        automationCard({ script: '../scripts/other.js' }),
+      );
+      assert.true(
+        (await stored('automations/nightly.json'))?.includes(
+          '../scripts/other.js',
+        ),
+        'the stored card names another script',
+      );
+      let written = await writeSource(
+        'scripts/nightly.js',
+        AUTH.teacher(),
+        '// grantee\n',
+      );
+      assert.strictEqual(
+        written.status,
+        404,
+        `the indexed script is refused: ${status(written)}`,
       );
       assert.strictEqual(await stored('scripts/nightly.js'), SCRIPT);
     });
