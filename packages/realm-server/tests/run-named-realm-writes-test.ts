@@ -4,6 +4,10 @@ import { basename } from 'path';
 import type { Readable } from 'stream';
 import type { PgAdapter } from '@cardstack/postgres';
 import { getAutomationRun } from '@cardstack/runtime-common';
+import {
+  HIT_A_CAP_REASON,
+  NOT_A_DIRECT_WRITER_REASON,
+} from '@cardstack/runtime-common/automation-runs';
 import type { Realm, RealmAdapter } from '@cardstack/runtime-common';
 import type { JobEventContent } from '@cardstack/base/matrix-event';
 import {
@@ -758,10 +762,13 @@ module(basename(import.meta.filename), function (hooks) {
     }) as RealmAdapter['broadcastRealmEvent'];
     try {
       await fn();
-      // The realm reports a run's end without waiting on the report.
+      // The realm reports a run's end without waiting on the report. Once
+      // the first event arrives, the adapter stays in place a little longer,
+      // so a second report of the same change is counted too.
       for (let i = 0; i < 50 && sent.length === 0; i++) {
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
+      await new Promise((resolve) => setTimeout(resolve, 200));
     } finally {
       rosterAdapter.broadcastRealmEvent = original;
     }
@@ -778,10 +785,9 @@ module(basename(import.meta.filename), function (hooks) {
       let over = await stage(roster, token, 'two.txt', '2');
       assert.strictEqual(over.status, 403, 'the second file passes the cap');
     });
-    assert.strictEqual(
-      (await getAutomationRun(dbAdapter, run.id))?.state,
-      'error',
-    );
+    let ended = await getAutomationRun(dbAdapter, run.id);
+    assert.strictEqual(ended?.state, 'error');
+    assert.strictEqual(ended?.errorReason, HIT_A_CAP_REASON);
     assert.strictEqual(sent.length, 1, 'one event for the run’s end');
     assert.strictEqual(
       sent[0].realmURL,
@@ -807,16 +813,11 @@ module(basename(import.meta.filename), function (hooks) {
     );
     let sent = await rosterJobEvents(async () => {
       let refused = await stage(roster, token, 'people.txt', 'Ada\nGrace\n');
-      assert.true(
-        refused.status >= 400,
-        `the write is refused (${refused.status})`,
-      );
+      assert.strictEqual(refused.status, 403, 'the write is refused');
     });
-    assert.notStrictEqual(
-      (await getAutomationRun(dbAdapter, run.id))?.state,
-      'running',
-      'the run ended',
-    );
+    let ended = await getAutomationRun(dbAdapter, run.id);
+    assert.strictEqual(ended?.state, 'error', 'the run ended');
+    assert.strictEqual(ended?.errorReason, NOT_A_DIRECT_WRITER_REASON);
     assert.strictEqual(sent.length, 1, 'one event for the run’s end');
     assert.strictEqual(
       sent[0].realmURL,
@@ -829,5 +830,7 @@ module(basename(import.meta.filename), function (hooks) {
       'to the realm’s remaining direct writers',
     );
     assert.strictEqual(sent[0].event?.realmURL, own.url);
+    assert.strictEqual(sent[0].event?.runId, run.id);
+    assert.strictEqual(sent[0].event?.state, 'error');
   });
 });
