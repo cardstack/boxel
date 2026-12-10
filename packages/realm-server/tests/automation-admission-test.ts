@@ -1071,6 +1071,13 @@ module(basename(import.meta.filename), function (hooks) {
       ROSTER_URL,
       'the log names the realm that didn’t confirm',
     );
+    let row = await getAutomationRun(dbAdapter, run.id);
+    assert.true(
+      row?.errorMessage?.includes(
+        `The workspace at ${ROSTER_URL} didn't answer whether it would take the run's writes (404)`,
+      ),
+      'the realm is served, so the message doesn’t say no workspace is there',
+    );
   });
 
   test('a run checks the realms it writes in the card’s order, the automation’s own realm last, before any realm writes', async function (assert) {

@@ -1349,7 +1349,7 @@ type RealmCommitAnswer =
 // Asks one realm whether it would commit the run's files now, again while
 // the request can't be sent.
 async function checkRealmCommit(
-  ctx: Pick<AutomationAttemptContext, 'virtualNetwork'>,
+  ctx: Pick<AutomationAttemptContext, 'dbAdapter' | 'virtualNetwork'>,
   realmURL: string,
   token: string,
   own: boolean,
@@ -1393,7 +1393,9 @@ async function checkRealmCommit(
         outcome: {
           state: 'error',
           reason: 'commit-failed',
-          message: `Boxel serves no workspace at ${realmURL}, so Boxel saved nothing in any realm`,
+          message: (await servesUnarchived(ctx, realmURL))
+            ? `The workspace at ${realmURL} didn't answer whether it would take the run's writes (404), so Boxel saved nothing in any realm`
+            : `Boxel serves no workspace at ${realmURL}, so Boxel saved nothing in any realm`,
         },
       };
     }
