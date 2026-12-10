@@ -43,6 +43,10 @@ export interface RequesterLimits {
   // The one realm the credential is good for: a delegated session's, or the
   // card's realm of a diagnostic session scoped to it.
   boundRealm?: string;
+  // The realms a command session's command was given. The credential reads
+  // these as its user, and any other realm only as a caller who isn't signed
+  // in would.
+  commandRealms?: string[];
   // The session is one a realm renders its own cards under: it reads what
   // the realm ACL grants it and reaches no policy grant.
   realmAuthority?: true;
@@ -70,6 +74,12 @@ export interface UserRequester {
     clientId: string;
     scopes: readonly string[];
   };
+  // The `secure_sessions` row a realm-server session signed in on the secure
+  // origin names (ADR 005 §1.2). Set only from a session token that carries
+  // the secure-session claim, which only a sign-in on the secure origin
+  // mints; never for an OAuth caller or a tab token (ADR 021 §1.6). Whether
+  // the row is still live is the realm server's Clear's to ask.
+  secureSession?: string;
   limits: RequesterLimits;
 }
 

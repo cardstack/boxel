@@ -1,7 +1,12 @@
 import { getOwner } from '@ember/owner';
 import type { RenderingTestContext } from '@ember/test-helpers';
 
-import { CardDef, contains, field } from '@cardstack/base/card-api';
+import {
+  CardDef,
+  contains,
+  field,
+  linksToMany,
+} from '@cardstack/base/card-api';
 import StringField from '@cardstack/base/string';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
@@ -21,6 +26,9 @@ import {
 import { setupMockMatrix } from '../../helpers/mock-matrix';
 import { setupRenderingTest } from '../../helpers/setup';
 
+const testRealm2URL = 'http://test-realm/test2/';
+const testRealm3URL = 'http://test-realm/test3/';
+
 class StubRealmService extends RealmService {
   get defaultReadableRealm() {
     return {
@@ -36,7 +44,7 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
 
   let mockMatrixUtils = setupMockMatrix(hooks, {
     loggedInAs: '@testuser:localhost',
-    activeRealms: [testRealmURL],
+    activeRealms: [testRealmURL, testRealm2URL, testRealm3URL],
     autostart: true,
   });
 
@@ -49,6 +57,8 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
   hooks.beforeEach(async function () {
     class Listing extends CardDef {
       @field name = contains(StringField);
+      @field specs = linksToMany(CardDef);
+      @field examples = linksToMany(CardDef);
     }
 
     await setupIntegrationTestRealm({
@@ -56,8 +66,90 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
       contents: {
         'listing.gts': { Listing },
         'Listing/test-listing.json': new Listing({ name: 'Some Listing' }),
+        'Listing/linked-listing.json': {
+          data: {
+            type: 'card',
+            attributes: { name: 'Linked Listing' },
+            relationships: {
+              'specs.0': { links: { self: `${testRealm2URL}Thing/one` } },
+              'examples.0': { links: { self: `${testRealm3URL}Thing/two` } },
+            },
+            meta: { adoptsFrom: { module: '../listing', name: 'Listing' } },
+          },
+        },
       },
     });
+    await setupIntegrationTestRealm({
+      mockMatrixUtils,
+      realmURL: testRealm2URL,
+      // A private realm the submitter can read.
+      permissions: { '@testuser:localhost': ['read', 'write'] },
+      contents: {
+        'Thing/one.json': {
+          data: {
+            type: 'card',
+            attributes: {},
+            meta: {
+              adoptsFrom: {
+                module: '@cardstack/base/card-api',
+                name: 'CardDef',
+              },
+            },
+          },
+        },
+      },
+    });
+    // A public realm: the walk names it too, since the collect command
+    // strips its URL from the files' paths.
+    await setupIntegrationTestRealm({
+      mockMatrixUtils,
+      realmURL: testRealm3URL,
+      contents: {
+        'Thing/two.json': {
+          data: {
+            type: 'card',
+            attributes: {},
+            meta: {
+              adoptsFrom: {
+                module: '@cardstack/base/card-api',
+                name: 'CardDef',
+              },
+            },
+          },
+        },
+      },
+    });
+  });
+
+  test('names the other realms a listing links into in the trigger input, public or not', async function (assert) {
+    createAndJoinRoom({
+      sender: '@testuser:localhost',
+      name: 'room-test',
+    });
+    let toolService = getService('tool-service');
+
+    let command = new CreateListingPRRequestTool(toolService.toolContext);
+    await command.execute({
+      realm: testRealmURL,
+      listingId: `${testRealmURL}Listing/linked-listing`,
+    });
+
+    let triggers = mockMatrixUtils
+      .getRoomIds()
+      .flatMap((roomId) => getRoomEvents(roomId))
+      .filter(
+        (event) =>
+          isBotTriggerEvent(event) &&
+          event.content.type === 'pr-listing-create',
+      );
+    assert.strictEqual(triggers.length, 1, 'one trigger is sent');
+    let trigger = triggers[0]!;
+    assert.ok(isBotTriggerEvent(trigger));
+    assert.deepEqual(
+      (trigger.content.input as Record<string, unknown>).realms,
+      [testRealm2URL, testRealm3URL],
+      "the trigger names the realms of the listing's spec and example, and not the listing's own",
+    );
   });
 
   test('sends listingName in pr-listing-create trigger input', async function (assert) {

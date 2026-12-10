@@ -4662,9 +4662,11 @@ export default class RunRealmCodeTool extends HostBaseTool<
     'realm.automations.readRun(run) answers { run, automation, state ' +
     '(pending, running, complete, error or canceled), dryRun, ' +
     'errorReason?, errorMessage?, timings, cost, writes, stagedFiles? ' +
-    "(a complete Preview's [{ path, size, realm? }], realm naming another " +
-    "workspace the file was staged in), committedPaths? (a Run now's saved " +
-    'paths in its own workspace), committedRealms? ([{ realm, paths }] ' +
+    "(a complete Preview's [{ path, size, realm?, removed? }], realm naming " +
+    'another workspace the file was staged in, removed true for a file the ' +
+    "Preview would remove), committedPaths? (a Run now's saved " +
+    'paths in its own workspace), removedPaths? (the paths it removed ' +
+    'there), committedRealms? ([{ realm, paths }] ' +
     'saved in other workspaces), pendingRealms? (workspaces a run still ' +
     'saving, errorReason commit-pending, has yet to reach: read the run ' +
     'again later, and never rerun it for that), unbatchedAI? ({ reason, ' +

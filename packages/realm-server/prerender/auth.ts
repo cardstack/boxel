@@ -1,4 +1,5 @@
 import {
+  commandSessionSecret,
   ensureTrailingSlash,
   logger,
   renderSessionSecret,
@@ -23,7 +24,9 @@ const log = logger('prerenderer');
 // (`runtime-common/render-session.ts`): read-only, signed under its own key,
 // and good for as long as the longest job that renders under it. Without
 // `realmAuthority`, each is an ordinary session for the user, as the realm's
-// own sign-in would hand them.
+// own sign-in would hand them, or with `commandSession` a command session
+// (`runtime-common/command-session.ts`): signed under its own key, good only
+// in its own realm, and naming every realm the bundle covers.
 //
 // A realm whose URL cannot be determined gets no token and a warning. The
 // permission map includes every public realm, so one unmapped id (a stale
@@ -69,6 +72,13 @@ export function buildCreatePrerenderAuth(
     opts?: PrerenderAuthOptions,
   ): string => {
     let sessions: { [realm: string]: string } = {};
+    let commandSession = opts?.commandSession
+      ? {
+          realms: Object.keys(permissions ?? {}).map((realm) =>
+            ensureTrailingSlash(realm),
+          ),
+        }
+      : undefined;
     for (let [realmURL, realmPermissions] of Object.entries(
       permissions ?? {},
     )) {
@@ -85,9 +95,7 @@ export function buildCreatePrerenderAuth(
         sessionRoom: '',
         realmServerURL: resolvedRealmServerURL,
       };
-      if (!opts?.realmAuthority) {
-        sessions[realmURL] = createJWT(claims, '1d', secretSeed);
-      } else {
+      if (opts?.realmAuthority) {
         sessions[realmURL] = createJWT(
           {
             ...claims,
@@ -97,6 +105,14 @@ export function buildCreatePrerenderAuth(
           lifetimeSeconds(),
           renderSessionSecret(secretSeed),
         );
+      } else if (commandSession) {
+        sessions[realmURL] = createJWT(
+          { ...claims, commandSession },
+          '1d',
+          commandSessionSecret(secretSeed),
+        );
+      } else {
+        sessions[realmURL] = createJWT(claims, '1d', secretSeed);
       }
     }
     return JSON.stringify(sessions);

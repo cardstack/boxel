@@ -1,7 +1,6 @@
 import type Koa from 'koa';
 import * as Sentry from '@sentry/node';
 import { logger, SupportedMimeType } from '@cardstack/runtime-common';
-import type { ChallengeWording } from '@cardstack/runtime-common/realm-procedures/http';
 import {
   isRefusal,
   type Refusal,
@@ -9,7 +8,6 @@ import {
 import {
   fetchRequestFromContext,
   requestUser,
-  requesterOfRequest,
   sendResponseForBadRequest,
   sendResponseForError,
   sendResponseForNotFound,
@@ -21,16 +19,21 @@ import {
   readDisplayName,
   type WorkspaceListDeps,
 } from '../lib/workspace-list.ts';
+import { clearanceOfRequest } from '../middleware/cleared.ts';
+import { answerRefusal } from '../realm-procedures/http.ts';
 import {
   listWorkspaces,
+  listWorkspacesDescriptor,
   type ListWorkspacesHost,
 } from '../realm-procedures/procedures/list-workspaces.ts';
+import { pseudonym } from '../lib/oauth-provider/events.ts';
 
 const log = logger('realm-server');
 
 // `GET /_user-realms`: the caller's workspace list, for a caller that holds
 // no Matrix token of its own. The adapter over `listWorkspaces`, which says
-// what the list is: this only takes the requester the middleware built and
+// what the list is: the route's `cleared` middleware has admitted the caller
+// (`middleware/cleared.ts`), so this only takes the clearance it granted and
 // words the answer. Each reachable realm is answered as its URL and whether
 // it is archived, which is what released clients read; what the caller may
 // do there stays with the procedure's in-process callers.
@@ -39,31 +42,27 @@ export function handleFetchWorkspaceList(
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
     // Read before `answer`, whose 503 is for a Matrix server or database that
-    // can't be read: a route wired without the middleware that identifies the
+    // can't be read: a route wired without the middleware that clears the
     // caller is a wiring fault, and throws as one.
-    let requester = requesterOfRequest(ctxt);
-    await answer(
-      ctxt,
-      'workspace list',
-      async (user) => {
-        let list = await listWorkspaces({}, requester, deps);
-        if (list === undefined || isRefusal(list)) {
-          return list;
-        }
-        return {
-          type: 'user-realms',
-          id: user,
-          attributes: {
-            realms: list.realms,
-            reachableRealms: list.reachableRealms.map(({ url, archived }) => ({
-              url,
-              archived,
-            })),
-          },
-        };
-      },
-      deps.oauthResource?.challenge,
-    );
+    let clearance = clearanceOfRequest(ctxt, listWorkspacesDescriptor);
+    let user = clearance.requester.bearer;
+    await answer(ctxt, user, 'workspace list', async () => {
+      let list = await listWorkspaces({}, clearance, deps);
+      if (list === undefined || isRefusal(list)) {
+        return list;
+      }
+      return {
+        type: 'user-realms',
+        id: user,
+        attributes: {
+          realms: list.realms,
+          reachableRealms: list.reachableRealms.map(({ url, archived }) => ({
+            url,
+            archived,
+          })),
+        },
+      };
+    });
   };
 }
 
@@ -188,7 +187,12 @@ export function handleFetchDisplayName(
   deps: WorkspaceListDeps,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
-    await answer(ctxt, 'display name', async (user) => {
+    let user = requestUser(ctxt);
+    if (!user) {
+      await sendResponseForUnauthorizedRequest(ctxt, 'a token is required');
+      return;
+    }
+    await answer(ctxt, user, 'display name', async () => {
       let displayName = await readDisplayName(deps, user);
       return displayName === undefined
         ? undefined
@@ -197,28 +201,26 @@ export function handleFetchDisplayName(
   };
 }
 
-// Answers with what `read` finds for the caller: a refusal as the refusal
-// is worded (below), 404 when this server keeps no account for them, and 503
-// when the Matrix server or the database can't be read, never an empty
-// answer that a caller could take for the real one.
+// Answers with what `read` finds for `user`, the caller: a refusal as the
+// realm server words every refusal (`realm-procedures/http.ts`), 404 when
+// this server keeps no account for them, and 503 when the Matrix server or
+// the database can't be read, never an empty answer that a caller could take
+// for the real one.
 async function answer(
   ctxt: Koa.Context,
+  user: string,
   what: string,
-  read: (
-    user: string,
-  ) => Promise<Record<string, unknown> | undefined | Refusal>,
-  challenge?: ChallengeWording,
+  read: () => Promise<Record<string, unknown> | undefined | Refusal>,
 ) {
-  let user = requestUser(ctxt);
-  if (!user) {
-    await sendResponseForUnauthorizedRequest(ctxt, 'a token is required');
-    return;
-  }
   let data: Record<string, unknown> | undefined | Refusal;
   try {
-    data = await read(user);
+    data = await read();
   } catch (e: any) {
-    log.error(`could not read ${user}'s ${what}: ${e?.message ?? e}`);
+    // The caller only by pseudonym, and the error only in Sentry: a Matrix
+    // ID and an error's text stay out of log lines (ADR 011, ADR 054).
+    log.error(
+      `could not read the ${what} of user ${pseudonym(user)}; the error is in Sentry`,
+    );
     Sentry.captureException(e);
     await sendResponseForError(
       ctxt,
@@ -228,29 +230,8 @@ async function answer(
     );
     return;
   }
-  // A refusal the procedure makes. An OAuth caller refused at its ceiling
-  // is answered as the Boxel API's own admission answers one (`403
-  // insufficient_scope`, the challenge and the body naming the step-up
-  // scopes), so the adapter words every refusal the procedure can make,
-  // whether or not the route's middleware lets one through today. Any other
-  // refusal is a 401 with the refusal's message.
   if (isRefusal(data)) {
-    if (data.reason.code === 'ceiling-exceeded') {
-      if (!challenge) {
-        throw new Error(
-          'a ceiling refusal needs the OAuth resource to word its challenge',
-        );
-      }
-      let { scope } = data.reason;
-      ctxt.status = 403;
-      ctxt.set(
-        'WWW-Authenticate',
-        challenge({ error: 'insufficient_scope', scope }),
-      );
-      ctxt.body = { error: 'insufficient_scope', scope: scope.join(' ') };
-      return;
-    }
-    await sendResponseForUnauthorizedRequest(ctxt, data.message);
+    await answerRefusal(ctxt, data);
     return;
   }
   if (!data) {
