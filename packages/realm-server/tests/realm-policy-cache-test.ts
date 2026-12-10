@@ -419,6 +419,8 @@ module(basename(import.meta.filename), function (hooks) {
     withoutOf?: true;
     // A `submit` that declares no directory of its own.
     withoutDirectory?: true;
+    // A second rule, on `Survey`, after the rule on `Submission`.
+    surveyRule?: true;
   }) {
     let card = `${ORG}policies/submissions`;
     let submission: ResolvedCodeRef = {
@@ -465,6 +467,8 @@ module(basename(import.meta.filename), function (hooks) {
       settings: {} as Record<string, unknown>,
       surveyHeld: false,
       pollHeld: false,
+      // What looking up Survey's definition throws, where it fails.
+      surveyFailure: undefined as Error | undefined,
       // The directory Survey's own `submit` declares, where it redeclares one.
       surveyDirectory: undefined as
         | { setting: string; default: string }
@@ -524,6 +528,14 @@ module(basename(import.meta.filename), function (hooks) {
                   },
                 ],
               },
+              ...(options.surveyRule
+                ? [
+                    {
+                      targetType: { module: survey.module, name: 'Survey' },
+                      grants: [{ operation: 'read' }],
+                    },
+                  ]
+                : []),
             ],
           },
           meta: { adoptsFrom: realmPolicyRef },
@@ -540,6 +552,9 @@ module(basename(import.meta.filename), function (hooks) {
       lookupDefinitionEntry: async (codeRef) => {
         if (codeRef.name === 'Submission') {
           return { definition, types: [typeKey(submission)] };
+        }
+        if (codeRef.name === 'Survey' && state.surveyFailure) {
+          throw state.surveyFailure;
         }
         for (let descendant of [survey, poll]) {
           if (codeRef.name === descendant.name) {
@@ -782,6 +797,20 @@ module(basename(import.meta.filename), function (hooks) {
             message.includes('as Poll and Survey declare it'),
           ),
           'one issue names both descendants',
+        );
+      });
+
+      test('a descendant lookup that throws fails the compile where a later rule names that type, rather than dropping the rule', async function (assert) {
+        let { cache, state } = declaredDirectorySetup({
+          grantPaths: ['submissions/'],
+          surveyRule: true,
+        });
+        state.surveyHeld = true;
+        state.surveyFailure = new Error('connection reset');
+        await assert.rejects(
+          cache.get(),
+          /connection reset/,
+          'the rule on Survey reads Survey again, and fails',
         );
       });
     },

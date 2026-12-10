@@ -1358,12 +1358,23 @@ async function compileDocument(
   // its branch of the closure unwalked rather than failing the whole policy.
   // Only a type nothing else read is recorded as diagnostic: one a rule or a
   // filter read already decides a grant, and fails the read as it would have.
+  // A diagnostic read is kept apart from `entries`, so a rule or a filter that
+  // reads the same type later reads it again, and fails on a lookup that
+  // throws rather than taking the diagnostic read's undefined.
+  let reached = new Map<
+    string,
+    Promise<{ definition: Definition; types: string[] } | undefined>
+  >();
   let readReachedType = (
     codeRef: ResolvedCodeRef,
   ): Promise<{ definition: Definition; types: string[] } | undefined> => {
     let key = `${codeRef.module}#${codeRef.name}`;
     if (entries.has(key)) {
       return readType(codeRef);
+    }
+    let earlier = reached.get(key);
+    if (earlier) {
+      return earlier;
     }
     let moduleURL = safeURL(codeRef.module, env);
     if (moduleURL && !inputs.includes(moduleURL)) {
@@ -1372,23 +1383,27 @@ async function compileDocument(
     }
     let read = fingerprintedEntry(codeRef, env).then(
       (found) => {
-        definitions.set(key, {
-          codeRef,
-          fingerprint: found?.fingerprint,
-          diagnostic: true,
-        });
+        if (!entries.has(key)) {
+          definitions.set(key, {
+            codeRef,
+            fingerprint: found?.fingerprint,
+            diagnostic: true,
+          });
+        }
         return found;
       },
       () => {
-        definitions.set(key, {
-          codeRef,
-          fingerprint: UNREADABLE,
-          diagnostic: true,
-        });
+        if (!entries.has(key)) {
+          definitions.set(key, {
+            codeRef,
+            fingerprint: UNREADABLE,
+            diagnostic: true,
+          });
+        }
         return undefined;
       },
     );
-    entries.set(key, read);
+    reached.set(key, read);
     return read;
   };
   // A grant on a query carries the search filter its predicate compiles to,
@@ -2306,26 +2321,23 @@ async function compileDocument(
   for (let found of await moduleAccessIssues(modulePolicyRules, {
     typeKey: (codeRef) => env.typeKey(codeRef),
     heldTypesUnder: async (codeRef) => {
-      let read = subtypes.find(
+      let read = subtypes.some(
         ({ targetType }) => env.typeKey(targetType) === env.typeKey(codeRef),
       );
-      if (read) {
-        return read.keys;
+      if (!read) {
+        if (!inputs.includes(env.realmURL)) {
+          inputs.push(env.realmURL);
+          onInput(env.realmURL);
+        }
+        summary ??= env.instanceTypeKeys();
+        let held = await summary;
+        if (!held.some((key) => localModule(key) !== undefined)) {
+          awaitingLocalType = true;
+          return [];
+        }
+        heldTypes ??= held.join('\n');
       }
-      if (!inputs.includes(env.realmURL)) {
-        inputs.push(env.realmURL);
-        onInput(env.realmURL);
-      }
-      summary ??= env.instanceTypeKeys();
-      let held = await summary;
-      if (!held.some((key) => localModule(key) !== undefined)) {
-        awaitingLocalType = true;
-        return [];
-      }
-      heldTypes ??= held.join('\n');
-      let keys = await env.instanceTypesUnder(codeRef);
-      subtypes.push({ targetType: codeRef, keys });
-      return keys;
+      return await typesHeldUnder(codeRef);
     },
     localModule,
   })) {
