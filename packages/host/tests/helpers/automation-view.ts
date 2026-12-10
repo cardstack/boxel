@@ -359,7 +359,8 @@ export interface AutomationViewContext {
 
 // The test realm with its automations, and the realm routes an in-browser
 // test realm lacks, mounted for every test in a module. The realm is indexed
-// once per module and restored from that snapshot for each later test.
+// once per module, nested modules included, since each module keys its own
+// snapshot, and restored from that snapshot for each later test in it.
 //
 // A module calls `setupApplicationTest` and `setupCatalogTestSubset` itself,
 // just before this. The catalog test subset's consumer check finds the test
