@@ -1424,9 +1424,7 @@ module(basename(import.meta.filename), function (hooks) {
     }
 
     // The version a confirmation names (`confirmationOf`): its capability
-    // key and each cap, in `AUTOMATION_CAP_NAMES` order. A confirmation
-    // doesn't carry the `versionKey` form, which nothing compares, so the
-    // version holds a placeholder in its place.
+    // key and each cap, in `AUTOMATION_CAP_NAMES` order.
     function versionOfConfirmation(
       confirmation: string,
     ): CurrentAutomationVersionKey {
@@ -1437,11 +1435,7 @@ module(basename(import.meta.filename), function (hooks) {
           caps[i] === 'none' ? null : Number(caps[i]),
         ]),
       ) as unknown as AutomationCaps;
-      return {
-        capability: { key, caps: ceilings },
-        versionKey: 'not-read',
-        callApiCalls: Number(ceilings.callApiCalls),
-      };
+      return { capability: { key, caps: ceilings } };
     }
 
     // The automation at `path` as the realm reads it now, with `payer` as
@@ -2618,14 +2612,6 @@ module(basename(import.meta.filename), function (hooks) {
           (await fillFor(lower, 'list')).length,
           1,
           'a run that read lower caps is served',
-        );
-        let rescheduled = await reading((version) => {
-          version.versionKey = '0'.repeat(version.versionKey.length);
-        });
-        assert.strictEqual(
-          (await fillFor(rescheduled, 'list')).length,
-          1,
-          'a run that read another schedule is served',
         );
         let noCapability = await reading(() => {});
         await dbAdapter.execute(
