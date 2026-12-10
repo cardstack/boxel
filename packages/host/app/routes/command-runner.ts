@@ -25,6 +25,7 @@ import {
   COMMAND_REQUEST_TTL_MS,
 } from '@cardstack/runtime-common/command-request-storage';
 
+import { armRunEnd, takeDeliveredRunRequest } from '../lib/run-channel';
 import { registerBoxelTransitionTo } from '../utils/register-boxel-transition';
 
 import type CardService from '../services/card-service';
@@ -131,10 +132,14 @@ export default class CommandRunnerRoute extends Route<CommandRunnerModel> {
 
   model(params: { request_id: string; nonce: string }): CommandRunnerModel {
     let model = new CommandRunState(params.nonce);
-    let request = this.#consumeStoredCommandRequest(
-      params.request_id,
-      params.nonce,
-    );
+    // An automation run's request comes through the run channel, which page
+    // code can't reach; any other command's comes through localStorage.
+    let delivered = takeDeliveredRunRequest(params.request_id);
+    let request = delivered
+      ? delivered.nonce === params.nonce
+        ? validRequest(delivered.request, params.nonce)
+        : undefined
+      : this.#consumeStoredCommandRequest(params.request_id, params.nonce);
     let command = parseCommandParam(request?.command);
     let toolInput = parseCommandInputValue(request?.input);
 
@@ -145,7 +150,12 @@ export default class CommandRunnerRoute extends Route<CommandRunnerModel> {
     }
 
     this.#startFromCurrentModules();
-    void this.#runCommand(model, command, toolInput);
+    void this.#runCommand(
+      model,
+      command,
+      toolInput,
+      delivered ? params.request_id : undefined,
+    );
     return model;
   }
 
@@ -192,6 +202,9 @@ export default class CommandRunnerRoute extends Route<CommandRunnerModel> {
     model: CommandRunState,
     command: ResolvedCodeRef,
     toolInput: Record<string, unknown> | undefined,
+    // Set for a request delivered through the run channel: the tool this
+    // route runs is the only one whose report of how its run ended counts.
+    runRequestId: string | undefined,
   ) {
     try {
       let ToolConstructor = (await getClass(
@@ -203,6 +216,9 @@ export default class CommandRunnerRoute extends Route<CommandRunnerModel> {
       }
 
       let toolInstance = new ToolConstructor(this.toolContext);
+      if (runRequestId !== undefined) {
+        armRunEnd(toolInstance, runRequestId);
+      }
       let resultCard: CardDef | undefined;
       if (toolInput) {
         let InputType = await toolInstance.getInputType();
@@ -310,25 +326,33 @@ export default class CommandRunnerRoute extends Route<CommandRunnerModel> {
     } catch {
       return undefined;
     }
-
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return undefined;
-    }
-    let request = parsed as StoredCommandRequest;
-    if (
-      typeof request.nonce === 'string' &&
-      request.nonce.trim() !== expectedNonce
-    ) {
-      return undefined;
-    }
-    if (typeof request.createdAt === 'number') {
-      let ageMs = Date.now() - request.createdAt;
-      if (ageMs > COMMAND_REQUEST_TTL_MS) {
-        return undefined;
-      }
-    }
-    return request;
+    return validRequest(parsed, expectedNonce);
   }
+}
+
+// The request, if it is one for the command-runner visit with
+// `expectedNonce` and not past the age the host reads.
+function validRequest(
+  parsed: unknown,
+  expectedNonce: string,
+): StoredCommandRequest | undefined {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return undefined;
+  }
+  let request = parsed as StoredCommandRequest;
+  if (
+    typeof request.nonce === 'string' &&
+    request.nonce.trim() !== expectedNonce
+  ) {
+    return undefined;
+  }
+  if (typeof request.createdAt === 'number') {
+    let ageMs = Date.now() - request.createdAt;
+    if (ageMs > COMMAND_REQUEST_TTL_MS) {
+      return undefined;
+    }
+  }
+  return request;
 }
 
 function parseCommandParam(

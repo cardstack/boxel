@@ -18,6 +18,7 @@ import { PrerenderCancelledError, throwIfAborted } from './prerender-cancel.ts';
 import { AsyncSemaphore } from './async-semaphore.ts';
 import { attachRuntimeExceptionCapture } from './runtime-exception-capture.ts';
 import { attachNetworkInflightTracker } from './network-inflight-tracker.ts';
+import { takeRunChannel } from './run-channel.ts';
 import {
   isRendererCrashed,
   RendererCrashedTabError,
@@ -2443,6 +2444,9 @@ export class PagePool {
             : ready,
         pageId,
       );
+      // The standby route loads no card module, so no page code has run in
+      // the tab, and the run channel the host offered is there to take.
+      await takeRunChannel(page);
     } finally {
       if (onRequestFailed) {
         page.off('requestfailed', onRequestFailed);

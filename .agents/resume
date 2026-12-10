@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Runs when an orb starts or wakes. systemd starts Docker on its own; this
+# repairs an orb where it didn't, and restores the orb guidance if a snapshot
+# lost it. Everything else (stack, tests) starts on demand.
+set -euo pipefail
+
+if ! docker info >/dev/null 2>&1; then
+  sudo systemctl start docker.socket docker.service
+fi
+
+if ! grep -qF '<!-- boxel orb guidance: begin -->' "$HOME/.config/amp/AGENTS.md" 2>/dev/null; then
+  mkdir -p "$HOME/.config/amp"
+  {
+    echo '<!-- boxel orb guidance: begin -->'
+    cat "$(dirname "${BASH_SOURCE[0]}")/orb-guidance.md"
+    echo '<!-- boxel orb guidance: end -->'
+  } >>"$HOME/.config/amp/AGENTS.md"
+fi

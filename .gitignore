@@ -39,3 +39,6 @@ __pycache__/
 /.choreo-realm-sync.json
 /out/
 /videos/
+
+# Amp orb portal state, written by `amp orb services ensure`
+.amp/portals/
